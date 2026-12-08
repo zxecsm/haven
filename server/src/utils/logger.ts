@@ -1,12 +1,15 @@
 import { createWriteStream, mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 
 import { pino } from 'pino';
-import pretty from 'pino-pretty';
+import type prettyFactory from 'pino-pretty';
 
 import { appPath } from '../config/paths.js';
 import { getConfig } from '../config/index.js';
 import { env } from '../config/env.js';
+
+const requireFromHere = createRequire(import.meta.url);
 
 const base = {
   level: env.logLevel,
@@ -33,6 +36,7 @@ function buildLogger() {
 
   if (!env.isProd) {
     // 开发环境直接用主线程 pretty 输出，避免 Windows 控制台里 worker 写入导致中文乱码
+    const pretty = requireFromHere('pino-pretty') as typeof prettyFactory;
     const file = appPath('logs', 'haven.log');
     mkdirSync(dirname(file), { recursive: true });
     return pino(
