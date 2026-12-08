@@ -153,16 +153,27 @@ export function isConfigDirAccessAllowed(): boolean {
   return getConfig().files.allowConfigDir;
 }
 
-function assertConfigDirAccess(normalized: string): void {
-  if (isConfigDirAccessAllowed()) return;
-  const first = normalized.split('/').filter(Boolean)[0];
-  if (first !== CONFIG_DIR_NAME) return;
-  throw new AppError(
+function configDirDisabledError(): AppError {
+  return new AppError(
     'CONFIG_DIR_DISABLED',
     '配置目录访问已关闭',
     403,
     '请到「设置 → 系统配置」中开启“允许访问配置目录”',
   );
+}
+
+function assertConfigDirAccess(normalized: string): void {
+  if (isConfigDirAccessAllowed()) return;
+  const first = normalized.split('/').filter(Boolean)[0];
+  if (first !== CONFIG_DIR_NAME) return;
+  throw configDirDisabledError();
+}
+
+/** 防止通过符号链接绕过逻辑路径检查，实际落到 .h_config */
+function isConfigRealAccessBlocked(rootReal: string, realPath: string): boolean {
+  if (isConfigDirAccessAllowed()) return false;
+  const first = relative(rootReal, realPath).split(sep).filter(Boolean)[0];
+  return first?.toLowerCase() === CONFIG_DIR_NAME;
 }
 
 /**
@@ -197,6 +208,7 @@ async function walk(userId: string, rel: string, options: WalkOptions): Promise<
         if (!parentReal || !isWithinRoot(rootReal, parentReal)) {
           throw AppError.forbidden('路径超出可访问目录');
         }
+        if (isConfigRealAccessBlocked(rootReal, parentReal)) throw configDirDisabledError();
         real = join(parentReal, segment);
         finalStat = undefined;
         break;
@@ -213,8 +225,10 @@ async function walk(userId: string, rel: string, options: WalkOptions): Promise<
       }
 
       if (resolvedReal) {
-        if (!isWithinRoot(rootReal, resolvedReal)) {
+        const configBlocked = isConfigRealAccessBlocked(rootReal, resolvedReal);
+        if (!isWithinRoot(rootReal, resolvedReal) || configBlocked) {
           if (!options.allowExternalFinal) {
+            if (configBlocked) throw configDirDisabledError();
             throw AppError.forbidden('符号链接指向可访问目录之外');
           }
           external = true;
@@ -231,6 +245,7 @@ async function walk(userId: string, rel: string, options: WalkOptions): Promise<
       if (!resolvedReal || !isWithinRoot(rootReal, resolvedReal)) {
         throw AppError.forbidden('符号链接指向可访问目录之外');
       }
+      if (isConfigRealAccessBlocked(rootReal, resolvedReal)) throw configDirDisabledError();
 
       const target = await stat(current).catch(() => null);
       if (!target || !target.isDirectory()) {
