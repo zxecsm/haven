@@ -21,6 +21,9 @@ import { registerRestartHandler } from './runtime/restart.js';
 import { buildStartupSummary } from './utils/console.js';
 import { logger } from './utils/logger.js';
 
+// 让 ps / docker top 显示为 haven，而不是 node
+process.title = 'haven';
+
 logger.level = getConfig().runtime.logLevel;
 
 const app = await createApp();
