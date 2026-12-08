@@ -1,0 +1,366 @@
+import { del, get, patch as httpPatch, post, rawClient } from './http';
+import { xhrUpload } from '@/uploads/xhr';
+import type {
+  MusicDevice,
+  MusicPlaybackState,
+  MusicPlaylist,
+  MusicRemoteCommand,
+  MusicRepeat,
+  MusicTrack,
+  MusicVisibility,
+} from '@/types/api';
+
+export interface MusicUpdateInput {
+  title?: string;
+  artist?: string;
+  album?: string;
+  lyrics?: string;
+  cover?: string;
+  visibility?: MusicVisibility;
+}
+
+export interface MusicPlaylistDetail {
+  playlist: MusicPlaylist;
+  tracks: MusicTrack[];
+}
+
+export interface MusicPlaybackInput {
+  trackId?: string | null;
+  queue?: string[];
+  position?: number;
+  playing?: boolean;
+  repeat?: MusicRepeat;
+  shuffle?: boolean;
+  deviceId: string;
+  deviceName?: string;
+  claim?: boolean;
+}
+
+export interface MusicTrackPage {
+  items: MusicTrack[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface MusicPlaylistPage {
+  items: MusicPlaylist[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export type MusicTrackSort = 'recent' | 'title' | 'artist' | 'album';
+
+export const musicApi = {
+  list(
+    scope: 'mine' | 'all' | 'favorites' = 'all',
+    options: { q?: string; page?: number; pageSize?: number; sort?: MusicTrackSort } = {},
+  ): Promise<MusicTrackPage> {
+    return get<MusicTrackPage>('/music/tracks', {
+      scope,
+      q: options.q,
+      page: options.page,
+      pageSize: options.pageSize,
+      sort: options.sort,
+    });
+  },
+
+  get(id: string): Promise<MusicTrack> {
+    return get<MusicTrack>(`/music/tracks/${id}`);
+  },
+
+  counts(): Promise<{ mine: number; all: number; favorites: number; favoritePlaylists: number }> {
+    return get<{ mine: number; all: number; favorites: number; favoritePlaylists: number }>(
+      '/music/tracks/counts',
+    );
+  },
+
+  update(id: string, input: MusicUpdateInput): Promise<MusicTrack> {
+    return httpPatch<MusicTrack>(`/music/tracks/${id}`, input as Record<string, unknown>);
+  },
+
+  saveTrack(id: string): Promise<MusicTrack> {
+    return post<MusicTrack>(`/music/tracks/${id}/save`);
+  },
+
+  updateWithCover(id: string, input: MusicUpdateInput, cover?: File | null): Promise<MusicTrack> {
+    const form = new FormData();
+    for (const [key, value] of Object.entries(input)) {
+      if (value !== undefined) form.append(key, value);
+    }
+    if (cover) form.append('cover', cover, cover.name);
+
+    return rawClient<MusicTrack>(`/music/tracks/${id}/edit`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  setFavorite(id: string, favorite: boolean): Promise<MusicTrack> {
+    return httpPatch<MusicTrack>(`/music/tracks/${id}/favorite`, { favorite });
+  },
+
+  playback(): Promise<MusicPlaybackState> {
+    return get<MusicPlaybackState>('/music/playback');
+  },
+
+  setPlayback(input: MusicPlaybackInput): Promise<MusicPlaybackState> {
+    return rawClient<MusicPlaybackState>('/music/playback', {
+      method: 'PUT',
+      body: input,
+    });
+  },
+
+  devices(): Promise<MusicDevice[]> {
+    return get<{ items: MusicDevice[] }>('/music/devices').then((result) => result.items);
+  },
+
+  remote(input: {
+    targetDeviceId: string;
+    fromDeviceId: string;
+    fromDeviceName: string;
+    command: MusicRemoteCommand;
+  }): Promise<{ ok: boolean }> {
+    return rawClient<{ ok: boolean }>('/music/remote', {
+      method: 'POST',
+      body: input,
+    });
+  },
+
+  remove(id: string): Promise<void> {
+    return del(`/music/tracks/${id}`);
+  },
+
+  playlists(): Promise<MusicPlaylist[]> {
+    return get<{ items: MusicPlaylist[] }>('/music/playlists').then((result) => result.items);
+  },
+
+  publicPlaylists(
+    options: { q?: string; page?: number; pageSize?: number } = {},
+  ): Promise<MusicPlaylistPage> {
+    return get<MusicPlaylistPage>('/music/playlists/public', {
+      q: options.q,
+      page: options.page,
+      pageSize: options.pageSize,
+    });
+  },
+
+  favoritePlaylists(): Promise<{ items: MusicPlaylist[]; total: number }> {
+    return get<{ items: MusicPlaylist[]; total: number }>('/music/playlists/favorites');
+  },
+
+  createPlaylist(name: string, visibility: MusicVisibility = 'private'): Promise<MusicPlaylist> {
+    return post<MusicPlaylist>('/music/playlists', { name, visibility });
+  },
+
+  updatePlaylist(
+    id: string,
+    input: { name?: string; visibility?: MusicVisibility },
+  ): Promise<MusicPlaylist> {
+    return httpPatch<MusicPlaylist>(`/music/playlists/${id}`, input);
+  },
+
+  removePlaylist(id: string): Promise<void> {
+    return del(`/music/playlists/${id}`);
+  },
+
+  trashPlaylists(page = 1, pageSize = 100): Promise<MusicPlaylistPage> {
+    return get<MusicPlaylistPage>('/music/playlists/trash', { page, pageSize });
+  },
+
+  restorePlaylists(ids: string[]): Promise<{ restored: number }> {
+    return post<{ restored: number }>('/music/playlists/trash/restore', { ids });
+  },
+
+  purgePlaylists(ids: string[]): Promise<{ purged: number }> {
+    return post<{ purged: number }>('/music/playlists/trash/purge', { ids });
+  },
+
+  emptyPlaylistTrash(): Promise<{ purged: number }> {
+    return del<{ purged: number }>('/music/playlists/trash');
+  },
+
+  batchPlaylistVisibility(
+    ids: string[],
+    visibility: MusicVisibility,
+  ): Promise<{ updated: number; skipped: number }> {
+    return post<{ updated: number; skipped: number }>('/music/playlists/batch/visibility', {
+      ids,
+      visibility,
+    });
+  },
+
+  batchRemovePlaylists(ids: string[]): Promise<{ removed: number; skipped: number }> {
+    return post<{ removed: number; skipped: number }>('/music/playlists/batch/delete', { ids });
+  },
+
+  playlist(id: string): Promise<MusicPlaylistDetail> {
+    return get<MusicPlaylistDetail>(`/music/playlists/${id}`);
+  },
+
+  playlistTracks(id: string): Promise<MusicTrack[]> {
+    return get<{ items: MusicTrack[] }>(`/music/playlists/${id}/tracks`).then(
+      (result) => result.items,
+    );
+  },
+
+  favoritePlaylist(id: string, favorite: boolean): Promise<MusicPlaylist> {
+    return post<MusicPlaylist>(`/music/playlists/${id}/favorite`, { favorite });
+  },
+
+  copyPlaylist(id: string, name?: string): Promise<MusicPlaylist> {
+    return post<MusicPlaylist>(`/music/playlists/${id}/copy`, { name });
+  },
+
+  addToPlaylist(playlistId: string, trackId: string): Promise<{ added: number }> {
+    return post<{ added: number }>(`/music/playlists/${playlistId}/tracks`, { trackId });
+  },
+
+  addToPlaylistBatch(
+    playlistId: string,
+    ids: string[],
+  ): Promise<{ added: number; skipped: number }> {
+    return post<{ added: number; skipped: number }>(`/music/playlists/${playlistId}/tracks/batch`, {
+      ids,
+    });
+  },
+
+  removeFromPlaylist(playlistId: string, trackId: string): Promise<{ ok: boolean }> {
+    return del(`/music/playlists/${playlistId}/tracks/${trackId}`).then(() => ({ ok: true }));
+  },
+
+  removeFromPlaylistBatch(playlistId: string, ids: string[]): Promise<{ removed: number }> {
+    return post<{ removed: number }>(`/music/playlists/${playlistId}/tracks/batch-remove`, {
+      ids,
+    });
+  },
+
+  positionPlaylistTrack(
+    playlistId: string,
+    trackId: string,
+    input: { beforeId?: string | null; afterId?: string | null },
+  ): Promise<{ ok: boolean }> {
+    return httpPatch<{ ok: boolean }>(`/music/playlists/${playlistId}/tracks/${trackId}/position`, {
+      beforeId: input.beforeId ?? null,
+      afterId: input.afterId ?? null,
+    });
+  },
+
+  positionPlaylist(
+    id: string,
+    input: { beforeId?: string | null; afterId?: string | null },
+  ): Promise<MusicPlaylist> {
+    return httpPatch<MusicPlaylist>(`/music/playlists/${id}/position`, {
+      beforeId: input.beforeId ?? null,
+      afterId: input.afterId ?? null,
+    });
+  },
+
+  setTracksFavorite(ids: string[], favorite: boolean): Promise<{ updated: number }> {
+    return post<{ updated: number }>('/music/tracks/batch/favorite', { ids, favorite });
+  },
+
+  batchTrackVisibility(
+    ids: string[],
+    visibility: MusicVisibility,
+  ): Promise<{ updated: number; skipped: number }> {
+    return post<{ updated: number; skipped: number }>('/music/tracks/batch/visibility', {
+      ids,
+      visibility,
+    });
+  },
+
+  removeTracks(ids: string[]): Promise<{ removed: number }> {
+    return post<{ removed: number }>('/music/tracks/batch/delete', { ids });
+  },
+
+  trashTracks(page = 1, pageSize = 100): Promise<MusicTrackPage> {
+    return get<MusicTrackPage>('/music/tracks/trash', { page, pageSize });
+  },
+
+  restoreTracks(ids: string[]): Promise<{ restored: number }> {
+    return post<{ restored: number }>('/music/tracks/trash/restore', { ids });
+  },
+
+  purgeTracks(ids: string[]): Promise<{ purged: number }> {
+    return post<{ purged: number }>('/music/tracks/trash/purge', { ids });
+  },
+
+  emptyTrackTrash(): Promise<{ purged: number }> {
+    return del<{ purged: number }>('/music/tracks/trash');
+  },
+
+  /** 上传单个音频；返回上传成功的曲目 */
+  upload(
+    file: File,
+    visibility: MusicVisibility = 'private',
+    onProgress?: (percent: number) => void,
+    signal?: AbortSignal,
+  ): Promise<MusicTrack> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    form.append('visibility', visibility);
+    return xhrUpload<MusicTrack>('/api/music/upload', form, { signal, onProgress });
+  },
+};
+
+export interface LyricLine {
+  time: number;
+  text: string;
+  translation: string;
+}
+
+/**
+ * 解析 LRC，并把相同时间标签的多行归为一句：
+ * 第一行是原文，后面的行是翻译。支持一行多个时间标签。
+ */
+export function parseLyrics(raw: string): LyricLine[] {
+  const groups = new Map<string, { time: number; texts: string[] }>();
+  const order: string[] = [];
+  const linePattern = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+
+  for (const line of raw.split('\n')) {
+    const stamps: number[] = [];
+    let match: RegExpExecArray | null;
+    linePattern.lastIndex = 0;
+
+    while ((match = linePattern.exec(line)) !== null) {
+      const minutes = Number(match[1]);
+      const seconds = Number(match[2]);
+      const fraction = Number((match[3] ?? '0').padEnd(3, '0'));
+      stamps.push(minutes * 60 + seconds + fraction / 1000);
+    }
+
+    const text = line.replace(linePattern, '').trim();
+    if (!text) continue;
+
+    for (const time of stamps) {
+      const key = time.toFixed(3);
+      let group = groups.get(key);
+      if (!group) {
+        group = { time, texts: [] };
+        groups.set(key, group);
+        order.push(key);
+      }
+      group.texts.push(text);
+    }
+  }
+
+  return order
+    .map((key) => {
+      const group = groups.get(key)!;
+      return {
+        time: group.time,
+        text: group.texts[0] as string,
+        translation: group.texts.slice(1).join(' '),
+      };
+    })
+    .sort((a, b) => a.time - b.time);
+}
+
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}

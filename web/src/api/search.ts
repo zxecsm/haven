@@ -1,0 +1,99 @@
+import { del, get, patch, post, put } from './http';
+import type {
+  BookmarkHistoryEntry,
+  SearchEngine,
+  SearchEngineListResult,
+  SearchHistoryEntry,
+} from '@/types/api';
+
+export interface SearchEngineInput {
+  name: string;
+  letter?: string;
+  color?: string;
+  url: string;
+  icon?: string;
+}
+
+export const searchApi = {
+  engines(): Promise<SearchEngineListResult> {
+    return get<SearchEngineListResult>('/search/engines');
+  },
+
+  createEngine(input: SearchEngineInput): Promise<SearchEngine> {
+    return post<SearchEngine>('/search/engines', { ...input });
+  },
+
+  updateEngine(id: string, input: Partial<SearchEngineInput>): Promise<SearchEngine> {
+    return patch<SearchEngine>(`/search/engines/${id}`, { ...input });
+  },
+
+  deleteEngine(id: string): Promise<void> {
+    return del(`/search/engines/${id}`);
+  },
+
+  setCurrentEngine(engineId: string): Promise<{ engineId: string }> {
+    return put<{ engineId: string }>('/search/current-engine', { engineId });
+  },
+
+  async uploadIcon(file: File): Promise<string> {
+    if (file.size > 512 * 1024) throw new Error('图标不能超过 512KB');
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result ?? '');
+        resolve(result.slice(result.indexOf(',') + 1));
+      };
+      reader.onerror = () => reject(new Error('读取图标失败'));
+      reader.readAsDataURL(file);
+    });
+
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    const fallbackMime: Record<string, string> = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      avif: 'image/avif',
+      svg: 'image/svg+xml',
+      ico: 'image/x-icon',
+    };
+    const result = await post<{ file: string }>('/search/icons', {
+      data,
+      mime: file.type || fallbackMime[ext] || 'image/png',
+    });
+    return result.file;
+  },
+
+  fetchIcon(url: string): Promise<{ file: string }> {
+    return post<{ file: string }>('/search/icons/fetch', { url });
+  },
+
+  iconUrl(file: string): string {
+    return `/api/search/icons/${file}`;
+  },
+
+  history(limit = 50): Promise<{ items: SearchHistoryEntry[] }> {
+    return get<{ items: SearchHistoryEntry[] }>('/search/history', { limit });
+  },
+
+  recordHistory(query: string, engineId: string): Promise<void> {
+    return post('/search/history', { query, engineId });
+  },
+
+  clearHistory(): Promise<void> {
+    return del('/search/history');
+  },
+
+  bookmarkHistory(limit = 8): Promise<{ items: BookmarkHistoryEntry[] }> {
+    return get<{ items: BookmarkHistoryEntry[] }>('/search/bookmark-history', { limit });
+  },
+
+  recordBookmarkOpen(bookmarkId: string): Promise<void> {
+    return post('/search/bookmark-history', { bookmarkId });
+  },
+
+  clearBookmarkHistory(): Promise<void> {
+    return del('/search/bookmark-history');
+  },
+};

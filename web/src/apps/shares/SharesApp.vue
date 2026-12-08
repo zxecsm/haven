@@ -1,0 +1,725 @@
+<script setup lang="ts">
+import { NButton, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
+import { onKeyStroke } from '@vueuse/core';
+import { useSafeDialog } from '@/composables/useSafeDialog';
+import { computed, onMounted, ref, watch } from 'vue';
+
+import IconBookmark from '~icons/lucide/bookmark';
+import IconCopy from '~icons/lucide/copy';
+import IconFile from '~icons/lucide/file';
+import IconFolder from '~icons/lucide/folder';
+import IconGlobe from '~icons/lucide/globe';
+import IconLink from '~icons/lucide/link';
+import IconLock from '~icons/lucide/lock';
+import IconMoreHorizontal from '~icons/lucide/more-horizontal';
+import IconNotebookPen from '~icons/lucide/notebook-pen';
+import IconRefresh from '~icons/lucide/refresh-cw';
+import IconShare2 from '~icons/lucide/share-2';
+
+import { sharesApi } from '@/api/shares';
+import CatEmpty from '@/components/CatEmpty.vue';
+import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import ListSkeleton from '@/components/ListSkeleton.vue';
+import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
+import Pager from '@/components/Pager.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import TopProgress from '@/components/TopProgress.vue';
+import type { ShareItem, ShareKind } from '@/types/api';
+import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { writeClipboardText } from '@/utils/clipboard';
+import { useRealtimeStore } from '@/stores/realtime';
+
+import ShareEditDialog from './ShareEditDialog.vue';
+
+const BATCH_LIMIT = 200;
+
+const message = useMessage();
+const dialog = useSafeDialog();
+const realtime = useRealtimeStore();
+
+const items = ref<ShareItem[]>([]);
+const loading = ref(true);
+const initialLoading = computed(() => loading.value && items.value.length === 0);
+const refreshing = computed(() => loading.value && items.value.length > 0);
+const error = ref('');
+const filter = ref<'all' | ShareKind>('all');
+const page = ref(1);
+const pageSize = ref(20);
+const total = ref(0);
+const monthly = ref({ used: 0, limit: 0 });
+
+const selectedIds = ref<Set<string>>(new Set());
+const selectionAnchor = ref<string | null>(null);
+const selecting = ref(false);
+const editOpen = ref(false);
+const editTarget = ref<ShareItem | null>(null);
+
+const filterOptions: Array<{ key: 'all' | ShareKind; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'note', label: '笔记' },
+  { key: 'notebook', label: '笔记分类' },
+  { key: 'bookmark_group', label: '书签分组' },
+  { key: 'playlist', label: '歌单' },
+  { key: 'file', label: '文件' },
+];
+
+const rowActionOptions: DropdownOption[] = [
+  { label: '打开分享页', key: 'open' },
+  { label: '编辑分享', key: 'edit' },
+  dividerOption('divider-danger'),
+  dangerOption('取消分享', 'revoke'),
+];
+
+const pageIds = computed(() => items.value.map((item) => item.id));
+const selectedCount = computed(() => selectedIds.value.size);
+const allSelected = computed(
+  () => pageIds.value.length > 0 && pageIds.value.every((id) => selectedIds.value.has(id)),
+);
+
+const quotaText = computed(() => {
+  if (monthly.value.limit <= 0) return `本月已分享 ${monthly.value.used} 条`;
+  return `本月 ${monthly.value.used} / ${monthly.value.limit} 条`;
+});
+
+function kindLabel(kind: ShareKind): string {
+  switch (kind) {
+    case 'note':
+      return '笔记';
+    case 'notebook':
+      return '笔记分类';
+    case 'bookmark_group':
+      return '书签分组';
+    case 'playlist':
+      return '歌单';
+    case 'dir':
+      return '文件夹';
+    default:
+      return '文件';
+  }
+}
+
+function kindIcon(kind: ShareKind) {
+  switch (kind) {
+    case 'note':
+      return IconNotebookPen;
+    case 'notebook':
+      return IconFolder;
+    case 'bookmark_group':
+      return IconBookmark;
+    case 'playlist':
+      return IconGlobe;
+    case 'dir':
+      return IconFolder;
+    default:
+      return IconFile;
+  }
+}
+
+function formatDate(ms: number | null): string {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function expiry(item: ShareItem): string {
+  if (!item.expiresAt) return '永久有效';
+  return item.expiresAt <= Date.now() ? '已过期' : `至 ${formatDate(item.expiresAt)}`;
+}
+
+async function load(): Promise<void> {
+  loading.value = true;
+  error.value = '';
+  try {
+    const result = await sharesApi.list({
+      kind: filter.value === 'all' ? undefined : filter.value,
+      page: page.value,
+      pageSize: pageSize.value,
+    });
+    items.value = result.items;
+    total.value = result.total;
+    monthly.value = result.monthly;
+    selectedIds.value = new Set();
+    selectionAnchor.value = null;
+
+    const pages = Math.max(1, Math.ceil(result.total / result.pageSize));
+    if (page.value > pages) {
+      page.value = pages;
+      await load();
+    }
+  } catch (err) {
+    error.value = (err as Error).message;
+  } finally {
+    loading.value = false;
+  }
+}
+
+function chooseFilter(key: 'all' | ShareKind): void {
+  if (filter.value === key) return;
+  filter.value = key;
+  page.value = 1;
+  void load();
+}
+
+function changePage(next: number): void {
+  page.value = next;
+  void load();
+}
+
+function changePageSize(size: number): void {
+  pageSize.value = size;
+  page.value = 1;
+  void load();
+}
+
+function toggleSelected(id: string): void {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    if (next.size >= BATCH_LIMIT) {
+      message.warning(`一次最多选择 ${BATCH_LIMIT} 条分享`);
+      return;
+    }
+    next.add(id);
+  }
+  selectedIds.value = next;
+  selectionAnchor.value = id;
+}
+
+function selectRange(id: string): void {
+  const list = pageIds.value;
+  const to = list.indexOf(id);
+  if (to < 0) return;
+  const anchor = selectionAnchor.value;
+  const from = anchor ? list.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedIds.value = new Set([id]);
+    selectionAnchor.value = id;
+    return;
+  }
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  const range = list.slice(start, end + 1);
+  selectedIds.value = new Set(range.slice(0, BATCH_LIMIT));
+  selectionAnchor.value = id;
+  if (range.length > BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 条分享`);
+  }
+}
+
+function onPick(item: ShareItem, event: MouseEvent): void {
+  event.preventDefault();
+  if (event.shiftKey) selectRange(item.id);
+  else toggleSelected(item.id);
+}
+
+function onRowClick(item: ShareItem, event: MouseEvent): void {
+  if (!selecting.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('button, a, input, label, .actions')) return;
+  event.preventDefault();
+  if (event.shiftKey) selectRange(item.id);
+  else toggleSelected(item.id);
+}
+
+function toggleAll(): void {
+  if (allSelected.value) {
+    clearSelection();
+    return;
+  }
+  selectedIds.value = new Set(pageIds.value.slice(0, BATCH_LIMIT));
+  selectionAnchor.value = pageIds.value[0] ?? null;
+}
+
+function clearSelection(): void {
+  selectedIds.value = new Set();
+  selectionAnchor.value = null;
+}
+
+function toggleSelectMode(): void {
+  selecting.value = !selecting.value;
+  if (!selecting.value) clearSelection();
+}
+
+function exitSelectMode(): void {
+  if (!selecting.value) return;
+  clearSelection();
+  selecting.value = false;
+}
+
+onKeyStroke('Escape', () => {
+  if (selecting.value) exitSelectMode();
+});
+
+async function copy(item: ShareItem): Promise<void> {
+  await writeClipboardText(`${location.origin}${item.url}`);
+  message.success('分享链接已复制');
+}
+
+async function copyDirect(item: ShareItem): Promise<void> {
+  if (item.kind !== 'file' || item.hasPassword) return;
+  await writeClipboardText(`${location.origin}/api/public/shares/${item.token}/download`);
+  message.success('文件直链已复制');
+}
+
+function open(item: ShareItem): void {
+  window.open(item.url, '_blank', 'noopener,noreferrer');
+}
+
+function edit(item: ShareItem): void {
+  editTarget.value = item;
+  editOpen.value = true;
+}
+
+function onRowAction(item: ShareItem, key: string | number): void {
+  if (key === 'open') open(item);
+  else if (key === 'edit') edit(item);
+  else if (key === 'revoke') revoke(item);
+}
+
+function revoke(item: ShareItem): void {
+  dialog.warning({
+    title: '取消分享',
+    content: `确定取消「${item.title}」的分享链接吗？取消后链接立即失效。`,
+    positiveText: '取消分享',
+    negativeText: '保留',
+    onPositiveClick: async () => {
+      try {
+        await sharesApi.revoke(item.id);
+        message.success('分享已取消');
+        await load();
+      } catch (err) {
+        message.error((err as Error).message);
+      }
+    },
+  });
+}
+
+function revokeSelected(): void {
+  const ids = [...selectedIds.value];
+  if (ids.length === 0) return;
+  dialog.warning({
+    title: '批量取消分享',
+    content: `确定取消选中的 ${ids.length} 条分享吗？取消后链接立即失效。`,
+    positiveText: '全部取消',
+    negativeText: '保留',
+    onPositiveClick: async () => {
+      try {
+        const result = await sharesApi.revokeMany(ids);
+        message.success(`已取消 ${result.revoked} 条分享`);
+        await load();
+      } catch (err) {
+        message.error((err as Error).message);
+      }
+    },
+  });
+}
+
+function onSaved(): void {
+  void load();
+}
+
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (event?.topic === 'shares') void load();
+  },
+);
+
+onMounted(() => void load());
+</script>
+
+<template>
+  <div class="shares-app">
+    <TopProgress :active="refreshing" />
+    <header class="head">
+      <div class="title">
+        <IconShare2 />
+        <span>分享</span>
+        <span class="quota">{{ quotaText }}</span>
+      </div>
+      <div class="filters">
+        <button
+          v-for="option in filterOptions"
+          :key="option.key"
+          class="filter"
+          :class="{ active: filter === option.key }"
+          @click="chooseFilter(option.key)"
+        >
+          {{ option.label }}
+        </button>
+      </div>
+      <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
+      <NButton
+        quaternary
+        size="small"
+        class="refresh h-icon-btn"
+        title="刷新"
+        aria-label="刷新"
+        @click="load"
+      >
+        <template #icon><IconRefresh /></template>
+      </NButton>
+    </header>
+
+    <SelectionBar
+      v-if="selectedCount > 0"
+      :count="selectedCount"
+      unit="条"
+      :all-selected="allSelected"
+      @toggle-all="toggleAll"
+      @clear="exitSelectMode"
+    >
+      <NButton size="tiny" type="error" ghost @click="revokeSelected">取消分享</NButton>
+    </SelectionBar>
+
+    <ListSkeleton v-if="initialLoading" variant="list" :count="8" />
+    <p v-else-if="error" class="hint error">{{ error }}</p>
+    <CatEmpty
+      v-else-if="items.length === 0"
+      :text="filter === 'all' ? '还没有分享，猫帮你看着' : '这个分类还没有分享'"
+      hint="可以在笔记、书签分组、歌单或文件管理器里创建"
+    />
+
+    <template v-else>
+      <div class="list">
+        <article
+          v-for="item in items"
+          :key="item.id"
+          class="row"
+          :class="{ selected: selectedIds.has(item.id) }"
+          @click="onRowClick(item, $event)"
+        >
+          <SelectionCheck
+            v-if="selecting"
+            class="pick"
+            :checked="selectedIds.has(item.id)"
+            :label="`选择 ${item.title}`"
+            @pick="onPick(item, $event)"
+          />
+          <span class="kind-icon"><component :is="kindIcon(item.kind)" /></span>
+          <div class="body">
+            <div class="line">
+              <span class="name">{{ item.title }}</span>
+              <span class="kind">{{ kindLabel(item.kind) }}</span>
+              <span v-if="item.hasPassword" class="badge"><IconLock /> 密码</span>
+            </div>
+            <div class="meta">
+              <span>{{ expiry(item) }}</span>
+              <span>创建于 {{ formatDate(item.createdAt) }}</span>
+              <span>{{ item.views }} 次访问</span>
+              <span v-if="item.kind === 'file' || item.kind === 'dir'">
+                {{ item.downloads }} 次下载
+              </span>
+            </div>
+          </div>
+          <div class="actions" @click.stop>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="tiny"
+              title="复制链接"
+              aria-label="复制链接"
+              @click="copy(item)"
+            >
+              <template #icon><IconCopy /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              v-if="item.kind === 'file' && !item.hasPassword"
+              quaternary
+              size="tiny"
+              title="复制文件直链"
+              aria-label="复制文件直链"
+              @click="copyDirect(item)"
+            >
+              <template #icon><IconLink /></template>
+            </NButton>
+            <NDropdown
+              trigger="click"
+              size="small"
+              placement="bottom-end"
+              :options="rowActionOptions"
+              @select="(key) => onRowAction(item, key)"
+            >
+              <NButton class="h-icon-btn" quaternary size="tiny" title="更多" aria-label="更多">
+                <template #icon><IconMoreHorizontal /></template>
+              </NButton>
+            </NDropdown>
+          </div>
+        </article>
+      </div>
+
+      <Pager
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        :sizes="[20, 50, 100]"
+        unit="条"
+        @update:page="changePage"
+        @update:page-size="changePageSize"
+      />
+    </template>
+
+    <ShareEditDialog v-model:show="editOpen" :share="editTarget" @saved="onSaved" />
+  </div>
+</template>
+
+<style scoped>
+.shares-app {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.125rem 1.25rem;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.title {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.title svg {
+  color: var(--h-primary);
+}
+
+.quota {
+  padding: 0.0625rem 0.375rem;
+  margin-left: 0.25rem;
+  font-size: 0.625rem;
+  font-weight: 500;
+  color: var(--h-text-dim);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 999px;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.1875rem;
+  margin-left: auto;
+  overflow-x: auto;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.filter {
+  flex-shrink: 0;
+  height: 1.625rem;
+  padding: 0 0.5625rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.filter:hover {
+  color: var(--h-text);
+}
+
+.filter.active {
+  color: var(--h-text-strong);
+  background: var(--h-surface);
+}
+
+.refresh {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.4375rem;
+}
+
+.refresh:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.row {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  padding: 0.625rem 0.75rem;
+  cursor: default;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.625rem;
+}
+
+.row.selected {
+  border-color: var(--h-primary);
+  box-shadow: 0 0 0 1px var(--h-primary-border);
+}
+
+.pick {
+  flex: none;
+}
+
+.kind-icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 0.5rem;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.line {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.name {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kind {
+  flex: none;
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface);
+  border-radius: 0.25rem;
+}
+
+.badge {
+  display: inline-flex;
+  flex: none;
+  gap: 0.125rem;
+  align-items: center;
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.5625rem;
+  color: var(--h-warning);
+  background: color-mix(in oklab, var(--h-warning) 14%, transparent);
+  border-radius: 0.25rem;
+}
+
+.badge svg {
+  width: 0.625rem;
+  height: 0.625rem;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  gap: 0.25rem;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.row:hover .actions {
+  opacity: 1;
+}
+
+.actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.actions button:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.hint {
+  padding: 2rem 1rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.hint.error {
+  color: var(--h-danger);
+}
+
+@media (max-width: 520px) {
+  .filters {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .refresh {
+    margin-left: auto;
+  }
+
+  .kind-icon {
+    display: none;
+  }
+}
+
+@media (hover: none) {
+  .actions {
+    opacity: 1;
+  }
+}
+</style>

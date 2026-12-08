@@ -1,0 +1,293 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { Express } from 'express';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const PASSWORD = 'ssh-extra-pass-123';
+let app: Express;
+let dataDir: string;
+let agent: ReturnType<typeof request.agent>;
+
+beforeAll(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'haven-ssh-extra-'));
+
+  process.env.NODE_ENV = 'test';
+  process.env.HAVEN_DATA_DIR = dataDir;
+  process.env.HAVEN_ADMIN_PASSWORD = PASSWORD;
+  process.env.LOG_LEVEL = 'silent';
+
+  const { createApp } = await import('../src/app.js');
+  app = await createApp();
+  agent = request.agent(app);
+  await agent.post('/api/auth/login').send({ username: 'admin', password: PASSWORD });
+  await agent.put('/api/admin/config').send({ allowRegister: true }).expect(200);
+});
+
+afterAll(async () => {
+  const { closeDatabase } = await import('../src/db/client.js');
+  closeDatabase();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe('SSH 快捷命令与历史', () => {
+  it('创建分组和命令、排序、移动、删除', async () => {
+    let list = await agent.get('/api/ssh/quick');
+    expect(list.status).toBe(200);
+    expect(list.body.groups).toHaveLength(0);
+
+    const groupA = await agent.post('/api/ssh/quick/groups').send({ title: '运维' });
+    expect(groupA.status).toBe(201);
+    const groupAId = groupA.body.id as string;
+
+    const groupB = await agent.post('/api/ssh/quick/groups').send({ title: '测试' });
+    expect(groupB.status).toBe(201);
+    const groupBId = groupB.body.id as string;
+
+    const command = await agent
+      .post('/api/ssh/quick/commands')
+      .send({ groupId: groupAId, title: '看负载', command: 'uptime', enter: true });
+    expect(command.status).toBe(201);
+    expect(command.body.enter).toBe(true);
+
+    list = await agent.get('/api/ssh/quick');
+    const target = list.body.groups.find((item: { id: string }) => item.id === groupAId);
+    expect(target.commands).toHaveLength(1);
+    expect(target.commands[0].title).toBe('看负载');
+
+    await agent
+      .patch(`/api/ssh/quick/commands/${command.body.id}`)
+      .send({ title: '负载', command: 'uptime -p' })
+      .expect(200);
+
+    await agent
+      .post(`/api/ssh/quick/commands/${command.body.id}/move`)
+      .send({ groupId: groupBId })
+      .expect(200);
+
+    list = await agent.get('/api/ssh/quick');
+    const moved = list.body.groups.find((item: { id: string }) => item.id === groupBId);
+    expect(moved.commands).toHaveLength(1);
+    expect(moved.commands[0].command).toBe('uptime -p');
+
+    await agent.delete(`/api/ssh/quick/groups/${groupAId}`).expect(204);
+
+    list = await agent.get('/api/ssh/quick');
+    expect(list.body.groups.some((item: { id: string }) => item.id === groupAId)).toBe(false);
+  });
+
+  it('批量移动、排序和删除快捷命令', async () => {
+    const groupA = await agent.post('/api/ssh/quick/groups').send({ title: '批量甲' });
+    const groupB = await agent.post('/api/ssh/quick/groups').send({ title: '批量乙' });
+    const groupC = await agent.post('/api/ssh/quick/groups').send({ title: '批量丙' });
+    const a = groupA.body.id as string;
+    const b = groupB.body.id as string;
+    const c = groupC.body.id as string;
+
+    await agent
+      .post('/api/ssh/quick/groups/batch/position')
+      .send({ ids: [c], beforeId: a })
+      .expect(200);
+    let list = await agent.get('/api/ssh/quick');
+    let order = list.body.groups.map((group: { id: string }) => group.id);
+    expect(order.indexOf(c)).toBeLessThan(order.indexOf(a));
+
+    const first = await agent
+      .post('/api/ssh/quick/commands')
+      .send({ groupId: a, title: '命令一', command: 'echo one' });
+    const second = await agent
+      .post('/api/ssh/quick/commands')
+      .send({ groupId: a, title: '命令二', command: 'echo two' });
+    const ids = [first.body.id as string, second.body.id as string];
+
+    await agent.post('/api/ssh/quick/commands/batch/move').send({ ids, groupId: b }).expect(200);
+    list = await agent.get('/api/ssh/quick');
+    let target = list.body.groups.find((group: { id: string }) => group.id === b);
+    expect(target.commands).toHaveLength(2);
+
+    await agent
+      .post('/api/ssh/quick/commands/batch/position')
+      .send({ groupId: b, ids: [ids[1]], beforeId: ids[0] })
+      .expect(200);
+    list = await agent.get('/api/ssh/quick');
+    target = list.body.groups.find((group: { id: string }) => group.id === b);
+    expect(target.commands[0].id).toBe(ids[1]);
+
+    const removedCommands = await agent.post('/api/ssh/quick/commands/batch/delete').send({ ids });
+    expect(removedCommands.body).toEqual({ removed: 2 });
+
+    const removedGroups = await agent
+      .post('/api/ssh/quick/groups/batch/delete')
+      .send({ ids: [a, b, c] });
+    expect(removedGroups.body).toEqual({ removed: 3 });
+  });
+
+  it('限制分组嵌套深度', async () => {
+    let parentId: string | null = null;
+    const created: string[] = [];
+    for (let depth = 0; depth < 4; depth += 1) {
+      const result = await agent
+        .post('/api/ssh/groups')
+        .send({ name: `层级 ${depth + 1}`, parentId });
+      expect(result.status).toBe(201);
+      created.push(result.body.id as string);
+      parentId = result.body.id as string;
+    }
+
+    await agent.post('/api/ssh/groups').send({ name: '层级 5', parentId }).expect(400);
+
+    await agent.delete(`/api/ssh/groups/${created[0]}`).expect(204);
+  });
+
+  it('主机和分组批量排序、移动与删除', async () => {
+    const groupA = await agent.post('/api/ssh/groups').send({ name: '排序甲' });
+    const groupB = await agent.post('/api/ssh/groups').send({ name: '排序乙' });
+    const a = groupA.body.id as string;
+    const b = groupB.body.id as string;
+
+    const hostPayload = (title: string, groupId: string | null) => ({
+      title,
+      host: '127.0.0.1',
+      port: 22,
+      username: 'root',
+      authType: 'password',
+      password: 'secret',
+      groupId,
+    });
+
+    const first = await agent.post('/api/ssh/hosts').send(hostPayload('主机一', a));
+    const second = await agent.post('/api/ssh/hosts').send(hostPayload('主机二', a));
+    const firstId = first.body.id as string;
+    const secondId = second.body.id as string;
+
+    await agent
+      .post('/api/ssh/hosts/batch/position')
+      .send({ ids: [secondId], groupId: a, beforeId: firstId })
+      .expect(200);
+    let tree = await agent.get('/api/ssh/tree');
+    let groupAHosts = tree.body.hosts
+      .filter((host: { groupId: string | null }) => host.groupId === a)
+      .map((host: { id: string }) => host.id);
+    expect(groupAHosts[0]).toBe(secondId);
+
+    await agent
+      .post('/api/ssh/hosts/batch/position')
+      .send({ ids: [firstId, secondId], groupId: b })
+      .expect(200);
+    tree = await agent.get('/api/ssh/tree');
+    const groupBHosts = tree.body.hosts.filter(
+      (host: { groupId: string | null }) => host.groupId === b,
+    );
+    expect(groupBHosts).toHaveLength(2);
+
+    await agent
+      .post('/api/ssh/groups/batch/position')
+      .send({ ids: [b], parentId: a })
+      .expect(200);
+    tree = await agent.get('/api/ssh/tree');
+    expect(tree.body.groups.find((group: { id: string }) => group.id === b).parentId).toBe(a);
+
+    // 不能把父分组移动到自己的子分组
+    await agent
+      .post('/api/ssh/groups/batch/position')
+      .send({ ids: [a], parentId: b })
+      .expect(400);
+
+    const removedHosts = await agent
+      .post('/api/ssh/hosts/batch/delete')
+      .send({ ids: [firstId, secondId] });
+    expect(removedHosts.body).toEqual({ removed: 2 });
+
+    const removedGroups = await agent.post('/api/ssh/groups/batch/delete').send({ ids: [a] });
+    expect(removedGroups.body).toEqual({ removed: 1 });
+  });
+
+  it('导出并导入主机和快捷命令配置', async () => {
+    const source = request.agent(app);
+    await source
+      .post('/api/auth/register')
+      .send({ username: 'ssh_export_source', password: 'source-pass-123' })
+      .expect(201);
+
+    const group = await source.post('/api/ssh/groups').send({ name: '导出分组' });
+    const groupId = group.body.id as string;
+    await source
+      .post('/api/ssh/hosts')
+      .send({
+        title: '导出主机',
+        host: '127.0.0.1',
+        port: 2222,
+        username: 'demo',
+        authType: 'password',
+        password: 'secret-password',
+        groupId,
+      })
+      .expect(201);
+
+    const quickGroup = await source.post('/api/ssh/quick/groups').send({ title: '导出命令' });
+    const quickGroupId = quickGroup.body.id as string;
+    await source
+      .post('/api/ssh/quick/commands')
+      .send({ groupId: quickGroupId, title: '查看负载', command: 'uptime', enter: true })
+      .expect(201);
+
+    const exported = await source.get('/api/ssh/export').expect(200);
+    expect(exported.headers['content-disposition']).toContain('attachment');
+    expect(exported.body.format).toBe('haven-ssh');
+    expect(exported.body.version).toBe(1);
+    expect(exported.body.hosts.items).toHaveLength(1);
+    expect(exported.body.hosts.items[0].password).toBe('secret-password');
+    expect(exported.body.hosts.items[0].groupPath).toEqual(['导出分组']);
+    expect(exported.body.quickCommands.groups[0].commands[0].command).toBe('uptime');
+
+    const hostsOnly = await source.get('/api/ssh/export').query({ scope: 'hosts' }).expect(200);
+    expect(hostsOnly.body.hosts.items).toHaveLength(1);
+    expect(hostsOnly.body.quickCommands).toBeUndefined();
+    const quickOnly = await source.get('/api/ssh/export').query({ scope: 'quick' }).expect(200);
+    expect(quickOnly.body.quickCommands.groups).toHaveLength(1);
+    expect(quickOnly.body.hosts).toBeUndefined();
+
+    const target = request.agent(app);
+    await target
+      .post('/api/auth/register')
+      .send({ username: 'ssh_import_target', password: 'target-pass-123' })
+      .expect(201);
+    const imported = await target.post('/api/ssh/import').send(exported.body).expect(200);
+    expect(imported.body.hostsImported).toBe(1);
+    expect(imported.body.groupsCreated).toBe(1);
+    expect(imported.body.commandsImported).toBe(1);
+
+    const tree = await target.get('/api/ssh/tree').expect(200);
+    expect(tree.body.groups.some((item: { name: string }) => item.name === '导出分组')).toBe(true);
+    expect(tree.body.hosts[0].title).toBe('导出主机');
+    const quick = await target.get('/api/ssh/quick').expect(200);
+    expect(quick.body.groups[0].commands[0].command).toBe('uptime');
+
+    // 没有凭据的主机会被跳过
+    const noSecret = JSON.parse(JSON.stringify(exported.body)) as typeof exported.body;
+    delete noSecret.hosts.items[0].password;
+    const skipTarget = request.agent(app);
+    await skipTarget
+      .post('/api/auth/register')
+      .send({ username: 'ssh_import_skip', password: 'skip-pass-123' })
+      .expect(201);
+    const skipped = await skipTarget.post('/api/ssh/import').send(noSecret).expect(200);
+    expect(skipped.body.hostsImported).toBe(0);
+    expect(skipped.body.hostsSkipped).toBe(1);
+  });
+
+  it('历史命令去重并保留最新', async () => {
+    await agent.post('/api/ssh/history').send({ command: 'ls -la' }).expect(200);
+    let history = await agent.get('/api/ssh/history');
+    expect(history.body.items).toEqual(['ls -la']);
+
+    await agent.post('/api/ssh/history').send({ command: 'pwd' }).expect(200);
+    await agent.post('/api/ssh/history').send({ command: 'ls -la' }).expect(200);
+
+    history = await agent.get('/api/ssh/history');
+    expect(history.body.items[0]).toBe('ls -la');
+    expect(history.body.items).toHaveLength(2);
+  });
+});

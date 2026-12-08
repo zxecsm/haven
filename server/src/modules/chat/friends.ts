@@ -1,0 +1,422 @@
+import { transaction } from '../../db/client.js';
+import { chatRepo } from '../../db/repos/chat.repo.js';
+import {
+  friendRepo,
+  type FriendRequestRow,
+  type FriendRequestStatus,
+} from '../../db/repos/friend.repo.js';
+import { userRepo } from '../../db/repos/user.repo.js';
+import { onlineUserIds, publishToUser } from '../../realtime/hub.js';
+import { AppError } from '../../utils/errors.js';
+import { ulid } from '../../utils/id.js';
+import { nowMs } from '../../utils/time.js';
+import { libraryService } from '../library/service.js';
+import { notificationService } from '../notifications/service.js';
+import { avatarUrl, type UserRow } from '../user/types.js';
+
+export type FriendRelation = 'friend' | 'pending_out' | 'pending_in' | 'none';
+
+/** 好友数量上限（和产品约定一致） */
+export const MAX_FRIENDS = 5000;
+
+export interface FriendUser {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  online: boolean;
+}
+
+export interface FriendRequestPublic {
+  id: string;
+  user: FriendUser;
+  createdAt: number;
+}
+
+function toFriendUser(row: UserRow, online: Set<string>): FriendUser {
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name || row.username,
+    avatar: avatarUrl(row),
+    // 隐身用户对别人显示离线
+    online: online.has(row.id) && row.stealth !== 1,
+  };
+}
+
+function toRequest(row: FriendRequestRow, user: UserRow, online: Set<string>): FriendRequestPublic {
+  return {
+    id: row.id,
+    user: toFriendUser(user, online),
+    createdAt: row.created_at,
+  };
+}
+
+function requireActiveUser(id: string, message: string): UserRow {
+  const user = userRepo.findById(id);
+  if (!user || user.status !== 'active') throw AppError.notFound(message);
+  return user;
+}
+
+function updateStatus(id: string, status: FriendRequestStatus): void {
+  friendRepo.updateRequestStatus(id, status, nowMs());
+}
+
+export const friendService = {
+  search(userId: string, query: string, cursor?: string) {
+    const online = new Set(onlineUserIds());
+    const keyword = query.trim();
+    // 空关键词不搜全网用户；搜索只返回还没成为好友的人
+    if (!keyword) return { items: [], nextCursor: null as string | null };
+
+    const rows = userRepo.searchNonFriends(userId, keyword, 101, cursor);
+    const hasMore = rows.length > 100;
+    const page = rows.slice(0, 100);
+    const ids = page.map((user) => user.id);
+
+    const pendingMap = new Map<string, FriendRequestRow>();
+    for (const request of friendRepo.pendingAmong(userId, ids)) {
+      const peerId = request.from_id === userId ? request.to_id : request.from_id;
+      if (!pendingMap.has(peerId)) pendingMap.set(peerId, request);
+    }
+
+    const items = page.map((user) => {
+      let relation: FriendRelation = 'none';
+      let requestId: string | null = null;
+
+      const pending = pendingMap.get(user.id);
+      if (pending) {
+        relation = pending.from_id === userId ? 'pending_out' : 'pending_in';
+        requestId = pending.id;
+      }
+
+      return { ...toFriendUser(user, online), relation, requestId };
+    });
+
+    const last = page[page.length - 1];
+    return { items, nextCursor: hasMore && last ? last.username : null };
+  },
+
+  listRequests(userId: string): {
+    incoming: FriendRequestPublic[];
+    outgoing: FriendRequestPublic[];
+  } {
+    const online = new Set(onlineUserIds());
+
+    const incoming = friendRepo
+      .listIncoming(userId)
+      .map((request) => {
+        const user = userRepo.findById(request.from_id);
+        return user && user.status === 'active' ? toRequest(request, user, online) : null;
+      })
+      .filter((item): item is FriendRequestPublic => item !== null);
+
+    const outgoing = friendRepo
+      .listOutgoing(userId)
+      .map((request) => {
+        const user = userRepo.findById(request.to_id);
+        return user && user.status === 'active' ? toRequest(request, user, online) : null;
+      })
+      .filter((item): item is FriendRequestPublic => item !== null);
+
+    return { incoming, outgoing };
+  },
+
+  sendRequest(userId: string, targetId: string) {
+    if (targetId === userId) throw AppError.badRequest('不能添加自己为朋友');
+    if (friendRepo.countFriends(userId) >= MAX_FRIENDS) {
+      throw AppError.badRequest(`好友数量已达上限（${MAX_FRIENDS}）`);
+    }
+
+    requireActiveUser(targetId, '用户不存在');
+    if (friendRepo.isFriend(userId, targetId)) {
+      throw AppError.conflict('你们已经是朋友了');
+    }
+
+    const pending = friendRepo.findPendingBetween(userId, targetId);
+    if (pending) {
+      if (pending.from_id === userId) {
+        throw AppError.conflict('好友申请已发送，等待对方确认');
+      }
+      // 对方已经申请过：这次点击“添加”相当于直接同意
+      const result = this.accept(userId, pending.id);
+      return { accepted: true, request: null, friend: result.friend };
+    }
+
+    const row = friendRepo.createRequest({
+      id: ulid(),
+      fromId: userId,
+      toId: targetId,
+      now: nowMs(),
+    });
+
+    const sender = requireActiveUser(userId, '用户不存在');
+    const online = new Set(onlineUserIds());
+    const senderPublic = toFriendUser(sender, online);
+    const request = toRequest(row, sender, online);
+
+    notificationService.push({
+      userId: targetId,
+      kind: 'friend',
+      title: `${senderPublic.displayName} 请求添加你为朋友`,
+      body: '打开聊天，在「新的朋友」里确认是否同意',
+      app: 'chat',
+      payload: { tab: 'requests', avatar: senderPublic.avatar },
+      dedupeKey: `friend-request:${sender.id}`,
+      refType: 'friend',
+      refId: sender.id,
+    });
+    publishToUser(targetId, 'chat', { kind: 'friend-request', request });
+
+    return { accepted: false, request, friend: null };
+  },
+
+  accept(userId: string, requestId: string) {
+    const request = friendRepo.findRequestById(requestId);
+    if (!request || request.to_id !== userId || request.status !== 'pending') {
+      throw AppError.notFound('好友申请不存在或已处理');
+    }
+
+    const requester = requireActiveUser(request.from_id, '申请人不存在');
+    const me = requireActiveUser(userId, '用户不存在');
+
+    if (
+      friendRepo.countFriends(userId) >= MAX_FRIENDS ||
+      friendRepo.countFriends(requester.id) >= MAX_FRIENDS
+    ) {
+      throw AppError.badRequest(`好友数量已达上限（${MAX_FRIENDS}）`);
+    }
+
+    transaction(() => {
+      const now = nowMs();
+      updateStatus(request.id, 'accepted');
+      friendRepo.addFriend(userId, requester.id, now);
+      friendRepo.addFriend(requester.id, userId, now);
+      friendRepo.closePendingBetween(userId, requester.id, now);
+      // 没聊过天也要有会话记录，才能出现在联系人分页里
+      chatRepo.ensureThread(userId, requester.id, now);
+      chatRepo.ensureThread(requester.id, userId, now);
+    });
+
+    const online = new Set(onlineUserIds());
+    notificationService.markRef(userId, 'friend', requester.id);
+    notificationService.push({
+      userId: requester.id,
+      kind: 'friend',
+      title: `${me.display_name || me.username} 已同意你的好友申请`,
+      body: '你们现在可以聊天了',
+      app: 'chat',
+      payload: { peerId: me.id, avatar: avatarUrl(me) },
+      dedupeKey: `friend-accepted:${me.id}`,
+      refType: 'friend',
+      refId: me.id,
+    });
+    publishToUser(requester.id, 'chat', {
+      kind: 'friend-accepted',
+      friend: toFriendUser(me, online),
+    });
+    publishToUser(userId, 'chat', {
+      kind: 'friend-accepted',
+      friend: toFriendUser(requester, online),
+    });
+
+    return { friend: toFriendUser(requester, online) };
+  },
+
+  reject(userId: string, requestId: string) {
+    const request = friendRepo.findRequestById(requestId);
+    if (!request || request.to_id !== userId || request.status !== 'pending') {
+      throw AppError.notFound('好友申请不存在或已处理');
+    }
+
+    updateStatus(request.id, 'rejected');
+    const me = requireActiveUser(userId, '用户不存在');
+    notificationService.markRef(userId, 'friend', request.from_id);
+    notificationService.push({
+      userId: request.from_id,
+      kind: 'friend',
+      title: `${me.display_name || me.username} 拒绝了你的好友申请`,
+      body: '',
+      app: 'chat',
+      payload: { tab: 'requests', avatar: avatarUrl(me) },
+      dedupeKey: `friend-rejected:${me.id}`,
+      refType: 'friend',
+      refId: me.id,
+    });
+    publishToUser(request.from_id, 'chat', {
+      kind: 'friend-request-rejected',
+      requestId: request.id,
+    });
+
+    return { rejected: true };
+  },
+
+  cancel(userId: string, requestId: string) {
+    const request = friendRepo.findRequestById(requestId);
+    if (!request || request.from_id !== userId || request.status !== 'pending') {
+      throw AppError.notFound('好友申请不存在或已处理');
+    }
+
+    updateStatus(request.id, 'cancelled');
+    const sender = requireActiveUser(userId, '用户不存在');
+    notificationService.markRef(request.to_id, 'friend', sender.id);
+    notificationService.push({
+      userId: request.to_id,
+      kind: 'friend',
+      title: `${sender.display_name || sender.username} 撤回了好友申请`,
+      body: '',
+      app: 'chat',
+      payload: { tab: 'requests', avatar: avatarUrl(sender) },
+      dedupeKey: `friend-cancelled:${sender.id}`,
+      refType: 'friend',
+      refId: sender.id,
+    });
+    publishToUser(request.to_id, 'chat', {
+      kind: 'friend-request-cancelled',
+      requestId: request.id,
+    });
+
+    return { cancelled: true };
+  },
+
+  setRemark(userId: string, friendId: string, remark: string) {
+    if (!friendRepo.isFriend(userId, friendId)) {
+      throw AppError.notFound('你们还不是朋友');
+    }
+
+    const value = remark.trim().slice(0, 32);
+    friendRepo.updateRemark(userId, friendId, value);
+    publishToUser(userId, 'chat', { kind: 'friend-remark', friendId, remark: value });
+
+    return { friendId, remark: value };
+  },
+
+  setMuted(userId: string, friendId: string, muted: boolean) {
+    if (!friendRepo.isFriend(userId, friendId)) {
+      throw AppError.notFound('你们还不是朋友');
+    }
+
+    friendRepo.setMuted(userId, friendId, muted);
+    publishToUser(userId, 'chat', { kind: 'friend-muted', friendId, muted });
+
+    return { friendId, muted };
+  },
+
+  /** 批量开启 / 关闭勿扰，最多 200 个好友 */
+  setMutedMany(userId: string, friendIds: string[], muted: boolean) {
+    const ids = friendRepo.friendIdsAmong(userId, [...new Set(friendIds)]);
+    transaction(() => {
+      for (const friendId of ids) friendRepo.setMuted(userId, friendId, muted);
+    });
+    if (ids.length > 0) {
+      publishToUser(userId, 'chat', { kind: 'friend-muted', friendIds: ids, muted });
+    }
+    return { updated: ids.length, muted };
+  },
+
+  async remove(userId: string, friendId: string) {
+    if (!friendRepo.isFriend(userId, friendId)) {
+      throw AppError.notFound('你们还不是朋友');
+    }
+
+    const attachments = chatRepo.fileContentsBetween(userId, friendId);
+    const myRemark = friendRepo.getRemark(friendId, userId);
+
+    transaction(() => {
+      friendRepo.removeFriend(userId, friendId);
+      friendRepo.removeFriend(friendId, userId);
+      friendRepo.closePendingBetween(userId, friendId, nowMs());
+      chatRepo.deleteBetween(userId, friendId);
+      chatRepo.deleteDraftBetween(userId, friendId);
+      chatRepo.removeThreadsBetween(userId, friendId);
+    });
+
+    // 聊天记录清空后，仅清理不再被任何消息引用的聊天附件
+    await Promise.all(
+      attachments.map(async (key) => {
+        if (!libraryService.isBlobHash(key)) return;
+        if (chatRepo.countByContent(key) > 0) return;
+        await libraryService.removeRef('chat', key).catch(() => undefined);
+      }),
+    );
+
+    publishToUser(userId, 'chat', { kind: 'friend-removed', friendId });
+    publishToUser(friendId, 'chat', { kind: 'friend-removed', friendId: userId });
+
+    const me = userRepo.findById(userId);
+    if (me) {
+      notificationService.push({
+        userId: friendId,
+        kind: 'friend',
+        title: `${myRemark || me.display_name || me.username} 已将你从好友中删除`,
+        body: '好友关系和聊天记录已清空',
+        app: '',
+        payload: { avatar: avatarUrl(me) },
+        dedupeKey: `friend-removed:${me.id}`,
+        refType: 'friend',
+        refId: me.id,
+      });
+    }
+
+    return { removed: true };
+  },
+
+  /** 批量删除好友：逐个复用单删逻辑，自动跳过不存在的关系 */
+  async removeMany(userId: string, friendIds: string[]) {
+    const ids = [...new Set(friendIds)].filter((id) => id !== userId);
+    if (ids.length === 0) return { removed: 0 };
+
+    const existing = friendRepo.friendIdsAmong(userId, ids);
+    if (existing.length === 0) return { removed: 0 };
+
+    const attachments = new Set<string>();
+    const remarks = new Map<string, string>();
+    for (const friendId of existing) {
+      for (const key of chatRepo.fileContentsBetween(userId, friendId)) attachments.add(key);
+      remarks.set(friendId, friendRepo.getRemark(friendId, userId));
+    }
+
+    const now = nowMs();
+    transaction(() => {
+      for (const friendId of existing) {
+        friendRepo.removeFriend(userId, friendId);
+        friendRepo.removeFriend(friendId, userId);
+        friendRepo.closePendingBetween(userId, friendId, now);
+        chatRepo.deleteBetween(userId, friendId);
+        chatRepo.deleteDraftBetween(userId, friendId);
+        chatRepo.removeThreadsBetween(userId, friendId);
+      }
+    });
+
+    // 批量删除后统一清理一次附件，避免每个好友都单独开事务和扫文件库
+    await Promise.all(
+      [...attachments].map(async (key) => {
+        if (!libraryService.isBlobHash(key)) return;
+        if (chatRepo.countByContent(key) > 0) return;
+        await libraryService.removeRef('chat', key).catch(() => undefined);
+      }),
+    );
+
+    const me = userRepo.findById(userId);
+    for (const friendId of existing) {
+      publishToUser(friendId, 'chat', { kind: 'friend-removed', friendId: userId });
+      if (!me) continue;
+      const myRemark = remarks.get(friendId) ?? '';
+      notificationService.push({
+        userId: friendId,
+        kind: 'friend',
+        title: `${myRemark || me.display_name || me.username} 已将你从好友中删除`,
+        body: '好友关系和聊天记录已清空',
+        app: '',
+        payload: { avatar: avatarUrl(me) },
+        dedupeKey: `friend-removed:${me.id}`,
+        refType: 'friend',
+        refId: me.id,
+      });
+    }
+
+    // 删除方只收一条批量事件，避免 200 条事件各刷新一次好友申请
+    publishToUser(userId, 'chat', { kind: 'friend-removed', friendIds: existing });
+    return { removed: existing.length };
+  },
+};

@@ -1,0 +1,183 @@
+import { createServer } from 'node:http';
+import { networkInterfaces } from 'node:os';
+
+import { createApp } from './app.js';
+import { purgeExpiredSessions } from './auth/session.js';
+import { getConfig } from './config/index.js';
+import { env } from './config/env.js';
+import { closeDatabase } from './db/client.js';
+import { cleanupLogs } from './modules/admin/logs.service.js';
+import { startMetricsSampler, stopMetricsSampler } from './modules/admin/metrics.js';
+import { startResourceSampler, stopResourceSampler } from './modules/admin/resources.js';
+import { cleanupLibraryTrash } from './modules/library/service.js';
+import { cleanupAllStaleUploads } from './modules/uploads/service.js';
+import { initPresenceNotifications } from './modules/presence/service.js';
+import { initReminderScheduler, stopReminderScheduler } from './modules/reminders/scheduler.js';
+import { closeAllSftpSessions } from './modules/ssh/sftp.js';
+import { cleanupRevokedShares } from './modules/shares/service.js';
+import { attachRealtime, closeRealtime, onlineCount } from './realtime/hub.js';
+import { attachTerminal, closeTerminal } from './realtime/terminal.js';
+import { registerRestartHandler } from './runtime/restart.js';
+import { buildStartupSummary } from './utils/console.js';
+import { logger } from './utils/logger.js';
+
+logger.level = getConfig().runtime.logLevel;
+
+const app = await createApp();
+
+const server = createServer(app);
+attachRealtime(server);
+attachTerminal(server);
+initPresenceNotifications();
+initReminderScheduler();
+startMetricsSampler();
+startResourceSampler();
+cleanupLogs();
+
+// 每小时清理一次过期会话，避免 session 表无限增长
+const sessionCleanup = setInterval(
+  () => {
+    const removed = purgeExpiredSessions();
+    if (removed > 0) logger.info({ removed }, '已清理过期会话');
+  },
+  60 * 60 * 1000,
+);
+sessionCleanup.unref();
+
+// 日志每天清理一次，保留 14 天
+const logCleanup = setInterval(
+  () => {
+    try {
+      cleanupLogs();
+    } catch (error) {
+      logger.warn({ err: error }, '清理日志失败');
+    }
+  },
+  24 * 60 * 60 * 1000,
+);
+logCleanup.unref();
+
+void cleanupLibraryTrash().catch((error) => {
+  logger.warn({ err: error }, '清理文件库临时目录失败');
+});
+const libraryTrashCleanup = setInterval(
+  () => {
+    void cleanupLibraryTrash().catch((error) => {
+      logger.warn({ err: error }, '清理文件库临时目录失败');
+    });
+  },
+  24 * 60 * 60 * 1000,
+);
+libraryTrashCleanup.unref();
+
+/** 删除上月及更早的已撤销分享，避免 share 表无限增长 */
+function cleanupRevokedShareRows(): void {
+  try {
+    const removed = cleanupRevokedShares();
+    if (removed > 0) logger.info({ removed }, '已清理历史撤销分享');
+  } catch (error) {
+    logger.warn({ err: error }, '清理历史撤销分享失败');
+  }
+}
+
+cleanupRevokedShareRows();
+const shareCleanup = setInterval(cleanupRevokedShareRows, 24 * 60 * 60 * 1000);
+shareCleanup.unref();
+
+/** 清理所有用户 7 天前未完成上传留下的 .part/.json/.hash */
+async function cleanupUploadTempFiles(): Promise<void> {
+  const uploads = await cleanupAllStaleUploads();
+  if (uploads > 0) {
+    logger.info({ uploads }, '清理过期上传分片');
+  }
+}
+
+void cleanupUploadTempFiles().catch((error) => {
+  logger.warn({ err: error }, '清理过期上传分片失败');
+});
+const uploadTempCleanup = setInterval(
+  () => {
+    void cleanupUploadTempFiles().catch((error) => {
+      logger.warn({ err: error }, '清理过期上传分片失败');
+    });
+  },
+  24 * 60 * 60 * 1000,
+);
+uploadTempCleanup.unref();
+
+function accessList(port: number): string[] {
+  const list = [`http://localhost:${port}`, `http://127.0.0.1:${port}`];
+  for (const [name, entries] of Object.entries(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.internal) continue;
+      // fe80:: 链路本地地址浏览器必须带 zone id 才能访问，直接略过
+      if (entry.family === 'IPv6' && /^fe80:/i.test(entry.address)) continue;
+      const host = entry.family === 'IPv6' ? `[${entry.address}]` : entry.address;
+      list.push(`http://${host}:${port}  (${name})`);
+    }
+  }
+  return [...new Set(list)];
+}
+
+server.listen(env.port, env.host, () => {
+  process.stdout.write(
+    buildStartupSummary('后端已启动', [
+      '访问地址',
+      ...accessList(env.port).map((url) => `  ${url}`),
+      '数据目录',
+      `  ${env.dataDir}`,
+    ]),
+  );
+});
+
+server.on('error', (error) => {
+  logger.error({ err: error }, 'HTTP 服务启动失败');
+  process.exit(1);
+});
+
+let shuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  logger.info({ signal, online: onlineCount() }, '正在关闭服务');
+  stopReminderScheduler();
+  stopMetricsSampler();
+  stopResourceSampler();
+  const force = setTimeout(() => {
+    logger.error('关闭超时，强制退出');
+    process.exit(1);
+  }, 8000);
+  force.unref();
+
+  try {
+    await closeRealtime('shutdown');
+    await closeTerminal('shutdown');
+    closeAllSftpSessions();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    closeDatabase();
+  } catch (error) {
+    logger.error({ err: error }, '关闭过程中出错');
+  }
+
+  clearTimeout(force);
+  process.exit(0);
+}
+
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+registerRestartHandler(() => {
+  // 给 HTTP 响应留出时间，再由进程管理器重新拉起
+  setTimeout(() => void shutdown('restart'), 800);
+});
+
+process.on('unhandledRejection', (reason) => {
+  logger.error({ err: reason }, '未处理的 Promise 拒绝');
+});
+
+process.on('uncaughtException', (error) => {
+  logger.fatal({ err: error }, '未捕获异常，退出');
+  void shutdown('uncaughtException');
+});

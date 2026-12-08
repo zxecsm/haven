@@ -1,0 +1,12 @@
+/*
+ * Naive UI 的 Modal / Dialog 会 Teleport 到 body，.n-modal-body-wrapper 默认
+ * 铺满整个视口。桌面顶部有 3rem 任务栏，屏幕变矮时垂直居中的弹窗会顶到任务栏
+ * 下面，看起来像被遮住了。
+ *
+ * 这里把弹窗的可用区域下移到任务栏以下，并保留到底部的滚动空间；登录页、分享
+ * 页没有任务栏，也就不会加 has-desktop-taskbar，保持原来的全视口居中。
+ */
+body.has-desktop-taskbar .n-modal-mask,
+body.has-desktop-taskbar .n-modal-body-wrapper {
+  top: var(--h-taskbar);
+}

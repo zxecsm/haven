@@ -1,0 +1,1454 @@
+import { parseFile } from 'music-metadata';
+import { imageSize } from 'image-size';
+
+import {
+  musicRepo,
+  type MusicPlaybackRow,
+  type MusicPlaylistRow,
+  type MusicRepeat,
+  type MusicTrackRow,
+  type MusicTrackSort,
+  type MusicVisibility,
+} from '../../db/repos/music.repo.js';
+import { libraryBlobRepo } from '../../db/repos/library.repo.js';
+import { userRepo } from '../../db/repos/user.repo.js';
+import { isUserDeviceOnline, listUserDevices, publishToUser } from '../../realtime/hub.js';
+import { AppError } from '../../utils/errors.js';
+import { ulid } from '../../utils/id.js';
+import { pinyinSortKey } from '../../utils/sortKey.js';
+import { nowMs } from '../../utils/time.js';
+import { blobPath, libraryService } from '../library/service.js';
+import { revokeSharesForTarget } from '../shares/cleanup.js';
+import { isSuperadmin } from '../user/roles.js';
+import { musicCoverThumbnail } from './thumbnails.js';
+import {
+  MUSIC_LIMITS,
+  assertBatchSize,
+  assertCanAddPlaylistTracks,
+  assertCanCreatePlaylist,
+  assertCanCreateTrack,
+  assertCanFavorite,
+  assertCanFavoritePlaylist,
+} from './limits.js';
+
+const AUDIO_EXT = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'opus', 'webm']);
+
+const MIME_EXT: Record<string, string> = {
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/flac': 'flac',
+  'audio/x-flac': 'flac',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+  'audio/webm': 'webm',
+  'audio/opus': 'opus',
+};
+
+export interface MusicTrackChanges {
+  title?: string;
+  artist?: string;
+  album?: string;
+  lyrics?: string;
+  cover?: string;
+  visibility?: MusicVisibility;
+}
+
+export type MusicRemoteCommand =
+  | { type: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'sync' }
+  | { type: 'playTrack'; trackId: string; queue?: string[] }
+  | { type: 'seek'; position: number }
+  | { type: 'volume'; volume: number }
+  | { type: 'repeat'; repeat: MusicRepeat }
+  | { type: 'shuffle'; shuffle: boolean };
+
+function extensionFor(filename: string, mime: string): string {
+  const fromName = filename.split('.').pop()?.toLowerCase() ?? '';
+  if (AUDIO_EXT.has(fromName)) return fromName;
+
+  const fromMime = MIME_EXT[mime.split(';')[0]?.trim().toLowerCase() ?? ''];
+  if (fromMime) return fromMime;
+
+  throw AppError.badRequest('只支持 mp3/flac/wav/ogg/m4a 等音频格式');
+}
+
+function coverExtension(format: string | undefined): string {
+  const value = (format ?? '').toLowerCase();
+  if (value.includes('png')) return 'png';
+  if (value.includes('webp')) return 'webp';
+  return 'jpg';
+}
+
+function lyricsFromTag(
+  tag: NonNullable<Awaited<ReturnType<typeof parseFile>>['common']['lyrics']>[number],
+): string {
+  if (tag.text?.trim()) return tag.text;
+  if (tag.syncText?.length) {
+    return tag.syncText
+      .map((line) => {
+        const ms = line.timestamp && line.timestamp > 0 ? line.timestamp : 0;
+        const total = Math.floor(ms / 1000);
+        const minutes = String(Math.floor(total / 60)).padStart(2, '0');
+        const seconds = String(total % 60).padStart(2, '0');
+        const centis = String(Math.floor((ms % 1000) / 10)).padStart(2, '0');
+        return `[${minutes}:${seconds}.${centis}]${line.text}`;
+      })
+      .join('\n');
+  }
+  return '';
+}
+
+/** 音频里可能同时带原文和翻译歌词，按标签顺序合并成同一份 LRC */
+function embeddedLyrics(meta: Awaited<ReturnType<typeof parseFile>> | null): string {
+  const texts: string[] = [];
+  for (const tag of meta?.common.lyrics ?? []) {
+    const text = lyricsFromTag(tag).trim();
+    if (text && !texts.includes(text)) texts.push(text);
+  }
+  return texts.join('\n');
+}
+
+function userIsSuperadmin(userId: string): boolean {
+  return isSuperadmin(userRepo.findById(userId));
+}
+
+function canViewTrack(row: MusicTrackRow, userId: string): boolean {
+  return row.user_id === userId || row.visibility === 'public' || userIsSuperadmin(userId);
+}
+
+function toPublic(row: MusicTrackRow, includeLyrics = false) {
+  return {
+    id: row.id,
+    title: row.title,
+    artist: row.artist,
+    album: row.album,
+    duration: row.duration,
+    favorite: row.favorite === 1,
+    visibility: row.visibility,
+    ownerId: row.user_id,
+    ownerName: row.owner_name ?? '',
+    ownerUsername: row.owner_username ?? '',
+    size: row.size,
+    createdAt: row.created_at,
+    hasLyrics: row.lyrics.length > 0,
+    streamUrl: `/api/music/stream/${row.id}`,
+    coverUrl: row.cover ? `/api/music/cover/${row.id}?v=${row.updated_at}` : '',
+    ...(includeLyrics ? { lyrics: row.lyrics } : {}),
+  };
+}
+
+function playlistOwnerName(row: MusicPlaylistRow): string {
+  if (row.owner_name) return row.owner_name;
+  const user = userRepo.findById(row.user_id);
+  return user?.display_name || user?.username || '';
+}
+
+function toPublicPlaylist(
+  row: MusicPlaylistRow,
+  trackCount: number,
+  extras: {
+    favorite?: boolean;
+    favoriteCount?: number;
+    ownerName?: string;
+    ownerUsername?: string;
+    cover?: string;
+    firstTrackId?: string | null;
+  } = {},
+) {
+  const cover = extras.cover ?? row.cover ?? '';
+  const firstTrackId = extras.firstTrackId ?? row.first_track_id ?? null;
+  return {
+    id: row.id,
+    name: row.name,
+    visibility: row.visibility,
+    ownerId: row.user_id,
+    ownerName: extras.ownerName ?? playlistOwnerName(row),
+    ownerUsername: extras.ownerUsername ?? row.owner_username ?? '',
+    trackCount,
+    favorite: extras.favorite ?? row.favorite === 1,
+    favoriteCount: extras.favoriteCount ?? row.favorite_count ?? 0,
+    coverUrl: cover && firstTrackId ? `/api/music/cover/${firstTrackId}?v=${row.updated_at}` : '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function requireTrack(id: string): MusicTrackRow {
+  const track = musicRepo.findTrack(id);
+  if (!track) throw AppError.notFound('音乐不存在');
+  return track;
+}
+
+function requireTrackAccess(userId: string, id: string): MusicTrackRow {
+  const row = musicRepo.findTrackForViewer(userId, id);
+  if (!row || !canViewTrack(row, userId)) throw AppError.notFound('音乐不存在');
+  return row;
+}
+
+/** 封面允许歌曲所有者在回收站中继续读取，音频流仍然只允许正常歌曲 */
+function requireTrackCoverAccess(userId: string, id: string): MusicTrackRow {
+  const visible = musicRepo.findTrackForViewer(userId, id);
+  if (visible && canViewTrack(visible, userId)) return visible;
+
+  const any = musicRepo.findAnyTrack(id);
+  if (!any || any.deleted_at == null || any.user_id !== userId) {
+    throw AppError.notFound('音乐不存在');
+  }
+  return any;
+}
+
+const COVER_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/avif',
+  'image/gif',
+  'image/bmp',
+]);
+
+const COVER_EXT_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+};
+
+function validateCoverMime(buffer: Buffer, rawMime: string): string {
+  let detected = '';
+  try {
+    const dimensions = imageSize(buffer);
+    detected = (dimensions.type ?? '').toLowerCase();
+  } catch {
+    throw AppError.badRequest('无法识别封面图片');
+  }
+
+  const type = rawMime.split(';')[0]?.trim().toLowerCase() ?? '';
+  const resolved = COVER_MIME.has(type) ? type : COVER_EXT_MIME[detected];
+  if (!resolved) throw AppError.badRequest('封面只支持 PNG/JPG/WebP/AVIF/GIF/BMP');
+  return resolved;
+}
+
+function assertCoverHash(hash: string): void {
+  if (!libraryService.isBlobHash(hash)) throw AppError.badRequest('封面格式不正确');
+  const blob = libraryBlobRepo.findByHash(hash);
+  if (!blob || !COVER_MIME.has(blob.mime.toLowerCase())) {
+    throw AppError.badRequest('封面必须是图片');
+  }
+}
+
+function cleanTrackChanges(input: MusicTrackChanges): MusicTrackChanges {
+  const result: MusicTrackChanges = {};
+  if (input.title !== undefined) {
+    const title = input.title.trim().slice(0, 200);
+    if (!title) throw AppError.badRequest('标题不能为空');
+    result.title = title;
+  }
+  if (input.artist !== undefined) result.artist = input.artist.trim().slice(0, 200);
+  if (input.album !== undefined) result.album = input.album.trim().slice(0, 200);
+  if (input.lyrics !== undefined) result.lyrics = input.lyrics.slice(0, 200_000);
+  if (input.cover) {
+    assertCoverHash(input.cover);
+    result.cover = input.cover;
+  }
+  if (input.visibility !== undefined) {
+    if (input.visibility !== 'public' && input.visibility !== 'private') {
+      throw AppError.badRequest('歌曲可见性不正确');
+    }
+    result.visibility = input.visibility;
+  }
+  return result;
+}
+
+function applyCover(
+  trackId: string,
+  ownerType: string,
+  userId: string,
+  hash: string,
+): Promise<void> {
+  return libraryService.setRef(ownerType, trackId, userId, hash);
+}
+
+function publishPlaylists(userId: string): void {
+  publishToUser(userId, 'music', { type: 'playlists', userId });
+}
+
+function publishLibrary(userId: string): void {
+  publishToUser(userId, 'music', { type: 'library' });
+}
+
+function publishFavorite(userId: string, ids: string[], favorite: boolean): void {
+  publishToUser(userId, 'music', { type: 'favorite', ids, favorite });
+}
+
+function parseQueue(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((value): value is string => typeof value === 'string'))].slice(
+      0,
+      500,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function toPublicPlayback(row: MusicPlaybackRow | null, userId: string) {
+  const serverNow = nowMs();
+  if (!row) {
+    return {
+      track: null,
+      queue: [] as ReturnType<typeof toPublic>[],
+      position: 0,
+      playing: false,
+      repeat: 'all' as MusicRepeat,
+      shuffle: false,
+      deviceId: '',
+      deviceName: '',
+      updatedAt: serverNow,
+      serverNow,
+    };
+  }
+
+  const queue = parseQueue(row.queue)
+    .map((id) => musicRepo.findTrackForViewer(userId, id))
+    .filter((track): track is MusicTrackRow => track !== null && canViewTrack(track, userId))
+    .map((track) => toPublic(track));
+  const current = row.track_id ? musicRepo.findTrackForViewer(userId, row.track_id) : null;
+
+  return {
+    track: current && canViewTrack(current, userId) ? toPublic(current, true) : null,
+    queue,
+    position: row.position,
+    playing: row.playing === 1,
+    repeat: row.repeat,
+    shuffle: row.shuffle === 1,
+    deviceId: row.device_id,
+    deviceName: row.device_name,
+    updatedAt: row.updated_at,
+    serverNow,
+  };
+}
+
+function playlistTracksForViewer(playlist: MusicPlaylistRow, viewerId: string) {
+  return musicRepo.listPlaylistTracks(playlist.id, viewerId);
+}
+
+/** 复制一首分享歌曲到当前用户音乐库；已有相同音频时复用 */
+async function cloneTrackToUser(
+  userId: string,
+  track: MusicTrackRow,
+): Promise<{ id: string; cloned: boolean }> {
+  if (track.user_id === userId) return { id: track.id, cloned: false };
+  const existing = musicRepo.findByOwnerAndPath(userId, track.path);
+  if (existing) return { id: existing.id, cloned: false };
+
+  assertCanCreateTrack(userId);
+  const id = ulid();
+  await libraryService.setRef('music', id, userId, track.path);
+  if (track.cover) {
+    await libraryService.setRef('music_cover', id, userId, track.cover);
+  }
+  musicRepo.createTrack({
+    id,
+    userId,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    duration: track.duration,
+    path: track.path,
+    cover: track.cover,
+    lyrics: track.lyrics,
+    visibility: 'private',
+    size: track.size,
+    titleSort: pinyinSortKey(track.title),
+    artistSort: pinyinSortKey(track.artist),
+    albumSort: pinyinSortKey(track.album),
+    now: nowMs(),
+  });
+  return { id, cloned: true };
+}
+
+/** 从文件库 blob 创建当前用户的曲目（正常上传完成和秒传共用） */
+async function createTrackFromBlob(
+  userId: string,
+  blob: { hash: string; size: number; mime: string },
+  filename: string,
+  lyrics: string,
+  visibility: MusicVisibility,
+) {
+  extensionFor(filename, blob.mime);
+
+  const id = ulid();
+  const now = nowMs();
+
+  let meta: Awaited<ReturnType<typeof parseFile>> | null = null;
+  try {
+    meta = await parseFile(blobPath(blob.hash), { duration: true });
+  } catch {
+    meta = null;
+  }
+
+  const existing = musicRepo.findByOwnerAndPath(userId, blob.hash);
+  if (existing) {
+    const current = musicRepo.findTrackForViewer(userId, existing.id) ?? existing;
+    return { ...toPublic(current, true), duplicate: true };
+  }
+
+  assertCanCreateTrack(userId);
+
+  await libraryService.setRef('music', id, userId, blob.hash);
+
+  let cover = '';
+  const picture = meta?.common.picture?.[0];
+  if (picture && picture.data.length > 0 && picture.data.length <= 2 * 1024 * 1024) {
+    const coverExt = coverExtension(picture.format);
+    const coverMime = coverExt === 'jpg' ? 'image/jpeg' : `image/${coverExt}`;
+    const coverStored = await libraryService.storeBuffer(Buffer.from(picture.data), coverMime);
+    cover = coverStored.hash;
+    await libraryService.setRef('music_cover', id, userId, coverStored.hash);
+  }
+
+  const embedded = embeddedLyrics(meta);
+  const lyricsText = lyrics.trim() ? lyrics : embedded;
+  const title = (meta?.common.title ?? '').trim().slice(0, 200) || filename.replace(/\.[^.]+$/, '');
+  const artist = (meta?.common.artist ?? '').trim().slice(0, 200);
+  const album = (meta?.common.album ?? '').trim().slice(0, 200);
+
+  musicRepo.createTrack({
+    id,
+    userId,
+    title,
+    artist,
+    album,
+    duration: Number(meta?.format.duration ?? 0) || 0,
+    path: blob.hash,
+    cover,
+    lyrics: lyricsText.slice(0, 200_000),
+    visibility,
+    size: blob.size,
+    titleSort: pinyinSortKey(title),
+    artistSort: pinyinSortKey(artist),
+    albumSort: pinyinSortKey(album),
+    now,
+  });
+
+  publishLibrary(userId);
+
+  const row = musicRepo.findTrackForViewer(userId, id);
+  if (!row) throw new Error('保存音乐失败');
+  return { ...toPublic(row, true), duplicate: false };
+}
+
+export const musicService = {
+  list(
+    userId: string,
+    q?: string,
+    scope: 'mine' | 'all' | 'favorites' = 'all',
+    page = 1,
+    pageSize = 100,
+    sort: MusicTrackSort = 'recent',
+  ) {
+    const includeAll = userIsSuperadmin(userId);
+
+    if (scope === 'favorites') {
+      const rows = musicRepo.listTracks(userId, { includeAll, favoritesOnly: true, q, sort });
+      return {
+        items: rows.map((row) => toPublic(row)),
+        total: rows.length,
+        page: 1,
+        pageSize: rows.length,
+      };
+    }
+
+    const options =
+      scope === 'mine' ? { ownerId: userId, includeAll: true, q, sort } : { includeAll, q, sort };
+    const total = musicRepo.countTracks(userId, options);
+    const safePageSize = Math.max(1, Math.min(200, Math.trunc(pageSize)));
+    const safePage = Math.max(1, Math.trunc(page));
+    const offset = (safePage - 1) * safePageSize;
+    const rows = musicRepo.listTracks(userId, {
+      ...options,
+      limit: safePageSize,
+      offset,
+    });
+
+    return {
+      items: rows.map((row) => toPublic(row)),
+      total,
+      page: safePage,
+      pageSize: safePageSize,
+    };
+  },
+
+  get(userId: string, id: string) {
+    return toPublic(requireTrackAccess(userId, id), true);
+  },
+
+  counts(userId: string) {
+    const includeAll = userIsSuperadmin(userId);
+    return {
+      mine: musicRepo.countTracks(userId, { ownerId: userId, includeAll: true }),
+      all: musicRepo.countTracks(userId, { includeAll }),
+      favorites: musicRepo.countTracks(userId, { includeAll, favoritesOnly: true }),
+      favoritePlaylists: musicRepo.countFavoritePlaylists(userId),
+    };
+  },
+
+  /** 把别人公开的歌曲复制到自己的音乐库 */
+  async savePublicTrack(userId: string, id: string) {
+    const track = musicRepo.findTrackForViewer(userId, id);
+    if (!track || track.visibility !== 'public' || track.user_id === userId) {
+      throw AppError.notFound('歌曲不存在');
+    }
+    const saved = await cloneTrackToUser(userId, track);
+    if (saved.cloned) publishLibrary(userId);
+    const row = musicRepo.findTrackForViewer(userId, saved.id);
+    if (!row) throw AppError.notFound('歌曲不存在');
+    return toPublic(row, true);
+  },
+
+  setFavorite(userId: string, id: string, favorite: boolean) {
+    requireTrackAccess(userId, id);
+    if (favorite && musicRepo.favoriteTrackIds(userId, [id]).length === 0) {
+      assertCanFavorite(userId, 1);
+    }
+    musicRepo.setFavorite(userId, id, favorite, nowMs());
+    publishFavorite(userId, [id], favorite);
+    return this.get(userId, id);
+  },
+
+  playback(userId: string) {
+    return toPublicPlayback(musicRepo.findPlayback(userId), userId);
+  },
+
+  setPlayback(
+    userId: string,
+    input: {
+      trackId?: string | null;
+      queue?: string[];
+      position?: number;
+      playing?: boolean;
+      repeat?: MusicRepeat;
+      shuffle?: boolean;
+      deviceId: string;
+      deviceName?: string;
+      claim?: boolean;
+    },
+  ) {
+    if (input.trackId) requireTrackAccess(userId, input.trackId);
+
+    const existing = musicRepo.findPlayback(userId);
+    const deviceId = input.deviceId.trim().slice(0, 64);
+
+    // 同一时间只允许一个客户端拥有共享播放会话。
+    // 非归属设备的心跳不能覆盖当前会话，只有主动操作（claim）才能抢占。
+    if (existing?.device_id && existing.device_id !== deviceId && !input.claim) {
+      return toPublicPlayback(existing, userId);
+    }
+
+    const trackId = input.trackId === undefined ? (existing?.track_id ?? null) : input.trackId;
+    const queue = input.queue
+      ? [...new Set(input.queue)]
+          .filter((id) => {
+            const track = musicRepo.findTrackForViewer(userId, id);
+            return track ? canViewTrack(track, userId) : false;
+          })
+          .slice(0, MUSIC_LIMITS.queue)
+      : parseQueue(existing?.queue ?? '[]');
+
+    const row = musicRepo.savePlayback({
+      userId,
+      trackId,
+      queue: JSON.stringify(queue),
+      position: Math.max(0, Math.min(input.position ?? existing?.position ?? 0, 86_400)),
+      playing: trackId ? (input.playing ?? existing?.playing === 1) : false,
+      repeat: input.repeat ?? existing?.repeat ?? 'all',
+      shuffle: input.shuffle ?? existing?.shuffle === 1,
+      deviceId,
+      deviceName: (input.deviceName ?? existing?.device_name ?? '').trim().slice(0, 64),
+      now: nowMs(),
+    });
+
+    const state = toPublicPlayback(row, userId);
+    publishToUser(userId, 'music', { type: 'playback', state });
+    return state;
+  },
+
+  devices(userId: string) {
+    return listUserDevices(userId);
+  },
+
+  remote(
+    userId: string,
+    input: {
+      targetDeviceId: string;
+      fromDeviceId: string;
+      fromDeviceName?: string;
+      command: MusicRemoteCommand;
+    },
+  ) {
+    if (!isUserDeviceOnline(userId, input.targetDeviceId)) {
+      throw AppError.conflict('目标客户端不在线');
+    }
+
+    if (input.command.type === 'playTrack') {
+      requireTrackAccess(userId, input.command.trackId);
+      if (input.command.queue) {
+        input.command = {
+          ...input.command,
+          queue: [...new Set(input.command.queue)]
+            .filter((id) => {
+              const track = musicRepo.findTrackForViewer(userId, id);
+              return track ? canViewTrack(track, userId) : false;
+            })
+            .slice(0, 500),
+        };
+      }
+    }
+
+    publishToUser(userId, 'music', {
+      type: 'remote',
+      targetDeviceId: input.targetDeviceId,
+      from: { id: input.fromDeviceId, name: input.fromDeviceName ?? '' },
+      command: input.command,
+    });
+    return { ok: true };
+  },
+
+  /** 上传：先落盘，再写入当前用户自己的歌曲条目；文件库按哈希复用 */
+  async saveUpload(
+    userId: string,
+    tempPath: string,
+    filename: string,
+    mime: string,
+    _size: number,
+    lyrics: string,
+    visibility: MusicVisibility = 'private',
+  ) {
+    const ext = extensionFor(filename, mime);
+
+    const audioMimeMap: Record<string, string> = {
+      mp3: 'audio/mpeg',
+      flac: 'audio/flac',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      m4a: 'audio/mp4',
+      aac: 'audio/aac',
+      opus: 'audio/opus',
+      webm: 'audio/webm',
+    };
+    const audioMime = mime.split(';')[0]?.trim().toLowerCase().startsWith('audio/')
+      ? mime.split(';')[0]!.trim().toLowerCase()
+      : (audioMimeMap[ext] ?? 'application/octet-stream');
+    const stored = await libraryService.storeTemp(tempPath, audioMime);
+
+    return createTrackFromBlob(
+      userId,
+      { hash: stored.hash, size: stored.size, mime: audioMime },
+      filename,
+      lyrics,
+      visibility,
+    );
+  },
+
+  /** 扫描文件管理器时导入音频：复制进文件库后创建曲目 */
+  async importFile(
+    userId: string,
+    absPath: string,
+    filename: string,
+    mime: string,
+    visibility: MusicVisibility = 'private',
+  ) {
+    const stored = await libraryService.storeFile(absPath, mime);
+    return createTrackFromBlob(
+      userId,
+      { hash: stored.hash, size: stored.size, mime },
+      filename,
+      '',
+      visibility,
+    );
+  },
+
+  /** 秒传：blob 已在文件库，解析元数据后创建曲目 */
+  instantFromBlob(
+    userId: string,
+    blob: { hash: string; size: number; mime: string },
+    filename: string,
+    visibility: MusicVisibility = 'private',
+  ) {
+    return createTrackFromBlob(userId, blob, filename, '', visibility);
+  },
+
+  /** 只能修改自己的歌曲 */
+  async update(userId: string, id: string, patch: MusicTrackChanges) {
+    const track = requireTrack(id);
+    if (track.user_id !== userId) throw AppError.forbidden('只能修改自己的歌曲');
+
+    const changes = cleanTrackChanges(patch);
+    if (changes.cover) {
+      await applyCover(id, 'music_cover', userId, changes.cover);
+    }
+
+    musicRepo.updateTrack(
+      id,
+      {
+        ...(changes.title !== undefined ? { title: changes.title } : {}),
+        ...(changes.artist !== undefined ? { artist: changes.artist } : {}),
+        ...(changes.album !== undefined ? { album: changes.album } : {}),
+        ...(changes.lyrics !== undefined ? { lyrics: changes.lyrics } : {}),
+        ...(changes.cover !== undefined ? { cover: changes.cover } : {}),
+        ...(changes.visibility !== undefined ? { visibility: changes.visibility } : {}),
+        titleSort: pinyinSortKey(changes.title ?? track.title),
+        artistSort: pinyinSortKey(changes.artist ?? track.artist),
+        albumSort: pinyinSortKey(changes.album ?? track.album),
+      },
+      nowMs(),
+    );
+    publishLibrary(userId);
+    const updated = musicRepo.findTrackForViewer(userId, id);
+    if (!updated) throw AppError.notFound('音乐不存在');
+    return toPublic(updated, true);
+  },
+
+  /** 自己编辑时如果同时上传了封面文件 */
+  async updateWithCover(
+    userId: string,
+    id: string,
+    patch: MusicTrackChanges,
+    cover?: { buffer: Buffer; mime: string },
+  ) {
+    const track = requireTrack(id);
+    if (track.user_id !== userId) throw AppError.forbidden('只能修改自己的歌曲');
+
+    const changes = cleanTrackChanges(patch);
+    if (cover && cover.buffer.length > 0) {
+      if (cover.buffer.length > 5 * 1024 * 1024) throw AppError.badRequest('封面不能超过 5MB');
+      const coverMime = validateCoverMime(cover.buffer, cover.mime);
+      const stored = await libraryService.storeBuffer(cover.buffer, coverMime);
+      await applyCover(id, 'music_cover', userId, stored.hash);
+      changes.cover = stored.hash;
+    }
+
+    if (Object.keys(changes).length === 0) throw AppError.badRequest('没有需要修改的内容');
+
+    musicRepo.updateTrack(
+      id,
+      {
+        ...(changes.title !== undefined ? { title: changes.title } : {}),
+        ...(changes.artist !== undefined ? { artist: changes.artist } : {}),
+        ...(changes.album !== undefined ? { album: changes.album } : {}),
+        ...(changes.lyrics !== undefined ? { lyrics: changes.lyrics } : {}),
+        ...(changes.cover !== undefined ? { cover: changes.cover } : {}),
+        ...(changes.visibility !== undefined ? { visibility: changes.visibility } : {}),
+        titleSort: pinyinSortKey(changes.title ?? track.title),
+        artistSort: pinyinSortKey(changes.artist ?? track.artist),
+        albumSort: pinyinSortKey(changes.album ?? track.album),
+      },
+      nowMs(),
+    );
+    publishLibrary(userId);
+    const updated = musicRepo.findTrackForViewer(userId, id);
+    if (!updated) throw AppError.notFound('音乐不存在');
+    return toPublic(updated, true);
+  },
+
+  async remove(
+    userId: string,
+    id: string,
+    options: { publishLibrary?: boolean } = {},
+  ): Promise<string> {
+    const row = requireTrack(id);
+    if (row.user_id !== userId && !userIsSuperadmin(userId)) {
+      throw AppError.forbidden('只能删除自己的歌曲');
+    }
+
+    const playbackUsers = musicRepo.listPlaybackUsersByTrack(id);
+    musicRepo.clearPlaybackTrack(id);
+    musicRepo.softDeleteTrack(id, nowMs());
+
+    for (const playbackUserId of playbackUsers) {
+      const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
+      publishToUser(playbackUserId, 'music', { type: 'playback', state });
+    }
+
+    if (options.publishLibrary !== false) {
+      publishLibrary(row.user_id);
+      if (row.user_id !== userId) publishLibrary(userId);
+    }
+
+    return row.user_id;
+  },
+
+  audio(userId: string, id: string): { path: string; filename: string; mime?: string } {
+    const row = requireTrackAccess(userId, id);
+    if (!libraryService.isBlobHash(row.path)) throw AppError.notFound('音频不存在');
+    return {
+      path: blobPath(row.path),
+      filename: row.path,
+      mime: libraryService.blobMime(row.path),
+    };
+  },
+
+  cover(userId: string, id: string): { path: string; filename: string; mime?: string } {
+    const row = requireTrackCoverAccess(userId, id);
+    if (!row.cover || !libraryService.isBlobHash(row.cover)) {
+      throw AppError.notFound('封面不存在');
+    }
+    return {
+      path: blobPath(row.cover),
+      filename: row.cover,
+      mime: libraryService.blobMime(row.cover),
+    };
+  },
+
+  async coverThumbnail(userId: string, id: string, size: number): Promise<string> {
+    const row = requireTrackCoverAccess(userId, id);
+    if (!row.cover || !libraryService.isBlobHash(row.cover)) {
+      throw AppError.notFound('封面不存在');
+    }
+    return musicCoverThumbnail(row.cover, size);
+  },
+
+  playlists(userId: string) {
+    return musicRepo.listPlaylists(userId).map((row) =>
+      toPublicPlaylist(row, row.track_count ?? 0, {
+        favorite: row.favorite === 1,
+        favoriteCount: row.favorite_count ?? 0,
+      }),
+    );
+  },
+
+  createPlaylist(userId: string, name: string, visibility: MusicVisibility = 'private') {
+    const trimmed = name.trim().slice(0, 100);
+    if (!trimmed) throw AppError.badRequest('歌单名称不能为空');
+    if (visibility !== 'public' && visibility !== 'private') {
+      throw AppError.badRequest('歌单可见性不正确');
+    }
+    assertCanCreatePlaylist(userId);
+    const row = musicRepo.createPlaylist({
+      id: ulid(),
+      userId,
+      name: trimmed,
+      visibility,
+      sortOrder: musicRepo.maxPlaylistSortOrder(userId) + 1024,
+      now: nowMs(),
+    });
+    publishPlaylists(userId);
+    return toPublicPlaylist(row, 0);
+  },
+
+  updatePlaylist(
+    userId: string,
+    id: string,
+    patch: { name?: string; visibility?: MusicVisibility },
+  ) {
+    const playlist = musicRepo.findPlaylist(userId, id);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+
+    const next: { name?: string; visibility?: MusicVisibility } = {};
+    if (patch.name !== undefined) {
+      const trimmed = patch.name.trim().slice(0, 100);
+      if (!trimmed) throw AppError.badRequest('歌单名称不能为空');
+      next.name = trimmed;
+    }
+    if (patch.visibility !== undefined) {
+      if (patch.visibility !== 'public' && patch.visibility !== 'private') {
+        throw AppError.badRequest('歌单可见性不正确');
+      }
+      next.visibility = patch.visibility;
+    }
+    if (Object.keys(next).length === 0) throw AppError.badRequest('没有需要修改的内容');
+
+    const row = musicRepo.updatePlaylist(id, next, nowMs());
+    const stats = musicRepo.playlistStats(id);
+    publishPlaylists(userId);
+    return toPublicPlaylist(row, stats.track_count, {
+      favorite: musicRepo.isPlaylistFavorite(userId, id),
+      favoriteCount: musicRepo.playlistFavoriteCount(id),
+      cover: stats.cover,
+      firstTrackId: stats.first_track_id,
+    });
+  },
+
+  positionPlaylist(
+    userId: string,
+    id: string,
+    input: { beforeId?: string | null; afterId?: string | null },
+  ) {
+    const playlist = musicRepo.findPlaylist(userId, id);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+
+    const anchorId = input.beforeId ?? input.afterId ?? null;
+    const anchor = anchorId ? musicRepo.findPlaylist(userId, anchorId) : null;
+    if (anchor?.id === id) return toPublicPlaylist(playlist, musicRepo.countPlaylistTracks(id));
+
+    let order = musicRepo.playlistOrder(userId).filter((item) => item.id !== id);
+    let sortOrder = musicRepo.maxPlaylistSortOrder(userId) + 1024;
+
+    if (anchor) {
+      const insertBefore = Boolean(input.beforeId);
+      let index = order.findIndex((item) => item.id === anchor.id);
+      if (index < 0) index = order.length;
+      if (!insertBefore) index += 1;
+
+      const prev = order[index - 1];
+      const next = order[index];
+      if (prev && next) {
+        const gap = next.sort_order - prev.sort_order;
+        if (gap > 1) sortOrder = prev.sort_order + Math.floor(gap / 2);
+        else {
+          order.forEach((item, itemIndex) => {
+            const value = (itemIndex + 1) * 1024;
+            musicRepo.setPlaylistSortOrder(item.id, userId, value);
+            item.sort_order = value;
+          });
+          const before = order[index - 1];
+          const after = order[index];
+          sortOrder = before
+            ? before.sort_order +
+              Math.floor(((after?.sort_order ?? before.sort_order + 2048) - before.sort_order) / 2)
+            : (after?.sort_order ?? 1024) - 1024;
+        }
+      } else if (prev) {
+        sortOrder = prev.sort_order + 1024;
+      } else if (next) {
+        sortOrder = next.sort_order - 1024;
+      }
+    }
+
+    musicRepo.setPlaylistSortOrder(id, userId, sortOrder);
+    const row = musicRepo.findPlaylist(userId, id) ?? playlist;
+    const stats = musicRepo.playlistStats(id);
+    publishPlaylists(userId);
+    return toPublicPlaylist(row, stats.track_count, {
+      favorite: musicRepo.isPlaylistFavorite(userId, id),
+      favoriteCount: musicRepo.playlistFavoriteCount(id),
+      cover: stats.cover,
+      firstTrackId: stats.first_track_id,
+    });
+  },
+
+  removePlaylist(userId: string, id: string): void {
+    const playlist = musicRepo.findPlaylist(userId, id);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    musicRepo.softDeletePlaylist(userId, id, nowMs());
+    revokeSharesForTarget(userId, 'playlist', id);
+    publishPlaylists(userId);
+  },
+
+  setPlaylistsVisibility(
+    userId: string,
+    ids: string[],
+    visibility: MusicVisibility,
+  ): { updated: number; skipped: number } {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    if (visibility !== 'public' && visibility !== 'private') {
+      throw AppError.badRequest('歌单可见性不正确');
+    }
+    const now = nowMs();
+    let updated = 0;
+    let skipped = 0;
+    for (const id of unique) {
+      if (!musicRepo.findPlaylist(userId, id)) {
+        skipped += 1;
+        continue;
+      }
+      musicRepo.updatePlaylist(id, { visibility }, now);
+      updated += 1;
+    }
+    if (updated > 0) publishPlaylists(userId);
+    return { updated, skipped };
+  },
+
+  removePlaylists(userId: string, ids: string[]): { removed: number; skipped: number } {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    let removed = 0;
+    let skipped = 0;
+    for (const id of unique) {
+      if (!musicRepo.findPlaylist(userId, id)) {
+        skipped += 1;
+        continue;
+      }
+      musicRepo.softDeletePlaylist(userId, id, nowMs());
+      revokeSharesForTarget(userId, 'playlist', id);
+      removed += 1;
+    }
+    if (removed > 0) publishPlaylists(userId);
+    return { removed, skipped };
+  },
+
+  trashTracks(userId: string, page = 1, pageSize = 100) {
+    const safePageSize = Math.max(1, Math.min(200, Math.trunc(pageSize) || 100));
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const result = musicRepo.listTrashTracks(userId, safePageSize, (safePage - 1) * safePageSize);
+    return {
+      items: result.items.map((row) => ({ ...toPublic(row), streamUrl: '' })),
+      total: result.total,
+      page: safePage,
+      pageSize: safePageSize,
+    };
+  },
+
+  restoreTracks(userId: string, ids: string[]) {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    let restored = 0;
+    for (const id of unique) {
+      const row = musicRepo.findAnyTrack(id);
+      if (!row || row.deleted_at == null) continue;
+      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+      restored += musicRepo.restoreTrack(id, nowMs());
+      publishLibrary(row.user_id);
+    }
+    if (restored > 0) publishLibrary(userId);
+    return { restored };
+  },
+
+  async purgeTracks(userId: string, ids: string[]) {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    let purged = 0;
+    for (const id of unique) {
+      const row = musicRepo.findAnyTrack(id);
+      if (!row || row.deleted_at == null) continue;
+      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+
+      const playbackUsers = musicRepo.listPlaybackUsersByTrack(id);
+      musicRepo.clearPlaybackTrack(id);
+      musicRepo.removeTrack(id);
+      if (libraryService.isBlobHash(row.path)) {
+        await libraryService.removeRef('music', id);
+      }
+      if (row.cover && libraryService.isBlobHash(row.cover)) {
+        await libraryService.removeRef('music_cover', id);
+      }
+      for (const playbackUserId of playbackUsers) {
+        const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
+        publishToUser(playbackUserId, 'music', { type: 'playback', state });
+      }
+      purged += 1;
+    }
+    if (purged > 0) publishLibrary(userId);
+    return { purged };
+  },
+
+  async emptyTrackTrash(userId: string) {
+    const rows = musicRepo.emptyTrackTrash(userId);
+    for (const row of rows) {
+      const playbackUsers = musicRepo.listPlaybackUsersByTrack(row.id);
+      musicRepo.clearPlaybackTrack(row.id);
+      if (libraryService.isBlobHash(row.path)) {
+        await libraryService.removeRef('music', row.id);
+      }
+      if (row.cover && libraryService.isBlobHash(row.cover)) {
+        await libraryService.removeRef('music_cover', row.id);
+      }
+      for (const playbackUserId of playbackUsers) {
+        const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
+        publishToUser(playbackUserId, 'music', { type: 'playback', state });
+      }
+    }
+    if (rows.length > 0) publishLibrary(userId);
+    return { purged: rows.length };
+  },
+
+  trashPlaylists(userId: string, page = 1, pageSize = 100) {
+    const safePageSize = Math.max(1, Math.min(200, Math.trunc(pageSize) || 100));
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const result = musicRepo.listTrashPlaylists(
+      userId,
+      safePageSize,
+      (safePage - 1) * safePageSize,
+    );
+    return {
+      items: result.items.map((row) =>
+        toPublicPlaylist(row, row.track_count ?? 0, {
+          favorite: row.favorite === 1,
+          favoriteCount: row.favorite_count,
+          ownerName: row.owner_name,
+          ownerUsername: row.owner_username,
+          cover: row.cover,
+          firstTrackId: row.first_track_id,
+        }),
+      ),
+      total: result.total,
+      page: safePage,
+      pageSize: safePageSize,
+    };
+  },
+
+  restorePlaylists(userId: string, ids: string[]) {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    let restored = 0;
+    const now = nowMs();
+    for (const id of unique) {
+      const row = musicRepo.findAnyPlaylistById(id);
+      if (!row || row.deleted_at == null) continue;
+      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+      restored += musicRepo.restorePlaylist(row.user_id, id, now);
+    }
+    if (restored > 0) publishPlaylists(userId);
+    return { restored };
+  },
+
+  purgePlaylists(userId: string, ids: string[]) {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    let purged = 0;
+    for (const id of unique) {
+      const row = musicRepo.findAnyPlaylistById(id);
+      if (!row || row.deleted_at == null) continue;
+      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+      musicRepo.removePlaylist(row.user_id, id);
+      revokeSharesForTarget(row.user_id, 'playlist', id);
+      purged += 1;
+    }
+    if (purged > 0) publishPlaylists(userId);
+    return { purged };
+  },
+
+  emptyPlaylistTrash(userId: string) {
+    const rows = musicRepo.emptyPlaylistTrash(userId);
+    if (rows.length > 0) publishPlaylists(userId);
+    return { purged: rows.length };
+  },
+
+  playlist(userId: string, id: string) {
+    const playlist = musicRepo.findPlaylistById(id);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    if (
+      playlist.visibility !== 'public' &&
+      playlist.user_id !== userId &&
+      !userIsSuperadmin(userId)
+    ) {
+      throw AppError.notFound('歌单不存在');
+    }
+
+    const tracks = playlistTracksForViewer(playlist, userId);
+    const summary = toPublicPlaylist(playlist, tracks.length, {
+      favorite: musicRepo.isPlaylistFavorite(userId, playlist.id),
+      favoriteCount: musicRepo.playlistFavoriteCount(playlist.id),
+      ownerName: playlist.owner_name,
+      ownerUsername: playlist.owner_username,
+      cover: tracks[0]?.cover ?? '',
+      firstTrackId: tracks[0]?.id ?? null,
+    });
+    return { playlist: summary, tracks: tracks.map((row) => toPublic(row)) };
+  },
+
+  playlistTracks(userId: string, id: string) {
+    return this.playlist(userId, id).tracks;
+  },
+
+  addPlaylistTrack(userId: string, playlistId: string, trackId: string) {
+    const playlist = musicRepo.findPlaylist(userId, playlistId);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    requireTrackAccess(userId, trackId);
+    const exists = musicRepo
+      .playlistItemOrder(playlistId)
+      .some((item) => item.track_id === trackId);
+    if (!exists) assertCanAddPlaylistTracks(playlistId, 1);
+    const added = musicRepo.addPlaylistTracks(playlistId, [trackId]);
+    publishPlaylists(userId);
+    return { added };
+  },
+
+  addPlaylistTracks(userId: string, playlistId: string, trackIds: string[]) {
+    const ids = [...new Set(trackIds)];
+    assertBatchSize(ids.length);
+    const playlist = musicRepo.findPlaylist(userId, playlistId);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    for (const id of ids) requireTrackAccess(userId, id);
+    const existing = new Set(musicRepo.playlistItemOrder(playlistId).map((item) => item.track_id));
+    const fresh = ids.filter((id) => !existing.has(id));
+    assertCanAddPlaylistTracks(playlistId, fresh.length);
+    const added = musicRepo.addPlaylistTracks(playlistId, fresh);
+    publishPlaylists(userId);
+    return { added, skipped: ids.length - added };
+  },
+
+  removePlaylistTrack(userId: string, playlistId: string, trackId: string) {
+    const playlist = musicRepo.findPlaylist(userId, playlistId);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    musicRepo.removePlaylistTrack(playlistId, trackId);
+    publishPlaylists(userId);
+    return { ok: true };
+  },
+
+  removePlaylistTracks(userId: string, playlistId: string, trackIds: string[]) {
+    const ids = [...new Set(trackIds)];
+    assertBatchSize(ids.length);
+    const playlist = musicRepo.findPlaylist(userId, playlistId);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    const removed = musicRepo.removePlaylistTracks(playlistId, ids);
+    publishPlaylists(userId);
+    return { removed };
+  },
+
+  positionPlaylistTrack(
+    userId: string,
+    playlistId: string,
+    trackId: string,
+    input: { beforeId?: string | null; afterId?: string | null },
+  ) {
+    const playlist = musicRepo.findPlaylist(userId, playlistId);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    const order = musicRepo.playlistItemOrder(playlistId);
+    if (!order.some((item) => item.track_id === trackId)) {
+      throw AppError.notFound('歌曲不在歌单中');
+    }
+    const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId && !order.some((item) => item.track_id === anchorId)) {
+      throw AppError.badRequest('目标歌曲不在歌单中');
+    }
+
+    let list = order.filter((item) => item.track_id !== trackId);
+    let sortOrder = list.length > 0 ? list[list.length - 1]!.sort_order + 1024 : 1024;
+
+    if (anchorId) {
+      const insertBefore = Boolean(input.beforeId);
+      let index = list.findIndex((item) => item.track_id === anchorId);
+      if (index < 0) index = list.length;
+      if (!insertBefore) index += 1;
+
+      const prev = list[index - 1];
+      const next = list[index];
+      if (prev && next) {
+        const gap = next.sort_order - prev.sort_order;
+        if (gap > 1) sortOrder = prev.sort_order + Math.floor(gap / 2);
+        else {
+          list.forEach((item, itemIndex) => {
+            const value = (itemIndex + 1) * 1024;
+            musicRepo.setPlaylistItemSortOrder(playlistId, item.track_id, value);
+            item.sort_order = value;
+          });
+          const before = list[index - 1];
+          const after = list[index];
+          sortOrder = before
+            ? before.sort_order +
+              Math.floor(((after?.sort_order ?? before.sort_order + 2048) - before.sort_order) / 2)
+            : (after?.sort_order ?? 1024) - 1024;
+        }
+      } else if (prev) {
+        sortOrder = prev.sort_order + 1024;
+      } else if (next) {
+        sortOrder = next.sort_order - 1024;
+      }
+    }
+
+    musicRepo.setPlaylistItemSortOrder(playlistId, trackId, sortOrder);
+    publishPlaylists(userId);
+    return { ok: true };
+  },
+
+  setTracksFavorite(userId: string, ids: string[], favorite: boolean) {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    for (const id of unique) requireTrackAccess(userId, id);
+    if (favorite) {
+      const existing = new Set(musicRepo.favoriteTrackIds(userId, unique));
+      assertCanFavorite(userId, unique.filter((id) => !existing.has(id)).length);
+    }
+    for (const id of unique) musicRepo.setFavorite(userId, id, favorite, nowMs());
+    publishFavorite(userId, unique, favorite);
+    return { updated: unique.length };
+  },
+
+  setTracksVisibility(userId: string, ids: string[], visibility: MusicVisibility) {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    if (visibility !== 'public' && visibility !== 'private') {
+      throw AppError.badRequest('歌曲可见性不正确');
+    }
+    const now = nowMs();
+    let updated = 0;
+    let skipped = 0;
+    for (const id of unique) {
+      const track = musicRepo.findTrack(id);
+      if (!track || track.user_id !== userId) {
+        skipped += 1;
+        continue;
+      }
+      musicRepo.updateTrack(id, { visibility }, now);
+      updated += 1;
+    }
+    if (updated > 0) publishLibrary(userId);
+    return { updated, skipped };
+  },
+
+  async removeTracks(userId: string, ids: string[]) {
+    const unique = [...new Set(ids)];
+    assertBatchSize(unique.length);
+    for (const id of unique) {
+      const row = requireTrack(id);
+      if (row.user_id !== userId && !userIsSuperadmin(userId)) {
+        throw AppError.forbidden('只能删除自己的歌曲');
+      }
+    }
+    const owners = new Set<string>();
+    for (const id of unique) {
+      owners.add(await musicService.remove(userId, id, { publishLibrary: false }));
+    }
+    owners.add(userId);
+    for (const owner of owners) publishLibrary(owner);
+    return { removed: unique.length };
+  },
+
+  publicPlaylists(userId: string, q?: string, page = 1, pageSize = 20) {
+    const safePageSize = Math.max(1, Math.min(100, Math.trunc(pageSize)));
+    const safePage = Math.max(1, Math.trunc(page));
+    const total = musicRepo.countPublicPlaylists(userId, q);
+    const rows = musicRepo.listPublicPlaylists(
+      userId,
+      q,
+      safePageSize,
+      (safePage - 1) * safePageSize,
+    );
+    return {
+      items: rows.map((row) =>
+        toPublicPlaylist(row, row.track_count ?? 0, {
+          favorite: row.favorite === 1,
+          favoriteCount: row.favorite_count,
+          ownerName: row.owner_name,
+          ownerUsername: row.owner_username,
+          cover: row.cover,
+          firstTrackId: row.first_track_id,
+        }),
+      ),
+      total,
+      page: safePage,
+      pageSize: safePageSize,
+    };
+  },
+
+  favoritePlaylists(userId: string) {
+    const rows = musicRepo.listFavoritePlaylists(userId);
+    return {
+      items: rows.map((row) =>
+        toPublicPlaylist(row, row.track_count ?? 0, {
+          favorite: row.favorite === 1,
+          favoriteCount: row.favorite_count,
+          ownerName: row.owner_name,
+          ownerUsername: row.owner_username,
+          cover: row.cover,
+          firstTrackId: row.first_track_id,
+        }),
+      ),
+      total: rows.length,
+    };
+  },
+
+  favoritePlaylist(userId: string, id: string, favorite: boolean) {
+    const playlist = musicRepo.findPlaylistById(id);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    if (playlist.visibility !== 'public' && playlist.user_id !== userId) {
+      throw AppError.notFound('歌单不存在');
+    }
+    if (favorite && !musicRepo.isPlaylistFavorite(userId, id)) {
+      assertCanFavoritePlaylist(userId);
+    }
+    musicRepo.setPlaylistFavorite(userId, id, favorite, nowMs());
+    publishPlaylists(userId);
+    return this.playlist(userId, id).playlist;
+  },
+
+  copyPlaylist(userId: string, id: string, name?: string) {
+    const source = musicRepo.findPlaylistById(id);
+    if (!source) throw AppError.notFound('歌单不存在');
+    if (source.visibility !== 'public' && source.user_id !== userId) {
+      throw AppError.notFound('歌单不存在');
+    }
+
+    const tracks = playlistTracksForViewer(source, userId);
+    const trimmed = name?.trim().slice(0, 100) || `${source.name}（副本）`;
+    assertCanCreatePlaylist(userId);
+    if (tracks.length > MUSIC_LIMITS.playlistTracks) {
+      throw AppError.badRequest(`单个歌单最多 ${MUSIC_LIMITS.playlistTracks} 首歌曲`);
+    }
+    const row = musicRepo.createPlaylist({
+      id: ulid(),
+      userId,
+      name: trimmed,
+      visibility: 'private',
+      sortOrder: musicRepo.maxPlaylistSortOrder(userId) + 1024,
+      now: nowMs(),
+    });
+    musicRepo.addPlaylistTracks(
+      row.id,
+      tracks.map((track) => track.id),
+    );
+    publishPlaylists(userId);
+    return toPublicPlaylist(row, tracks.length);
+  },
+
+  /** 从分享链接复制歌单；分享已授权时可以复制私有歌曲 */
+  async copySharedPlaylist(userId: string, id: string, allowPrivate: boolean, name?: string) {
+    const source = musicRepo.findPlaylistById(id);
+    if (!source) throw AppError.notFound('分享的歌单不存在');
+    const tracks = allowPrivate
+      ? musicRepo.listPlaylistTracks(source.id, source.user_id)
+      : musicRepo.listPlaylistTracks(source.id, '');
+    const trimmed = name?.trim().slice(0, 100) || `${source.name}（分享）`;
+    assertCanCreatePlaylist(userId);
+    if (tracks.length > MUSIC_LIMITS.playlistTracks) {
+      throw AppError.badRequest(`单个歌单最多 ${MUSIC_LIMITS.playlistTracks} 首歌曲`);
+    }
+
+    const row = musicRepo.createPlaylist({
+      id: ulid(),
+      userId,
+      name: trimmed,
+      visibility: 'private',
+      sortOrder: musicRepo.maxPlaylistSortOrder(userId) + 1024,
+      now: nowMs(),
+    });
+
+    const targetIds: string[] = [];
+    const seen = new Set<string>();
+    let libraryChanged = false;
+    for (const track of tracks) {
+      const target = await cloneTrackToUser(userId, track);
+      libraryChanged ||= target.cloned;
+      if (!seen.has(target.id)) {
+        seen.add(target.id);
+        targetIds.push(target.id);
+      }
+    }
+
+    musicRepo.addPlaylistTracks(row.id, targetIds);
+    if (libraryChanged) publishLibrary(userId);
+    publishPlaylists(userId);
+    return toPublicPlaylist(row, targetIds.length);
+  },
+
+  /** 保存分享歌单中的单曲到自己的音乐库 */
+  async saveSharedTrack(
+    userId: string,
+    sourcePlaylistId: string,
+    trackId: string,
+    allowPrivate: boolean,
+  ) {
+    const source = musicRepo.findPlaylistById(sourcePlaylistId);
+    if (!source) throw AppError.notFound('分享的歌单不存在');
+    const tracks = allowPrivate
+      ? musicRepo.listPlaylistTracks(source.id, source.user_id)
+      : musicRepo.listPlaylistTracks(source.id, '');
+    const track = tracks.find((item) => item.id === trackId);
+    if (!track) throw AppError.notFound('歌曲不存在');
+
+    const saved = await cloneTrackToUser(userId, track);
+    if (saved.cloned) publishLibrary(userId);
+    const row = musicRepo.findTrackForViewer(userId, saved.id);
+    if (!row) throw AppError.notFound('歌曲不存在');
+    return toPublic(row, true);
+  },
+};

@@ -1,0 +1,275 @@
+<script setup lang="ts">
+import IconCheck from '~icons/lucide/check';
+import IconMoreHorizontal from '~icons/lucide/more-horizontal';
+import IconPin from '~icons/lucide/pin';
+import { NDropdown, type DropdownOption } from 'naive-ui';
+import { computed, inject, type Ref } from 'vue';
+
+import type { Reminder } from '@/types/api';
+import { dangerOption } from '@/utils/dropdown';
+
+interface Remaining {
+  text: string;
+  tone: 'normal' | 'soon' | 'overdue';
+}
+
+const props = defineProps<{
+  item: Reminder;
+  selected: boolean;
+  highlighted: boolean;
+}>();
+
+const emit = defineEmits<{
+  toggle: [item: Reminder];
+  pin: [item: Reminder];
+  select: [item: Reminder, event: MouseEvent];
+  menu: [item: Reminder, key: string | number];
+}>();
+
+const now = inject<Ref<Date>>('reminderNow');
+
+const dueTitle = computed(() => {
+  const at = props.item.dueAt ?? props.item.remindAt;
+  if (!at) return '';
+  return new Date(at).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+});
+
+const remaining = computed<Remaining | null>(() => {
+  const at = props.item.dueAt ?? props.item.remindAt;
+  if (!at) return null;
+  const diff = at - (now?.value ?? new Date()).getTime();
+
+  if (diff <= 0) {
+    const late = -diff;
+    if (late >= 86_400_000) {
+      return { text: `已逾期 ${Math.floor(late / 86_400_000)} 天`, tone: 'overdue' };
+    }
+    if (late >= 3_600_000) {
+      return { text: `已逾期 ${Math.floor(late / 3_600_000)} 小时`, tone: 'overdue' };
+    }
+    return { text: `已逾期 ${Math.max(1, Math.floor(late / 60_000))} 分钟`, tone: 'overdue' };
+  }
+
+  const days = Math.floor(diff / 86_400_000);
+  const hours = Math.floor((diff % 86_400_000) / 3_600_000);
+  const minutes = Math.floor((diff % 3_600_000) / 60_000);
+  const seconds = Math.floor((diff % 60_000) / 1000);
+  const tone = diff <= 86_400_000 ? 'soon' : 'normal';
+
+  if (days > 0) {
+    return { text: `还有 ${days} 天${hours ? ` ${hours} 小时` : ''}`, tone };
+  }
+  if (hours > 0) return { text: `还有 ${hours} 小时 ${minutes} 分`, tone };
+  if (minutes > 0) return { text: `还有 ${minutes} 分 ${seconds} 秒`, tone };
+  return { text: `还有 ${seconds} 秒`, tone };
+});
+
+const options = computed<DropdownOption[]>(() => {
+  if (props.item.doneAt) {
+    return [
+      { label: '恢复为未完成', key: 'uncomplete' },
+      { label: '编辑', key: 'edit' },
+      { type: 'divider', key: 'divider' },
+      dangerOption('删除', 'delete'),
+    ];
+  }
+  return [
+    { label: '编辑', key: 'edit' },
+    { type: 'divider', key: 'divider' },
+    dangerOption('删除', 'delete'),
+  ];
+});
+
+function onMenu(key: string | number): void {
+  emit('menu', props.item, key);
+}
+</script>
+
+<template>
+  <div
+    class="todo"
+    :class="{
+      done: item.doneAt,
+      pinned: item.pinned,
+      highlight: highlighted,
+      selected,
+    }"
+    :data-reminder-id="item.id"
+    @click="emit('select', item, $event)"
+  >
+    <button class="check" :class="{ checked: item.doneAt }" @click.stop="emit('toggle', item)">
+      <IconCheck v-if="item.doneAt" />
+    </button>
+
+    <div class="todo-main">
+      <span class="todo-title">{{ item.title }}</span>
+      <span v-if="item.note" class="todo-note">{{ item.note }}</span>
+    </div>
+
+    <span
+      v-if="remaining"
+      class="due-chip"
+      :class="[remaining.tone, { done: item.doneAt }]"
+      :title="dueTitle"
+    >
+      {{ remaining.text }}
+    </span>
+
+    <div class="actions">
+      <button class="act" :class="{ on: item.pinned }" title="置顶" @click.stop="emit('pin', item)">
+        <IconPin />
+      </button>
+      <NDropdown trigger="click" placement="bottom-end" :options="options" @select="onMenu">
+        <button class="act" title="更多" @click.stop>
+          <IconMoreHorizontal />
+        </button>
+      </NDropdown>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.todo {
+  box-sizing: border-box;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  height: 3.125rem;
+  padding: 0.375rem 0.5rem;
+  margin-bottom: 0.375rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.todo.pinned {
+  border-color: var(--h-primary-border);
+}
+
+.todo.done {
+  opacity: 0.55;
+}
+
+.todo.done .todo-title {
+  text-decoration: line-through;
+}
+
+.todo.highlight {
+  border-color: var(--h-primary);
+  box-shadow: 0 0 0 1px var(--h-primary-border);
+  background: var(--h-primary-soft);
+}
+
+.todo.selected {
+  border-color: var(--h-primary);
+  background: var(--h-primary-soft);
+}
+
+.check {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  color: var(--h-on-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 1.5px solid var(--h-border-strong);
+  border-radius: 50%;
+}
+
+.check.checked {
+  background: var(--h-primary);
+  border-color: var(--h-primary);
+}
+
+.todo-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.todo-title {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.todo-note {
+  overflow: hidden;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.due-chip {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.due-chip.soon {
+  color: var(--h-warning);
+  border-color: color-mix(in oklab, var(--h-warning) 40%, transparent);
+}
+
+.due-chip.overdue {
+  color: var(--h-danger);
+  border-color: color-mix(in oklab, var(--h-danger) 40%, transparent);
+}
+
+.due-chip.done {
+  color: var(--h-text-dim);
+  text-decoration: line-through;
+}
+
+.actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.0625rem;
+  opacity: 1;
+}
+
+.act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.act:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.act.on {
+  color: var(--h-warning);
+}
+</style>

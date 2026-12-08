@@ -1,0 +1,1014 @@
+export type UserRole = 'superadmin' | 'admin' | 'member';
+
+export interface User {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  avatar: string;
+  stealth: boolean;
+  allowRemoteLogin: boolean;
+  twoFactorEnabled: boolean;
+  forwardEnabled: boolean;
+  forwardUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** RFC 9457 错误响应 */
+export interface ProblemDetails {
+  type: 'about:blank';
+  title: string;
+  status: number;
+  detail?: string;
+  instance?: string;
+  code: string;
+  requestId?: string;
+}
+
+/** 游标分页的通用返回 */
+export interface CursorPage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export type NoteStatus = 'active' | 'archived' | 'trashed';
+
+export interface NoteSummary {
+  id: string;
+  title: string;
+  excerpt: string;
+  snippet: string | null;
+  sortOrder: number;
+  notebookId: string | null;
+  /** 父笔记：非 null 表示这是树里的子页面 */
+  parentNoteId: string | null;
+  tags: string[];
+  status: NoteStatus;
+  createdAt: number;
+  updatedAt: number;
+  rank?: number;
+}
+
+export interface NoteDetail extends NoteSummary {
+  content: string;
+}
+
+export interface Notebook {
+  id: string;
+  name: string;
+  parentId: string | null;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NoteRevision {
+  id: string;
+  title: string;
+  size: number;
+  createdAt: number;
+}
+
+export interface NoteRevisionDetail extends NoteRevision {
+  noteId: string;
+  content: string;
+}
+
+/** 侧边栏树：文件夹 + 笔记的扁平数据，前端组树 */
+export interface NoteTreeFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  sortOrder: number;
+  hasChildren?: boolean;
+}
+
+export interface NoteTreeNote {
+  id: string;
+  title: string;
+  parentNoteId: string | null;
+  notebookId: string | null;
+  sortOrder: number;
+  updatedAt: number;
+  excerpt: string;
+  hasChildren?: boolean;
+}
+
+export interface NoteTreeResponse {
+  folders: NoteTreeFolder[];
+  notes: NoteTreeNote[];
+}
+
+export interface NoteTreeChildrenResponse {
+  folders: NoteTreeFolder[];
+  notes: NoteTreeNote[];
+  nextCursor: string | null;
+}
+
+export interface NoteTreePathResponse {
+  folders: Array<{ id: string; name: string; parentId: string | null; sortOrder: number }>;
+  notes: Array<{ id: string; title: string; parentNoteId: string | null }>;
+}
+
+/* ------------------------------- 文件 ------------------------------- */
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'file' | 'dir';
+  size: number;
+  mtime: number;
+  birthtime: number;
+  ctime: number;
+  mime: string;
+  ext: string;
+  isText: boolean;
+  mode: string;
+  modeText: string;
+  uid: number;
+  gid: number;
+  nlink: number;
+  isSymlink: boolean;
+  hardLink: boolean;
+  linkTarget?: string;
+  linkTargetType: 'file' | 'dir' | 'unknown';
+  linkExternal: boolean;
+  wasSkipped?: boolean;
+}
+
+export interface DirSizeResult {
+  path: string;
+  size: number;
+  files: number;
+  dirs: number;
+}
+
+export interface FileListResult {
+  path: string;
+  parent: string | null;
+  entries: FileEntry[];
+  total: number;
+  page: number;
+  pageSize: number;
+  rev: string;
+}
+
+export interface FileTextResult {
+  path: string;
+  content: string;
+  mtime: number;
+  size: number;
+}
+
+export type TaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
+
+export interface TaskView {
+  id: string;
+  app: string;
+  type: string;
+  title: string;
+  detail: string;
+  status: TaskStatus;
+  filesDone: number;
+  filesTotal: number | null;
+  bytesDone: number;
+  bytesTotal: number | null;
+  itemsDone: number;
+  itemsTotal: number | null;
+  error: string;
+  hasResult: boolean;
+  ephemeral: boolean;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface TaskDetail extends TaskView {
+  result?: unknown;
+}
+
+export interface FileFavorite {
+  id: string;
+  path: string;
+  name: string;
+  kind: 'file' | 'dir';
+  createdAt: number;
+}
+
+export interface FileHistoryEntry {
+  id: string;
+  path: string;
+  name: string;
+  kind: 'file' | 'dir';
+  openedAt: number;
+}
+
+export type ShareKind = 'file' | 'dir' | 'note' | 'bookmark_group' | 'playlist' | 'notebook';
+
+export interface ShareItem {
+  id: string;
+  kind: ShareKind;
+  target: string;
+  title: string;
+  token: string;
+  url: string;
+  hasPassword: boolean;
+  allowPrivateTracks: boolean;
+  expiresAt: number | null;
+  createdAt: number;
+  lastAccessAt: number | null;
+  views: number;
+  downloads: number;
+}
+
+export interface ShareListResponse {
+  items: ShareItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  monthly: { used: number; limit: number };
+}
+
+export interface FileShare {
+  id: string;
+  path: string;
+  name: string;
+  kind: 'file' | 'dir';
+  token: string;
+  url: string;
+  directUrl: string;
+  expiresAt: number | null;
+  createdAt: number;
+  lastAccessAt: number | null;
+  downloads: number;
+}
+
+export interface FileRevision {
+  id: string;
+  name: string;
+  size: number;
+  createdAt: number;
+}
+
+export interface FileRevisionDetail extends FileRevision {
+  path: string;
+  content: string;
+}
+
+export interface FileDraft {
+  content: string;
+  size: number;
+  updatedAt: number;
+}
+
+export interface PublicShareEntry {
+  name: string;
+  relPath: string;
+  kind: 'file' | 'dir';
+  size: number;
+  mtime: number;
+  mime: string;
+  ext: string;
+}
+
+export interface PublicShareOwner {
+  displayName: string;
+  username: string;
+  avatar: string;
+}
+
+export interface PublicShareBase {
+  share: {
+    kind: ShareKind;
+    title: string;
+    expiresAt: number | null;
+    createdAt: number;
+    hasPassword: boolean;
+  };
+  owner: PublicShareOwner | null;
+  viewerIsOwner: boolean;
+}
+
+export interface PublicFileShare extends PublicShareBase {
+  share: PublicShareBase['share'] & { kind: 'file' | 'dir' };
+  path: string;
+  entries: PublicShareEntry[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface PublicNoteShare extends PublicShareBase {
+  share: PublicShareBase['share'] & { kind: 'note' };
+  note: {
+    id: string;
+    title: string;
+    content: string;
+    tags: string[];
+    updatedAt: number;
+  };
+}
+
+export interface PublicNotebookShare extends PublicShareBase {
+  share: PublicShareBase['share'] & { kind: 'notebook' };
+  notebook: { id: string; name: string; updatedAt: number };
+}
+
+export interface PublicBookmark {
+  id: string;
+  title: string;
+  url: string;
+  description: string;
+  tags: string[];
+  iconUrl: string;
+  createdAt: number;
+}
+
+export interface PublicBookmarkShare extends PublicShareBase {
+  share: PublicShareBase['share'] & { kind: 'bookmark_group' };
+  group: { id: string; name: string; icon: string };
+  groups: Array<{ id: string; name: string; parentId: string | null }>;
+  total: number;
+}
+
+export interface PublicBookmarkPage {
+  items: PublicBookmark[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface PublicPlaylistShare extends PublicShareBase {
+  share: PublicShareBase['share'] & { kind: 'playlist' };
+  playlist: { id: string; name: string; visibility: 'public' | 'private'; trackCount: number };
+  tracks: Array<{
+    id: string;
+    title: string;
+    artist: string;
+    album: string;
+    duration: number;
+    hasLyrics: boolean;
+    coverUrl: string;
+    streamUrl: string;
+  }>;
+}
+
+export type PublicShareInfo =
+  | PublicFileShare
+  | PublicNoteShare
+  | PublicBookmarkShare
+  | PublicPlaylistShare
+  | PublicNotebookShare;
+
+export interface TrashItem {
+  id: string;
+  name: string;
+  originalPath: string;
+  kind: 'file' | 'dir';
+  size: number;
+  deletedAt: number;
+}
+
+export interface TrashListResult {
+  items: TrashItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/* ------------------------------- 书签 ------------------------------- */
+
+export interface BookmarkGroup {
+  id: string;
+  name: string;
+  parentId: string | null;
+  icon: string;
+  sortOrder: number;
+}
+
+export interface Bookmark {
+  id: string;
+  title: string;
+  url: string;
+  icon: string;
+  description: string;
+  tags: string[];
+  groupId: string | null;
+  sortOrder: number;
+  deletedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BookmarkCounts {
+  all: number;
+  ungrouped: number;
+  trash: number;
+  missingIcons: number;
+  byGroup: Record<string, number>;
+}
+
+export interface BookmarkTree {
+  groups: BookmarkGroup[];
+  counts: BookmarkCounts;
+}
+
+export interface BookmarkListResult {
+  items: Bookmark[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: BookmarkCounts;
+}
+
+export interface SearchEngine {
+  id: string;
+  name: string;
+  letter: string;
+  color: string;
+  url: string;
+  icon: string;
+  sortOrder: number;
+}
+
+export interface SearchEngineListResult {
+  items: SearchEngine[];
+  currentEngineId: string | null;
+}
+
+export interface SearchHistoryEntry {
+  id: string;
+  query: string;
+  engineId: string | null;
+  engineName: string;
+  time: number;
+}
+
+export interface BookmarkHistoryEntry {
+  bookmarkId: string;
+  title: string;
+  url: string;
+  icon: string;
+  openedAt: number;
+}
+
+export interface BookmarkTrashListResult {
+  items: Bookmark[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface SiteMetadata {
+  url: string;
+  title: string;
+  description: string;
+  siteName: string;
+  icon: string;
+}
+
+/* ------------------------------- 壁纸 ------------------------------- */
+
+export type WallpaperVisibility = 'public' | 'private';
+
+export interface Wallpaper {
+  id: string;
+  title: string;
+  type: 'desktop' | 'mobile';
+  width: number;
+  height: number;
+  size: number;
+  visibility: WallpaperVisibility;
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  favorite: boolean;
+  favoriteCount: number;
+  createdAt: number;
+  updatedAt: number;
+  url: string;
+  thumbUrl: string;
+}
+
+/* ------------------------------- 音乐 ------------------------------- */
+
+export type MusicVisibility = 'public' | 'private';
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  favorite: boolean;
+  visibility: MusicVisibility;
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  size: number;
+  createdAt: number;
+  hasLyrics: boolean;
+  streamUrl: string;
+  coverUrl: string;
+  lyrics?: string;
+}
+
+export type MusicRepeat = 'off' | 'all' | 'one';
+
+export interface MusicPlaybackState {
+  track: MusicTrack | null;
+  queue: MusicTrack[];
+  position: number;
+  playing: boolean;
+  repeat: MusicRepeat;
+  shuffle: boolean;
+  deviceId: string;
+  deviceName: string;
+  updatedAt: number;
+  serverNow: number;
+}
+
+export interface MusicDevice {
+  id: string;
+  name: string;
+  volume: number;
+}
+
+export type MusicRemoteCommand =
+  | { type: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'sync' }
+  | { type: 'playTrack'; trackId: string; queue?: string[] }
+  | { type: 'seek'; position: number }
+  | { type: 'volume'; volume: number }
+  | { type: 'repeat'; repeat: MusicRepeat }
+  | { type: 'shuffle'; shuffle: boolean };
+
+export interface MusicPlaylist {
+  id: string;
+  name: string;
+  visibility: MusicVisibility;
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  trackCount: number;
+  favorite: boolean;
+  favoriteCount: number;
+  coverUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/* ------------------------------- 聊天 ------------------------------- */
+
+export interface ChatUser {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  online: boolean;
+}
+
+export type FriendRelation = 'friend' | 'pending_out' | 'pending_in' | 'none';
+
+export interface FriendSearchUser extends ChatUser {
+  relation: FriendRelation;
+  requestId: string | null;
+}
+
+export interface FriendRequest {
+  id: string;
+  user: ChatUser;
+  createdAt: number;
+}
+
+export interface FriendRequests {
+  incoming: FriendRequest[];
+  outgoing: FriendRequest[];
+}
+
+export interface ChatContact {
+  id: string;
+  username: string;
+  displayName: string;
+  nickname: string;
+  remark: string;
+  avatar: string;
+  online: boolean;
+  self: boolean;
+  muted: boolean;
+  unread: number;
+  draft: string;
+  lastMessage: ChatMessage | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  fromId: string;
+  toId: string;
+  type: 'text' | 'image' | 'file' | 'voice';
+  content: string;
+  fileUrl: string;
+  /** 图片缩略图；非图片为空 */
+  thumbUrl: string;
+  /** 附件大小（字节） */
+  size: number;
+  name: string;
+  duration: number;
+  createdAt: number;
+  mine: boolean;
+}
+
+/* ------------------------------- 通知 ------------------------------- */
+
+export interface AppNotification {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  app: string;
+  payload: Record<string, unknown>;
+  refType: string;
+  refId: string;
+  readAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NotificationList {
+  items: AppNotification[];
+  unread: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface UserSession {
+  id: string;
+  current: boolean;
+  browser: string;
+  os: string;
+  device: string;
+  mobile: boolean;
+  ip: string;
+  createdAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+}
+
+/* ------------------------------ 管理后台 ------------------------------ */
+
+export interface AdminUser extends User {
+  status: 'active' | 'disabled';
+  sessionCount: number;
+  lastSeenAt: number | null;
+  online: boolean;
+}
+
+export interface AdminUserList {
+  items: AdminUser[];
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: {
+    total: number;
+    active: number;
+    disabled: number;
+    admins: number;
+    online: number;
+  };
+}
+
+export interface UploadConfig {
+  fileManager: number;
+  library: number;
+  chatImage: number;
+  chatVoice: number;
+  chatFile: number;
+  imageHost: number;
+  wallpaper: number;
+  avatar: number;
+  music: number;
+  musicCover: number;
+}
+
+export interface AdminConfig {
+  allowRegister: boolean;
+  files: { allowConfigDir: boolean };
+  uploads: UploadConfig;
+  sessions: { ttlDays: number; maxPerUser: number; maxLifetimeDays: number };
+  security: { loginWindowMinutes: number; loginMaxAttempts: number };
+  shares: { monthlyLimit: number };
+  logs: { retentionDays: number; maxFileMb: number };
+  libraryTrash: { retentionDays: number };
+  notifications: { forwardRetries: number };
+  runtime: {
+    logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent';
+    cookieSecure: 'auto' | 'always' | 'never';
+    trustProxy: string;
+  };
+  customHead: string;
+  customBody: string;
+  publicApi: {
+    enabled: boolean;
+    tokenPrefix: string;
+    hasToken: boolean;
+    allowAnonymous: boolean;
+    rateLimitPerMinute: number;
+    randomWallpaper: boolean;
+    favicon: boolean;
+  };
+  secretKeyId: string;
+}
+
+export interface AdminRuntimeInfo {
+  node: string;
+  nodeEnv: string;
+  host: string;
+  port: number;
+  dataDir: string;
+  publicDir: string;
+  pid: number;
+  uptime: number;
+  startedAt: number;
+  restartEnabled: boolean;
+}
+
+export interface MetricSample {
+  time: number;
+  cpu: number;
+  memory: number;
+  requests: number;
+  errors: number;
+}
+
+export interface SystemOverview {
+  generatedAt: number;
+  server: {
+    hostname: string;
+    platform: string;
+    distro: string;
+    release: string;
+    kernel: string;
+    arch: string;
+    node: string;
+    version: string;
+    env: string;
+    pid: number;
+    uptime: number;
+    startedAt: number;
+    dataDir: string;
+  };
+  cpu: { model: string; cores: number; usage: number; load: number[] };
+  memory: {
+    total: number;
+    free: number;
+    used: number;
+    usage: number;
+    swapTotal: number;
+    swapUsed: number;
+    swapFree: number;
+    swapUsage: number;
+    process: {
+      rss: number;
+      heapUsed: number;
+      heapTotal: number;
+      external: number;
+      arrayBuffers: number;
+    };
+  };
+  disk: { path: string; total: number; free: number; used: number; usage: number } | null;
+  network: {
+    rxSec: number;
+    txSec: number;
+    interfaces: Array<{ iface: string; rxSec: number; txSec: number }>;
+  };
+  database: {
+    fileSize: number;
+    walSize: number;
+    pageCount: number;
+    pageSize: number;
+    freePages: number;
+  };
+  app: {
+    users: { total: number; active: number; disabled: number; admins: number };
+    onlineUsers: number;
+    connections: number;
+    sessions: number;
+    notes: number;
+    notebooks: number;
+    images: number;
+    bookmarks: number;
+    musicTracks: number;
+    notifications: number;
+    tasksRunning: number;
+    tasksQueued: number;
+  };
+  requests: {
+    startedAt: number;
+    total: number;
+    inFlight: number;
+    status2xx: number;
+    status3xx: number;
+    status4xx: number;
+    status5xx: number;
+    errorRate: number;
+    avgMs: number;
+    p95Ms: number;
+  };
+  series: MetricSample[];
+  logs: { files: number; size: number; errors1h: number; errors24h: number };
+}
+
+export interface AdminLogEntry {
+  id: string;
+  time: number;
+  level: string;
+  msg: string;
+  requestId?: string;
+  userId?: string;
+  method?: string;
+  url?: string;
+  status?: number;
+  durationMs?: number;
+  data: Record<string, unknown>;
+}
+
+export interface AdminLogResult {
+  items: AdminLogEntry[];
+  hasMore: boolean;
+  nextBefore: number | null;
+}
+
+export interface AdminLogStats {
+  files: number;
+  size: number;
+  errors1h: number;
+  errors24h: number;
+}
+
+export type ForwardMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type ForwardContentType =
+  'application/json' | 'application/x-www-form-urlencoded' | 'text/plain';
+export type ForwardKind =
+  'chat' | 'reminder' | 'friend' | 'presence' | 'task' | 'clipboard' | 'external';
+
+export interface NotificationForwardConfig {
+  enabled: boolean;
+  method: ForwardMethod;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  contentType: ForwardContentType;
+  kinds: ForwardKind[];
+}
+
+export interface NotificationSettings {
+  forward: NotificationForwardConfig;
+  receive: {
+    enabled: boolean;
+    token: string;
+  };
+}
+
+export interface ForwardTestResult {
+  ok: boolean;
+  status: number;
+  durationMs: number;
+  response: string;
+  attempts: number;
+}
+
+/* ------------------------------ 待办 ------------------------------ */
+
+export interface Reminder {
+  id: string;
+  title: string;
+  note: string;
+  dueAt: number | null;
+  remindAt: number | null;
+  doneAt: number | null;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/* -------------------------------- 图床 -------------------------------- */
+
+export interface HostedImage {
+  id: string;
+  title: string;
+  width: number;
+  height: number;
+  size: number;
+  mime: string;
+  createdAt: number;
+  url: string;
+  thumbUrl: string;
+  markdown: string;
+  html: string;
+}
+
+/* --------------------------------- SSH --------------------------------- */
+
+export interface SshGroup {
+  id: string;
+  parentId: string | null;
+  name: string;
+  sortOrder: number;
+}
+
+export interface SshHost {
+  id: string;
+  groupId: string | null;
+  title: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: 'password' | 'key';
+  hasSecret: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SshTree {
+  groups: SshGroup[];
+  hosts: SshHost[];
+}
+
+export interface SshQuickCommand {
+  id: string;
+  groupId: string;
+  title: string;
+  command: string;
+  enter: boolean;
+  sortOrder: number;
+}
+
+export interface SshQuickGroup {
+  id: string;
+  title: string;
+  isDefault: boolean;
+  sortOrder: number;
+  commands: SshQuickCommand[];
+}
+
+export interface SshExportHost {
+  title: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: 'password' | 'key';
+  password?: string;
+  privateKey?: string;
+  passphrase?: string;
+  groupPath: string[];
+  sortOrder: number;
+}
+
+export interface SshExportConfig {
+  format: 'haven-ssh';
+  version: 1;
+  exportedAt: string;
+  hosts?: {
+    groups: Array<{ name: string; path: string[]; sortOrder: number }>;
+    items: SshExportHost[];
+  };
+  quickCommands?: {
+    groups: Array<{
+      title: string;
+      isDefault: boolean;
+      sortOrder: number;
+      commands: Array<{ title: string; command: string; enter: boolean; sortOrder: number }>;
+    }>;
+  };
+}
+
+export interface SshImportResult {
+  groupsCreated: number;
+  hostsImported: number;
+  hostsSkipped: number;
+  quickGroupsCreated: number;
+  commandsImported: number;
+  commandsSkipped: number;
+}
+
+export interface SshRemoteItem {
+  name: string;
+  type: 'dir' | 'file';
+  fileType: 'dir' | 'file' | 'symlink';
+  size: number;
+  mtime: number;
+  mode: string;
+  modeText: string;
+  uid: number;
+  gid: number;
+  nlink: number;
+  hardLink: boolean;
+  linkTarget?: string;
+  linkTargetType?: 'dir' | 'file' | 'unknown';
+  linkBroken?: boolean;
+}
+
+export interface SshSftpSession {
+  id: string;
+  home: string;
+}

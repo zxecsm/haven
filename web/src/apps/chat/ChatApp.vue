@@ -1,0 +1,4167 @@
+<script setup lang="ts">
+import { useElementSize, useEventListener } from '@vueuse/core';
+import IconCheckCheck from '~icons/lucide/check-check';
+import IconDownload from '~icons/lucide/download';
+import IconArrowDown from '~icons/lucide/arrow-down';
+import IconBell from '~icons/lucide/bell';
+import IconBellOff from '~icons/lucide/bell-off';
+import IconFile from '~icons/lucide/file';
+import IconForward from '~icons/lucide/forward';
+import IconImage from '~icons/lucide/image';
+import IconListChecks from '~icons/lucide/list-checks';
+import IconMessageCircle from '~icons/lucide/message-circle';
+import IconMic from '~icons/lucide/mic';
+import IconMoreHorizontal from '~icons/lucide/more-horizontal';
+import IconMoreVertical from '~icons/lucide/more-vertical';
+import IconPanelLeft from '~icons/lucide/panel-left';
+import IconPaperclip from '~icons/lucide/paperclip';
+import IconPencil from '~icons/lucide/pencil';
+import IconPlay from '~icons/lucide/play';
+import IconSearch from '~icons/lucide/search';
+import IconSend from '~icons/lucide/send';
+import IconSmile from '~icons/lucide/smile';
+import IconSquare from '~icons/lucide/square';
+import IconTrash2 from '~icons/lucide/trash-2';
+import IconUserMinus from '~icons/lucide/user-minus';
+import IconUserPlus from '~icons/lucide/user-plus';
+import IconUsers from '~icons/lucide/users';
+import IconVibrate from '~icons/lucide/vibrate';
+import IconX from '~icons/lucide/x';
+import { NButton, NDatePicker, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
+import { useSafeDialog } from '@/composables/useSafeDialog';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+
+import { chatApi, chatFileUrl, chatPreview, type ChatUploadResult } from '@/api/chat';
+import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
+import HighlightText from '@/components/HighlightText.vue';
+import CatEmpty from '@/components/CatEmpty.vue';
+import ListSkeleton from '@/components/ListSkeleton.vue';
+import SearchInput from '@/components/SearchInput.vue';
+import TopProgress from '@/components/TopProgress.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import { useAuthStore } from '@/stores/auth';
+import { useChatIntentStore } from '@/stores/chatIntent';
+import { useNotificationStore } from '@/stores/notifications';
+import { useRealtimeStore } from '@/stores/realtime';
+import type { ChatContact, ChatMessage, ChatUser } from '@/types/api';
+import { useUploadStore } from '@/uploads/queue';
+import { avatarOriginal, avatarThumb } from '@/utils/avatar';
+import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import FriendsDialog from './FriendsDialog.vue';
+import RemarkDialog from './RemarkDialog.vue';
+
+const message = useMessage();
+const dialog = useSafeDialog();
+const auth = useAuthStore();
+const chatIntent = useChatIntentStore();
+const notifications = useNotificationStore();
+const realtime = useRealtimeStore();
+const uploads = useUploadStore();
+
+const me = computed(() => auth.user?.id ?? '');
+const selfStealth = computed(() => auth.user?.stealth ?? false);
+// 单聊只显示对方头像；以后做群聊时改成 true，双方都显示
+const isGroupChat = computed(() => false);
+
+const contacts = ref<ChatContact[]>([]);
+const contactsLoading = ref(false);
+const contactFilter = ref('');
+const contactsRef = ref<HTMLElement | null>(null);
+const contactsScrollTop = ref(0);
+const pendingContactReorder = ref(false);
+const totalUnread = ref(0);
+
+const filteredContacts = computed(() => {
+  const keyword = contactFilter.value.trim().toLowerCase();
+  if (!keyword) return contacts.value;
+  return contacts.value.filter(
+    (contact) =>
+      contact.displayName.toLowerCase().includes(keyword) ||
+      contact.nickname.toLowerCase().includes(keyword) ||
+      contact.username.toLowerCase().includes(keyword) ||
+      contact.remark.toLowerCase().includes(keyword),
+  );
+});
+const BATCH_LIMIT = 200;
+const selectMode = ref(false);
+const selectedContactIds = ref<string[]>([]);
+const lastSelectedContactId = ref('');
+const batchBusy = ref(false);
+const checkedContacts = computed(() => new Set(selectedContactIds.value));
+const selectedContacts = computed(() => {
+  const ids = checkedContacts.value;
+  return contacts.value.filter((contact) => ids.has(contact.id));
+});
+const selectedAllMuted = computed(
+  () =>
+    selectedContacts.value.length > 0 && selectedContacts.value.every((contact) => contact.muted),
+);
+const peer = ref<ChatContact | null>(null);
+// 消息对象是不可变的，用 shallowRef 避免成千上万条消息全部变成深层响应式对象
+const messages = shallowRef<ChatMessage[]>([]);
+const imageViewerOpen = ref(false);
+const imageViewerStart = ref(0);
+const imageMessages = computed(() =>
+  messages.value.filter((item) => item.type === 'image' && item.fileUrl),
+);
+const imageViewerImages = computed(() =>
+  imageMessages.value.map((item) => ({
+    src: chatFileUrl(item),
+    name: item.name || '图片',
+    downloadUrl: chatFileUrl(item),
+  })),
+);
+const avatarViewerOpen = ref(false);
+const avatarViewerImages = ref<ViewerImage[]>([]);
+const loading = ref(false);
+const messagesInitialLoading = computed(() => loading.value && messages.value.length === 0);
+const messagesRefreshing = computed(() => loading.value && messages.value.length > 0);
+const contactsInitialLoading = computed(() => contactsLoading.value && contacts.value.length === 0);
+const headerRefreshing = computed(
+  () => messagesRefreshing.value || (contactsLoading.value && contacts.value.length > 0),
+);
+const loadingOlder = ref(false);
+const loadingNewer = ref(false);
+const hasMore = ref(false);
+const stickToBottom = ref(true);
+const newMessageCount = ref(0);
+
+/**
+ * 分块窗口：DOM 里最多保留最近 WINDOW_SIZE 条消息。
+ * 往上翻时按块加载更早的；窗口满了就从另一头裁掉。
+ */
+const WINDOW_SIZE = 200;
+const hasNewer = ref(false);
+
+/* 搜索 / 日期过滤 */
+const searchOpen = ref(false);
+const searchMode = ref(false);
+const searchQuery = ref('');
+const searchFrom = ref('');
+const searchTo = ref('');
+const searchRange = computed<[number, number] | null>({
+  get() {
+    const from = searchFrom.value ? new Date(`${searchFrom.value}T00:00:00`).getTime() : null;
+    const to = searchTo.value ? new Date(`${searchTo.value}T00:00:00`).getTime() : null;
+    if (from === null && to === null) return null;
+    return [from ?? Date.now(), to ?? Date.now()] as [number, number];
+  },
+  set(value: [number, number] | null) {
+    const format = (ts: number): string => {
+      const date = new Date(ts);
+      const pad = (n: number): string => String(n).padStart(2, '0');
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    };
+    searchFrom.value = value ? format(value[0]) : '';
+    searchTo.value = value ? format(value[1]) : '';
+  },
+});
+const searchResults = shallowRef<ChatMessage[]>([]);
+const searchLoading = ref(false);
+const searchLoadingMore = ref(false);
+const searchHasMore = ref(false);
+const searchCursor = ref<number | null>(null);
+
+/* 多选撤回 / 转发 */
+const selectionMode = ref(false);
+const selectedIds = ref<string[]>([]);
+const messageAnchor = ref<string | null>(null);
+const selectedSet = computed(() => new Set(selectedIds.value));
+const ownSelectedCount = computed(
+  () => messages.value.filter((msg) => msg.mine && selectedSet.value.has(msg.id)).length,
+);
+const forwardOpen = ref(false);
+const forwardTargetId = ref('');
+const forwardFilter = ref('');
+const forwardQuery = ref('');
+const forwardVisible = ref(100);
+const forwardListRef = ref<HTMLElement | null>(null);
+const forwardSearchInput = ref<{ focus: () => void }>();
+const FORWARD_PAGE_SIZE = 100;
+const forwarding = ref(false);
+
+const forwardFilteredContacts = computed(() => {
+  const keyword = forwardQuery.value.trim().toLowerCase();
+  if (!keyword) return contacts.value;
+  return contacts.value.filter((contact) =>
+    [contact.displayName, contact.nickname, contact.username, contact.remark].some((value) =>
+      value.toLowerCase().includes(keyword),
+    ),
+  );
+});
+
+const forwardResults = computed(() => forwardFilteredContacts.value.slice(0, forwardVisible.value));
+
+const forwardHasMore = computed(() => forwardVisible.value < forwardFilteredContacts.value.length);
+
+const chatMoreOptions = computed<DropdownOption[]>(() => [
+  { key: 'search', label: '搜索消息' },
+  { key: 'select', label: selectionMode.value ? '退出多选' : '多选消息' },
+  dividerOption('divider-clear'),
+  { ...dangerOption('清空聊天', 'clear'), disabled: messages.value.length === 0 },
+]);
+
+const friendsOpen = ref(false);
+const friendsTab = ref<'add' | 'requests'>('add');
+const requestCount = ref(0);
+const remarkOpen = ref(false);
+
+const draft = ref('');
+let draftTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDraft: { peerId: string; content: string } | null = null;
+let applyingDraft = false;
+let selectSeq = 0;
+const emojiOpen = ref(false);
+const sending = ref(false);
+
+/** 附件走断点续传，这里显示当前文件进度 */
+const imageInput = ref<HTMLInputElement>();
+const fileInput = ref<HTMLInputElement>();
+const composerInput = ref<HTMLTextAreaElement>();
+const listRef = ref<HTMLElement>();
+
+const recording = ref(false);
+const recordSeconds = ref(0);
+let recorder: MediaRecorder | null = null;
+let recordChunks: Blob[] = [];
+let recordStartedAt = 0;
+let recordTimer: ReturnType<typeof setInterval> | null = null;
+let recordCancelled = false;
+
+const playingVoice = ref('');
+let voiceAudio: HTMLAudioElement | null = null;
+
+const root = ref<HTMLElement>();
+const { width } = useElementSize(root);
+const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
+const contactsOpen = ref(false);
+
+const EMOJIS = [
+  '😀',
+  '😄',
+  '😊',
+  '😉',
+  '😍',
+  '😘',
+  '😎',
+  '🤔',
+  '😅',
+  '😂',
+  '🤣',
+  '🥲',
+  '😇',
+  '🙂',
+  '🙃',
+  '😌',
+  '😏',
+  '😴',
+  '😪',
+  '😜',
+  '🤪',
+  '🤨',
+  '🧐',
+  '🤓',
+  '😭',
+  '😢',
+  '😤',
+  '😠',
+  '😡',
+  '🤯',
+  '🥳',
+  '🤗',
+  '🤭',
+  '🤫',
+  '🫡',
+  '🫠',
+  '🫢',
+  '😱',
+  '😨',
+  '😰',
+  '👍',
+  '👎',
+  '👏',
+  '🙌',
+  '🙏',
+  '🤝',
+  '💪',
+  '👌',
+  '✌️',
+  '🤞',
+  '👋',
+  '🤙',
+  '🫶',
+  '❤️',
+  '🧡',
+  '💛',
+  '💚',
+  '💙',
+  '💜',
+  '🖤',
+  '🤍',
+  '💔',
+  '💕',
+  '💖',
+  '💗',
+  '💘',
+  '💝',
+  '✨',
+  '🔥',
+  '🎉',
+  '🎊',
+  '🎁',
+  '🎈',
+  '🌸',
+  '🌹',
+  '🌻',
+  '🌈',
+  '☀️',
+  '🌙',
+  '⭐',
+  '⚡',
+  '❄️',
+  '🍀',
+  '🍎',
+  '🍉',
+  '🍓',
+  '🍕',
+  '🍔',
+  '🍟',
+  '🍜',
+  '🍣',
+  '🍰',
+  '☕',
+  '🍵',
+  '🍺',
+  '🥂',
+  '🐶',
+  '🐱',
+  '🐼',
+  '🐰',
+  '🦊',
+  '🐻',
+  '🐨',
+  '🐯',
+  '🦁',
+  '🐸',
+  '🐵',
+  '🐧',
+  '🐤',
+  '🦄',
+  '✅',
+  '❌',
+  '⚠️',
+  '❓',
+  '❗',
+  '💡',
+  '📌',
+  '📎',
+  '📷',
+  '🎵',
+];
+
+interface TextSegment {
+  type: 'text' | 'link';
+  text: string;
+  href?: string;
+}
+
+const LINK_PATTERN =
+  /((?:https?:\/\/|www\.)[^\s<>"']+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?:\+?\d{1,3}[\s-]?)?(?:\(\d{2,4}\)[\s-]?|\d{2,4}[\s-]?)?\d{3,4}[\s-]?\d{4})/gi;
+
+/** 文本里的网址 / 邮箱 / 电话转成可在新标签页打开的链接 */
+function linkifyText(content: string): TextSegment[] {
+  const segments: TextSegment[] = [];
+  let last = 0;
+  const matcher = new RegExp(LINK_PATTERN.source, 'gi');
+
+  for (const match of content.matchAll(matcher)) {
+    const raw = match[0].replace(/[.,!?;:，。！？；：、)\]}）】]+$/g, '');
+    const index = match.index ?? 0;
+    if (!raw) continue;
+
+    if (index > last) segments.push({ type: 'text', text: content.slice(last, index) });
+
+    let href = '';
+    if (/^https?:\/\//i.test(raw)) href = raw;
+    else if (/^www\./i.test(raw)) href = `https://${raw}`;
+    else if (raw.includes('@')) href = `mailto:${raw}`;
+    else href = `tel:${raw.replace(/[^\d+]/g, '')}`;
+
+    segments.push({ type: 'link', text: raw, href });
+    last = index + raw.length;
+  }
+
+  if (last < content.length) segments.push({ type: 'text', text: content.slice(last) });
+  return segments.length > 0 ? segments : [{ type: 'text', text: content }];
+}
+
+const MAX_COMPOSER_HEIGHT_REM = 8;
+
+function autoResizeInput(): void {
+  const input = composerInput.value;
+  if (!input) return;
+
+  input.style.height = 'auto';
+  const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const maxHeight = rootSize * MAX_COMPOSER_HEIGHT_REM;
+  input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
+  input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
+}
+
+function setContactDraft(peerId: string, content: string): void {
+  contacts.value = contacts.value.map((contact) =>
+    contact.id === peerId ? { ...contact, draft: content } : contact,
+  );
+  if (peer.value?.id === peerId) peer.value = { ...peer.value, draft: content };
+}
+
+async function persistDraft(): Promise<void> {
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
+
+  const pending = pendingDraft;
+  pendingDraft = null;
+  if (!pending) return;
+
+  try {
+    const result = await chatApi.saveDraft(pending.peerId, pending.content);
+    setContactDraft(pending.peerId, result.content);
+  } catch {
+    // 草稿保存失败不打断输入
+  }
+}
+
+function scheduleDraftSave(): void {
+  if (!peer.value) return;
+  pendingDraft = { peerId: peer.value.id, content: draft.value };
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => void persistDraft(), 400);
+}
+
+async function flushDraft(): Promise<void> {
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
+  await persistDraft();
+}
+
+watch(draft, () => {
+  autoResizeInput();
+  if (applyingDraft) {
+    applyingDraft = false;
+    return;
+  }
+  scheduleDraftSave();
+});
+
+const CONTACTS_LIMIT = 5000;
+
+async function loadContacts(): Promise<void> {
+  if (contactsLoading.value) return;
+  contactsLoading.value = true;
+
+  try {
+    const page = await chatApi.contacts({ limit: CONTACTS_LIMIT });
+    contacts.value = page.items;
+    pendingContactReorder.value = false;
+
+    const current = peer.value
+      ? contacts.value.find((contact) => contact.id === peer.value?.id)
+      : undefined;
+    if (current) {
+      peer.value = current;
+    } else if (!peer.value && !contactFilter.value.trim()) {
+      const preferred = contacts.value.find((contact) => contact.self) ?? contacts.value[0];
+      if (preferred) await selectContact(preferred);
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    contactsLoading.value = false;
+  }
+}
+
+/** 全部好友已在本地，输入即过滤 */
+function applyContactSort(): void {
+  contacts.value.sort((a, b) => {
+    if (a.self !== b.self) return a.self ? -1 : 1;
+    return (b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0);
+  });
+  pendingContactReorder.value = false;
+}
+
+interface HighlightPart {
+  text: string;
+  mark: boolean;
+}
+
+function highlightParts(text: string): HighlightPart[] {
+  const keyword = contactFilter.value.trim();
+  if (!keyword) return [{ text, mark: false }];
+
+  const lower = text.toLowerCase();
+  const needle = keyword.toLowerCase();
+  const parts: HighlightPart[] = [];
+  let from = 0;
+
+  while (from < text.length) {
+    const index = lower.indexOf(needle, from);
+    if (index < 0) break;
+    if (index > from) parts.push({ text: text.slice(from, index), mark: false });
+    parts.push({ text: text.slice(index, index + needle.length), mark: true });
+    from = index + needle.length;
+  }
+
+  if (parts.length === 0) return [{ text, mark: false }];
+  if (from < text.length) parts.push({ text: text.slice(from), mark: false });
+  return parts;
+}
+
+function onContactsScroll(event: Event): void {
+  const element = event.target as HTMLElement | null;
+  if (!element) return;
+  contactsScrollTop.value = element.scrollTop;
+  if (pendingContactReorder.value && element.scrollTop <= 8) applyContactSort();
+}
+
+function jumpToLatestContacts(): void {
+  applyContactSort();
+  contactsScrollTop.value = 0;
+  if (contactsRef.value) contactsRef.value.scrollTop = 0;
+}
+
+watch(contactFilter, () => {
+  pendingContactReorder.value = false;
+  contactsScrollTop.value = 0;
+  if (contactsRef.value) contactsRef.value.scrollTop = 0;
+});
+
+async function refreshTotalUnread(): Promise<void> {
+  try {
+    totalUnread.value = await chatApi.unread();
+  } catch {
+    // 未登录或网络异常时忽略
+  }
+}
+
+/* ---------------------------- 好友批量操作 ---------------------------- */
+
+function toggleSelectMode(): void {
+  selectMode.value = !selectMode.value;
+  if (!selectMode.value) clearContactSelection();
+}
+
+function clearContactSelection(): void {
+  selectedContactIds.value = [];
+  lastSelectedContactId.value = '';
+}
+
+function toggleContactSelection(id: string): void {
+  const index = selectedContactIds.value.indexOf(id);
+  if (index >= 0) {
+    selectedContactIds.value = selectedContactIds.value.filter((item) => item !== id);
+    return;
+  }
+  if (selectedContactIds.value.length >= BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 位好友`);
+    return;
+  }
+  selectedContactIds.value = [...selectedContactIds.value, id];
+}
+
+/** Shift 连选的区间按当前已加载的联系人顺序计算，最多 200 人 */
+function selectContactRange(fromId: string, toId: string): void {
+  const ids = contacts.value.filter((contact) => !contact.self).map((contact) => contact.id);
+  const start = ids.indexOf(fromId);
+  const end = ids.indexOf(toId);
+  if (start < 0 || end < 0) {
+    toggleContactSelection(toId);
+    return;
+  }
+
+  const [from, to] = start <= end ? [start, end] : [end, start];
+  const next = new Set(selectedContactIds.value);
+  let limited = false;
+  for (const id of ids.slice(from, to + 1)) {
+    if (next.size >= BATCH_LIMIT) {
+      limited = true;
+      break;
+    }
+    next.add(id);
+  }
+  if (limited) message.warning(`一次最多选择 ${BATCH_LIMIT} 位好友`);
+
+  selectedContactIds.value = [...next];
+  lastSelectedContactId.value = toId;
+}
+
+function onContactClick(contact: ChatContact, event: MouseEvent): void {
+  const quickSelect = event.ctrlKey || event.metaKey || event.shiftKey;
+
+  if (!selectMode.value && !quickSelect) {
+    void selectContact(contact);
+    return;
+  }
+
+  // 自己的会话不参与多选；在选择模式外仍按普通点击处理
+  if (contact.self) {
+    if (!selectMode.value) void selectContact(contact);
+    return;
+  }
+
+  if (!selectMode.value) selectMode.value = true;
+
+  if (event.shiftKey && lastSelectedContactId.value) {
+    selectContactRange(lastSelectedContactId.value, contact.id);
+  } else {
+    toggleContactSelection(contact.id);
+    lastSelectedContactId.value = contact.id;
+  }
+}
+
+async function markEverythingRead(): Promise<void> {
+  if (totalUnread.value === 0 || batchBusy.value) return;
+
+  batchBusy.value = true;
+  try {
+    await chatApi.markAllRead();
+    contacts.value = contacts.value.map((contact) =>
+      contact.unread > 0 ? { ...contact, unread: 0 } : contact,
+    );
+    if (peer.value && peer.value.unread > 0) peer.value = { ...peer.value, unread: 0 };
+    totalUnread.value = 0;
+    message.success('已全部标记为已读');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function toggleSelectedMuted(): Promise<void> {
+  const ids = [...selectedContactIds.value];
+  if (ids.length === 0 || batchBusy.value) return;
+
+  const muted = !selectedAllMuted.value;
+  batchBusy.value = true;
+  try {
+    const result = await chatApi.setFriendsMutedBatch(ids, muted);
+    const target = new Set(ids);
+    contacts.value = contacts.value.map((contact) =>
+      target.has(contact.id) ? { ...contact, muted } : contact,
+    );
+    if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, muted };
+    message.success(`${muted ? '已开启' : '已关闭'}勿扰（${result.updated} 位好友）`);
+    clearContactSelection();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+function removeSelectedContacts(): void {
+  const ids = selectedContactIds.value.filter((id) => id !== me.value);
+  if (ids.length === 0 || batchBusy.value) return;
+
+  dialog.warning({
+    title: '批量删除好友',
+    content: `将删除选中的 ${ids.length} 位好友，双方聊天记录会一起清空，此操作不可恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      batchBusy.value = true;
+      const target = new Set(ids);
+      try {
+        const result = await chatApi.removeFriendsBatch(ids);
+        contacts.value = contacts.value.filter((contact) => !target.has(contact.id));
+        if (peer.value && target.has(peer.value.id)) {
+          peer.value = null;
+          messages.value = [];
+          hasMore.value = false;
+        }
+        clearContactSelection();
+        selectMode.value = false;
+        await Promise.all([loadRequestCount(), refreshTotalUnread()]);
+        message.success(`已删除 ${result.removed} 位好友`);
+      } catch (error) {
+        message.error((error as Error).message);
+      } finally {
+        batchBusy.value = false;
+      }
+    },
+  });
+}
+
+let requestCountPromise: Promise<void> | null = null;
+
+function loadRequestCount(): Promise<void> {
+  if (requestCountPromise) return requestCountPromise;
+  requestCountPromise = chatApi
+    .friendRequests()
+    .then((requests) => {
+      requestCount.value = requests.incoming.length;
+    })
+    .catch(() => {
+      // 未登录或网络异常时静默，不影响聊天主流程
+    })
+    .finally(() => {
+      requestCountPromise = null;
+    });
+  return requestCountPromise;
+}
+
+function openFriends(tab: 'add' | 'requests'): void {
+  friendsTab.value = tab;
+  friendsOpen.value = true;
+  if (tab === 'requests') void notifications.markKind('friend');
+}
+
+const remarkTarget = ref<ChatContact | null>(null);
+const profileContact = ref<ChatContact | null>(null);
+const profileOpen = ref(false);
+
+function openFriendProfile(contact: ChatContact): void {
+  if (contact.self) return;
+  profileContact.value = contact;
+  profileOpen.value = true;
+}
+
+function chatFromProfile(): void {
+  const contact = profileContact.value;
+  profileOpen.value = false;
+  if (contact) void selectContact(contact);
+}
+
+function remarkFromProfile(): void {
+  const contact = profileContact.value;
+  if (!contact) return;
+  profileOpen.value = false;
+  openRemark(contact);
+}
+
+function removeFromProfile(): void {
+  const contact = profileContact.value;
+  if (!contact) return;
+  profileOpen.value = false;
+  removeFriend(contact);
+}
+
+function openRemark(contact: ChatContact | null = peer.value): void {
+  if (!contact || contact.self) return;
+  remarkTarget.value = contact;
+  remarkOpen.value = true;
+}
+
+async function toggleMuted(contact: ChatContact | null = peer.value): Promise<void> {
+  const target = contact;
+  if (!target || target.self) return;
+
+  const muted = !target.muted;
+  const apply = (item: ChatContact, value: boolean): ChatContact => ({
+    ...item,
+    muted: value,
+  });
+
+  contacts.value = contacts.value.map((item) =>
+    item.id === target.id ? apply(item, muted) : item,
+  );
+  if (peer.value?.id === target.id) peer.value = apply(peer.value, muted);
+  if (profileContact.value?.id === target.id) {
+    profileContact.value = apply(profileContact.value, muted);
+  }
+
+  try {
+    await chatApi.setFriendMuted(target.id, muted);
+    message.success(muted ? '已开启勿扰模式' : '已关闭勿扰模式');
+  } catch (error) {
+    contacts.value = contacts.value.map((item) =>
+      item.id === target.id ? apply(item, target.muted) : item,
+    );
+    if (peer.value?.id === target.id) peer.value = apply(peer.value, target.muted);
+    if (profileContact.value?.id === target.id) {
+      profileContact.value = apply(profileContact.value, target.muted);
+    }
+    message.error((error as Error).message);
+  }
+}
+
+function applyRemark(contact: ChatContact, remark: string): ChatContact {
+  return {
+    ...contact,
+    remark,
+    displayName: remark || contact.nickname || contact.username,
+  };
+}
+
+function saveRemark(remark: string): void {
+  const target = remarkTarget.value;
+  if (!target) return;
+
+  contacts.value = contacts.value.map((contact) =>
+    contact.id === target.id ? applyRemark(contact, remark) : contact,
+  );
+  if (peer.value?.id === target.id) peer.value = applyRemark(peer.value, remark);
+  if (profileContact.value?.id === target.id) {
+    profileContact.value = applyRemark(profileContact.value, remark);
+  }
+}
+
+async function onFriendsChanged(): Promise<void> {
+  await loadContacts();
+  await loadRequestCount();
+}
+
+/** 从通知中心点进来时，定位到指定好友或「新的朋友」 */
+async function applyChatIntent(): Promise<void> {
+  const target = chatIntent.intent;
+  if (!target) return;
+  chatIntent.consume(target.token);
+
+  if (target.tab) {
+    openFriends(target.tab);
+    return;
+  }
+
+  // 已经在看这个好友时不要重新加载，否则会把上滑查历史的人拉回底部
+  if (target.peerId && peer.value?.id === target.peerId) return;
+
+  if (!target.peerId) return;
+  let contact = contacts.value.find((item) => item.id === target.peerId);
+  if (!contact) {
+    try {
+      contact = await chatApi.contact(target.peerId);
+      if (!contacts.value.some((item) => item.id === contact!.id)) {
+        contacts.value.unshift(contact);
+      }
+    } catch {
+      contact = undefined;
+    }
+  }
+  if (contact) await selectContact(contact);
+}
+
+watch(
+  () => chatIntent.intent?.token,
+  () => void applyChatIntent(),
+);
+
+function removeFriend(contact: ChatContact | null = peer.value): void {
+  const target = contact;
+  if (!target || target.self) return;
+
+  dialog.warning({
+    title: '删除朋友',
+    content: `删除后你和 ${target.displayName} 的好友关系会解除，双方聊天记录也会全部清空。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await chatApi.removeFriend(target.id);
+        contacts.value = contacts.value.filter((contact) => contact.id !== target.id);
+        if (peer.value?.id === target.id) {
+          peer.value = null;
+          messages.value = [];
+          hasMore.value = false;
+        }
+        message.success('已删除朋友，聊天记录已清空');
+        await loadRequestCount();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+async function selectContact(contact: ChatContact): Promise<void> {
+  const seq = ++selectSeq;
+  const switching = peer.value?.id !== contact.id;
+
+  if (switching && peer.value) {
+    pendingDraft = { peerId: peer.value.id, content: draft.value };
+    await flushDraft();
+  }
+  if (seq !== selectSeq) return;
+
+  let nextDraft = contact.draft ?? '';
+  if (switching) {
+    try {
+      nextDraft = (await chatApi.draft(contact.id)).content;
+    } catch {
+      // 获取失败就退回联系人列表里的草稿
+    }
+    if (seq !== selectSeq) return;
+  }
+
+  peer.value = contact;
+  messages.value = [];
+  hasMore.value = false;
+  hasNewer.value = false;
+  loading.value = true;
+  stickToBottom.value = true;
+  newMessageCount.value = 0;
+  contactsOpen.value = false;
+  searchOpen.value = false;
+  searchMode.value = false;
+  searchResults.value = [];
+  selectionMode.value = false;
+  selectedIds.value = [];
+
+  if (switching) {
+    if (draft.value !== nextDraft) {
+      applyingDraft = true;
+      draft.value = nextDraft;
+    } else {
+      draft.value = nextDraft;
+    }
+    void nextTick(autoResizeInput);
+  }
+
+  try {
+    const loaded = await chatApi.messages(contact.id, { limit: 50 });
+    if (seq !== selectSeq) return;
+
+    messages.value = loaded.slice(-WINDOW_SIZE);
+    hasMore.value = loaded.length >= 50;
+    hasNewer.value = false;
+    await chatApi.read(contact.id).catch(() => undefined);
+    contact.unread = 0;
+    void refreshTotalUnread();
+    void notifications.markRef('chat', contact.id);
+    scrollToBottom();
+    void nextTick(autoResizeInput);
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    if (seq === selectSeq) loading.value = false;
+  }
+}
+
+async function loadOlder(): Promise<void> {
+  if (!peer.value || messages.value.length === 0 || loadingOlder.value) return;
+  const before = messages.value[0]?.createdAt;
+  if (!before) return;
+
+  loadingOlder.value = true;
+  const list = listRef.value;
+  const previousHeight = list?.scrollHeight ?? 0;
+  const previousTop = list?.scrollTop ?? 0;
+
+  try {
+    const older = await chatApi.messages(peer.value.id, { before, limit: 50 });
+    if (older.length === 0) {
+      hasMore.value = false;
+      return;
+    }
+
+    messages.value = [...older, ...messages.value];
+    hasMore.value = older.length >= 50;
+
+    // 插入到顶部后保持用户当前看到的位置，不跳回顶部
+    await nextTick();
+    if (list) list.scrollTop = list.scrollHeight - previousHeight + previousTop;
+
+    // 窗口满了就从底部裁掉（用户正在看顶部，裁掉的内容不在视野里）
+    if (messages.value.length > WINDOW_SIZE) {
+      messages.value = messages.value.slice(0, WINDOW_SIZE);
+      hasNewer.value = true;
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loadingOlder.value = false;
+  }
+}
+
+/**
+ * 向下自动加载：取窗口最后一条之后的消息。
+ * 调用前用户已经在底部，加载后继续贴底。
+ */
+let newerCooldown = false;
+let suppressAutoLoad = false;
+async function loadNewer(): Promise<void> {
+  const target = peer.value;
+  if (!target || loadingNewer.value || !hasNewer.value) return;
+  const after = messages.value.at(-1)?.createdAt;
+  if (!after) return;
+
+  loadingNewer.value = true;
+  newerCooldown = true;
+  try {
+    const newer = await chatApi.messages(target.id, { after, limit: 50 });
+    if (peer.value?.id !== target.id) return;
+
+    if (newer.length === 0) {
+      hasNewer.value = false;
+      return;
+    }
+
+    messages.value = [...messages.value, ...newer];
+    hasNewer.value = newer.length >= 50;
+
+    // 追加在下方不会影响当前视野；窗口满了从顶部裁掉并做锚定
+    if (messages.value.length > WINDOW_SIZE) {
+      await trimTop(messages.value.length - WINDOW_SIZE);
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loadingNewer.value = false;
+    window.setTimeout(() => {
+      newerCooldown = false;
+    }, 350);
+  }
+}
+
+function scrollToBottom(smooth = false): void {
+  stickToBottom.value = true;
+  newMessageCount.value = 0;
+  void nextTick(() => {
+    listRef.value?.scrollTo({
+      top: listRef.value.scrollHeight,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+  });
+}
+
+/** 接近顶部自动加载更早的，接近底部自动加载更新的 */
+function onMessagesScroll(): void {
+  const list = listRef.value;
+  if (!list) return;
+
+  const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
+  stickToBottom.value = distance < 80;
+  if (stickToBottom.value) newMessageCount.value = 0;
+
+  if (searchMode.value) return;
+  if (suppressAutoLoad) return;
+  if (list.scrollTop < 120 && hasMore.value) {
+    void loadOlder();
+  }
+  if (distance < 120 && hasNewer.value && !newerCooldown) {
+    void loadNewer();
+  }
+}
+
+/** 重新拉最近一页，用于「回到最新」或窗口裁掉了较新消息之后 */
+async function reloadLatest(): Promise<void> {
+  const target = peer.value;
+  if (!target) return;
+
+  try {
+    const loaded = await chatApi.messages(target.id, { limit: 50 });
+    if (peer.value?.id !== target.id) return;
+
+    messages.value = loaded.slice(-WINDOW_SIZE);
+    hasMore.value = loaded.length >= 50;
+    hasNewer.value = false;
+    newMessageCount.value = 0;
+    scrollToBottom();
+    await chatApi.read(target.id).catch(() => undefined);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function jumpToBottom(): void {
+  if (hasNewer.value) {
+    void reloadLatest();
+    return;
+  }
+  scrollToBottom(true);
+}
+
+/** 从窗口顶部裁掉 count 条，并用第一条保留消息的屏幕位置做锚点 */
+async function trimTop(count: number): Promise<void> {
+  if (count <= 0) return;
+
+  const list = listRef.value;
+  const anchorId = messages.value[count]?.id;
+  const beforeTop =
+    anchorId && list
+      ? (list.querySelector<HTMLElement>(`[data-msg-id="${anchorId}"]`)?.getBoundingClientRect()
+          .top ?? 0)
+      : 0;
+
+  messages.value = messages.value.slice(count);
+  hasMore.value = true;
+
+  if (!anchorId || !list) return;
+
+  await nextTick();
+  const nextList = listRef.value;
+  const anchor = nextList?.querySelector<HTMLElement>(`[data-msg-id="${anchorId}"]`);
+  if (!nextList || !anchor) return;
+
+  // 锚点相对视口移动了多少，就把 scrollTop 补回来
+  nextList.scrollTop += anchor.getBoundingClientRect().top - beforeTop;
+}
+
+async function appendMessage(incoming: ChatMessage): Promise<void> {
+  if (messages.value.some((item) => item.id === incoming.id)) return;
+
+  const follow = stickToBottom.value || incoming.mine;
+  messages.value = [...messages.value, incoming];
+
+  if (messages.value.length > WINDOW_SIZE) {
+    await trimTop(messages.value.length - WINDOW_SIZE);
+  }
+
+  if (follow) {
+    scrollToBottom(true);
+  } else {
+    newMessageCount.value += 1;
+  }
+}
+
+/* ----------------------------- 搜索 / 日期过滤 ----------------------------- */
+
+function toggleSearchPanel(): void {
+  searchOpen.value = !searchOpen.value;
+  if (!searchOpen.value && searchMode.value) {
+    closeSearchResults();
+  }
+}
+
+function closeSearchResults(): void {
+  searchMode.value = false;
+  searchResults.value = [];
+  searchHasMore.value = false;
+  searchCursor.value = null;
+  selectionMode.value = false;
+  selectedIds.value = [];
+}
+
+function onChatMore(key: string | number): void {
+  if (key === 'search') {
+    searchOpen.value = true;
+    return;
+  }
+  if (key === 'select') {
+    toggleSelectionMode();
+    return;
+  }
+  if (key === 'clear') clearConversation();
+}
+
+async function nudgePeer(): Promise<void> {
+  const target = peer.value;
+  if (!target || target.self) return;
+
+  try {
+    const result = await chatApi.nudge(target.id);
+    if (result.limited) {
+      const seconds = Math.max(1, Math.ceil((result.retryAfterMs ?? 30_000) / 1000));
+      message.warning(`抖一抖太频繁了，请 ${seconds} 秒后再试`);
+      return;
+    }
+    if (result.online) message.success('已抖一抖');
+    else message.warning('好友不在线');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+/** 单条消息的更多操作 */
+function messageOptions(msg: ChatMessage): DropdownOption[] {
+  const options: DropdownOption[] = [{ key: 'forward', label: '转发' }];
+  if (msg.type === 'text') options.push({ key: 'edit', label: '编辑' });
+  if (msg.mine) {
+    options.push(dividerOption('divider-recall'));
+    options.push(dangerOption('撤回', 'recall'));
+  }
+  return options;
+}
+
+function onMessageAction(msg: ChatMessage, key: string | number): void {
+  if (key === 'forward') {
+    selectedIds.value = [msg.id];
+    selectionMode.value = false;
+    openForward();
+    return;
+  }
+  if (key === 'recall') {
+    selectedIds.value = [msg.id];
+    recallSelected();
+    return;
+  }
+  if (key === 'edit') fillComposerFromMessage(msg);
+}
+
+/** 「编辑」只是把消息内容放进输入框，不会修改原消息 */
+function fillComposerFromMessage(msg: ChatMessage): void {
+  draft.value = msg.content;
+  void nextTick(() => {
+    composerInput.value?.focus();
+    autoResizeInput();
+  });
+}
+
+async function runSearch(): Promise<void> {
+  const target = peer.value;
+  if (!target) return;
+
+  const keyword = searchQuery.value.trim();
+  const from = searchFrom.value ? new Date(`${searchFrom.value}T00:00:00`).getTime() : undefined;
+  const to = searchTo.value ? new Date(`${searchTo.value}T23:59:59.999`).getTime() : undefined;
+
+  if (!keyword && from === undefined && to === undefined) {
+    message.warning('请输入关键词或选择日期范围');
+    return;
+  }
+
+  searchLoading.value = true;
+  try {
+    const results = await chatApi.messages(target.id, {
+      q: keyword || undefined,
+      from,
+      to,
+      limit: 100,
+    });
+    if (peer.value?.id !== target.id) return;
+    // 接口按时间正序返回，搜索列表改成新的在上面，方便继续加载更早的消息
+    const page = [...results].reverse();
+    searchResults.value = page;
+    searchHasMore.value = results.length === 100;
+    searchCursor.value = page[page.length - 1]?.createdAt ?? null;
+    searchMode.value = true;
+    selectionMode.value = false;
+    selectedIds.value = [];
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    searchLoading.value = false;
+  }
+}
+
+async function loadMoreSearch(): Promise<void> {
+  const target = peer.value;
+  if (
+    !target ||
+    !searchMode.value ||
+    !searchHasMore.value ||
+    searchLoadingMore.value ||
+    searchCursor.value == null
+  ) {
+    return;
+  }
+
+  const keyword = searchQuery.value.trim();
+  const from = searchFrom.value ? new Date(`${searchFrom.value}T00:00:00`).getTime() : undefined;
+  const to = searchTo.value ? new Date(`${searchTo.value}T23:59:59.999`).getTime() : undefined;
+
+  searchLoadingMore.value = true;
+  try {
+    const results = await chatApi.messages(target.id, {
+      q: keyword || undefined,
+      from,
+      to,
+      before: searchCursor.value,
+      limit: 100,
+    });
+    if (peer.value?.id !== target.id) return;
+
+    const older = [...results].reverse();
+    const known = new Set(searchResults.value.map((item) => item.id));
+    searchResults.value = [...searchResults.value, ...older.filter((item) => !known.has(item.id))];
+    searchHasMore.value = results.length === 100;
+    const last = older[older.length - 1];
+    if (last) searchCursor.value = last.createdAt;
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    searchLoadingMore.value = false;
+  }
+}
+
+/** 从搜索结果跳回会话里的那条消息，并短暂高亮 */
+async function jumpToMessage(target: ChatMessage): Promise<void> {
+  const current = peer.value;
+  if (!current) return;
+
+  searchMode.value = false;
+  selectionMode.value = false;
+  selectedIds.value = [];
+  loading.value = true;
+  suppressAutoLoad = true;
+
+  try {
+    // 目标前后各取 25 条，这样目标能滚到视口中间，也能看到上下文
+    const [older, newer] = await Promise.all([
+      chatApi.messages(current.id, { before: target.createdAt + 1, limit: 25 }),
+      chatApi.messages(current.id, { after: target.createdAt, limit: 25 }),
+    ]);
+    if (peer.value?.id !== current.id) return;
+
+    messages.value = [...older, ...newer].slice(-WINDOW_SIZE);
+    hasMore.value = older.length >= 25;
+    hasNewer.value = newer.length >= 25;
+    stickToBottom.value = false;
+    newMessageCount.value = 0;
+
+    await nextTick();
+    const container = listRef.value;
+    const el = container?.querySelector<HTMLElement>(`[data-msg-id="${target.id}"]`);
+    if (container && el) {
+      const delta = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTop += delta - container.clientHeight / 2 + el.offsetHeight / 2;
+      el.classList.add('flash');
+      window.setTimeout(() => el.classList.remove('flash'), 1800);
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loading.value = false;
+    window.setTimeout(() => {
+      suppressAutoLoad = false;
+    }, 320);
+  }
+}
+
+/* ------------------------------- 多选操作 ------------------------------- */
+
+/** 一次最多选择 200 条，和后端批量撤回/转发的上限保持一致 */
+const SELECT_LIMIT = 200;
+
+function toggleSelectionMode(): void {
+  selectionMode.value = !selectionMode.value;
+  selectedIds.value = [];
+  messageAnchor.value = null;
+  if (selectionMode.value) {
+    searchMode.value = false;
+    searchOpen.value = false;
+  }
+}
+
+function toggleMessageSelected(id: string, shiftKey = false): void {
+  if (shiftKey && messageAnchor.value) {
+    const pool = searchMode.value ? searchResults.value : messages.value;
+    const list = pool.map((msg) => msg.id);
+    const from = list.indexOf(messageAnchor.value);
+    const to = list.indexOf(id);
+    if (from >= 0 && to >= 0) {
+      const start = Math.min(from, to);
+      const end = Math.max(from, to);
+      const range = list.slice(start, end + 1);
+      selectedIds.value = range.slice(0, SELECT_LIMIT);
+      messageAnchor.value = id;
+      if (range.length > SELECT_LIMIT) {
+        message.warning(`一次最多选择 ${SELECT_LIMIT} 条消息`);
+      }
+      return;
+    }
+  }
+
+  if (selectedSet.value.has(id)) {
+    selectedIds.value = selectedIds.value.filter((item) => item !== id);
+    messageAnchor.value = id;
+    return;
+  }
+  if (selectedIds.value.length >= SELECT_LIMIT) {
+    message.warning(`一次最多选择 ${SELECT_LIMIT} 条消息`);
+    return;
+  }
+  selectedIds.value = [...selectedIds.value, id];
+  messageAnchor.value = id;
+}
+
+function onMessageClick(msg: ChatMessage, event: MouseEvent): void {
+  const modifier = event.shiftKey || event.ctrlKey || event.metaKey;
+  if (!selectionMode.value && !modifier) return;
+
+  if (!selectionMode.value) {
+    selectionMode.value = true;
+    searchMode.value = false;
+    searchOpen.value = false;
+  }
+
+  toggleMessageSelected(msg.id, event.shiftKey);
+}
+
+function onMessageContentClick(msg: ChatMessage, event: MouseEvent, action: () => void): void {
+  const modifier = event.shiftKey || event.ctrlKey || event.metaKey;
+  if (modifier || selectionMode.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    onMessageClick(msg, event);
+    return;
+  }
+  action();
+}
+
+const visibleMessagePool = computed(() =>
+  searchMode.value ? searchResults.value : messages.value,
+);
+const allVisibleMessagesSelected = computed(() => {
+  const pool = visibleMessagePool.value.slice(0, SELECT_LIMIT);
+  return pool.length > 0 && pool.every((msg) => selectedSet.value.has(msg.id));
+});
+
+function selectAllVisible(): void {
+  const pool = visibleMessagePool.value;
+  selectedIds.value = pool.slice(0, SELECT_LIMIT).map((msg) => msg.id);
+  messageAnchor.value = null;
+  if (pool.length > SELECT_LIMIT) {
+    message.warning(`一次最多选择 ${SELECT_LIMIT} 条，已选择前 ${SELECT_LIMIT} 条`);
+  }
+}
+
+function toggleMessageSelectAll(): void {
+  if (allVisibleMessagesSelected.value) {
+    clearSelection();
+    return;
+  }
+  selectAllVisible();
+}
+
+function clearSelection(): void {
+  selectedIds.value = [];
+  messageAnchor.value = null;
+}
+
+function recallSelected(): void {
+  const target = peer.value;
+  if (!target) return;
+
+  const own = messages.value.filter((msg) => msg.mine && selectedSet.value.has(msg.id));
+  if (own.length === 0) {
+    message.warning('只能撤回自己发送的消息');
+    return;
+  }
+
+  const skipped = selectedIds.value.length - own.length;
+  dialog.warning({
+    title: '撤回消息',
+    content:
+      skipped > 0
+        ? `撤回 ${own.length} 条自己的消息，跳过 ${skipped} 条对方的消息？`
+        : `撤回选中的 ${own.length} 条消息？`,
+    positiveText: '撤回',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const result = await chatApi.recall(
+          target.id,
+          own.map((msg) => msg.id),
+        );
+        const removed = new Set(result.recalled);
+        messages.value = messages.value.filter((msg) => !removed.has(msg.id));
+        searchResults.value = searchResults.value.filter((msg) => !removed.has(msg.id));
+        selectedIds.value = [];
+        selectionMode.value = false;
+        message.success(`已撤回 ${result.recalled.length} 条消息`);
+        void loadContacts();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function clearConversation(): void {
+  const target = peer.value;
+  if (!target) return;
+
+  dialog.warning({
+    title: '清空聊天',
+    content: `将删除与「${target.displayName}」的全部聊天记录，对方也会一起清空，此操作不可恢复。`,
+    positiveText: '清空',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await chatApi.clear(target.id);
+        messages.value = [];
+        searchResults.value = [];
+        hasMore.value = false;
+        hasNewer.value = false;
+        newMessageCount.value = 0;
+        searchMode.value = false;
+        selectionMode.value = false;
+        selectedIds.value = [];
+        contacts.value = contacts.value.map((contact) =>
+          contact.id === target.id
+            ? {
+                ...contact,
+                unread: 0,
+                lastMessage: {
+                  id: 'thread:cleared',
+                  fromId: me.value,
+                  toId: target.id,
+                  type: 'text' as const,
+                  content: '聊天记录已清空',
+                  fileUrl: '',
+                  thumbUrl: '',
+                  size: 0,
+                  name: '',
+                  duration: 0,
+                  createdAt: contact.lastMessage?.createdAt ?? Date.now(),
+                  mine: true,
+                },
+              }
+            : contact,
+        );
+        void refreshTotalUnread();
+        message.success('聊天记录已清空');
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function openForward(): void {
+  if (selectedIds.value.length === 0) {
+    message.warning('请先选择要转发的消息');
+    return;
+  }
+  forwardTargetId.value = '';
+  forwardFilter.value = '';
+  forwardQuery.value = '';
+  forwardVisible.value = FORWARD_PAGE_SIZE;
+  forwardOpen.value = true;
+  void nextTick(() => {
+    forwardSearchInput.value?.focus();
+    if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
+  });
+}
+
+function applyForwardSearch(): void {
+  forwardQuery.value = forwardFilter.value.trim();
+  forwardVisible.value = FORWARD_PAGE_SIZE;
+  if (
+    forwardTargetId.value &&
+    !forwardFilteredContacts.value.some((contact) => contact.id === forwardTargetId.value)
+  ) {
+    forwardTargetId.value = '';
+  }
+  if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
+}
+
+function onForwardScroll(event: Event): void {
+  const el = event.currentTarget as HTMLElement;
+  if (!forwardHasMore.value) return;
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 64) {
+    forwardVisible.value = Math.min(
+      forwardFilteredContacts.value.length,
+      forwardVisible.value + FORWARD_PAGE_SIZE,
+    );
+  }
+}
+
+async function doForward(): Promise<void> {
+  const target = peer.value;
+  if (!target || !forwardTargetId.value) return;
+
+  forwarding.value = true;
+  try {
+    const result = await chatApi.forward(target.id, forwardTargetId.value, selectedIds.value);
+    message.success(`已转发 ${result.forwarded} 条消息`);
+    forwardOpen.value = false;
+    selectionMode.value = false;
+    selectedIds.value = [];
+    void loadContacts();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    forwarding.value = false;
+  }
+}
+
+function patchContact(id: string, patch: Partial<ChatContact>): boolean {
+  const index = contacts.value.findIndex((contact) => contact.id === id);
+  const existing = index >= 0 ? contacts.value[index] : undefined;
+  if (!existing) return false;
+  contacts.value.splice(index, 1, { ...existing, ...patch });
+  return true;
+}
+
+function contactFromUser(user: ChatUser): ChatContact {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    nickname: user.displayName,
+    remark: '',
+    avatar: user.avatar,
+    online: user.online,
+    self: false,
+    muted: false,
+    unread: 0,
+    draft: '',
+    lastMessage: null,
+  };
+}
+
+function upsertContactFromUser(user: ChatUser): void {
+  const index = contacts.value.findIndex((contact) => contact.id === user.id);
+  const existing = index >= 0 ? contacts.value[index] : undefined;
+  if (existing) {
+    contacts.value.splice(index, 1, {
+      ...existing,
+      username: user.username,
+      nickname: user.displayName,
+      displayName: existing.remark || user.displayName,
+      avatar: user.avatar,
+      online: user.online,
+    });
+  } else {
+    contacts.value.push(contactFromUser(user));
+  }
+  if (contactsScrollTop.value <= 8) applyContactSort();
+}
+
+function touchContact(incoming: ChatMessage): void {
+  const otherId = incoming.fromId === me.value ? incoming.toId : incoming.fromId;
+  const atTop = contactsScrollTop.value <= 8;
+
+  if (!patchContact(otherId, {})) {
+    // 新消息来自还没加载的联系人（例如超过一次加载上限），补单个联系人
+    void chatApi
+      .contact(otherId)
+      .then((contact) => {
+        const exists = contacts.value.some((item) => item.id === contact.id);
+        if (!exists) contacts.value.push(contact);
+        const unread =
+          contact.id === peer.value?.id || incoming.fromId === me.value
+            ? 0
+            : (contact.unread ?? 0) + 1;
+        patchContact(contact.id, { lastMessage: incoming, unread });
+        if (atTop) applyContactSort();
+        else pendingContactReorder.value = true;
+      })
+      .catch(() => undefined);
+  } else {
+    const contact = contacts.value.find((item) => item.id === otherId);
+    const unread =
+      otherId === peer.value?.id || incoming.fromId === me.value ? 0 : (contact?.unread ?? 0) + 1;
+    patchContact(otherId, { lastMessage: incoming, unread });
+    if (atTop) applyContactSort();
+    else pendingContactReorder.value = true;
+  }
+
+  if (incoming.toId === me.value) void refreshTotalUnread();
+}
+
+async function handleFriendEvent(data: {
+  kind?: string;
+  request?: { user: ChatUser };
+  friend?: ChatUser;
+  friendId?: string;
+  friendIds?: string[];
+  userId?: string;
+  online?: boolean;
+  remark?: string;
+  muted?: boolean;
+}): Promise<void> {
+  switch (data.kind) {
+    case 'presence': {
+      const id = data.userId;
+      const online = data.online;
+      if (!id || typeof online !== 'boolean') break;
+      contacts.value = contacts.value.map((contact) =>
+        contact.id === id ? { ...contact, online } : contact,
+      );
+      break;
+    }
+    case 'friend-remark': {
+      const id = data.friendId;
+      if (!id) break;
+      const remark = typeof data.remark === 'string' ? data.remark : '';
+      contacts.value = contacts.value.map((contact) =>
+        contact.id === id ? applyRemark(contact, remark) : contact,
+      );
+      if (peer.value?.id === id) peer.value = applyRemark(peer.value, remark);
+      break;
+    }
+    case 'friend-muted': {
+      const ids = data.friendIds?.length ? data.friendIds : data.friendId ? [data.friendId] : [];
+      if (ids.length === 0) break;
+      const muted = data.muted === true;
+      const affected = new Set(ids);
+      contacts.value = contacts.value.map((contact) =>
+        affected.has(contact.id) ? { ...contact, muted } : contact,
+      );
+      if (peer.value && affected.has(peer.value.id)) peer.value = { ...peer.value, muted };
+      break;
+    }
+    case 'friend-request':
+      await loadRequestCount();
+      break;
+    case 'friend-accepted':
+      if (data.friend) upsertContactFromUser(data.friend);
+      await loadRequestCount();
+      break;
+    case 'friend-request-rejected':
+    case 'friend-request-cancelled':
+      await loadRequestCount();
+      break;
+    case 'friend-removed': {
+      const ids = data.friendIds?.length ? data.friendIds : data.friendId ? [data.friendId] : [];
+      if (ids.length === 0) break;
+      const removed = new Set(ids);
+      contacts.value = contacts.value.filter((contact) => !removed.has(contact.id));
+      if (selectedContactIds.value.some((id) => removed.has(id))) {
+        selectedContactIds.value = selectedContactIds.value.filter((id) => !removed.has(id));
+      }
+      if (peer.value && removed.has(peer.value.id)) {
+        peer.value = null;
+        messages.value = [];
+        hasMore.value = false;
+      }
+      await loadRequestCount();
+      void refreshTotalUnread();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (!event || event.topic !== 'chat') return;
+    const data = event.data as {
+      message?: ChatMessage;
+      kind?: string;
+      request?: { user: ChatUser };
+      friend?: ChatUser;
+      friendId?: string;
+      friendIds?: string[];
+      userId?: string;
+      online?: boolean;
+      remark?: string;
+      muted?: boolean;
+      peerId?: string;
+      peerIds?: string[];
+      user?: {
+        id: string;
+        username: string;
+        displayName: string;
+        avatar: string;
+        updatedAt: number;
+      };
+      ids?: string[];
+    };
+
+    if (data.kind === 'user-profile' && data.user) {
+      const user = data.user;
+      contacts.value = contacts.value.map((contact) => {
+        if (contact.id !== user.id) return contact;
+        if (contact.self) return { ...contact, avatar: user.avatar };
+        return {
+          ...contact,
+          username: user.username,
+          nickname: user.displayName,
+          displayName: contact.remark || user.displayName,
+          avatar: user.avatar,
+        };
+      });
+      if (peer.value?.id === user.id) {
+        peer.value = {
+          ...peer.value,
+          username: user.username,
+          nickname: user.displayName,
+          displayName: peer.value.remark || user.displayName,
+          avatar: user.avatar,
+        };
+      }
+      if (profileContact.value?.id === user.id) {
+        profileContact.value = {
+          ...profileContact.value,
+          username: user.username,
+          nickname: user.displayName,
+          displayName: profileContact.value.remark || user.displayName,
+          avatar: user.avatar,
+        };
+      }
+      if (auth.user?.id === user.id) {
+        auth.setUser({
+          ...auth.user,
+          username: user.username,
+          displayName: user.displayName,
+          avatar: user.avatar,
+          updatedAt: user.updatedAt,
+        });
+      }
+      return;
+    }
+
+    if (data.kind === 'conversation-read') {
+      const read = new Set<string>();
+      if (data.peerId) read.add(data.peerId);
+      for (const id of data.peerIds ?? []) read.add(id);
+      contacts.value = contacts.value.map((contact) =>
+        read.has(contact.id) ? { ...contact, unread: 0 } : contact,
+      );
+      if (peer.value && read.has(peer.value.id)) peer.value = { ...peer.value, unread: 0 };
+      void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind === 'all-read') {
+      contacts.value = contacts.value.map((contact) =>
+        contact.unread ? { ...contact, unread: 0 } : contact,
+      );
+      if (peer.value?.unread) peer.value = { ...peer.value, unread: 0 };
+      totalUnread.value = 0;
+      return;
+    }
+
+    if (data.kind === 'messages-recalled') {
+      const removed = new Set(data.ids ?? []);
+      messages.value = messages.value.filter((msg) => !removed.has(msg.id));
+      searchResults.value = searchResults.value.filter((msg) => !removed.has(msg.id));
+      selectedIds.value = selectedIds.value.filter((id) => !removed.has(id));
+      void loadContacts();
+      void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind === 'conversation-cleared') {
+      if (peer.value?.id === data.peerId) {
+        messages.value = [];
+        hasMore.value = false;
+        hasNewer.value = false;
+        newMessageCount.value = 0;
+        searchMode.value = false;
+        searchResults.value = [];
+        selectionMode.value = false;
+        selectedIds.value = [];
+      }
+      void loadContacts();
+      void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind) {
+      void handleFriendEvent(data);
+      return;
+    }
+
+    const incoming = data.message;
+    if (!incoming) return;
+
+    const involvesCurrent =
+      peer.value !== null &&
+      ((incoming.fromId === me.value && incoming.toId === peer.value.id) ||
+        (incoming.toId === me.value && incoming.fromId === peer.value.id));
+
+    touchContact(incoming);
+
+    if (involvesCurrent) {
+      void appendMessage(incoming);
+      if (incoming.fromId !== me.value) {
+        void chatApi.read(peer.value!.id).catch(() => undefined);
+        void notifications.markRef('chat', peer.value!.id);
+      }
+    }
+  },
+);
+
+async function sendText(): Promise<void> {
+  const target = peer.value;
+  const text = draft.value.trim();
+  if (!target || sending.value) return;
+  // 空内容点发送：清掉空白字符，把被撑高的输入框收回去
+  if (!text) {
+    clearComposer();
+    return;
+  }
+
+  sending.value = true;
+  try {
+    const sent = await chatApi.send({ peerId: target.id, type: 'text', text });
+    void appendMessage(sent);
+    touchContact(sent);
+
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    pendingDraft = null;
+    applyingDraft = true;
+    draft.value = '';
+    setContactDraft(target.id, '');
+    emojiOpen.value = false;
+    void nextTick(autoResizeInput);
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    sending.value = false;
+  }
+}
+
+function clearComposer(): void {
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
+  pendingDraft = null;
+  applyingDraft = true;
+  draft.value = '';
+  if (peer.value) setContactDraft(peer.value.id, '');
+  void nextTick(() => {
+    autoResizeInput();
+    composerInput.value?.focus();
+  });
+}
+
+function sendAttachment(kind: 'image' | 'file' | 'voice', file: File, duration = 0): void {
+  const target = peer.value;
+  if (!target) return;
+
+  uploads.enqueue({
+    target: 'chat',
+    file,
+    meta: { kind, peerId: target.id, duration },
+    onSuccess: (result) => {
+      const payload = result as ChatUploadResult;
+      if (payload.message) {
+        if (peer.value?.id === target.id) void appendMessage(payload.message);
+        touchContact(payload.message);
+        return;
+      }
+
+      // 兼容没有服务端建消息的旧版本
+      void chatApi
+        .send({
+          peerId: target.id,
+          type: kind,
+          key: payload.key,
+          name: payload.name,
+          duration,
+        })
+        .then((sent) => {
+          if (peer.value?.id === target.id) void appendMessage(sent);
+          touchContact(sent);
+        })
+        .catch((error: unknown) => message.error((error as Error).message));
+    },
+    onError: (error) => message.error(error.message),
+  });
+}
+
+function onImageChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  for (const file of Array.from(input.files ?? [])) {
+    void sendAttachment('image', file);
+  }
+  input.value = '';
+}
+
+function onFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  for (const file of Array.from(input.files ?? [])) {
+    void sendAttachment('file', file);
+  }
+  input.value = '';
+}
+
+function onPaste(event: ClipboardEvent): void {
+  const items = event.clipboardData?.items;
+  if (!items) return;
+
+  for (const item of items) {
+    if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+    const file = item.getAsFile();
+    if (!file) continue;
+    event.preventDefault();
+    void sendAttachment('image', file);
+    return;
+  }
+}
+
+function insertEmoji(emoji: string): void {
+  const input = composerInput.value;
+  const start = input?.selectionStart ?? draft.value.length;
+  const end = input?.selectionEnd ?? draft.value.length;
+
+  draft.value = draft.value.slice(0, start) + emoji + draft.value.slice(end);
+
+  void nextTick(() => {
+    const element = composerInput.value;
+    if (!element) return;
+    const position = start + emoji.length;
+    element.focus();
+    element.setSelectionRange(position, position);
+    autoResizeInput();
+  });
+}
+
+/* ------------------------------- 语音 ------------------------------- */
+
+async function toggleRecord(): Promise<void> {
+  if (recording.value) {
+    recorder?.stop();
+    return;
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    message.warning('当前浏览器不支持录音');
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const preferred = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : '';
+    recorder = new MediaRecorder(stream, preferred ? { mimeType: preferred } : undefined);
+    recordChunks = [];
+    recordStartedAt = Date.now();
+    recordSeconds.value = 0;
+    recordCancelled = false;
+    recording.value = true;
+
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) recordChunks.push(event.data);
+    };
+
+    recorder.onstop = () => {
+      const duration = Math.max(1, Math.round((Date.now() - recordStartedAt) / 1000));
+      const blob = new Blob(recordChunks, { type: recorder?.mimeType || 'audio/webm' });
+      const cancelled = recordCancelled;
+      recordCancelled = false;
+      stream.getTracks().forEach((track) => track.stop());
+      recording.value = false;
+      if (recordTimer) clearInterval(recordTimer);
+      recordTimer = null;
+
+      if (cancelled) {
+        recordChunks = [];
+        return;
+      }
+
+      if (blob.size > 0) {
+        const file = new File([blob], 'voice.webm', { type: blob.type });
+        void sendAttachment('voice', file, duration);
+      }
+    };
+
+    recordTimer = setInterval(() => {
+      recordSeconds.value = Math.round((Date.now() - recordStartedAt) / 1000);
+    }, 250);
+
+    recorder.start();
+  } catch {
+    message.error('无法使用麦克风，请检查浏览器权限');
+  }
+}
+
+function cancelRecord(): void {
+  if (!recording.value) return;
+  recordCancelled = true;
+  recorder?.stop();
+}
+
+useEventListener(window, 'keydown', (event) => {
+  if (event.key === 'Escape' && recording.value) {
+    event.preventDefault();
+    cancelRecord();
+  }
+});
+
+function playVoice(msg: ChatMessage): void {
+  if (playingVoice.value === msg.id) {
+    voiceAudio?.pause();
+    playingVoice.value = '';
+    return;
+  }
+
+  voiceAudio?.pause();
+  voiceAudio = new Audio(chatFileUrl(msg));
+  playingVoice.value = msg.id;
+  voiceAudio.onended = () => {
+    playingVoice.value = '';
+  };
+  void voiceAudio.play().catch(() => {
+    playingVoice.value = '';
+  });
+}
+
+function openImage(msg: ChatMessage): void {
+  const index = imageMessages.value.findIndex((item) => item.id === msg.id);
+  imageViewerStart.value = Math.max(0, index);
+  imageViewerOpen.value = true;
+}
+
+function openAvatarPreview(): void {
+  const contact = profileContact.value;
+  const src = avatarOriginal(contact?.avatar);
+  if (!contact || !src) return;
+  avatarViewerImages.value = [
+    {
+      src,
+      name: `${contact.displayName || '用户'}的头像`,
+      downloadUrl: src,
+    },
+  ];
+  avatarViewerOpen.value = true;
+}
+
+function onImageError(event: Event, msg: ChatMessage): void {
+  const image = event.target as HTMLImageElement;
+  const full = new URL(msg.fileUrl, window.location.origin).href;
+  if (msg.fileUrl && image.src !== full) image.src = msg.fileUrl;
+}
+
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const rounded = value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1);
+  return `${rounded} ${units[unit]}`;
+}
+
+/* ------------------------------- 展示 ------------------------------- */
+
+function formatTime(ms: number): string {
+  const date = new Date(ms);
+  const today = new Date();
+  const sameDay =
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate();
+
+  return sameDay
+    ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+}
+
+function showTime(index: number): boolean {
+  if (index === 0) return true;
+  const current = messages.value[index];
+  const previous = messages.value[index - 1];
+  return !current || !previous || current.createdAt - previous.createdAt > 5 * 60 * 1000;
+}
+
+function initial(name: string): string {
+  return (name.trim()[0] ?? '?').toUpperCase();
+}
+
+function avatarColor(id: string): string {
+  const palette = ['#22d3ee', '#6366f1', '#34d399', '#fbbf24', '#fb7185', '#a78bfa'];
+  const index = [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % palette.length;
+  return palette[index] as string;
+}
+
+function unreadTotal(): number {
+  return totalUnread.value;
+}
+
+let hiddenAt = 0;
+let disconnected = false;
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now();
+    return;
+  }
+  if (Date.now() - hiddenAt < 10_000) return;
+  if (selectMode.value) return;
+  void Promise.all([loadContacts(), loadRequestCount(), refreshTotalUnread()]);
+}
+
+watch(
+  () => realtime.status,
+  (status) => {
+    if (status === 'closed') {
+      disconnected = true;
+      return;
+    }
+    if (status === 'open' && disconnected) {
+      disconnected = false;
+      void Promise.all([loadContacts(), loadRequestCount(), refreshTotalUnread()]);
+    }
+  },
+);
+
+onMounted(async () => {
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  await Promise.all([loadContacts(), loadRequestCount(), refreshTotalUnread()]);
+  await applyChatIntent();
+  scrollToBottom();
+  void nextTick(autoResizeInput);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  if (recordTimer) clearInterval(recordTimer);
+  if (recording.value) {
+    recordCancelled = true;
+    recorder?.stop();
+  }
+  recorder?.stream.getTracks().forEach((track) => track.stop());
+  voiceAudio?.pause();
+  if (draftTimer) clearTimeout(draftTimer);
+  void persistDraft();
+});
+</script>
+
+<template>
+  <div ref="root" class="chat-app" :class="{ compact }">
+    <TopProgress :active="headerRefreshing" />
+    <div v-if="contactsOpen" class="backdrop" @click="contactsOpen = false" />
+
+    <aside class="sidebar" :class="{ open: contactsOpen }">
+      <div class="side-head">
+        <IconMessageCircle />
+        <span>聊天</span>
+        <span v-if="unreadTotal() > 0" class="total-unread">{{ unreadTotal() }}</span>
+
+        <span class="head-actions">
+          <button
+            class="head-btn"
+            title="全部标记已读"
+            :disabled="totalUnread === 0 || batchBusy"
+            @click="markEverythingRead"
+          >
+            <IconCheckCheck />
+          </button>
+          <button
+            class="head-btn"
+            :class="{ active: selectMode }"
+            :title="selectMode ? '退出多选' : '多选好友'"
+            @click="toggleSelectMode"
+          >
+            <IconListChecks />
+          </button>
+          <button class="head-btn" title="添加朋友" @click="openFriends('add')">
+            <IconUserPlus />
+            <i v-if="requestCount > 0" class="request-badge">
+              {{ requestCount > 99 ? '99+' : requestCount }}
+            </i>
+          </button>
+        </span>
+      </div>
+
+      <div class="contact-search">
+        <SearchInput
+          v-model="contactFilter"
+          placeholder="搜索朋友"
+          :busy="contactsLoading"
+          :show-button="false"
+        />
+      </div>
+
+      <SelectionBar
+        v-if="selectMode"
+        class="contact-selection"
+        :count="selectedContactIds.length"
+        :count-text="`已选 ${selectedContactIds.length}/${BATCH_LIMIT} 位`"
+        :show-select-all="false"
+        @clear="toggleSelectMode"
+      >
+        <NButton
+          size="tiny"
+          :disabled="selectedContactIds.length === 0 || batchBusy"
+          @click="toggleSelectedMuted"
+        >
+          {{ selectedAllMuted ? '取消勿扰' : '开启勿扰' }}
+        </NButton>
+        <NButton
+          size="tiny"
+          type="error"
+          ghost
+          :disabled="selectedContactIds.length === 0 || batchBusy"
+          @click="removeSelectedContacts"
+        >
+          删除
+        </NButton>
+      </SelectionBar>
+
+      <div ref="contactsRef" class="contacts" @scroll.passive="onContactsScroll">
+        <button v-if="pendingContactReorder" class="reorder-hint" @click="jumpToLatestContacts">
+          有新消息 ↑
+        </button>
+
+        <button
+          v-for="contact in filteredContacts"
+          :key="contact.id"
+          v-memo="[
+            contact.id,
+            contact.displayName,
+            contact.avatar,
+            contact.online,
+            contact.muted,
+            contact.unread,
+            contact.draft,
+            contact.lastMessage,
+            contactFilter,
+            peer?.id === contact.id,
+            selectMode,
+            checkedContacts.has(contact.id),
+          ]"
+          class="contact"
+          :class="{
+            active: peer?.id === contact.id,
+            selected: checkedContacts.has(contact.id),
+          }"
+          @click="onContactClick(contact, $event)"
+        >
+          <SelectionCheck
+            v-if="selectMode && !contact.self"
+            class="pick"
+            :checked="checkedContacts.has(contact.id)"
+            :label="`选择 ${contact.displayName}`"
+            @pick="onContactClick(contact, $event)"
+          />
+
+          <span
+            class="avatar"
+            :style="{ background: avatarColor(contact.id) }"
+            :title="contact.self ? '' : '查看好友信息'"
+            @click.stop="openFriendProfile(contact)"
+          >
+            <img
+              v-if="contact.avatar"
+              :src="avatarThumb(contact.avatar)"
+              alt=""
+              width="32"
+              height="32"
+              loading="lazy"
+              decoding="async"
+            />
+            <template v-else>{{ contact.self ? '助' : initial(contact.displayName) }}</template>
+            <i
+              class="online"
+              :class="{
+                on: contact.self ? !selfStealth : contact.online,
+                stealth: contact.self && selfStealth,
+              }"
+            />
+          </span>
+
+          <span class="contact-main">
+            <span class="contact-top">
+              <span class="contact-name">
+                <template
+                  v-for="(part, partIndex) in highlightParts(contact.displayName)"
+                  :key="partIndex"
+                >
+                  <mark v-if="part.mark">{{ part.text }}</mark>
+                  <template v-else>{{ part.text }}</template>
+                </template>
+              </span>
+              <IconBellOff v-if="contact.muted && !contact.self" class="muted-mark" title="勿扰" />
+              <span v-if="contact.lastMessage" class="contact-time">
+                {{ formatTime(contact.lastMessage.createdAt) }}
+              </span>
+            </span>
+            <span class="contact-bottom">
+              <span v-if="contact.draft" class="contact-preview draft">
+                [草稿] {{ contact.draft }}
+              </span>
+              <span v-else class="contact-preview">
+                <template v-if="contact.lastMessage?.mine">您：</template
+                >{{ chatPreview(contact.lastMessage) }}
+              </span>
+              <span v-if="contact.unread > 0" class="unread">{{
+                contact.unread > 99 ? '99+' : contact.unread
+              }}</span>
+            </span>
+          </span>
+        </button>
+
+        <ListSkeleton v-if="contactsInitialLoading" variant="list" :count="6" />
+        <CatEmpty
+          v-else-if="filteredContacts.length === 0 && contactFilter.trim()"
+          size="xs"
+          text="没有找到朋友"
+          hint="试试用户名、昵称或备注"
+        />
+        <CatEmpty
+          v-else-if="filteredContacts.length === 0"
+          size="xs"
+          text="还没有朋友"
+          hint="点上方按钮添加第一个朋友"
+        />
+      </div>
+    </aside>
+
+    <main class="main">
+      <template v-if="peer">
+        <header class="chat-head">
+          <NButton
+            quaternary
+            size="small"
+            class="tool only-compact h-icon-btn"
+            title="联系人"
+            aria-label="联系人"
+            @click="contactsOpen = !contactsOpen"
+          >
+            <template #icon><IconUsers /></template>
+          </NButton>
+          <div class="head-main">
+            <span class="head-name">{{ peer.displayName }}</span>
+            <span class="head-status">
+              {{ peer.self ? (selfStealth ? '隐身' : '在线') : peer.online ? '在线' : '离线'
+              }}<template v-if="peer.muted && !peer.self"> · 勿扰</template>
+            </span>
+          </div>
+          <NButton
+            class="h-icon-btn"
+            v-if="!peer.self"
+            quaternary
+            size="small"
+            :type="peer.muted ? 'warning' : 'default'"
+            :title="peer.muted ? '关闭勿扰模式' : '开启勿扰模式'"
+            aria-label="切换勿扰模式"
+            @click="toggleMuted()"
+          >
+            <template #icon>
+              <IconBellOff v-if="peer.muted" />
+              <IconBell v-else />
+            </template>
+          </NButton>
+          <NButton
+            class="h-icon-btn"
+            v-if="!peer.self"
+            quaternary
+            size="small"
+            title="设置备注"
+            aria-label="设置备注"
+            @click="openRemark()"
+          >
+            <template #icon><IconPencil /></template>
+          </NButton>
+          <NButton
+            class="h-icon-btn"
+            v-if="!peer.self"
+            quaternary
+            size="small"
+            type="error"
+            title="删除朋友"
+            aria-label="删除朋友"
+            @click="removeFriend()"
+          >
+            <template #icon><IconUserMinus /></template>
+          </NButton>
+          <NDropdown trigger="click" size="small" :options="chatMoreOptions" @select="onChatMore">
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="更多操作"
+              aria-label="更多操作"
+            >
+              <template #icon><IconMoreHorizontal /></template>
+            </NButton>
+          </NDropdown>
+        </header>
+
+        <div v-if="searchOpen" class="search-bar">
+          <SearchInput
+            v-model="searchQuery"
+            class="search-field"
+            placeholder="搜索消息内容…"
+            :busy="searchLoading"
+            @search="runSearch"
+          />
+          <NDatePicker
+            v-model:value="searchRange"
+            type="daterange"
+            size="small"
+            clearable
+            class="search-range"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+          />
+          <NButton
+            class="h-icon-btn"
+            quaternary
+            size="small"
+            title="关闭搜索"
+            aria-label="关闭搜索"
+            @click="toggleSearchPanel"
+          >
+            <template #icon><IconX /></template>
+          </NButton>
+        </div>
+
+        <div v-if="!searchMode" ref="listRef" class="messages" @scroll.passive="onMessagesScroll">
+          <ListSkeleton v-if="messagesInitialLoading" variant="text" :count="6" />
+          <CatEmpty
+            v-else-if="messages.length === 0"
+            text="还没有消息"
+            hint="打个招呼吧，猫帮你把话带到"
+          />
+
+          <template v-for="(msg, index) in messages" :key="msg.id">
+            <div v-if="showTime(index)" v-memo="[msg.id, showTime(index)]" class="time-sep">
+              {{ formatTime(msg.createdAt) }}
+            </div>
+
+            <div
+              class="msg-row"
+              :class="{
+                self: msg.mine,
+                selecting: selectionMode,
+                picked: selectedSet.has(msg.id),
+              }"
+              :data-msg-id="msg.id"
+              v-memo="[
+                msg.id,
+                playingVoice === msg.id,
+                peer.avatar,
+                peer.displayName,
+                auth.user?.avatar,
+                selectionMode,
+                selectedSet.has(msg.id),
+              ]"
+              @click="onMessageClick(msg, $event)"
+            >
+              <SelectionCheck
+                v-if="selectionMode"
+                class="msg-check"
+                :checked="selectedSet.has(msg.id)"
+                :label="`选择消息 ${chatPreview(msg)}`"
+                @pick="toggleMessageSelected(msg.id, $event.shiftKey)"
+              />
+              <span
+                v-if="!msg.mine"
+                class="msg-avatar"
+                :style="{ background: avatarColor(msg.fromId) }"
+              >
+                <img
+                  v-if="peer.avatar"
+                  :src="avatarThumb(peer.avatar)"
+                  alt=""
+                  width="32"
+                  height="32"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <template v-else>{{ initial(peer.displayName) }}</template>
+              </span>
+
+              <div class="msg-body">
+                <div class="bubble" :class="{ self: msg.mine, media: msg.type !== 'text' }">
+                  <p v-if="msg.type === 'text'" class="text">
+                    <template
+                      v-for="(segment, segmentIndex) in linkifyText(msg.content)"
+                      :key="segmentIndex"
+                    >
+                      <a
+                        v-if="segment.type === 'link'"
+                        :href="segment.href"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        @click.stop
+                        ><HighlightText
+                          v-if="searchMode"
+                          :text="segment.text"
+                          :query="searchQuery"
+                        /><template v-else>{{ segment.text }}</template></a
+                      >
+                      <HighlightText
+                        v-else-if="searchMode"
+                        :text="segment.text"
+                        :query="searchQuery"
+                      />
+                      <template v-else>{{ segment.text }}</template>
+                    </template>
+                  </p>
+
+                  <div v-else-if="msg.type === 'image'" class="image-wrap">
+                    <img
+                      class="image"
+                      :src="msg.thumbUrl || msg.fileUrl"
+                      alt="图片"
+                      loading="lazy"
+                      decoding="async"
+                      @click="onMessageContentClick(msg, $event, () => openImage(msg))"
+                      @error="onImageError($event, msg)"
+                    />
+                    <span v-if="msg.size" class="media-size">{{ formatSize(msg.size) }}</span>
+                  </div>
+
+                  <button
+                    v-else-if="msg.type === 'voice'"
+                    class="voice"
+                    @click="onMessageContentClick(msg, $event, () => playVoice(msg))"
+                  >
+                    <IconPlay v-if="playingVoice !== msg.id" class="voice-icon" />
+                    <IconSquare v-else class="voice-icon" />
+                    <span class="bars"
+                      ><i v-for="n in 12" :key="n" :style="{ height: `${30 + ((n * 37) % 70)}%` }"
+                    /></span>
+                    <span class="voice-duration">{{ msg.duration || 1 }}″</span>
+                  </button>
+
+                  <a
+                    v-else
+                    class="file"
+                    :href="chatFileUrl(msg)"
+                    :download="msg.name"
+                    @click.stop="onMessageContentClick(msg, $event, () => {})"
+                  >
+                    <IconFile class="file-icon" />
+                    <span class="file-name">{{ msg.name || '文件' }}</span>
+                    <span v-if="msg.size" class="file-size">{{ formatSize(msg.size) }}</span>
+                    <IconDownload class="file-download" />
+                  </a>
+                </div>
+              </div>
+
+              <span v-if="!selectionMode" class="msg-more-wrap">
+                <NDropdown
+                  trigger="click"
+                  size="small"
+                  :options="messageOptions(msg)"
+                  @select="(key) => onMessageAction(msg, key)"
+                >
+                  <NButton
+                    quaternary
+                    size="tiny"
+                    class="msg-more h-icon-btn"
+                    title="消息操作"
+                    aria-label="消息操作"
+                    @click.stop
+                  >
+                    <template #icon><IconMoreVertical /></template>
+                  </NButton>
+                </NDropdown>
+              </span>
+
+              <span v-if="msg.mine && isGroupChat" class="msg-avatar self-avatar">
+                <img
+                  v-if="auth.user?.avatar"
+                  :src="avatarThumb(auth.user.avatar)"
+                  alt=""
+                  width="32"
+                  height="32"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <template v-else>我</template>
+              </span>
+            </div>
+          </template>
+        </div>
+
+        <div v-if="searchMode" class="search-results">
+          <div class="search-summary">
+            <span>
+              已加载 {{ searchResults.length }} 条消息{{
+                searchHasMore ? '，可继续加载更早的' : ''
+              }}
+            </span>
+            <NButton text size="tiny" @click="closeSearchResults">返回聊天</NButton>
+          </div>
+          <CatEmpty
+            v-if="searchResults.length === 0"
+            size="xs"
+            text="没有匹配的消息"
+            hint="换个关键词，猫再翻翻聊天记录"
+          />
+          <button
+            v-for="msg in searchResults"
+            :key="msg.id"
+            class="search-item"
+            @click="jumpToMessage(msg)"
+          >
+            <span class="search-meta">
+              {{ msg.mine ? '我' : peer.displayName }} · {{ formatTime(msg.createdAt) }}
+            </span>
+            <span class="search-text">
+              <HighlightText :text="chatPreview(msg)" :query="searchQuery" />
+            </span>
+          </button>
+
+          <button
+            v-if="searchHasMore"
+            class="search-more"
+            :disabled="searchLoadingMore"
+            @click="loadMoreSearch"
+          >
+            {{ searchLoadingMore ? '加载中…' : '加载更多' }}
+          </button>
+        </div>
+
+        <NButton
+          v-if="!searchMode && !stickToBottom"
+          class="new-message-jump"
+          :class="{ 'h-icon-btn': newMessageCount === 0 }"
+          size="small"
+          type="primary"
+          :title="newMessageCount === 0 ? '回到底部' : undefined"
+          @click="jumpToBottom"
+        >
+          <span v-if="newMessageCount > 0">
+            {{ newMessageCount > 99 ? '99+' : newMessageCount }} 条新消息
+          </span>
+          <IconArrowDown v-else />
+        </NButton>
+
+        <SelectionBar
+          v-if="selectionMode"
+          class="message-selection"
+          :count="selectedIds.length"
+          :count-text="`已选 ${selectedIds.length} / ${SELECT_LIMIT} 条`"
+          :all-selected="allVisibleMessagesSelected"
+          @toggle-all="toggleMessageSelectAll"
+          @clear="toggleSelectionMode"
+        >
+          <NButton
+            size="tiny"
+            type="error"
+            ghost
+            :disabled="ownSelectedCount === 0"
+            @click="recallSelected"
+          >
+            撤回
+          </NButton>
+          <NButton size="tiny" :disabled="selectedIds.length === 0" @click="openForward">
+            转发
+          </NButton>
+        </SelectionBar>
+
+        <footer v-if="!selectionMode" class="composer">
+          <div class="composer-tools">
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="表情"
+              aria-label="表情"
+              @click="emojiOpen = !emojiOpen"
+            >
+              <template #icon><IconSmile /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="图片"
+              aria-label="图片"
+              @click="imageInput?.click()"
+            >
+              <template #icon><IconImage /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="文件"
+              aria-label="文件"
+              @click="fileInput?.click()"
+            >
+              <template #icon><IconPaperclip /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              :type="recording ? 'error' : 'default'"
+              :title="recording ? '停止并发送' : '语音'"
+              aria-label="语音"
+              @click="toggleRecord"
+            >
+              <template #icon><IconMic /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="抖一抖"
+              aria-label="抖一抖"
+              :disabled="!peer || peer.self"
+              @click="nudgePeer"
+            >
+              <template #icon><IconVibrate /></template>
+            </NButton>
+            <span v-if="recording" class="recording-tip">
+              <i class="recording-dot" />
+              录音中 {{ recordSeconds }}″，点麦克风发送
+              <NButton text size="tiny" title="取消发送" @click="cancelRecord">
+                <template #icon><IconX /></template>
+                取消
+              </NButton>
+            </span>
+          </div>
+
+          <div v-if="emojiOpen" class="emoji-panel">
+            <button
+              v-for="emoji in EMOJIS"
+              :key="emoji"
+              @mousedown.prevent
+              @click="insertEmoji(emoji)"
+            >
+              {{ emoji }}
+            </button>
+          </div>
+
+          <div class="input-row">
+            <textarea
+              ref="composerInput"
+              v-model="draft"
+              rows="2"
+              placeholder="输入消息，Enter 发送，Shift+Enter 换行，可粘贴图片"
+              @keydown.enter.exact.prevent="sendText"
+              @paste="onPaste"
+              @blur="flushDraft()"
+            />
+            <NButton
+              v-if="draft"
+              quaternary
+              size="tiny"
+              class="composer-clear h-icon-btn"
+              title="清空输入"
+              aria-label="清空输入"
+              @click="clearComposer"
+            >
+              <template #icon><IconX /></template>
+            </NButton>
+            <NButton
+              class="send-btn h-icon-btn"
+              type="primary"
+              size="medium"
+              :disabled="!draft.trim() || sending"
+              :loading="sending"
+              title="发送"
+              aria-label="发送"
+              @click="sendText"
+            >
+              <template #icon><IconSend /></template>
+            </NButton>
+          </div>
+        </footer>
+      </template>
+
+      <div v-else class="empty">
+        <CatEmpty size="sm" text="还没有可以聊天的人" hint="先加几个朋友，猫帮你把话带到">
+          <button class="empty-action" @click="openFriends('add')">
+            <IconUserPlus />
+            添加朋友
+          </button>
+        </CatEmpty>
+      </div>
+    </main>
+
+    <FriendsDialog v-model:open="friendsOpen" :tab="friendsTab" @changed="onFriendsChanged" />
+    <RemarkDialog v-model:open="remarkOpen" :contact="remarkTarget" @saved="saveRemark" />
+
+    <FormDialog v-model:show="profileOpen" title="好友信息" width="sm" mask-closable close-on-esc>
+      <template v-if="profileContact">
+        <div class="friend-profile">
+          <span
+            class="profile-avatar"
+            :class="{ clickable: profileContact.avatar }"
+            :style="{ background: avatarColor(profileContact.id) }"
+            :title="profileContact.avatar ? '查看头像原图' : ''"
+            @click="openAvatarPreview"
+          >
+            <img
+              v-if="profileContact.avatar"
+              :src="avatarThumb(profileContact.avatar)"
+              alt=""
+              width="144"
+              height="144"
+              loading="lazy"
+              decoding="async"
+            />
+            <template v-else>{{ initial(profileContact.displayName) }}</template>
+          </span>
+          <p class="profile-name">{{ profileContact.displayName }}</p>
+          <p class="profile-username">@{{ profileContact.username }}</p>
+          <p class="profile-meta">
+            {{ profileContact.online ? '在线' : '离线' }} ·
+            {{ profileContact.muted ? '勿扰' : '正常' }}
+          </p>
+          <p v-if="profileContact.remark" class="profile-meta">备注：{{ profileContact.remark }}</p>
+        </div>
+
+        <div class="profile-actions">
+          <NButton size="small" @click="chatFromProfile">发消息</NButton>
+          <NButton size="small" @click="remarkFromProfile">设置备注</NButton>
+          <NButton size="small" @click="toggleMuted(profileContact)">
+            {{ profileContact.muted ? '关闭勿扰' : '开启勿扰' }}
+          </NButton>
+          <NButton size="small" type="error" ghost @click="removeFromProfile">删除好友</NButton>
+        </div>
+      </template>
+    </FormDialog>
+
+    <FormDialog v-model:show="forwardOpen" title="转发消息" width="sm" mask-closable close-on-esc>
+      <p class="forward-tip">选择要转发给谁，已选 {{ selectedIds.length }} 条消息</p>
+      <div class="forward-search">
+        <SearchInput
+          ref="forwardSearchInput"
+          v-model="forwardFilter"
+          placeholder="搜索联系人"
+          :show-button="false"
+          :debounce="250"
+          @search="applyForwardSearch"
+          @clear="applyForwardSearch"
+        />
+      </div>
+      <div ref="forwardListRef" class="forward-list" @scroll.passive="onForwardScroll">
+        <CatEmpty
+          v-if="forwardResults.length === 0"
+          size="xs"
+          text="没有匹配的联系人"
+          hint="换个名字，或者先添加好友"
+        />
+        <button
+          v-for="contact in forwardResults"
+          :key="contact.id"
+          class="forward-row"
+          :class="{ active: forwardTargetId === contact.id }"
+          @click="forwardTargetId = contact.id"
+        >
+          <span class="forward-avatar" :style="{ background: avatarColor(contact.id) }">
+            <img
+              v-if="contact.avatar"
+              :src="avatarThumb(contact.avatar)"
+              alt=""
+              loading="lazy"
+              decoding="async"
+            />
+            <template v-else>{{ contact.self ? '助' : initial(contact.displayName) }}</template>
+          </span>
+          <span class="forward-name">
+            <HighlightText :text="contact.displayName" :query="forwardQuery" />
+          </span>
+        </button>
+        <p v-if="forwardHasMore" class="forward-more">继续向下滚动加载更多</p>
+      </div>
+      <template #footer>
+        <div class="forward-actions">
+          <NButton size="small" @click="forwardOpen = false">取消</NButton>
+          <NButton
+            size="small"
+            type="primary"
+            :disabled="!forwardTargetId || forwarding"
+            :loading="forwarding"
+            @click="doForward"
+          >
+            <template #icon><IconForward /></template>
+            转发
+          </NButton>
+        </div>
+      </template>
+    </FormDialog>
+
+    <input ref="imageInput" type="file" accept="image/*" multiple hidden @change="onImageChange" />
+    <input ref="fileInput" type="file" multiple hidden @change="onFileChange" />
+
+    <ImageViewer
+      v-if="imageViewerOpen"
+      :images="imageViewerImages"
+      :start="imageViewerStart"
+      @close="imageViewerOpen = false"
+    />
+
+    <Teleport to="body">
+      <ImageViewer
+        v-if="avatarViewerOpen"
+        :images="avatarViewerImages"
+        :start="0"
+        :style="{ zIndex: 10000 }"
+        @close="avatarViewerOpen = false"
+      />
+    </Teleport>
+  </div>
+</template>
+
+<style scoped>
+.chat-app {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  background: var(--h-surface);
+}
+
+.sidebar {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  width: 17rem;
+  min-height: 0;
+  background: var(--h-surface);
+  border-right: 1px solid var(--h-border);
+}
+
+.side-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  height: 2.75rem;
+  padding: 0 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.side-head svg {
+  color: var(--h-primary);
+}
+
+.total-unread {
+  margin-left: auto;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  color: #fff;
+  background: #f04438;
+  border-radius: 999rem;
+}
+
+.head-actions {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+  margin-left: auto;
+}
+
+.side-head .total-unread {
+  margin-left: 0;
+}
+
+.head-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  font-size: 0.875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.head-btn:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.request-badge {
+  position: absolute;
+  top: -0.1875rem;
+  right: -0.25rem;
+  min-width: 0.875rem;
+  padding: 0 0.1875rem;
+  font-size: 0.5rem;
+  font-style: normal;
+  line-height: 0.875rem;
+  color: #fff;
+  text-align: center;
+  background: #f04438;
+  border-radius: 999rem;
+}
+
+.contact-search {
+  flex-shrink: 0;
+  margin: 0 0.625rem 0.375rem;
+}
+
+.contact-selection {
+  flex-shrink: 0;
+  margin: 0 0.625rem 0.5rem;
+}
+
+.contacts {
+  flex: 1;
+  min-height: 0;
+  padding: 0 0.375rem 0.5rem;
+  overflow-y: auto;
+}
+
+.reorder-hint {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  width: 100%;
+  padding: 0.375rem;
+  margin-bottom: 0.25rem;
+  font-size: 0.6875rem;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 0.5rem;
+}
+
+.contact {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  height: 3.25rem;
+  padding: 0.5rem;
+  box-sizing: border-box;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.5rem;
+  content-visibility: auto;
+  contain-intrinsic-size: 0 3.25rem;
+}
+
+.contact:hover {
+  background: var(--h-hover);
+}
+
+.contact.active {
+  background: var(--h-primary-soft);
+}
+
+.contact .avatar {
+  cursor: pointer;
+}
+
+.contact.selected {
+  background: var(--h-primary-soft);
+}
+
+.pick {
+  flex-shrink: 0;
+}
+
+.avatar {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  overflow: visible;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #fff;
+  border-radius: 0.625rem;
+}
+
+.avatar img,
+.msg-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.avatar img {
+  border-radius: inherit;
+}
+
+.online {
+  position: absolute;
+  right: -0.25rem;
+  bottom: -0.25rem;
+  z-index: 2;
+  width: 0.625rem;
+  height: 0.625rem;
+  background: #94a3b8;
+  border: 2px solid var(--h-surface);
+  border-radius: 50%;
+}
+
+.online.on {
+  background: #22c55e;
+  box-shadow: 0 0 0 0.125rem color-mix(in oklab, #22c55e 24%, transparent);
+}
+
+.online.stealth {
+  background: #f59e0b;
+  box-shadow: 0 0 0 0.125rem color-mix(in oklab, #f59e0b 24%, transparent);
+}
+
+.contact-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.contact-top,
+.contact-bottom {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.contact-name {
+  flex: 1;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  color: var(--h-text-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.contact-name mark {
+  padding: 0 0.1em;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 0.2em;
+}
+
+.contact-time {
+  flex-shrink: 0;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+}
+
+.muted-mark {
+  flex-shrink: 0;
+  width: 0.8125rem;
+  height: 0.8125rem;
+  color: var(--h-warning);
+}
+
+.contact-preview {
+  flex: 1;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.contact-preview.draft {
+  color: var(--h-warning);
+}
+
+.unread {
+  flex-shrink: 0;
+  min-width: 1rem;
+  padding: 0 0.25rem;
+  font-size: 0.5625rem;
+  line-height: 1rem;
+  color: #fff;
+  text-align: center;
+  background: #f04438;
+  border-radius: 999rem;
+}
+
+.side-empty {
+  padding: 1rem 0.75rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+}
+
+.main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  align-items: center;
+  height: 2.75rem;
+  padding: 0 0.75rem;
+  border-bottom: 1px solid var(--h-border);
+}
+
+.head-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.head-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.head-status {
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.search-bar {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+  padding: 0.375rem 0.75rem;
+  background: var(--h-surface-2);
+  border-bottom: 1px solid var(--h-border);
+}
+
+.search-field {
+  flex: 1 1 10rem;
+  min-width: 10rem;
+}
+
+.search-range {
+  flex: 0 1 16rem;
+}
+
+.tool {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.tool:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.tool:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.tool:disabled:hover {
+  color: inherit;
+  background: transparent;
+}
+
+.tool.recording {
+  color: #f04438;
+  background: color-mix(in oklab, #f04438 14%, transparent);
+}
+
+.tool.muted {
+  color: var(--h-warning);
+  background: color-mix(in oklab, var(--h-warning) 12%, transparent);
+}
+
+.tool.danger:hover {
+  color: #f04438;
+  background: color-mix(in oklab, #f04438 14%, transparent);
+}
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  padding: 0.75rem 1rem;
+  overflow-y: auto;
+  background:
+    radial-gradient(circle at 20% 0%, var(--h-primary-soft), transparent 45%), var(--h-surface);
+}
+
+.new-message-jump {
+  position: absolute;
+  bottom: 6.25rem;
+  left: 50%;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-on-primary);
+  cursor: pointer;
+  background: var(--h-primary);
+  border: 0;
+  border-radius: 999rem;
+  box-shadow:
+    0 0.125rem 0.375rem rgba(0, 0, 0, 0.24),
+    0 0.5rem 1.25rem rgba(0, 0, 0, 0.28);
+  transform: translateX(-50%);
+}
+
+.new-message-jump.icon-only {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+}
+
+.new-message-jump svg {
+  font-size: 0.875rem;
+}
+
+.search-results {
+  flex: 1;
+  min-height: 0;
+  padding: 0.75rem 1rem;
+  overflow-y: auto;
+  background: var(--h-surface);
+}
+
+.search-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.search-summary button {
+  padding: 0.1875rem 0.5rem;
+  font-size: 0.625rem;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 0.3125rem;
+}
+
+.search-more {
+  display: block;
+  width: 100%;
+  padding: 0.5rem;
+  margin-top: 0.5rem;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.search-more:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.search-more:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.search-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+  width: 100%;
+  padding: 0.4375rem 0.5rem;
+  margin-bottom: 0.25rem;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.search-item:hover {
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.search-meta {
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+}
+
+.search-text {
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.message-selection {
+  flex-shrink: 0;
+  margin: 0 0.75rem 0.5rem;
+}
+
+.forward-tip {
+  margin: 0 0 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.forward-search {
+  margin-bottom: 0.5rem;
+}
+
+.forward-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.forward-more {
+  padding: 0.375rem 0;
+  margin: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.forward-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  padding: 0.375rem 0.5rem;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+}
+
+.forward-row:hover {
+  background: var(--h-hover);
+}
+
+.forward-row.active {
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.forward-avatar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: #fff;
+  border-radius: 50%;
+}
+
+.forward-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.forward-name {
+  font-size: 0.75rem;
+  color: var(--h-text);
+}
+
+.forward-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
+.time-sep {
+  margin: 0.75rem 0 0.5rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.msg-row {
+  display: flex;
+  gap: 0.4375rem;
+  align-items: flex-start;
+  margin-bottom: 0.625rem;
+}
+
+.msg-row.selecting {
+  cursor: pointer;
+}
+
+.msg-row.flash .bubble {
+  animation: chat-flash 1.8s ease;
+}
+
+@keyframes chat-flash {
+  0% {
+    box-shadow: 0 0 0 0 var(--h-primary);
+  }
+  15%,
+  55% {
+    box-shadow: 0 0 0 2px var(--h-primary);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.msg-row.picked {
+  background: var(--h-primary-soft);
+  border-radius: 0.5rem;
+  outline: 1px solid var(--h-primary-border);
+}
+
+.msg-check {
+  flex-shrink: 0;
+  margin-top: 0.5rem;
+}
+
+.msg-row.self {
+  flex-direction: row;
+  justify-content: flex-end;
+}
+
+.msg-avatar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: #fff;
+  border-radius: 0.5rem;
+}
+
+.self-avatar {
+  background: var(--h-primary);
+  color: var(--h-on-primary);
+}
+
+.msg-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  max-width: min(70%, 34rem);
+}
+
+.msg-row.self .msg-body {
+  align-items: flex-end;
+}
+
+.msg-more-wrap {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+}
+
+.msg-row.self .msg-more-wrap {
+  order: -1;
+}
+
+.msg-more {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: 0.125rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.msg-row:hover .msg-more,
+.msg-row:focus-within .msg-more {
+  opacity: 1;
+}
+
+.msg-more:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.msg-more svg {
+  font-size: 0.875rem;
+}
+
+/* 触屏设备没有 hover，消息操作按钮常驻 */
+@media (hover: none), (pointer: coarse), (max-width: 767px) {
+  .msg-more {
+    opacity: 1;
+  }
+}
+
+.bubble {
+  position: relative;
+  padding: 0.4375rem 0.625rem;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--h-text);
+  word-break: break-word;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 1rem 1rem 1rem 0.25rem;
+}
+
+.bubble.self {
+  color: var(--h-on-primary);
+  background: var(--h-primary);
+  border-color: transparent;
+  border-radius: 1rem 1rem 0.25rem 1rem;
+}
+
+.bubble.media {
+  padding: 0.25rem;
+  background: var(--h-surface-2);
+}
+
+.bubble.self.media {
+  background: var(--h-primary);
+}
+
+.bubble.media .image-wrap,
+.bubble.media .image {
+  border-radius: 0.75rem 0.75rem 0.75rem 0.125rem;
+}
+
+.bubble.self.media .image-wrap,
+.bubble.self.media .image {
+  border-radius: 0.75rem 0.75rem 0.125rem 0.75rem;
+}
+
+.bubble .text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.bubble .text a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
+  word-break: break-all;
+}
+
+.image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  cursor: pointer;
+  border-radius: 0.4375rem;
+}
+
+.image-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(13rem, 60vw);
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--h-surface-2);
+  border-radius: 0.4375rem;
+}
+
+.media-size {
+  position: absolute;
+  right: 0.375rem;
+  bottom: 0.375rem;
+  padding: 0.125rem 0.375rem;
+  font-size: 0.5625rem;
+  line-height: 1.2;
+  color: #fff;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 999px;
+}
+
+.file-size {
+  flex-shrink: 0;
+  font-size: 0.625rem;
+  opacity: 0.7;
+}
+
+.voice {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 7rem;
+  height: 1.75rem;
+  padding: 0 0.25rem;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.voice-icon {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+}
+
+.bars {
+  display: flex;
+  flex: 1;
+  gap: 0.0625rem;
+  align-items: center;
+  height: 1rem;
+}
+
+.bars i {
+  flex: 1;
+  background: currentcolor;
+  border-radius: 999rem;
+  opacity: 0.55;
+}
+
+.voice-duration {
+  flex-shrink: 0;
+  font-size: 0.625rem;
+  opacity: 0.8;
+}
+
+.file {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 10rem;
+  max-width: 16rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.file-icon {
+  flex-shrink: 0;
+  font-size: 1.25rem;
+  opacity: 0.8;
+}
+
+.file-name {
+  flex: 1;
+  overflow: hidden;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.file-download {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+
+.hint {
+  padding: 2rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.composer {
+  position: relative;
+  flex-shrink: 0;
+  padding: 0.375rem 0.75rem 0.625rem;
+  border-top: 1px solid var(--h-border);
+}
+
+.composer-tools {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+  height: 1.75rem;
+}
+
+.recording-tip {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  margin-left: 0.375rem;
+  font-size: 0.625rem;
+  color: #f04438;
+}
+
+.recording-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  background: #f04438;
+  border-radius: 50%;
+}
+
+.recording-cancel {
+  display: inline-flex;
+  gap: 0.1875rem;
+  align-items: center;
+  padding: 0.125rem 0.375rem;
+  font-size: 0.625rem;
+  color: #f04438;
+  cursor: pointer;
+  background: color-mix(in oklab, #f04438 10%, transparent);
+  border: 1px solid color-mix(in oklab, #f04438 30%, transparent);
+  border-radius: 999rem;
+}
+
+.recording-cancel:hover {
+  background: color-mix(in oklab, #f04438 18%, transparent);
+}
+
+.emoji-panel {
+  position: absolute;
+  bottom: calc(100% - 0.25rem);
+  left: 0.75rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(1.625rem, 1fr));
+  grid-auto-rows: 1.625rem;
+  gap: 0.125rem;
+  width: min(17.5rem, calc(100vw - 1.5rem));
+  max-height: 13rem;
+  padding: 0.375rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  box-shadow: var(--h-shadow);
+}
+
+.emoji-panel button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  font-size: 1rem;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.emoji-panel button:hover {
+  background: var(--h-hover);
+}
+
+.input-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+}
+
+textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.5rem;
+  max-height: 8rem;
+  padding: 0.4375rem 0.625rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--h-text);
+  resize: none;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  outline: none;
+}
+
+textarea:focus {
+  border-color: var(--h-primary-border);
+}
+
+.send-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.375rem;
+  height: 2.375rem;
+  color: var(--h-on-primary);
+  cursor: pointer;
+  background: var(--h-primary);
+  border: 0;
+  border-radius: 0.5rem;
+}
+
+.send-btn.idle {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.composer-clear {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.375rem;
+  height: 2.375rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.composer-clear:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.composer-clear svg {
+  font-size: 0.875rem;
+}
+
+.send-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.friend-profile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.5rem 0 1rem;
+  text-align: center;
+}
+
+.profile-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 4.5rem;
+  height: 4.5rem;
+  overflow: hidden;
+  font-size: 1.5rem;
+  font-weight: 600;
+  color: #fff;
+  border-radius: 1rem;
+}
+
+.profile-avatar.clickable {
+  cursor: zoom-in;
+}
+
+.profile-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.profile-name {
+  margin: 0.75rem 0 0.125rem;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.profile-username,
+.profile-meta {
+  margin: 0.125rem 0 0;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.profile-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.375rem;
+}
+
+.empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  color: var(--h-text-dim);
+}
+
+.empty-icon {
+  font-size: 2.5rem;
+  color: var(--h-primary);
+  opacity: 0.7;
+}
+
+.empty p {
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+.empty-action {
+  display: flex;
+  gap: 0.3125rem;
+  align-items: center;
+  height: 2rem;
+  margin-top: 0.25rem;
+  padding: 0 0.75rem;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: var(--h-on-primary);
+  cursor: pointer;
+  background: var(--h-primary);
+  border: 0;
+  border-radius: 0.5rem;
+}
+
+.only-compact {
+  display: none;
+}
+
+.chat-app.compact .only-compact {
+  display: flex;
+}
+
+.chat-app.compact .sidebar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  width: min(84%, 18rem);
+  transform: translateX(-100%);
+  transition: transform 0.2s ease;
+}
+
+.chat-app.compact .sidebar.open {
+  transform: none;
+}
+
+.chat-app.compact .backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.chat-app.compact .msg-body {
+  max-width: 82%;
+}
+
+.chat-app.compact .emoji-panel {
+  right: 0.75rem;
+  width: auto;
+}
+</style>

@@ -1,0 +1,43 @@
+export type PageIconType = 'visible' | 'hidden' | 'notify';
+
+const ICONS: Record<PageIconType, string> = {
+  visible: '/assets/images/icon-visible.svg',
+  hidden: '/assets/images/icon-hidden.svg',
+  notify: '/assets/images/icon-notify.svg',
+};
+
+function pageIconLink(): HTMLLinkElement | null {
+  return document.querySelector<HTMLLinkElement>("link[rel*='icon']");
+}
+
+export function switchPageIcon(type: PageIconType): void {
+  const link = pageIconLink();
+  if (link) link.href = ICONS[type];
+}
+
+export function notifyPageIcon(): void {
+  if (document.visibilityState === 'hidden') switchPageIcon('notify');
+}
+
+export function initPageIcon(): void {
+  switchPageIcon(document.visibilityState === 'visible' ? 'visible' : 'hidden');
+
+  document.addEventListener('visibilitychange', () => {
+    switchPageIcon(document.visibilityState === 'visible' ? 'visible' : 'hidden');
+  });
+}
+
+export function registerServiceWorker(): void {
+  if (!import.meta.env.PROD || !('serviceWorker' in navigator)) {
+    // 开发模式：清掉以前注册过的 Service Worker，避免它继续缓存旧模块
+    if ('serviceWorker' in navigator) {
+      void navigator.serviceWorker.getRegistrations().then((registrations) => {
+        for (const registration of registrations) void registration.unregister();
+      });
+    }
+    return;
+  }
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  });
+}

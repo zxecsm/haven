@@ -1,0 +1,1047 @@
+<script setup lang="ts">
+import { onKeyStroke, useElementSize } from '@vueuse/core';
+import IconCopy from '~icons/lucide/copy';
+import IconImagePlus from '~icons/lucide/image-plus';
+import IconMoreHorizontal from '~icons/lucide/more-horizontal';
+import IconUpload from '~icons/lucide/upload';
+import { NButton, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
+import { useSafeDialog } from '@/composables/useSafeDialog';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+
+import { imagesApi } from '@/api/images';
+import CatEmpty from '@/components/CatEmpty.vue';
+import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
+import ListSkeleton from '@/components/ListSkeleton.vue';
+import Pager from '@/components/Pager.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import TopProgress from '@/components/TopProgress.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
+import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
+import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import TrashDialog from '@/components/ui/TrashDialog.vue';
+import TrashIcon from '@/components/ui/TrashIcon.vue';
+import type { TrashItem } from '@/components/ui/trash';
+import { useRealtimeStore } from '@/stores/realtime';
+import type { HostedImage } from '@/types/api';
+import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { useUploadStore } from '@/uploads/queue';
+
+type UploadResult = HostedImage & { duplicate?: boolean };
+
+const message = useMessage();
+const dialog = useSafeDialog();
+const uploads = useUploadStore();
+const realtime = useRealtimeStore();
+
+const items = ref<HostedImage[]>([]);
+const page = ref(1);
+const pageSize = ref(60);
+const total = ref(0);
+const loading = ref(false);
+const uploadBusy = ref(false);
+const fileInput = ref<HTMLInputElement>();
+const resultOpen = ref(false);
+const uploadResults = ref<UploadResult[]>([]);
+const root = ref<HTMLElement>();
+const contentRef = ref<HTMLElement>();
+const { width } = useElementSize(root);
+const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
+const selectedIds = ref<Set<string>>(new Set());
+const selectionAnchor = ref<string | null>(null);
+const selecting = ref(false);
+const trashOpen = ref(false);
+const trashLoading = ref(false);
+const trashItems = ref<TrashItem[]>([]);
+const trashPage = ref(1);
+const trashPageSize = ref(60);
+const trashTotal = ref(0);
+const previewOpen = ref(false);
+const previewStart = ref(0);
+
+const BATCH_LIMIT = 200;
+const copyOptions = [
+  { label: '复制直链', key: 'url' },
+  { label: '复制 Markdown', key: 'markdown' },
+  { label: '复制 HTML', key: 'html' },
+];
+
+const itemMenuOptions: DropdownOption[] = [
+  ...copyOptions,
+  dividerOption('divider-delete'),
+  dangerOption('删除', 'delete'),
+];
+const initialLoading = computed(() => loading.value && items.value.length === 0);
+const refreshing = computed(() => loading.value && items.value.length > 0);
+const selectedCount = computed(() => selectedIds.value.size);
+const selectedItems = computed(() => items.value.filter((item) => selectedIds.value.has(item.id)));
+const allSelected = computed(
+  () => items.value.length > 0 && items.value.every((item) => selectedIds.value.has(item.id)),
+);
+const previewImages = computed<ViewerImage[]>(() =>
+  items.value.map((item) => ({
+    src: item.url,
+    name: item.title,
+    downloadUrl: item.url,
+  })),
+);
+
+function clearSelection(): void {
+  selectionAnchor.value = null;
+  if (selectedIds.value.size > 0) selectedIds.value = new Set();
+}
+
+function toggleSelectMode(): void {
+  selecting.value = !selecting.value;
+  if (!selecting.value) clearSelection();
+}
+
+function exitSelectMode(): void {
+  if (!selecting.value) return;
+  clearSelection();
+  selecting.value = false;
+}
+
+onKeyStroke('Escape', () => {
+  if (selecting.value) exitSelectMode();
+});
+
+function toggleSelected(id: string): void {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) {
+    next.delete(id);
+    selectionAnchor.value = id;
+    selectedIds.value = next;
+    return;
+  }
+  if (next.size >= BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 张图片`);
+    return;
+  }
+  next.add(id);
+  selectedIds.value = next;
+  selectionAnchor.value = id;
+}
+
+function selectRange(id: string): void {
+  const list = items.value.map((item) => item.id);
+  const to = list.indexOf(id);
+  if (to < 0) return;
+  const anchor = selectionAnchor.value;
+  const from = anchor ? list.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedIds.value = new Set([id]);
+    selectionAnchor.value = id;
+    return;
+  }
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  const range = list.slice(start, end + 1);
+  selectedIds.value = new Set(range.slice(0, BATCH_LIMIT));
+  selectionAnchor.value = id;
+  if (range.length > BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 张图片`);
+  }
+}
+
+function onPick(item: HostedImage, event: MouseEvent): void {
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectRange(item.id);
+    return;
+  }
+  toggleSelected(item.id);
+}
+
+function onCardClick(item: HostedImage, event: MouseEvent): void {
+  if (!selecting.value) {
+    openPreview(item);
+    return;
+  }
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectRange(item.id);
+    return;
+  }
+  toggleSelected(item.id);
+}
+
+function toggleSelectAll(): void {
+  if (allSelected.value) {
+    clearSelection();
+    return;
+  }
+  const ids = items.value.slice(0, BATCH_LIMIT).map((item) => item.id);
+  selectedIds.value = new Set(ids);
+  selectionAnchor.value = ids[0] ?? null;
+}
+
+function openPreview(item: HostedImage): void {
+  previewStart.value = Math.max(
+    0,
+    items.value.findIndex((entry) => entry.id === item.id),
+  );
+  previewOpen.value = true;
+}
+
+async function scrollContentTop(): Promise<void> {
+  await nextTick();
+  contentRef.value?.scrollTo({ top: 0 });
+}
+
+async function load(): Promise<void> {
+  loading.value = true;
+  try {
+    const result = await imagesApi.list(page.value, pageSize.value);
+    items.value = result.items;
+    total.value = result.total;
+    if (result.items.length === 0 && result.total > 0 && page.value > 1) {
+      const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
+      if (lastPage !== page.value) {
+        page.value = lastPage;
+        await load();
+        return;
+      }
+    }
+    clearSelection();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function changePage(next: number): void {
+  if (next === page.value) return;
+  page.value = next;
+  void load().then(scrollContentTop);
+}
+
+function changePageSize(size: number): void {
+  if (size === pageSize.value) return;
+  pageSize.value = size;
+  page.value = 1;
+  void load().then(scrollContentTop);
+}
+
+function mapTrashItem(item: HostedImage): TrashItem {
+  return {
+    id: item.id,
+    title: item.title,
+    subtitle: `${item.width}×${item.height} · ${sizeText(item)}`,
+    thumbUrl: item.thumbUrl,
+  };
+}
+
+async function loadTrash(): Promise<void> {
+  trashLoading.value = true;
+  try {
+    const result = await imagesApi.trash(trashPage.value, trashPageSize.value);
+    if (result.items.length === 0 && trashTotal.value > 0 && trashPage.value > 1) {
+      trashPage.value = Math.max(1, Math.ceil(result.total / result.pageSize));
+      await loadTrash();
+      return;
+    }
+    trashItems.value = result.items.map(mapTrashItem);
+    trashTotal.value = result.total;
+    trashPage.value = result.page;
+    trashPageSize.value = result.pageSize;
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    trashLoading.value = false;
+  }
+}
+
+function openTrash(): void {
+  trashOpen.value = true;
+  trashPage.value = 1;
+  void loadTrash();
+}
+
+function changeTrashPage(next: number): void {
+  if (next === trashPage.value) return;
+  trashPage.value = next;
+  void loadTrash();
+}
+
+function changeTrashPageSize(size: number): void {
+  if (size === trashPageSize.value) return;
+  trashPageSize.value = size;
+  trashPage.value = 1;
+  void loadTrash();
+}
+
+async function restoreTrash(ids: string[]): Promise<void> {
+  try {
+    const result = await imagesApi.restore(ids);
+    message.success(`已恢复 ${result.restored} 张图片`);
+    await Promise.all([load(), loadTrash()]);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function purgeTrash(ids: string[]): Promise<void> {
+  try {
+    const result = await imagesApi.purge(ids);
+    message.success(`已彻底删除 ${result.purged} 张图片`);
+    await Promise.all([load(), loadTrash()]);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function emptyTrash(): Promise<void> {
+  try {
+    const result = await imagesApi.emptyTrash();
+    message.success(`已清空回收站，共 ${result.purged} 张图片`);
+    await Promise.all([load(), loadTrash()]);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+onMounted(load);
+
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (event?.topic === 'images') void load();
+  },
+);
+
+async function upload(files: File[]): Promise<void> {
+  if (!files.length) return;
+
+  uploadBusy.value = true;
+  try {
+    const started = files.map((file) =>
+      uploads.enqueue({
+        target: 'image',
+        file,
+        meta: { title: file.name.replace(/\.[^.]+$/, '') },
+        onSuccess: (result) => {
+          uploadResults.value = [result as UploadResult, ...uploadResults.value];
+          resultOpen.value = true;
+          page.value = 1;
+          void load();
+        },
+        onError: (error) => {
+          message.error(`${file.name}：${error.message}`);
+        },
+      }),
+    );
+
+    await Promise.all(started.map((item) => item.done));
+  } finally {
+    uploadBusy.value = false;
+    if (fileInput.value) fileInput.value.value = '';
+  }
+}
+
+function onFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  void upload(Array.from(input.files ?? []));
+}
+
+async function copy(text: string, successText = '已复制'): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    message.success(successText);
+  } catch {
+    message.error('复制失败，请手动复制');
+  }
+}
+
+function onItemMenu(item: HostedImage, key: string | number): void {
+  const value = String(key);
+  if (value === 'url') void copy(absoluteUrl(item));
+  else if (value === 'markdown') void copy(markdownFor(item));
+  else if (value === 'html') void copy(htmlFor(item));
+  else if (value === 'delete') remove(item);
+}
+
+function absoluteUrl(item: HostedImage): string {
+  return new URL(item.url, window.location.origin).href;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function markdownFor(item: HostedImage): string {
+  return `![${item.title}](${absoluteUrl(item)})`;
+}
+
+function htmlFor(item: HostedImage): string {
+  return `<img src="${absoluteUrl(item)}" alt="${escapeHtml(item.title)}" />`;
+}
+
+function remove(item: HostedImage): void {
+  dialog.warning({
+    title: '删除图片',
+    content: `「${item.title}」会移入回收站，可在回收站中恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await imagesApi.remove(item.id);
+        await load();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+async function batchCopy(kind: 'url' | 'markdown' | 'html'): Promise<void> {
+  const selected = selectedItems.value;
+  if (selected.length === 0) return;
+  const text = selected
+    .map((item) =>
+      kind === 'url' ? absoluteUrl(item) : kind === 'markdown' ? markdownFor(item) : htmlFor(item),
+    )
+    .join('\n');
+  const label = kind === 'url' ? '直链' : kind === 'markdown' ? 'Markdown' : 'HTML';
+  await copy(text, `已复制 ${selected.length} 条${label}`);
+}
+
+function onBatchCopySelect(key: string | number): void {
+  void batchCopy(key as 'url' | 'markdown' | 'html');
+}
+
+function batchDelete(): void {
+  const ids = [...selectedIds.value];
+  if (ids.length === 0) return;
+  dialog.warning({
+    title: '批量删除图片',
+    content: `选中的 ${ids.length} 张图片会移入回收站，可在回收站中恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const result = await imagesApi.batchRemove(ids);
+        message.success(`已删除 ${result.removed} 张图片`);
+        await load();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function sizeText(item: HostedImage): string {
+  if (item.size < 1024) return `${item.size} B`;
+  if (item.size < 1024 * 1024) return `${(item.size / 1024).toFixed(1)} KB`;
+  return `${(item.size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function onThumbError(event: Event, item: HostedImage): void {
+  const img = event.target as HTMLImageElement;
+  if (img.dataset.fallback === '1') return;
+  img.dataset.fallback = '1';
+  img.src = item.url;
+}
+</script>
+
+<template>
+  <div ref="root" class="images-app" :class="{ compact }">
+    <TopProgress :active="refreshing" />
+    <header class="topbar">
+      <div class="brand">
+        <IconImagePlus />
+        <span>图床</span>
+      </div>
+
+      <span class="count">{{ total }} 张</span>
+
+      <NButton
+        class="h-icon-btn"
+        quaternary
+        size="small"
+        title="回收站"
+        aria-label="回收站"
+        @click="openTrash"
+      >
+        <template #icon><TrashIcon /></template>
+      </NButton>
+
+      <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
+
+      <NButton
+        size="small"
+        type="primary"
+        class="upload-btn"
+        title="上传图片"
+        aria-label="上传图片"
+        :loading="uploadBusy"
+        @click="fileInput?.click()"
+      >
+        <template #icon><IconUpload /></template>
+        <span v-if="!compact" class="upload-text">{{ uploadBusy ? '上传中…' : '上传图片' }}</span>
+      </NButton>
+    </header>
+
+    <SelectionBar
+      v-if="selectedCount > 0"
+      :count="selectedCount"
+      unit="张"
+      :all-selected="allSelected"
+      class="batch-host"
+      @toggle-all="toggleSelectAll"
+      @clear="exitSelectMode"
+    >
+      <NDropdown trigger="click" :options="copyOptions" @select="onBatchCopySelect">
+        <NButton size="tiny">复制</NButton>
+      </NDropdown>
+      <NButton size="tiny" type="error" ghost @click="batchDelete">删除</NButton>
+    </SelectionBar>
+
+    <div ref="contentRef" class="content">
+      <ListSkeleton v-if="initialLoading" variant="grid" :count="8" />
+
+      <div v-else-if="items.length === 0" class="empty">
+        <CatEmpty text="相册里还没有鱼" hint="上传第一张图片，猫会帮你看着">
+          <NButton size="small" type="primary" @click="fileInput?.click()">上传第一张</NButton>
+        </CatEmpty>
+      </div>
+
+      <div v-else class="grid">
+        <figure
+          v-for="item in items"
+          :key="item.id"
+          class="card"
+          :class="{ selected: selectedIds.has(item.id) }"
+          @click="onCardClick(item, $event)"
+        >
+          <SelectionCheck
+            v-if="selecting"
+            class="pick"
+            :checked="selectedIds.has(item.id)"
+            :label="`选择 ${item.title}`"
+            @pick="onPick(item, $event)"
+          />
+          <div class="thumb">
+            <img
+              :src="item.thumbUrl || item.url"
+              :alt="item.title"
+              loading="lazy"
+              decoding="async"
+              @error="onThumbError($event, item)"
+            />
+          </div>
+
+          <figcaption>
+            <span class="title" :title="item.title">{{ item.title }}</span>
+            <span class="meta">{{ item.width }}×{{ item.height }} · {{ sizeText(item) }}</span>
+          </figcaption>
+
+          <div class="actions" @click.stop>
+            <NDropdown
+              trigger="click"
+              size="small"
+              placement="bottom-end"
+              :options="itemMenuOptions"
+              @select="(key) => onItemMenu(item, key)"
+            >
+              <NButton quaternary size="tiny" class="act h-icon-btn" title="更多" aria-label="更多">
+                <template #icon><IconMoreHorizontal /></template>
+              </NButton>
+            </NDropdown>
+          </div>
+        </figure>
+      </div>
+
+      <Pager
+        v-if="!loading && total > 0"
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        :sizes="[60, 120, 200]"
+        unit="张"
+        @update:page="changePage"
+        @update:page-size="changePageSize"
+      />
+    </div>
+
+    <ImageViewer
+      v-if="previewOpen"
+      :images="previewImages"
+      :start="previewStart"
+      @close="previewOpen = false"
+    />
+
+    <input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFileChange" />
+
+    <FormDialog v-model:show="resultOpen" title="上传完成" width="lg">
+      <div class="results">
+        <article v-for="item in uploadResults" :key="item.id" class="result-item">
+          <div class="result-preview">
+            <img :src="item.thumbUrl || item.url" :alt="item.title" />
+          </div>
+
+          <div class="result-info">
+            <div class="result-title">
+              {{ item.title }}
+              <span v-if="item.duplicate" class="duplicate-badge">已存在，直接复用</span>
+            </div>
+            <div class="result-meta">
+              {{ item.width }} × {{ item.height }} · {{ sizeText(item) }} · {{ item.mime }}
+            </div>
+
+            <div class="copy-row">
+              <span class="copy-label">链接</span>
+              <code>{{ absoluteUrl(item) }}</code>
+              <NButton
+                class="h-icon-btn"
+                quaternary
+                size="tiny"
+                title="复制链接"
+                aria-label="复制链接"
+                @click="copy(absoluteUrl(item))"
+              >
+                <template #icon><IconCopy /></template>
+              </NButton>
+            </div>
+            <div class="copy-row">
+              <span class="copy-label">Markdown</span>
+              <code>{{ markdownFor(item) }}</code>
+              <NButton
+                class="h-icon-btn"
+                quaternary
+                size="tiny"
+                title="复制 Markdown"
+                aria-label="复制 Markdown"
+                @click="copy(markdownFor(item))"
+              >
+                <template #icon><IconCopy /></template>
+              </NButton>
+            </div>
+            <div class="copy-row">
+              <span class="copy-label">HTML</span>
+              <code>{{ htmlFor(item) }}</code>
+              <NButton
+                class="h-icon-btn"
+                quaternary
+                size="tiny"
+                title="复制 HTML"
+                aria-label="复制 HTML"
+                @click="copy(htmlFor(item))"
+              >
+                <template #icon><IconCopy /></template>
+              </NButton>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <template #footer>
+        <div class="result-footer">
+          <NButton size="small" type="primary" @click="resultOpen = false">关闭</NButton>
+        </div>
+      </template>
+    </FormDialog>
+
+    <TrashDialog
+      v-model:show="trashOpen"
+      title="图床回收站"
+      :items="trashItems"
+      :loading="trashLoading"
+      :total="trashTotal"
+      :page="trashPage"
+      :page-size="trashPageSize"
+      unit="张"
+      empty-text="回收站是空的"
+      empty-hint="删除的图片会先来到这里"
+      @restore="restoreTrash"
+      @purge="purgeTrash"
+      @empty="emptyTrash"
+      @update:page="changeTrashPage"
+      @update:page-size="changeTrashPageSize"
+    />
+  </div>
+</template>
+
+<style scoped>
+.images-app {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--h-surface);
+}
+
+.topbar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.75rem;
+  align-items: center;
+  height: 3rem;
+  padding: 0 0.75rem;
+  border-bottom: 1px solid var(--h-border);
+}
+
+.brand {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.brand svg {
+  color: var(--h-primary);
+}
+
+.count {
+  margin-left: auto;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.batch-host {
+  margin: 0.5rem 0.75rem 0;
+}
+
+.upload-btn {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--h-on-primary);
+  cursor: pointer;
+  background: var(--h-primary);
+  border: 0;
+  border-radius: 0.5rem;
+}
+
+.upload-btn:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+  padding: 0.75rem;
+  overflow-y: auto;
+}
+
+.hint {
+  padding: 2rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  height: 70%;
+  color: var(--h-text-dim);
+}
+
+.empty-icon {
+  font-size: 2.5rem;
+  color: var(--h-primary);
+  opacity: 0.7;
+}
+
+.empty p {
+  margin: 0 0 0.5rem;
+  font-size: 0.8125rem;
+}
+
+.text-btn {
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-primary-border);
+  border-radius: 0.375rem;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.75rem;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.375rem;
+  margin: 0;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.75rem;
+  transition: all 0.14s ease;
+}
+
+.card:hover {
+  z-index: 1;
+  border-color: var(--h-primary-border);
+}
+
+.card.selected {
+  border-color: var(--h-primary);
+  box-shadow: 0 0 0 1px var(--h-primary-border);
+}
+
+.pick {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 2;
+  width: 1.75rem;
+  height: 1.75rem;
+  background: color-mix(in oklab, #000 42%, transparent);
+  border: 1px solid color-mix(in oklab, #fff 55%, transparent);
+  border-radius: 0.5rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+}
+
+.pick:hover {
+  background: color-mix(in oklab, #000 55%, transparent);
+}
+
+.pick :deep(.selection-check__box) {
+  border-color: color-mix(in oklab, #fff 85%, transparent);
+}
+
+.thumb {
+  overflow: hidden;
+  cursor: pointer;
+  background: var(--h-surface);
+  border-radius: 0.5rem;
+  aspect-ratio: 16 / 10;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+figcaption {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0.25rem;
+}
+
+.title {
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.meta {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.actions {
+  position: absolute;
+  top: 0.625rem;
+  right: 0.625rem;
+  display: flex;
+  gap: 0.125rem;
+  padding: 0.125rem;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.card:hover .actions {
+  opacity: 1;
+}
+
+.act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  font-size: 0.875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.act:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: min(62vh, 36rem);
+  overflow-y: auto;
+}
+
+.result-item {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.625rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.625rem;
+}
+
+.result-preview {
+  flex-shrink: 0;
+  width: 7rem;
+  height: 7rem;
+  overflow: hidden;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.result-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.result-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.result-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.duplicate-badge {
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.5625rem;
+  font-weight: 400;
+  color: #b45309;
+  background: color-mix(in oklab, #f59e0b 16%, transparent);
+  border-radius: 999rem;
+}
+
+.result-meta {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.copy-row {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.copy-label {
+  flex-shrink: 0;
+  width: 4.25rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.copy-row code {
+  flex: 1;
+  min-width: 0;
+  padding: 0.1875rem 0.375rem;
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.25rem;
+}
+
+.copy-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.25rem;
+}
+
+.copy-btn:hover {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+  background: var(--h-primary-soft);
+}
+
+.result-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+  .result-item {
+    flex-direction: column;
+  }
+
+  .result-preview {
+    width: 100%;
+    height: 9rem;
+  }
+}
+
+.images-app.compact .upload-text {
+  display: none;
+}
+
+.images-app.compact .upload-btn {
+  justify-content: center;
+  width: 2rem;
+  padding: 0;
+}
+
+.images-app.compact .brand span {
+  display: none;
+}
+
+@media (hover: none) {
+  .actions {
+    opacity: 1;
+  }
+}
+</style>

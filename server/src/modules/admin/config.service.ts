@@ -1,0 +1,174 @@
+import { createHash, randomBytes } from 'node:crypto';
+
+import { getConfig, updateConfig, type AppConfig } from '../../config/index.js';
+import { db } from '../../db/client.js';
+import { AppError } from '../../utils/errors.js';
+import { logger } from '../../utils/logger.js';
+import { decryptSecret, encryptSecretWithKey } from '../../utils/security/secret.js';
+
+export interface PublicConfig {
+  allowRegister: boolean;
+  files: AppConfig['files'];
+  uploads: AppConfig['uploads'];
+  sessions: AppConfig['sessions'];
+  security: AppConfig['security'];
+  shares: AppConfig['shares'];
+  logs: AppConfig['logs'];
+  libraryTrash: AppConfig['libraryTrash'];
+  notifications: AppConfig['notifications'];
+  runtime: AppConfig['runtime'];
+  customHead: string;
+  customBody: string;
+  publicApi: {
+    enabled: boolean;
+    tokenPrefix: string;
+    hasToken: boolean;
+    allowAnonymous: boolean;
+    rateLimitPerMinute: number;
+    randomWallpaper: boolean;
+    favicon: boolean;
+  };
+  secretKeyId: string;
+}
+
+export interface ConfigPatch {
+  allowRegister?: boolean;
+  files?: Partial<AppConfig['files']>;
+  uploads?: Partial<AppConfig['uploads']>;
+  sessions?: Partial<AppConfig['sessions']>;
+  security?: Partial<AppConfig['security']>;
+  shares?: Partial<AppConfig['shares']>;
+  logs?: Partial<AppConfig['logs']>;
+  libraryTrash?: Partial<AppConfig['libraryTrash']>;
+  notifications?: Partial<AppConfig['notifications']>;
+  runtime?: Partial<AppConfig['runtime']>;
+  customHead?: string;
+  customBody?: string;
+  publicApi?: Partial<Omit<AppConfig['publicApi'], 'tokenHash' | 'tokenPrefix'>>;
+}
+
+function publicConfig(config = getConfig()): PublicConfig {
+  return {
+    allowRegister: config.allowRegister,
+    files: config.files,
+    uploads: config.uploads,
+    sessions: config.sessions,
+    security: config.security,
+    shares: config.shares,
+    logs: config.logs,
+    libraryTrash: config.libraryTrash,
+    notifications: config.notifications,
+    runtime: config.runtime,
+    customHead: config.customHead,
+    customBody: config.customBody,
+    publicApi: {
+      enabled: config.publicApi.enabled,
+      tokenPrefix: config.publicApi.tokenPrefix,
+      hasToken: Boolean(config.publicApi.tokenHash),
+      allowAnonymous: config.publicApi.allowAnonymous,
+      rateLimitPerMinute: config.publicApi.rateLimitPerMinute,
+      randomWallpaper: config.publicApi.randomWallpaper,
+      favicon: config.publicApi.favicon,
+    },
+    secretKeyId: config.secretKeys.current,
+  };
+}
+
+function mergeConfig(input: ConfigPatch, current: AppConfig): AppConfig {
+  return {
+    ...current,
+    ...(input.allowRegister !== undefined ? { allowRegister: input.allowRegister } : {}),
+    files: { ...current.files, ...(input.files ?? {}) },
+    uploads: { ...current.uploads, ...(input.uploads ?? {}) },
+    sessions: { ...current.sessions, ...(input.sessions ?? {}) },
+    security: { ...current.security, ...(input.security ?? {}) },
+    shares: { ...current.shares, ...(input.shares ?? {}) },
+    logs: { ...current.logs, ...(input.logs ?? {}) },
+    libraryTrash: { ...current.libraryTrash, ...(input.libraryTrash ?? {}) },
+    notifications: { ...current.notifications, ...(input.notifications ?? {}) },
+    runtime: { ...current.runtime, ...(input.runtime ?? {}) },
+    ...(input.customHead !== undefined ? { customHead: input.customHead } : {}),
+    ...(input.customBody !== undefined ? { customBody: input.customBody } : {}),
+    publicApi: {
+      ...current.publicApi,
+      ...(input.publicApi ?? {}),
+    },
+    // 密钥环只能通过专门的轮换接口修改
+    secretKeys: current.secretKeys,
+  };
+}
+
+function publicTokenHash(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export const adminConfigService = {
+  get(): PublicConfig {
+    return publicConfig();
+  },
+
+  update(actorId: string, input: ConfigPatch): PublicConfig {
+    const next = mergeConfig(input, getConfig());
+    const saved = updateConfig(next);
+    if (input.runtime?.logLevel !== undefined) {
+      logger.level = saved.runtime.logLevel;
+    }
+    logger.warn({ adminId: actorId, fields: Object.keys(input) }, '管理员更新系统配置');
+    return publicConfig(saved);
+  },
+
+  /** 生成新的公开接口 Key；明文只在此处返回一次 */
+  rotatePublicToken(actorId: string): { token: string; prefix: string } {
+    const token = `hapi_${randomBytes(24).toString('base64url')}`;
+    const prefix = token.slice(0, 12);
+    const current = getConfig();
+    updateConfig({
+      publicApi: {
+        ...current.publicApi,
+        tokenHash: publicTokenHash(token),
+        tokenPrefix: prefix,
+      },
+    });
+    logger.warn({ adminId: actorId, prefix }, '管理员轮换公开接口 Key');
+    return { token, prefix };
+  },
+
+  rotateSecretKey(actorId: string): { keyId: string; reencrypted: number } {
+    const current = getConfig();
+    const oldKeys = current.secretKeys;
+    const keyId = `key-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+    const secret = randomBytes(32).toString('base64url');
+
+    // 先把新 key 放进密钥环，旧数据仍能解密；即使后面失败，也能回滚/重试
+    updateConfig({
+      secretKeys: {
+        current: oldKeys.current,
+        keys: { ...oldKeys.keys, [keyId]: secret },
+      },
+    });
+
+    const rows = db.prepare('SELECT id, secret FROM ssh_host').all() as Array<{
+      id: string;
+      secret: string;
+    }>;
+
+    let reencrypted = 0;
+    const update = db.prepare('UPDATE ssh_host SET secret = ? WHERE id = ?');
+    for (const row of rows) {
+      if (!row.secret) continue;
+      const value = decryptSecret<unknown>(row.secret);
+      update.run(encryptSecretWithKey(value, keyId, secret), row.id);
+      reencrypted += 1;
+    }
+
+    // 全部迁移成功后才切换 current，并清理旧 key
+    const saved = updateConfig({
+      secretKeys: { current: keyId, keys: { [keyId]: secret } },
+    });
+    logger.warn({ adminId: actorId, keyId, reencrypted }, '管理员轮换 SSH 加密密钥');
+    if (saved.secretKeys.current !== keyId) {
+      throw new AppError('SECRET_ROTATE_FAILED', '密钥轮换失败', 500);
+    }
+    return { keyId, reencrypted };
+  },
+};

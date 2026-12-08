@@ -1,0 +1,105 @@
+# Haven UI 约定
+
+窗口内容区域统一使用 Naive UI。桌面外壳、终端、代码编辑器、图片查看器等特殊界面保留自定义实现。
+
+## 组件
+
+### FormDialog
+
+统一弹窗：`preset="card"`、无边框、固定宽度档位。
+
+```vue
+<FormDialog v-model:show="open" title="编辑" width="sm" @mask-click="confirmClose">
+  <NForm label-placement="top" size="small">
+    <FormField label="名称" required>
+      <NInput v-model:value="name" />
+    </FormField>
+  </NForm>
+  <template #footer>
+    <FormActions :loading="saving" @cancel="close" @submit="save" />
+  </template>
+</FormDialog>
+```
+
+- `width`: `sm` = 24rem，`md` = 34rem，`lg` = 44rem
+- 默认点击遮罩和 Esc 不关闭；需要时加 `mask-closable` / `close-on-esc`
+- 有未保存内容时配合 `useDirtyForm`，把 `confirmMaskClose` / `closeNow` 绑到弹窗事件
+
+### FormField
+
+基于 `NFormItem`，统一 label、必填、提示和错误：
+
+```vue
+<FormField label="访问密码" hint="留空表示不需要密码">...</FormField>
+```
+
+### FormActions
+
+统一「取消 / 保存」的右侧布局和 loading / danger 状态：
+
+```vue
+<FormActions submit-text="创建" :loading="busy" danger @cancel="close" @submit="save" />
+```
+
+左侧需要额外操作（例如「测试连接」）时使用 `#extra` 插槽。
+
+### SearchInput
+
+自定义搜索框：输入框前面不显示搜索图标，清空按钮和搜索图标统一放在输入框尾部。
+
+```vue
+<SearchInput v-model="query" placeholder="搜索…" :busy="loading" @search="runSearch" />
+```
+
+- 输入框前面不再显示搜索图标
+- 需要显式提交时，右侧显示可点击的搜索图标按钮
+- 边输入边搜索时传 `debounce`，右侧搜索图标会自动隐藏
+- 纯本地过滤传 `:show-button="false"`
+- `#prefix`：前置选择器等自定义内容
+- `#suffix`：输入框内部尾部操作
+- `#actions`：输入框外部、搜索按钮前面的附加控件
+- `size`：`tiny` / `small` / `medium` / `large`
+- `variant="flat"`：去掉输入框自身背景和边框，用于浮动查找栏
+
+### SelectionBar
+
+批量操作栏：数量、全选、操作插槽、清除按钮。批量按钮统一使用 `NButton size="tiny"`。
+
+### ToolButton
+
+工具栏图标按钮封装：`NButton quaternary` + `h-icon-btn`，统一为小圆角方块。
+
+- 工具栏：`size="small"`，1.75rem，图标 0.875rem
+- 行内操作：`size="tiny"`，1.375rem，图标 0.75rem
+- 支持 `title`、`active`、`disabled`、`danger`
+
+```vue
+<ToolButton title="刷新" @click="load"><IconRefresh /></ToolButton>
+<ToolButton title="收藏" size="tiny" active @click="toggle"><IconStar /></ToolButton>
+```
+
+## 图标按钮尺寸
+
+图标按钮统一加 `h-icon-btn` 类，不使用圆形：
+
+| 场景     | 尺寸     | 圆角     | 图标     |
+| -------- | -------- | -------- | -------- |
+| 工具栏   | 1.75rem  | 0.375rem | 0.875rem |
+| 行内操作 | 1.375rem | 0.25rem  | 0.75rem  |
+| 中等按钮 | 2rem     | 0.375rem | 0.875rem |
+
+选中 / 开启状态统一加 `is-active`，使用强调色文字和 `--h-primary-soft` 浅底。
+
+## 按钮语义
+
+| 场景       | 写法                                             |
+| ---------- | ------------------------------------------------ |
+| 主操作     | `NButton type="primary"`                         |
+| 普通操作   | `NButton`                                        |
+| 危险操作   | `NButton type="error"`，批量栏可加 `ghost`       |
+| 文字操作   | `NButton text`                                   |
+| 工具栏图标 | `ToolButton`，或 `NButton quaternary h-icon-btn` |
+
+## 预览
+
+开发环境登录后访问 `/ui`，可以查看弹窗、表单字段、搜索框、按钮、批量栏和分页组件的实际效果。

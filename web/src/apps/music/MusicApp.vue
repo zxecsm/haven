@@ -1,0 +1,4540 @@
+<script setup lang="ts">
+import { onKeyStroke, useElementSize, useEventListener, useStorage } from '@vueuse/core';
+import IconDisc from '~icons/lucide/disc-3';
+import IconEllipsis from '~icons/lucide/ellipsis';
+import IconGlobe from '~icons/lucide/globe';
+import IconHeart from '~icons/lucide/heart';
+import IconListMusic from '~icons/lucide/list-music';
+import IconLock from '~icons/lucide/lock';
+import IconMusic from '~icons/lucide/music';
+import IconPanelLeft from '~icons/lucide/panel-left';
+import IconPause from '~icons/lucide/pause';
+import IconPlay from '~icons/lucide/play';
+import IconPlus from '~icons/lucide/plus';
+import IconUpload from '~icons/lucide/upload';
+import {
+  NButton,
+  NDropdown,
+  NForm,
+  NInput,
+  NSelect,
+  useMessage,
+  type DropdownOption,
+} from 'naive-ui';
+import { useSafeDialog } from '@/composables/useSafeDialog';
+import { useDirtyForm } from '@/composables/useDirtyForm';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+
+import { formatDuration, musicApi, parseLyrics, type MusicTrackSort } from '@/api/music';
+import CatEmpty from '@/components/CatEmpty.vue';
+import HavenLogo from '@/components/HavenLogo.vue';
+import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
+import ListSkeleton from '@/components/ListSkeleton.vue';
+import HighlightText from '@/components/HighlightText.vue';
+import Pager from '@/components/Pager.vue';
+import SearchInput from '@/components/SearchInput.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import ShareDialog from '@/components/ShareDialog.vue';
+import TopProgress from '@/components/TopProgress.vue';
+import FormActions from '@/components/ui/FormActions.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
+import FormField from '@/components/ui/FormField.vue';
+import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
+import TrashDialog from '@/components/ui/TrashDialog.vue';
+import TrashIcon from '@/components/ui/TrashIcon.vue';
+import type { TrashItem } from '@/components/ui/trash';
+import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import type {
+  MusicDevice,
+  MusicPlaybackState,
+  MusicPlaylist,
+  MusicRemoteCommand,
+  MusicTrack,
+  MusicVisibility,
+} from '@/types/api';
+import { useAuthStore } from '@/stores/auth';
+import { useRealtimeStore } from '@/stores/realtime';
+import { deviceLabel } from '@/utils/device';
+import { onMusicCommand, type MusicCommand } from '@/utils/musicCommands';
+import { musicCoverThumb } from '@/utils/musicCover';
+import { useUploadStore } from '@/uploads/queue';
+import PlayerBar from './components/PlayerBar.vue';
+import PlayerPanel from './components/PlayerPanel.vue';
+import TrackEditModal from './components/TrackEditModal.vue';
+
+const auth = useAuthStore();
+const realtime = useRealtimeStore();
+const uploads = useUploadStore();
+const message = useMessage();
+const dialog = useSafeDialog();
+
+function createDeviceId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `device-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const deviceId = useStorage('haven:music:client', createDeviceId(), sessionStorage);
+const deviceName = useStorage('haven:music:device', deviceLabel());
+const deviceDisplayName = computed(() => {
+  const suffix = deviceId.value.slice(0, 4);
+  return deviceName.value.includes(suffix) ? deviceName.value : `${deviceName.value} · ${suffix}`;
+});
+
+/** 每个客户端窗口独立的 UI / 播放状态，避免多个窗口通过 localStorage 互相切换 */
+function clientStorageKey(name: string): string {
+  return `haven:music:${name}:${deviceId.value}`;
+}
+
+const isSuperadmin = computed(() => auth.user?.role === 'superadmin');
+
+const tracks = ref<MusicTrack[]>([]);
+const favoriteTracks = ref<MusicTrack[]>([]);
+const favoritesLoaded = ref(false);
+const playlists = ref<MusicPlaylist[]>([]);
+const publicPlaylists = ref<MusicPlaylist[]>([]);
+const publicPlaylistPage = ref(1);
+const publicPlaylistPageSize = ref(20);
+const publicPlaylistTotal = ref(0);
+const favoritesTab = useStorage<'tracks' | 'playlists'>(
+  clientStorageKey('favoritesTab'),
+  'tracks',
+  sessionStorage,
+);
+const favoritePlaylists = ref<MusicPlaylist[]>([]);
+const favoritePlaylistTotal = ref(0);
+const trashOpen = ref(false);
+const trashTab = ref<'tracks' | 'playlists'>('tracks');
+const trashLoading = ref(false);
+const trashItems = ref<TrashItem[]>([]);
+const trashPage = ref(1);
+const trashPageSize = ref(100);
+const trashTotal = ref(0);
+const playlistTracks = ref<MusicTrack[]>([]);
+const publicPlaylistDetail = ref<MusicPlaylist | null>(null);
+const publicPlaylistTracks = ref<MusicTrack[]>([]);
+const view = useStorage<string>(clientStorageKey('view'), 'mine', sessionStorage);
+const search = ref('');
+const searchText = ref('');
+const sortKey = ref<MusicTrackSort>('recent');
+const libraryPage = ref(1);
+const libraryPageSize = ref(100);
+const libraryTotal = ref(0);
+const mineTotal = ref(0);
+const allTotal = ref(0);
+const favoriteTotal = ref(0);
+const selectedTrackIds = ref<Set<string>>(new Set());
+const selectionAnchor = ref<string | null>(null);
+const trackSelecting = ref(false);
+const draggingTrackIds = ref<string[]>([]);
+const draggingPlaylistId = ref<string | null>(null);
+const dropPlaylistId = ref<string | null>(null);
+const dropPlaylistPosition = ref<'before' | 'after' | null>(null);
+const dropTrackId = ref<string | null>(null);
+const dropTrackPosition = ref<'before' | 'after' | null>(null);
+const failedCovers = ref<Record<string, boolean>>({});
+const trackListRef = ref<HTMLElement>();
+const { height: trackViewportHeight } = useElementSize(trackListRef);
+const trackScrollTop = ref(0);
+const propertyOpen = ref(false);
+const propertyTrack = ref<MusicTrack | null>(null);
+const coverPreviewOpen = ref(false);
+const coverPreviewImages = ref<ViewerImage[]>([]);
+const loading = ref(false);
+const uploadBusy = ref(false);
+
+const current = ref<MusicTrack | null>(null);
+const queue = ref<MusicTrack[]>([]);
+const audio = ref<HTMLAudioElement>();
+const playing = ref(false);
+const currentTime = ref(0);
+const duration = ref(0);
+const volume = useStorage(clientStorageKey('volume'), 0.8, sessionStorage);
+const repeat = useStorage<'off' | 'all' | 'one'>(clientStorageKey('repeat'), 'all', sessionStorage);
+const shuffle = useStorage(clientStorageKey('shuffle'), false, sessionStorage);
+const uploadVisibility = useStorage<MusicVisibility>('haven:music:uploadVisibility', 'private');
+const lastTrackId = useStorage(clientStorageKey('last'), '', sessionStorage);
+
+const lyricsText = ref('');
+const lyricsLines = ref<Array<{ time: number; text: string; translation: string }>>([]);
+let currentSeq = 0;
+
+const activeDeviceId = ref('');
+const activeDeviceName = ref('');
+const remotePlaying = ref(false);
+const remoteAnchor = ref({ position: 0, at: 0, playing: false });
+const pendingSeek = ref<number | null>(null);
+let pushTimer: ReturnType<typeof setTimeout> | null = null;
+let syncTimer: ReturnType<typeof setInterval> | null = null;
+let deviceUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+let remoteSeekTimer: ReturnType<typeof setTimeout> | null = null;
+let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null;
+let musicCommandOff: (() => void) | null = null;
+let suppressPush = false;
+
+const devices = ref<MusicDevice[]>([]);
+const remoteTargetId = ref('');
+const remoteTargetName = ref('');
+const remoteTargetVolume = ref(0.8);
+
+const isActiveDevice = computed(
+  () => !activeDeviceId.value || activeDeviceId.value === deviceId.value,
+);
+const isRemoteControlling = computed(
+  () => Boolean(remoteTargetId.value) && remoteTargetId.value !== deviceId.value,
+);
+const hasLocalPlayback = computed(
+  () => isActiveDevice.value || (!isRemoteControlling.value && playing.value),
+);
+const remoteVolume = computed(() =>
+  isRemoteControlling.value ? remoteTargetVolume.value : volume.value,
+);
+const displayPlaying = computed(() =>
+  isRemoteControlling.value ? remotePlaying.value : playing.value,
+);
+
+const panelOpen = ref(false);
+const editOpen = ref(false);
+const editTrack = ref<MusicTrack | null>(null);
+
+const playlistDialog = ref(false);
+const editingPlaylist = ref<MusicPlaylist | null>(null);
+const playlistName = ref('');
+const playlistSaving = ref(false);
+const playlistVisibility = ref<MusicVisibility>('private');
+const selectedPlaylistIds = ref<Set<string>>(new Set());
+const playlistSelectionAnchor = ref<string | null>(null);
+const playlistSelecting = ref(false);
+const shareOpen = ref(false);
+const sharePlaylist = ref<MusicPlaylist | null>(null);
+const playlistVisibilityOptions = [
+  { label: '私密', value: 'private' },
+  { label: '公开', value: 'public' },
+];
+
+const playlistGuard = useDirtyForm(
+  () => [playlistName.value, playlistVisibility.value],
+  () => {
+    playlistDialog.value = false;
+  },
+  '歌单内容已经修改，关闭后不会保留。',
+);
+const { closeNow: closePlaylistNow, confirmMaskClose: confirmPlaylistMask } = playlistGuard;
+const playlistBatchVisibilityOptions: DropdownOption[] = [
+  { label: '设为公开', key: 'public' },
+  { label: '设为私密', key: 'private' },
+];
+const trackBatchVisibilityOptions: DropdownOption[] = [
+  { label: '设为公开', key: 'public' },
+  { label: '设为私密', key: 'private' },
+];
+const SORT_OPTIONS = [
+  { label: '默认排序', value: 'recent' },
+  { label: '标题 A-Z', value: 'title' },
+  { label: '歌手 A-Z', value: 'artist' },
+  { label: '专辑 A-Z', value: 'album' },
+];
+const addDialog = ref(false);
+const addTrackIds = ref<string[]>([]);
+
+const fileInput = ref<HTMLInputElement>();
+const root = ref<HTMLElement>();
+const { width } = useElementSize(root);
+const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
+const sidebarOpen = ref(false);
+
+const currentPlaylistId = computed(() =>
+  view.value.startsWith('playlist:') ? view.value.slice('playlist:'.length) : '',
+);
+const currentPublicPlaylistId = computed(() =>
+  view.value.startsWith('public-playlist:') ? view.value.slice('public-playlist:'.length) : '',
+);
+const inPlaylist = computed(() => Boolean(currentPlaylistId.value));
+const serverManagedView = computed(() => view.value === 'mine' || view.value === 'all');
+const paginatedView = computed(() => view.value === 'mine' || view.value === 'all');
+const canEditTrack = (track: MusicTrack): boolean => track.ownerId === auth.user?.id;
+const canDeleteTrack = (track: MusicTrack): boolean => canEditTrack(track) || isSuperadmin.value;
+
+const visibleTracks = computed(() => {
+  if (serverManagedView.value) {
+    return tracks.value;
+  }
+
+  const base =
+    view.value === 'favorites'
+      ? favoriteTracks.value
+      : currentPlaylistId.value
+        ? playlistTracks.value
+        : publicPlaylistTracks.value;
+  const needle = search.value.trim().toLowerCase();
+  const list = needle
+    ? base.filter((track) =>
+        [track.title, track.artist, track.album, track.ownerName].some((value) =>
+          value.toLowerCase().includes(needle),
+        ),
+      )
+    : base;
+
+  if (sortKey.value === 'recent') return list;
+
+  return [...list].sort((a, b) => {
+    if (sortKey.value === 'title') {
+      return a.title.localeCompare(b.title, 'zh-CN');
+    }
+    if (sortKey.value === 'artist') {
+      return a.artist.localeCompare(b.artist, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN');
+    }
+    return a.album.localeCompare(b.album, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN');
+  });
+});
+
+const selectedCount = computed(() => selectedTrackIds.value.size);
+const allSelectedTracks = computed(
+  () =>
+    visibleTracks.value.length > 0 &&
+    visibleTracks.value.every((track) => selectedTrackIds.value.has(track.id)),
+);
+const allSelectedFavorite = computed(
+  () => selectedTracks.value.length > 0 && selectedTracks.value.every((track) => track.favorite),
+);
+const batchMoreOptions = computed<DropdownOption[]>(() => {
+  const options: DropdownOption[] = [];
+  if (currentPlaylistId.value) options.push({ label: '从歌单移除', key: 'remove' });
+  if (canBatchDelete.value) {
+    if (options.length > 0) options.push(dividerOption('divider-batch-delete'));
+    options.push(dangerOption('删除', 'delete'));
+  }
+  return options;
+});
+const listRefreshing = computed(
+  () =>
+    loading.value &&
+    (visibleTracks.value.length > 0 ||
+      publicPlaylists.value.length > 0 ||
+      favoritePlaylists.value.length > 0),
+);
+const selectedTracks = computed(() =>
+  visibleTracks.value.filter((track) => selectedTrackIds.value.has(track.id)),
+);
+const selectedPlaylistCount = computed(() => selectedPlaylistIds.value.size);
+const allPlaylistsSelected = computed(
+  () =>
+    playlists.value.length > 0 &&
+    playlists.value.every((playlist) => selectedPlaylistIds.value.has(playlist.id)),
+);
+const canBatchDelete = computed(
+  () => selectedTracks.value.length > 0 && selectedTracks.value.every(canDeleteTrack),
+);
+const manualPlaylistOrder = computed(
+  () => Boolean(currentPlaylistId.value) && sortKey.value === 'recent',
+);
+
+const TRACK_ROW_HEIGHT = 48;
+const TRACK_OVERSCAN = 8;
+const trackWindow = computed(() => {
+  const total = visibleTracks.value.length;
+  const viewport = trackViewportHeight.value || 640;
+  const visibleRows = Math.ceil(viewport / TRACK_ROW_HEIGHT) + TRACK_OVERSCAN * 2;
+  const start = Math.max(
+    0,
+    Math.min(total, Math.floor(trackScrollTop.value / TRACK_ROW_HEIGHT) - TRACK_OVERSCAN),
+  );
+  return {
+    start,
+    items: visibleTracks.value.slice(start, start + visibleRows),
+  };
+});
+
+const propertyRows = computed<Array<{ label: string; value: string }>>(() => {
+  const track = propertyTrack.value;
+  if (!track) return [];
+  const owner =
+    track.ownerName && track.ownerUsername && track.ownerName !== track.ownerUsername
+      ? `${track.ownerName} (@${track.ownerUsername})`
+      : track.ownerName || track.ownerUsername || '未知用户';
+  return [
+    { label: '歌曲标题', value: track.title || '未命名歌曲' },
+    { label: '歌手', value: track.artist || '未知歌手' },
+    { label: '专辑', value: track.album || '未填写' },
+    { label: '时长', value: formatDuration(track.duration) },
+    { label: '文件大小', value: formatBytes(track.size) },
+    { label: '可见性', value: track.visibility === 'public' ? '公开' : '私密' },
+    { label: '上传者', value: owner },
+    { label: '添加时间', value: formatDateTime(track.createdAt) },
+    { label: '歌词', value: track.hasLyrics ? '已添加' : '无' },
+    { label: '收藏状态', value: track.favorite ? '已收藏' : '未收藏' },
+    { label: '歌曲 ID', value: track.id },
+  ];
+});
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes < 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+function formatDateTime(value: number): string {
+  if (!value) return '—';
+  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+}
+
+function trackSubtitle(track: MusicTrack): string {
+  return [track.artist || '未知歌手', track.ownerName || track.ownerUsername || '未知用户']
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function onTrackScroll(event: Event): void {
+  trackScrollTop.value = (event.currentTarget as HTMLElement).scrollTop;
+}
+
+function trackMenuOptions(track: MusicTrack): DropdownOption[] {
+  const options: DropdownOption[] = [];
+  if (canEditTrack(track)) options.push({ label: '编辑歌曲', key: 'edit' });
+  if (track.visibility === 'public' && track.ownerId !== auth.user?.id) {
+    options.push({ label: '保存到我的音乐', key: 'save' });
+  }
+  if (currentPlaylistId.value) options.push({ label: '从歌单移除', key: 'remove' });
+  options.push({ label: '添加到歌单', key: 'add-playlist' });
+  options.push({ label: '查看属性', key: 'properties' });
+  if (canDeleteTrack(track)) {
+    options.push({ type: 'divider', key: 'divider' });
+    options.push(dangerOption('删除歌曲', 'delete'));
+  }
+  return options;
+}
+
+function onTrackMenuSelect(track: MusicTrack, key: string): void {
+  if (key === 'edit') {
+    openEdit(track);
+  } else if (key === 'save') {
+    void savePublicTrack(track);
+  } else if (key === 'remove') {
+    void removeFromCurrentPlaylist(track);
+  } else if (key === 'add-playlist') {
+    openAddToPlaylist(track);
+  } else if (key === 'properties') {
+    openProperties(track);
+  } else if (key === 'delete') {
+    deleteTrack(track);
+  }
+}
+
+async function savePublicTrack(track: MusicTrack): Promise<void> {
+  try {
+    const saved = await musicApi.saveTrack(track.id);
+    message.success(`已保存《${saved.title}》到我的音乐`);
+    await loadCounts();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function openProperties(track: MusicTrack): void {
+  propertyTrack.value = track;
+  propertyOpen.value = true;
+}
+
+function openCoverPreview(track: MusicTrack | null): void {
+  if (!track?.coverUrl) return;
+  coverPreviewImages.value = [
+    {
+      src: track.coverUrl,
+      name: track.title || '封面',
+      downloadUrl: track.coverUrl,
+    },
+  ];
+  coverPreviewOpen.value = true;
+}
+
+const favoriteCount = computed(() => favoriteTotal.value + favoritePlaylistTotal.value);
+const mineCount = computed(() => mineTotal.value);
+const allCount = computed(() => allTotal.value);
+const visiblePublicPlaylists = computed(() => publicPlaylists.value);
+const visibleFavoritePlaylists = computed(() => {
+  const needle = search.value.trim().toLowerCase();
+  if (!needle) return favoritePlaylists.value;
+  return favoritePlaylists.value.filter((playlist) =>
+    [playlist.name, playlist.ownerName, playlist.ownerUsername].some((value) =>
+      value.toLowerCase().includes(needle),
+    ),
+  );
+});
+
+const searchPlaceholder = computed(() => {
+  if (view.value === 'public') return '搜索公开歌单、用户…';
+  if (view.value === 'favorites' && favoritesTab.value === 'playlists') return '搜索收藏的歌单…';
+  if (view.value === 'all') return '搜索我的音乐和公开音乐…';
+  if (currentPlaylistId.value || currentPublicPlaylistId.value) return '搜索歌单内歌曲…';
+  return '搜索歌曲、歌手、专辑、用户…';
+});
+
+const BATCH_LIMIT = 200;
+
+function onCoverError(id: string): void {
+  failedCovers.value = { ...failedCovers.value, [id]: true };
+}
+
+function submitSearch(): void {
+  search.value = searchText.value.trim();
+  clearTrackSelection();
+}
+
+function clearTrackSelection(): void {
+  selectionAnchor.value = null;
+  if (selectedTrackIds.value.size > 0) selectedTrackIds.value = new Set();
+}
+
+function toggleTrackSelectMode(): void {
+  trackSelecting.value = !trackSelecting.value;
+  if (trackSelecting.value) exitPlaylistSelectMode();
+  else clearTrackSelection();
+}
+
+function exitTrackSelectMode(): void {
+  if (!trackSelecting.value) return;
+  clearTrackSelection();
+  trackSelecting.value = false;
+}
+
+function toggleTrackSelect(id: string): void {
+  const next = new Set(selectedTrackIds.value);
+  if (next.has(id)) {
+    next.delete(id);
+    selectionAnchor.value = id;
+    selectedTrackIds.value = next;
+    return;
+  }
+  if (next.size >= BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 首歌曲`);
+    return;
+  }
+  next.add(id);
+  selectedTrackIds.value = next;
+  selectionAnchor.value = id;
+}
+
+function selectTrackRange(id: string): void {
+  const list = visibleTracks.value.map((track) => track.id);
+  const to = list.indexOf(id);
+  if (to < 0) return;
+  const anchor = selectionAnchor.value;
+  const from = anchor ? list.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedTrackIds.value = new Set([id]);
+    selectionAnchor.value = id;
+    return;
+  }
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  const range = list.slice(start, end + 1);
+  selectedTrackIds.value = new Set(range.slice(0, BATCH_LIMIT));
+  selectionAnchor.value = id;
+  if (range.length > BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 首歌曲`);
+  }
+}
+
+function onTrackPick(track: MusicTrack, event: MouseEvent): void {
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectTrackRange(track.id);
+    return;
+  }
+  toggleTrackSelect(track.id);
+}
+
+function onTrackRowClick(track: MusicTrack, event: MouseEvent): void {
+  if (!trackSelecting.value) {
+    playTrack(track);
+    return;
+  }
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectTrackRange(track.id);
+    return;
+  }
+  toggleTrackSelect(track.id);
+}
+
+function toggleSelectAllTracks(): void {
+  if (
+    visibleTracks.value.length > 0 &&
+    visibleTracks.value.every((track) => selectedTrackIds.value.has(track.id))
+  ) {
+    clearTrackSelection();
+    return;
+  }
+  const ids = visibleTracks.value.slice(0, BATCH_LIMIT).map((track) => track.id);
+  selectedTrackIds.value = new Set(ids);
+  selectionAnchor.value = ids[0] ?? null;
+  if (visibleTracks.value.length > BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 首歌曲`);
+  }
+}
+
+watch([() => view.value, sortKey, search], () => {
+  clearTrackSelection();
+  trackScrollTop.value = 0;
+  if (trackListRef.value) trackListRef.value.scrollTop = 0;
+
+  if (serverManagedView.value) {
+    libraryPage.value = 1;
+    void loadServerTracks().catch((error) => message.error((error as Error).message));
+  } else if (view.value === 'public') {
+    publicPlaylistPage.value = 1;
+    void loadPublicPlaylists().catch((error) => message.error((error as Error).message));
+  }
+});
+
+watch([() => view.value, favoritesTab], () => {
+  if (view.value !== 'favorites') return;
+  if (favoritesTab.value === 'playlists') {
+    void loadFavoritePlaylists().catch((error) => message.error((error as Error).message));
+  } else if (!favoritesLoaded.value) {
+    void loadFavorites().catch((error) => message.error((error as Error).message));
+  }
+});
+
+function changeLibraryPage(next: number): void {
+  if (next === libraryPage.value) return;
+  libraryPage.value = next;
+  trackScrollTop.value = 0;
+  if (trackListRef.value) trackListRef.value.scrollTop = 0;
+  clearTrackSelection();
+  void loadServerTracks().catch((error) => message.error((error as Error).message));
+}
+
+function changeLibraryPageSize(next: number): void {
+  libraryPageSize.value = next;
+  libraryPage.value = 1;
+  trackScrollTop.value = 0;
+  if (trackListRef.value) trackListRef.value.scrollTop = 0;
+  clearTrackSelection();
+  void loadServerTracks().catch((error) => message.error((error as Error).message));
+}
+
+function changePublicPlaylistPage(next: number): void {
+  if (next === publicPlaylistPage.value) return;
+  publicPlaylistPage.value = next;
+  void loadPublicPlaylists().catch((error) => message.error((error as Error).message));
+}
+
+function changePublicPlaylistPageSize(next: number): void {
+  publicPlaylistPageSize.value = next;
+  publicPlaylistPage.value = 1;
+  void loadPublicPlaylists().catch((error) => message.error((error as Error).message));
+}
+
+async function loadCounts(): Promise<void> {
+  const counts = await musicApi.counts();
+  mineTotal.value = counts.mine;
+  allTotal.value = counts.all;
+  favoriteTotal.value = counts.favorites;
+  favoritePlaylistTotal.value = counts.favoritePlaylists;
+}
+
+async function loadServerTracks(): Promise<void> {
+  if (!serverManagedView.value) return;
+
+  const scope = view.value as 'mine' | 'all';
+  const page = await musicApi.list(scope, {
+    q: search.value.trim() || undefined,
+    page: libraryPage.value,
+    pageSize: libraryPageSize.value,
+    sort: sortKey.value,
+  });
+
+  if (page.items.length === 0 && libraryPage.value > 1 && page.total > 0) {
+    libraryPage.value = Math.max(1, Math.ceil(page.total / libraryPageSize.value));
+    await loadServerTracks();
+    return;
+  }
+  tracks.value = page.items;
+  libraryTotal.value = page.total;
+}
+
+async function loadFavorites(): Promise<void> {
+  const page = await musicApi.list('favorites', { sort: 'recent' });
+  favoriteTracks.value = page.items;
+  favoritesLoaded.value = true;
+}
+
+async function loadPublicPlaylists(): Promise<void> {
+  const page = await musicApi.publicPlaylists({
+    q: search.value.trim() || undefined,
+    page: publicPlaylistPage.value,
+    pageSize: publicPlaylistPageSize.value,
+  });
+  if (page.items.length === 0 && publicPlaylistPage.value > 1 && page.total > 0) {
+    publicPlaylistPage.value = Math.max(1, Math.ceil(page.total / publicPlaylistPageSize.value));
+    await loadPublicPlaylists();
+    return;
+  }
+  publicPlaylists.value = page.items;
+  publicPlaylistTotal.value = page.total;
+}
+
+async function loadFavoritePlaylists(): Promise<void> {
+  const result = await musicApi.favoritePlaylists();
+  favoritePlaylists.value = result.items;
+  favoritePlaylistTotal.value = result.total;
+}
+
+function mapTrashTrack(track: MusicTrack): TrashItem {
+  return {
+    id: track.id,
+    title: track.title,
+    subtitle:
+      [track.artist, track.album, track.ownerName].filter(Boolean).join(' · ') || '未知歌手',
+    thumbUrl: musicCoverThumb(track.coverUrl, 128) || undefined,
+  };
+}
+
+function mapTrashPlaylist(playlist: MusicPlaylist): TrashItem {
+  return {
+    id: playlist.id,
+    title: playlist.name,
+    subtitle: `${playlist.trackCount} 首 · ${playlist.ownerName || '未知用户'}`,
+    thumbUrl: musicCoverThumb(playlist.coverUrl, 128) || undefined,
+  };
+}
+
+async function loadMusicTrash(): Promise<void> {
+  trashLoading.value = true;
+  try {
+    if (trashTab.value === 'tracks') {
+      const result = await musicApi.trashTracks(trashPage.value, trashPageSize.value);
+      if (result.items.length === 0 && trashTotal.value > 0 && trashPage.value > 1) {
+        trashPage.value = Math.max(1, Math.ceil(result.total / result.pageSize));
+        await loadMusicTrash();
+        return;
+      }
+      trashItems.value = result.items.map(mapTrashTrack);
+      trashTotal.value = result.total;
+      trashPage.value = result.page;
+      trashPageSize.value = result.pageSize;
+    } else {
+      const result = await musicApi.trashPlaylists(trashPage.value, trashPageSize.value);
+      if (result.items.length === 0 && trashTotal.value > 0 && trashPage.value > 1) {
+        trashPage.value = Math.max(1, Math.ceil(result.total / result.pageSize));
+        await loadMusicTrash();
+        return;
+      }
+      trashItems.value = result.items.map(mapTrashPlaylist);
+      trashTotal.value = result.total;
+      trashPage.value = result.page;
+      trashPageSize.value = result.pageSize;
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    trashLoading.value = false;
+  }
+}
+
+function openMusicTrash(tab: 'tracks' | 'playlists' = 'tracks'): void {
+  trashTab.value = tab;
+  trashOpen.value = true;
+  trashPage.value = 1;
+  void loadMusicTrash();
+}
+
+function selectMusicTrashTab(tab: 'tracks' | 'playlists'): void {
+  if (trashTab.value === tab) return;
+  trashTab.value = tab;
+  trashPage.value = 1;
+  trashItems.value = [];
+  void loadMusicTrash();
+}
+
+function changeMusicTrashPage(next: number): void {
+  if (next === trashPage.value) return;
+  trashPage.value = next;
+  void loadMusicTrash();
+}
+
+function changeMusicTrashPageSize(size: number): void {
+  if (size === trashPageSize.value) return;
+  trashPageSize.value = size;
+  trashPage.value = 1;
+  void loadMusicTrash();
+}
+
+async function restoreMusicTrash(ids: string[]): Promise<void> {
+  try {
+    const result =
+      trashTab.value === 'tracks'
+        ? await musicApi.restoreTracks(ids)
+        : await musicApi.restorePlaylists(ids);
+    message.success(
+      trashTab.value === 'tracks'
+        ? `已恢复 ${result.restored} 首歌曲`
+        : `已恢复 ${result.restored} 个歌单`,
+    );
+    await Promise.all([load(), loadMusicTrash(), loadFavoritePlaylists()]);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function purgeMusicTrash(ids: string[]): Promise<void> {
+  try {
+    const result =
+      trashTab.value === 'tracks'
+        ? await musicApi.purgeTracks(ids)
+        : await musicApi.purgePlaylists(ids);
+    message.success(
+      trashTab.value === 'tracks'
+        ? `已彻底删除 ${result.purged} 首歌曲`
+        : `已彻底删除 ${result.purged} 个歌单`,
+    );
+    await Promise.all([load(), loadMusicTrash(), loadFavoritePlaylists()]);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function emptyMusicTrash(): Promise<void> {
+  try {
+    const result =
+      trashTab.value === 'tracks'
+        ? await musicApi.emptyTrackTrash()
+        : await musicApi.emptyPlaylistTrash();
+    message.success(
+      trashTab.value === 'tracks'
+        ? `已清空歌曲回收站，共 ${result.purged} 首`
+        : `已清空歌单回收站，共 ${result.purged} 个`,
+    );
+    await Promise.all([load(), loadMusicTrash(), loadFavoritePlaylists()]);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function selectFavoritesTab(tab: 'tracks' | 'playlists'): void {
+  if (favoritesTab.value === tab) return;
+  favoritesTab.value = tab;
+  search.value = '';
+  searchText.value = '';
+  clearTrackSelection();
+}
+
+async function load(): Promise<void> {
+  loading.value = true;
+  try {
+    await loadCounts();
+    playlists.value = await musicApi.playlists();
+    await loadPublicPlaylists();
+
+    if (serverManagedView.value) {
+      await loadServerTracks();
+    } else if (view.value === 'favorites') {
+      if (favoritesTab.value === 'playlists') await loadFavoritePlaylists();
+      else await loadFavorites();
+    }
+
+    if (view.value.startsWith('playlist:')) {
+      const id = view.value.slice('playlist:'.length);
+      if (!playlists.value.some((playlist) => playlist.id === id)) {
+        view.value = 'mine';
+        playlistTracks.value = [];
+      } else {
+        playlistTracks.value = (await musicApi.playlist(id)).tracks;
+      }
+    }
+
+    if (view.value.startsWith('public-playlist:')) {
+      const id = view.value.slice('public-playlist:'.length);
+      const detail = await musicApi.playlist(id).catch(() => null);
+      if (!detail) {
+        view.value = 'public';
+        publicPlaylistDetail.value = null;
+        publicPlaylistTracks.value = [];
+      } else {
+        publicPlaylistDetail.value = detail.playlist;
+        publicPlaylistTracks.value = detail.tracks;
+      }
+    }
+
+    if (!current.value && lastTrackId.value) {
+      const last =
+        [
+          ...tracks.value,
+          ...favoriteTracks.value,
+          ...playlistTracks.value,
+          ...publicPlaylistTracks.value,
+        ].find((track) => track.id === lastTrackId.value) ??
+        (await musicApi.get(lastTrackId.value).catch(() => null));
+      if (last) {
+        await setCurrent(last, false, false);
+        queue.value = [...visibleTracks.value];
+      }
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function refreshPlaylists(): Promise<void> {
+  try {
+    playlists.value = await musicApi.playlists();
+    await loadPublicPlaylists();
+
+    const playlistId = currentPlaylistId.value;
+    if (playlistId) {
+      if (!playlists.value.some((playlist) => playlist.id === playlistId)) {
+        view.value = 'mine';
+        playlistTracks.value = [];
+        return;
+      }
+      playlistTracks.value = (await musicApi.playlist(playlistId)).tracks;
+    }
+
+    const publicId = currentPublicPlaylistId.value;
+    if (publicId) {
+      const detail = await musicApi.playlist(publicId).catch(() => null);
+      if (!detail) {
+        view.value = 'public';
+        publicPlaylistDetail.value = null;
+        publicPlaylistTracks.value = [];
+      } else {
+        publicPlaylistDetail.value = detail.playlist;
+        publicPlaylistTracks.value = detail.tracks;
+      }
+    }
+  } catch {
+    // 歌单刷新失败时保留当前内容
+  }
+}
+
+/* ------------------------------- 客户端与远程控制 ------------------------------- */
+
+function registerOwnDevice(): void {
+  realtime.registerDevice({
+    deviceId: deviceId.value,
+    deviceName: deviceDisplayName.value,
+    volume: volume.value,
+  });
+}
+
+function scheduleDeviceUpdate(): void {
+  if (deviceUpdateTimer) clearTimeout(deviceUpdateTimer);
+  deviceUpdateTimer = setTimeout(() => {
+    deviceUpdateTimer = null;
+    registerOwnDevice();
+  }, 300);
+}
+
+function applyDevices(list: MusicDevice[]): void {
+  devices.value = list;
+  if (!remoteTargetId.value) return;
+
+  const target = list.find((device) => device.id === remoteTargetId.value);
+  if (!target) {
+    remoteTargetId.value = '';
+    remoteTargetName.value = '';
+    message.warning('远程控制的客户端已离线');
+    return;
+  }
+  remoteTargetName.value = target.name;
+  remoteTargetVolume.value = target.volume;
+}
+
+async function loadDevices(): Promise<void> {
+  try {
+    applyDevices(await musicApi.devices());
+  } catch {
+    // 设备列表失败不影响本地播放
+  }
+}
+
+function pauseLocalForRemote(): void {
+  if (!audio.value || audio.value.paused) return;
+  suppressPush = true;
+  audio.value.pause();
+}
+
+function selectRemoteTarget(device: MusicDevice): void {
+  if (device.id === deviceId.value) return;
+  if (isRemoteControlling.value && remoteTargetId.value !== device.id) exitRemoteControl();
+  remoteTargetId.value = device.id;
+  remoteTargetName.value = device.name;
+  remoteTargetVolume.value = device.volume;
+  pauseLocalForRemote();
+  void sendRemote({ type: 'sync' });
+  message.success(`已连接「${device.name}」`);
+}
+
+function exitRemoteControl(stopTarget = true): void {
+  const target = remoteTargetId.value;
+  remoteTargetId.value = '';
+  remoteTargetName.value = '';
+  remotePlaying.value = false;
+
+  if (stopTarget && target) {
+    void musicApi
+      .remote({
+        targetDeviceId: target,
+        fromDeviceId: deviceId.value,
+        fromDeviceName: deviceDisplayName.value,
+        command: { type: 'pause' },
+      })
+      .catch(() => undefined);
+  }
+}
+
+async function sendRemote(command: MusicRemoteCommand): Promise<boolean> {
+  if (!isRemoteControlling.value) return false;
+  try {
+    await musicApi.remote({
+      targetDeviceId: remoteTargetId.value,
+      fromDeviceId: deviceId.value,
+      fromDeviceName: deviceDisplayName.value,
+      command,
+    });
+    return true;
+  } catch (error) {
+    message.error((error as Error).message);
+    return false;
+  }
+}
+
+function onVolumeChange(value: number): void {
+  if (isRemoteControlling.value) {
+    remoteTargetVolume.value = value;
+    if (remoteVolumeTimer) clearTimeout(remoteVolumeTimer);
+    remoteVolumeTimer = setTimeout(() => {
+      remoteVolumeTimer = null;
+      void sendRemote({ type: 'volume', volume: value });
+    }, 160);
+    return;
+  }
+  volume.value = value;
+}
+
+function changeVolumeBy(delta: number): void {
+  const base = isRemoteControlling.value ? remoteTargetVolume.value : volume.value;
+  const next = Math.round((base + delta) * 100) / 100;
+  onVolumeChange(Math.min(1, Math.max(0, next)));
+}
+
+function isTextInputTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  return Boolean(element?.closest('input, textarea, select, [contenteditable="true"]'));
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  return Boolean(
+    element?.closest(
+      'input, textarea, select, button, a, [contenteditable="true"], [role="button"]',
+    ),
+  );
+}
+
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.code === 'Space') {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.repeat ||
+      isInteractiveTarget(event.target)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    togglePlay();
+    return;
+  }
+
+  if (isTextInputTarget(event.target)) return;
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    previous();
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    step(1);
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    changeVolumeBy(0.05);
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    changeVolumeBy(-0.05);
+  }
+}
+
+useEventListener(window, 'keydown', onGlobalKeydown);
+
+async function remotePlayTrack(trackId: string, queueIds?: string[]): Promise<void> {
+  const ids = queueIds?.length ? queueIds : queue.value.map((track) => track.id);
+  let nextQueue = ids
+    .map(
+      (id) =>
+        tracks.value.find((track) => track.id === id) ??
+        queue.value.find((track) => track.id === id),
+    )
+    .filter((track): track is MusicTrack => Boolean(track));
+
+  const track =
+    nextQueue.find((item) => item.id === trackId) ??
+    tracks.value.find((item) => item.id === trackId) ??
+    (await musicApi.get(trackId).catch(() => null));
+  if (!track) return;
+  if (!nextQueue.some((item) => item.id === track.id)) nextQueue = [track, ...nextQueue];
+
+  queue.value = nextQueue;
+  await setCurrent(track, true);
+}
+
+async function remoteSeekTo(position: number): Promise<void> {
+  const shouldPlay = isActiveDevice.value ? playing.value : remotePlaying.value;
+  activeDeviceId.value = deviceId.value;
+  activeDeviceName.value = deviceDisplayName.value;
+  remotePlaying.value = false;
+  pendingSeek.value = position;
+  currentTime.value = position;
+
+  await nextTick();
+  const player = audio.value;
+  if (player) {
+    if (player.readyState >= 1) {
+      player.currentTime = Math.min(position, Math.max(0, player.duration || position));
+      pendingSeek.value = null;
+    }
+    if (shouldPlay) {
+      try {
+        await player.play();
+      } catch {
+        // 浏览器阻止播放时保持暂停位置
+      }
+    }
+  }
+  schedulePushState(100);
+}
+
+async function applyRemoteCommand(command: MusicRemoteCommand, fromName: string): Promise<void> {
+  if (isRemoteControlling.value) exitRemoteControl(false);
+
+  switch (command.type) {
+    case 'sync':
+      activeDeviceId.value = deviceId.value;
+      activeDeviceName.value = deviceDisplayName.value;
+      remotePlaying.value = false;
+      await pushPlaybackState(true);
+      break;
+    case 'play':
+      if (!current.value) {
+        const first = queue.value[0] ?? visibleTracks.value[0];
+        if (first) await playTrack(first);
+      } else {
+        await takeOver(true);
+      }
+      break;
+    case 'pause':
+      if (current.value) await takeOver(false);
+      break;
+    case 'toggle': {
+      if (playing.value) {
+        await takeOver(false);
+      } else if (current.value) {
+        await takeOver(true);
+      } else {
+        const first = queue.value[0] ?? visibleTracks.value[0];
+        if (first) await playTrack(first);
+      }
+      break;
+    }
+    case 'next':
+      step(1);
+      break;
+    case 'previous':
+      step(-1);
+      break;
+    case 'playTrack':
+      await remotePlayTrack(command.trackId, command.queue);
+      break;
+    case 'seek':
+      await remoteSeekTo(command.position);
+      break;
+    case 'volume':
+      volume.value = Math.max(0, Math.min(1, command.volume));
+      break;
+    case 'repeat':
+      repeat.value = command.repeat;
+      schedulePushState(80);
+      break;
+    case 'shuffle':
+      shuffle.value = command.shuffle;
+      schedulePushState(80);
+      break;
+  }
+
+  if (command.type === 'playTrack') {
+    message.info(`「${fromName}」正在远程播放`);
+  }
+}
+
+onMounted(async () => {
+  await load();
+  await loadPlayback();
+  musicCommandOff = onMusicCommand(handleMusicCommand);
+  registerOwnDevice();
+  void loadDevices();
+  if (audio.value) audio.value.volume = volume.value;
+
+  syncTimer = setInterval(() => {
+    if (isActiveDevice.value && current.value && playing.value) {
+      void pushPlaybackState();
+    }
+  }, 5000);
+});
+
+onBeforeUnmount(() => {
+  if (syncTimer) clearInterval(syncTimer);
+  if (pushTimer) clearTimeout(pushTimer);
+  if (deviceUpdateTimer) clearTimeout(deviceUpdateTimer);
+  if (remoteSeekTimer) clearTimeout(remoteSeekTimer);
+  if (remoteVolumeTimer) clearTimeout(remoteVolumeTimer);
+  musicCommandOff?.();
+  realtime.unregisterDevice();
+  if (isRemoteControlling.value) exitRemoteControl(false);
+});
+
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (!event || event.topic !== 'music') return;
+    const data = event.data as {
+      type?: string;
+      state?: MusicPlaybackState;
+      devices?: MusicDevice[];
+      ids?: string[];
+      favorite?: boolean;
+      targetDeviceId?: string;
+      from?: { id: string; name: string };
+      command?: MusicRemoteCommand;
+    } | null;
+    if (data?.type === 'devices') {
+      applyDevices(data.devices ?? []);
+      return;
+    }
+    if (data?.type === 'remote') {
+      if (data.targetDeviceId === deviceId.value && data.command) {
+        void applyRemoteCommand(data.command, data.from?.name ?? '其他客户端');
+      }
+      return;
+    }
+    if (data?.type === 'playlists') {
+      void refreshPlaylists();
+      return;
+    }
+    if (data?.type === 'library') {
+      void load();
+      return;
+    }
+    if (
+      data?.type === 'favorite' &&
+      Array.isArray(data.ids) &&
+      typeof data.favorite === 'boolean'
+    ) {
+      applyTrackPatch(data.ids, { favorite: data.favorite });
+      if (view.value === 'favorites') {
+        if (data.favorite) {
+          void loadFavorites().catch((error) => message.error((error as Error).message));
+        } else {
+          const removed = new Set(data.ids);
+          favoriteTracks.value = favoriteTracks.value.filter((track) => !removed.has(track.id));
+        }
+      }
+      void loadCounts();
+      return;
+    }
+    if (data?.type !== 'playback' || !data.state) return;
+    if (data.state.deviceId === deviceId.value) return;
+    applyRemotePlayback(data.state);
+  },
+);
+
+watch(
+  () => realtime.status,
+  (status) => {
+    if (status !== 'open') return;
+    registerOwnDevice();
+    void loadDevices();
+    if (isActiveDevice.value && current.value && playing.value) {
+      void pushPlaybackState();
+    } else {
+      void loadPlayback();
+    }
+  },
+);
+
+async function selectView(next: string): Promise<void> {
+  view.value = next;
+  search.value = '';
+  searchText.value = '';
+  sortKey.value = 'recent';
+  clearTrackSelection();
+  if (next.startsWith('playlist:')) {
+    const id = next.slice('playlist:'.length);
+    try {
+      playlistTracks.value = (await musicApi.playlist(id)).tracks;
+    } catch (error) {
+      message.error((error as Error).message);
+    }
+  } else if (next.startsWith('public-playlist:')) {
+    const id = next.slice('public-playlist:'.length);
+    try {
+      const detail = await musicApi.playlist(id);
+      publicPlaylistDetail.value = detail.playlist;
+      publicPlaylistTracks.value = detail.tracks;
+    } catch (error) {
+      message.error((error as Error).message);
+    }
+  }
+  if (compact.value) sidebarOpen.value = false;
+}
+
+function setLyrics(track: MusicTrack | null): void {
+  lyricsText.value = track?.lyrics ?? '';
+  lyricsLines.value = parseLyrics(lyricsText.value);
+}
+
+function playbackPositionNow(state: MusicPlaybackState): number {
+  const elapsed = state.playing ? Math.max(0, (state.serverNow - state.updatedAt) / 1000) : 0;
+  return Math.max(0, state.position + elapsed);
+}
+
+function remotePositionNow(): number {
+  const anchor = remoteAnchor.value;
+  const elapsed = anchor.playing ? Math.max(0, (Date.now() - anchor.at) / 1000) : 0;
+  return Math.max(0, anchor.position + elapsed);
+}
+
+async function loadPlayback(): Promise<void> {
+  try {
+    const state = await musicApi.playback();
+    if (state.deviceId) applyRemotePlayback(state);
+  } catch {
+    // 播放状态同步失败时仍可本地播放
+  }
+}
+
+function applyRemotePlayback(state: MusicPlaybackState): void {
+  const sameDevice = state.deviceId === deviceId.value;
+  const localPlaying = playing.value && Boolean(current.value);
+
+  // 本机已经在独立播放时，不切歌、不改进度、不暂停，只记录共享会话归属。
+  // 队列仅在仍包含当前歌曲时同步，避免当前歌曲从队列里消失。
+  if (!sameDevice && localPlaying) {
+    activeDeviceId.value = state.deviceId;
+    activeDeviceName.value = state.deviceName;
+    remotePlaying.value = state.playing;
+    if (state.queue.some((track) => track.id === current.value?.id)) {
+      queue.value = state.queue;
+    }
+    return;
+  }
+
+  activeDeviceId.value = state.deviceId;
+  activeDeviceName.value = state.deviceName;
+  remotePlaying.value = state.playing;
+  repeat.value = state.repeat;
+  shuffle.value = state.shuffle;
+  queue.value = state.queue;
+
+  const position = playbackPositionNow(state);
+  remoteAnchor.value = { position, at: Date.now(), playing: state.playing };
+  currentSeq += 1;
+
+  if (!state.track) {
+    audio.value?.pause();
+    current.value = null;
+    currentTime.value = 0;
+    duration.value = 0;
+    pendingSeek.value = null;
+    setLyrics(null);
+    return;
+  }
+
+  const sameTrack = current.value?.id === state.track.id;
+  current.value = sameTrack ? { ...current.value, ...state.track } : state.track;
+  lastTrackId.value = state.track.id;
+  setLyrics(current.value);
+  currentTime.value = position;
+  duration.value = state.track.duration;
+  pendingSeek.value = position;
+
+  if (!sameDevice) audio.value?.pause();
+
+  void nextTick(() => {
+    const player = audio.value;
+    if (!player || player.readyState < 1) return;
+    player.currentTime = Math.min(position, Math.max(0, player.duration || position));
+    currentTime.value = player.currentTime;
+    pendingSeek.value = null;
+  });
+}
+
+function claimPlayback(): void {
+  activeDeviceId.value = deviceId.value;
+  activeDeviceName.value = deviceDisplayName.value;
+  remotePlaying.value = false;
+}
+
+function schedulePushState(delay = 500, claim = true): void {
+  if (suppressPush) return;
+  if (claim) claimPlayback();
+  if (pushTimer) clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => {
+    pushTimer = null;
+    void pushPlaybackState(claim);
+  }, delay);
+}
+
+async function pushPlaybackState(claim = false): Promise<void> {
+  if (suppressPush) return;
+  if (claim) claimPlayback();
+  if (!isActiveDevice.value) return;
+
+  try {
+    const state = await musicApi.setPlayback({
+      trackId: current.value?.id ?? null,
+      queue: queue.value.map((track) => track.id),
+      position: audio.value?.currentTime ?? currentTime.value,
+      playing: playing.value,
+      repeat: repeat.value,
+      shuffle: shuffle.value,
+      deviceId: deviceId.value,
+      deviceName: deviceDisplayName.value,
+      claim,
+    });
+    activeDeviceId.value = state.deviceId;
+    activeDeviceName.value = state.deviceName;
+    if (state.deviceId !== deviceId.value) {
+      remotePlaying.value = state.playing;
+      remoteAnchor.value = {
+        position: playbackPositionNow(state),
+        at: Date.now(),
+        playing: state.playing,
+      };
+    }
+  } catch {
+    // 同步失败不影响本地播放
+  }
+}
+
+async function takeOver(play = true): Promise<void> {
+  if (isRemoteControlling.value) exitRemoteControl();
+  const wasActive = isActiveDevice.value;
+  if (!current.value) {
+    const first = queue.value[0] ?? visibleTracks.value[0];
+    if (first) void playTrack(first);
+    return;
+  }
+
+  const position =
+    wasActive || playing.value
+      ? (audio.value?.currentTime ?? currentTime.value)
+      : remotePositionNow();
+  activeDeviceId.value = deviceId.value;
+  activeDeviceName.value = deviceDisplayName.value;
+  remotePlaying.value = false;
+  currentTime.value = position;
+  pendingSeek.value = position;
+
+  await nextTick();
+  const player = audio.value;
+  if (player) {
+    if (player.readyState >= 1) {
+      player.currentTime = Math.min(position, Math.max(0, player.duration || position));
+      pendingSeek.value = null;
+    }
+    if (play) {
+      try {
+        await player.play();
+      } catch {
+        // 浏览器可能阻止自动播放，用户再次点击即可
+      }
+    } else {
+      player.pause();
+      playing.value = false;
+    }
+  }
+  await pushPlaybackState(true);
+}
+
+async function setCurrent(track: MusicTrack, autoplay: boolean, sync = true): Promise<void> {
+  const seq = ++currentSeq;
+  if (sync) {
+    activeDeviceId.value = deviceId.value;
+    activeDeviceName.value = deviceDisplayName.value;
+    remotePlaying.value = false;
+  }
+  pendingSeek.value = null;
+  current.value = track;
+  lastTrackId.value = track.id;
+  currentTime.value = 0;
+  duration.value = track.duration;
+
+  try {
+    const detail = await musicApi.get(track.id);
+    if (seq !== currentSeq) return;
+    current.value = detail;
+    setLyrics(detail);
+  } catch {
+    if (seq !== currentSeq) return;
+    setLyrics(null);
+  }
+
+  updateMediaSession();
+
+  if (autoplay) {
+    await nextTick();
+    if (seq !== currentSeq) return;
+    void audio.value?.play().catch(() => undefined);
+  }
+
+  if (sync) schedulePushState(120);
+}
+
+async function playTrack(track: MusicTrack): Promise<void> {
+  if (isRemoteControlling.value) {
+    void sendRemote({
+      type: 'playTrack',
+      trackId: track.id,
+      queue: visibleTracks.value.map((item) => item.id),
+    });
+    return;
+  }
+
+  if (current.value?.id === track.id) {
+    togglePlay();
+    return;
+  }
+
+  queue.value = [...visibleTracks.value];
+  await setCurrent(track, true);
+}
+
+function togglePlay(): void {
+  if (isRemoteControlling.value) {
+    void sendRemote({ type: 'toggle' });
+    return;
+  }
+  if (!current.value) {
+    const first = visibleTracks.value[0];
+    if (first) void playTrack(first);
+    return;
+  }
+  if (!isActiveDevice.value) {
+    if (playing.value) {
+      claimPlayback();
+      audio.value?.pause();
+      return;
+    }
+    void takeOver();
+    return;
+  }
+  if (audio.value?.paused) void audio.value.play().catch(() => undefined);
+  else audio.value?.pause();
+}
+
+function step(offset: number): void {
+  if (isRemoteControlling.value) {
+    void sendRemote({ type: offset > 0 ? 'next' : 'previous' });
+    return;
+  }
+  if (!current.value || queue.value.length === 0) return;
+
+  if (shuffle.value) {
+    const index = Math.floor(Math.random() * queue.value.length);
+    void setCurrent(queue.value[index] as MusicTrack, true);
+    return;
+  }
+
+  const index = queue.value.findIndex((track) => track.id === current.value?.id);
+  const nextIndex = index + offset;
+  if (nextIndex < 0 || nextIndex >= queue.value.length) {
+    if (repeat.value === 'all') {
+      void setCurrent(queue.value[offset > 0 ? 0 : queue.value.length - 1] as MusicTrack, true);
+    }
+    return;
+  }
+  void setCurrent(queue.value[nextIndex] as MusicTrack, true);
+}
+
+function onEnded(): void {
+  if (repeat.value === 'one') {
+    if (audio.value) {
+      audio.value.currentTime = 0;
+      void audio.value.play().catch(() => undefined);
+      schedulePushState(200);
+    }
+    return;
+  }
+  step(1);
+}
+
+function previous(): void {
+  if (isRemoteControlling.value) {
+    void sendRemote({ type: 'previous' });
+    return;
+  }
+  if (!isActiveDevice.value) {
+    step(-1);
+    return;
+  }
+  if (audio.value && audio.value.currentTime > 3) {
+    audio.value.currentTime = 0;
+    currentTime.value = 0;
+    schedulePushState(250);
+    return;
+  }
+  step(-1);
+}
+
+/** 全局快捷键 / 键盘媒体键；窗口刚打开时由命令总线补发 */
+function handleMusicCommand(command: MusicCommand): void {
+  switch (command) {
+    case 'toggle':
+      togglePlay();
+      return;
+    case 'previous':
+      previous();
+      return;
+    case 'next':
+      step(1);
+      return;
+    case 'volume-up':
+    case 'volume-down': {
+      const delta = command === 'volume-up' ? 0.05 : -0.05;
+      const next = Math.round((remoteVolume.value + delta) * 100) / 100;
+      onVolumeChange(Math.min(1, Math.max(0, next)));
+      return;
+    }
+  }
+}
+
+function seek(value: number): void {
+  if (isRemoteControlling.value) {
+    currentTime.value = value;
+    if (remoteSeekTimer) clearTimeout(remoteSeekTimer);
+    remoteSeekTimer = setTimeout(() => {
+      remoteSeekTimer = null;
+      void sendRemote({ type: 'seek', position: value });
+    }, 160);
+    return;
+  }
+  if (!isActiveDevice.value) {
+    activeDeviceId.value = deviceId.value;
+    activeDeviceName.value = deviceDisplayName.value;
+    remotePlaying.value = false;
+  }
+  pendingSeek.value = null;
+  if (audio.value) audio.value.currentTime = value;
+  currentTime.value = value;
+  schedulePushState(700);
+}
+
+function onTimeUpdate(): void {
+  if (audio.value) currentTime.value = audio.value.currentTime;
+}
+
+function onLoadedMetadata(): void {
+  if (!audio.value) return;
+  duration.value = audio.value.duration;
+  if (pendingSeek.value === null) return;
+
+  const target = Math.min(pendingSeek.value, Math.max(0, audio.value.duration || 0));
+  audio.value.currentTime = target;
+  currentTime.value = target;
+  pendingSeek.value = null;
+}
+
+function onPlay(): void {
+  playing.value = true;
+  if (isActiveDevice.value && !suppressPush) schedulePushState(80);
+}
+
+function onPause(): void {
+  playing.value = false;
+  if (suppressPush) {
+    suppressPush = false;
+    return;
+  }
+  if (isActiveDevice.value) schedulePushState(80);
+}
+
+function togglePanel(): void {
+  panelOpen.value = !panelOpen.value;
+  if (panelOpen.value) sidebarOpen.value = false;
+  if (panelOpen.value && !current.value) {
+    const first = visibleTracks.value[0];
+    if (first) void playTrack(first);
+  }
+}
+
+function closePlayerPanel(): void {
+  panelOpen.value = false;
+}
+
+const playMode = computed<'all' | 'one' | 'shuffle'>(() => {
+  if (shuffle.value) return 'shuffle';
+  return repeat.value === 'one' ? 'one' : 'all';
+});
+
+function cyclePlayMode(): void {
+  const next = playMode.value === 'all' ? 'one' : playMode.value === 'one' ? 'shuffle' : 'all';
+  const nextShuffle = next === 'shuffle';
+  const nextRepeat = next === 'one' ? 'one' : 'all';
+  shuffle.value = nextShuffle;
+  repeat.value = nextRepeat;
+  if (isRemoteControlling.value) {
+    void sendRemote({ type: 'shuffle', shuffle: nextShuffle });
+    void sendRemote({ type: 'repeat', repeat: nextRepeat });
+    return;
+  }
+  schedulePushState(80);
+}
+
+function playQueueTrack(track: MusicTrack): void {
+  void playTrack(track);
+}
+
+function removeQueueTrack(trackId: string): void {
+  if (!isActiveDevice.value) return;
+
+  const index = queue.value.findIndex((track) => track.id === trackId);
+  const wasCurrent = current.value?.id === trackId;
+  queue.value = queue.value.filter((track) => track.id !== trackId);
+
+  if (wasCurrent) {
+    const next = queue.value[Math.min(Math.max(index, 0), queue.value.length - 1)];
+    if (next) {
+      void setCurrent(next, playing.value);
+    } else {
+      audio.value?.pause();
+      current.value = null;
+      currentTime.value = 0;
+      duration.value = 0;
+      setLyrics(null);
+    }
+  }
+
+  schedulePushState(120);
+}
+
+function clearQueue(): void {
+  if (!isActiveDevice.value) return;
+  queue.value = current.value ? [current.value] : [];
+  schedulePushState(80);
+}
+
+watch(volume, (value) => {
+  if (audio.value) audio.value.volume = value;
+  scheduleDeviceUpdate();
+});
+
+watch(
+  () => current.value?.id,
+  () => {
+    if (pendingSeek.value !== null) return;
+    currentTime.value = 0;
+    duration.value = current.value?.duration ?? 0;
+  },
+);
+
+function updateMediaSession(): void {
+  if (!('mediaSession' in navigator) || !current.value) return;
+
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: current.value.title,
+    artist: current.value.artist,
+    album: current.value.album,
+    artwork: current.value.coverUrl
+      ? [{ src: musicCoverThumb(current.value.coverUrl), sizes: '256x256', type: 'image/webp' }]
+      : [],
+  });
+
+  navigator.mediaSession.setActionHandler('play', () => togglePlay());
+  navigator.mediaSession.setActionHandler('pause', () => audio.value?.pause());
+  navigator.mediaSession.setActionHandler('previoustrack', previous);
+  navigator.mediaSession.setActionHandler('nexttrack', () => step(1));
+}
+
+/* ------------------------------- 歌曲操作 ------------------------------- */
+
+function patchTrack(updated: MusicTrack): void {
+  const replace = (list: MusicTrack[]): MusicTrack[] =>
+    list.map((track) => (track.id === updated.id ? { ...track, ...updated } : track));
+
+  tracks.value = replace(tracks.value);
+  favoriteTracks.value = replace(favoriteTracks.value);
+  playlistTracks.value = replace(playlistTracks.value);
+  publicPlaylistTracks.value = replace(publicPlaylistTracks.value);
+}
+
+function applyTrack(updated: MusicTrack, syncLyrics = true): void {
+  patchTrack(updated);
+  queue.value = queue.value.map((track) =>
+    track.id === updated.id ? { ...track, ...updated } : track,
+  );
+
+  if (current.value?.id === updated.id) {
+    current.value = { ...current.value, ...updated };
+    if (syncLyrics) {
+      if (updated.lyrics !== undefined) {
+        lyricsText.value = updated.lyrics;
+        lyricsLines.value = parseLyrics(updated.lyrics);
+      }
+    }
+  }
+}
+
+function applyTrackPatch(ids: string[], patch: Partial<MusicTrack>): void {
+  const set = new Set(ids);
+  const apply = (list: MusicTrack[]) =>
+    list.map((track) => (set.has(track.id) ? { ...track, ...patch } : track));
+  tracks.value = apply(tracks.value);
+  favoriteTracks.value = apply(favoriteTracks.value);
+  playlistTracks.value = apply(playlistTracks.value);
+  publicPlaylistTracks.value = apply(publicPlaylistTracks.value);
+  queue.value = apply(queue.value);
+  if (current.value && set.has(current.value.id)) {
+    current.value = { ...current.value, ...patch };
+  }
+}
+
+async function toggleFavorite(track: MusicTrack): Promise<void> {
+  try {
+    const updated = await musicApi.setFavorite(track.id, !track.favorite);
+    applyTrack(updated, false);
+    if (view.value === 'favorites' && !updated.favorite) {
+      favoriteTracks.value = favoriteTracks.value.filter((item) => item.id !== updated.id);
+    }
+    void loadCounts();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function openEdit(track?: MusicTrack): void {
+  const target = track ?? current.value;
+  if (!target || !canEditTrack(target)) return;
+  editTrack.value = target;
+  editOpen.value = true;
+}
+
+function onEditSaved(track: MusicTrack): void {
+  applyTrack(track);
+  message.success('歌曲信息已更新');
+}
+
+function deleteTrack(track: MusicTrack): void {
+  if (!canDeleteTrack(track)) return;
+  dialog.warning({
+    title: '删除音乐',
+    content: canEditTrack(track)
+      ? `「${track.title}」会移入歌曲回收站，可在回收站中恢复。`
+      : `「${track.title}」属于 ${track.ownerName || '其他用户'}，确定以管理员身份移入回收站？`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await musicApi.remove(track.id);
+        tracks.value = tracks.value.filter((item) => item.id !== track.id);
+        favoriteTracks.value = favoriteTracks.value.filter((item) => item.id !== track.id);
+        playlistTracks.value = playlistTracks.value.filter((item) => item.id !== track.id);
+        publicPlaylistTracks.value = publicPlaylistTracks.value.filter(
+          (item) => item.id !== track.id,
+        );
+        if (current.value?.id === track.id) {
+          audio.value?.pause();
+          current.value = null;
+          queue.value = [];
+          panelOpen.value = false;
+          setLyrics(null);
+        }
+        await load();
+        schedulePushState(120);
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+/* ------------------------------- 歌单 ------------------------------- */
+
+function playlistMenuOptions(): DropdownOption[] {
+  return [
+    { label: '编辑歌单', key: 'edit' },
+    { label: '分享歌单', key: 'share' },
+    dividerOption('divider-delete'),
+    dangerOption('删除歌单', 'delete'),
+  ];
+}
+
+function onPlaylistMenu(playlist: MusicPlaylist, key: string | number): void {
+  const value = String(key);
+  if (value === 'edit') openPlaylistDialog(playlist);
+  else if (value === 'share') {
+    sharePlaylist.value = playlist;
+    shareOpen.value = true;
+  } else if (value === 'delete') deletePlaylist(playlist);
+}
+
+function togglePlaylistSelection(id: string): void {
+  const next = new Set(selectedPlaylistIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedPlaylistIds.value = next;
+  playlistSelectionAnchor.value = id;
+}
+
+function selectPlaylistRange(id: string): void {
+  const ids = playlists.value.map((playlist) => playlist.id);
+  const to = ids.indexOf(id);
+  if (to < 0) return;
+  const anchor = playlistSelectionAnchor.value;
+  const from = anchor ? ids.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedPlaylistIds.value = new Set([id]);
+    playlistSelectionAnchor.value = id;
+    return;
+  }
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  selectedPlaylistIds.value = new Set(ids.slice(start, end + 1));
+  playlistSelectionAnchor.value = id;
+}
+
+function clearPlaylistSelection(): void {
+  selectedPlaylistIds.value = new Set();
+  playlistSelectionAnchor.value = null;
+}
+
+function togglePlaylistSelectAll(): void {
+  if (allPlaylistsSelected.value) {
+    clearPlaylistSelection();
+    return;
+  }
+  selectedPlaylistIds.value = new Set(playlists.value.map((playlist) => playlist.id));
+  playlistSelectionAnchor.value = playlists.value[0]?.id ?? null;
+}
+
+function togglePlaylistSelectMode(): void {
+  playlistSelecting.value = !playlistSelecting.value;
+  if (playlistSelecting.value) exitTrackSelectMode();
+  else clearPlaylistSelection();
+}
+
+function exitPlaylistSelectMode(): void {
+  if (!playlistSelecting.value) return;
+  clearPlaylistSelection();
+  playlistSelecting.value = false;
+}
+
+onKeyStroke('Escape', () => {
+  if (trackSelecting.value) exitTrackSelectMode();
+  if (playlistSelecting.value) exitPlaylistSelectMode();
+});
+
+function onPlaylistRowClick(playlist: MusicPlaylist, event: MouseEvent): void {
+  if (!playlistSelecting.value) {
+    void selectView(`playlist:${playlist.id}`);
+    return;
+  }
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectPlaylistRange(playlist.id);
+    return;
+  }
+  togglePlaylistSelection(playlist.id);
+}
+
+function onPlaylistPick(playlist: MusicPlaylist, event: MouseEvent): void {
+  event.preventDefault();
+  if (event.shiftKey) selectPlaylistRange(playlist.id);
+  else togglePlaylistSelection(playlist.id);
+}
+
+async function batchPlaylistVisibility(value: string | number): Promise<void> {
+  const ids = [...selectedPlaylistIds.value];
+  if (ids.length === 0) return;
+  const visibility = value === 'public' ? 'public' : 'private';
+  try {
+    const result = await musicApi.batchPlaylistVisibility(ids, visibility);
+    message.success(
+      `已将 ${result.updated} 个歌单设为${visibility === 'public' ? '公开' : '私密'}${
+        result.skipped > 0 ? `，跳过 ${result.skipped} 个` : ''
+      }`,
+    );
+    await refreshPlaylists();
+    clearPlaylistSelection();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function batchDeletePlaylists(): void {
+  const ids = [...selectedPlaylistIds.value];
+  if (ids.length === 0) return;
+  dialog.warning({
+    title: '批量删除歌单',
+    content: `确定删除选中的 ${ids.length} 个歌单吗？歌单会进入回收站，歌曲本身不会被删除。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const result = await musicApi.batchRemovePlaylists(ids);
+        if (ids.includes(currentPlaylistId.value)) {
+          view.value = 'mine';
+          playlistTracks.value = [];
+        }
+        message.success(`已删除 ${result.removed} 个歌单`);
+        await refreshPlaylists();
+        clearPlaylistSelection();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function openPlaylistDialog(playlist: MusicPlaylist | null = null): void {
+  editingPlaylist.value = playlist;
+  playlistName.value = playlist?.name ?? '';
+  playlistVisibility.value = playlist?.visibility ?? 'private';
+  playlistDialog.value = true;
+  playlistGuard.markClean();
+}
+
+async function savePlaylist(): Promise<void> {
+  if (playlistSaving.value) return;
+  const name = playlistName.value.trim();
+  if (!name) return;
+
+  playlistSaving.value = true;
+  try {
+    if (editingPlaylist.value) {
+      const updated = await musicApi.updatePlaylist(editingPlaylist.value.id, {
+        name,
+        visibility: playlistVisibility.value,
+      });
+      applyPlaylistUpdate(updated);
+      await loadPublicPlaylists();
+      closePlaylistNow();
+      message.success('歌单已更新');
+    } else {
+      const playlist = await musicApi.createPlaylist(name, playlistVisibility.value);
+      playlists.value = [...playlists.value, playlist];
+      await loadPublicPlaylists();
+      closePlaylistNow();
+      await selectView(`playlist:${playlist.id}`);
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    playlistSaving.value = false;
+  }
+}
+
+function deletePlaylist(playlist: MusicPlaylist): void {
+  dialog.warning({
+    title: '删除歌单',
+    content: `「${playlist.name}」会移入歌单回收站（不会删除歌曲）。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await musicApi.removePlaylist(playlist.id);
+        playlists.value = playlists.value.filter((item) => item.id !== playlist.id);
+        publicPlaylists.value = publicPlaylists.value.filter((item) => item.id !== playlist.id);
+        if (view.value === `playlist:${playlist.id}`) {
+          view.value = 'mine';
+          playlistTracks.value = [];
+        }
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function openAddToPlaylist(track: MusicTrack): void {
+  addTrackIds.value = [track.id];
+  addDialog.value = true;
+}
+
+const addMenuOptions: DropdownOption[] = [
+  { label: '加入歌单…', key: 'playlist' },
+  { label: '加入播放列表', key: 'queue' },
+];
+
+function onAddMenuSelect(ids: string[], key: string | number): void {
+  if (ids.length === 0) return;
+  if (String(key) === 'playlist') {
+    addTrackIds.value = ids;
+    addDialog.value = true;
+  } else if (String(key) === 'queue') {
+    addTracksToQueue(ids);
+  }
+}
+
+function addTracksToQueue(ids: string[]): void {
+  const pool = [
+    ...visibleTracks.value,
+    ...favoriteTracks.value,
+    ...tracks.value,
+    ...playlistTracks.value,
+    ...publicPlaylistTracks.value,
+    ...queue.value,
+  ];
+  const byId = new Map(pool.map((track) => [track.id, track]));
+  const additions = ids
+    .map((id) => byId.get(id))
+    .filter((track): track is MusicTrack => Boolean(track));
+  if (additions.length === 0) return;
+
+  const existing = new Set(queue.value.map((track) => track.id));
+  const fresh = additions.filter((track) => !existing.has(track.id));
+  if (fresh.length === 0) {
+    message.info('所选歌曲已在播放列表中');
+    return;
+  }
+
+  queue.value = [...queue.value, ...fresh];
+  if (!current.value) {
+    void setCurrent(fresh[0]!, false);
+  } else {
+    schedulePushState(80);
+  }
+  message.success(`已添加 ${fresh.length} 首到播放列表`);
+}
+
+async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
+  const ids = addTrackIds.value;
+  if (ids.length === 0) return;
+
+  try {
+    let added = 0;
+    let skipped = 0;
+    if (ids.length === 1) {
+      const result = await musicApi.addToPlaylist(playlist.id, ids[0]!);
+      added = result.added;
+    } else {
+      const result = await musicApi.addToPlaylistBatch(playlist.id, ids);
+      added = result.added;
+      skipped = result.skipped;
+    }
+    message.success(
+      skipped > 0
+        ? `已添加 ${added} 首到「${playlist.name}」，跳过 ${skipped} 首重复歌曲`
+        : `已添加 ${added} 首到「${playlist.name}」`,
+    );
+    addDialog.value = false;
+    await refreshPlaylists();
+    if (view.value === `playlist:${playlist.id}`) {
+      playlistTracks.value = await musicApi.playlistTracks(playlist.id);
+    }
+    clearTrackSelection();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function removeFromCurrentPlaylist(track: MusicTrack): Promise<void> {
+  const playlistId = currentPlaylistId.value;
+  if (!playlistId) return;
+
+  try {
+    await musicApi.removeFromPlaylist(playlistId, track.id);
+    playlistTracks.value = playlistTracks.value.filter((item) => item.id !== track.id);
+    playlists.value = await musicApi.playlists();
+    message.success('已从歌单移除');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function batchRemoveFromCurrentPlaylist(): Promise<void> {
+  const playlistId = currentPlaylistId.value;
+  const ids = [...selectedTrackIds.value];
+  if (!playlistId || ids.length === 0) return;
+  try {
+    const result = await musicApi.removeFromPlaylistBatch(playlistId, ids);
+    clearTrackSelection();
+    await refreshPlaylists();
+    if (view.value === `playlist:${playlistId}`) {
+      playlistTracks.value = await musicApi.playlistTracks(playlistId);
+    }
+    message.success(`已从歌单移除 ${result.removed} 首`);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function batchSetVisibility(value: string | number): Promise<void> {
+  const ids = [...selectedTrackIds.value];
+  if (ids.length === 0) return;
+  const visibility: MusicVisibility = value === 'public' ? 'public' : 'private';
+  try {
+    const result = await musicApi.batchTrackVisibility(ids, visibility);
+    const localIds = selectedTracks.value.filter(canEditTrack).map((track) => track.id);
+    if (localIds.length > 0) applyTrackPatch(localIds, { visibility });
+    clearTrackSelection();
+    if (result.updated > 0) {
+      message.success(
+        `已将 ${result.updated} 首歌曲设为${visibility === 'public' ? '公开' : '私密'}${
+          result.skipped > 0 ? `，跳过 ${result.skipped} 首非本人歌曲` : ''
+        }`,
+      );
+    } else {
+      message.warning('只能修改自己上传的歌曲');
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function batchSetFavorite(favorite: boolean): Promise<void> {
+  const ids = [...selectedTrackIds.value];
+  if (ids.length === 0) return;
+  try {
+    const result = await musicApi.setTracksFavorite(ids, favorite);
+    applyTrackPatch(ids, { favorite });
+    if (!favorite && view.value === 'favorites') {
+      const removed = new Set(ids);
+      favoriteTracks.value = favoriteTracks.value.filter((track) => !removed.has(track.id));
+    }
+    clearTrackSelection();
+    void loadCounts();
+    message.success(favorite ? `已收藏 ${result.updated} 首` : `已取消收藏 ${result.updated} 首`);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function onBatchMoreSelect(key: string | number): void {
+  if (key === 'remove') {
+    void batchRemoveFromCurrentPlaylist();
+  } else if (key === 'delete') {
+    batchDeleteTracks();
+  }
+}
+
+function batchDeleteTracks(): void {
+  const ids = [...selectedTrackIds.value];
+  if (ids.length === 0) return;
+  if (!canBatchDelete.value) {
+    message.warning('选中的歌曲里有不能删除的歌曲');
+    return;
+  }
+  dialog.warning({
+    title: '删除歌曲',
+    content: `选中的 ${ids.length} 首歌曲会移入歌曲回收站，可在回收站中恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const result = await musicApi.removeTracks(ids);
+        clearTrackSelection();
+        await load();
+        message.success(`已删除 ${result.removed} 首歌曲`);
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function resetDragState(): void {
+  draggingTrackIds.value = [];
+  draggingPlaylistId.value = null;
+  dropPlaylistId.value = null;
+  dropPlaylistPosition.value = null;
+  dropTrackId.value = null;
+  dropTrackPosition.value = null;
+}
+
+function onTrackDragStart(track: MusicTrack, event: DragEvent): void {
+  const ids = selectedTrackIds.value.has(track.id) ? [...selectedTrackIds.value] : [track.id];
+  draggingTrackIds.value = ids;
+  draggingPlaylistId.value = null;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'copyMove';
+    event.dataTransfer.setData('application/x-haven-tracks', JSON.stringify(ids));
+  }
+}
+
+function onPlaylistDragStart(playlist: MusicPlaylist, event: DragEvent): void {
+  draggingPlaylistId.value = playlist.id;
+  draggingTrackIds.value = [];
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-haven-playlist', playlist.id);
+  }
+}
+
+function onPlaylistDragOver(playlist: MusicPlaylist, event: DragEvent): void {
+  if (!draggingTrackIds.value.length && !draggingPlaylistId.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+
+  if (draggingPlaylistId.value && draggingPlaylistId.value !== playlist.id) {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    dropPlaylistPosition.value = event.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+  } else {
+    dropPlaylistPosition.value = null;
+  }
+  dropPlaylistId.value = playlist.id;
+}
+
+function onPlaylistDragLeave(playlist: MusicPlaylist): void {
+  if (dropPlaylistId.value === playlist.id) {
+    dropPlaylistId.value = null;
+    dropPlaylistPosition.value = null;
+  }
+}
+
+async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
+  const trackIds = [...draggingTrackIds.value];
+  const playlistId = draggingPlaylistId.value;
+  const position = dropPlaylistPosition.value;
+  resetDragState();
+  if (!trackIds.length && !playlistId) return;
+
+  try {
+    if (trackIds.length > 0) {
+      const result = await musicApi.addToPlaylistBatch(playlist.id, trackIds);
+      message.success(
+        result.skipped > 0
+          ? `已添加 ${result.added} 首到「${playlist.name}」，跳过 ${result.skipped} 首重复歌曲`
+          : `已添加 ${result.added} 首到「${playlist.name}」`,
+      );
+      clearTrackSelection();
+      await refreshPlaylists();
+      if (currentPlaylistId.value === playlist.id) {
+        playlistTracks.value = await musicApi.playlistTracks(playlist.id);
+      }
+      return;
+    }
+
+    if (playlistId && playlistId !== playlist.id) {
+      await musicApi.positionPlaylist(playlistId, {
+        beforeId: position === 'before' ? playlist.id : null,
+        afterId: position === 'after' ? playlist.id : null,
+      });
+      await refreshPlaylists();
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function onTrackDragOver(track: MusicTrack, event: DragEvent): void {
+  if (!manualPlaylistOrder.value || !draggingTrackIds.value.length) return;
+  if (draggingTrackIds.value.includes(track.id)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  dropTrackId.value = track.id;
+  dropTrackPosition.value = event.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+}
+
+function onTrackDragLeave(track: MusicTrack): void {
+  if (dropTrackId.value === track.id) {
+    dropTrackId.value = null;
+    dropTrackPosition.value = null;
+  }
+}
+
+async function onTrackDrop(track: MusicTrack): Promise<void> {
+  const playlistId = currentPlaylistId.value;
+  const ids = draggingTrackIds.value.filter((id) => id !== track.id);
+  const position = dropTrackPosition.value ?? 'before';
+  resetDragState();
+  if (!playlistId || ids.length === 0) return;
+
+  try {
+    for (let index = 0; index < ids.length; index += 1) {
+      const id = ids[index]!;
+      const anchor = index === 0 ? track.id : ids[index - 1]!;
+      await musicApi.positionPlaylistTrack(playlistId, id, {
+        beforeId: index === 0 && position === 'before' ? anchor : null,
+        afterId: index === 0 ? (position === 'after' ? anchor : null) : anchor,
+      });
+    }
+    playlistTracks.value = await musicApi.playlistTracks(playlistId);
+    clearTrackSelection();
+    await refreshPlaylists();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+const currentPlaylist = computed(
+  () => playlists.value.find((playlist) => playlist.id === currentPlaylistId.value) ?? null,
+);
+
+function applyPlaylistUpdate(updated: MusicPlaylist): void {
+  playlists.value = playlists.value.some((playlist) => playlist.id === updated.id)
+    ? playlists.value.map((playlist) => (playlist.id === updated.id ? updated : playlist))
+    : playlists.value;
+  publicPlaylists.value = publicPlaylists.value.map((playlist) =>
+    playlist.id === updated.id ? updated : playlist,
+  );
+  favoritePlaylists.value = favoritePlaylists.value
+    .map((playlist) => (playlist.id === updated.id ? updated : playlist))
+    .filter((playlist) => playlist.favorite);
+  if (publicPlaylistDetail.value?.id === updated.id) publicPlaylistDetail.value = updated;
+}
+
+async function togglePublicPlaylistFavorite(playlist: MusicPlaylist): Promise<void> {
+  try {
+    const updated = await musicApi.favoritePlaylist(playlist.id, !playlist.favorite);
+    applyPlaylistUpdate(updated);
+    void loadCounts();
+    message.success(updated.favorite ? '已收藏歌单' : '已取消收藏');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function copyPublicPlaylist(playlist: MusicPlaylist): Promise<void> {
+  try {
+    const created = await musicApi.copyPlaylist(playlist.id);
+    playlists.value = await musicApi.playlists();
+    message.success(`已复制到「${created.name}」`);
+    await selectView(`playlist:${created.id}`);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function openPublicPlaylist(playlist: MusicPlaylist): Promise<void> {
+  await selectView(`public-playlist:${playlist.id}`);
+}
+
+async function toggleCurrentPlaylistVisibility(): Promise<void> {
+  const playlist = currentPlaylist.value;
+  if (!playlist) return;
+  try {
+    const updated = await musicApi.updatePlaylist(playlist.id, {
+      visibility: playlist.visibility === 'public' ? 'private' : 'public',
+    });
+    applyPlaylistUpdate(updated);
+    await loadPublicPlaylists();
+    message.success(updated.visibility === 'public' ? '歌单已公开' : '歌单已设为私密');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+/* ------------------------------- 上传 ------------------------------- */
+
+function pickFiles(): void {
+  fileInput.value?.click();
+}
+
+async function upload(files: File[]): Promise<void> {
+  if (!files.length) return;
+
+  uploadBusy.value = true;
+  try {
+    const started = files.map((file) =>
+      uploads.enqueue({
+        target: 'music',
+        file,
+        meta: { visibility: uploadVisibility.value },
+        onSuccess: () => {
+          void load();
+        },
+      }),
+    );
+
+    const outcomes = await Promise.all(started.map((item) => item.done));
+    let added = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+
+    for (const outcome of outcomes) {
+      if (!outcome.ok) {
+        if (outcome.error) errors.push(outcome.error.message);
+        continue;
+      }
+      const track = outcome.result as MusicTrack & { duplicate?: boolean };
+      if (track.duplicate) skipped += 1;
+      else added += 1;
+    }
+
+    if (added > 0 || skipped > 0) {
+      message.success(
+        skipped > 0 ? `新增 ${added} 首，${skipped} 首已存在，已跳过` : `已上传 ${added} 首音乐`,
+      );
+    }
+    if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
+  } finally {
+    uploadBusy.value = false;
+    if (fileInput.value) fileInput.value.value = '';
+  }
+}
+
+function onFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  void upload(Array.from(input.files ?? []));
+}
+</script>
+
+<template>
+  <div ref="root" class="music-app" :class="{ compact }">
+    <TopProgress :active="listRefreshing" />
+    <div v-if="sidebarOpen" class="backdrop" @click="sidebarOpen = false" />
+
+    <aside class="sidebar" :class="{ open: sidebarOpen }">
+      <div class="side-head">
+        <IconDisc />
+        <span>我的音乐</span>
+        <div class="side-head-actions">
+          <NButton
+            quaternary
+            size="tiny"
+            class="h-icon-btn"
+            title="回收站"
+            aria-label="回收站"
+            @click="openMusicTrash('tracks')"
+          >
+            <template #icon><TrashIcon /></template>
+          </NButton>
+          <NButton
+            quaternary
+            size="tiny"
+            class="side-upload h-icon-btn"
+            title="上传音乐"
+            aria-label="上传音乐"
+            @click="pickFiles"
+          >
+            <template #icon><IconUpload /></template>
+          </NButton>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button :class="{ active: view === 'public' }" @click="selectView('public')">
+          <IconGlobe />
+          <span>公开歌单</span>
+          <span class="count">{{ publicPlaylistTotal }}</span>
+        </button>
+        <button :class="{ active: view === 'all' }" @click="selectView('all')">
+          <IconListMusic />
+          <span>全部音乐</span>
+          <span class="count">{{ allCount }}</span>
+        </button>
+        <button :class="{ active: view === 'mine' }" @click="selectView('mine')">
+          <IconMusic />
+          <span>我的音乐</span>
+          <span class="count">{{ mineCount }}</span>
+        </button>
+        <button :class="{ active: view === 'favorites' }" @click="selectView('favorites')">
+          <IconHeart />
+          <span>我的收藏</span>
+          <span class="count">{{ favoriteCount }}</span>
+        </button>
+      </nav>
+
+      <div class="playlist-head">
+        <span>我的歌单</span>
+        <div class="playlist-head-actions">
+          <MultiSelectButton
+            :active="playlistSelecting"
+            size="tiny"
+            @toggle="togglePlaylistSelectMode"
+          />
+          <NButton
+            class="h-icon-btn"
+            quaternary
+            size="tiny"
+            title="新建歌单"
+            aria-label="新建歌单"
+            @click="openPlaylistDialog()"
+          >
+            <template #icon><IconPlus /></template>
+          </NButton>
+        </div>
+      </div>
+
+      <SelectionBar
+        v-if="selectedPlaylistCount > 0"
+        :count="selectedPlaylistCount"
+        :all-selected="allPlaylistsSelected"
+        class="playlist-selection"
+        @toggle-all="togglePlaylistSelectAll"
+        @clear="exitPlaylistSelectMode"
+      >
+        <NDropdown
+          trigger="click"
+          size="small"
+          :options="playlistBatchVisibilityOptions"
+          @select="batchPlaylistVisibility"
+        >
+          <NButton size="tiny">可见性</NButton>
+        </NDropdown>
+        <NButton size="tiny" type="error" ghost @click="batchDeletePlaylists">删除</NButton>
+      </SelectionBar>
+
+      <div class="playlists">
+        <div
+          v-for="playlist in playlists"
+          :key="playlist.id"
+          class="playlist"
+          :class="{
+            active: view === `playlist:${playlist.id}`,
+            selected: selectedPlaylistIds.has(playlist.id),
+            dragging: draggingPlaylistId === playlist.id,
+            'drop-target': dropPlaylistId === playlist.id && !dropPlaylistPosition,
+            'drop-before': dropPlaylistId === playlist.id && dropPlaylistPosition === 'before',
+            'drop-after': dropPlaylistId === playlist.id && dropPlaylistPosition === 'after',
+          }"
+          draggable="true"
+          @click="onPlaylistRowClick(playlist, $event)"
+          @dragstart="onPlaylistDragStart(playlist, $event)"
+          @dragend="resetDragState"
+          @dragover="onPlaylistDragOver(playlist, $event)"
+          @dragleave="onPlaylistDragLeave(playlist)"
+          @drop.stop.prevent="onPlaylistDrop(playlist)"
+        >
+          <SelectionCheck
+            v-if="playlistSelecting"
+            class="playlist-pick"
+            :checked="selectedPlaylistIds.has(playlist.id)"
+            :label="`选择歌单 ${playlist.name}`"
+            @pick="onPlaylistPick(playlist, $event)"
+          />
+          <span class="playlist-cover">
+            <img
+              v-if="playlist.coverUrl && !failedCovers[playlist.id]"
+              :src="musicCoverThumb(playlist.coverUrl)"
+              alt=""
+              loading="lazy"
+              @error="onCoverError(playlist.id)"
+            />
+            <IconMusic v-else class="playlist-icon" />
+          </span>
+          <span class="playlist-name">{{ playlist.name }}</span>
+          <span v-if="playlist.visibility === 'private'" class="playlist-visibility">私密</span>
+          <span class="count">{{ playlist.trackCount }}</span>
+          <NDropdown
+            trigger="click"
+            size="small"
+            placement="bottom-end"
+            :options="playlistMenuOptions()"
+            @select="(key) => onPlaylistMenu(playlist, key)"
+          >
+            <NButton
+              quaternary
+              size="tiny"
+              class="playlist-more h-icon-btn"
+              title="更多"
+              aria-label="更多"
+              @click.stop
+            >
+              <template #icon><IconEllipsis /></template>
+            </NButton>
+          </NDropdown>
+        </div>
+        <CatEmpty
+          v-if="playlists.length === 0"
+          size="xs"
+          text="还没有歌单"
+          hint="建一个歌单，把喜欢的歌收进来"
+        />
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <NButton
+          quaternary
+          size="small"
+          class="tool only-compact h-icon-btn"
+          title="音乐库"
+          aria-label="音乐库"
+          @click="sidebarOpen = !sidebarOpen"
+        >
+          <template #icon><IconPanelLeft /></template>
+        </NButton>
+        <div class="brand"><IconMusic /><span>音乐</span></div>
+
+        <div class="search-wrap">
+          <SearchInput
+            v-model="searchText"
+            :placeholder="searchPlaceholder"
+            :busy="loading"
+            @search="submitSearch"
+          />
+        </div>
+
+        <MultiSelectButton :active="trackSelecting" @toggle="toggleTrackSelectMode" />
+
+        <NButton
+          class="h-icon-btn"
+          :class="{ 'is-active': uploadVisibility === 'public' }"
+          quaternary
+          size="small"
+          :type="uploadVisibility === 'public' ? 'primary' : 'default'"
+          :title="uploadVisibility === 'public' ? '新上传歌曲：公开' : '新上传歌曲：私密'"
+          aria-label="切换上传可见性"
+          @click="uploadVisibility = uploadVisibility === 'public' ? 'private' : 'public'"
+        >
+          <template #icon>
+            <IconGlobe v-if="uploadVisibility === 'public'" />
+            <IconLock v-else />
+          </template>
+        </NButton>
+
+        <NButton
+          size="small"
+          type="primary"
+          class="upload-btn"
+          title="上传音乐"
+          aria-label="上传音乐"
+          :loading="uploadBusy"
+          @click="pickFiles"
+        >
+          <template #icon><IconUpload /></template>
+          <span v-if="!compact" class="upload-text">{{ uploadBusy ? '上传中…' : '上传' }}</span>
+        </NButton>
+      </header>
+
+      <div class="content">
+        <div v-if="view === 'favorites'" class="favorites-tabs">
+          <button
+            :class="{ active: favoritesTab === 'tracks' }"
+            @click="selectFavoritesTab('tracks')"
+          >
+            收藏歌曲
+            <span>{{ favoriteTotal }}</span>
+          </button>
+          <button
+            :class="{ active: favoritesTab === 'playlists' }"
+            @click="selectFavoritesTab('playlists')"
+          >
+            收藏歌单
+            <span>{{ favoritePlaylistTotal }}</span>
+          </button>
+        </div>
+
+        <section v-if="view === 'public'" class="library">
+          <div class="library-head">
+            <span>公开歌单</span>
+            <span class="library-count">{{ publicPlaylistTotal }} 个</span>
+          </div>
+
+          <ListSkeleton
+            v-if="loading && visiblePublicPlaylists.length === 0"
+            variant="list"
+            :count="6"
+          />
+          <CatEmpty
+            v-else-if="visiblePublicPlaylists.length === 0"
+            size="sm"
+            :text="search ? '没有匹配的公开歌单' : '还没有公开歌单'"
+            :hint="search ? '换个关键词试试' : '等朋友分享，或先看看全部音乐'"
+          />
+
+          <div v-else class="public-playlist-list">
+            <div
+              v-for="playlist in visiblePublicPlaylists"
+              :key="playlist.id"
+              class="public-playlist"
+              @click="openPublicPlaylist(playlist)"
+            >
+              <span class="public-playlist-icon">
+                <img
+                  v-if="playlist.coverUrl && !failedCovers[playlist.id]"
+                  :src="musicCoverThumb(playlist.coverUrl)"
+                  alt=""
+                  loading="lazy"
+                  @error="onCoverError(playlist.id)"
+                />
+                <HavenLogo v-else class="public-playlist-face" />
+              </span>
+              <span class="public-playlist-info">
+                <span class="public-playlist-name">
+                  <HighlightText :text="playlist.name" :query="search" />
+                </span>
+                <span class="public-playlist-meta">
+                  <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
+                  {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
+                </span>
+              </span>
+              <NButton
+                quaternary
+                size="tiny"
+                class="playlist-fav"
+                :class="{ on: playlist.favorite }"
+                :type="playlist.favorite ? 'primary' : 'default'"
+                :title="playlist.favorite ? '取消收藏' : '收藏歌单'"
+                aria-label="切换收藏"
+                @click.stop="togglePublicPlaylistFavorite(playlist)"
+              >
+                <IconHeart />
+                <span>{{ playlist.favoriteCount }}</span>
+              </NButton>
+              <NButton
+                text
+                size="tiny"
+                class="playlist-copy"
+                @click.stop="copyPublicPlaylist(playlist)"
+              >
+                复制
+              </NButton>
+            </div>
+          </div>
+
+          <Pager
+            v-if="publicPlaylistTotal > publicPlaylistPageSize"
+            :page="publicPlaylistPage"
+            :page-size="publicPlaylistPageSize"
+            :total="publicPlaylistTotal"
+            :sizes="[20, 50, 100]"
+            unit="个歌单"
+            @update:page="changePublicPlaylistPage"
+            @update:page-size="changePublicPlaylistPageSize"
+          />
+        </section>
+
+        <section v-else-if="view === 'favorites' && favoritesTab === 'playlists'" class="library">
+          <div class="library-head">
+            <span>收藏歌单</span>
+            <span class="library-count">{{ favoritePlaylistTotal }} 个</span>
+          </div>
+
+          <ListSkeleton
+            v-if="loading && favoritePlaylists.length === 0"
+            variant="list"
+            :count="6"
+          />
+          <CatEmpty
+            v-else-if="visibleFavoritePlaylists.length === 0"
+            size="sm"
+            :text="search ? '没有匹配的收藏歌单' : '还没有收藏的歌单'"
+            :hint="search ? '换个关键词试试' : '在公开歌单里点收藏，会出现在这里'"
+          />
+
+          <div v-else class="public-playlist-list">
+            <div
+              v-for="playlist in visibleFavoritePlaylists"
+              :key="playlist.id"
+              class="public-playlist"
+              @click="openPublicPlaylist(playlist)"
+            >
+              <span class="public-playlist-icon">
+                <img
+                  v-if="playlist.coverUrl && !failedCovers[playlist.id]"
+                  :src="musicCoverThumb(playlist.coverUrl)"
+                  alt=""
+                  loading="lazy"
+                  @error="onCoverError(playlist.id)"
+                />
+                <HavenLogo v-else class="public-playlist-face" />
+              </span>
+              <span class="public-playlist-info">
+                <span class="public-playlist-name">
+                  <HighlightText :text="playlist.name" :query="search" />
+                </span>
+                <span class="public-playlist-meta">
+                  <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
+                  {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
+                </span>
+              </span>
+              <NButton
+                quaternary
+                size="tiny"
+                class="playlist-fav on"
+                type="primary"
+                title="取消收藏"
+                aria-label="取消收藏"
+                @click.stop="togglePublicPlaylistFavorite(playlist)"
+              >
+                <IconHeart />
+                <span>{{ playlist.favoriteCount }}</span>
+              </NButton>
+              <NButton
+                text
+                size="tiny"
+                class="playlist-copy"
+                @click.stop="copyPublicPlaylist(playlist)"
+              >
+                复制
+              </NButton>
+            </div>
+          </div>
+        </section>
+
+        <section v-else class="library">
+          <div class="library-head">
+            <span v-if="currentPlaylistId && currentPlaylist" class="library-title">
+              {{ currentPlaylist.name }}
+              <NButton
+                text
+                size="tiny"
+                class="visibility-btn"
+                :type="currentPlaylist.visibility === 'public' ? 'primary' : 'default'"
+                :title="currentPlaylist.visibility === 'public' ? '设为私密' : '设为公开'"
+                @click.stop="toggleCurrentPlaylistVisibility"
+              >
+                {{ currentPlaylist.visibility === 'public' ? '公开' : '私密' }}
+              </NButton>
+            </span>
+            <span v-else-if="currentPublicPlaylistId && publicPlaylistDetail" class="library-title">
+              {{ publicPlaylistDetail.name }}
+              <span class="public-owner">by {{ publicPlaylistDetail.ownerName }}</span>
+              <NButton
+                text
+                size="tiny"
+                class="visibility-btn"
+                :class="{ on: publicPlaylistDetail.favorite }"
+                :type="publicPlaylistDetail.favorite ? 'primary' : 'default'"
+                @click.stop="togglePublicPlaylistFavorite(publicPlaylistDetail)"
+              >
+                <IconHeart />
+                {{ publicPlaylistDetail.favorite ? '已收藏' : '收藏' }}
+                {{ publicPlaylistDetail.favoriteCount }}
+              </NButton>
+              <NButton
+                text
+                size="tiny"
+                class="visibility-btn"
+                @click.stop="copyPublicPlaylist(publicPlaylistDetail)"
+              >
+                复制到我的歌单
+              </NButton>
+            </span>
+            <span v-else>
+              {{ view === 'mine' ? '我的音乐' : view === 'favorites' ? '我的收藏' : '全部音乐' }}
+              <span v-if="view === 'all'" class="library-subhint">含公开音乐</span>
+            </span>
+            <NSelect
+              v-model:value="sortKey"
+              size="small"
+              :options="SORT_OPTIONS"
+              :virtual-scroll="false"
+              class="sort-select"
+            />
+            <span class="library-count">
+              {{ serverManagedView ? libraryTotal : visibleTracks.length }} 首
+            </span>
+          </div>
+
+          <SelectionBar
+            v-if="selectedCount > 0"
+            :count="selectedCount"
+            unit="首"
+            :all-selected="allSelectedTracks"
+            class="batch-host"
+            @toggle-all="toggleSelectAllTracks"
+            @clear="exitTrackSelectMode"
+          >
+            <NButton size="tiny" @click="batchSetFavorite(!allSelectedFavorite)">
+              {{ allSelectedFavorite ? '取消收藏' : '收藏' }}
+            </NButton>
+            <NDropdown
+              trigger="click"
+              :options="trackBatchVisibilityOptions"
+              @select="batchSetVisibility"
+            >
+              <NButton size="tiny">可见性</NButton>
+            </NDropdown>
+            <NDropdown
+              trigger="click"
+              :options="addMenuOptions"
+              @select="(key) => onAddMenuSelect([...selectedTrackIds], key)"
+            >
+              <NButton size="tiny">添加</NButton>
+            </NDropdown>
+            <NDropdown
+              v-if="batchMoreOptions.length > 0"
+              trigger="click"
+              :options="batchMoreOptions"
+              @select="onBatchMoreSelect"
+            >
+              <NButton size="tiny">更多</NButton>
+            </NDropdown>
+          </SelectionBar>
+
+          <ListSkeleton v-if="loading && visibleTracks.length === 0" variant="list" :count="8" />
+          <CatEmpty
+            v-else-if="visibleTracks.length === 0"
+            :text="
+              search
+                ? '没有匹配的歌曲'
+                : currentPlaylistId
+                  ? '歌单还没有歌曲，去「全部音乐」里添加吧'
+                  : currentPublicPlaylistId
+                    ? '这个歌单暂时没有可显示的歌曲'
+                    : view === 'favorites'
+                      ? '还没有收藏的歌曲，点击歌曲旁的心形即可收藏'
+                      : view === 'mine'
+                        ? '还没有自己的音乐，上传一些吧'
+                        : '暂时没有可显示的音乐'
+            "
+            :hint="
+              search
+                ? '换个关键词试试'
+                : currentPlaylistId
+                  ? '歌单会按添加顺序排列'
+                  : currentPublicPlaylistId
+                    ? '等分享者添加歌曲'
+                    : view === 'favorites'
+                      ? '喜欢的歌会出现在这里'
+                      : view === 'mine'
+                        ? '支持常见音频格式，猫帮你整理'
+                        : '稍后再看看，或上传第一首'
+            "
+          />
+
+          <div v-else ref="trackListRef" class="track-list" @scroll.passive="onTrackScroll">
+            <div
+              class="track-spacer"
+              :style="{ height: `${visibleTracks.length * TRACK_ROW_HEIGHT}px` }"
+            >
+              <div
+                class="track-window"
+                :style="{ transform: `translateY(${trackWindow.start * TRACK_ROW_HEIGHT}px)` }"
+              >
+                <div
+                  v-for="track in trackWindow.items"
+                  :key="track.id"
+                  class="track"
+                  :class="{
+                    playing: current?.id === track.id,
+                    selected: selectedTrackIds.has(track.id),
+                    'drag-source':
+                      draggingTrackIds.length > 1 && draggingTrackIds.includes(track.id),
+                    'drop-before': dropTrackId === track.id && dropTrackPosition === 'before',
+                    'drop-after': dropTrackId === track.id && dropTrackPosition === 'after',
+                  }"
+                  :draggable="!currentPublicPlaylistId"
+                  @click="onTrackRowClick(track, $event)"
+                  @dragstart="onTrackDragStart(track, $event)"
+                  @dragend="resetDragState"
+                  @dragover="onTrackDragOver(track, $event)"
+                  @dragleave="onTrackDragLeave(track)"
+                  @drop.stop.prevent="onTrackDrop(track)"
+                >
+                  <SelectionCheck
+                    v-if="trackSelecting"
+                    class="track-pick"
+                    :checked="selectedTrackIds.has(track.id)"
+                    :label="`选择歌曲 ${track.title}`"
+                    @pick="onTrackPick(track, $event)"
+                  />
+                  <div class="track-cover" :class="{ current: current?.id === track.id }">
+                    <img
+                      v-if="track.coverUrl"
+                      :src="musicCoverThumb(track.coverUrl)"
+                      :alt="track.title"
+                      loading="lazy"
+                    />
+                    <IconMusic v-else />
+                    <span v-if="current?.id === track.id" class="track-cover-state">
+                      <IconPause v-if="playing" />
+                      <IconPlay v-else />
+                    </span>
+                  </div>
+                  <div class="track-info">
+                    <span class="track-title">
+                      <HighlightText :text="track.title" :query="search" />
+                    </span>
+                    <span class="track-sub">
+                      <span class="track-artist">
+                        <HighlightText :text="trackSubtitle(track)" :query="search" />
+                      </span>
+                    </span>
+                  </div>
+                  <span v-if="track.visibility === 'private'" class="track-visibility">私密</span>
+                  <div class="track-actions" @click.stop>
+                    <NButton
+                      v-if="view !== 'favorites'"
+                      class="h-icon-btn favorite-heart"
+                      :class="{ 'is-active': track.favorite }"
+                      quaternary
+                      size="tiny"
+                      :type="track.favorite ? 'primary' : 'default'"
+                      :title="track.favorite ? '取消收藏' : '收藏'"
+                      aria-label="切换收藏"
+                      @click="toggleFavorite(track)"
+                    >
+                      <template #icon><IconHeart /></template>
+                    </NButton>
+                    <NDropdown
+                      trigger="click"
+                      placement="bottom-end"
+                      :options="addMenuOptions"
+                      @select="(key) => onAddMenuSelect([track.id], key)"
+                    >
+                      <NButton
+                        class="h-icon-btn"
+                        quaternary
+                        size="tiny"
+                        title="添加"
+                        aria-label="添加"
+                      >
+                        <template #icon><IconPlus /></template>
+                      </NButton>
+                    </NDropdown>
+                    <NDropdown
+                      trigger="click"
+                      placement="bottom-end"
+                      :options="trackMenuOptions(track)"
+                      @select="(key) => onTrackMenuSelect(track, String(key))"
+                    >
+                      <NButton
+                        class="h-icon-btn"
+                        quaternary
+                        size="tiny"
+                        title="更多操作"
+                        aria-label="更多操作"
+                      >
+                        <template #icon><IconEllipsis /></template>
+                      </NButton>
+                    </NDropdown>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <Pager
+              v-if="paginatedView && libraryTotal > libraryPageSize"
+              :page="libraryPage"
+              :page-size="libraryPageSize"
+              :total="libraryTotal"
+              :sizes="[50, 100, 200]"
+              unit="首"
+              @update:page="changeLibraryPage"
+              @update:page-size="changeLibraryPageSize"
+            />
+          </div>
+        </section>
+      </div>
+
+      <PlayerBar
+        :track="current"
+        :playing="displayPlaying"
+        :current-time="currentTime"
+        :duration="duration"
+        :expanded="panelOpen"
+        :is-active-device="hasLocalPlayback"
+        :remote-device="activeDeviceName"
+        :remote-playing="remotePlaying"
+        :remote-controlling-name="isRemoteControlling ? remoteTargetName : ''"
+        @expand="togglePanel"
+        @toggle="togglePlay"
+        @next="step(1)"
+      />
+    </main>
+
+    <Transition name="panel">
+      <PlayerPanel
+        v-if="panelOpen"
+        :track="current"
+        :playing="displayPlaying"
+        :client-id="deviceId"
+        :current-time="currentTime"
+        :duration="duration"
+        :volume="remoteVolume"
+        :mode="playMode"
+        :lyrics="lyricsLines"
+        :queue="queue"
+        :can-edit="current ? canEditTrack(current) : false"
+        :can-delete="current ? canDeleteTrack(current) : false"
+        :in-playlist="inPlaylist"
+        :is-active-device="hasLocalPlayback"
+        :remote-device="activeDeviceName"
+        :remote-playing="remotePlaying"
+        :remote-controlling-name="isRemoteControlling ? remoteTargetName : ''"
+        :remote-target-id="remoteTargetId"
+        :remote-target-volume="remoteTargetVolume"
+        :devices="devices"
+        :self-device-id="deviceId"
+        :active-device-id="activeDeviceId"
+        @close="closePlayerPanel"
+        @toggle="togglePlay"
+        @previous="previous"
+        @next="step(1)"
+        @seek="seek"
+        @update:volume="onVolumeChange"
+        @cycle-mode="cyclePlayMode"
+        @favorite="current && toggleFavorite(current)"
+        @add-playlist="current && openAddToPlaylist(current)"
+        @edit="openEdit"
+        @remove-from-playlist="current && removeFromCurrentPlaylist(current)"
+        @delete="current && deleteTrack(current)"
+        @takeover="takeOver"
+        @play-queue="playQueueTrack"
+        @remove-queue="removeQueueTrack"
+        @clear-queue="clearQueue"
+        @select-device="selectRemoteTarget"
+        @exit-remote="exitRemoteControl"
+      />
+    </Transition>
+
+    <audio
+      ref="audio"
+      :src="current?.streamUrl || undefined"
+      preload="metadata"
+      @timeupdate="onTimeUpdate"
+      @loadedmetadata="onLoadedMetadata"
+      @play="onPlay"
+      @pause="onPause"
+      @ended="onEnded"
+    />
+
+    <input ref="fileInput" type="file" accept="audio/*" multiple hidden @change="onFileChange" />
+
+    <TrackEditModal v-model:show="editOpen" :track="editTrack" @saved="onEditSaved" />
+
+    <FormDialog v-model:show="propertyOpen" title="歌曲属性" width="sm" mask-closable close-on-esc>
+      <div v-if="propertyTrack" class="property-card">
+        <div class="property-hero">
+          <div
+            class="property-cover"
+            :class="{ clickable: propertyTrack.coverUrl }"
+            :title="propertyTrack.coverUrl ? '预览封面原图' : undefined"
+            @click="openCoverPreview(propertyTrack)"
+          >
+            <img
+              v-if="propertyTrack.coverUrl"
+              :src="musicCoverThumb(propertyTrack.coverUrl)"
+              alt=""
+            />
+            <IconMusic v-else />
+          </div>
+          <div class="property-heading">
+            <span class="property-title">{{ propertyTrack.title }}</span>
+            <span class="property-artist">{{ propertyTrack.artist || '未知歌手' }}</span>
+          </div>
+        </div>
+        <dl class="property-list">
+          <div v-for="row in propertyRows" :key="row.label" class="property-row">
+            <dt>{{ row.label }}</dt>
+            <dd>{{ row.value }}</dd>
+          </div>
+        </dl>
+      </div>
+    </FormDialog>
+
+    <ImageViewer
+      v-if="coverPreviewOpen"
+      :images="coverPreviewImages"
+      :start="0"
+      @close="coverPreviewOpen = false"
+    />
+
+    <FormDialog
+      :show="playlistDialog"
+      :title="editingPlaylist ? '编辑歌单' : '新建歌单'"
+      width="sm"
+      @mask-click="confirmPlaylistMask"
+      @esc="closePlaylistNow"
+      @update:show="(value) => !value && closePlaylistNow()"
+    >
+      <NForm label-placement="top" size="small">
+        <FormField label="歌单名称" required>
+          <NInput
+            v-model:value="playlistName"
+            placeholder="歌单名称"
+            @keydown.enter="savePlaylist"
+          />
+        </FormField>
+        <FormField label="可见性">
+          <NSelect
+            v-model:value="playlistVisibility"
+            :options="playlistVisibilityOptions"
+            :virtual-scroll="false"
+            placeholder="可见性"
+          />
+        </FormField>
+      </NForm>
+      <template #footer>
+        <FormActions
+          :submit-text="editingPlaylist ? '保存' : '创建'"
+          :loading="playlistSaving"
+          @cancel="closePlaylistNow()"
+          @submit="savePlaylist"
+        />
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="addDialog"
+      :title="addTrackIds.length > 1 ? `加入歌单（${addTrackIds.length} 首）` : '加入歌单'"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <div class="playlist-options">
+        <button
+          v-for="playlist in playlists"
+          :key="playlist.id"
+          class="playlist-option"
+          @click="addToPlaylist(playlist)"
+        >
+          <IconListMusic />
+          <span>{{ playlist.name }}</span>
+          <span class="count">{{ playlist.trackCount }}</span>
+        </button>
+        <CatEmpty
+          v-if="playlists.length === 0"
+          size="xs"
+          text="还没有歌单，先建一个"
+          hint="建好歌单后，把喜欢的歌曲放进去"
+        />
+      </div>
+      <template #footer>
+        <div class="dialog-actions">
+          <NButton
+            size="small"
+            @click="
+              addDialog = false;
+              openPlaylistDialog();
+            "
+            >新建歌单</NButton
+          >
+        </div>
+      </template>
+    </FormDialog>
+
+    <ShareDialog
+      v-if="sharePlaylist"
+      v-model:show="shareOpen"
+      kind="playlist"
+      :target="sharePlaylist.id"
+      :title="sharePlaylist.name"
+      allow-private-tracks
+    />
+
+    <TrashDialog
+      v-model:show="trashOpen"
+      :title="trashTab === 'tracks' ? '音乐回收站 · 歌曲' : '音乐回收站 · 歌单'"
+      :items="trashItems"
+      :loading="trashLoading"
+      :total="trashTotal"
+      :page="trashPage"
+      :page-size="trashPageSize"
+      :unit="trashTab === 'tracks' ? '首' : '个'"
+      empty-text="回收站是空的"
+      empty-hint="删除的歌曲或歌单会先来到这里"
+      @restore="restoreMusicTrash"
+      @purge="purgeMusicTrash"
+      @empty="emptyMusicTrash"
+      @update:page="changeMusicTrashPage"
+      @update:page-size="changeMusicTrashPageSize"
+    >
+      <template #tabs>
+        <div class="trash-tabs">
+          <button :class="{ active: trashTab === 'tracks' }" @click="selectMusicTrashTab('tracks')">
+            歌曲
+          </button>
+          <button
+            :class="{ active: trashTab === 'playlists' }"
+            @click="selectMusicTrashTab('playlists')"
+          >
+            歌单
+          </button>
+        </div>
+      </template>
+    </TrashDialog>
+  </div>
+</template>
+
+<style scoped>
+.music-app {
+  --player-bar: 3.5rem;
+
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--h-surface);
+}
+
+.sidebar {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  width: 15rem;
+  min-height: 0;
+  background: var(--h-surface);
+  border-right: 1px solid var(--h-border);
+}
+
+.side-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  height: 2.5rem;
+  padding: 0 0.5rem 0 0.75rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-dim);
+  letter-spacing: 0.08em;
+}
+
+.side-head > svg {
+  color: var(--h-primary);
+}
+
+.side-head-actions {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+  margin-left: auto;
+}
+
+.side-upload {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.3125rem;
+}
+
+.side-upload:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+  padding: 0 0.375rem;
+}
+
+.nav button {
+  display: flex;
+  gap: 0.4375rem;
+  align-items: center;
+  height: 1.875rem;
+  padding: 0 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.4375rem;
+}
+
+.nav button:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.nav button.active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+}
+
+.nav button svg {
+  color: var(--h-primary);
+}
+
+.nav .count {
+  margin-left: auto;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.playlist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0.75rem 0.25rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  letter-spacing: 0.08em;
+}
+
+.playlist-head-actions {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+}
+
+.playlist-head button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.playlist-head button:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.playlists {
+  flex: 1;
+  min-height: 0;
+  padding: 0 0.375rem 0.5rem;
+  overflow-y: auto;
+}
+
+.playlist {
+  position: relative;
+  display: flex;
+  gap: 0.3125rem;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.375rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  border-radius: 0.4375rem;
+}
+
+.playlist:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.playlist.active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+}
+
+.playlist.selected {
+  color: var(--h-text-strong);
+  background: color-mix(in oklab, var(--h-primary) 12%, transparent);
+}
+
+.playlist-cover {
+  position: relative;
+}
+
+.playlist-icon {
+  flex-shrink: 0;
+  color: var(--h-primary);
+}
+
+.playlist-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.playlist-visibility {
+  flex: none;
+  padding: 0.0625rem 0.25rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+.playlist-visibility.public {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.playlist-more {
+  display: none;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.playlist:hover .playlist-more,
+.playlist.selected .playlist-more {
+  display: flex;
+}
+
+.playlist-more:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.playlist-selection {
+  flex-shrink: 0;
+  margin: 0 0.5rem 0.375rem;
+}
+
+.playlist .count {
+  font-size: 0.625rem;
+  opacity: 0.8;
+}
+
+.side-empty {
+  padding: 0.5rem 0.75rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+}
+
+.main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.topbar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  align-items: center;
+  height: 3rem;
+  padding: 0 0.75rem;
+  border-bottom: 1px solid var(--h-border);
+}
+
+.brand {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.brand svg {
+  color: var(--h-primary);
+}
+
+.search-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.search {
+  display: flex;
+  flex: 1;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 0;
+  height: 2rem;
+  padding: 0 0.625rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.search-icon {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+  color: var(--h-text-dim);
+}
+
+.search input {
+  width: 100%;
+  min-width: 0;
+  font-size: 0.8125rem;
+  color: var(--h-text);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.search input::placeholder {
+  color: var(--h-text-dim);
+}
+
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.clear {
+  display: flex;
+  padding: 0;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.upload-btn {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.25rem;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--h-on-primary);
+  cursor: pointer;
+  background: var(--h-primary);
+  border: 0;
+  border-radius: 0.5rem;
+}
+
+.upload-visibility {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+@media (hover: hover) {
+  .upload-visibility:hover:not(.public) {
+    color: var(--h-text-strong);
+    border-color: var(--h-border-strong);
+    background: var(--h-hover);
+  }
+}
+
+.upload-visibility.public {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+  background: var(--h-primary-soft);
+}
+
+.upload-btn:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.tool {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0.75rem;
+  overflow: hidden;
+}
+
+.library {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.favorites-tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  padding: 0 0.25rem 0.625rem;
+}
+
+.favorites-tabs button {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  height: 1.875rem;
+  padding: 0 0.75rem;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+.favorites-tabs button:hover {
+  color: var(--h-text-strong);
+  border-color: var(--h-primary-border);
+}
+
+.favorites-tabs button.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.favorites-tabs button span {
+  font-size: 0.625rem;
+  opacity: 0.8;
+}
+
+.trash-tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+}
+
+.trash-tabs button {
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+.trash-tabs button.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+/* ------------------------------- 列表 ------------------------------- */
+.library-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 0.25rem 0.375rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+}
+
+.library-count {
+  padding-left: 0.5rem;
+  font-size: 0.625rem;
+}
+
+.library-subhint {
+  margin-left: 0.375rem;
+  font-size: 0.625rem;
+  font-weight: 400;
+  color: var(--h-text-dim);
+  opacity: 0.8;
+}
+
+.library-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 0;
+  color: var(--h-text);
+}
+
+.public-owner {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.visibility-btn {
+  display: inline-flex;
+  gap: 0.1875rem;
+  align-items: center;
+  height: 1.375rem;
+  padding: 0 0.375rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+@media (hover: hover) {
+  .visibility-btn:hover:not(.public):not(.on) {
+    color: var(--h-text-strong);
+    border-color: var(--h-border-strong);
+    background: var(--h-hover);
+  }
+}
+
+.visibility-btn.public {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+  background: var(--h-primary-soft);
+}
+
+.visibility-btn.on {
+  color: var(--h-danger);
+  border-color: var(--h-danger-border);
+  background: var(--h-danger-soft);
+}
+
+@media (hover: hover) {
+  .visibility-btn.on:hover {
+    background: color-mix(in oklab, var(--h-danger) 20%, transparent);
+  }
+}
+
+.visibility-btn.on :deep(svg path) {
+  fill: currentColor;
+}
+
+.public-playlist-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.public-playlist {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  min-height: 3rem;
+  padding: 0.375rem 0.5rem;
+  cursor: pointer;
+  border-radius: 0.5rem;
+}
+
+.public-playlist:hover {
+  background: var(--h-hover);
+}
+
+.public-playlist-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  color: var(--h-primary);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.public-playlist-face {
+  width: 1.75rem;
+  height: auto;
+}
+
+.public-playlist-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.0625rem;
+  min-width: 0;
+}
+
+.public-playlist-name {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.public-playlist-meta {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.playlist-fav,
+.playlist-copy {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.1875rem;
+  align-items: center;
+  height: 1.625rem;
+  padding: 0 0.4375rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+@media (hover: hover) {
+  .playlist-fav:hover:not(.on) {
+    color: var(--h-danger);
+    border-color: var(--h-danger-border);
+  }
+}
+
+.playlist-fav.on {
+  color: var(--h-danger);
+  border-color: var(--h-danger-border);
+  background: var(--h-danger-soft);
+}
+
+@media (hover: hover) {
+  .playlist-fav.on:hover {
+    background: color-mix(in oklab, var(--h-danger) 20%, transparent);
+  }
+}
+
+.playlist-fav.on :deep(svg path) {
+  fill: currentColor;
+}
+
+.playlist-copy:hover {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+}
+
+.track-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.track-spacer {
+  position: relative;
+  width: 100%;
+}
+
+.track-window {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  will-change: transform;
+}
+
+.track {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  height: 3rem;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  cursor: pointer;
+  border-radius: 0.4375rem;
+}
+
+.track:hover {
+  background: var(--h-hover);
+}
+
+.track.playing {
+  background: var(--h-primary-soft);
+}
+
+.track-cover {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.125rem;
+  height: 2.125rem;
+  overflow: hidden;
+  font-size: 0.875rem;
+  color: var(--h-primary);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.track-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.track-cover-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.875rem;
+  color: #fff;
+  pointer-events: none;
+  background: color-mix(in oklab, #000 48%, transparent);
+}
+
+.track-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.0625rem;
+  min-width: 0;
+}
+
+.track-title {
+  overflow: hidden;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.track.playing .track-title {
+  font-weight: 600;
+  color: var(--h-primary);
+}
+
+.track-sub {
+  display: flex;
+  gap: 0.3125rem;
+  align-items: center;
+  min-width: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.track-artist {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.track-visibility {
+  flex: none;
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+.track-visibility.public {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.track-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.125rem;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.track-actions :deep(.favorite-heart.is-active) {
+  color: var(--h-danger) !important;
+  background-color: color-mix(in oklab, var(--h-danger) 12%, transparent) !important;
+}
+
+.track-actions :deep(.favorite-heart.is-active svg path) {
+  fill: currentColor;
+}
+
+.act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 0.8125rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.act:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.act.on {
+  color: var(--h-danger);
+}
+
+.act.danger:hover {
+  color: var(--h-danger);
+  background: color-mix(in oklab, var(--h-danger) 14%, transparent);
+}
+
+.hint {
+  padding: 1.5rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+/* ------------------------------- 弹窗 ------------------------------- */
+.dialog-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
+.property-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.property-hero {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.property-cover {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 4.5rem;
+  height: 4.5rem;
+  overflow: hidden;
+  font-size: 1.5rem;
+  color: var(--h-primary);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.625rem;
+}
+
+.property-cover.clickable {
+  cursor: zoom-in;
+  transition:
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.property-cover.clickable:hover {
+  border-color: var(--h-primary-border);
+  box-shadow: 0 0 0 2px var(--h-primary-soft);
+}
+
+.property-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.property-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.property-title {
+  overflow: hidden;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.property-artist {
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+}
+
+.property-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+}
+
+.property-row {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.4375rem 0.625rem;
+  font-size: 0.75rem;
+  border-radius: 0.375rem;
+}
+
+.property-row:nth-child(odd) {
+  background: var(--h-surface-2);
+}
+
+.property-row dt {
+  color: var(--h-text-dim);
+}
+
+.property-row dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--h-text);
+  word-break: break-all;
+}
+
+.playlist-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.playlist-option {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.playlist-option:hover {
+  background: var(--h-hover);
+}
+
+.playlist-option .count {
+  margin-left: auto;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+/* ------------------------------- 展开动画 ------------------------------- */
+.panel-enter-active,
+.panel-leave-active {
+  transition:
+    transform 0.24s cubic-bezier(0.2, 0.9, 0.2, 1),
+    opacity 0.18s ease;
+}
+
+.panel-enter-from,
+.panel-leave-to {
+  opacity: 0;
+  transform: translateY(100%);
+}
+
+/* ------------------------------- 紧凑布局 ------------------------------- */
+.only-compact {
+  display: none;
+}
+
+.music-app.compact .only-compact {
+  display: flex;
+}
+
+.music-app.compact .upload-text {
+  display: none;
+}
+
+.music-app.compact .upload-btn {
+  justify-content: center;
+  width: 2rem;
+  padding: 0;
+}
+
+.music-app.compact .brand span {
+  display: none;
+}
+
+.music-app.compact .sidebar {
+  position: absolute;
+  top: 0;
+  bottom: var(--player-bar);
+  left: 0;
+  z-index: 20;
+  width: min(82%, 18rem);
+  transform: translateX(-100%);
+  transition: transform 0.2s ease;
+}
+
+.music-app.compact .sidebar.open {
+  transform: none;
+}
+
+.music-app.compact .backdrop {
+  position: absolute;
+  inset: 0 0 var(--player-bar) 0;
+  z-index: 15;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.music-app.compact .track-album {
+  display: none;
+}
+
+.music-app.compact .track-index {
+  display: none;
+}
+
+.music-app.compact .track-actions {
+  width: auto;
+}
+
+@media (hover: none) {
+  .track-actions {
+    pointer-events: auto;
+    opacity: 1;
+  }
+
+  .playlist-more {
+    display: flex;
+  }
+}
+.search-go {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.search-go:hover {
+  background: var(--h-hover);
+}
+
+.sort-select {
+  width: 7.5rem;
+  margin-left: auto;
+}
+
+.batch-host {
+  margin-bottom: 0.5rem;
+}
+
+.playlist {
+  position: relative;
+  height: 2.25rem;
+}
+
+.playlist-cover {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  overflow: hidden;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.playlist-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.playlist-cover .playlist-icon {
+  font-size: 0.75rem;
+}
+
+.playlist.dragging {
+  opacity: 0.4;
+}
+
+.playlist.drop-before::before,
+.playlist.drop-after::after {
+  position: absolute;
+  right: 0.375rem;
+  left: 0.375rem;
+  height: 2px;
+  background: var(--h-primary);
+  border-radius: 999rem;
+  content: '';
+}
+
+.playlist.drop-before::before {
+  top: -1px;
+}
+
+.playlist.drop-after::after {
+  bottom: -1px;
+}
+
+.playlist.drop-target {
+  background: var(--h-primary-soft);
+  box-shadow: inset 0 0 0 1px var(--h-primary-border);
+}
+
+.track {
+  position: relative;
+}
+
+.track.selected {
+  background: var(--h-primary-soft);
+}
+
+.track.drag-source {
+  opacity: 0.4;
+}
+
+.track.drop-before::before,
+.track.drop-after::after {
+  position: absolute;
+  right: 0.375rem;
+  left: 0.375rem;
+  height: 2px;
+  background: var(--h-primary);
+  border-radius: 999rem;
+  content: '';
+}
+
+.track.drop-before::before {
+  top: -1px;
+}
+
+.track.drop-after::after {
+  bottom: -1px;
+}
+
+.public-playlist-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 0.375rem;
+}
+</style>

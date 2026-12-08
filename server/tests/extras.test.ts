@@ -1,0 +1,483 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { Express } from 'express';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const PASSWORD = 'extras-pass-123';
+const PEER_PASSWORD = 'extras-peer-123';
+let app: Express;
+let dataDir: string;
+let agent: ReturnType<typeof request.agent>;
+let peerAgent: ReturnType<typeof request.agent>;
+let adminId = '';
+
+function libraryFile(hash: string): string {
+  return join(
+    dataDir,
+    '.h_config',
+    'library',
+    hash.slice(0, 2),
+    hash.slice(2, 4),
+    hash.slice(4, 6),
+    hash,
+  );
+}
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+beforeAll(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'haven-extras-'));
+
+  process.env.NODE_ENV = 'test';
+  process.env.HAVEN_DATA_DIR = dataDir;
+  process.env.HAVEN_ADMIN_PASSWORD = PASSWORD;
+  process.env.LOG_LEVEL = 'silent';
+
+  const { createApp } = await import('../src/app.js');
+  app = await createApp();
+
+  const { userRepo } = await import('../src/db/repos/user.repo.js');
+  const { hashPassword } = await import('../src/auth/password.js');
+  const { ulid } = await import('../src/utils/id.js');
+
+  agent = request.agent(app);
+  await agent.post('/api/auth/login').send({ username: 'admin', password: PASSWORD });
+  adminId = userRepo.findByUsername('admin')?.id ?? '';
+
+  userRepo.create({
+    id: ulid(),
+    username: 'peer2',
+    displayName: '隔离用户',
+    passwordHash: await hashPassword(PEER_PASSWORD),
+    role: 'member',
+  });
+
+  peerAgent = request.agent(app);
+  await peerAgent.post('/api/auth/login').send({ username: 'peer2', password: PEER_PASSWORD });
+});
+
+afterAll(async () => {
+  const { closeDatabase } = await import('../src/db/client.js');
+  closeDatabase();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe('待办', () => {
+  it('创建待办、完成、编辑、删除', async () => {
+    const created = await agent
+      .post('/api/reminders')
+      .send({ title: '写测试', note: '备注', dueAt: Date.now() + 3_600_000 });
+
+    expect(created.status).toBe(201);
+    expect(created.body.doneAt).toBeNull();
+    expect(created.body).not.toHaveProperty('kind');
+    const id = created.body.id as string;
+
+    const toggled = await agent.post(`/api/reminders/${id}/toggle`);
+    expect(toggled.status).toBe(200);
+    expect(toggled.body.doneAt).toBeTypeOf('number');
+
+    const edited = await agent
+      .patch(`/api/reminders/${id}`)
+      .send({ title: '写更多测试', pinned: true, note: '' });
+
+    expect(edited.status).toBe(200);
+    expect(edited.body.title).toBe('写更多测试');
+    expect(edited.body.pinned).toBe(true);
+
+    const pendingList = await agent.get('/api/reminders?scope=pending');
+    expect(pendingList.body.items).toHaveLength(0);
+
+    const doneList = await agent.get('/api/reminders?scope=done');
+    expect(doneList.body.items).toHaveLength(1);
+
+    await agent.delete(`/api/reminders/${id}`).expect(204);
+    expect((await agent.get('/api/reminders?scope=pending')).body.items).toHaveLength(0);
+    expect((await agent.get('/api/reminders?scope=done')).body.items).toHaveLength(0);
+  });
+
+  it('没有时间的待办也可以创建和完成', async () => {
+    const created = await agent.post('/api/reminders').send({ title: '没有时间' });
+    expect(created.status).toBe(201);
+    expect(created.body.dueAt).toBeNull();
+
+    const done = await agent.post(`/api/reminders/${created.body.id}/toggle`);
+    expect(done.status).toBe(200);
+    expect(done.body.doneAt).toBeTypeOf('number');
+
+    await agent.delete(`/api/reminders/${created.body.id}`).expect(204);
+  });
+
+  it('到点会写入通知，重复调度不会重复发送', async () => {
+    const created = await agent
+      .post('/api/reminders')
+      .send({ title: '到点提醒', dueAt: Date.now() - 1000 });
+
+    const { processDueReminders } = await import('../src/modules/reminders/scheduler.js');
+    expect(processDueReminders()).toBeGreaterThanOrEqual(1);
+    expect(processDueReminders()).toBe(0);
+
+    const notices = await agent.get('/api/notifications');
+    const reminder = notices.body.items.find(
+      (item: { kind: string; refId: string }) =>
+        item.kind === 'reminder' && item.refId === created.body.id,
+    );
+    expect(reminder).toBeTruthy();
+    expect(reminder.title).toBe('到点提醒');
+
+    await agent.delete(`/api/reminders/${created.body.id}`).expect(204);
+    await agent.delete('/api/notifications').expect(204);
+  });
+
+  it('不同用户的提醒互相隔离', async () => {
+    const list = await peerAgent.get('/api/reminders?scope=pending');
+    expect(list.body.items).toHaveLength(0);
+    expect((await peerAgent.get('/api/reminders?scope=done')).body.items).toHaveLength(0);
+
+    const created = await agent
+      .post('/api/reminders')
+      .send({ title: '隔离测试', dueAt: Date.now() + 86_400_000 });
+    await peerAgent.delete(`/api/reminders/${created.body.id}`).expect(404);
+    await agent.delete(`/api/reminders/${created.body.id}`).expect(204);
+  });
+
+  it('未完成按置顶、截止时间排序并支持游标分页', async () => {
+    const base = Date.now() + 60_000;
+    const dueLater = await agent
+      .post('/api/reminders')
+      .send({ title: '分页-稍后', dueAt: base + 2000 });
+    const pinnedSoon = await agent
+      .post('/api/reminders')
+      .send({ title: '分页-置顶', dueAt: base + 1000, pinned: true });
+    const noDue = await agent.post('/api/reminders').send({ title: '分页-无时间' });
+    const dueLatest = await agent
+      .post('/api/reminders')
+      .send({ title: '分页-最晚', dueAt: base + 3000 });
+
+    const first = await agent.get('/api/reminders?scope=pending&limit=2');
+    expect(first.status).toBe(200);
+    expect(first.body.items.map((item: { title: string }) => item.title)).toEqual([
+      '分页-置顶',
+      '分页-稍后',
+    ]);
+    expect(first.body.nextCursor).toBeTypeOf('string');
+
+    const second = await agent
+      .get('/api/reminders')
+      .query({ scope: 'pending', limit: 2, cursor: first.body.nextCursor });
+    expect(second.body.items.map((item: { title: string }) => item.title)).toEqual([
+      '分页-最晚',
+      '分页-无时间',
+    ]);
+    expect(second.body.nextCursor).toBeNull();
+
+    const summary = await agent.get('/api/reminders/summary');
+    expect(summary.body.pending).toBeGreaterThanOrEqual(4);
+
+    for (const item of [dueLater, pinnedSoon, noDue, dueLatest]) {
+      await agent.delete(`/api/reminders/${item.body.id}`).expect(204);
+    }
+  });
+
+  it('批量完成、恢复和删除最多 200 条', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const created = await agent
+        .post('/api/reminders')
+        .send({ title: `批量待办 ${i}`, dueAt: Date.now() + 60_000 + i });
+      ids.push(created.body.id as string);
+    }
+
+    const completed = await agent
+      .post('/api/reminders/batch')
+      .send({ action: 'complete', ids: ids.slice(0, 2) });
+    expect(completed.status).toBe(200);
+    expect(completed.body.affected).toBe(2);
+
+    const done = await agent.get('/api/reminders?scope=done');
+    expect(done.body.items.map((item: { id: string }) => item.id)).toEqual(
+      expect.arrayContaining(ids.slice(0, 2)),
+    );
+
+    const restored = await agent
+      .post('/api/reminders/batch')
+      .send({ action: 'uncomplete', ids: ids.slice(0, 2) });
+    expect(restored.body.affected).toBe(2);
+
+    const removed = await agent.post('/api/reminders/batch').send({ action: 'delete', ids });
+    expect(removed.body.affected).toBe(3);
+
+    const summary = await agent.get('/api/reminders/summary');
+    expect(summary.body.pending).toBe(0);
+    expect(summary.body.done).toBe(0);
+  });
+
+  it('可以一键清空已完成待办', async () => {
+    for (let i = 0; i < 2; i += 1) {
+      const created = await agent.post('/api/reminders').send({ title: `清空已完成 ${i}` });
+      await agent.post(`/api/reminders/${created.body.id}/toggle`).expect(200);
+    }
+
+    const cleared = await agent.delete('/api/reminders/completed');
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.removed).toBe(2);
+
+    const summary = await agent.get('/api/reminders/summary');
+    expect(summary.body.done).toBe(0);
+  });
+});
+
+describe('图床', () => {
+  it('上传、公开直链、列表、删除', async () => {
+    const upload = await agent
+      .post('/api/images/upload')
+      .field('title', '测试图')
+      .attach('file', PNG, { filename: 'pixel.png', contentType: 'image/png' });
+
+    expect(upload.status).toBe(201);
+    expect(upload.body.width).toBe(1);
+    expect(upload.body.url).toBe(`/i/${upload.body.id}`);
+    expect(upload.body.markdown).toContain(`/i/${upload.body.id}`);
+
+    // 图床文件进入文件库三级哈希路径
+    const { imageRepo } = await import('../src/db/repos/image.repo.js');
+    const row = imageRepo.findOwned(adminId, upload.body.id);
+    expect(row?.path).toMatch(/^[a-f0-9]{64}$/);
+    expect(existsSync(libraryFile(row?.path ?? ''))).toBe(true);
+
+    // 公开直链不需要登录
+    const file = await request(app).get(upload.body.url);
+    expect(file.status).toBe(200);
+    expect(file.headers['content-type']).toContain('image/png');
+    expect(file.headers['cache-control']).toContain('immutable');
+
+    const list = await agent.get('/api/images');
+    expect(list.body.items).toHaveLength(1);
+    expect(list.body.total).toBe(1);
+    expect(list.body.page).toBe(1);
+    expect(list.body.pageSize).toBe(60);
+
+    const thumb = await agent.get(`/api/images/thumb/${upload.body.id}`);
+    expect(thumb.status).toBe(200);
+    expect(thumb.headers['content-type']).toContain('image/webp');
+    await peerAgent.get(`/api/images/thumb/${upload.body.id}`).expect(404);
+
+    const publicThumb = await request(app).get(`/i/${upload.body.id}/thumb`);
+    expect(publicThumb.status).toBe(200);
+    expect(publicThumb.headers['content-type']).toContain('image/webp');
+
+    await agent.get('/api/images').query({ pageSize: 201 }).expect(400);
+
+    const duplicate = await agent
+      .post('/api/images/upload')
+      .field('title', '重复图片')
+      .attach('file', PNG, { filename: 'pixel-copy.png', contentType: 'image/png' });
+    expect(duplicate.status).toBe(201);
+    expect(duplicate.body.duplicate).toBe(true);
+    expect(duplicate.body.id).toBe(upload.body.id);
+
+    expect((await peerAgent.get('/api/images')).body.items).toHaveLength(0);
+    const peerUpload = await peerAgent
+      .post('/api/images/upload')
+      .field('title', '好友图片')
+      .attach('file', PNG, { filename: 'peer-pixel.png', contentType: 'image/png' });
+    expect(peerUpload.status).toBe(201);
+    expect(peerUpload.body.duplicate).toBe(false);
+    expect(peerUpload.body.id).not.toBe(upload.body.id);
+
+    const peerRow = imageRepo.find(peerUpload.body.id);
+    expect(peerRow?.path).toBe(row?.path);
+    expect((await peerAgent.get('/api/images')).body.items).toHaveLength(1);
+    expect((await agent.get('/api/images')).body.items).toHaveLength(1);
+
+    await peerAgent.delete(`/api/images/${peerUpload.body.id}`).expect(204);
+    expect((await peerAgent.get('/api/images')).body.items).toHaveLength(0);
+    expect((await request(app).get(peerUpload.body.url)).status).toBe(404);
+
+    await agent.delete(`/api/images/${upload.body.id}`).expect(204);
+    expect((await agent.get('/api/images')).body.items).toHaveLength(0);
+    expect((await request(app).get(upload.body.url)).status).toBe(404);
+  });
+
+  it('分页、批量删除和批次上限', async () => {
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const res = await agent
+        .post('/api/images/upload')
+        .field('title', `分页图片 ${index + 1}`)
+        .attach('file', Buffer.concat([PNG, Buffer.from(`image-page-${index}`)]), {
+          filename: `image-page-${index}.png`,
+          contentType: 'image/png',
+        });
+      expect(res.status).toBe(201);
+      ids.push(res.body.id);
+    }
+
+    const first = await agent.get('/api/images').query({ page: 1, pageSize: 2 });
+    expect(first.body.total).toBe(3);
+    expect(first.body.page).toBe(1);
+    expect(first.body.pageSize).toBe(2);
+    expect(first.body.items).toHaveLength(2);
+
+    const second = await agent.get('/api/images').query({ page: 2, pageSize: 2 });
+    expect(second.body.items).toHaveLength(1);
+    expect(second.body.items[0].id).not.toBe(first.body.items[0].id);
+
+    const { ulid } = await import('../src/utils/id.js');
+    const tooMany = Array.from({ length: 201 }, () => ulid());
+    await agent.post('/api/images/batch/delete').send({ ids: tooMany }).expect(400);
+
+    const removed = await agent.post('/api/images/batch/delete').send({ ids });
+    expect(removed.body).toEqual({ removed: 3 });
+    expect((await agent.get('/api/images')).body.items).toHaveLength(0);
+  });
+
+  it('回收站：恢复和彻底删除', async () => {
+    const upload = await agent
+      .post('/api/images/upload')
+      .field('title', '回收站图片')
+      .attach('file', Buffer.concat([PNG, Buffer.from('trash-image')]), {
+        filename: 'trash-image.png',
+        contentType: 'image/png',
+      });
+    expect(upload.status).toBe(201);
+    const id = upload.body.id as string;
+
+    await agent.delete(`/api/images/${id}`).expect(204);
+    expect((await agent.get('/api/images')).body.items).toHaveLength(0);
+    expect((await request(app).get(`/i/${id}`)).status).toBe(404);
+
+    const trash = await agent.get('/api/images/trash').expect(200);
+    expect(trash.body.items.some((item: { id: string }) => item.id === id)).toBe(true);
+
+    await agent
+      .post('/api/images/trash/restore')
+      .send({ ids: [id] })
+      .expect(200);
+    expect(
+      (await agent.get('/api/images')).body.items.some((item: { id: string }) => item.id === id),
+    ).toBe(true);
+    expect((await request(app).get(`/i/${id}`)).status).toBe(200);
+
+    await agent.delete(`/api/images/${id}`).expect(204);
+    const purged = await agent
+      .post('/api/images/trash/purge')
+      .send({ ids: [id] })
+      .expect(200);
+    expect(purged.body.purged).toBe(1);
+    expect(
+      (await agent.get('/api/images/trash')).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(false);
+  });
+
+  it('拒绝伪装成图片的文件', async () => {
+    const res = await agent.post('/api/images/upload').attach('file', Buffer.from('not an image'), {
+      filename: 'bad.png',
+      contentType: 'image/png',
+    });
+
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('SSH 配置', () => {
+  let groupId = '';
+  let childGroupId = '';
+  let hostId = '';
+
+  it('创建分组与主机，凭据加密保存', async () => {
+    const group = await agent.post('/api/ssh/groups').send({ name: '生产环境' });
+    expect(group.status).toBe(201);
+    groupId = group.body.id;
+
+    const child = await agent.post('/api/ssh/groups').send({ name: '上海机房', parentId: groupId });
+    expect(child.status).toBe(201);
+    childGroupId = child.body.id;
+
+    const host = await agent.post('/api/ssh/hosts').send({
+      title: '测试机',
+      host: '192.0.2.10',
+      port: 2222,
+      username: 'root',
+      authType: 'password',
+      password: 'plain-secret',
+      groupId: childGroupId,
+    });
+
+    expect(host.status).toBe(201);
+    expect(host.body.hasSecret).toBe(true);
+    expect(host.body.groupId).toBe(childGroupId);
+    expect(JSON.stringify(host.body)).not.toContain('plain-secret');
+    hostId = host.body.id;
+
+    // 数据库中只存密文
+    const { sshHostRepo } = await import('../src/db/repos/ssh.repo.js');
+    const { decryptSecret } = await import('../src/utils/security/secret.js');
+    const raw = sshHostRepo.findOwned(adminId, hostId);
+    expect(raw).toBeTruthy();
+    expect(raw?.secret).not.toContain('plain-secret');
+    expect(decryptSecret<{ password: string }>(raw?.secret ?? '').password).toBe('plain-secret');
+  });
+
+  it('树结构、编辑与迁移分组', async () => {
+    const tree = await agent.get('/api/ssh/tree');
+    expect(tree.body.groups).toHaveLength(2);
+    expect(tree.body.hosts).toHaveLength(1);
+
+    const updated = await agent
+      .patch(`/api/ssh/hosts/${hostId}`)
+      .send({ title: '测试机 2', groupId });
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.title).toBe('测试机 2');
+    expect(updated.body.groupId).toBe(groupId);
+    // 未提交新密码时保留原凭据
+    expect(updated.body.hasSecret).toBe(true);
+
+    const renamed = await agent.patch(`/api/ssh/groups/${childGroupId}`).send({ name: '上海二区' });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.name).toBe('上海二区');
+  });
+
+  it('拒绝非法参数与循环分组', async () => {
+    const badPort = await agent.post('/api/ssh/hosts').send({
+      title: '坏端口',
+      host: 'example.com',
+      port: 70000,
+      username: 'root',
+      authType: 'password',
+      password: 'x',
+    });
+    expect(badPort.status).toBe(400);
+
+    const unknownGroup = await agent
+      .post('/api/ssh/groups')
+      .send({ name: '子组', parentId: groupId });
+    const cycle = await agent
+      .patch(`/api/ssh/groups/${groupId}`)
+      .send({ parentId: unknownGroup.body.id });
+    expect(cycle.status).toBe(400);
+  });
+
+  it('不同用户看不到别人的主机', async () => {
+    expect((await peerAgent.get('/api/ssh/tree')).body.hosts).toHaveLength(0);
+    expect((await peerAgent.get('/api/ssh/tree')).body.groups).toHaveLength(0);
+  });
+
+  it('删除主机与分组', async () => {
+    await agent.delete(`/api/ssh/hosts/${hostId}`).expect(204);
+    await agent.delete(`/api/ssh/groups/${groupId}`).expect(204);
+    const tree = await agent.get('/api/ssh/tree');
+    expect(tree.body.hosts).toHaveLength(0);
+    // 删除父分组时子分组级联删除
+    expect(tree.body.groups).toHaveLength(0);
+  });
+});

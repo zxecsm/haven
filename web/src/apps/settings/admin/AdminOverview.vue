@@ -1,0 +1,444 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useMessage } from 'naive-ui';
+
+import { adminApi } from '@/api/admin';
+import CatEmpty from '@/components/CatEmpty.vue';
+import type { SystemOverview } from '@/types/api';
+import Sparkline from './Sparkline.vue';
+
+const message = useMessage();
+const data = ref<SystemOverview | null>(null);
+const loading = ref(false);
+let timer: ReturnType<typeof setInterval> | null = null;
+
+async function load(): Promise<void> {
+  if (loading.value) return;
+  loading.value = true;
+  try {
+    data.value = await adminApi.overview();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+  timer = setInterval(() => void load(), 5000);
+});
+
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer);
+});
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = value;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return `${size.toFixed(size >= 100 ? 0 : 1)} ${units[index]}`;
+}
+
+function formatRate(value: number): string {
+  return `${formatBytes(value)}/s`;
+}
+
+function formatPercent(value: number): string {
+  return `${Math.min(100, Math.max(0, value * 100)).toFixed(1)}%`;
+}
+
+function formatUptime(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days > 0) return `${days} 天 ${hours} 小时`;
+  if (hours > 0) return `${hours} 小时 ${minutes} 分`;
+  return `${minutes} 分`;
+}
+
+function formatTime(ms: number): string {
+  return new Date(ms).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+const series = computed(() => data.value?.series ?? []);
+const cpuSeries = computed(() => series.value.map((item) => item.cpu));
+const memSeries = computed(() => series.value.map((item) => item.memory));
+const requestSeries = computed(() => series.value.map((item) => item.requests));
+const errorSeries = computed(() => series.value.map((item) => item.errors));
+</script>
+
+<template>
+  <div class="overview">
+    <p v-if="!data && loading" class="hint">加载中…</p>
+    <CatEmpty v-else-if="!data" size="sm" text="统计数据还没准备好" hint="稍后刷新，猫正在数数" />
+
+    <template v-else>
+      <div class="cards">
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>CPU</span>
+            <strong>{{ data.cpu.usage.toFixed(1) }}%</strong>
+          </div>
+          <Sparkline :values="cpuSeries" />
+          <p>{{ data.cpu.cores }} 核 · {{ data.cpu.model }}</p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>内存</span>
+            <strong>{{ formatPercent(data.memory.usage) }}</strong>
+          </div>
+          <Sparkline :values="memSeries" color="var(--h-warning)" />
+          <p>{{ formatBytes(data.memory.used) }} / {{ formatBytes(data.memory.total) }}</p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>虚拟内存</span>
+            <strong>{{ formatPercent(data.memory.swapUsage) }}</strong>
+          </div>
+          <div class="bar"><i :style="{ width: formatPercent(data.memory.swapUsage) }" /></div>
+          <p>{{ formatBytes(data.memory.swapUsed) }} / {{ formatBytes(data.memory.swapTotal) }}</p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>网络</span>
+            <strong class="net-rate">↓ {{ formatRate(data.network.rxSec) }}</strong>
+          </div>
+          <p class="net-rate">↑ {{ formatRate(data.network.txSec) }}</p>
+          <p>{{ data.network.interfaces.map((item) => item.iface).join(' · ') || '无活动网卡' }}</p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>磁盘</span>
+            <strong>{{ data.disk ? formatPercent(data.disk.usage) : '—' }}</strong>
+          </div>
+          <div class="bar">
+            <i :style="{ width: data.disk ? formatPercent(data.disk.usage) : '0%' }" />
+          </div>
+          <p v-if="data.disk">
+            {{ formatBytes(data.disk.used) }} / {{ formatBytes(data.disk.total) }}
+          </p>
+          <p v-else>无法读取磁盘信息</p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>运行时间</span>
+            <strong>{{ formatUptime(data.server.uptime) }}</strong>
+          </div>
+          <div class="metric-head small">
+            <span>在线</span>
+            <strong>{{ data.app.onlineUsers }} 人</strong>
+          </div>
+          <p>连接 {{ data.app.connections }} · 会话 {{ data.app.sessions }}</p>
+        </article>
+      </div>
+
+      <div class="columns">
+        <article class="panel-card">
+          <h3>服务器</h3>
+          <dl>
+            <dt>主机名</dt>
+            <dd>{{ data.server.hostname }}</dd>
+            <dt>系统</dt>
+            <dd>{{ data.server.distro }} {{ data.server.release }}</dd>
+            <dt>内核</dt>
+            <dd>{{ data.server.kernel }}</dd>
+            <dt>架构</dt>
+            <dd>{{ data.server.arch }}</dd>
+            <dt>Node</dt>
+            <dd>{{ data.server.node }}</dd>
+            <dt>应用版本</dt>
+            <dd>{{ data.server.version }} · {{ data.server.env }}</dd>
+            <dt>进程</dt>
+            <dd>PID {{ data.server.pid }}</dd>
+            <dt>启动时间</dt>
+            <dd>{{ formatTime(data.server.startedAt) }}</dd>
+            <dt>数据目录</dt>
+            <dd class="path" :title="data.server.dataDir">{{ data.server.dataDir }}</dd>
+          </dl>
+        </article>
+
+        <article class="panel-card">
+          <h3>应用数据</h3>
+          <div class="stat-grid">
+            <div>
+              <span>用户</span><b>{{ data.app.users.total }}</b>
+            </div>
+            <div>
+              <span>启用 / 停用</span
+              ><b>{{ data.app.users.active }} / {{ data.app.users.disabled }}</b>
+            </div>
+            <div>
+              <span>笔记</span><b>{{ data.app.notes }}</b>
+            </div>
+            <div>
+              <span>分类</span><b>{{ data.app.notebooks }}</b>
+            </div>
+            <div>
+              <span>图床</span><b>{{ data.app.images }}</b>
+            </div>
+            <div>
+              <span>书签</span><b>{{ data.app.bookmarks }}</b>
+            </div>
+            <div>
+              <span>音乐</span><b>{{ data.app.musicTracks }}</b>
+            </div>
+            <div>
+              <span>通知</span><b>{{ data.app.notifications }}</b>
+            </div>
+            <div>
+              <span>任务</span
+              ><b>{{ data.app.tasksRunning }} 运行 / {{ data.app.tasksQueued }} 排队</b>
+            </div>
+            <div>
+              <span>数据库</span
+              ><b>{{ formatBytes(data.database.fileSize + data.database.walSize) }}</b>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel-card">
+          <h3>本次运行</h3>
+          <div class="stat-grid">
+            <div>
+              <span>请求</span><b>{{ data.requests.total }}</b>
+            </div>
+            <div>
+              <span>进行中</span><b>{{ data.requests.inFlight }}</b>
+            </div>
+            <div>
+              <span>2xx / 3xx</span
+              ><b>{{ data.requests.status2xx }} / {{ data.requests.status3xx }}</b>
+            </div>
+            <div>
+              <span>4xx / 5xx</span
+              ><b>{{ data.requests.status4xx }} / {{ data.requests.status5xx }}</b>
+            </div>
+            <div>
+              <span>平均耗时</span><b>{{ data.requests.avgMs.toFixed(1) }} ms</b>
+            </div>
+            <div>
+              <span>P95</span><b>{{ data.requests.p95Ms.toFixed(1) }} ms</b>
+            </div>
+          </div>
+          <div class="mini-chart">
+            <div>
+              <span>请求 / 5s</span>
+              <Sparkline :values="requestSeries" color="var(--h-success)" :height="24" />
+            </div>
+            <div>
+              <span>错误 / 5s</span>
+              <Sparkline :values="errorSeries" color="var(--h-danger)" :height="24" />
+            </div>
+          </div>
+        </article>
+
+        <article class="panel-card">
+          <h3>日志</h3>
+          <div class="stat-grid">
+            <div>
+              <span>文件</span><b>{{ data.logs.files }}</b>
+            </div>
+            <div>
+              <span>大小</span><b>{{ formatBytes(data.logs.size) }}</b>
+            </div>
+            <div>
+              <span>1h 错误</span><b>{{ data.logs.errors1h }}</b>
+            </div>
+            <div>
+              <span>24h 错误</span><b>{{ data.logs.errors24h }}</b>
+            </div>
+          </div>
+          <p class="muted">日志保留 14 天，单文件 20MB 自动切分。</p>
+        </article>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.hint {
+  padding: 2rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.metric-card,
+.panel-card {
+  min-width: 0;
+  padding: 0.75rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.625rem;
+}
+
+.metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.metric-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.metric-head strong {
+  font-size: 0.875rem;
+  color: var(--h-text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-head.small {
+  font-size: 0.625rem;
+}
+
+.metric-card p {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.net-rate {
+  color: var(--h-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.bar {
+  height: 0.375rem;
+  overflow: hidden;
+  background: var(--h-surface);
+  border-radius: 999rem;
+}
+
+.bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--h-primary), var(--h-accent, #6366f1));
+  border-radius: inherit;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.5rem;
+  align-items: start;
+}
+
+.panel-card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--h-text-strong);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  margin: 0;
+  font-size: 0.625rem;
+}
+
+dt {
+  color: var(--h-text-dim);
+}
+
+dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--h-text);
+  overflow-wrap: anywhere;
+}
+
+.path {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.5625rem;
+  word-break: break-all;
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  gap: 0.375rem;
+}
+
+.stat-grid div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+  padding: 0.375rem;
+  background: var(--h-surface);
+  border-radius: 0.375rem;
+}
+
+.stat-grid span {
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+}
+
+.stat-grid b {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--h-text-strong);
+  overflow-wrap: anywhere;
+}
+
+.mini-chart {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.mini-chart span {
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+}
+
+.muted {
+  margin: 0.5rem 0 0;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+}
+</style>

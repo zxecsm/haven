@@ -1,0 +1,497 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { Express } from 'express';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const PASSWORD = 'bmk-pass-123';
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+let app: Express;
+let dataDir: string;
+let agent: ReturnType<typeof request.agent>;
+
+interface ListedBookmark {
+  id: string;
+  title: string;
+  url: string;
+  icon: string;
+  description: string;
+  tags: string[];
+  groupId: string | null;
+  updatedAt: number;
+}
+
+async function listBookmarks(
+  query: Record<string, string | number | boolean> = {},
+): Promise<ListedBookmark[]> {
+  const res = await agent
+    .get('/api/bookmarks/list')
+    .query({ pageSize: 200, ...query })
+    .expect(200);
+  return res.body.items as ListedBookmark[];
+}
+
+async function purgeBookmark(id: string): Promise<void> {
+  await agent.post('/api/bookmarks/trash').send({ ids: [id] });
+  await agent.post('/api/bookmarks/trash/purge').send({ ids: [id] });
+}
+
+beforeAll(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'haven-bmk-'));
+
+  process.env.NODE_ENV = 'test';
+  process.env.HAVEN_DATA_DIR = dataDir;
+  process.env.HAVEN_ADMIN_PASSWORD = PASSWORD;
+  process.env.LOG_LEVEL = 'silent';
+
+  const { createApp } = await import('../src/app.js');
+  app = await createApp();
+
+  agent = request.agent(app);
+  await agent.post('/api/auth/login').send({ username: 'admin', password: PASSWORD });
+});
+
+afterAll(async () => {
+  const { closeDatabase } = await import('../src/db/client.js');
+  closeDatabase();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe('SSRF 防护', () => {
+  it('拦截内网、回环、元数据地址和非法协议', async () => {
+    const urls = [
+      'http://127.0.0.1/',
+      'http://localhost:5555/',
+      'http://10.0.0.1/',
+      'http://172.16.0.1/',
+      'http://192.168.1.1/',
+      'http://169.254.169.254/latest/meta-data',
+      'http://[::1]/',
+      'http://2130706433/',
+      'http://0x7f000001/',
+      'file:///etc/passwd',
+      'ftp://example.com/',
+    ];
+
+    for (const url of urls) {
+      const res = await agent.post('/api/bookmarks/fetch').send({ url });
+      expect(res.status, url).toBe(400);
+    }
+  });
+
+  it('地址分类正确', async () => {
+    const { isBlockedIp } = await import('../src/utils/net/ssrf.js');
+
+    for (const ip of [
+      '127.0.0.1',
+      '10.1.2.3',
+      '172.20.0.1',
+      '192.168.1.1',
+      '169.254.169.254',
+      '::1',
+      'fc00::1',
+      '2001:db8::1',
+      '::ffff:127.0.0.1',
+    ]) {
+      expect(isBlockedIp(ip), ip).toBe(true);
+    }
+
+    for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) {
+      expect(isBlockedIp(ip), ip).toBe(false);
+    }
+  });
+
+  it('解析页面标题、描述和图标候选', async () => {
+    const { parsePageMetadata } = await import('../src/modules/bookmarks/metadata.js');
+
+    const meta = parsePageMetadata(
+      `<html><head>
+        <title> Example Site </title>
+        <meta name="description" content="A demo description">
+        <link rel="icon" href="/small.png" sizes="32x32">
+        <link rel="apple-touch-icon" href="/apple.png" sizes="180x180">
+      </head></html>`,
+      new URL('https://example.com/page'),
+    );
+
+    expect(meta.title).toBe('Example Site');
+    expect(meta.description).toBe('A demo description');
+    expect(meta.iconCandidates[0]).toBe('https://example.com/apple.png');
+    expect(meta.iconCandidates).toContain('https://example.com/favicon.ico');
+  });
+});
+
+describe('书签与分组', () => {
+  it('创建嵌套分组和书签，树接口返回', async () => {
+    const rootGroup = await agent.post('/api/bookmark-groups').send({ name: '开发' });
+    expect(rootGroup.status).toBe(201);
+
+    const childGroup = await agent
+      .post('/api/bookmark-groups')
+      .send({ name: '前端', parentId: rootGroup.body.id });
+    expect(childGroup.status).toBe(201);
+
+    const bookmark = await agent.post('/api/bookmarks').send({
+      url: 'https://vuejs.org/guide/',
+      title: 'Vue 文档',
+      groupId: childGroup.body.id,
+      description: '渐进式框架',
+      tags: ['vue', '前端'],
+    });
+
+    expect(bookmark.status).toBe(201);
+    expect(bookmark.body.tags).toEqual(['vue', '前端']);
+
+    const tree = await agent.get('/api/bookmarks/tree');
+    expect(tree.body.groups.map((item: { name: string }) => item.name)).toEqual(['开发', '前端']);
+    expect(tree.body.counts.all).toBe(1);
+    expect(tree.body.counts.byGroup[childGroup.body.id]).toBe(1);
+
+    const list = await listBookmarks({ scope: 'group', groupId: childGroup.body.id });
+    expect(list[0]?.groupId).toBe(childGroup.body.id);
+  });
+
+  it('允许保存内网书签，但抓取仍然被拦截', async () => {
+    const res = await agent
+      .post('/api/bookmarks')
+      .send({ url: 'http://192.168.1.1/admin', title: '路由器' });
+    expect(res.status).toBe(201);
+
+    const fetchRes = await agent
+      .post('/api/bookmarks/fetch')
+      .send({ url: 'http://192.168.1.1/admin' });
+    expect(fetchRes.status).toBe(400);
+  });
+
+  it('搜索标题、网址和标签', async () => {
+    const byTitle = await agent.get('/api/bookmarks/search').query({ q: 'Vue' });
+    expect(byTitle.body).toHaveLength(1);
+
+    const byTag = await agent.get('/api/bookmarks/search').query({ q: '前端' });
+    expect(byTag.body).toHaveLength(1);
+
+    const byHost = await agent.get('/api/bookmarks/search').query({ q: 'vuejs.org' });
+    expect(byHost.body).toHaveLength(1);
+  });
+
+  it('更新书签、移动分组', async () => {
+    const tree = await agent.get('/api/bookmarks/tree');
+    const bookmarks = await listBookmarks();
+    const bookmark = bookmarks.find((item) => item.title === 'Vue 文档');
+    const rootGroup = tree.body.groups.find((item: { name: string }) => item.name === '开发');
+    expect(bookmark).toBeTruthy();
+
+    const updated = await agent
+      .patch(`/api/bookmarks/${bookmark!.id}`)
+      .send({ title: 'Vue 3 文档', groupId: rootGroup.id });
+    expect(updated.status).toBe(200);
+    expect(updated.body.title).toBe('Vue 3 文档');
+    expect(updated.body.groupId).toBe(rootGroup.id);
+  });
+
+  it('拒绝非法 URL', async () => {
+    for (const url of ['javascript:alert(1)', 'ftp://example.com', 'not-a-url']) {
+      const res = await agent.post('/api/bookmarks').send({ url });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it('删除分组后书签进入未分类', async () => {
+    const tree = await agent.get('/api/bookmarks/tree');
+    const rootGroup = tree.body.groups.find((item: { name: string }) => item.name === '开发');
+    const bookmark = (await listBookmarks()).find((item) => item.title === 'Vue 3 文档');
+    expect(bookmark).toBeTruthy();
+
+    await agent.delete(`/api/bookmark-groups/${rootGroup.id}`).expect(204);
+
+    const after = await listBookmarks({ scope: 'ungrouped' });
+    const moved = after.find((item) => item.id === bookmark!.id);
+    expect(moved?.groupId).toBeNull();
+  });
+
+  it('批量删除分组并级联子分组', async () => {
+    const parent = await agent.post('/api/bookmark-groups').send({ name: '批量父' });
+    const child = await agent
+      .post('/api/bookmark-groups')
+      .send({ name: '批量子', parentId: parent.body.id });
+    const sibling = await agent.post('/api/bookmark-groups').send({ name: '批量兄弟' });
+
+    const bookmark = await agent.post('/api/bookmarks').send({
+      url: 'https://batch.example/',
+      title: '批量子书签',
+      groupId: child.body.id,
+    });
+    expect(bookmark.status).toBe(201);
+
+    // 父和子同时选中时只删父级一次，子级由级联处理
+    const res = await agent
+      .post('/api/bookmark-groups/batch/delete')
+      .send({ ids: [parent.body.id, child.body.id, sibling.body.id] });
+    expect(res.status).toBe(200);
+    expect(res.body.removed).toBe(3);
+
+    const tree = await agent.get('/api/bookmarks/tree');
+    expect(
+      tree.body.groups.some((item: { name: string }) =>
+        ['批量父', '批量子', '批量兄弟'].includes(item.name),
+      ),
+    ).toBe(false);
+
+    const ungrouped = await listBookmarks({ scope: 'ungrouped' });
+    expect(ungrouped.some((item) => item.id === bookmark.body.id)).toBe(true);
+  });
+
+  it('拒绝把分组移到自己下面', async () => {
+    const parent = await agent.post('/api/bookmark-groups').send({ name: 'A' });
+    const child = await agent
+      .post('/api/bookmark-groups')
+      .send({ name: 'B', parentId: parent.body.id });
+
+    const res = await agent
+      .patch(`/api/bookmark-groups/${parent.body.id}`)
+      .send({ parentId: child.body.id });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('删除书签', async () => {
+    const bookmark = (await listBookmarks())[0];
+    expect(bookmark).toBeTruthy();
+
+    await agent.delete(`/api/bookmarks/${bookmark!.id}`).expect(204);
+    const after = await listBookmarks();
+    expect(after.find((item) => item.id === bookmark!.id)).toBeUndefined();
+  });
+
+  it('导入浏览器书签、回收站与批量恢复', async () => {
+    const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+<DT><H3>导入测试</H3>
+<DL><p>
+<DT><A HREF="https://import.example/one">导入书签</A>
+<DD>导入描述
+</DL><p>
+</DL><p>`;
+
+    const imported = await agent
+      .post('/api/bookmarks/import')
+      .set('Content-Type', 'text/html')
+      .send(html);
+    expect(imported.status).toBe(200);
+    expect(imported.body).toEqual({ groups: 1, bookmarks: 1, skipped: 0 });
+
+    const tree = await agent.get('/api/bookmarks/tree');
+    const group = tree.body.groups.find((item: { name: string }) => item.name === '导入测试');
+    const bookmark = (await listBookmarks()).find((item) => item.title === '导入书签');
+    expect(bookmark?.groupId).toBe(group.id);
+    expect(bookmark?.description).toBe('导入描述');
+
+    // 重复导入同一份文件不会再加一份
+    const again = await agent
+      .post('/api/bookmarks/import')
+      .set('Content-Type', 'text/html')
+      .send(html);
+    expect(again.status).toBe(200);
+    expect(again.body.bookmarks).toBe(0);
+    expect(again.body.skipped).toBe(1);
+
+    await agent
+      .post('/api/bookmarks/trash')
+      .send({ ids: [bookmark!.id] })
+      .expect(200);
+    expect((await listBookmarks()).find((item) => item.id === bookmark!.id)).toBeUndefined();
+
+    const trash = await agent.get('/api/bookmarks/trash');
+    expect(trash.body.items.some((item: { id: string }) => item.id === bookmark!.id)).toBe(true);
+
+    await agent
+      .post('/api/bookmarks/trash/restore')
+      .send({ ids: [bookmark!.id] })
+      .expect(200);
+    expect((await listBookmarks()).some((item) => item.id === bookmark!.id)).toBe(true);
+
+    await agent.post('/api/bookmarks/trash').send({ ids: [bookmark!.id] });
+    await agent
+      .post('/api/bookmarks/trash/purge')
+      .send({ ids: [bookmark!.id] })
+      .expect(200);
+    await agent.delete(`/api/bookmark-groups/${group.id}`).expect(204);
+  });
+
+  it('服务端分页、排序和搜索', async () => {
+    const group = await agent.post('/api/bookmark-groups').send({ name: '分页测试' });
+    for (let index = 0; index < 65; index += 1) {
+      await agent.post('/api/bookmarks').send({
+        url: `https://paging.example/${index}`,
+        title: `Paging ${String(index).padStart(2, '0')}`,
+        groupId: group.body.id,
+      });
+    }
+
+    const first = await agent.get('/api/bookmarks/list').query({
+      scope: 'group',
+      groupId: group.body.id,
+      page: 1,
+      pageSize: 60,
+    });
+    expect(first.body.total).toBe(65);
+    expect(first.body.items).toHaveLength(60);
+    expect(first.body.items[0].title).toBe('Paging 00');
+    expect(first.body.items[59].title).toBe('Paging 59');
+
+    const second = await agent.get('/api/bookmarks/list').query({
+      scope: 'group',
+      groupId: group.body.id,
+      page: 2,
+      pageSize: 60,
+    });
+    expect(second.body.total).toBe(65);
+    expect(second.body.items).toHaveLength(5);
+    expect(second.body.items[0].title).toBe('Paging 60');
+
+    const search = await agent.get('/api/bookmarks/list').query({
+      scope: 'all',
+      q: 'Paging 64',
+      page: 1,
+      pageSize: 60,
+    });
+    expect(search.body.total).toBe(1);
+    expect(search.body.items[0].title).toBe('Paging 64');
+
+    const tree = await agent.get('/api/bookmarks/tree');
+    expect(tree.body.counts.byGroup[group.body.id]).toBe(65);
+
+    const all = await listBookmarks({ scope: 'group', groupId: group.body.id });
+    const ids = all.map((item) => item.id);
+    await agent.post('/api/bookmarks/trash').send({ ids });
+    await agent.post('/api/bookmarks/trash/purge').send({ ids });
+
+    const trash = await agent.get('/api/bookmarks/trash').query({ page: 1, pageSize: 50 });
+    expect(trash.body.items.some((item: { id: string }) => ids.includes(item.id))).toBe(false);
+
+    await agent.delete(`/api/bookmark-groups/${group.body.id}`).expect(204);
+  });
+
+  it('拖拽定位可以插到指定锚点前后', async () => {
+    const group = await agent.post('/api/bookmark-groups').send({ name: '排序测试' });
+    const created: Array<{ id: string }> = [];
+    for (const name of ['A', 'B', 'C']) {
+      const res = await agent
+        .post('/api/bookmarks')
+        .send({ url: `https://order.example/${name}`, title: name, groupId: group.body.id });
+      created.push(res.body);
+    }
+
+    const placed = await agent
+      .patch(`/api/bookmarks/${created[2]!.id}/position`)
+      .send({ groupId: group.body.id, beforeId: created[0]!.id });
+    expect(placed.status).toBe(200);
+
+    const list = await listBookmarks({ scope: 'group', groupId: group.body.id });
+    expect(list.map((item) => item.title)).toEqual(['C', 'A', 'B']);
+
+    const ids = list.map((item) => item.id);
+    await agent.post('/api/bookmarks/trash').send({ ids });
+    await agent.post('/api/bookmarks/trash/purge').send({ ids });
+    await agent.delete(`/api/bookmark-groups/${group.body.id}`).expect(204);
+  });
+
+  it('多端并发编辑使用 updatedAt 乐观锁', async () => {
+    const created = await agent
+      .post('/api/bookmarks')
+      .send({ url: 'https://conflict.example/', title: '冲突测试' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const first = await agent
+      .patch(`/api/bookmarks/${created.body.id}`)
+      .send({ title: '冲突测试 2', baseUpdatedAt: created.body.updatedAt });
+    expect(first.status).toBe(200);
+
+    const stale = await agent
+      .patch(`/api/bookmarks/${created.body.id}`)
+      .send({ title: '冲突测试 3', baseUpdatedAt: created.body.updatedAt });
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe('BOOKMARK_CONFLICT');
+
+    await agent.post('/api/bookmarks/trash').send({ ids: [created.body.id] });
+    await agent.post('/api/bookmarks/trash/purge').send({ ids: [created.body.id] });
+  });
+
+  it('分组层级超过 8 层会被拒绝', async () => {
+    let parentId: string | null = null;
+    let rootId = '';
+    for (let depth = 1; depth <= 8; depth += 1) {
+      const response = await agent
+        .post('/api/bookmark-groups')
+        .send({ name: `层级 ${depth}`, parentId });
+      expect(response.status).toBe(201);
+      const body = response.body as { id: string };
+      parentId = body.id;
+      if (depth === 1) rootId = body.id;
+    }
+
+    const tooDeep = await agent.post('/api/bookmark-groups').send({ name: '层级 9', parentId });
+    expect(tooDeep.status).toBe(400);
+
+    await agent.delete(`/api/bookmark-groups/${rootId}`).expect(204);
+  });
+
+  it('已有图标时按需解析直接跳转', async () => {
+    const upload = await agent
+      .post('/api/bookmarks/icon')
+      .send({ data: PNG.toString('base64'), mime: 'image/png' });
+    expect(upload.status).toBe(201);
+
+    const created = await agent.post('/api/bookmarks').send({
+      url: 'https://icon-resolve.example/',
+      title: '图标解析测试',
+      icon: upload.body.file,
+    });
+    expect(created.status).toBe(201);
+
+    const resolved = await agent.get(`/api/bookmarks/${created.body.id}/icon`).redirects(0);
+    expect(resolved.status).toBe(302);
+    const location = resolved.headers.location as string;
+    expect(location).toBe(`/api/bookmarks/icons/${upload.body.file}`);
+
+    const icon = await agent.get(location);
+    expect(icon.status).toBe(200);
+    expect(icon.headers['content-type']).toContain('image/png');
+
+    await purgeBookmark(created.body.id);
+  });
+
+  it('缺失图标抓取失败返回 404，并支持手动重试', async () => {
+    const created = await agent.post('/api/bookmarks').send({
+      url: 'http://192.168.1.1/admin',
+      title: '内网图标测试',
+    });
+    expect(created.status).toBe(201);
+
+    const first = await agent.get(`/api/bookmarks/${created.body.id}/icon`).redirects(0);
+    expect(first.status).toBe(404);
+
+    // 域名失败缓存生效，再请求仍然是 404
+    const second = await agent.get(`/api/bookmarks/${created.body.id}/icon`).redirects(0);
+    expect(second.status).toBe(404);
+
+    // 手动重试会绕过失败缓存重新尝试，内网地址仍然被 SSRF 拦截
+    const retry = await agent.post(`/api/bookmarks/${created.body.id}/icon`);
+    expect(retry.status).toBe(404);
+
+    await purgeBookmark(created.body.id);
+  });
+
+  it('图标接口校验文件名', async () => {
+    const invalid = await agent.get(`/api/bookmarks/icons/${'a'.repeat(32)}.exe`);
+    expect(invalid.status).toBe(400);
+
+    const missing = await agent.get(`/api/bookmarks/icons/${'a'.repeat(64)}`);
+    expect(missing.status).toBe(404);
+  });
+});

@@ -1,0 +1,191 @@
+<script setup lang="ts">
+import { NCheckbox, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { ref, watch } from 'vue';
+
+import { sharesApi } from '@/api/shares';
+import { useDirtyForm } from '@/composables/useDirtyForm';
+import type { ShareItem } from '@/types/api';
+import FormActions from '@/components/ui/FormActions.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
+import FormField from '@/components/ui/FormField.vue';
+
+const props = defineProps<{
+  show: boolean;
+  share: ShareItem | null;
+}>();
+
+const emit = defineEmits<{
+  'update:show': [value: boolean];
+  saved: [item: ShareItem];
+}>();
+
+const message = useMessage();
+const busy = ref(false);
+const expiresHours = ref<number | 'keep'>('keep');
+const password = ref('');
+const removePassword = ref(false);
+const includePrivate = ref(false);
+
+const expiryOptions = [
+  { label: '保持当前有效期', value: 'keep' },
+  { label: '1 小时', value: 1 },
+  { label: '1 天', value: 24 },
+  { label: '7 天', value: 24 * 7 },
+  { label: '30 天', value: 24 * 30 },
+  { label: '永久有效', value: 0 },
+];
+
+const guard = useDirtyForm(
+  () => [expiresHours.value, password.value, removePassword.value, includePrivate.value],
+  () => emit('update:show', false),
+  '分享设置已经修改，关闭后不会保留。',
+);
+const { closeNow: closeShareEditNow, confirmMaskClose: confirmShareEditMask } = guard;
+
+watch(
+  () => props.show,
+  (value) => {
+    if (!value) return;
+    busy.value = false;
+    expiresHours.value = 'keep';
+    password.value = '';
+    removePassword.value = false;
+    includePrivate.value = props.share?.allowPrivateTracks ?? false;
+    guard.markClean();
+  },
+);
+
+async function submit(): Promise<void> {
+  const share = props.share;
+  if (!share) return;
+
+  const payload: {
+    expiresHours?: number | null;
+    password?: string;
+    allowPrivateTracks?: boolean;
+  } = {};
+
+  if (expiresHours.value !== 'keep') {
+    payload.expiresHours = expiresHours.value === 0 ? null : expiresHours.value;
+  }
+
+  if (removePassword.value) {
+    payload.password = '';
+  } else if (password.value.trim()) {
+    payload.password = password.value.trim();
+  }
+
+  if (share.kind === 'playlist') {
+    payload.allowPrivateTracks = includePrivate.value;
+  }
+
+  busy.value = true;
+  try {
+    const updated = await sharesApi.update(share.id, payload);
+    message.success('分享已更新');
+    emit('saved', updated);
+    closeShareEditNow();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <FormDialog
+    :show="show"
+    title="编辑分享"
+    width="sm"
+    @mask-click="confirmShareEditMask"
+    @esc="guard.closeNow"
+    @update:show="(value) => !value && closeShareEditNow()"
+  >
+    <template v-if="share">
+      <p class="target">
+        <span class="name">{{ share.title }}</span>
+        <span class="badge" :class="{ on: share.hasPassword }">
+          {{ share.hasPassword ? '有密码' : '无密码' }}
+        </span>
+      </p>
+
+      <NForm label-placement="top" size="small">
+        <FormField label="有效期">
+          <NSelect v-model:value="expiresHours" :options="expiryOptions" :virtual-scroll="false" />
+        </FormField>
+
+        <FormField label="访问密码">
+          <NInput
+            v-model:value="password"
+            type="password"
+            show-password-on="click"
+            :disabled="removePassword"
+            :placeholder="share.hasPassword ? '留空表示保持原密码' : '留空表示不需要密码'"
+            maxlength="128"
+          />
+        </FormField>
+
+        <NCheckbox v-if="share.hasPassword" v-model:checked="removePassword">
+          移除访问密码
+        </NCheckbox>
+
+        <NCheckbox
+          v-if="share.kind === 'playlist'"
+          v-model:checked="includePrivate"
+          class="private"
+        >
+          包含歌单里的私有歌曲
+        </NCheckbox>
+
+        <p class="hint">修改有效期会从当前时间重新计算；改密码后旧密码立即失效。</p>
+      </NForm>
+    </template>
+    <template #footer>
+      <FormActions :loading="busy" @cancel="closeShareEditNow()" @submit="submit" />
+    </template>
+  </FormDialog>
+</template>
+
+<style scoped>
+.target {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0 0 0.875rem;
+  font-size: 0.8125rem;
+}
+
+.target .name {
+  overflow: hidden;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  flex: none;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface-2);
+  border-radius: 0.25rem;
+}
+
+.badge.on {
+  color: var(--h-warning);
+  background: color-mix(in oklab, var(--h-warning) 14%, transparent);
+}
+
+.private {
+  margin-top: 0.625rem;
+}
+
+.hint {
+  margin: 0.75rem 0 0;
+  font-size: 0.6875rem;
+  line-height: 1.6;
+  color: var(--h-text-dim);
+}
+</style>

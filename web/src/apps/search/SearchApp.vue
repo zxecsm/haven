@@ -1,0 +1,1739 @@
+<script setup lang="ts">
+import { useEventListener } from '@vueuse/core';
+import IconArrowUpRight from '~icons/lucide/arrow-up-right';
+import IconBookmark from '~icons/lucide/bookmark';
+import IconCheck from '~icons/lucide/check';
+import IconHistory from '~icons/lucide/history';
+import IconSettings2 from '~icons/lucide/settings-2';
+import IconSparkles from '~icons/lucide/sparkles';
+import IconUpload from '~icons/lucide/upload';
+import { NButton, NColorPicker, NForm, NInput, useMessage } from 'naive-ui';
+import CatEmpty from '@/components/CatEmpty.vue';
+import HavenLogo from '@/components/HavenLogo.vue';
+import SearchInput from '@/components/SearchInput.vue';
+import { useSafeDialog } from '@/composables/useSafeDialog';
+import { useDirtyForm } from '@/composables/useDirtyForm';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+
+import { bookmarksApi, hostOf } from '@/api/bookmarks';
+import { searchApi } from '@/api/search';
+import type { Bookmark, BookmarkHistoryEntry, SearchEngine, SearchHistoryEntry } from '@/types/api';
+import { shouldAutofocusSearch } from '@/utils/autofocus';
+import FormActions from '@/components/ui/FormActions.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
+import FormField from '@/components/ui/FormField.vue';
+import HighlightText from '@/components/HighlightText.vue';
+
+type ResultMode = 'split' | 'bookmarks' | 'history';
+
+const HISTORY_LIMIT = 100;
+const HISTORY_SHOW = 50;
+const RECENT_CHIPS = 12;
+const RECENT_BOOKMARKS = 8;
+
+const message = useMessage();
+const dialog = useSafeDialog();
+
+const engines = ref<SearchEngine[]>([]);
+const currentEngineId = ref('');
+const history = ref<SearchHistoryEntry[]>([]);
+const recentBookmarks = ref<BookmarkHistoryEntry[]>([]);
+const query = ref('');
+const searchInput = ref<{ focus: () => void; select: () => void }>();
+const bookmarkMatches = ref<Bookmark[]>([]);
+const resultMode = ref<ResultMode>('split');
+const engineMenuOpen = ref(false);
+const engineSelectRef = ref<HTMLElement>();
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let searchSeq = 0;
+
+const currentEngine = computed(
+  () => engines.value.find((item) => item.id === currentEngineId.value) ?? engines.value[0] ?? null,
+);
+
+const historyMatches = computed(() => {
+  const needle = query.value.trim().toLowerCase();
+  if (!needle) return [];
+  return history.value
+    .filter((item) => item.query.toLowerCase().includes(needle))
+    .slice(0, HISTORY_SHOW);
+});
+
+const recentChips = computed(() => history.value.slice(0, RECENT_CHIPS));
+
+const hasResults = computed(
+  () => bookmarkMatches.value.length > 0 || historyMatches.value.length > 0,
+);
+
+useEventListener(document, 'click', (event) => {
+  if (!engineSelectRef.value?.contains(event.target as Node)) engineMenuOpen.value = false;
+});
+
+useEventListener(window, 'focus', () => {
+  void loadRecentBookmarks();
+});
+
+function clearLegacyStorage(): void {
+  for (const key of [
+    'haven:search:engines',
+    'haven:search:engine',
+    'haven:search:history',
+    'haven:search:recent',
+    'haven:search:view',
+  ]) {
+    localStorage.removeItem(key);
+  }
+}
+
+async function loadEngines(): Promise<void> {
+  try {
+    const result = await searchApi.engines();
+    engines.value = result.items;
+    currentEngineId.value = result.currentEngineId ?? result.items[0]?.id ?? currentEngineId.value;
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+async function loadHistory(): Promise<void> {
+  try {
+    history.value = (await searchApi.history(50)).items;
+  } catch {
+    history.value = [];
+  }
+}
+
+async function loadRecentBookmarks(): Promise<void> {
+  try {
+    recentBookmarks.value = (await searchApi.bookmarkHistory(RECENT_BOOKMARKS)).items;
+  } catch {
+    recentBookmarks.value = [];
+  }
+}
+
+onMounted(() => {
+  clearLegacyStorage();
+  void loadEngines();
+  void loadHistory();
+  void loadRecentBookmarks();
+  if (shouldAutofocusSearch()) {
+    void nextTick(() => searchInput.value?.focus());
+  }
+});
+
+watch(query, () => {
+  const needle = query.value.trim();
+  if (searchTimer) clearTimeout(searchTimer);
+  if (!needle) {
+    bookmarkMatches.value = [];
+    return;
+  }
+
+  searchTimer = setTimeout(async () => {
+    searchTimer = null;
+    const seq = ++searchSeq;
+    try {
+      const result = await bookmarksApi.search(needle);
+      if (seq === searchSeq) bookmarkMatches.value = result.slice(0, HISTORY_SHOW);
+    } catch {
+      if (seq === searchSeq) bookmarkMatches.value = [];
+    }
+  }, 250);
+});
+
+function searchUrl(target: SearchEngine, value: string): string {
+  const encoded = encodeURIComponent(value);
+  if (target.url.includes('{query}')) return target.url.replaceAll('{query}', encoded);
+  if (target.url.includes('%s')) return target.url.replaceAll('%s', encoded);
+  return `${target.url}${encoded}`;
+}
+
+function engineName(id: string | null): string {
+  if (!id) return '搜索';
+  return engines.value.find((item) => item.id === id)?.name ?? '搜索';
+}
+
+function selectEngine(id: string): void {
+  currentEngineId.value = id;
+  engineMenuOpen.value = false;
+  void searchApi.setCurrentEngine(id).catch((error: unknown) => {
+    message.error((error as Error).message);
+  });
+}
+
+function submit(value = query.value.trim(), engineId: string | null = currentEngineId.value): void {
+  const text = value.trim();
+  if (!text) return;
+
+  const target = engines.value.find((item) => item.id === engineId) ?? currentEngine.value;
+  if (!target) {
+    message.warning('请先在搜索引擎管理里添加一个引擎');
+    return;
+  }
+
+  query.value = text;
+  currentEngineId.value = target.id;
+  engineMenuOpen.value = false;
+
+  const entry: SearchHistoryEntry = {
+    id: `local-${Date.now()}`,
+    query: text,
+    engineId: target.id,
+    engineName: target.name,
+    time: Date.now(),
+  };
+  history.value = [entry, ...history.value.filter((item) => item.query !== text)].slice(
+    0,
+    HISTORY_SHOW,
+  );
+
+  void searchApi.recordHistory(text, target.id).catch(() => undefined);
+  void searchApi.setCurrentEngine(target.id).catch(() => undefined);
+  window.open(searchUrl(target, text), '_blank', 'noopener');
+}
+
+function fillFromHistory(item: SearchHistoryEntry): void {
+  query.value = item.query;
+  if (item.engineId) currentEngineId.value = item.engineId;
+  void nextTick(() => {
+    searchInput.value?.focus();
+    searchInput.value?.select();
+  });
+}
+
+function openBookmark(bookmark: Bookmark): void {
+  recentBookmarks.value = [
+    {
+      bookmarkId: bookmark.id,
+      title: bookmark.title,
+      url: bookmark.url,
+      icon: bookmark.icon,
+      openedAt: Date.now(),
+    },
+    ...recentBookmarks.value.filter((item) => item.bookmarkId !== bookmark.id),
+  ].slice(0, RECENT_BOOKMARKS);
+
+  void searchApi.recordBookmarkOpen(bookmark.id).catch(() => undefined);
+  window.open(bookmark.url, '_blank', 'noopener');
+}
+
+function openRecentBookmark(item: BookmarkHistoryEntry): void {
+  recentBookmarks.value = [
+    { ...item, openedAt: Date.now() },
+    ...recentBookmarks.value.filter((entry) => entry.bookmarkId !== item.bookmarkId),
+  ].slice(0, RECENT_BOOKMARKS);
+
+  void searchApi.recordBookmarkOpen(item.bookmarkId).catch(() => undefined);
+  window.open(item.url, '_blank', 'noopener');
+}
+
+function clearHistory(): void {
+  if (history.value.length === 0) return;
+  dialog.warning({
+    title: '清空搜索记录',
+    content: '所有搜索历史都会被删除，确定继续吗？',
+    positiveText: '清空',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await searchApi.clearHistory();
+        history.value = [];
+        message.success('搜索记录已清空');
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function clearRecentBookmarks(): void {
+  if (recentBookmarks.value.length === 0) return;
+  dialog.warning({
+    title: '清空最近打开',
+    content: '所有最近打开的书签记录都会被删除。',
+    positiveText: '清空',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await searchApi.clearBookmarkHistory();
+        recentBookmarks.value = [];
+        message.success('最近打开记录已清空');
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function formatTime(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/* ------------------------------ 搜索引擎管理 ------------------------------ */
+
+interface EngineDraft {
+  name: string;
+  letter: string;
+  color: string;
+  url: string;
+  icon: string;
+}
+
+const managerOpen = ref(false);
+const formOpen = ref(false);
+const editingEngineId = ref<string | null>(null);
+const draft = ref<EngineDraft>({ name: '', letter: '', color: '#0aa1e0', url: '', icon: '' });
+const originalUrl = ref('');
+const iconUploaded = ref(false);
+const iconUploading = ref(false);
+const iconFetching = ref(false);
+const savingEngine = ref(false);
+const iconInput = ref<HTMLInputElement>();
+const engineImportInput = ref<HTMLInputElement>();
+const enginesExporting = ref(false);
+const enginesImporting = ref(false);
+
+/** 和后端 SEARCH_ENGINE_LIMIT 保持一致 */
+const ENGINE_LIMIT = 20;
+
+interface EngineExportItem {
+  name: string;
+  letter: string;
+  color: string;
+  url: string;
+  icon: string;
+}
+
+interface EngineExportFile {
+  format: 'haven-search-engines';
+  version: 1;
+  exportedAt: string;
+  engines: EngineExportItem[];
+}
+
+const managerGuard = useDirtyForm(
+  () =>
+    formOpen.value
+      ? [draft.value.name, draft.value.letter, draft.value.color, draft.value.url, draft.value.icon]
+      : [],
+  () => {
+    cancelForm();
+    managerOpen.value = false;
+  },
+  '搜索引擎内容已经修改，关闭后不会保留。',
+);
+const { closeNow: closeManagerNow, confirmMaskClose: confirmManagerMask } = managerGuard;
+
+function validSearchUrl(template: string): boolean {
+  try {
+    const sample = template.includes('{query}')
+      ? template.replaceAll('{query}', 'test')
+      : template.includes('%s')
+        ? template.replaceAll('%s', 'test')
+        : `${template}test`;
+    const url = new URL(sample);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function engineIconUrl(icon: string): string {
+  return icon ? searchApi.iconUrl(icon) : '';
+}
+
+function downloadJson(filename: string, value: unknown): void {
+  const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('读取图标失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function engineIconDataUrl(icon: string): Promise<string> {
+  if (!icon) return '';
+  try {
+    const response = await fetch(engineIconUrl(icon));
+    if (!response.ok) return '';
+    const blob = await response.blob();
+    if (blob.size > 512 * 1024) return '';
+    return await blobToDataUrl(blob);
+  } catch {
+    return '';
+  }
+}
+
+async function exportEngines(): Promise<void> {
+  if (enginesExporting.value) return;
+  enginesExporting.value = true;
+  try {
+    const items = await Promise.all(
+      engines.value.map(async (item) => ({
+        name: item.name,
+        letter: item.letter,
+        color: item.color,
+        url: item.url,
+        icon: await engineIconDataUrl(item.icon),
+      })),
+    );
+    const data: EngineExportFile = {
+      format: 'haven-search-engines',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      engines: items,
+    };
+    downloadJson(`haven-search-engines-${new Date().toISOString().slice(0, 10)}.json`, data);
+    message.success(`已导出 ${items.length} 个搜索引擎`);
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    enginesExporting.value = false;
+  }
+}
+
+function chooseEngineImport(): void {
+  const input = engineImportInput.value;
+  if (!input) return;
+  input.value = '';
+  input.click();
+}
+
+function normalizeEngineUrl(url: string): string {
+  return url.trim().toLowerCase();
+}
+
+function colorOrFallback(value: unknown): string {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : '#0aa1e0';
+}
+
+function sanitizeImportedEngine(raw: unknown): EngineExportItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Partial<EngineExportItem>;
+  const name = typeof item.name === 'string' ? item.name.trim().slice(0, 40) : '';
+  const url = typeof item.url === 'string' ? item.url.trim().slice(0, 2048) : '';
+  if (!name || !validSearchUrl(url)) return null;
+  return {
+    name,
+    letter: typeof item.letter === 'string' ? item.letter.trim().slice(0, 3) : '',
+    color: colorOrFallback(item.color),
+    url,
+    icon: typeof item.icon === 'string' ? item.icon : '',
+  };
+}
+
+function dataUrlToFile(dataUrl: string, filename: string): File | null {
+  const match = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(dataUrl);
+  if (!match) return null;
+  const mime = match[1] || 'image/png';
+  const payload = match[3] ?? '';
+  try {
+    const binary = match[2] ? atob(payload) : decodeURIComponent(payload);
+    if (binary.length > 512 * 1024) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return new File([bytes], filename, { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+async function onEngineImportChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  let data: EngineExportFile;
+  try {
+    const parsed = JSON.parse(await file.text()) as Partial<EngineExportFile>;
+    if (parsed.format !== 'haven-search-engines' || parsed.version !== 1) {
+      throw new Error('不是有效的 Haven 搜索引擎配置文件');
+    }
+    if (!Array.isArray(parsed.engines)) {
+      throw new Error('配置文件里没有搜索引擎');
+    }
+    data = parsed as EngineExportFile;
+  } catch (error) {
+    message.error((error as Error).message);
+    return;
+  }
+
+  const items = data.engines
+    .map((item) => sanitizeImportedEngine(item))
+    .filter((item): item is EngineExportItem => Boolean(item));
+  const existing = new Set(engines.value.map((item) => normalizeEngineUrl(item.url)));
+  const accepted: EngineExportItem[] = [];
+  let duplicates = 0;
+  let overLimit = 0;
+
+  for (const item of items) {
+    const key = normalizeEngineUrl(item.url);
+    if (existing.has(key)) {
+      duplicates += 1;
+      continue;
+    }
+    if (engines.value.length + accepted.length >= ENGINE_LIMIT) {
+      overLimit += 1;
+      continue;
+    }
+    existing.add(key);
+    accepted.push(item);
+  }
+
+  const invalid = data.engines.length - items.length;
+  if (accepted.length === 0) {
+    const reasons: string[] = [];
+    if (duplicates) reasons.push(`${duplicates} 个重复项`);
+    if (overLimit) reasons.push(`${overLimit} 个超出数量上限`);
+    if (invalid) reasons.push(`${invalid} 个格式无效`);
+    message.warning(
+      reasons.length ? `没有可导入的搜索引擎：${reasons.join('、')}` : '没有可导入的搜索引擎',
+    );
+    return;
+  }
+
+  const notes: string[] = [];
+  if (duplicates) notes.push(`跳过 ${duplicates} 个重复项`);
+  if (overLimit) notes.push(`跳过 ${overLimit} 个超出数量上限`);
+  if (invalid) notes.push(`跳过 ${invalid} 个格式无效`);
+
+  dialog.info({
+    title: '导入搜索引擎',
+    content: `将导入 ${accepted.length} 个搜索引擎${notes.length ? `，${notes.join('，')}` : ''}。`,
+    positiveText: '开始导入',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      enginesImporting.value = true;
+      let imported = 0;
+      let failed = 0;
+      let iconFailed = 0;
+      try {
+        for (const item of accepted) {
+          try {
+            let icon = '';
+            if (item.icon.startsWith('data:image/')) {
+              const iconFile = dataUrlToFile(item.icon, 'engine-icon');
+              if (iconFile) {
+                try {
+                  icon = await searchApi.uploadIcon(iconFile);
+                } catch {
+                  iconFailed += 1;
+                }
+              }
+            }
+            await searchApi.createEngine({
+              name: item.name,
+              letter: item.letter,
+              color: item.color,
+              url: item.url,
+              icon,
+            });
+            imported += 1;
+          } catch {
+            failed += 1;
+          }
+        }
+        await loadEngines();
+        const parts = [`已导入 ${imported} 个搜索引擎`];
+        if (failed) parts.push(`${failed} 个创建失败`);
+        if (iconFailed) parts.push(`${iconFailed} 个图标恢复失败`);
+        message.success(parts.join('，'));
+      } finally {
+        enginesImporting.value = false;
+      }
+    },
+  });
+}
+
+function startAdd(): void {
+  editingEngineId.value = null;
+  originalUrl.value = '';
+  iconUploaded.value = false;
+  draft.value = { name: '', letter: 'B', color: '#0aa1e0', url: '', icon: '' };
+  formOpen.value = true;
+  managerGuard.markClean();
+}
+
+function startEdit(item: SearchEngine): void {
+  editingEngineId.value = item.id;
+  originalUrl.value = item.url;
+  iconUploaded.value = false;
+  draft.value = {
+    name: item.name,
+    letter: item.letter,
+    color: item.color,
+    url: item.url,
+    icon: item.icon,
+  };
+  formOpen.value = true;
+  managerGuard.markClean();
+}
+
+function cancelForm(): void {
+  formOpen.value = false;
+  editingEngineId.value = null;
+  managerGuard.markClean();
+}
+
+async function onIconChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  iconUploading.value = true;
+  try {
+    draft.value.icon = await searchApi.uploadIcon(file);
+    iconUploaded.value = true;
+    message.success('图标已上传');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    iconUploading.value = false;
+  }
+}
+
+async function fetchEngineIcon(notify = false): Promise<void> {
+  if (iconUploaded.value) return;
+  if (!validSearchUrl(draft.value.url)) {
+    if (notify) message.warning('请输入有效的搜索地址');
+    return;
+  }
+
+  const urlChanged = draft.value.url.trim() !== originalUrl.value;
+  if (draft.value.icon && !urlChanged) return;
+
+  iconFetching.value = true;
+  try {
+    const result = await searchApi.fetchIcon(draft.value.url.trim());
+    if (result.file) {
+      draft.value.icon = result.file;
+      originalUrl.value = draft.value.url.trim();
+      if (notify) message.success('已自动获取图标');
+    }
+  } catch {
+    if (notify) message.warning('没有自动获取到图标，可以手动上传');
+  } finally {
+    iconFetching.value = false;
+  }
+}
+
+function removeDraftIcon(): void {
+  draft.value.icon = '';
+  iconUploaded.value = false;
+}
+
+async function saveEngine(): Promise<void> {
+  if (savingEngine.value) return;
+  const name = draft.value.name.trim();
+  const url = draft.value.url.trim();
+  if (!name) {
+    message.warning('请输入搜索引擎名称');
+    return;
+  }
+  if (!validSearchUrl(url)) {
+    message.warning('请输入有效的 http/https 搜索地址');
+    return;
+  }
+
+  savingEngine.value = true;
+  try {
+    const urlChanged = url !== originalUrl.value;
+    if ((!draft.value.icon || urlChanged) && !iconUploaded.value) {
+      await fetchEngineIcon(false);
+    }
+
+    const payload = {
+      name,
+      letter: draft.value.letter.trim(),
+      color: draft.value.color || '#0aa1e0',
+      url,
+      icon: draft.value.icon,
+    };
+
+    if (editingEngineId.value) {
+      await searchApi.updateEngine(editingEngineId.value, payload);
+    } else {
+      await searchApi.createEngine(payload);
+    }
+    await loadEngines();
+    formOpen.value = false;
+    editingEngineId.value = null;
+    managerGuard.markClean();
+    message.success('搜索引擎已保存');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingEngine.value = false;
+  }
+}
+
+function deleteEngine(item: SearchEngine): void {
+  if (engines.value.length <= 1) {
+    message.warning('至少保留一个搜索引擎');
+    return;
+  }
+  dialog.warning({
+    title: '删除搜索引擎',
+    content: `确定删除「${item.name}」吗？`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await searchApi.deleteEngine(item.id);
+        await loadEngines();
+        if (editingEngineId.value === item.id) cancelForm();
+        message.success('已删除');
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function openManager(): void {
+  managerOpen.value = true;
+  cancelForm();
+}
+</script>
+
+<template>
+  <div class="search-app">
+    <div class="hero">
+      <HavenLogo
+        class="hero-logo"
+        src="/assets/images/logo-haven.png"
+        aspect="266 / 139"
+        label="Haven"
+      />
+
+      <div class="search-box">
+        <SearchInput
+          ref="searchInput"
+          v-model="query"
+          class="hero-search"
+          size="large"
+          placeholder="输入关键词，回车搜索…"
+          @search="submit()"
+        >
+          <template #prefix>
+            <div ref="engineSelectRef" class="engine-select" @click.stop>
+              <button
+                class="engine-select-btn"
+                :title="currentEngine ? `当前：${currentEngine.name}` : '选择搜索引擎'"
+                @click="engineMenuOpen = !engineMenuOpen"
+              >
+                <img
+                  v-if="currentEngine?.icon"
+                  :src="engineIconUrl(currentEngine.icon)"
+                  alt=""
+                  class="engine-select-icon"
+                />
+                <span
+                  v-else
+                  class="engine-badge"
+                  :style="{ background: currentEngine?.color ?? 'var(--h-text-dim)' }"
+                >
+                  {{ currentEngine?.letter ?? '?' }}
+                </span>
+              </button>
+
+              <div v-if="engineMenuOpen" class="engine-menu">
+                <button
+                  v-for="item in engines"
+                  :key="item.id"
+                  class="engine-menu-item"
+                  @click="selectEngine(item.id)"
+                >
+                  <img
+                    v-if="item.icon"
+                    :src="engineIconUrl(item.icon)"
+                    alt=""
+                    class="engine-select-icon"
+                  />
+                  <span v-else class="engine-badge" :style="{ background: item.color }">
+                    {{ item.letter }}
+                  </span>
+                  <span class="engine-menu-name">{{ item.name }}</span>
+                  <IconCheck v-if="item.id === currentEngineId" class="engine-menu-check" />
+                </button>
+                <button
+                  class="engine-menu-manage"
+                  @click="
+                    engineMenuOpen = false;
+                    openManager();
+                  "
+                >
+                  <IconSettings2 />
+                  管理搜索引擎
+                </button>
+              </div>
+            </div>
+          </template>
+        </SearchInput>
+      </div>
+    </div>
+
+    <div class="body">
+      <template v-if="query">
+        <div class="result-tabs">
+          <button :class="{ active: resultMode === 'split' }" @click="resultMode = 'split'">
+            双栏
+          </button>
+          <button :class="{ active: resultMode === 'bookmarks' }" @click="resultMode = 'bookmarks'">
+            书签匹配 {{ bookmarkMatches.length }}
+          </button>
+          <button :class="{ active: resultMode === 'history' }" @click="resultMode = 'history'">
+            搜索历史 {{ historyMatches.length }}
+          </button>
+        </div>
+
+        <div class="result-grid" :class="{ single: resultMode !== 'split' }">
+          <section v-if="resultMode !== 'history'" class="result-col">
+            <h2>
+              <IconBookmark /> 书签匹配 <span>{{ bookmarkMatches.length }}</span>
+            </h2>
+            <div class="col-scroll">
+              <button
+                v-for="item in bookmarkMatches"
+                :key="item.id"
+                class="row"
+                @click="openBookmark(item)"
+              >
+                <span class="row-icon"><IconBookmark /></span>
+                <span class="row-main">
+                  <span class="row-title">
+                    <HighlightText :text="item.title" :query="query" />
+                  </span>
+                  <span class="row-sub">
+                    <HighlightText :text="hostOf(item.url)" :query="query" />
+                  </span>
+                </span>
+                <IconArrowUpRight class="row-external" />
+              </button>
+              <CatEmpty
+                v-if="bookmarkMatches.length === 0"
+                size="xs"
+                text="没有匹配的书签"
+                hint="换个关键词，猫再翻翻书签"
+              />
+            </div>
+          </section>
+
+          <section v-if="resultMode !== 'bookmarks'" class="result-col">
+            <h2>
+              <IconHistory /> 搜索历史匹配 <span>{{ historyMatches.length }}</span>
+              <button v-if="history.length" class="clear-all" @click="clearHistory">清空</button>
+            </h2>
+            <div class="col-scroll">
+              <div
+                v-for="item in historyMatches"
+                :key="`${item.query}-${item.time}`"
+                class="row"
+                role="button"
+                tabindex="0"
+                :title="`填入搜索框：${item.query}`"
+                @click="fillFromHistory(item)"
+                @keydown.enter.self.prevent="fillFromHistory(item)"
+                @keydown.space.self.prevent="fillFromHistory(item)"
+              >
+                <span class="row-icon history"><IconHistory /></span>
+                <span class="row-main">
+                  <span class="row-title">
+                    <HighlightText :text="item.query" :query="query" />
+                  </span>
+                  <span class="row-sub"
+                    >{{ item.engineName || engineName(item.engineId) }} ·
+                    {{ formatTime(item.time) }}</span
+                  >
+                </span>
+                <button
+                  class="row-external-btn"
+                  title="在新标签页搜索"
+                  aria-label="在新标签页搜索"
+                  @click.stop="submit(item.query, item.engineId)"
+                >
+                  <IconArrowUpRight />
+                </button>
+              </div>
+              <CatEmpty
+                v-if="historyMatches.length === 0"
+                size="xs"
+                text="没有匹配的搜索历史"
+                hint="搜索过的内容会记在这里"
+              />
+            </div>
+          </section>
+        </div>
+
+        <CatEmpty
+          v-if="!hasResults"
+          size="sm"
+          :text="`没有匹配的书签或历史，按回车用 ${currentEngine?.name ?? '搜索引擎'} 搜索「${query}」`"
+          hint="换个关键词，或换一个搜索引擎"
+        />
+      </template>
+
+      <template v-else>
+        <section v-if="recentChips.length > 0" class="section">
+          <h2>
+            <IconHistory /> 最近搜索
+            <button class="clear-all" @click="clearHistory">清空</button>
+          </h2>
+          <div class="chips">
+            <button
+              v-for="item in recentChips"
+              :key="`${item.query}-${item.time}`"
+              class="chip"
+              @click="submit(item.query, item.engineId)"
+            >
+              {{ item.query }}
+            </button>
+          </div>
+        </section>
+
+        <section v-if="recentBookmarks.length > 0" class="section">
+          <h2>
+            <IconBookmark /> 最近打开书签
+            <button class="clear-all" @click="clearRecentBookmarks">清空</button>
+          </h2>
+          <div class="bookmarks">
+            <button
+              v-for="item in recentBookmarks"
+              :key="item.bookmarkId"
+              class="bookmark"
+              @click="openRecentBookmark(item)"
+            >
+              <img v-if="item.icon" :src="`/api/bookmarks/icons/${item.icon}`" alt="" />
+              <span v-else class="bookmark-letter">{{ (item.title[0] ?? '?').toUpperCase() }}</span>
+              <span class="bookmark-text">
+                <span class="bookmark-name">{{ item.title }}</span>
+                <span class="bookmark-host">{{ hostOf(item.url) }}</span>
+              </span>
+            </button>
+          </div>
+        </section>
+      </template>
+    </div>
+
+    <FormDialog
+      :show="managerOpen"
+      title="搜索引擎管理"
+      width="md"
+      @mask-click="confirmManagerMask"
+      @esc="closeManagerNow"
+      @update:show="(value) => !value && closeManagerNow()"
+    >
+      <div class="engine-list">
+        <div v-for="item in engines" :key="item.id" class="engine-row">
+          <img v-if="item.icon" :src="engineIconUrl(item.icon)" alt="" class="engine-row-icon" />
+          <span v-else class="engine-badge" :style="{ background: item.color }">{{
+            item.letter
+          }}</span>
+          <div class="engine-main">
+            <span class="engine-name">{{ item.name }}</span>
+            <span class="engine-url">{{ item.url }}</span>
+          </div>
+          <NButton size="tiny" quaternary @click="startEdit(item)">编辑</NButton>
+          <NButton
+            size="tiny"
+            quaternary
+            type="error"
+            :disabled="engines.length <= 1"
+            @click="deleteEngine(item)"
+          >
+            删除
+          </NButton>
+        </div>
+        <CatEmpty
+          v-if="engines.length === 0"
+          size="xs"
+          text="还没有搜索引擎，点下方按钮添加"
+          hint="添加后猫才知道去哪儿找"
+        />
+      </div>
+
+      <input
+        ref="engineImportInput"
+        type="file"
+        accept=".json,application/json"
+        hidden
+        @change="onEngineImportChange"
+      />
+
+      <div v-if="formOpen" class="engine-form">
+        <div class="engine-form-title">
+          {{ editingEngineId ? '编辑搜索引擎' : '添加搜索引擎' }}
+        </div>
+        <NForm label-placement="top" size="small">
+          <div class="form-grid">
+            <FormField label="名称">
+              <NInput v-model:value="draft.name" placeholder="Google" />
+            </FormField>
+            <FormField label="字母">
+              <NInput v-model:value="draft.letter" maxlength="3" placeholder="G" />
+            </FormField>
+            <FormField label="颜色">
+              <NColorPicker v-model:value="draft.color" size="small" :show-alpha="false" />
+            </FormField>
+          </div>
+          <FormField
+            label="搜索地址"
+            hint="用 {query} 表示关键词；不写会自动把关键词追加到地址末尾。"
+          >
+            <NInput
+              v-model:value="draft.url"
+              placeholder="https://example.com/search?q={query}"
+              @blur="fetchEngineIcon(false)"
+            />
+          </FormField>
+        </NForm>
+
+        <div class="icon-field">
+          <span class="icon-label">图标</span>
+          <img v-if="draft.icon" :src="engineIconUrl(draft.icon)" alt="" class="engine-form-icon" />
+          <span v-else class="engine-badge" :style="{ background: draft.color }">
+            {{ draft.letter || '?' }}
+          </span>
+          <NButton size="tiny" quaternary :loading="iconFetching" @click="fetchEngineIcon(true)">
+            <template #icon><IconSparkles /></template>
+            自动获取
+          </NButton>
+          <NButton size="tiny" quaternary :loading="iconUploading" @click="iconInput?.click()">
+            <template #icon><IconUpload /></template>
+            上传
+          </NButton>
+          <NButton v-if="draft.icon" size="tiny" quaternary @click="removeDraftIcon">
+            移除
+          </NButton>
+          <input
+            ref="iconInput"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/x-icon"
+            hidden
+            @change="onIconChange"
+          />
+        </div>
+
+        <FormActions
+          :loading="savingEngine || iconFetching"
+          @cancel="cancelForm"
+          @submit="saveEngine"
+        />
+      </div>
+
+      <template #footer>
+        <div class="manager-footer">
+          <template v-if="!formOpen">
+            <NButton
+              size="small"
+              :loading="enginesImporting"
+              :disabled="enginesExporting"
+              @click="chooseEngineImport"
+            >
+              导入
+            </NButton>
+            <NButton
+              size="small"
+              :loading="enginesExporting"
+              :disabled="enginesImporting"
+              @click="exportEngines"
+            >
+              导出
+            </NButton>
+          </template>
+          <span class="footer-spacer" />
+          <NButton v-if="!formOpen" size="small" type="primary" @click="startAdd">
+            添加搜索引擎
+          </NButton>
+          <NButton size="small" @click="closeManagerNow()">关闭</NButton>
+        </div>
+      </template>
+    </FormDialog>
+  </div>
+</template>
+
+<style scoped>
+.search-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  background:
+    radial-gradient(48rem 28rem at 50% -10%, var(--h-primary-soft), transparent 70%),
+    var(--h-surface);
+}
+
+.hero {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 2.5rem 1.25rem 1.25rem;
+  text-align: center;
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  font-size: 1.5rem;
+  color: var(--h-on-primary);
+  background: linear-gradient(
+    140deg,
+    color-mix(in oklab, var(--h-primary) 95%, white),
+    color-mix(in oklab, var(--h-primary) 45%, #6366f1)
+  );
+  border-radius: 0.875rem;
+  box-shadow: 0 0.75rem 1.75rem color-mix(in oklab, var(--h-primary) 28%, transparent);
+}
+
+h1 {
+  margin: 0.375rem 0 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.hero p {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+}
+
+.search-box {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: min(38rem, 100%);
+}
+
+.hero-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.engine-badge {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: #fff;
+  border-radius: 0.375rem;
+}
+
+.engines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3125rem;
+  justify-content: center;
+  margin-top: 0.25rem;
+}
+
+.engine {
+  display: flex;
+  gap: 0.3125rem;
+  align-items: center;
+  height: 1.625rem;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999rem;
+}
+
+.engine:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.engine.active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.engine.manage {
+  border-color: var(--h-border);
+}
+
+.engine-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+}
+
+.body {
+  padding: 0.5rem 1.25rem 1.25rem;
+}
+
+.result-tabs {
+  display: flex;
+  gap: 0.125rem;
+  width: fit-content;
+  padding: 0.125rem;
+  margin: 0 auto 0.75rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.result-tabs button {
+  height: 1.625rem;
+  padding: 0 0.625rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.result-tabs button:hover {
+  color: var(--h-text-strong);
+}
+
+.result-tabs button.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  box-shadow: inset 0 0 0 1px var(--h-primary-border);
+}
+
+.result-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  max-width: 58rem;
+  margin: 0 auto;
+}
+
+.result-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 42rem;
+}
+
+.result-col {
+  min-width: 0;
+  padding: 0.75rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.75rem;
+}
+
+.result-col h2 {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  margin: 0 0 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-dim);
+  letter-spacing: 0.06em;
+}
+
+.result-col h2 span {
+  color: var(--h-text-dim);
+  opacity: 0.7;
+}
+
+.col-scroll {
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.col-empty {
+  padding: 1rem 0;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.section {
+  max-width: 42rem;
+  margin: 0 auto 1rem;
+}
+
+.section h2 {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  margin: 0 0 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-dim);
+  letter-spacing: 0.06em;
+}
+
+.clear-all {
+  margin-left: auto;
+  padding: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.clear-all:hover {
+  color: var(--h-danger);
+}
+
+.row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.5rem;
+}
+
+.row:hover {
+  background: var(--h-hover);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--h-primary-border);
+  outline-offset: -2px;
+}
+
+.row-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 0.4375rem;
+}
+
+.row-icon.history {
+  color: var(--h-warning);
+  background: color-mix(in oklab, var(--h-warning) 14%, transparent);
+}
+
+.row-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.row-title {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.row-sub {
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.row-external {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  opacity: 0.6;
+}
+
+.row-external-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+  opacity: 0.6;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease,
+    opacity 0.12s ease;
+}
+
+.row-external-btn:hover {
+  color: var(--h-primary);
+  background: var(--h-hover);
+  opacity: 1;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.chip {
+  padding: 0.1875rem 0.625rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+.chip:hover {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+}
+
+.bookmarks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: 0.5rem;
+}
+
+.bookmark {
+  display: flex;
+  gap: 0.4375rem;
+  align-items: center;
+  height: 2.5rem;
+  padding: 0 0.5rem;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.bookmark:hover {
+  border-color: var(--h-primary-border);
+}
+
+.bookmark img {
+  flex-shrink: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  object-fit: contain;
+}
+
+.bookmark-letter {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 0.3125rem;
+}
+
+.bookmark-name {
+  overflow: hidden;
+  font-size: 0.6875rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hint {
+  max-width: 42rem;
+  padding: 1rem;
+  margin: 0.75rem auto 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+/* ------------------------------ 搜索引擎管理 ------------------------------ */
+
+.engine-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.engine-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.4375rem 0.5rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.engine-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.engine-name {
+  font-size: 0.8125rem;
+  color: var(--h-text);
+}
+
+.engine-url {
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.engine-empty {
+  padding: 1rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.engine-form {
+  padding: 0.75rem;
+  margin-top: 0.75rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 0.5rem;
+}
+
+.engine-form-title {
+  margin-bottom: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: 2fr 0.8fr 0.8fr;
+  gap: 0.5rem;
+}
+
+.manager-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.footer-spacer {
+  flex: 1;
+}
+
+@media (max-width: 720px) {
+  .result-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .col-scroll {
+    max-height: 14rem;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.engine-row-icon,
+.engine-form-icon {
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 1.75rem;
+  object-fit: contain;
+  background: color-mix(in oklab, var(--h-surface) 18%, white 82%);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.icon-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.75rem;
+}
+
+.icon-label {
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+}
+
+.hero {
+  padding: 1.5rem 1.25rem 1rem;
+}
+
+.hero-logo {
+  width: min(15rem, 70%);
+  height: auto;
+  max-height: 6rem;
+  object-fit: contain;
+}
+
+.engine-select {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.engine-select-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.engine-select-btn .engine-select-icon,
+.engine-select-btn .engine-badge {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.5rem;
+}
+
+.engine-select-btn .engine-badge {
+  font-size: 0.75rem;
+}
+
+.engine-select-icon {
+  width: 1.5rem;
+  height: 1.5rem;
+  object-fit: contain;
+  background: color-mix(in oklab, var(--h-surface) 18%, white 82%);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.engine-menu {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  left: -0.25rem;
+  z-index: 50;
+  width: 14rem;
+  padding: 0.375rem;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.625rem;
+  box-shadow: 0 0.75rem 2rem rgba(0, 0, 0, 0.22);
+}
+
+.engine-menu-item {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  height: 2.25rem;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.engine-menu-item:hover {
+  background: var(--h-hover);
+}
+
+.engine-menu-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.engine-menu-check {
+  flex-shrink: 0;
+  color: var(--h-primary);
+}
+
+.engine-menu-manage {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  width: 100%;
+  height: 2.25rem;
+  padding: 0 0.5rem;
+  margin-top: 0.25rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--h-border);
+  border-radius: 0 0 0.375rem 0.375rem;
+}
+
+.engine-menu-manage:hover {
+  color: var(--h-primary);
+  background: var(--h-hover);
+}
+
+.bookmark {
+  height: auto;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.5rem;
+}
+
+.bookmark-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bookmark-host {
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+</style>

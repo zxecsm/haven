@@ -1,0 +1,1214 @@
+import {
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { Express } from 'express';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const PASSWORD = 'files-pass-123';
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+let app: Express;
+let dataDir: string;
+let agent: ReturnType<typeof request.agent>;
+
+beforeAll(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'haven-files-'));
+
+  process.env.NODE_ENV = 'test';
+  process.env.HAVEN_DATA_DIR = dataDir;
+  process.env.HAVEN_ADMIN_PASSWORD = PASSWORD;
+  process.env.LOG_LEVEL = 'silent';
+
+  const { createApp } = await import('../src/app.js');
+  app = await createApp();
+
+  agent = request.agent(app);
+  await agent.post('/api/auth/login').send({ username: 'admin', password: PASSWORD });
+  await agent.put('/api/admin/config').send({ allowRegister: true }).expect(200);
+});
+
+afterAll(async () => {
+  const { closeDatabase } = await import('../src/db/client.js');
+  closeDatabase();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+function api() {
+  return agent;
+}
+
+async function waitOperation(id: string): Promise<{
+  status: string;
+  error?: string;
+  result?: { copied?: string[]; moved?: string[]; path?: string };
+}> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const res = await api().get(`/api/tasks/${id}`);
+    expect(res.status).toBe(200);
+    if (res.body.status !== 'queued' && res.body.status !== 'running') return res.body;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('操作超时');
+}
+
+/** 移入回收站现在是任务，测试里统一等待完成 */
+async function trashPaths(paths: string[]): Promise<void> {
+  const res = await api().post('/api/files/trash').send({ paths });
+  expect(res.status).toBe(202);
+  const done = await waitOperation(res.body.task.id);
+  expect(done.status).toBe('done');
+}
+
+/** 目录链接：Windows 用 junction（无需额外权限），其它平台用普通目录软链接 */
+function makeDirLink(target: string, linkPath: string): boolean {
+  try {
+    symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('文件安全', () => {
+  it('拒绝路径穿越', async () => {
+    for (const path of ['/../', '/a/../../b', '..', '/%2e%2e/']) {
+      const res = await api().get('/api/files/list').query({ path });
+      expect([400, 404]).toContain(res.status);
+    }
+  });
+
+  it('拒绝非法文件名和 Windows 保留名', async () => {
+    for (const name of ['../evil', 'a/b', 'CON', 'a:b', 'trail.']) {
+      const res = await api().post('/api/files/file').send({ path: '/', name });
+      expect([400, 409]).toContain(res.status);
+    }
+  });
+
+  it('管理员可以列出 .h_config，配置文件库目录也可以浏览', async () => {
+    await api()
+      .put('/api/admin/config')
+      .send({ files: { allowConfigDir: true } })
+      .expect(200);
+
+    const res = await api().get('/api/files/list').query({ path: '/.h_config' });
+    expect(res.status).toBe(200);
+    const names = (res.body.entries as Array<{ name: string }>).map((entry) => entry.name);
+    expect(names).toContain('db');
+
+    const tree = await api().get('/api/files/tree').query({ path: '/.h_config' });
+    expect(tree.status).toBe(200);
+
+    await api()
+      .put('/api/admin/config')
+      .send({ files: { allowConfigDir: false } })
+      .expect(200);
+  });
+
+  it('用户之间互相隔离', async () => {
+    await api().post('/api/files/file').send({ path: '/', name: 'private.txt', content: 'secret' });
+
+    const { filesService } = await import('../src/modules/files/service.js');
+    const otherUser = '01ZZZZZZZZZZZZZZZZZZZZZZZZ';
+    const otherList = await filesService.list(otherUser, '/');
+    expect(otherList.entries).toHaveLength(0);
+
+    await expect(filesService.readText(otherUser, '/private.txt')).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
+  it('拒绝根目录下的系统保留名称，子目录允许', async () => {
+    await api()
+      .put('/api/admin/config')
+      .send({ files: { allowConfigDir: true } })
+      .expect(200);
+
+    const list = await api().get('/api/files/list').query({ path: '/' });
+    expect(list.status).toBe(200);
+    expect(list.body.entries.some((entry: { name: string }) => entry.name === '.h_config')).toBe(
+      false,
+    );
+
+    const read = await api().get('/api/files/text').query({ path: '/.h_config/config.json' });
+    expect(read.status).toBe(200);
+
+    // 配置目录内部可以正常操作
+    const configFile = await api()
+      .post('/api/files/file')
+      .send({ path: '/.h_config', name: 'test-created.txt', content: 'x' });
+    expect(configFile.status).toBe(201);
+    await trashPaths(['/.h_config/test-created.txt']);
+    const trashed = await api().get('/api/files/trash');
+    const created = trashed.body.items.find(
+      (item: { name: string }) => item.name === 'test-created.txt',
+    );
+    await api().delete(`/api/files/trash/${created.id}`).expect(204);
+
+    for (const name of ['.h_config', '.h_trash']) {
+      const rootCreate = await api().post('/api/files/file').send({ path: '/', name });
+      expect(rootCreate.status).toBe(400);
+    }
+
+    // 子目录里允许同名（只是普通隐藏文件/目录）
+    await api().post('/api/files/dir').send({ path: '/', name: 'sub' }).expect(201);
+    await api().post('/api/files/dir').send({ path: '/sub', name: '.h_trash' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/sub', name: '.h_config', content: 'x' })
+      .expect(201);
+
+    await api()
+      .put('/api/admin/config')
+      .send({ files: { allowConfigDir: false } })
+      .expect(200);
+  });
+
+  it('列表显示符号链接和硬链接', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'link-test' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/link-test', name: 'target.txt', content: 'linked content' })
+      .expect(201);
+
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const admin = userRepo.findByUsername('admin');
+    const root = await ensureUserRoot(admin!.id);
+
+    linkSync(join(root, 'link-test', 'target.txt'), join(root, 'link-test', 'hard.txt'));
+
+    let hasSymlink = true;
+    try {
+      symlinkSync('target.txt', join(root, 'link-test', 'soft.txt'), 'file');
+    } catch {
+      // Windows 没有权限创建符号链接时只验证硬链接
+      hasSymlink = false;
+    }
+
+    const list = await api().get('/api/files/list').query({ path: '/link-test' });
+    expect(list.status).toBe(200);
+    const hard = list.body.entries.find((item: { name: string }) => item.name === 'hard.txt');
+    expect(hard.hardLink).toBe(true);
+    expect(hard.nlink).toBeGreaterThanOrEqual(2);
+
+    if (hasSymlink) {
+      const soft = list.body.entries.find((item: { name: string }) => item.name === 'soft.txt');
+      expect(soft.isSymlink).toBe(true);
+      expect(soft.linkExternal).toBe(false);
+      expect(soft.linkTargetType).toBe('file');
+
+      const text = await api().get('/api/files/text').query({ path: '/link-test/soft.txt' });
+      expect(text.status).toBe(200);
+      expect(text.body.content).toBe('linked content');
+    }
+  });
+
+  it('拒绝通过符号链接访问根目录外内容', async () => {
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const admin = userRepo.findByUsername('admin');
+    const root = await ensureUserRoot(admin!.id);
+
+    try {
+      symlinkSync(join(dataDir, '.h_config', 'db', 'haven.db'), join(root, 'link.db'), 'file');
+    } catch {
+      // Windows 没有权限创建符号链接时跳过
+      return;
+    }
+
+    const res = await api().get('/api/files/text').query({ path: '/link.db' });
+    expect(res.status).toBe(403);
+
+    const list = await api().get('/api/files/list').query({ path: '/' });
+    const link = list.body.entries.find((item: { name: string }) => item.name === 'link.db');
+    expect(link.linkExternal).toBe(true);
+  });
+
+  it('软链接按普通条目参与复制、计大小和搜索，只有读取才跟随', async () => {
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const admin = userRepo.findByUsername('admin');
+    const root = await ensureUserRoot(admin!.id);
+
+    await api().post('/api/files/dir').send({ path: '/', name: 'soft' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/soft', name: 'target.txt', content: 'hello' })
+      .expect(201);
+
+    mkdirSync(join(root, 'targets', 'deep'), { recursive: true });
+    writeFileSync(join(root, 'targets', 'deep', 'inside.txt'), 'inside');
+
+    if (!makeDirLink(join(root, 'targets', 'deep'), join(root, 'soft', 'deep-link'))) return;
+
+    // 目录大小：链接只计自身，不递归目标目录
+    const size = await api().get('/api/files/size').query({ path: '/soft' });
+    expect(size.status).toBe(200);
+    const linkSize = lstatSync(join(root, 'soft', 'deep-link')).size;
+    expect(size.body.size).toBe(Buffer.byteLength('hello') + linkSize);
+    expect(size.body.files).toBe(2);
+
+    // 搜索：只按名字匹配，不进入链接
+    const search = await api().get('/api/files/search').query({ path: '/soft', q: 'inside' });
+    expect(search.status).toBe(200);
+    expect(search.body).toHaveLength(0);
+
+    // 复制：目标位置仍然是链接，而不是目标内容
+    const copy = await api()
+      .post('/api/files/copy')
+      .send({ paths: ['/soft/deep-link'], to: '/', conflict: 'error' })
+      .expect(202);
+    const copied = await waitOperation(copy.body.task.id);
+    expect(copied.status).toBe('done');
+
+    const sourceLink = join(root, 'soft', 'deep-link');
+    const copiedLink = join(root, 'deep-link');
+    expect(lstatSync(copiedLink).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(copiedLink)).toBe(readlinkSync(sourceLink));
+
+    // 读取才跟随：链接后面的文件能正常读到
+    const read = await api().get('/api/files/text').query({ path: '/deep-link/inside.txt' });
+    expect(read.status).toBe(200);
+    expect(read.body.content).toBe('inside');
+
+    // 压缩：打包链接条目，不会读取目标内容
+    const zip = await api()
+      .post('/api/files/zip')
+      .send({ paths: ['/soft/deep-link'], dest: '/', name: 'softlinks' })
+      .expect(202);
+    const zipped = await waitOperation(zip.body.task.id);
+    expect(zipped.status).toBe('done');
+
+    const unzip = await api().post('/api/files/unzip').send({ path: '/softlinks.zip' }).expect(202);
+    const unzipped = await waitOperation(unzip.body.task.id);
+    expect(unzipped.status).toBe('done');
+
+    const entries = await api().get('/api/files/list').query({ path: '/softlinks' });
+    const entry = entries.body.entries.find((item: { name: string }) => item.name === 'deep-link');
+    expect(entry).toBeTruthy();
+    if (entry.isSymlink) {
+      expect(readlinkSync(join(root, 'softlinks', 'deep-link'))).toBe(readlinkSync(sourceLink));
+    } else {
+      const text = await api().get('/api/files/text').query({ path: '/softlinks/deep-link' });
+      expect(text.status).toBe(200);
+      // 压缩包内部可能把分隔符统一成 /，比较时归一化
+      expect(text.body.content.replace(/\\/g, '/')).toBe(
+        readlinkSync(sourceLink).replace(/\\/g, '/'),
+      );
+    }
+  });
+
+  it('外部链接可以重命名和删除，且不会访问目标', async () => {
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const admin = userRepo.findByUsername('admin');
+    const root = await ensureUserRoot(admin!.id);
+
+    const outside = mkdtempSync(join(tmpdir(), 'haven-outside-'));
+    writeFileSync(join(outside, 'secret.txt'), 'secret');
+
+    try {
+      if (!makeDirLink(outside, join(root, 'outside-link'))) return;
+
+      const list = await api().get('/api/files/list').query({ path: '/' });
+      const entry = list.body.entries.find(
+        (item: { name: string }) => item.name === 'outside-link',
+      );
+      expect(entry.linkExternal).toBe(true);
+
+      // 读取仍然拒绝
+      await api().get('/api/files/text').query({ path: '/outside-link/secret.txt' }).expect(403);
+
+      // 重命名只改链接本身
+      await api()
+        .patch('/api/files/rename')
+        .send({ path: '/outside-link', name: 'outside-2' })
+        .expect(200);
+      expect(lstatSync(join(root, 'outside-2')).isSymbolicLink()).toBe(true);
+
+      // 删除只删链接，不删目标
+      const removed = await api()
+        .delete('/api/files')
+        .send({ paths: ['/outside-2'] })
+        .expect(202);
+      const done = await waitOperation(removed.body.task.id);
+      expect(done.status).toBe('done');
+      expect(existsSync(join(root, 'outside-2'))).toBe(false);
+      expect(existsSync(join(outside, 'secret.txt'))).toBe(true);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('配置目录默认关闭，超级管理员开启后才能访问', async () => {
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const admin = userRepo.findByUsername('admin')!;
+    const root = await ensureUserRoot(admin.id);
+
+    // 默认关闭：列表和读取都被拒绝
+    await api().get('/api/files/list').query({ path: '/.h_config' }).expect(403);
+    await api().get('/api/files/raw').query({ path: '/.h_config/config.json' }).expect(403);
+
+    // 超级管理员开启后可以访问
+    const enabled = await api()
+      .put('/api/admin/config')
+      .send({ files: { allowConfigDir: true } })
+      .expect(200);
+    expect(enabled.body.files.allowConfigDir).toBe(true);
+    const opened = await api().get('/api/files/list').query({ path: '/.h_config' }).expect(200);
+    expect(Array.isArray(opened.body.entries)).toBe(true);
+
+    // 关闭后立即恢复拦截
+    await api()
+      .put('/api/admin/config')
+      .send({ files: { allowConfigDir: false } })
+      .expect(200);
+    await api().get('/api/files/list').query({ path: '/.h_config' }).expect(403);
+
+    // 公开目录功能已移除，根目录不会再自动创建 public
+    await api().get('/api/files/list').query({ path: '/' }).expect(200);
+    expect(existsSync(join(root, 'public'))).toBe(false);
+  });
+
+  it('危险类型的预览强制下载', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'evil.html', content: '<script>alert(1)</script>' })
+      .expect(201);
+
+    const raw = await api().get('/api/files/raw').query({ path: '/evil.html' });
+    expect(raw.status).toBe(200);
+    expect(String(raw.headers['content-disposition'])).toMatch(/^attachment/);
+  });
+});
+
+describe('文件 CRUD', () => {
+  it('建目录、建文件、列表', async () => {
+    const dir = await api().post('/api/files/dir').send({ path: '/', name: 'docs' });
+    expect(dir.status).toBe(201);
+
+    const file = await api()
+      .post('/api/files/file')
+      .send({ path: '/docs', name: 'readme.md', content: '# haven' });
+    expect(file.status).toBe(201);
+
+    const list = await api().get('/api/files/list').query({ path: '/docs' });
+    expect(list.status).toBe(200);
+    expect(list.body.entries[0].name).toBe('readme.md');
+    expect(list.body.entries[0].isText).toBe(true);
+    expect(list.body.entries[0].mode).toMatch(/^[0-7]{3}$/);
+  });
+
+  it('计算文件夹大小', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'size-dir' }).expect(201);
+    await api().post('/api/files/dir').send({ path: '/size-dir', name: 'sub' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/size-dir', name: 'a.txt', content: '12345' })
+      .expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/size-dir/sub', name: 'b.txt', content: '1234567' })
+      .expect(201);
+
+    const res = await api().get('/api/files/size').query({ path: '/size-dir' });
+    expect(res.status).toBe(200);
+    expect(res.body.size).toBe(12);
+    expect(res.body.files).toBe(2);
+    expect(res.body.dirs).toBe(2);
+  });
+
+  it('读取和保存文本', async () => {
+    const text = await api().get('/api/files/text').query({ path: '/docs/readme.md' });
+    expect(text.body.content).toBe('# haven');
+
+    const saved = await api()
+      .put('/api/files/text')
+      .send({ path: '/docs/readme.md', content: '# updated\n\n世界' });
+    expect(saved.status).toBe(200);
+
+    const again = await api().get('/api/files/text').query({ path: '/docs/readme.md' });
+    expect(again.body.content).toContain('世界');
+  });
+
+  it('改名、复制、移动', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'archive' });
+
+    const renamed = await api()
+      .patch('/api/files/rename')
+      .send({ path: '/docs/readme.md', name: 'note.md' });
+    expect(renamed.status).toBe(200);
+
+    const copied = await api()
+      .post('/api/files/copy')
+      .send({ paths: ['/docs/note.md'], to: '/archive' });
+    expect(copied.status).toBe(202);
+    const copyOp = await waitOperation(copied.body.task.id);
+    expect(copyOp.status).toBe('done');
+    expect(copyOp.result?.copied).toEqual(['/archive/note.md']);
+
+    const moved = await api()
+      .post('/api/files/move')
+      .send({ paths: ['/archive/note.md'], to: '/docs' });
+    expect(moved.status).toBe(202); // 目标已有同名，异步任务里报错
+    const moveOp = await waitOperation(moved.body.task.id);
+    expect(moveOp.status).toBe('error');
+    expect(moveOp.error).toContain('同名');
+  });
+
+  it('复制和移动遇到同名项可覆盖或重命名', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'conflict-src' }).expect(201);
+    await api().post('/api/files/dir').send({ path: '/', name: 'conflict-dest' }).expect(201);
+    await api().post('/api/files/dir').send({ path: '/', name: 'conflict-move' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/conflict-src', name: 'same.txt', content: 'new' })
+      .expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/conflict-dest', name: 'same.txt', content: 'old' })
+      .expect(201);
+
+    const renamed = await api()
+      .post('/api/files/copy')
+      .send({ paths: ['/conflict-src/same.txt'], to: '/conflict-dest', conflict: 'rename' });
+    const renamedOp = await waitOperation(renamed.body.task.id);
+    expect(renamedOp.status).toBe('done');
+    expect(renamedOp.result?.copied?.[0]).toContain('same (2).txt');
+
+    await api()
+      .put('/api/files/text')
+      .send({ path: '/conflict-src/same.txt', content: 'newer' })
+      .expect(200);
+
+    const overwritten = await api()
+      .post('/api/files/copy')
+      .send({ paths: ['/conflict-src/same.txt'], to: '/conflict-dest', conflict: 'overwrite' });
+    const overwrittenOp = await waitOperation(overwritten.body.task.id);
+    expect(overwrittenOp.status).toBe('done');
+    expect(overwrittenOp.result?.copied).toEqual(['/conflict-dest/same.txt']);
+
+    const afterCopy = await api().get('/api/files/text').query({ path: '/conflict-dest/same.txt' });
+    expect(afterCopy.body.content).toBe('newer');
+
+    // 移动：重命名
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/conflict-move', name: 'same.txt', content: 'moved' })
+      .expect(201);
+    const movedRename = await api()
+      .post('/api/files/move')
+      .send({ paths: ['/conflict-move/same.txt'], to: '/conflict-dest', conflict: 'rename' });
+    const movedRenameOp = await waitOperation(movedRename.body.task.id);
+    expect(movedRenameOp.status).toBe('done');
+    expect(movedRenameOp.result?.moved?.[0]).toMatch(/same \(\d+\)\.txt$/);
+
+    // 移动：覆盖
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/conflict-move', name: 'same.txt', content: 'moved-over' })
+      .expect(201);
+    const movedOverwrite = await api()
+      .post('/api/files/move')
+      .send({ paths: ['/conflict-move/same.txt'], to: '/conflict-dest', conflict: 'overwrite' });
+    const movedOverwriteOp = await waitOperation(movedOverwrite.body.task.id);
+    expect(movedOverwriteOp.status).toBe('done');
+
+    const afterMove = await api().get('/api/files/text').query({ path: '/conflict-dest/same.txt' });
+    expect(afterMove.body.content).toBe('moved-over');
+  });
+
+  it('断点续传上传文件', async () => {
+    const content = 'uploaded content';
+    const init = await api()
+      .post('/api/uploads')
+      .send({ purpose: 'file', path: '/', name: 'upload.txt', size: content.length });
+
+    expect(init.status).toBe(201);
+    expect(init.body.offset).toBe(0);
+    const id = init.body.id as string;
+
+    const status = await api().get(`/api/uploads/${id}`);
+    expect(status.body.offset).toBe(0);
+    expect(status.body.size).toBe(content.length);
+
+    const first = await api()
+      .patch(`/api/uploads/${id}`)
+      .query({ offset: 0 })
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from(content.slice(0, 6)));
+
+    expect(first.status).toBe(200);
+    expect(first.body.offset).toBe(6);
+
+    // 偏移不对：409 + 服务器当前偏移，前端据此续传
+    const wrong = await api()
+      .patch(`/api/uploads/${id}`)
+      .query({ offset: 0 })
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from('x'));
+
+    expect(wrong.status).toBe(409);
+    expect(wrong.headers['x-upload-offset']).toBe('6');
+
+    const rest = await api()
+      .patch(`/api/uploads/${id}`)
+      .query({ offset: 6 })
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from(content.slice(6)));
+
+    expect(rest.body.offset).toBe(content.length);
+
+    const done = await api().post(`/api/uploads/${id}/complete`);
+    expect(done.status).toBe(200);
+    expect(done.body.name).toBe('upload.txt');
+    // 管理员根目录就是挂载目录，文件直接落在这里
+    expect(existsSync(join(dataDir, 'upload.txt'))).toBe(true);
+
+    // 会话完成后不可再查
+    expect((await api().get(`/api/uploads/${id}`)).status).toBe(404);
+  });
+
+  it('上传同名文件支持重命名或覆盖', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'reuse.txt', content: 'old' })
+      .expect(201);
+
+    const upload = async (content: string, conflict: 'rename' | 'overwrite' | 'skip') => {
+      const init = await api()
+        .post('/api/uploads')
+        .send({ purpose: 'file', path: '/', name: 'reuse.txt', size: content.length, conflict });
+      expect(init.status).toBe(201);
+      const id = init.body.id as string;
+      await api()
+        .patch(`/api/uploads/${id}`)
+        .query({ offset: 0 })
+        .set('Content-Type', 'application/octet-stream')
+        .send(Buffer.from(content))
+        .expect(200);
+      return api().post(`/api/uploads/${id}/complete`);
+    };
+
+    const renamed = await upload('first', 'rename');
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.name).toBe('reuse (2).txt');
+    const first = await api().get('/api/files/text').query({ path: '/reuse (2).txt' });
+    expect(first.body.content).toBe('first');
+
+    const replaced = await upload('second', 'overwrite');
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.name).toBe('reuse.txt');
+    const second = await api().get('/api/files/text').query({ path: '/reuse.txt' });
+    expect(second.body.content).toBe('second');
+
+    const skipped = await upload('third', 'skip');
+    expect(skipped.status).toBe(200);
+    expect(skipped.body.name).toBe('reuse.txt');
+    expect(skipped.body.wasSkipped).toBe(true);
+    const third = await api().get('/api/files/text').query({ path: '/reuse.txt' });
+    expect(third.body.content).toBe('second');
+  });
+
+  it('下载文件', async () => {
+    const res = await api().get('/api/files/download').query({ path: '/upload.txt' });
+    expect(res.status).toBe(200);
+    expect(res.text).toBe('uploaded content');
+
+    // 断点下载：Range 必须返回 206
+    const range = await api()
+      .get('/api/files/download')
+      .query({ path: '/upload.txt' })
+      .set('Range', 'bytes=0-3');
+
+    expect(range.status).toBe(206);
+    expect(range.text).toBe('uplo');
+    expect(range.headers['content-range']).toBe('bytes 0-3/16');
+  });
+
+  it('草稿和历史版本', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'draft.txt', content: 'v1' })
+      .expect(201);
+    await api()
+      .put('/api/files/text')
+      .send({ path: '/draft.txt', content: 'v2 saved' })
+      .expect(200);
+
+    const revisions = await api().get('/api/files/revisions').query({ path: '/draft.txt' });
+    expect(revisions.body.items.length).toBeGreaterThanOrEqual(1);
+    const revision = await api().get(`/api/files/revisions/${revisions.body.items[0].id}`);
+    expect(revision.body.content).toBe('v1');
+
+    await api()
+      .put('/api/files/draft')
+      .send({ path: '/draft.txt', content: 'unsaved draft' })
+      .expect(200);
+    const draft = await api().get('/api/files/draft').query({ path: '/draft.txt' });
+    expect(draft.body.content).toBe('unsaved draft');
+    await api().delete('/api/files/draft').query({ path: '/draft.txt' }).expect(204);
+    expect((await api().get('/api/files/draft').query({ path: '/draft.txt' })).body).toBeNull();
+  });
+
+  it('生成图片缩略图', async () => {
+    const init = await api().post('/api/uploads').send({
+      purpose: 'file',
+      path: '/',
+      name: 'thumb.png',
+      size: PNG.length,
+    });
+    const id = init.body.id as string;
+
+    await api()
+      .patch(`/api/uploads/${id}`)
+      .query({ offset: 0 })
+      .set('Content-Type', 'application/octet-stream')
+      .send(PNG)
+      .expect(200);
+    await api().post(`/api/uploads/${id}/complete`).expect(200);
+
+    const thumb = await api().get('/api/files/thumb').query({ path: '/thumb.png' });
+    expect(thumb.status).toBe(200);
+    expect(thumb.headers['content-type']).toContain('image/webp');
+  });
+
+  it('可以手动清理文件历史', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'history-clean.txt', content: 'v1' })
+      .expect(201);
+    await api()
+      .put('/api/files/text')
+      .send({ path: '/history-clean.txt', content: 'v2' })
+      .expect(200);
+
+    const before = await api().get('/api/files/revisions').query({ path: '/history-clean.txt' });
+    expect(before.body.items.length).toBeGreaterThan(0);
+
+    const cleared = await api()
+      .delete('/api/files/revisions')
+      .query({ path: '/history-clean.txt' });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.removed).toBeGreaterThan(0);
+
+    const after = await api().get('/api/files/revisions').query({ path: '/history-clean.txt' });
+    expect(after.body.items).toHaveLength(0);
+
+    // 直接删掉文件（模拟历史成为孤儿），手动清理失效历史
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'history-orphan.txt', content: 'v1' })
+      .expect(201);
+    await api()
+      .put('/api/files/text')
+      .send({ path: '/history-orphan.txt', content: 'v2' })
+      .expect(200);
+    rmSync(join(dataDir, 'history-orphan.txt'));
+
+    const cleanup = await api().post('/api/files/revisions/cleanup');
+    expect(cleanup.status).toBe(200);
+    expect(cleanup.body.removed).toBeGreaterThan(0);
+  });
+
+  it('无后缀文本按内容识别为可编辑', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'README', content: '没有后缀也能编辑' })
+      .expect(201);
+
+    const list = await api().get('/api/files/list').query({ path: '/' });
+    const entry = list.body.entries.find((item: { name: string }) => item.name === 'README');
+    expect(entry.isText).toBe(true);
+
+    const text = await api().get('/api/files/text').query({ path: '/README' });
+    expect(text.body.content).toBe('没有后缀也能编辑');
+    await api().put('/api/files/text').send({ path: '/README', content: '修改成功' }).expect(200);
+  });
+
+  it('二进制文件即使有文本后缀也不能编辑', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'fake.txt', content: 'a\u0000b\u0000c' })
+      .expect(201);
+
+    const list = await api().get('/api/files/list').query({ path: '/' });
+    const entry = list.body.entries.find((item: { name: string }) => item.name === 'fake.txt');
+    expect(entry.isText).toBe(false);
+
+    const read = await api().get('/api/files/text').query({ path: '/fake.txt' });
+    expect(read.status).toBe(400);
+  });
+
+  it('目录树只包含文件夹，地址栏补全可用', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'tree-dir' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'tree-file.txt', content: 'x' })
+      .expect(201);
+
+    const tree = await api().get('/api/files/tree').query({ path: '/' });
+    expect(
+      tree.body.some(
+        (item: { name: string; kind: string }) => item.name === 'tree-dir' && item.kind === 'dir',
+      ),
+    ).toBe(true);
+    expect(tree.body.some((item: { name: string }) => item.name === 'tree-file.txt')).toBe(false);
+
+    const complete = await api().get('/api/files/complete').query({ path: '/tree-' });
+    expect(complete.body.items.length).toBeGreaterThanOrEqual(2);
+    expect(
+      complete.body.items.every((item: { name: string }) => item.name.startsWith('tree-')),
+    ).toBe(true);
+  });
+
+  it('搜索支持深度与仅当前目录', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'search-dir' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'needle-top.txt', content: 'x' })
+      .expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/search-dir', name: 'needle-deep.txt', content: 'x' })
+      .expect(201);
+
+    const deep = await api().get('/api/files/search').query({ path: '/', q: 'needle' });
+    expect(deep.status).toBe(200);
+    const deepNames = deep.body.map((item: { name: string }) => item.name);
+    expect(deepNames).toContain('needle-top.txt');
+    expect(deepNames).toContain('needle-deep.txt');
+
+    const shallow = await api()
+      .get('/api/files/search')
+      .query({ path: '/', q: 'needle', deep: '0' });
+    expect(shallow.status).toBe(200);
+    const shallowNames = shallow.body.map((item: { name: string }) => item.name);
+    expect(shallowNames).toContain('needle-top.txt');
+    expect(shallowNames).not.toContain('needle-deep.txt');
+  });
+});
+
+describe('压缩、分享、收藏与历史', () => {
+  it('压缩和解压 zip', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'zipdir' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/zipdir', name: 'inner.txt', content: 'zipped content' })
+      .expect(201);
+
+    const zip = await api()
+      .post('/api/files/zip')
+      .send({ paths: ['/zipdir'], dest: '/', name: 'pack.zip' });
+    expect(zip.status).toBe(202);
+    const zipOp = await waitOperation(zip.body.task.id);
+    expect(zipOp.status).toBe('done');
+    expect(zipOp.result?.path).toBe('/pack.zip');
+
+    const unzip = await api().post('/api/files/unzip').send({ path: '/pack.zip' });
+    expect(unzip.status).toBe(202);
+    const unzipOp = await waitOperation(unzip.body.task.id);
+    expect(unzipOp.status).toBe('done');
+
+    const inner = await api().get('/api/files/text').query({ path: '/pack/zipdir/inner.txt' });
+    expect(inner.status).toBe(200);
+    expect(inner.body.content).toBe('zipped content');
+  });
+
+  it('收藏和最近访问', async () => {
+    await api().post('/api/files/favorites').send({ path: '/zipdir' }).expect(200);
+    const favorites = await api().get('/api/files/favorites');
+    expect(favorites.body.items.some((item: { path: string }) => item.path === '/zipdir')).toBe(
+      true,
+    );
+
+    await api().post('/api/files/favorites').send({ path: '/zipdir' }).expect(200);
+    expect((await api().get('/api/files/favorites')).body.items).toHaveLength(0);
+
+    await api().post('/api/files/history').send({ path: '/zipdir' }).expect(200);
+    await api().post('/api/files/history').send({ path: '/zipdir' }).expect(200);
+    const history = await api().get('/api/files/history');
+    expect(
+      history.body.items.filter((item: { path: string }) => item.path === '/zipdir'),
+    ).toHaveLength(1);
+    await api().delete('/api/files/history').expect(204);
+    expect((await api().get('/api/files/history')).body.items).toHaveLength(0);
+  });
+
+  it('扫描目录导入音乐和壁纸', async () => {
+    const dir = join(dataDir, 'scan');
+    mkdirSync(join(dir, 'sub'), { recursive: true });
+    writeFileSync(join(dir, 'song.mp3'), Buffer.from('not a real mp3'));
+    writeFileSync(join(dir, 'sub', 'pic.png'), PNG);
+    writeFileSync(join(dir, 'skip.txt'), 'ignore me');
+
+    const music = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan', kind: 'music' })
+      .expect(202);
+    const musicDone = await waitOperation(music.body.task.id);
+    expect(musicDone.status).toBe('done');
+    const musicResult = musicDone.result as unknown as {
+      imported: number;
+      duplicates: number;
+      failed: number;
+    };
+    expect(musicResult.imported).toBe(1);
+    expect(musicResult.failed).toBe(0);
+
+    const tracks = await api().get('/api/music/tracks').query({ scope: 'mine' }).expect(200);
+    expect(tracks.body.items.some((track: { title: string }) => track.title === 'song')).toBe(true);
+
+    const wall = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan', kind: 'wallpaper' })
+      .expect(202);
+    const wallDone = await waitOperation(wall.body.task.id);
+    expect(wallDone.status).toBe('done');
+    const wallResult = wallDone.result as unknown as {
+      imported: number;
+      duplicates: number;
+      failed: number;
+    };
+    expect(wallResult.imported).toBe(1);
+    expect(wallResult.failed).toBe(0);
+
+    const wallpapers = await api().get('/api/wallpapers').query({ scope: 'mine' }).expect(200);
+    expect(wallpapers.body.items.some((item: { title: string }) => item.title === 'pic')).toBe(
+      true,
+    );
+
+    // 再扫描一次按哈希跳过
+    const again = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan', kind: 'wallpaper' })
+      .expect(202);
+    const againDone = await waitOperation(again.body.task.id);
+    expect((againDone.result as unknown as { duplicates: number }).duplicates).toBe(1);
+
+    await api()
+      .post('/api/files/import-media')
+      .send({ path: '/.h_config', kind: 'wallpaper' })
+      .expect(403);
+  });
+
+  it('分享文件、文件夹并公开下载', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'share.txt', content: 'share secret' })
+      .expect(201);
+
+    const share = await api()
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/share.txt', expiresHours: 24 });
+    expect(share.status).toBe(201);
+    expect(share.body.token).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(share.body.url).toContain('/s/');
+
+    const info = await request(app).get(`/api/public/shares/${share.body.token}`);
+    expect(info.status).toBe(200);
+    expect(info.body.share.kind).toBe('file');
+
+    const download = await request(app).get(`/api/public/shares/${share.body.token}/download`);
+    expect(download.status).toBe(200);
+    expect(download.text).toBe('share secret');
+
+    // 文件夹分享可以列目录和下载子文件
+    await api().post('/api/files/dir').send({ path: '/', name: 'shared-dir' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/shared-dir', name: 'inside.txt', content: 'inside' })
+      .expect(201);
+    const dirShare = await api()
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/shared-dir', expiresHours: 1 });
+    const dirInfo = await request(app).get(`/api/public/shares/${dirShare.body.token}`);
+    expect(dirInfo.body.entries.map((item: { name: string }) => item.name)).toContain('inside.txt');
+    const inside = await request(app).get(
+      `/api/public/shares/${dirShare.body.token}/download?path=inside.txt`,
+    );
+    expect(inside.text).toBe('inside');
+
+    await api().delete(`/api/shares/${share.body.id}`).expect(204);
+    expect((await request(app).get(`/api/public/shares/${share.body.token}`)).status).toBe(404);
+  });
+
+  it('离线下载拒绝内网地址', async () => {
+    const offline = await api().post('/api/files/offline').send({
+      url: 'http://127.0.0.1:9/file.bin',
+      path: '/',
+    });
+    expect(offline.status).toBe(202);
+    const op = await waitOperation(offline.body.task.id);
+    expect(op.status).toBe('error');
+  });
+});
+
+describe('回收站', () => {
+  it('一次最多删除 200 个', async () => {
+    const paths = Array.from({ length: 201 }, (_, index) => `/bulk-${index}.txt`);
+    const res = await api().post('/api/files/trash').send({ paths });
+    expect(res.status).toBe(400);
+  });
+
+  it('删除、查看、恢复、彻底删除', async () => {
+    await trashPaths(['/upload.txt']);
+
+    // 回收站就是用户根目录下的 .h_trash，文件直接放在里面
+    expect(existsSync(join(dataDir, '.h_trash', 'upload.txt'))).toBe(true);
+
+    const list = await api().get('/api/files/trash');
+    expect(list.body.items).toHaveLength(1);
+    expect(list.body.items[0].name).toBe('upload.txt');
+
+    const id = list.body.items[0].id;
+    const restored = await api().post('/api/files/trash/restore').send({ id });
+    expect(restored.body.path).toBe('/upload.txt');
+
+    await trashPaths(['/upload.txt']);
+    const second = await api().get('/api/files/trash');
+    await api().delete(`/api/files/trash/${second.body.items[0].id}`).expect(204);
+    expect((await api().get('/api/files/trash')).body.items).toHaveLength(0);
+  });
+
+  it('同名文件进回收站不覆盖', async () => {
+    for (const dir of ['r1', 'r2']) {
+      await api().post('/api/files/dir').send({ path: '/', name: dir }).expect(201);
+      await api()
+        .post('/api/files/file')
+        .send({ path: `/${dir}`, name: 'same.txt', content: dir })
+        .expect(201);
+    }
+
+    await trashPaths(['/r1/same.txt', '/r2/same.txt']);
+
+    expect(existsSync(join(dataDir, '.h_trash', 'same.txt'))).toBe(true);
+    expect(existsSync(join(dataDir, '.h_trash', 'same (2).txt'))).toBe(true);
+
+    const empty = await api().delete('/api/files/trash');
+    expect(empty.status).toBe(202);
+    await waitOperation(empty.body.task.id);
+  });
+
+  it('恢复同名文件支持重命名或覆盖', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'restore-same.txt', content: 'old' })
+      .expect(201);
+    await trashPaths(['/restore-same.txt']);
+    const trashed = (await api().get('/api/files/trash')).body.items.find(
+      (item: { name: string }) => item.name === 'restore-same.txt',
+    );
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'restore-same.txt', content: 'new' })
+      .expect(201);
+
+    await api().post('/api/files/trash/restore').send({ id: trashed.id }).expect(409);
+
+    const renamed = await api()
+      .post('/api/files/trash/restore')
+      .send({ id: trashed.id, conflict: 'rename' });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.path).toBe('/restore-same (2).txt');
+
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'restore-over.txt', content: 'old' })
+      .expect(201);
+    await trashPaths(['/restore-over.txt']);
+    const overwriteItem = (await api().get('/api/files/trash')).body.items.find(
+      (item: { name: string }) => item.name === 'restore-over.txt',
+    );
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'restore-over.txt', content: 'new' })
+      .expect(201);
+
+    const overwritten = await api()
+      .post('/api/files/trash/restore')
+      .send({ id: overwriteItem.id, conflict: 'overwrite' });
+    expect(overwritten.status).toBe(200);
+    const text = await api().get('/api/files/text').query({ path: '/restore-over.txt' });
+    expect(text.body.content).toBe('old');
+  });
+
+  it('清空回收站', async () => {
+    await api().post('/api/files/file').send({ path: '/', name: 'temp.txt', content: 'x' });
+    await trashPaths(['/temp.txt']);
+    const empty = await api().delete('/api/files/trash');
+    expect(empty.status).toBe(202);
+    const emptyOp = await waitOperation(empty.body.task.id);
+    expect(emptyOp.status).toBe('done');
+    expect((await api().get('/api/files/trash')).body.items).toHaveLength(0);
+  });
+
+  it('批量恢复和批量彻底删除也走任务', async () => {
+    for (const name of ['batch-a.txt', 'batch-b.txt']) {
+      await api().post('/api/files/file').send({ path: '/', name, content: name }).expect(201);
+    }
+    await trashPaths(['/batch-a.txt', '/batch-b.txt']);
+
+    const items = (await api().get('/api/files/trash')).body.items as Array<{
+      id: string;
+      name: string;
+    }>;
+    const batchIds = items.filter((item) => item.name.startsWith('batch-')).map((item) => item.id);
+
+    const restore = await api()
+      .post('/api/files/trash/restore-batch')
+      .send({ ids: batchIds, conflict: 'rename' });
+    expect(restore.status).toBe(202);
+    const restoreOp = await waitOperation(restore.body.task.id);
+    expect(restoreOp.status).toBe('done');
+    expect(existsSync(join(dataDir, 'batch-a.txt'))).toBe(true);
+    expect(existsSync(join(dataDir, 'batch-b.txt'))).toBe(true);
+
+    await trashPaths(['/batch-a.txt', '/batch-b.txt']);
+    const again = (await api().get('/api/files/trash')).body.items as Array<{
+      id: string;
+      name: string;
+    }>;
+    const purgeIds = again.filter((item) => item.name.startsWith('batch-')).map((item) => item.id);
+
+    const purge = await api().post('/api/files/trash/purge').send({ ids: purgeIds });
+    expect(purge.status).toBe(202);
+    const purgeOp = await waitOperation(purge.body.task.id);
+    expect(purgeOp.status).toBe('done');
+    expect((await api().get('/api/files/trash')).body.items).toHaveLength(0);
+  });
+
+  it('可以直接删除，不经过回收站', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'direct-delete.txt', content: 'x' })
+      .expect(201);
+
+    const res = await api()
+      .delete('/api/files')
+      .send({ paths: ['/direct-delete.txt'] });
+    expect(res.status).toBe(202);
+    const done = await waitOperation(res.body.task.id);
+    expect(done.status).toBe('done');
+
+    expect(existsSync(join(dataDir, 'direct-delete.txt'))).toBe(false);
+    expect(
+      (await api().get('/api/files/trash')).body.items.some(
+        (item: { name: string }) => item.name === 'direct-delete.txt',
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('文件权限与所属', () => {
+  it('管理员可以修改权限，列表返回权限位和所属', async () => {
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/', name: 'perm.txt', content: 'p' })
+      .expect(201);
+
+    const res = await api()
+      .post('/api/files/mode')
+      .send({ paths: ['/perm.txt'], mode: '444' });
+    expect(res.status).toBe(202);
+    const op = await waitOperation(res.body.task.id);
+    expect(op.status).toBe('done');
+
+    const stat = await api().get('/api/files/stat').query({ path: '/perm.txt' });
+    expect(stat.body.mode).toBe('444');
+    expect(stat.body.modeText).toBe('r--r--r--');
+    expect(typeof stat.body.uid).toBe('number');
+    expect(typeof stat.body.gid).toBe('number');
+
+    const restore = await api()
+      .post('/api/files/mode')
+      .send({ paths: ['/perm.txt'], mode: '644' });
+    expect(restore.status).toBe(202);
+    await waitOperation(restore.body.task.id);
+  });
+
+  it('普通成员不能修改权限和所属', async () => {
+    const member = request.agent(app);
+    const registered = await member
+      .post('/api/auth/register')
+      .send({ username: 'file_member', password: 'member-pass-123' });
+    expect(registered.status).toBe(201);
+
+    await member
+      .post('/api/files/mode')
+      .send({ paths: ['/'], mode: '777' })
+      .expect(403);
+    await member
+      .post('/api/files/chown')
+      .send({ paths: ['/'], uid: 0, gid: 0 })
+      .expect(403);
+  });
+});
+
+describe('公开目录已移除', () => {
+  it('/p 路由不再存在，根目录也不会自动创建 public', async () => {
+    const me = await api().get('/api/users/me');
+    const userId = me.body.id as string;
+    await request(app).get(`/p/${userId}/hello.txt`).expect(404);
+
+    const listing = await api().get('/api/files/list').query({ path: '/' });
+    expect(listing.status).toBe(200);
+    expect(listing.body.entries.some((entry: { name: string }) => entry.name === 'public')).toBe(
+      false,
+    );
+  });
+});
+
+describe('大目录分页', () => {
+  it('服务端分页只返回当前页，并支持按名称和大小排序', async () => {
+    const dir = join(dataDir, 'paging');
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 120; i += 1) {
+      writeFileSync(join(dir, `file-${String(i).padStart(3, '0')}.txt`), 'x'.repeat(i + 1));
+    }
+
+    const first = await api()
+      .get('/api/files/list')
+      .query({ path: '/paging', page: 1, pageSize: 100, sort: 'name', dir: 'asc' });
+    expect(first.status).toBe(200);
+    expect(first.body.total).toBe(120);
+    expect(first.body.entries).toHaveLength(100);
+    expect(first.body.entries[0].name).toBe('file-000.txt');
+    expect(first.body.entries[99].name).toBe('file-099.txt');
+
+    const second = await api()
+      .get('/api/files/list')
+      .query({ path: '/paging', page: 2, pageSize: 100, sort: 'name', dir: 'asc' });
+    expect(second.body.total).toBe(120);
+    expect(second.body.entries).toHaveLength(20);
+    expect(second.body.entries[0].name).toBe('file-100.txt');
+
+    const bySize = await api()
+      .get('/api/files/list')
+      .query({ path: '/paging', page: 1, pageSize: 5, sort: 'size', dir: 'desc' });
+    expect(bySize.body.entries.map((entry: { name: string }) => entry.name)).toEqual([
+      'file-119.txt',
+      'file-118.txt',
+      'file-117.txt',
+      'file-116.txt',
+      'file-115.txt',
+    ]);
+
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

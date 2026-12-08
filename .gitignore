@@ -1,0 +1,9 @@
+node_modules
+.history
+dist
+coverage
+app_data
+haven.env
+.env
+.DS_Store
+*.log

@@ -1,0 +1,298 @@
+import { del, get, patch as httpPatch, post, rawClient } from './http';
+import { sharesApi } from './shares';
+import type {
+  FileEntry,
+  FileFavorite,
+  FileHistoryEntry,
+  FileListResult,
+  FileRevision,
+  FileRevisionDetail,
+  FileShare,
+  FileTextResult,
+  ShareItem,
+  TaskView,
+  TrashListResult,
+} from '@/types/api';
+
+export type FileConflict = 'error' | 'overwrite' | 'rename';
+
+/** 把统一分享记录转成文件管理器使用的分享视图 */
+function toFileShare(item: ShareItem): FileShare {
+  return {
+    id: item.id,
+    path: item.target,
+    name: item.title,
+    kind: item.kind === 'dir' ? 'dir' : 'file',
+    token: item.token,
+    url: item.url,
+    directUrl:
+      item.kind === 'file' && !item.hasPassword ? `/api/public/shares/${item.token}/download` : '',
+    expiresAt: item.expiresAt,
+    createdAt: item.createdAt,
+    lastAccessAt: item.lastAccessAt,
+    downloads: item.downloads,
+  };
+}
+
+export interface FileListOptions {
+  page?: number;
+  pageSize?: number;
+  sort?: 'name' | 'size' | 'mtime';
+  dir?: 'asc' | 'desc';
+  q?: string;
+  showHidden?: boolean;
+}
+
+export const filesApi = {
+  list(path: string, options: FileListOptions = {}): Promise<FileListResult> {
+    return get<FileListResult>('/files/list', {
+      path,
+      page: options.page,
+      pageSize: options.pageSize,
+      sort: options.sort,
+      dir: options.dir,
+      q: options.q,
+      showHidden: options.showHidden ? 1 : 0,
+    });
+  },
+
+  exists(path: string, names: string[]): Promise<string[]> {
+    return post<{ existing: string[] }>('/files/exists', { path, names }).then(
+      (result) => result.existing,
+    );
+  },
+
+  tree(path: string): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>> {
+    return get<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>('/files/tree', {
+      path,
+    });
+  },
+
+  complete(path: string): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>> {
+    return get<{ items: Array<{ name: string; path: string; kind: 'dir' | 'file' }> }>(
+      '/files/complete',
+      { path },
+    ).then((result) => result.items);
+  },
+
+  stat(path: string): Promise<FileEntry> {
+    return get<FileEntry>('/files/stat', { path });
+  },
+
+  searchTask(
+    path: string,
+    q: string,
+    options?: { deep?: boolean; limit?: number },
+  ): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/search', {
+      path,
+      q,
+      deep: options?.deep !== false,
+      limit: options?.limit ?? 200,
+    });
+  },
+
+  readText(path: string): Promise<FileTextResult> {
+    return get<FileTextResult>('/files/text', { path });
+  },
+
+  writeText(path: string, content: string): Promise<{ mtime: number; size: number }> {
+    return rawClient<{ mtime: number; size: number }>('/files/text', {
+      method: 'PUT',
+      body: { path, content },
+    });
+  },
+
+  createDir(path: string, name: string): Promise<FileEntry> {
+    return post<FileEntry>('/files/dir', { path, name });
+  },
+
+  createFile(path: string, name: string, content = ''): Promise<FileEntry> {
+    return post<FileEntry>('/files/file', { path, name, content });
+  },
+
+  rename(path: string, name: string): Promise<FileEntry> {
+    return httpPatch<FileEntry>('/files/rename', { path, name });
+  },
+
+  move(paths: string[], to: string, conflict: FileConflict = 'error'): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/move', { paths, to, conflict });
+  },
+
+  copy(paths: string[], to: string, conflict: FileConflict = 'error'): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/copy', { paths, to, conflict });
+  },
+
+  directorySizeTask(path: string): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/size', { path });
+  },
+
+  setMode(paths: string[], mode: string, recursive = false): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/mode', { paths, mode, recursive });
+  },
+
+  setOwner(
+    paths: string[],
+    uid: number,
+    gid: number,
+    recursive = false,
+  ): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/chown', { paths, uid, gid, recursive });
+  },
+
+  zip(paths: string[], dest: string, name: string): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/zip', { paths, dest, name });
+  },
+
+  unzip(path: string, dest?: string): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/unzip', { path, dest });
+  },
+
+  offline(url: string, path: string, name?: string): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/offline', { url, path, name });
+  },
+
+  favorites(): Promise<FileFavorite[]> {
+    return get<{ items: FileFavorite[] }>('/files/favorites').then((result) => result.items);
+  },
+
+  toggleFavorite(path: string): Promise<{ favorited: boolean }> {
+    return post<{ favorited: boolean }>('/files/favorites', { path });
+  },
+
+  history(): Promise<FileHistoryEntry[]> {
+    return get<{ items: FileHistoryEntry[] }>('/files/history').then((result) => result.items);
+  },
+
+  recordHistory(path: string): Promise<{ ok: boolean }> {
+    return post<{ ok: boolean }>('/files/history', { path });
+  },
+
+  clearHistory(): Promise<void> {
+    return del('/files/history');
+  },
+
+  draft(path: string): Promise<{ content: string; size: number; updatedAt: number } | null> {
+    return get<{ content: string; size: number; updatedAt: number } | null>('/files/draft', {
+      path,
+    });
+  },
+
+  saveDraft(path: string, content: string): Promise<{ savedAt: number }> {
+    return rawClient<{ savedAt: number }>('/files/draft', {
+      method: 'PUT',
+      body: { path, content },
+    });
+  },
+
+  removeDraft(path: string): Promise<void> {
+    return rawClient<void>('/files/draft', { method: 'DELETE', query: { path } });
+  },
+
+  revisions(path: string): Promise<FileRevision[]> {
+    return get<{ items: FileRevision[] }>('/files/revisions', { path }).then(
+      (result) => result.items,
+    );
+  },
+
+  revision(id: string): Promise<FileRevisionDetail> {
+    return get<FileRevisionDetail>(`/files/revisions/${id}`);
+  },
+
+  clearRevisions(path: string): Promise<{ removed: number }> {
+    return rawClient<{ removed: number }>('/files/revisions', {
+      method: 'DELETE',
+      query: { path },
+    });
+  },
+
+  cleanupRevisions(): Promise<{ removed: number }> {
+    return post<{ removed: number }>('/files/revisions/cleanup');
+  },
+
+  async shares(): Promise<FileShare[]> {
+    const first = await sharesApi.list({ kind: 'file', page: 1, pageSize: 100 });
+    const rows: ShareItem[] = [...first.items];
+    const pages = Math.ceil(first.total / 100);
+    for (let page = 2; page <= pages; page += 1) {
+      const next = await sharesApi.list({ kind: 'file', page, pageSize: 100 });
+      rows.push(...next.items);
+    }
+    return rows.map(toFileShare);
+  },
+
+  createShare(path: string, expiresHours: number | null, password?: string): Promise<FileShare> {
+    return sharesApi
+      .create({ kind: 'file', target: path, expiresHours, password })
+      .then(toFileShare);
+  },
+
+  revokeShare(id: string): Promise<void> {
+    return sharesApi.revoke(id);
+  },
+
+  importMedia(input: {
+    path: string;
+    kind: 'music' | 'wallpaper';
+    recursive: boolean;
+    visibility: 'private' | 'public';
+    wallpaperType: 'auto' | 'desktop' | 'mobile';
+    playlistId?: string;
+  }): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/import-media', input);
+  },
+
+  /** 移入回收站（任务） */
+  trash(paths: string[]): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/trash', { paths });
+  },
+
+  /** 直接删除，不经过回收站（任务） */
+  remove(paths: string[]): Promise<{ task: TaskView }> {
+    return rawClient<{ task: TaskView }>('/files', { method: 'DELETE', body: { paths } });
+  },
+
+  trashList(page = 1, pageSize = 50): Promise<TrashListResult> {
+    return get<TrashListResult>('/files/trash', { page, pageSize });
+  },
+
+  restore(id: string, conflict: FileConflict = 'error'): Promise<{ path: string }> {
+    return post<{ path: string }>('/files/trash/restore', { id, conflict });
+  },
+
+  /** 批量恢复（任务） */
+  restoreMany(ids: string[], conflict: FileConflict = 'rename'): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/trash/restore-batch', { ids, conflict });
+  },
+
+  purge(id: string): Promise<void> {
+    return del(`/files/trash/${id}`);
+  },
+
+  /** 批量彻底删除（任务） */
+  purgeMany(ids: string[]): Promise<{ task: TaskView }> {
+    return post<{ task: TaskView }>('/files/trash/purge', { ids });
+  },
+
+  emptyTrash(): Promise<{ task: TaskView }> {
+    return rawClient<{ task: TaskView }>('/files/trash', { method: 'DELETE' });
+  },
+
+  thumbUrl(path: string, mtime: number): string {
+    return `/api/files/thumb?${new URLSearchParams({ path, v: String(mtime) }).toString()}`;
+  },
+
+  rawUrl(path: string, download = false): string {
+    const query = new URLSearchParams({ path });
+    if (download) query.set('download', '1');
+    return `/api/files/raw?${query.toString()}`;
+  },
+
+  downloadUrl(path: string): string {
+    return `/api/files/download?${new URLSearchParams({ path }).toString()}`;
+  },
+};
+
+// 上传统一走断点续传接口，老的多部分上传已删除
+export { uploadFiles } from './uploads';
+export type { UploadProgress } from './uploads';

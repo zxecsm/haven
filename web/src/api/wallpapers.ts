@@ -1,0 +1,123 @@
+import { del, get, patch as httpPatch, post, put } from './http';
+import { xhrUpload } from '@/uploads/xhr';
+import type { Wallpaper, WallpaperVisibility } from '@/types/api';
+
+export type WallpaperType = 'desktop' | 'mobile';
+export type WallpaperScope = 'mine' | 'public' | 'favorites' | 'all';
+
+export interface WallpaperSlots {
+  desktop: Wallpaper | null;
+  mobile: Wallpaper | null;
+}
+
+export interface WallpaperPage {
+  items: Wallpaper[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export const wallpapersApi = {
+  list(
+    scope: WallpaperScope = 'mine',
+    type?: WallpaperType,
+    page = 1,
+    pageSize = 60,
+  ): Promise<WallpaperPage> {
+    return get<WallpaperPage>('/wallpapers', { scope, type, page, pageSize });
+  },
+
+  random(type?: WallpaperType): Promise<Wallpaper | null> {
+    return get<Wallpaper | null>('/wallpapers/random', { type });
+  },
+
+  slots(): Promise<WallpaperSlots> {
+    return get<WallpaperSlots>('/wallpapers/slots');
+  },
+
+  setSlot(type: WallpaperType, wallpaperId: string | null): Promise<WallpaperSlots> {
+    return put<WallpaperSlots>(`/wallpapers/slots/${type}`, { wallpaperId });
+  },
+
+  upload(
+    file: File,
+    type: WallpaperType,
+    title: string,
+    visibility: WallpaperVisibility = 'private',
+    onProgress?: (percent: number) => void,
+    signal?: AbortSignal,
+  ): Promise<Wallpaper & { duplicate?: boolean }> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    form.append('type', type);
+    form.append('title', title);
+    form.append('visibility', visibility);
+
+    return xhrUpload<Wallpaper & { duplicate?: boolean }>('/api/wallpapers/upload', form, {
+      signal,
+      onProgress,
+    });
+  },
+
+  update(
+    id: string,
+    input: { title?: string; type?: WallpaperType; visibility?: WallpaperVisibility },
+  ): Promise<Wallpaper> {
+    return httpPatch<Wallpaper>(`/wallpapers/${id}`, input);
+  },
+
+  favorite(id: string, favorite: boolean): Promise<{ wallpaper: Wallpaper; copied: boolean }> {
+    return post<{ wallpaper: Wallpaper; copied: boolean }>(`/wallpapers/${id}/favorite`, {
+      favorite,
+    });
+  },
+
+  copy(id: string): Promise<{ wallpaper: Wallpaper; duplicate: boolean }> {
+    return post<{ wallpaper: Wallpaper; duplicate: boolean }>(`/wallpapers/${id}/copy`);
+  },
+
+  remove(id: string): Promise<void> {
+    return del(`/wallpapers/${id}`);
+  },
+
+  batchFavorite(ids: string[], favorite: boolean): Promise<{ updated: number; copied: number }> {
+    return post<{ updated: number; copied: number }>('/wallpapers/batch/favorite', {
+      ids,
+      favorite,
+    });
+  },
+
+  batchRemove(ids: string[]): Promise<{ removed: number }> {
+    return post<{ removed: number }>('/wallpapers/batch/delete', { ids });
+  },
+
+  trash(page = 1, pageSize = 60): Promise<WallpaperPage> {
+    return get<WallpaperPage>('/wallpapers/trash', { page, pageSize });
+  },
+
+  restore(ids: string[]): Promise<{ restored: number }> {
+    return post<{ restored: number }>('/wallpapers/trash/restore', { ids });
+  },
+
+  purge(ids: string[]): Promise<{ purged: number }> {
+    return post<{ purged: number }>('/wallpapers/trash/purge', { ids });
+  },
+
+  emptyTrash(): Promise<{ purged: number }> {
+    return del<{ purged: number }>('/wallpapers/trash');
+  },
+
+  batchVisibility(
+    ids: string[],
+    visibility: WallpaperVisibility,
+  ): Promise<{ updated: number; skipped: number }> {
+    return post<{ updated: number; skipped: number }>('/wallpapers/batch/visibility', {
+      ids,
+      visibility,
+    });
+  },
+
+  url(id: string): string {
+    return `/api/wallpapers/file/${id}`;
+  },
+};

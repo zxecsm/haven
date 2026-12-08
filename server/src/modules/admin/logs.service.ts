@@ -1,0 +1,244 @@
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+import { appPath } from '../../config/paths.js';
+import { getConfig } from '../../config/index.js';
+
+const MAX_STATS_BYTES = 16 * 1024 * 1024;
+const LIVE_TAIL_BYTES = 512 * 1024;
+const INITIAL_TAIL_BYTES = 1024 * 1024;
+
+export interface LogEntry {
+  id: string;
+  time: number;
+  level: string;
+  msg: string;
+  requestId?: string;
+  userId?: string;
+  method?: string;
+  url?: string;
+  status?: number;
+  durationMs?: number;
+  data: Record<string, unknown>;
+}
+
+export interface LogQuery {
+  after?: number;
+  before?: number;
+  levels?: string[];
+  q?: string;
+  limit: number;
+}
+
+export interface LogResult {
+  items: LogEntry[];
+  hasMore: boolean;
+  nextBefore: number | null;
+}
+
+export interface LogStats {
+  files: number;
+  size: number;
+  errors1h: number;
+  errors24h: number;
+}
+
+const LEVEL_NAMES: Record<number, string> = {
+  10: 'trace',
+  20: 'debug',
+  30: 'info',
+  40: 'warn',
+  50: 'error',
+  60: 'fatal',
+};
+
+function logDir(): string {
+  return appPath('logs');
+}
+
+function logFiles(): Array<{ path: string; size: number; mtime: number }> {
+  const dir = logDir();
+  if (!existsSync(dir)) return [];
+
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.log'))
+    .map((entry) => {
+      const path = join(dir, entry.name);
+      const info = statSync(path);
+      return { path, size: info.size, mtime: info.mtimeMs };
+    })
+    .sort((a, b) => b.mtime - a.mtime);
+}
+
+function readTail(path: string, bytes: number): string {
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const length = Math.min(bytes, size);
+    if (length <= 0) return '';
+    const buffer = Buffer.allocUnsafe(length);
+    readSync(fd, buffer, 0, length, size - length);
+    const text = buffer.toString('utf8');
+    return size > length ? text.slice(text.indexOf('\n') + 1) : text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function normalize(line: string, file: string, lineNumber: number): LogEntry | null {
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const time = Number(raw.time ?? 0);
+  if (!time) return null;
+
+  const req = raw.req as Record<string, unknown> | undefined;
+  const res = raw.res as Record<string, unknown> | undefined;
+  const err = raw.err as Record<string, unknown> | undefined;
+  const data: Record<string, unknown> = { ...raw };
+  delete data.level;
+  delete data.time;
+  delete data.pid;
+  delete data.hostname;
+
+  return {
+    id: `${file}:${lineNumber}:${time}`,
+    time,
+    level: LEVEL_NAMES[Number(raw.level)] ?? 'info',
+    msg: String(raw.msg ?? (err?.message as string) ?? ''),
+    requestId:
+      typeof raw.requestId === 'string'
+        ? raw.requestId
+        : typeof req?.id === 'string'
+          ? req.id
+          : undefined,
+    userId: typeof raw.userId === 'string' ? raw.userId : undefined,
+    method: typeof req?.method === 'string' ? req.method : undefined,
+    url: typeof req?.url === 'string' ? req.url : undefined,
+    status: typeof res?.statusCode === 'number' ? res.statusCode : undefined,
+    durationMs: typeof raw.responseTime === 'number' ? raw.responseTime : undefined,
+    data,
+  };
+}
+
+function parseText(text: string, file: string, offset = 0): LogEntry[] {
+  const entries: LogEntry[] = [];
+  const lines = text.split('\n');
+  lines.forEach((line, index) => {
+    if (!line.trim()) return;
+    const entry = normalize(line, file, offset + index);
+    if (entry) entries.push(entry);
+  });
+  return entries;
+}
+
+function matches(entry: LogEntry, query: LogQuery, raw?: string): boolean {
+  if (query.after !== undefined && entry.time <= query.after) return false;
+  if (query.before !== undefined && entry.time >= query.before) return false;
+  if (query.levels?.length && !query.levels.includes(entry.level)) return false;
+  if (query.q) {
+    const haystack = raw ?? JSON.stringify(entry.data);
+    if (!haystack.toLowerCase().includes(query.q.toLowerCase())) return false;
+  }
+  return true;
+}
+
+function filterEntries(entries: LogEntry[], query: LogQuery): LogEntry[] {
+  return entries.filter((entry) => matches(entry, query));
+}
+
+export function queryLogs(query: LogQuery): LogResult {
+  const files = logFiles();
+  if (files.length === 0) return { items: [], hasMore: false, nextBefore: null };
+
+  const live = query.after !== undefined;
+  const entries: LogEntry[] = [];
+  let hasMore = false;
+  let scanned = 0;
+
+  for (const file of files) {
+    if (entries.length >= query.limit + 1) break;
+
+    const tailOnly = live || query.before === undefined;
+    const text = tailOnly
+      ? readTail(file.path, live ? LIVE_TAIL_BYTES : INITIAL_TAIL_BYTES)
+      : readFileSync(file.path, 'utf8');
+    scanned += text.length;
+    entries.push(...parseText(text, file.path));
+
+    if (tailOnly && file.size > (live ? LIVE_TAIL_BYTES : INITIAL_TAIL_BYTES)) {
+      hasMore = true;
+    }
+    if (!live && !query.before && scanned >= INITIAL_TAIL_BYTES) {
+      hasMore = true;
+      break;
+    }
+    if (scanned >= MAX_STATS_BYTES) {
+      hasMore = true;
+      break;
+    }
+  }
+
+  const filtered = filterEntries(entries, query)
+    .sort((a, b) => b.time - a.time)
+    .slice(0, query.limit + 1);
+
+  const items = filtered.slice(0, query.limit);
+  const nextBefore = items.length > 0 ? (items[items.length - 1]?.time ?? null) : null;
+  return {
+    items,
+    hasMore: filtered.length > query.limit || hasMore,
+    nextBefore,
+  };
+}
+
+let statsCache: { at: number; value: LogStats } | null = null;
+
+export function logStats(): LogStats {
+  if (statsCache && Date.now() - statsCache.at < 30_000) return statsCache.value;
+
+  const now = Date.now();
+  const files = logFiles();
+  const size = files.reduce((sum, file) => sum + file.size, 0);
+  let scanned = 0;
+  let errors1h = 0;
+  let errors24h = 0;
+
+  for (const file of files) {
+    if (now - file.mtime > 24 * 60 * 60 * 1000) continue;
+    if (scanned >= MAX_STATS_BYTES) break;
+    const text = readFileSync(file.path, 'utf8');
+    scanned += text.length;
+    for (const entry of parseText(text, file.path)) {
+      if (entry.level !== 'error' && entry.level !== 'fatal') continue;
+      if (entry.time >= now - 24 * 60 * 60 * 1000) errors24h += 1;
+      if (entry.time >= now - 60 * 60 * 1000) errors1h += 1;
+    }
+  }
+
+  const value = { files: files.length, size, errors1h, errors24h };
+  statsCache = { at: now, value };
+  return value;
+}
+
+/** 每天清理超过配置天数的日志文件 */
+export function cleanupLogs(): void {
+  const cutoff = Date.now() - getConfig().logs.retentionDays * 24 * 60 * 60 * 1000;
+  for (const file of logFiles()) {
+    if (file.mtime < cutoff) unlinkSync(file.path);
+  }
+}

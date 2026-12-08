@@ -1,0 +1,1377 @@
+# Haven API 参考
+
+> 适用版本：当前仓库代码（2026-12）
+>
+> 生产环境默认由同一个 Express 服务同时托管前端和 API；开发环境前端在 `5556`，后端在 `5555`。
+
+- API Base URL：`http://<host>:5555/api`
+- WebSocket：`ws(s)://<host>:5555/ws`
+- 公开图床：`http://<host>:5555/i/:id`
+- 公开分享：`http://<host>:5555/s/:token`
+
+---
+
+## 1. 通用约定
+
+### 1.1 认证
+
+- 登录成功后服务端下发 HttpOnly Cookie：`sid`（`SameSite=Lax`，HTTPS 下自动 `Secure`，默认 7 天）。
+- 默认每个用户最多 100 个会话，单会话最长 60 天，均可在管理后台调整。
+- 除公开接口外，所有 `/api/*` 接口都需要登录 Cookie。
+- 管理员接口还需要 `admin` 或 `superadmin` 角色。
+- 浏览器端不需要手动携带 Token，`fetch` 使用 `credentials: 'include'` 即可。
+- 部署在 HTTPS 反向代理后面时，请设置 `TRUST_PROXY=1`（单级代理）或直接设置 `COOKIE_SECURE=always`，否则会话 Cookie 可能缺少 `Secure` 标记。
+
+### 1.2 写操作与 CSRF
+
+- `POST` / `PUT` / `PATCH` / `DELETE` 如果带 `Origin` 请求头，必须与当前 `Host` 同源，否则返回 `403 CSRF_ORIGIN`。
+- 没有 `Origin` 的请求（curl、服务端调用）会放行。
+- 公开收信接口 `/api/s/:token` 不受 Cookie / Origin 限制，挂载在 CSRF 校验之前。
+
+### 1.3 错误格式
+
+业务错误遵循 RFC 9457，返回 `application/problem+json`：
+
+```json
+{
+  "type": "about:blank",
+  "title": "请求参数不合法",
+  "status": 400,
+  "detail": "title：标题不能为空",
+  "code": "VALIDATION_FAILED",
+  "instance": "/api/notes",
+  "requestId": "01J..."
+}
+```
+
+常见 `code`：
+
+| code                | HTTP | 说明                     |
+| ------------------- | ---- | ------------------------ |
+| `VALIDATION_FAILED` | 400  | Zod 参数校验失败         |
+| `BAD_REQUEST`       | 400  | 请求体格式错误等         |
+| `AUTH_REQUIRED`     | 401  | 未登录                   |
+| `CSRF_ORIGIN`       | 403  | 写操作来源不合法         |
+| `FORBIDDEN`         | 403  | 权限不足                 |
+| `NOT_FOUND`         | 404  | 资源不存在               |
+| `ROUTE_NOT_FOUND`   | 404  | `/api` 下未匹配的接口    |
+| `CONFLICT`          | 409  | 资源冲突（如书签乐观锁） |
+| `RATE_LIMITED`      | 429  | 触发限流                 |
+| `INTERNAL_ERROR`    | 500  | 未捕获的服务端错误       |
+
+> 注意：全局 `/api` 兜底限流（600 次/分钟）的 429 响应仍是旧格式 `{ code: 0, codeText, data: null }`。
+
+### 1.4 限流
+
+| 范围                                        | 默认限制                                     |
+| ------------------------------------------- | -------------------------------------------- |
+| `/api` 全局                                 | 600 次 / 分钟 / IP                           |
+| 登录 / 注册 / 免密请求                      | 可配置的尝试次数窗口（默认 30 次 / 30 分钟） |
+| 登录失败（按账号）                          | 递增延迟，最高约 3 秒；不锁定账号            |
+| 免密登录验证码（按账号 + IP）               | 每分钟最多 20 次错误尝试                     |
+| 书签元信息抓取 `POST /bookmarks/fetch`      | 20 次 / 分钟 / 用户                          |
+| 搜索引擎图标抓取 `POST /search/icons/fetch` | 20 次 / 分钟 / 用户                          |
+| 公开 API                                    | 由管理后台配置，默认 60 次 / 分钟            |
+
+### 1.5 分页
+
+两种风格：
+
+- 偏移分页：`page`（从 1 开始）+ `pageSize`，返回 `{ items, total, page, pageSize }`。
+- 游标分页：`limit` + `cursor`，返回 `{ items, nextCursor }`（如通知、待办、笔记树子节点）。
+
+时间字段统一为 Unix 毫秒。资源 ID 为 26 位 ULID。
+
+### 1.6 上传
+
+大文件统一使用断点续传接口 `/api/uploads`：
+
+1. `POST /api/uploads` 创建会话，返回 `{ id, offset, size, chunkSize }`
+2. `PATCH /api/uploads/:id?offset=N`，`Content-Type: application/octet-stream`
+3. `POST /api/uploads/:id/complete` 落盘并返回业务结果
+
+分片冲突返回 `409` 并在 `X-Upload-Offset` 中带上服务端当前偏移。取消上传调用 `DELETE /api/uploads/:id`。
+
+各用途大小上限默认值（可在管理后台修改）：
+
+| 用途       | 默认上限 |
+| ---------- | -------- |
+| 文件管理器 | 10 GB    |
+| 资源库     | 10 GB    |
+| 聊天图片   | 20 MB    |
+| 聊天语音   | 50 MB    |
+| 聊天文件   | 10 GB    |
+| 图床       | 20 MB    |
+| 壁纸       | 20 MB    |
+| 头像       | 5 MB     |
+| 音乐       | 200 MB   |
+| 音乐封面   | 5 MB     |
+
+### 1.7 异步任务
+
+部分耗时操作返回 `202` 和 `{ task: TaskView }`：
+
+```json
+{
+  "task": {
+    "id": "01J...",
+    "app": "files",
+    "type": "move",
+    "title": "移动 3 个项目",
+    "status": "queued"
+  }
+}
+```
+
+通过 `GET /api/tasks`、`GET /api/tasks/:id` 查询，或订阅 WebSocket 的 `tasks` 主题。
+
+---
+
+## 2. 认证 `/api/auth`
+
+| 方法 | 路径                    | 说明                                                                    | 认证 |
+| ---- | ----------------------- | ----------------------------------------------------------------------- | ---- |
+| GET  | `/bootstrap`            | 登录页公开配置：`allowRegister`、`siteName`、`customHead`、`customBody` | 公开 |
+| POST | `/login`                | 账号密码登录，可带两步验证码                                            | 公开 |
+| POST | `/register`             | 注册并直接登录                                                          | 公开 |
+| POST | `/logout`               | 退出当前会话（幂等，返回 204）                                          | 公开 |
+| POST | `/passwordless/request` | 发起免密登录，返回 8 位码                                               | 公开 |
+| POST | `/passwordless/status`  | 轮询免密登录状态                                                        | 公开 |
+| POST | `/passwordless/approve` | 已登录设备批准免密登录                                                  | 登录 |
+| POST | `/passwordless/deny`    | 已登录设备拒绝免密登录                                                  | 登录 |
+
+请求体：
+
+- `POST /login`：`{ "username": string, "password": string, "code"?: string }`
+- `POST /register`：`{ "username": string, "password": string }`（用户名 2-32 位，密码 6-128 位）
+- `POST /passwordless/request`：`{ "username": string }`
+- `POST /passwordless/status`：`{ "username": string, "code": "12345678" }`
+- `POST /passwordless/approve` / `deny`：`{ "code": "12345678" }`
+
+登录成功返回：
+
+```json
+{
+  "user": { "id": "01J...", "username": "admin", "displayName": "Admin", "role": "superadmin" },
+  "expiresAt": 1765000000000
+}
+```
+
+`passwordless/status` 返回 `{ status: "pending" }` 或 `{ status: "approved", user, expiresAt }`。
+
+---
+
+## 3. 用户 `/api/users`
+
+全部需要登录。
+
+| 方法   | 路径                        | 说明                                                             |
+| ------ | --------------------------- | ---------------------------------------------------------------- |
+| GET    | `/me`                       | 当前用户信息                                                     |
+| PATCH  | `/me`                       | 修改资料                                                         |
+| POST   | `/password`                 | 修改密码                                                         |
+| POST   | `/delete-account`           | 注销账号                                                         |
+| POST   | `/2fa/setup`                | 生成 TOTP 密钥与二维码，返回 `{ secret, otpauthUrl, qrDataUrl }` |
+| POST   | `/2fa/enable`               | 用验证码开启两步验证                                             |
+| POST   | `/2fa/disable`              | 用验证码关闭两步验证                                             |
+| GET    | `/sessions`                 | 当前账号的登录设备列表                                           |
+| DELETE | `/sessions?exceptCurrent=1` | 吊销其他设备会话                                                 |
+| DELETE | `/sessions/batch`           | 批量吊销会话                                                     |
+| DELETE | `/sessions/:id`             | 吊销指定会话                                                     |
+| POST   | `/avatar`                   | 上传头像（multipart `file`）                                     |
+| DELETE | `/avatar`                   | 删除头像                                                         |
+| GET    | `/avatar/:userId`           | 读取指定用户头像（`size=64                                       | 128 | 256`，`original=1`） |
+
+请求要点：
+
+- `PATCH /me`：`{ username?, displayName?, stealth?, allowRemoteLogin?, forwardEnabled?, forwardUrl? }`
+- `POST /password`：`{ currentPassword, newPassword }`
+- `POST /delete-account`：`{ password, code? }`
+- `POST /2fa/enable` / `disable`：`{ code }`
+- `DELETE /sessions/batch`：`{ ids: string[] }`
+- 头像上传：`multipart/form-data`，字段 `file`，默认上限 5 MB
+
+---
+
+## 4. 笔记 `/api/notes`
+
+全部需要登录。
+
+| 方法   | 路径                   | 说明                           |
+| ------ | ---------------------- | ------------------------------ |
+| GET    | `/`                    | 列表 / 搜索                    |
+| GET    | `/tree`                | 全量扁平树（文件夹 + 笔记）    |
+| GET    | `/tree/children`       | 懒加载某个节点的直接子节点     |
+| GET    | `/tree/path/:id`       | 某篇笔记的祖先路径             |
+| GET    | `/export`              | 导出全部笔记为 ZIP（Markdown） |
+| POST   | `/export`              | 导出选中笔记为 ZIP             |
+| POST   | `/import`              | 导入 Markdown                  |
+| GET    | `/revisions/:id`       | 笔记历史版本详情               |
+| GET    | `/:id/draft`           | 读取自动保存草稿               |
+| PUT    | `/:id/draft`           | 保存草稿                       |
+| DELETE | `/:id/draft`           | 删除草稿                       |
+| GET    | `/:id/revisions`       | 历史版本列表                   |
+| DELETE | `/:id/revisions`       | 清空历史版本                   |
+| GET    | `/trash`               | 回收站（笔记 + 分类）          |
+| POST   | `/trash/restore`       | 恢复单篇笔记                   |
+| POST   | `/trash/restore-batch` | 批量恢复笔记                   |
+| POST   | `/trash/purge`         | 批量彻底删除笔记               |
+| DELETE | `/trash/:id`           | 彻底删除单篇笔记               |
+| DELETE | `/trash`               | 清空笔记回收站                 |
+| POST   | `/batch/delete`        | 批量移入回收站                 |
+| POST   | `/batch/move`          | 批量移动到分类                 |
+| POST   | `/`                    | 新建笔记                       |
+| GET    | `/:id`                 | 笔记详情（含正文）             |
+| PATCH  | `/:id/position`        | 拖拽定位                       |
+| PATCH  | `/:id`                 | 更新笔记                       |
+| DELETE | `/:id`                 | 移入回收站                     |
+
+列表查询：
+
+```text
+GET /api/notes?q=关键词&notebookId=01J...&tag=标签&cursor=...&limit=20
+```
+
+- 不带 `q`：按手动顺序 / 更新时间游标分页，返回 `{ items: NoteSummary[], nextCursor }`
+- 带 `q`：FTS5 全文搜索（1-2 字回退 LIKE），返回 `{ items, nextCursor: null }`
+
+树查询：
+
+```text
+GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=...&limit=50
+```
+
+笔记创建 / 更新：
+
+```json
+{
+  "title": "标题",
+  "content": "Markdown 正文",
+  "notebookId": "01J...",
+  "parentNoteId": null,
+  "tags": ["标签"]
+}
+```
+
+- `PATCH /:id` 支持 `baseUpdatedAt`（乐观锁）；冲突时返回 `409`，错误码 `NOTE_CONFLICT`。
+- `PATCH /:id/position`：`{ notebookId?, parentNoteId?, beforeId?, afterId? }`，`beforeId` 与 `afterId` 不能同时传。
+- `POST /batch/move`：`{ ids, notebookId }`，返回 `{ moved, notes: NoteSummary[] }`。
+- 导入：`{ files: [{ name, content }], notebookId? }`，单次最多 200 个文件。
+- 草稿：`{ title, content, tags }`。
+
+---
+
+## 5. 笔记分类 `/api/notebooks`
+
+全部需要登录。
+
+| 方法   | 路径             | 说明                     |
+| ------ | ---------------- | ------------------------ |
+| GET    | `/`              | 分类列表（扁平）         |
+| POST   | `/`              | 新建分类                 |
+| PATCH  | `/:id`           | 重命名 / 移动分类        |
+| DELETE | `/:id`           | 移入回收站               |
+| POST   | `/restore-batch` | 批量恢复已删除分类       |
+| POST   | `/purge`         | 批量彻底删除分类及其笔记 |
+
+- 新建：`{ name, parentId? }`
+- 更新：`{ name?, parentId?, sortOrder? }`
+- `restore-batch`：`{ ids }`
+- `purge`：`{ ids }`，返回 `{ folders, notes }`
+
+---
+
+## 6. 文件 `/api/files`
+
+全部需要登录。文件路径使用服务端 POSIX 绝对路径。
+
+| 方法   | 路径                   | 说明                             |
+| ------ | ---------------------- | -------------------------------- |
+| GET    | `/list`                | 目录列表                         |
+| POST   | `/exists`              | 批量检查同名文件                 |
+| GET    | `/tree`                | 目录树                           |
+| GET    | `/complete`            | 路径补全                         |
+| GET    | `/stat`                | 单文件信息                       |
+| GET    | `/search`              | 同步搜索                         |
+| POST   | `/search`              | 搜索任务（202）                  |
+| GET    | `/text`                | 读取文本                         |
+| PUT    | `/text`                | 写入文本                         |
+| POST   | `/dir`                 | 新建目录                         |
+| POST   | `/file`                | 新建文件                         |
+| PATCH  | `/rename`              | 重命名                           |
+| POST   | `/move`                | 批量移动（任务）                 |
+| POST   | `/copy`                | 批量复制（任务）                 |
+| GET    | `/size`                | 同步计算目录大小                 |
+| POST   | `/size`                | 目录大小任务（202）              |
+| POST   | `/mode`                | 修改权限（超级管理员，任务）     |
+| POST   | `/chown`               | 修改所属用户（超级管理员，任务） |
+| POST   | `/trash`               | 移入回收站（任务）               |
+| DELETE | `/`                    | 直接删除（任务）                 |
+| GET    | `/trash`               | 回收站列表                       |
+| POST   | `/trash/restore`       | 恢复单个                         |
+| POST   | `/trash/restore-batch` | 批量恢复（任务）                 |
+| POST   | `/trash/purge`         | 批量彻底删除（任务）             |
+| DELETE | `/trash/:id`           | 彻底删除单个                     |
+| DELETE | `/trash`               | 清空回收站（任务）               |
+| POST   | `/zip`                 | 压缩（任务）                     |
+| POST   | `/unzip`               | 解压（任务）                     |
+| POST   | `/offline`             | 离线下载（任务）                 |
+| GET    | `/favorites`           | 收藏列表                         |
+| POST   | `/favorites`           | 切换收藏                         |
+| GET    | `/history`             | 最近打开                         |
+| POST   | `/history`             | 记录打开                         |
+| DELETE | `/history`             | 清空最近打开                     |
+| GET    | `/draft`               | 读取编辑器草稿                   |
+| PUT    | `/draft`               | 保存编辑器草稿                   |
+| DELETE | `/draft`               | 删除草稿                         |
+| GET    | `/revisions`           | 编辑器历史版本                   |
+| DELETE | `/revisions`           | 清空历史版本                     |
+| POST   | `/revisions/cleanup`   | 清理过期历史版本                 |
+| GET    | `/revisions/:id`       | 历史版本详情                     |
+| POST   | `/import-media`        | 扫描导入音乐 / 壁纸（任务）      |
+| GET    | `/thumb`               | 图片缩略图                       |
+| GET    | `/download`            | 下载附件                         |
+| GET    | `/raw`                 | 预览 / 原文件                    |
+
+请求要点：
+
+- `GET /list`：`path`、`page`、`pageSize`、`sort=name|size|mtime`、`dir=asc|desc`、`q`、`showHidden=0|1`
+- `POST /exists`：`{ path, names: string[] }`，返回 `{ existing: string[] }`
+- `POST /dir`：`{ path, name }`
+- `POST /file`：`{ path, name, content? }`
+- `PATCH /rename`：`{ path, name }`
+- `POST /move` / `/copy`：`{ paths: string[], to: string, conflict: "error" | "overwrite" | "rename" }`
+- `POST /mode`：`{ paths, mode: "755", recursive? }`
+- `POST /chown`：`{ paths, uid, gid, recursive? }`
+- `POST /zip`：`{ paths, dest, name }`
+- `POST /unzip`：`{ path, dest? }`
+- `POST /offline`：`{ url, path, name? }`
+- `POST /import-media`：`{ path, kind: "music" | "wallpaper", recursive, visibility: "private" | "public", wallpaperType: "auto" | "desktop" | "mobile", playlistId? }`
+- `PUT /text`：`{ path, content }`，文本大小受服务端上限约束
+- `GET /thumb?path=...&v=mtime`，`GET /raw?path=...&download=1`，`GET /download?path=...`
+
+文本读取返回 `{ path, content, mtime, size }`。目录列表返回 `FileListResult`（`path`、`parent`、`entries`、`total`、`page`、`pageSize`、`rev`）。
+
+---
+
+## 7. 分享 `/api/shares`
+
+全部需要登录。
+
+| 方法   | 路径     | 说明                |
+| ------ | -------- | ------------------- |
+| GET    | `/`      | 分享列表            |
+| POST   | `/`      | 创建分享            |
+| DELETE | `/batch` | 批量撤销            |
+| PATCH  | `/:id`   | 修改过期时间 / 密码 |
+| DELETE | `/:id`   | 撤销单个分享        |
+
+创建：
+
+```json
+{
+  "kind": "file | note | bookmark_group | playlist | notebook",
+  "target": "文件路径 / 笔记 ID / 分组 ID / 歌单 ID / 分类 ID",
+  "expiresHours": 24,
+  "password": "可选",
+  "allowPrivateTracks": false
+}
+```
+
+- `expiresHours` 为 `null` 表示永久有效。
+- `allowPrivateTracks` 只对歌单分享有意义。
+- 返回 `ShareItem`，包含 `token`、`url`、`hasPassword`、`expiresAt` 等。
+
+### 7.1 公开分享 `/api/public/shares`
+
+无需登录。
+
+| 方法 | 路径                             | 说明                                                     |
+| ---- | -------------------------------- | -------------------------------------------------------- |
+| GET  | `/:token`                        | 分享详情 / 目录列表（可带 `?path=`、`page`、`pageSize`） |
+| POST | `/:token/unlock`                 | 用密码解锁，成功后写入 `haven_share_<token>` Cookie      |
+| GET  | `/:token/bookmarks`              | 公开书签分组的分页书签（`page`、`pageSize`）             |
+| POST | `/:token/save`                   | 登录后把分享保存到自己的空间                             |
+| GET  | `/:token/lyrics/:trackId`        | 公开歌单中某首歌的歌词                                   |
+| GET  | `/:token/notebook/children`      | 公开笔记分类的子节点（`folderId?`、`cursor?`）           |
+| GET  | `/:token/notebook/notes/:noteId` | 公开笔记正文                                             |
+| GET  | `/:token/download`               | 下载文件（`path`、`inline=1`、`v`）                      |
+| GET  | `/:token/stream/:trackId`        | 歌单音频流                                               |
+| GET  | `/:token/cover/:trackId`         | 歌单封面                                                 |
+| GET  | `/:token/icon/:bookmarkId`       | 书签分组分享中的图标                                     |
+
+- 有密码的分享可带 `X-Share-Password`，或先调用 `unlock` 获取解锁 Cookie。
+- `POST /:token/save` 需要登录；歌单创建为自己的私有歌单，书签分组复制到自己的书签，笔记创建为新笔记，文件/文件夹保存到自己的文件库。请求体可带 `trackId` 保存单曲、`bookmarkId` 保存单个书签、`entryPath` 保存分享目录内的单个文件/目录。
+- 无密码的文件分享直链允许跨域引用并短时缓存；有密码的分享强制同源、不缓存。
+
+---
+
+## 8. 书签 `/api/bookmarks`
+
+全部需要登录。
+
+| 方法   | 路径             | 说明                                           |
+| ------ | ---------------- | ---------------------------------------------- |
+| GET    | `/tree`          | 分组树 + 计数                                  |
+| GET    | `/list`          | 书签分页列表                                   |
+| GET    | `/search`        | 搜索书签                                       |
+| GET    | `/export`        | 导出浏览器书签 HTML                            |
+| POST   | `/fetch`         | 抓取网页标题 / 描述 / 图标（限流 20 次/分钟）  |
+| GET    | `/icons/:file`   | 读取图标                                       |
+| POST   | `/icon`          | 上传图标（base64）                             |
+| POST   | `/import`        | 导入浏览器书签 HTML（`text/html`，最大 20 MB） |
+| POST   | `/trash`         | 移入回收站                                     |
+| GET    | `/trash`         | 回收站列表                                     |
+| GET    | `/trash/count`   | 回收站数量                                     |
+| POST   | `/trash/restore` | 批量恢复                                       |
+| POST   | `/trash/purge`   | 批量彻底删除                                   |
+| DELETE | `/trash`         | 清空回收站                                     |
+| DELETE | `/trash/:id`     | 彻底删除单个                                   |
+| GET    | `/:id`           | 书签详情                                       |
+| POST   | `/`              | 新建书签                                       |
+| PATCH  | `/:id/position`  | 拖拽定位 / 移动分组                            |
+| GET    | `/:id/icon`      | 按书签 URL 解析图标（302 跳转）                |
+| POST   | `/:id/icon`      | 重新抓取图标                                   |
+| PATCH  | `/:id`           | 更新书签                                       |
+| DELETE | `/:id`           | 移入回收站                                     |
+| POST   | `/move`          | 批量移动                                       |
+| POST   | `/reorder`       | 批量重排                                       |
+
+请求要点：
+
+- 列表：`scope=all|ungrouped|group`、`groupId?`、`q?`、`page`、`pageSize`
+- 创建：`{ url, title?, groupId?, icon?, description?, tags? }`
+- 更新：任意字段 + `baseUpdatedAt?`（乐观锁，冲突错误码 `BOOKMARK_CONFLICT`）
+- 定位：`{ groupId?, beforeId?, afterId? }`
+- 移动：`{ ids, groupId }`
+- 重排：`{ ids, groupId }`
+- 图标上传：`{ data: base64, mime }`，解码后最大 512 KB
+- 导入：请求体直接是书签 HTML 文本
+
+### 8.1 书签分组 `/api/bookmark-groups`
+
+| 方法   | 路径            | 说明                                 |
+| ------ | --------------- | ------------------------------------ |
+| POST   | `/`             | 新建分组 `{ name, parentId? }`       |
+| POST   | `/reorder`      | 批量重排 `{ ids, parentId }`         |
+| POST   | `/batch/delete` | 批量删除 `{ ids }`                   |
+| PATCH  | `/:id`          | 重命名 / 移动 `{ name?, parentId? }` |
+| DELETE | `/:id`          | 删除分组                             |
+
+---
+
+## 9. 壁纸 `/api/wallpapers`
+
+全部需要登录。
+
+| 方法   | 路径                | 说明                      |
+| ------ | ------------------- | ------------------------- |
+| GET    | `/`                 | 壁纸列表                  |
+| GET    | `/random`           | 随机壁纸                  |
+| GET    | `/slots`            | 当前桌面 / 移动端壁纸槽位 |
+| PUT    | `/slots/:type`      | 设置槽位（`type=desktop   | mobile`） |
+| GET    | `/file/:id`         | 原图                      |
+| GET    | `/thumb/:id`        | 缩略图（webp）            |
+| GET    | `/display/:id?w&h`  | 按尺寸生成显示图（webp）  |
+| POST   | `/batch/favorite`   | 批量收藏                  |
+| POST   | `/batch/delete`     | 批量删除（移入回收站）    |
+| POST   | `/batch/visibility` | 批量公开 / 私有           |
+| GET    | `/trash`            | 回收站列表                |
+| POST   | `/trash/restore`    | 恢复                      |
+| POST   | `/trash/purge`      | 彻底删除                  |
+| DELETE | `/trash`            | 清空回收站                |
+| PATCH  | `/:id`              | 修改标题 / 类型 / 可见性  |
+| POST   | `/:id/favorite`     | 收藏                      |
+| POST   | `/:id/copy`         | 复制到自己名下            |
+| DELETE | `/:id`              | 删除（移入回收站）        |
+| POST   | `/upload`           | 上传壁纸（multipart）     |
+
+- 列表：`type?`、`scope=mine|public|favorites|all`、`page`、`pageSize`
+- 槽位：`PUT /slots/desktop` / `mobile`，请求体 `{ wallpaperId: string | null }`
+- 上传：`multipart/form-data`，字段 `file`、`type`、`title`、`visibility`
+- 批量：`{ ids, favorite }` / `{ ids }` / `{ ids, visibility }`
+
+---
+
+## 10. 音乐 `/api/music`
+
+全部需要登录。
+
+### 10.1 曲目
+
+| 方法   | 路径                       | 说明                               |
+| ------ | -------------------------- | ---------------------------------- |
+| GET    | `/tracks`                  | 曲目列表                           |
+| GET    | `/tracks/counts`           | 我的 / 全部 / 收藏数量             |
+| POST   | `/tracks/batch/favorite`   | 批量收藏                           |
+| POST   | `/tracks/batch/visibility` | 批量公开 / 私有                    |
+| POST   | `/tracks/batch/delete`     | 批量删除（移入歌曲回收站）         |
+| GET    | `/tracks/trash`            | 歌曲回收站                         |
+| POST   | `/tracks/trash/restore`    | 恢复歌曲                           |
+| POST   | `/tracks/trash/purge`      | 彻底删除歌曲                       |
+| DELETE | `/tracks/trash`            | 清空歌曲回收站                     |
+| GET    | `/tracks/:id`              | 曲目详情                           |
+| PATCH  | `/tracks/:id`              | 编辑元信息                         |
+| PATCH  | `/tracks/:id/favorite`     | 收藏                               |
+| POST   | `/tracks/:id/save`         | 保存公开歌曲到自己的音乐库         |
+| DELETE | `/tracks/:id`              | 删除（移入歌曲回收站）             |
+| GET    | `/stream/:id`              | 音频流                             |
+| GET    | `/cover/:id`               | 封面                               |
+| POST   | `/tracks/:id/edit`         | 编辑元信息 + 上传封面（multipart） |
+| POST   | `/upload`                  | 上传音频（multipart）              |
+
+- 列表：`q?`、`scope=mine|all|favorites`、`page`、`pageSize`、`sort=recent|title|artist|album`
+- 编辑：`{ title?, artist?, album?, lyrics?, cover?, visibility? }`
+- 批量：`{ ids, favorite }` / `{ ids, visibility }` / `{ ids }`
+- 上传字段：`file`、`lyrics?`、`visibility=public|private`
+- 编辑封面：`multipart/form-data`，字段 `title`、`artist`、`album`、`lyrics`、`visibility`、`cover`
+
+### 10.2 多端播放
+
+| 方法 | 路径        | 说明                 |
+| ---- | ----------- | -------------------- |
+| GET  | `/devices`  | 当前账号在线播放设备 |
+| GET  | `/playback` | 当前播放状态         |
+| PUT  | `/playback` | 上报 / 同步播放状态  |
+| POST | `/remote`   | 控制其他设备         |
+
+- `PUT /playback`：`{ trackId?, queue?, position?, playing?, repeat?, shuffle?, deviceId, deviceName?, claim? }`
+- `POST /remote`：`{ targetDeviceId, fromDeviceId, fromDeviceName?, command }`
+- `command` 支持：`play`、`pause`、`toggle`、`next`、`previous`、`sync`、`playTrack`（`trackId`、`queue?`）、`seek`（`position`）、`volume`（`volume`）、`repeat`、`shuffle`
+
+### 10.3 歌单
+
+| 方法   | 路径                                      | 说明                       |
+| ------ | ----------------------------------------- | -------------------------- |
+| GET    | `/playlists`                              | 我的歌单                   |
+| GET    | `/playlists/public`                       | 公开歌单                   |
+| GET    | `/playlists/favorites`                    | 收藏的歌单                 |
+| POST   | `/playlists`                              | 新建歌单                   |
+| POST   | `/playlists/batch/visibility`             | 批量公开 / 私有            |
+| POST   | `/playlists/batch/delete`                 | 批量删除（移入歌单回收站） |
+| GET    | `/playlists/trash`                        | 歌单回收站                 |
+| POST   | `/playlists/trash/restore`                | 恢复歌单                   |
+| POST   | `/playlists/trash/purge`                  | 彻底删除歌单               |
+| DELETE | `/playlists/trash`                        | 清空歌单回收站             |
+| GET    | `/playlists/:id`                          | 歌单详情 + 曲目            |
+| PATCH  | `/playlists/:id`                          | 修改名称 / 可见性          |
+| DELETE | `/playlists/:id`                          | 删除（移入歌单回收站）     |
+| GET    | `/playlists/:id/tracks`                   | 歌单曲目                   |
+| POST   | `/playlists/:id/tracks`                   | 添加单曲 `{ trackId }`     |
+| POST   | `/playlists/:id/tracks/batch`             | 批量添加 `{ ids }`         |
+| POST   | `/playlists/:id/tracks/batch-remove`      | 批量移除 `{ ids }`         |
+| DELETE | `/playlists/:id/tracks/:trackId`          | 移除单曲                   |
+| PATCH  | `/playlists/:id/tracks/:trackId/position` | 曲目排序                   |
+| PATCH  | `/playlists/:id/position`                 | 歌单排序                   |
+| POST   | `/playlists/:id/favorite`                 | 收藏 `{ favorite }`        |
+| POST   | `/playlists/:id/copy`                     | 复制 `{ name? }`           |
+
+- 新建：`{ name, visibility? }`
+- 更新：`{ name?, visibility? }`
+- 排序：`{ beforeId?, afterId? }`，二者不能同时传
+
+---
+
+## 11. 聊天 `/api/chat`
+
+全部需要登录。
+
+| 方法   | 路径                           | 说明                |
+| ------ | ------------------------------ | ------------------- |
+| GET    | `/contacts`                    | 联系人列表          |
+| GET    | `/contacts/:peerId`            | 单个联系人          |
+| GET    | `/unread`                      | 未读总数            |
+| GET    | `/messages`                    | 消息列表 / 搜索     |
+| POST   | `/messages`                    | 发送消息            |
+| POST   | `/messages/recall`             | 撤回消息            |
+| POST   | `/messages/clear`              | 清空会话（双方）    |
+| POST   | `/messages/forward`            | 转发消息            |
+| POST   | `/read`                        | 标记会话已读        |
+| POST   | `/read/batch`                  | 批量标记已读        |
+| POST   | `/read/all`                    | 全部已读            |
+| POST   | `/nudge`                       | 抖一抖              |
+| GET    | `/drafts/:peerId`              | 读取草稿            |
+| PATCH  | `/drafts/:peerId`              | 保存草稿            |
+| GET    | `/friends/search`              | 搜索用户            |
+| GET    | `/friends/requests`            | 好友申请列表        |
+| POST   | `/friends/requests`            | 发起好友申请        |
+| POST   | `/friends/requests/:id/accept` | 接受申请            |
+| POST   | `/friends/requests/:id/reject` | 拒绝申请            |
+| DELETE | `/friends/requests/:id`        | 取消申请            |
+| PATCH  | `/friends/:userId/muted`       | 设置免打扰          |
+| PATCH  | `/friends/:userId`             | 设置备注            |
+| DELETE | `/friends/:userId`             | 删除好友            |
+| POST   | `/friends/batch-delete`        | 批量删除好友        |
+| POST   | `/friends/batch-mute`          | 批量免打扰          |
+| GET    | `/thumb/:key`                  | 聊天图片缩略图      |
+| GET    | `/file/:key`                   | 聊天附件下载 / 预览 |
+
+请求要点：
+
+- 联系人：`limit`、`cursor`、`q`
+- 消息列表：`peerId`、`before?`、`after?`、`limit`、`q?`、`from?`、`to?`
+- 发送：`{ peerId, type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
+- 撤回：`{ peerId, ids }`
+- 转发：`{ peerId, toPeerId, ids }`
+- 批量已读：`{ peerIds }`
+- 草稿：`{ content }`
+- 好友申请：`{ userId }`
+- 免打扰：`{ muted }`
+- 备注：`{ remark }`
+- 批量删除：`{ friendIds }`
+- 批量免打扰：`{ friendIds, muted }`
+
+---
+
+## 12. 通知 `/api/notifications`
+
+全部需要登录。
+
+| 方法   | 路径                       | 说明               |
+| ------ | -------------------------- | ------------------ |
+| GET    | `/settings`                | 通知设置           |
+| PUT    | `/settings`                | 保存通知设置       |
+| POST   | `/settings/receive/rotate` | 重置外部收信 Token |
+| POST   | `/forward/test`            | 测试转发           |
+| GET    | `/`                        | 通知列表           |
+| GET    | `/unread`                  | 未读数量           |
+| POST   | `/:id/read`                | 标记单条已读       |
+| POST   | `/read-all`                | 全部已读           |
+| POST   | `/read-kind`               | 按类型已读         |
+| POST   | `/read-ref`                | 按业务引用已读     |
+| DELETE | `/:id`                     | 删除单条           |
+| DELETE | `/`                        | 清空通知           |
+
+请求要点：
+
+- 列表：`limit`、`cursor`
+- 设置：`{ forward?: { enabled?, method?, url?, headers?, body?, contentType?, kinds? }, receive?: { enabled? } }`
+- 按类型已读：`{ kind }`
+- 按引用已读：`{ kind, refId }`
+
+### 12.1 外部收信 `/api/s/:token`
+
+无需登录，`GET` 或 `POST` 均可：
+
+- `text` 必填（请求体 JSON 的 `text` / `message` / `body` / `content`，或查询参数 `text` / `message` / `body`）
+- `title` 可选，默认「外部通知」
+- `silent=1` 或 `true` 可静默
+- 返回 `{ ok: true, id }`
+- Token 不存在或未开启时统一返回 `403`，不暴露账号是否存在
+
+---
+
+## 13. 剪贴板 `/api/clipboard`
+
+| 方法 | 路径 | 说明           |
+| ---- | ---- | -------------- |
+| GET  | `/`  | 读取最新剪贴板 |
+| POST | `/`  | 写入剪贴板     |
+
+- 写入：`{ text, source?, clientConnId? }`
+- `clientConnId` 是发送端的 WebSocket 连接 ID，用于避免自己收到自己的广播
+- 返回 `{ text, source, updatedAt }`
+
+---
+
+## 14. 待办 `/api/reminders`
+
+全部需要登录。
+
+| 方法   | 路径          | 说明              |
+| ------ | ------------- | ----------------- |
+| GET    | `/`           | 待办分页          |
+| GET    | `/summary`    | 待办 / 已完成数量 |
+| DELETE | `/completed`  | 清空已完成        |
+| POST   | `/batch`      | 批量操作          |
+| POST   | `/`           | 新建待办          |
+| PATCH  | `/:id`        | 更新待办          |
+| POST   | `/:id/toggle` | 切换完成状态      |
+| DELETE | `/:id`        | 删除待办          |
+
+- 列表：`scope=pending|done`、`limit`、`cursor`
+- 新建 / 更新：`{ title, note?, dueAt?, remindAt?, pinned? }`
+- 批量：`{ action: "complete" | "uncomplete" | "pin" | "unpin" | "delete", ids }`
+- 返回 `{ affected }`
+
+---
+
+## 15. 搜索 `/api/search`
+
+全部需要登录。
+
+| 方法   | 路径                | 说明                            |
+| ------ | ------------------- | ------------------------------- |
+| GET    | `/engines`          | 搜索引擎列表 + 当前引擎         |
+| POST   | `/engines`          | 新建搜索引擎                    |
+| PATCH  | `/engines/:id`      | 更新搜索引擎                    |
+| DELETE | `/engines/:id`      | 删除搜索引擎                    |
+| PUT    | `/current-engine`   | 设置当前引擎                    |
+| POST   | `/icons`            | 上传图标（base64）              |
+| POST   | `/icons/fetch`      | 抓取网站图标（限流 20 次/分钟） |
+| GET    | `/icons/:file`      | 读取图标                        |
+| GET    | `/history`          | 搜索历史                        |
+| POST   | `/history`          | 记录搜索                        |
+| DELETE | `/history`          | 清空搜索历史                    |
+| GET    | `/bookmark-history` | 最近打开的书签                  |
+| POST   | `/bookmark-history` | 记录书签打开                    |
+| DELETE | `/bookmark-history` | 清空书签历史                    |
+
+- 引擎：`{ name, letter?, color?, url, icon? }`
+- 当前引擎：`{ engineId }`
+- 图标上传：`{ data: base64, mime }`
+- 图标抓取：`{ url }`
+- 搜索历史：`{ query, engineId }`
+- 书签历史：`{ bookmarkId }`
+
+---
+
+## 16. 图床 `/api/images`
+
+全部需要登录。
+
+| 方法   | 路径             | 说明                   |
+| ------ | ---------------- | ---------------------- |
+| GET    | `/`              | 图片列表               |
+| GET    | `/thumb/:id`     | 缩略图（webp）         |
+| POST   | `/batch/delete`  | 批量删除（移入回收站） |
+| GET    | `/trash`         | 回收站列表             |
+| POST   | `/trash/restore` | 恢复                   |
+| POST   | `/trash/purge`   | 彻底删除               |
+| DELETE | `/trash`         | 清空回收站             |
+| DELETE | `/:id`           | 删除（移入回收站）     |
+| POST   | `/upload`        | 上传图片（multipart）  |
+
+- 列表：`page`、`pageSize`
+- 上传：`multipart/form-data`，字段 `file`、`title?`
+- 公开访问：`GET /i/:id`，无需登录，长缓存
+
+---
+
+## 17. 资源库 `/api/library`
+
+全部需要登录。资源库是所有上传文件的去重存储层。
+
+| 方法   | 路径                  | 说明                              |
+| ------ | --------------------- | --------------------------------- |
+| POST   | `/probe`              | 按大小 + 快速哈希探测是否已有文件 |
+| POST   | `/challenge/verify`   | 校验分块挑战                      |
+| POST   | `/instant`            | 秒传为资源库文件                  |
+| POST   | `/instant-upload`     | 秒传到具体业务目标                |
+| GET    | `/`                   | 资源库文件列表                    |
+| GET    | `/stats`              | 资源库统计                        |
+| POST   | `/cleanup`            | 清理资源库（管理员，任务）        |
+| GET    | `/files/:id/download` | 下载资源                          |
+| GET    | `/files/:id`          | 预览资源                          |
+| DELETE | `/files/:id`          | 删除资源                          |
+
+请求要点：
+
+- `probe`：`{ size, quickHash }`
+- `challenge/verify`：`{ challengeId, responses: [{ index, hash }] }`
+- `instant`：`{ challengeId, fullHash, name, mime? }`
+- `instant-upload`：`{ challengeId, fullHash, purpose, meta? }`
+  - `purpose`：`file`、`chat`、`music`、`wallpaper`、`image`、`avatar`、`bookmark-icon`
+  - `meta` 随 purpose 变化（如文件为 `{ path, name, conflict? }`）
+
+---
+
+## 18. SSH `/api/ssh`
+
+全部需要登录。
+
+### 18.1 主机与分组
+
+| 方法   | 路径                     | 说明                                   |
+| ------ | ------------------------ | -------------------------------------- |
+| GET    | `/tree`                  | 分组 + 主机树                          |
+| GET    | `/export`                | 导出配置（`scope=hosts                 | quick | all`） |
+| POST   | `/import`                | 导入配置（请求体为 `SshExportConfig`） |
+| POST   | `/hosts`                 | 新建主机                               |
+| PATCH  | `/hosts/:id`             | 更新主机                               |
+| DELETE | `/hosts/:id`             | 删除主机                               |
+| POST   | `/hosts/batch/delete`    | 批量删除主机                           |
+| POST   | `/hosts/batch/position`  | 批量移动主机                           |
+| POST   | `/hosts/:id/test`        | 测试已有主机                           |
+| POST   | `/test`                  | 测试未保存的主机配置                   |
+| POST   | `/groups`                | 新建分组                               |
+| PATCH  | `/groups/:id`            | 更新分组                               |
+| DELETE | `/groups/:id`            | 删除分组                               |
+| POST   | `/groups/batch/delete`   | 批量删除分组                           |
+| POST   | `/groups/batch/position` | 批量移动分组                           |
+
+主机字段：
+
+```json
+{
+  "title": "主机名",
+  "host": "192.168.1.10",
+  "port": 22,
+  "username": "root",
+  "authType": "password | key",
+  "password": "可选",
+  "privateKey": "可选",
+  "passphrase": "可选",
+  "groupId": null
+}
+```
+
+### 18.2 快捷命令
+
+| 方法   | 路径                             | 说明                                             |
+| ------ | -------------------------------- | ------------------------------------------------ |
+| GET    | `/quick`                         | 快捷命令分组 + 命令                              |
+| POST   | `/quick/groups`                  | 新建分组 `{ title }`                             |
+| PATCH  | `/quick/groups/:id`              | 重命名分组 `{ title }`                           |
+| DELETE | `/quick/groups/:id`              | 删除分组                                         |
+| POST   | `/quick/groups/:id/reorder`      | 分组内重排 `{ toId }`                            |
+| POST   | `/quick/groups/batch/delete`     | 批量删除分组                                     |
+| POST   | `/quick/groups/batch/position`   | 批量移动分组                                     |
+| POST   | `/quick/commands`                | 新建命令 `{ groupId, title, command, enter }`    |
+| PATCH  | `/quick/commands/:id`            | 更新命令                                         |
+| DELETE | `/quick/commands/:id`            | 删除命令                                         |
+| POST   | `/quick/commands/:id/reorder`    | 命令重排 `{ groupId, toId }`                     |
+| POST   | `/quick/commands/:id/move`       | 移动到分组 `{ groupId }`                         |
+| POST   | `/quick/commands/batch/delete`   | 批量删除                                         |
+| POST   | `/quick/commands/batch/move`     | 批量移动 `{ ids, groupId }`                      |
+| POST   | `/quick/commands/batch/position` | 批量排序 `{ groupId, ids, beforeId?, afterId? }` |
+
+### 18.3 历史与 SFTP
+
+| 方法   | 路径                 | 说明                                                            |
+| ------ | -------------------- | --------------------------------------------------------------- |
+| GET    | `/history`           | 命令历史                                                        |
+| POST   | `/history`           | 追加命令历史 `{ command }`                                      |
+| POST   | `/sftp/sessions`     | 创建 SFTP 会话 `{ hostId }`                                     |
+| DELETE | `/sftp/sessions/:id` | 关闭会话                                                        |
+| GET    | `/sftp/list`         | 列目录（`sessionId`、`path`）                                   |
+| POST   | `/sftp/mkdir`        | 新建目录 `{ sessionId, path, name }`                            |
+| POST   | `/sftp/create`       | 新建文件 `{ sessionId, path, name }`                            |
+| GET    | `/sftp/read`         | 读取文本（`sessionId`、`path`）                                 |
+| POST   | `/sftp/write`        | 写入文本 `{ sessionId, path, content }`                         |
+| POST   | `/sftp/rename`       | 重命名 `{ sessionId, path, name }`                              |
+| POST   | `/sftp/delete`       | 批量删除 `{ sessionId, paths }`                                 |
+| GET    | `/sftp/download`     | 下载（`sessionId`、`path`）                                     |
+| POST   | `/sftp/upload`       | 上传（`sessionId`、`path`、`name` 查询参数 + multipart `file`） |
+
+---
+
+## 19. 上传 `/api/uploads`
+
+全部需要登录。
+
+| 方法   | 路径            | 说明         |
+| ------ | --------------- | ------------ |
+| POST   | `/`             | 创建上传会话 |
+| GET    | `/:id`          | 查询会话状态 |
+| PATCH  | `/:id?offset=N` | 追加分片     |
+| POST   | `/:id/complete` | 完成并落盘   |
+| DELETE | `/:id`          | 取消上传     |
+
+创建：
+
+```json
+{
+  "purpose": "file | chat",
+  "name": "文件名",
+  "size": 12345,
+  "mime": "image/png",
+  "kind": "image | voice | file",
+  "path": "/目标目录",
+  "conflict": "error | overwrite | rename | skip",
+  "peerId": "聊天对象",
+  "duration": 12
+}
+```
+
+- `purpose=file` 使用 `path` + `conflict`
+- `purpose=chat` 使用 `kind`、`peerId`、`duration`，完成后直接创建聊天消息
+- 分片最大 10 GB（协议层），实际业务上限见上传配置
+
+---
+
+## 20. 任务 `/api/tasks`
+
+全部需要登录。
+
+| 方法   | 路径          | 说明                |
+| ------ | ------------- | ------------------- |
+| GET    | `/`           | 任务列表 + 活跃数量 |
+| DELETE | `/finished`   | 清理已结束任务      |
+| GET    | `/:id`        | 任务详情（含结果）  |
+| POST   | `/:id/cancel` | 取消任务            |
+| DELETE | `/:id`        | 删除已结束任务      |
+
+任务状态：`queued`、`running`、`done`、`error`、`cancelled`、`interrupted`。
+
+---
+
+## 21. 系统与管理
+
+### 21.1 系统设置 `/api/system`
+
+需要登录，且读写都需要管理员权限。
+
+| 方法  | 路径        | 说明                                 |
+| ----- | ----------- | ------------------------------------ |
+| GET   | `/settings` | 读取 `{ allowRegister, siteName }`   |
+| PATCH | `/settings` | 修改 `{ allowRegister?, siteName? }` |
+
+### 21.2 管理后台 `/api/admin`
+
+`adminRoutes.use(requireAuth, requireAdmin)`，部分高风险操作额外要求超级管理员。
+
+| 方法 | 路径                 | 说明                                    | 角色       |
+| ---- | -------------------- | --------------------------------------- | ---------- |
+| GET  | `/overview`          | 系统总览（CPU、内存、磁盘、请求统计等） | 管理员     |
+| GET  | `/config`            | 读取完整配置                            | 管理员     |
+| PUT  | `/config`            | 修改配置                                | 管理员     |
+| GET  | `/runtime`           | 运行时信息                              | 管理员     |
+| POST | `/server/restart`    | 重启服务                                | 超级管理员 |
+| POST | `/secret-key/rotate` | 轮换加密主密钥                          | 超级管理员 |
+| POST | `/public-api/rotate` | 轮换公开 API Token                      | 超级管理员 |
+| POST | `/vacuum`            | 压缩数据库                              | 超级管理员 |
+
+#### 用户管理 `/api/admin/users`
+
+| 方法   | 路径                       | 说明                                                   |
+| ------ | -------------------------- | ------------------------------------------------------ |
+| GET    | `/`                        | 用户列表（`q`、`status`、`role`、`page`、`pageSize`）  |
+| POST   | `/`                        | 新建用户 `{ username, displayName?, password, role? }` |
+| POST   | `/batch`                   | 批量操作 `{ action: "disable"                          | "enable"    | "reset2fa" | "delete", ids }` |
+| PATCH  | `/:id/status`              | 启用 / 停用 `{ status }`                               |
+| PATCH  | `/:id/role`                | 设置角色 `{ role: "admin"                              | "member" }` |
+| POST   | `/:id/transfer-superadmin` | 转移超级管理员 `{ password, code? }`                   |
+| POST   | `/:id/password`            | 重置密码 `{ password }`                                |
+| POST   | `/:id/2fa/reset`           | 重置两步验证                                           |
+| GET    | `/:id/sessions`            | 用户会话列表                                           |
+| DELETE | `/:id/sessions`            | 吊销用户全部会话                                       |
+| DELETE | `/:id/sessions/:sessionId` | 吊销指定会话                                           |
+| DELETE | `/:id`                     | 删除用户                                               |
+
+#### 日志 `/api/admin/logs`
+
+| 方法 | 路径     | 说明                                                  |
+| ---- | -------- | ----------------------------------------------------- |
+| GET  | `/`      | 查询日志（`after`、`before`、`levels`、`q`、`limit`） |
+| GET  | `/stats` | 日志文件数、大小、1h / 24h 错误数                     |
+
+---
+
+## 22. 公开 API `/api/public`
+
+公开 API 需要在管理后台开启，并配置 Token 与功能开关。
+
+Token 支持三种传入方式：
+
+```http
+Authorization: Bearer <token>
+X-API-Key: <token>
+GET /api/public/...?key=<token>
+```
+
+- JSON 请求推荐使用 Header。
+- `?key=` 主要用于图片嵌入（`<img src>` 无法设置 Header）；服务端日志和错误响应会对 `key` 做脱敏。
+- 如果开启匿名访问，则可以不传 Token。
+
+| 方法 | 路径                   | 说明         |
+| ---- | ---------------------- | ------------ |
+| GET  | `/wallpapers/random`   | 随机公开壁纸 |
+| GET  | `/wallpapers/:id/file` | 壁纸文件     |
+| GET  | `/favicon`             | 网站 favicon |
+
+查询参数：
+
+- `GET /wallpapers/random`：`type=desktop|mobile`、`format=json|redirect`
+- `GET /favicon`：`url`、`format=image|json`
+
+公开 API 响应带 `Access-Control-Allow-Origin: *`，并按配置限流。
+
+---
+
+## 23. WebSocket `/ws`
+
+### 23.1 连接
+
+- 地址：`ws(s)://<host>/ws`
+- 使用与 HTTP 相同的 `sid` Cookie 认证
+- 浏览器连接会校验 `Origin` 与 `Host` 同源
+- 每个用户最多 10 个连接，单条消息最大 64 KB
+- 服务端每 30 秒心跳检测
+
+### 23.2 客户端消息
+
+```json
+{ "t": "sub", "topics": ["notes", "chat"], "seq": 123 }
+{ "t": "unsub", "topics": ["notes"] }
+{ "t": "device", "deviceId": "xxx", "deviceName": "客厅音箱", "volume": 0.8 }
+{ "t": "ping", "id": 1 }
+```
+
+- `sub` 时带 `seq` 可以补发该序号之后的事件；每个主题保留最近 500 条事件，缓冲不足时服务端返回 `resync`。
+- `device` 用于音乐多端播放设备注册，传空 `deviceId` 表示注销。
+
+### 23.3 服务端消息
+
+```json
+{ "t": "haven", "connId": "xxx", "serverTime": 1765000000000, "topics": ["notes"] }
+{ "t": "event", "topic": "notes", "seq": 124, "ts": 1765000000000, "data": {} }
+{ "t": "pong", "id": 1 }
+{ "t": "resync", "topics": ["notes"] }
+{ "t": "bye", "reason": "restart" }
+```
+
+### 23.4 事件主题
+
+| topic        | 典型事件                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------- |
+| `notes`      | `note-created`、`note-updated`、`note-deleted`、`note-moved`、`notes-reordered`、`folder-*` |
+| `chat`       | 新消息、撤回、好友申请、好友变更、抖一抖、在线状态                                          |
+| `notify`     | 新通知、未读数变化                                                                          |
+| `auth`       | 免密登录请求 / 审批结果                                                                     |
+| `user`       | 资料、头像、账号设置变更                                                                    |
+| `files`      | 文件 / 任务相关变更                                                                         |
+| `tasks`      | 任务进度 / 完成                                                                             |
+| `bookmarks`  | 书签、分组变更                                                                              |
+| `shares`     | 分享变更                                                                                    |
+| `wallpapers` | 壁纸库、槽位变更                                                                            |
+| `music`      | 曲目、歌单、播放状态、设备列表                                                              |
+| `images`     | 图床库变更                                                                                  |
+| `reminders`  | 待办变更                                                                                    |
+| `ssh`        | 主机、分组、快捷命令变更                                                                    |
+| `clipboard`  | 剪贴板内容同步                                                                              |
+
+---
+
+## 24. 核心数据模型
+
+### User
+
+```ts
+{
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'superadmin' | 'admin' | 'member';
+  avatar: string;
+  stealth: boolean;
+  allowRemoteLogin: boolean;
+  twoFactorEnabled: boolean;
+  forwardEnabled: boolean;
+  forwardUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}
+```
+
+### NoteSummary / NoteDetail
+
+```ts
+{
+  id: string;
+  title: string;
+  excerpt: string;
+  snippet: string | null;
+  sortOrder: number;
+  notebookId: string | null;
+  parentNoteId: string | null;
+  tags: string[];
+  status: 'active' | 'archived' | 'trashed';
+  createdAt: number;
+  updatedAt: number;
+  rank?: number;
+
+  // NoteDetail 额外字段
+  content: string;
+}
+```
+
+### FileEntry
+
+```ts
+{
+  name: string;
+  path: string;
+  kind: 'file' | 'dir';
+  size: number;
+  mtime: number;
+  birthtime: number;
+  ctime: number;
+  mime: string;
+  ext: string;
+  isText: boolean;
+  mode: string;
+  modeText: string;
+  uid: number;
+  gid: number;
+  nlink: number;
+  isSymlink: boolean;
+  hardLink: boolean;
+  linkTarget?: string;
+  linkTargetType: 'file' | 'dir' | 'unknown';
+  linkExternal: boolean;
+  wasSkipped?: boolean;
+}
+```
+
+### ShareItem
+
+```ts
+{
+  id: string;
+  kind: 'file' | 'dir' | 'note' | 'bookmark_group' | 'playlist' | 'notebook';
+  target: string;
+  title: string;
+  token: string;
+  url: string;
+  hasPassword: boolean;
+  allowPrivateTracks: boolean;
+  expiresAt: number | null;
+  createdAt: number;
+  lastAccessAt: number | null;
+  views: number;
+  downloads: number;
+}
+```
+
+### Bookmark / BookmarkGroup
+
+```ts
+{
+  id: string;
+  title: string;
+  url: string;
+  icon: string;
+  description: string;
+  tags: string[];
+  groupId: string | null;
+  sortOrder: number;
+  deletedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+{
+  id: string;
+  name: string;
+  parentId: string | null;
+  icon: string;
+  sortOrder: number;
+}
+```
+
+### Wallpaper
+
+```ts
+{
+  id: string;
+  title: string;
+  type: 'desktop' | 'mobile';
+  width: number;
+  height: number;
+  size: number;
+  visibility: 'public' | 'private';
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  favorite: boolean;
+  favoriteCount: number;
+  createdAt: number;
+  updatedAt: number;
+  url: string;
+  thumbUrl: string;
+}
+```
+
+### MusicTrack / MusicPlaylist
+
+```ts
+{
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  favorite: boolean;
+  visibility: 'public' | 'private';
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  size: number;
+  createdAt: number;
+  hasLyrics: boolean;
+  streamUrl: string;
+  coverUrl: string;
+  lyrics?: string;
+}
+
+{
+  id: string;
+  name: string;
+  visibility: 'public' | 'private';
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  trackCount: number;
+  favorite: boolean;
+  favoriteCount: number;
+  coverUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}
+```
+
+### ChatMessage / ChatContact
+
+```ts
+{
+  id: string;
+  fromId: string;
+  toId: string;
+  type: 'text' | 'image' | 'file' | 'voice';
+  content: string;
+  fileUrl: string;
+  thumbUrl: string;
+  size: number;
+  name: string;
+  duration: number;
+  createdAt: number;
+  mine: boolean;
+}
+
+{
+  id: string;
+  username: string;
+  displayName: string;
+  nickname: string;
+  remark: string;
+  avatar: string;
+  online: boolean;
+  self: boolean;
+  muted: boolean;
+  unread: number;
+  draft: string;
+  lastMessage: ChatMessage | null;
+}
+```
+
+### AppNotification
+
+```ts
+{
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  app: string;
+  payload: Record<string, unknown>;
+  refType: string;
+  refId: string;
+  readAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+```
+
+### Reminder
+
+```ts
+{
+  id: string;
+  title: string;
+  note: string;
+  dueAt: number | null;
+  remindAt: number | null;
+  doneAt: number | null;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+```
+
+### HostedImage
+
+```ts
+{
+  id: string;
+  title: string;
+  width: number;
+  height: number;
+  size: number;
+  mime: string;
+  createdAt: number;
+  url: string;
+  thumbUrl: string;
+  markdown: string;
+  html: string;
+}
+```
+
+### SshHost / SshGroup / SshQuickCommand
+
+```ts
+{
+  id: string;
+  groupId: string | null;
+  title: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: 'password' | 'key';
+  hasSecret: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+{
+  id: string;
+  parentId: string | null;
+  name: string;
+  sortOrder: number;
+}
+
+{
+  id: string;
+  groupId: string;
+  title: string;
+  command: string;
+  enter: boolean;
+  sortOrder: number;
+}
+```
+
+### TaskView
+
+```ts
+{
+  id: string;
+  app: string;
+  type: string;
+  title: string;
+  detail: string;
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
+  filesDone: number;
+  filesTotal: number | null;
+  bytesDone: number;
+  bytesTotal: number | null;
+  itemsDone: number;
+  itemsTotal: number | null;
+  error: string;
+  hasResult: boolean;
+  ephemeral: boolean;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+```
+
+### AdminUser
+
+```ts
+User & {
+  status: 'active' | 'disabled';
+  sessionCount: number;
+  lastSeenAt: number | null;
+  online: boolean;
+}
+```

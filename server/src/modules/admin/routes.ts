@@ -1,0 +1,177 @@
+import { Router } from 'express';
+import { z } from 'zod';
+
+import { vacuumDatabase } from '../../db/client.js';
+import { env } from '../../config/env.js';
+import { requireAdmin, requireAuth, requireSuperadmin } from '../../middleware/auth.js';
+import { AppError } from '../../utils/errors.js';
+import { logger } from '../../utils/logger.js';
+import { requestRestart, restartAvailable } from '../../runtime/restart.js';
+import { isSuperadmin } from '../user/roles.js';
+import { adminConfigService } from './config.service.js';
+import { adminLogRoutes } from './logs.routes.js';
+import { overview } from './overview.service.js';
+import { adminUserRoutes } from './users.routes.js';
+
+export const adminRoutes = Router();
+adminRoutes.use(requireAuth, requireAdmin);
+
+const size = z
+  .number()
+  .int()
+  .positive()
+  .max(100 * 1024 * 1024 * 1024);
+const ConfigPatchSchema = z
+  .object({
+    allowRegister: z.boolean().optional(),
+    files: z
+      .object({
+        allowConfigDir: z.boolean().optional(),
+      })
+      .optional(),
+    uploads: z
+      .object({
+        fileManager: size.optional(),
+        library: size.optional(),
+        chatImage: size.optional(),
+        chatVoice: size.optional(),
+        chatFile: size.optional(),
+        imageHost: size.optional(),
+        wallpaper: size.optional(),
+        avatar: size.optional(),
+        music: size.optional(),
+        musicCover: size.optional(),
+      })
+      .optional(),
+    sessions: z
+      .object({
+        ttlDays: z.number().int().min(1).max(365).optional(),
+        maxPerUser: z.number().int().min(1).max(1000).optional(),
+        maxLifetimeDays: z.number().int().min(1).max(365).optional(),
+      })
+      .optional(),
+    security: z
+      .object({
+        loginWindowMinutes: z.number().int().min(1).max(1440).optional(),
+        loginMaxAttempts: z.number().int().min(1).max(1000).optional(),
+      })
+      .optional(),
+    shares: z.object({ monthlyLimit: z.number().int().min(0).max(10000).optional() }).optional(),
+    logs: z
+      .object({
+        retentionDays: z.number().int().min(1).max(365).optional(),
+        maxFileMb: z.number().int().min(1).max(1024).optional(),
+      })
+      .optional(),
+    libraryTrash: z
+      .object({ retentionDays: z.number().int().min(1).max(365).optional() })
+      .optional(),
+    notifications: z
+      .object({ forwardRetries: z.number().int().min(0).max(5).optional() })
+      .optional(),
+    runtime: z
+      .object({
+        logLevel: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent']).optional(),
+        cookieSecure: z.enum(['auto', 'always', 'never']).optional(),
+        trustProxy: z.string().max(200).optional(),
+      })
+      .optional(),
+    customHead: z.string().max(100_000).optional(),
+    customBody: z.string().max(100_000).optional(),
+    publicApi: z
+      .object({
+        enabled: z.boolean().optional(),
+        allowAnonymous: z.boolean().optional(),
+        rateLimitPerMinute: z.number().int().min(1).max(6000).optional(),
+        randomWallpaper: z.boolean().optional(),
+        favicon: z.boolean().optional(),
+      })
+      .optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, '至少提供一个配置项');
+
+adminRoutes.get('/overview', async (_req, res) => {
+  res.json(await overview());
+});
+
+adminRoutes.get('/config', (req, res) => {
+  const config = adminConfigService.get();
+  if (!isSuperadmin(req.user)) {
+    config.customHead = '';
+    config.customBody = '';
+    config.files = { allowConfigDir: false };
+    config.publicApi = {
+      ...config.publicApi,
+      enabled: false,
+      tokenPrefix: '',
+      hasToken: false,
+    };
+  }
+  res.json(config);
+});
+
+adminRoutes.put('/config', (req, res) => {
+  const input = ConfigPatchSchema.parse(req.body ?? {});
+  if (!isSuperadmin(req.user)) {
+    const adminKeys = new Set(['shares', 'logs', 'libraryTrash', 'notifications', 'runtime']);
+    const forbidden = Object.entries(input).some(([key, value]) => {
+      if (!adminKeys.has(key)) return true;
+      if (key === 'runtime') {
+        return Object.keys((value ?? {}) as Record<string, unknown>).some(
+          (item) => item !== 'logLevel',
+        );
+      }
+      return false;
+    });
+    if (forbidden) {
+      throw AppError.forbidden('只有超级管理员可以修改安全、上传和运行环境配置');
+    }
+  }
+  res.json(
+    adminConfigService.update(
+      req.user!.id,
+      input as unknown as Parameters<typeof adminConfigService.update>[1],
+    ),
+  );
+});
+
+adminRoutes.get('/runtime', (_req, res) => {
+  const uptime = Math.round(process.uptime());
+  res.json({
+    node: process.version,
+    nodeEnv: env.nodeEnv,
+    host: env.host,
+    port: env.port,
+    dataDir: env.dataDir,
+    publicDir: env.publicDir,
+    pid: process.pid,
+    uptime,
+    startedAt: Date.now() - uptime * 1000,
+    restartEnabled: restartAvailable(),
+  });
+});
+
+adminRoutes.post('/server/restart', requireSuperadmin, (req, res) => {
+  requestRestart(req.user!.id);
+  res.status(202).json({ ok: true, restarting: true });
+});
+
+adminRoutes.post('/secret-key/rotate', requireSuperadmin, (req, res) => {
+  res.json(adminConfigService.rotateSecretKey(req.user!.id));
+});
+
+adminRoutes.post('/public-api/rotate', requireSuperadmin, (req, res) => {
+  res.json(adminConfigService.rotatePublicToken(req.user!.id));
+});
+
+adminRoutes.post('/vacuum', requireSuperadmin, (req, res) => {
+  const result = vacuumDatabase();
+  logger.info(
+    { adminId: req.user!.id, freedBytes: result.freedBytes, durationMs: result.durationMs },
+    '数据库 VACUUM 完成',
+  );
+  res.json(result);
+});
+
+adminRoutes.use('/users', adminUserRoutes);
+adminRoutes.use('/logs', adminLogRoutes);

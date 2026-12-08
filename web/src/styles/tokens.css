@@ -1,0 +1,435 @@
+/* ==========================================================================
+   设计令牌
+   - 尺寸全部用 rem，根字号由「界面缩放」控制（settings store）
+   - 主题用 data-theme 切换，强调色用 data-accent
+   - 颜色推导用 color-mix，少维护一堆近似色
+   ========================================================================== */
+
+:root {
+  --h-font: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
+
+  --h-radius-sm: 0.5rem;
+  --h-radius: 0.875rem;
+  --h-radius-lg: 1.125rem;
+
+  /* 统一控件 / 弹窗尺寸 */
+  --h-control-height: 2rem;
+  --h-control-height-sm: 1.75rem;
+  --h-control-height-lg: 2.125rem;
+  --h-dialog-sm: 24rem;
+  --h-dialog-md: 34rem;
+  --h-dialog-lg: 44rem;
+  --h-form-gap: 0.75rem;
+
+  /* 任务栏高度：窗口边界、最大化区域都依赖它 */
+  --h-taskbar: 3rem;
+
+  --h-primary: var(--h-accent);
+  --h-primary-hover: color-mix(in oklab, var(--h-accent) 82%, white);
+  --h-primary-pressed: color-mix(in oklab, var(--h-accent) 80%, black);
+  --h-primary-soft: color-mix(in oklab, var(--h-accent) 16%, transparent);
+  --h-primary-soft-hover: color-mix(in oklab, var(--h-accent) 24%, transparent);
+  --h-primary-border: color-mix(in oklab, var(--h-accent) 42%, transparent);
+  --h-danger-soft: color-mix(in oklab, var(--h-danger) 14%, transparent);
+  --h-danger-border: color-mix(in oklab, var(--h-danger) 42%, var(--h-border));
+  --cat-paw: var(--h-primary);
+}
+
+/* ---------------------------- 强调色预设 ---------------------------- */
+[data-accent='cyan'] {
+  --h-accent: #22d3ee;
+  --h-accent-contrast: #04121a;
+}
+
+[data-accent='indigo'] {
+  --h-accent: #6366f1;
+  --h-accent-contrast: #ffffff;
+}
+
+[data-accent='emerald'] {
+  --h-accent: #34d399;
+  --h-accent-contrast: #04120c;
+}
+
+[data-accent='amber'] {
+  --h-accent: #fbbf24;
+  --h-accent-contrast: #1a1204;
+}
+
+[data-accent='rose'] {
+  --h-accent: #fb7185;
+  --h-accent-contrast: #ffffff;
+}
+
+/* ------------------------------- 深色 ------------------------------- */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --h-bg: #070b14;
+  --h-wallpaper: url('/assets/images/bg.svg') center / cover no-repeat, var(--h-bg);
+
+  --h-surface: #0a101c;
+  --h-surface-2: rgba(148, 163, 184, 0.07);
+  --h-panel: rgba(15, 23, 42, 0.72);
+  --h-taskbar-bg: rgba(8, 13, 24, 0.78);
+
+  --h-border: rgba(148, 163, 184, 0.18);
+  --h-border-strong: rgba(148, 163, 184, 0.32);
+
+  --h-text: #e2e8f0;
+  --h-text-strong: #f8fafc;
+  --h-text-dim: #94a3b8;
+
+  --h-hover: rgba(148, 163, 184, 0.16);
+  --h-hover-strong: rgba(148, 163, 184, 0.26);
+
+  --h-danger: #f87171;
+  --h-success: #34d399;
+  --h-warning: #fbbf24;
+
+  --h-shadow: 0 1.5rem 3.75rem rgba(0, 0, 0, 0.45);
+  --h-shadow-strong: 0 1.875rem 5rem rgba(0, 0, 0, 0.5), 0 0 0 1px var(--h-primary-border);
+
+  --h-on-primary: var(--h-accent-contrast);
+  --h-grid-line: rgba(148, 163, 184, 0.06);
+
+  /* 文本选中态：深色下用亮青底 + 浅灰字 */
+  --selection-bg: rgba(34, 211, 238, 0.3);
+  --selection-fg: #d4d4d4;
+
+  /* Markdown 预览 / 源码里的代码高亮 */
+  --md-keyword: #c084fc;
+  --md-string: #6ee7b7;
+  --md-number: #fbbf24;
+  --md-comment: #94a3b8;
+  --md-function: #60a5fa;
+  --md-type: #38bdf8;
+  --md-tag: #f472b6;
+  --md-attr: #facc15;
+  --md-link: #22d3ee;
+  --md-info: #60a5fa;
+}
+
+/* ------------------------------- 浅色 ------------------------------- */
+[data-theme='light'] {
+  color-scheme: light;
+
+  --h-bg: #eef2f8;
+  --h-wallpaper: url('/assets/images/bg.svg') center / cover no-repeat, var(--h-bg);
+
+  --h-surface: #ffffff;
+  --h-surface-2: rgba(15, 23, 42, 0.04);
+  --h-panel: rgba(255, 255, 255, 0.78);
+  --h-taskbar-bg: rgba(255, 255, 255, 0.82);
+
+  --h-border: rgba(15, 23, 42, 0.1);
+  --h-border-strong: rgba(15, 23, 42, 0.2);
+
+  --h-text: #1e293b;
+  --h-text-strong: #0f172a;
+  --h-text-dim: #64748b;
+
+  --h-hover: rgba(15, 23, 42, 0.06);
+  --h-hover-strong: rgba(15, 23, 42, 0.12);
+
+  --h-danger: #dc2626;
+  --h-success: #059669;
+  --h-warning: #d97706;
+
+  --h-shadow: 0 1.125rem 2.5rem rgba(15, 23, 42, 0.14);
+  --h-shadow-strong: 0 1.5rem 3.5rem rgba(15, 23, 42, 0.18), 0 0 0 1px var(--h-primary-border);
+
+  --h-on-primary: #ffffff;
+  --h-grid-line: rgba(15, 23, 42, 0.05);
+
+  /* 文本选中态：浅色下用深青底 + 深色字 */
+  --selection-bg: rgba(14, 116, 144, 0.25);
+  --selection-fg: #24292e;
+
+  /* Markdown 预览 / 源码里的代码高亮 */
+  --md-keyword: #7c3aed;
+  --md-string: #047857;
+  --md-number: #b45309;
+  --md-comment: #64748b;
+  --md-function: #1d4ed8;
+  --md-type: #0e7490;
+  --md-tag: #be123c;
+  --md-attr: #a21caf;
+  --md-link: #0369a1;
+  --md-info: #1d4ed8;
+
+  /* 浅色下把强调色压深，保证白底可读性 */
+  --h-primary: color-mix(in oklab, var(--h-accent) 72%, #0f172a);
+  --h-primary-hover: color-mix(in oklab, var(--h-accent) 82%, #0f172a);
+  --h-primary-pressed: color-mix(in oklab, var(--h-accent) 62%, #0f172a);
+  --h-primary-soft: color-mix(in oklab, var(--h-accent) 14%, transparent);
+}
+
+/* ------------------------------- 基础 ------------------------------- */
+* {
+  box-sizing: border-box;
+}
+
+html {
+  /* 兜底值，运行时由 settings store 按缩放比例覆盖 */
+  font-size: 16px;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--h-font);
+  font-size: 1rem;
+  color: var(--h-text);
+  background: var(--h-bg);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+/* Naive UI 会包一层 div，不设高度会让内部 100% 布局塌成 0 */
+#app > .n-config-provider {
+  height: 100%;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* inline SVG 图标在 flex 布局里不参与压缩 */
+svg {
+  flex-shrink: 0;
+}
+
+::selection {
+  color: var(--selection-fg);
+  background: var(--selection-bg);
+}
+
+/* CodeMirror 搜索命中高亮（自定义搜索组件复用官方查询） */
+.cm-searchMatch {
+  background: color-mix(in oklab, var(--h-warning) 32%, transparent);
+  border-radius: 0.15rem;
+}
+
+.cm-searchMatch.cm-searchMatch-selected {
+  background: color-mix(in oklab, var(--h-primary) 46%, transparent);
+  outline: 1px solid var(--h-primary-border);
+}
+
+/* 全局滚动条保持细窄，避免长期占用内容宽度 */
+* {
+  scrollbar-width: thin;
+}
+
+::-webkit-scrollbar {
+  width: 0.3125rem;
+  height: 0.3125rem;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--h-text-dim) 35%, transparent);
+  border-radius: 999rem;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--h-text-dim) 55%, transparent);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 拖拽/缩放窗口时禁止选中文字 */
+body.is-window-acting,
+body.is-window-acting * {
+  user-select: none !important;
+}
+
+/* 搜索框统一隐藏浏览器自带的清空按钮，改用自定义 × */
+input[type='search']::-webkit-search-cancel-button,
+input[type='search']::-webkit-search-decoration {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[type='search']::-ms-clear {
+  display: none;
+}
+
+/* 搜索框清除按钮统一：悬停颜色变深 */
+.h-search-clear {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  transition: color 0.15s ease;
+}
+
+.h-search-clear:hover {
+  color: var(--h-text-strong);
+}
+
+.h-search-clear:focus-visible {
+  outline: 2px solid var(--h-primary-border);
+  outline-offset: 0.125rem;
+}
+
+/* ------------------------------- 下拉框统一 ------------------------------- */
+select {
+  height: 2rem;
+  padding: 0 1.75rem 0 0.5rem;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  cursor: pointer;
+  background-color: var(--h-surface-2);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6l4 4 4-4' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.5rem center;
+  background-size: 0.75rem;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  outline: none;
+  appearance: none;
+}
+
+select:hover,
+select:focus {
+  border-color: var(--h-primary-border);
+}
+
+select option {
+  color: var(--h-text);
+  background: var(--h-surface);
+}
+
+/* Naive UI 的 Select 统一高度、字号和圆角 */
+.n-select .n-base-selection {
+  --n-height: 2rem !important;
+  --n-font-size: 0.75rem !important;
+  --n-border-radius: 0.5rem !important;
+}
+
+.n-base-select-menu {
+  --n-border-radius: 0.5rem !important;
+  --n-option-height: 2rem !important;
+  --n-option-font-size: 0.75rem !important;
+}
+
+/* ------------------------------- 触摸拖拽 ------------------------------- */
+[draggable='true'] {
+  -webkit-touch-callout: none;
+}
+
+body.touch-drag-active {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.touch-drag-source {
+  opacity: 0.35 !important;
+}
+
+.touch-drag-ghost {
+  position: fixed;
+  z-index: 20000;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--h-surface);
+  border-radius: 0.5rem;
+  box-shadow:
+    0 0.75rem 2rem rgba(0, 0, 0, 0.28),
+    0 0 0 1px var(--h-primary-border);
+  opacity: 0.94;
+  transform: scale(1.02);
+}
+
+/* ---------------------------- 图标按钮 ----------------------------
+   统一为小圆角方块，尺寸和图标比默认 NButton 更紧凑。
+   1.75rem 用于工具栏，1.375rem 用于列表行内操作。 */
+.h-icon-btn {
+  --n-padding: 0 !important;
+  --n-width: 1.75rem !important;
+  --n-height: 1.75rem !important;
+  --n-border-radius: 0.375rem !important;
+  flex: 0 0 auto;
+  width: 1.75rem !important;
+  height: 1.75rem !important;
+  padding: 0 !important;
+  border-color: transparent !important;
+  border-radius: 0.375rem !important;
+}
+
+.h-icon-btn.n-button--tiny-type {
+  --n-width: 1.375rem !important;
+  --n-height: 1.375rem !important;
+  --n-border-radius: 0.25rem !important;
+  width: 1.375rem !important;
+  height: 1.375rem !important;
+  border-radius: 0.25rem !important;
+}
+
+.h-icon-btn.n-button--medium-type {
+  --n-width: 2rem !important;
+  --n-height: 2rem !important;
+  width: 2rem !important;
+  height: 2rem !important;
+}
+
+.h-icon-btn.n-button--large-type {
+  --n-width: 2.25rem !important;
+  --n-height: 2.25rem !important;
+  width: 2.25rem !important;
+  height: 2.25rem !important;
+}
+
+.h-icon-btn .n-button__icon,
+.h-icon-btn .n-icon-slot,
+.h-icon-btn svg {
+  width: 0.875rem !important;
+  height: 0.875rem !important;
+  font-size: 0.875rem !important;
+}
+
+.h-icon-btn.n-button--tiny-type .n-button__icon,
+.h-icon-btn.n-button--tiny-type .n-icon-slot,
+.h-icon-btn.n-button--tiny-type svg {
+  width: 0.875rem !important;
+  height: 0.875rem !important;
+  font-size: 0.875rem !important;
+}
+
+/* 选中 / 开启状态统一使用强调色浅底 */
+.h-icon-btn.is-active {
+  color: var(--h-primary) !important;
+  background-color: var(--h-primary-soft) !important;
+}
+
+.h-icon-btn.is-active:hover {
+  background-color: var(--h-primary-soft-hover) !important;
+}
+
+/* 编辑器工具栏的 Tab 选择：下拉选项行更紧凑 */
+.tab-size-select-menu .n-base-select-option {
+  min-height: 1.5rem;
+  padding-top: 0;
+  padding-bottom: 0;
+}

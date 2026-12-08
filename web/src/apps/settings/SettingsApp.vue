@@ -1,0 +1,2468 @@
+<script setup lang="ts">
+import {
+  NButton,
+  NCheckbox,
+  NCheckboxGroup,
+  NForm,
+  NInput,
+  NInputNumber,
+  NSelect,
+  NSwitch,
+  useMessage,
+} from 'naive-ui';
+import { useSafeDialog } from '@/composables/useSafeDialog';
+import { useDirtyForm } from '@/composables/useDirtyForm';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+
+import IconBell from '~icons/lucide/bell';
+import IconCheck from '~icons/lucide/check';
+import IconCopy from '~icons/lucide/copy';
+import IconMonitor from '~icons/lucide/monitor';
+import IconSettings from '~icons/lucide/settings';
+import IconShieldCheck from '~icons/lucide/shield-check';
+import IconSmartphone from '~icons/lucide/smartphone';
+import IconTrash2 from '~icons/lucide/trash-2';
+import IconUpload from '~icons/lucide/upload';
+import IconUser from '~icons/lucide/user-round';
+
+import { adminApi } from '@/api/admin';
+import { notificationsApi } from '@/api/notifications';
+import { userApi, type TwoFactorSetup } from '@/api/user';
+import { tasksApi, type ThumbnailScope } from '@/api/tasks';
+import { useTaskStore } from '@/stores/tasks';
+import { useGentlemanLock } from '@/composables/useGentlemanLock';
+import { canInstall, installGuide, isInstalled, promptInstall } from '@/composables/usePwaInstall';
+import { useAuthStore } from '@/stores/auth';
+import { useRealtimeStore } from '@/stores/realtime';
+import { MAX_PINNED_APPS, useSettingsStore } from '@/stores/settings';
+import { appRegistry, type AppKey } from '@/desktop/registry';
+import type {
+  AdminConfig,
+  ForwardContentType,
+  ForwardKind,
+  ForwardMethod,
+  NotificationSettings,
+  User,
+  UserSession,
+} from '@/types/api';
+import { useUploadStore } from '@/uploads/queue';
+import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
+import Pager from '@/components/Pager.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import FormActions from '@/components/ui/FormActions.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
+import FormField from '@/components/ui/FormField.vue';
+import { avatarOriginal } from '@/utils/avatar';
+import AdminLogs from './admin/AdminLogs.vue';
+import AdminOverview from './admin/AdminOverview.vue';
+import AdminPublicApi from './admin/AdminPublicApi.vue';
+import AdminRuntime from './admin/AdminRuntime.vue';
+import AdminUsers from './admin/AdminUsers.vue';
+
+const auth = useAuthStore();
+const realtime = useRealtimeStore();
+const currentUser = computed(() => auth.user);
+const uploads = useUploadStore();
+const message = useMessage();
+const dialog = useSafeDialog();
+const lock = useGentlemanLock();
+const router = useRouter();
+const uiSettings = useSettingsStore();
+
+type Tab = 'profile' | 'security' | 'desktop' | 'notify' | 'admin';
+type AdminTab = 'overview' | 'users' | 'logs' | 'runtime' | 'settings' | 'api';
+const tab = ref<Tab>('profile');
+const adminTab = ref<AdminTab>('overview');
+const ADMIN_TABS: Array<{ key: AdminTab; label: string }> = [
+  { key: 'overview', label: '概览' },
+  { key: 'users', label: '用户' },
+  { key: 'logs', label: '日志' },
+  { key: 'runtime', label: '运行环境' },
+  { key: 'settings', label: '系统设置' },
+  { key: 'api', label: '公开接口' },
+];
+
+const deleteAccountOpen = ref(false);
+const deleteAccountBusy = ref(false);
+const deleteAccountForm = ref({ password: '', code: '' });
+
+const deleteAccountGuard = useDirtyForm(
+  () => [deleteAccountForm.value.password, deleteAccountForm.value.code],
+  () => {
+    deleteAccountOpen.value = false;
+  },
+  '账号信息已经填写，关闭后不会保留。',
+);
+const { closeNow: closeDeleteAccountNow, confirmMaskClose: confirmDeleteAccountMask } =
+  deleteAccountGuard;
+
+const sessions = ref<UserSession[]>([]);
+const sessionsLoading = ref(false);
+const sessionsBusy = ref(false);
+const sessionsPage = ref(1);
+const sessionsPageSize = ref(10);
+const selectedSessionIds = ref<Set<string>>(new Set());
+
+const TABS: Array<{ key: Tab; label: string; icon: typeof IconUser }> = [
+  { key: 'profile', label: '资料', icon: IconUser },
+  { key: 'security', label: '安全', icon: IconShieldCheck },
+  { key: 'desktop', label: '桌面', icon: IconMonitor },
+  { key: 'notify', label: '通知与同步', icon: IconBell },
+  { key: 'admin', label: '系统', icon: IconSettings },
+];
+
+const visibleTabs = computed(() =>
+  TABS.filter(
+    (item) =>
+      item.key !== 'admin' || auth.user?.role === 'admin' || auth.user?.role === 'superadmin',
+  ),
+);
+
+const desktopApps = computed(() =>
+  (Object.keys(appRegistry) as AppKey[])
+    .filter((key) => appRegistry[key].desktop)
+    .map((key) => ({ key, ...appRegistry[key] })),
+);
+
+function toggleTaskbarPin(app: AppKey): void {
+  if (!uiSettings.isPinned(app) && uiSettings.pinnedApps.length >= MAX_PINNED_APPS) {
+    message.warning(`最多固定 ${MAX_PINNED_APPS} 个应用到任务栏`);
+    return;
+  }
+  uiSettings.togglePinnedApp(app);
+}
+
+const installLabel = computed(() =>
+  isInstalled.value ? '已安装' : canInstall.value ? '安装到桌面' : '查看安装方法',
+);
+
+async function installApp(): Promise<void> {
+  if (isInstalled.value) {
+    message.success('已经安装到桌面');
+    return;
+  }
+  const result = await promptInstall();
+  if (result === 'accepted') {
+    message.success('已添加到桌面');
+    return;
+  }
+  if (result === 'dismissed') return;
+  const guide = installGuide();
+  dialog.info({ title: guide.title, content: guide.content, positiveText: '知道了' });
+}
+
+const isSuper = computed(() => auth.user?.role === 'superadmin');
+const visibleAdminTabs = computed(() =>
+  ADMIN_TABS.filter((item) => item.key !== 'api' || isSuper.value),
+);
+
+const profile = reactive({ username: '', displayName: '' });
+const profileSaving = ref(false);
+const avatarInput = ref<HTMLInputElement>();
+const avatarBusy = ref(false);
+const avatarViewerOpen = ref(false);
+const avatarViewerImages = ref<ViewerImage[]>([]);
+
+const passwordForm = reactive({ current: '', next: '', confirm: '' });
+const passwordBusy = ref(false);
+
+const twofa = reactive<{ setup: TwoFactorSetup | null; code: string; busy: boolean }>({
+  setup: null,
+  code: '',
+  busy: false,
+});
+
+const lockForm = reactive({ password: '', confirm: '' });
+const lockBusy = ref(false);
+const lockConfigured = ref(false);
+const hasLock = computed(() => lockConfigured.value);
+const otherSessions = computed(() => sessions.value.filter((item) => !item.current));
+const sessionPageCount = computed(() =>
+  Math.max(1, Math.ceil(sessions.value.length / Math.max(1, sessionsPageSize.value))),
+);
+const pagedSessions = computed(() => {
+  const start = (sessionsPage.value - 1) * sessionsPageSize.value;
+  return sessions.value.slice(start, start + sessionsPageSize.value);
+});
+const selectableSessions = computed(() => pagedSessions.value.filter((item) => !item.current));
+const allSessionsSelected = computed(
+  () =>
+    selectableSessions.value.length > 0 &&
+    selectableSessions.value.every((item) => selectedSessionIds.value.has(item.id)),
+);
+
+const notifyLoading = ref(false);
+const forwardSaving = ref(false);
+const forwardTesting = ref(false);
+const receiveSaving = ref(false);
+const receiveRotating = ref(false);
+
+const notify = reactive({
+  forward: {
+    enabled: false,
+    method: 'POST' as ForwardMethod,
+    url: '',
+    headers: '{}',
+    body: '{\n  "title": "{{title}}",\n  "text": "{{text}}"\n}',
+    contentType: 'application/json' as ForwardContentType,
+    kinds: ['chat', 'reminder'] as ForwardKind[],
+  },
+  receive: {
+    enabled: false,
+    token: '',
+  },
+});
+
+const methodOptions = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((value) => ({
+  label: value,
+  value,
+}));
+
+const contentTypeOptions = [
+  { label: 'JSON', value: 'application/json' },
+  { label: 'x-www-form-urlencoded', value: 'application/x-www-form-urlencoded' },
+  { label: 'text/plain', value: 'text/plain' },
+];
+
+const forwardKindOptions: Array<{ label: string; value: ForwardKind }> = [
+  { label: '聊天消息', value: 'chat' },
+  { label: '待办提醒', value: 'reminder' },
+  { label: '好友申请 / 通过', value: 'friend' },
+  { label: '好友上下线', value: 'presence' },
+  { label: '任务失败', value: 'task' },
+  { label: '外部收信通知', value: 'external' },
+  { label: '剪贴板同步', value: 'clipboard' },
+];
+
+const receiveUrl = computed(() =>
+  notify.receive.token ? `${window.location.origin}/api/s/${notify.receive.token}` : '',
+);
+
+const allowRegister = ref(false);
+const systemBusy = ref(false);
+const libraryBusy = ref(false);
+const trashBusy = ref(false);
+const thumbBusy = ref(false);
+const vacuumBusy = ref(false);
+const configLoading = ref(false);
+const configSaving = ref(false);
+const secretRotating = ref(false);
+const adminConfig = ref<AdminConfig | null>(null);
+
+const THUMB_SCOPE_OPTIONS: Array<{ value: ThumbnailScope; label: string }> = [
+  { value: 'image-host', label: '图床' },
+  { value: 'chat', label: '聊天' },
+  { value: 'music', label: '音乐' },
+  { value: 'wallpapers', label: '壁纸' },
+  { value: 'avatars', label: '头像' },
+  { value: 'files', label: '文件管理器' },
+];
+const thumbScopes = ref<ThumbnailScope[]>(THUMB_SCOPE_OPTIONS.map((item) => item.value));
+
+const configForm = ref({
+  allowConfigDir: false,
+  uploads: {
+    fileManager: 10240,
+    library: 10240,
+    chatImage: 20,
+    chatVoice: 50,
+    chatFile: 10240,
+    imageHost: 20,
+    wallpaper: 20,
+    avatar: 5,
+    music: 200,
+    musicCover: 5,
+  },
+  sessionDays: 7,
+  sessionMaxPerUser: 100,
+  sessionMaxLifetimeDays: 60,
+  loginWindowMinutes: 30,
+  loginMaxAttempts: 30,
+  shareMonthlyLimit: 100,
+  logRetentionDays: 14,
+  logMaxFileMb: 20,
+  libraryTrashDays: 7,
+  forwardRetries: 1,
+  customHead: '',
+  customBody: '',
+});
+
+const taskStore = useTaskStore();
+
+function syncFromUser(): void {
+  const user = auth.user;
+  if (!user) return;
+  profile.username = user.username;
+  profile.displayName = user.displayName;
+  if (user.id) {
+    lock.init(user.id);
+    lockConfigured.value = lock.hasLock(user.id);
+  }
+}
+
+watch(() => auth.user, syncFromUser, { immediate: true, deep: true });
+
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (!event || event.topic !== 'user') return;
+    if ((event.data as { kind?: string } | null)?.kind !== 'account-settings') return;
+    void loadNotifySettings();
+  },
+);
+
+onMounted(async () => {
+  void loadNotifySettings();
+  void loadSessions();
+  if (auth.user?.role === 'admin' || auth.user?.role === 'superadmin') {
+    void loadAdminConfig();
+    try {
+      allowRegister.value = (await userApi.systemSettings()).allowRegister;
+    } catch {
+      // 系统设置加载失败不阻塞其它设置
+    }
+  }
+});
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : '操作失败，请重试';
+}
+
+function applyUser(user: typeof auth.user): void {
+  if (user) auth.setUser(user);
+}
+
+/* ------------------------------- 资料 ------------------------------- */
+
+async function saveProfile(): Promise<void> {
+  const username = profile.username.trim();
+  if (!/^[A-Za-z0-9_]{2,32}$/.test(username)) {
+    message.warning('用户名只能包含字母、数字和下划线，长度 2-32');
+    return;
+  }
+  profileSaving.value = true;
+  try {
+    const updated = await userApi.updateProfile({
+      username,
+      displayName: profile.displayName.trim(),
+    });
+    applyUser(updated);
+    message.success('资料已保存');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    profileSaving.value = false;
+  }
+}
+
+function onAvatarChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  avatarBusy.value = true;
+  uploads.enqueue({
+    target: 'avatar',
+    file,
+    onSettled: () => {
+      avatarBusy.value = false;
+    },
+    onSuccess: (result) => {
+      applyUser(result as User);
+      message.success('头像已更新');
+    },
+    onError: (error) => {
+      message.error(errorText(error));
+    },
+  });
+}
+
+function openAvatarPreview(): void {
+  const src = avatarOriginal(auth.user?.avatar);
+  if (!src) return;
+  avatarViewerImages.value = [
+    {
+      src,
+      name: `${auth.user?.displayName || auth.user?.username || '用户'}的头像`,
+      downloadUrl: src,
+    },
+  ];
+  avatarViewerOpen.value = true;
+}
+
+function removeAvatar(): void {
+  dialog.warning({
+    title: '删除头像',
+    content: '头像会恢复为用户名首字母。',
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        applyUser(await userApi.removeAvatar());
+      } catch (error) {
+        message.error(errorText(error));
+      }
+    },
+  });
+}
+
+/* ------------------------------- 安全 ------------------------------- */
+
+async function loadSessions(): Promise<void> {
+  sessionsLoading.value = true;
+  try {
+    sessions.value = (await userApi.sessions()).items;
+    sessionsPage.value = Math.min(sessionsPage.value, sessionPageCount.value);
+    selectedSessionIds.value = new Set();
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    sessionsLoading.value = false;
+  }
+}
+
+function clearSessionSelection(): void {
+  selectedSessionIds.value = new Set();
+}
+
+function toggleSession(id: string): void {
+  const next = new Set(selectedSessionIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedSessionIds.value = next;
+}
+
+function toggleAllSessions(): void {
+  if (allSessionsSelected.value) {
+    clearSessionSelection();
+    return;
+  }
+  selectedSessionIds.value = new Set(selectableSessions.value.map((item) => item.id));
+}
+
+function changeSessionPage(page: number): void {
+  sessionsPage.value = Math.min(sessionPageCount.value, Math.max(1, page));
+  selectedSessionIds.value = new Set();
+}
+
+function changeSessionPageSize(size: number): void {
+  sessionsPageSize.value = size;
+  sessionsPage.value = 1;
+  selectedSessionIds.value = new Set();
+}
+
+function revokeSelectedSessions(): void {
+  const ids = [...selectedSessionIds.value];
+  if (ids.length === 0) return;
+  dialog.warning({
+    title: '退出登录设备',
+    content: `确定让选中的 ${ids.length} 台设备退出登录吗？`,
+    positiveText: '退出设备',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      sessionsBusy.value = true;
+      try {
+        const result = await userApi.revokeSessions(ids);
+        message.success(`已退出 ${result.revoked} 台设备`);
+        await loadSessions();
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        sessionsBusy.value = false;
+      }
+    },
+  });
+}
+
+function formatSessionTime(ms: number): string {
+  const diff = Date.now() - ms;
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return new Date(ms).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function revokeSession(item: UserSession): void {
+  dialog.warning({
+    title: '退出登录设备',
+    content: `确定让「${item.device}」退出登录吗？该设备需要重新输入账号密码。`,
+    positiveText: '退出',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      sessionsBusy.value = true;
+      try {
+        await userApi.revokeSession(item.id);
+        message.success('该设备已退出');
+        await loadSessions();
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        sessionsBusy.value = false;
+      }
+    },
+  });
+}
+
+function revokeOtherSessions(): void {
+  if (otherSessions.value.length === 0) return;
+  dialog.warning({
+    title: '退出其他设备',
+    content: `确定让其他 ${otherSessions.value.length} 台设备退出登录吗？当前设备会保持登录。`,
+    positiveText: '全部退出',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      sessionsBusy.value = true;
+      try {
+        const result = await userApi.revokeOtherSessions();
+        message.success(`已退出 ${result.revoked} 台设备`);
+        await loadSessions();
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        sessionsBusy.value = false;
+      }
+    },
+  });
+}
+
+async function changePassword(): Promise<void> {
+  if (passwordForm.next !== passwordForm.confirm) {
+    message.warning('两次输入的新密码不一致');
+    return;
+  }
+  if (passwordForm.next.length < 6) {
+    message.warning('新密码至少 6 位');
+    return;
+  }
+
+  passwordBusy.value = true;
+  try {
+    await userApi.changePassword(passwordForm.current, passwordForm.next);
+    passwordForm.current = '';
+    passwordForm.next = '';
+    passwordForm.confirm = '';
+    message.success('密码已修改，其它设备已退出登录');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    passwordBusy.value = false;
+  }
+}
+
+async function setupTwoFactor(): Promise<void> {
+  twofa.busy = true;
+  try {
+    twofa.setup = await userApi.setupTwoFactor();
+    twofa.code = '';
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    twofa.busy = false;
+  }
+}
+
+async function enableTwoFactor(): Promise<void> {
+  twofa.busy = true;
+  try {
+    applyUser(await userApi.enableTwoFactor(twofa.code));
+    twofa.setup = null;
+    twofa.code = '';
+    message.success('两步验证已开启');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    twofa.busy = false;
+  }
+}
+
+async function disableTwoFactor(): Promise<void> {
+  twofa.busy = true;
+  try {
+    applyUser(await userApi.disableTwoFactor(twofa.code));
+    twofa.code = '';
+    message.success('两步验证已关闭');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    twofa.busy = false;
+  }
+}
+
+async function copySecret(): Promise<void> {
+  if (!twofa.setup) return;
+  try {
+    await navigator.clipboard.writeText(twofa.setup.secret);
+    message.success('密钥已复制');
+  } catch {
+    message.error('复制失败，请手动选择');
+  }
+}
+
+async function toggleRemoteLogin(value: boolean): Promise<void> {
+  try {
+    applyUser(await userApi.updateProfile({ allowRemoteLogin: value }));
+    message.success(value ? '已开启免密登录' : '已关闭免密登录');
+  } catch (error) {
+    message.error(errorText(error));
+  }
+}
+
+async function saveLock(): Promise<void> {
+  if (!auth.user) return;
+  if (lockForm.password !== lockForm.confirm) {
+    message.warning('两次输入的君子锁密码不一致');
+    return;
+  }
+
+  lockBusy.value = true;
+  try {
+    const enable = !!lockForm.password;
+    await lock.configure(auth.user.id, lockForm.password);
+    lockConfigured.value = enable;
+    lockForm.password = '';
+    lockForm.confirm = '';
+    message.success(enable ? '君子锁已更新' : '君子锁已清除');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    lockBusy.value = false;
+  }
+}
+
+async function clearLock(): Promise<void> {
+  if (!auth.user) return;
+  await lock.configure(auth.user.id, '');
+  lockConfigured.value = false;
+  message.success('君子锁已清除');
+}
+
+function openDeleteAccount(): void {
+  deleteAccountForm.value.password = '';
+  deleteAccountForm.value.code = '';
+  deleteAccountOpen.value = true;
+  deleteAccountGuard.markClean();
+}
+
+async function submitDeleteAccount(): Promise<void> {
+  if (!deleteAccountForm.value.password) {
+    message.warning('请输入当前密码');
+    return;
+  }
+  if (auth.user?.twoFactorEnabled && !/^\d{6}$/.test(deleteAccountForm.value.code)) {
+    message.warning('请输入 6 位两步验证码');
+    return;
+  }
+
+  deleteAccountBusy.value = true;
+  try {
+    await userApi.deleteAccount(
+      deleteAccountForm.value.password,
+      deleteAccountForm.value.code || undefined,
+    );
+    closeDeleteAccountNow();
+    // 注销账号后清除本机所有本地数据，避免残留的账号信息被再次使用
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      // 隐私模式下存储可能不可写
+    }
+    auth.setUser(null);
+    await router.replace({ name: 'login' });
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    deleteAccountBusy.value = false;
+  }
+}
+
+/* --------------------------- 通知与同步 --------------------------- */
+
+async function toggleStealth(value: boolean): Promise<void> {
+  try {
+    applyUser(await userApi.updateProfile({ stealth: value }));
+  } catch (error) {
+    message.error(errorText(error));
+  }
+}
+
+function applyNotifySettings(settings: NotificationSettings): void {
+  notify.forward.enabled = settings.forward.enabled;
+  notify.forward.method = settings.forward.method;
+  notify.forward.url = settings.forward.url;
+  notify.forward.headers = JSON.stringify(settings.forward.headers, null, 2);
+  notify.forward.body = settings.forward.body;
+  notify.forward.contentType = settings.forward.contentType;
+  notify.forward.kinds = [...settings.forward.kinds];
+  notify.receive.enabled = settings.receive.enabled;
+  notify.receive.token = settings.receive.token;
+}
+
+async function loadNotifySettings(): Promise<void> {
+  notifyLoading.value = true;
+  try {
+    applyNotifySettings(await notificationsApi.settings());
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    notifyLoading.value = false;
+  }
+}
+
+function parseHeadersDraft(): Record<string, string> | null {
+  try {
+    const parsed = JSON.parse(notify.forward.headers || '{}') as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      message.error('请求头必须是 JSON 对象');
+      return null;
+    }
+    const headers: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+        message.error(`请求头 ${key} 必须是字符串`);
+        return null;
+      }
+      headers[key] = String(value);
+    }
+    return headers;
+  } catch {
+    message.error('请求头不是合法的 JSON');
+    return null;
+  }
+}
+
+function forwardDraft() {
+  return {
+    enabled: notify.forward.enabled,
+    method: notify.forward.method,
+    url: notify.forward.url.trim(),
+    body: notify.forward.body,
+    contentType: notify.forward.contentType,
+    kinds: [...notify.forward.kinds],
+  };
+}
+
+async function saveForwarding(): Promise<void> {
+  const headers = parseHeadersDraft();
+  if (!headers) return;
+
+  forwardSaving.value = true;
+  try {
+    applyNotifySettings(
+      await notificationsApi.saveSettings({
+        forward: { ...forwardDraft(), headers },
+      }),
+    );
+    message.success('转发设置已保存');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    forwardSaving.value = false;
+  }
+}
+
+async function testForwarding(): Promise<void> {
+  const headers = parseHeadersDraft();
+  if (!headers) return;
+
+  forwardTesting.value = true;
+  try {
+    const result = await notificationsApi.testForward({
+      ...forwardDraft(),
+      enabled: true,
+      headers,
+    });
+    const content = [
+      `HTTP ${result.status}`,
+      `尝试 ${result.attempts} 次`,
+      `耗时 ${result.durationMs} ms`,
+      result.response ? `响应：${result.response}` : '响应为空',
+    ].join('\n');
+    if (result.ok) dialog.success({ title: '测试发送成功', content });
+    else dialog.error({ title: '目标接口返回失败', content });
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    forwardTesting.value = false;
+  }
+}
+
+async function saveReceive(): Promise<void> {
+  receiveSaving.value = true;
+  try {
+    applyNotifySettings(
+      await notificationsApi.saveSettings({
+        receive: { enabled: notify.receive.enabled },
+      }),
+    );
+    message.success(notify.receive.enabled ? '收信接口已开启' : '收信接口已关闭');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    receiveSaving.value = false;
+  }
+}
+
+function rotateReceiveToken(): void {
+  dialog.warning({
+    title: '重新生成收信地址',
+    content: '旧地址会立即失效，已经使用旧地址的外部应用需要重新配置。',
+    positiveText: '重新生成',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      receiveRotating.value = true;
+      try {
+        const result = await notificationsApi.rotateReceiveToken();
+        notify.receive.token = result.token;
+        message.success('收信地址已更新');
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        receiveRotating.value = false;
+      }
+    },
+  });
+}
+
+async function copyReceiveUrl(): Promise<void> {
+  if (!receiveUrl.value) return;
+  try {
+    await navigator.clipboard.writeText(receiveUrl.value);
+    message.success('收信地址已复制');
+  } catch {
+    message.error('复制失败，请手动选择');
+  }
+}
+
+/* ------------------------------- 系统 ------------------------------- */
+
+async function toggleRegister(value: boolean): Promise<void> {
+  systemBusy.value = true;
+  try {
+    allowRegister.value = (
+      await userApi.updateSystemSettings({ allowRegister: value })
+    ).allowRegister;
+    message.success(value ? '已开放注册' : '已关闭注册');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    systemBusy.value = false;
+  }
+}
+
+function cleanupLibrary(): void {
+  dialog.warning({
+    title: '清理文件库',
+    content:
+      '清理失效引用、无引用文件和旧版临时文件，会把对应文件移到临时目录而不是直接删除；仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。',
+    positiveText: '开始清理',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      libraryBusy.value = true;
+      try {
+        const { task } = await tasksApi.cleanupLibrary();
+        taskStore.receive(task);
+        message.success('已加入任务中心');
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        libraryBusy.value = false;
+      }
+    },
+  });
+}
+
+function deleteLibraryTrash(): void {
+  dialog.warning({
+    title: '彻底删除文件库临时目录',
+    content: '清理文件库时移入临时目录的文件会被永久删除，无法恢复。请确认这些内容已经不再需要。',
+    positiveText: '确认删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      trashBusy.value = true;
+      try {
+        const { task } = await tasksApi.cleanupLibraryTrash();
+        taskStore.receive(task);
+        message.success('已加入任务中心');
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        trashBusy.value = false;
+      }
+    },
+  });
+}
+
+function cleanupThumbnails(): void {
+  if (thumbScopes.value.length === 0) {
+    message.warning('请至少选择一个要清理的缩略图范围');
+    return;
+  }
+
+  const labels = THUMB_SCOPE_OPTIONS.filter((item) => thumbScopes.value.includes(item.value))
+    .map((item) => item.label)
+    .join('、');
+
+  dialog.warning({
+    title: '清理缩略图',
+    content: `将直接删除以下缩略图缓存：${labels}。只删除缓存文件，不影响原图/原文件，之后会按需重新生成。`,
+    positiveText: '开始清理',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      thumbBusy.value = true;
+      try {
+        const { task } = await tasksApi.cleanupThumbnails(thumbScopes.value);
+        taskStore.receive(task);
+        message.success('已加入任务中心');
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        thumbBusy.value = false;
+      }
+    },
+  });
+}
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let size = value;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return `${size.toFixed(size >= 100 ? 0 : 1)} ${units[index]}`;
+}
+
+function toMb(bytes: number): number {
+  return Math.round((bytes / 1024 / 1024) * 100) / 100;
+}
+
+function toBytes(mb: number): number {
+  return Math.round(mb * 1024 * 1024);
+}
+
+function applyAdminConfig(config: AdminConfig): void {
+  adminConfig.value = config;
+  configForm.value.allowConfigDir = config.files.allowConfigDir;
+  for (const key of Object.keys(configForm.value.uploads) as Array<
+    keyof typeof configForm.value.uploads
+  >) {
+    configForm.value.uploads[key] = toMb(config.uploads[key]);
+  }
+  configForm.value.sessionDays = config.sessions.ttlDays;
+  configForm.value.sessionMaxPerUser = config.sessions.maxPerUser;
+  configForm.value.sessionMaxLifetimeDays = config.sessions.maxLifetimeDays;
+  configForm.value.loginWindowMinutes = config.security.loginWindowMinutes;
+  configForm.value.loginMaxAttempts = config.security.loginMaxAttempts;
+  configForm.value.shareMonthlyLimit = config.shares.monthlyLimit;
+  configForm.value.logRetentionDays = config.logs.retentionDays;
+  configForm.value.logMaxFileMb = config.logs.maxFileMb;
+  configForm.value.libraryTrashDays = config.libraryTrash.retentionDays;
+  configForm.value.forwardRetries = config.notifications.forwardRetries;
+  configForm.value.customHead = config.customHead;
+  configForm.value.customBody = config.customBody;
+}
+
+async function loadAdminConfig(): Promise<void> {
+  configLoading.value = true;
+  try {
+    applyAdminConfig(await adminApi.config());
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    configLoading.value = false;
+  }
+}
+
+async function saveAdminConfig(): Promise<void> {
+  configSaving.value = true;
+  try {
+    const uploads = Object.fromEntries(
+      Object.entries(configForm.value.uploads).map(([key, value]) => [key, toBytes(value)]),
+    ) as Record<keyof typeof configForm.value.uploads, number>;
+
+    applyAdminConfig(
+      await adminApi.updateConfig({
+        shares: { monthlyLimit: configForm.value.shareMonthlyLimit },
+        logs: {
+          retentionDays: configForm.value.logRetentionDays,
+          maxFileMb: configForm.value.logMaxFileMb,
+        },
+        libraryTrash: { retentionDays: configForm.value.libraryTrashDays },
+        notifications: { forwardRetries: configForm.value.forwardRetries },
+        ...(isSuper.value
+          ? {
+              uploads,
+              sessions: {
+                ttlDays: configForm.value.sessionDays,
+                maxPerUser: configForm.value.sessionMaxPerUser,
+                maxLifetimeDays: configForm.value.sessionMaxLifetimeDays,
+              },
+              security: {
+                loginWindowMinutes: configForm.value.loginWindowMinutes,
+                loginMaxAttempts: configForm.value.loginMaxAttempts,
+              },
+              files: { allowConfigDir: configForm.value.allowConfigDir },
+              customHead: configForm.value.customHead,
+              customBody: configForm.value.customBody,
+            }
+          : {}),
+      }),
+    );
+    message.success('系统配置已保存');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    configSaving.value = false;
+  }
+}
+
+function rotateSecretKey(): void {
+  dialog.warning({
+    title: '轮换 SSH 加密密钥',
+    content:
+      '会生成新密钥并重新加密所有已保存的 SSH 密码/私钥。操作期间请不要关闭服务；建议先备份数据目录。',
+    positiveText: '开始轮换',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      secretRotating.value = true;
+      try {
+        const result = await adminApi.rotateSecretKey();
+        message.success(`密钥已轮换为 ${result.keyId}，重新加密 ${result.reencrypted} 条凭据`);
+        await loadAdminConfig();
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        secretRotating.value = false;
+      }
+    },
+  });
+}
+
+function vacuumDatabase(): void {
+  dialog.warning({
+    title: '释放数据库空间',
+    content:
+      'VACUUM 会重建数据库文件并回收空闲页，执行期间会短暂占用 CPU 和磁盘，期间请勿关闭服务。',
+    positiveText: '开始 VACUUM',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      vacuumBusy.value = true;
+      try {
+        const result = await adminApi.vacuum();
+        const freed = result.freedBytes > 0 ? `，释放 ${formatBytes(result.freedBytes)}` : '';
+        message.success(`数据库整理完成${freed}（${result.durationMs} ms）`);
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        vacuumBusy.value = false;
+      }
+    },
+  });
+}
+
+function initial(name: string | undefined): string {
+  return (name?.trim()[0] ?? '?').toUpperCase();
+}
+</script>
+
+<template>
+  <div class="settings-app">
+    <aside class="tabs">
+      <button
+        v-for="item in visibleTabs"
+        :key="item.key"
+        class="tab"
+        :class="{ active: tab === item.key }"
+        :title="item.label"
+        :aria-label="item.label"
+        @click="tab = item.key"
+      >
+        <component :is="item.icon" />
+        <span>{{ item.label }}</span>
+      </button>
+
+      <footer class="tabs-foot">
+        <span>
+          {{
+            auth.user?.role === 'superadmin'
+              ? '超级管理员'
+              : auth.user?.role === 'admin'
+                ? '管理员'
+                : '成员'
+          }}</span
+        >
+      </footer>
+    </aside>
+
+    <main class="content">
+      <!-- 资料 -->
+      <section v-if="tab === 'profile'" class="panel">
+        <header class="panel-head">
+          <h2>个人资料</h2>
+          <p>用户名和头像会展示在聊天和桌面里。</p>
+        </header>
+
+        <div class="avatar-row">
+          <div
+            class="avatar"
+            :class="{ empty: !auth.user?.avatar, clickable: Boolean(auth.user?.avatar) }"
+            :title="auth.user?.avatar ? '点击预览头像' : undefined"
+            @click="openAvatarPreview"
+          >
+            <img
+              v-if="auth.user?.avatar"
+              :src="auth.user.avatar"
+              alt="头像"
+              loading="lazy"
+              decoding="async"
+            />
+            <span v-else>{{ initial(auth.user?.username) }}</span>
+          </div>
+          <div class="avatar-actions">
+            <div class="avatar-buttons">
+              <NButton
+                size="small"
+                type="primary"
+                secondary
+                :loading="avatarBusy"
+                @click="avatarInput?.click()"
+              >
+                <template #icon><IconUpload /></template>
+                {{ auth.user?.avatar ? '更换头像' : '上传头像' }}
+              </NButton>
+              <NButton
+                v-if="auth.user?.avatar"
+                size="small"
+                type="error"
+                quaternary
+                :disabled="avatarBusy"
+                @click="removeAvatar"
+              >
+                <template #icon><IconTrash2 /></template>
+                删除头像
+              </NButton>
+            </div>
+            <p class="tip">支持 PNG / JPG / WebP / GIF，最大 5 MB</p>
+          </div>
+          <input ref="avatarInput" type="file" accept="image/*" hidden @change="onAvatarChange" />
+        </div>
+
+        <div class="grid">
+          <FormField label="用户名"
+            ><NInput v-model:value="profile.username" placeholder="字母、数字、下划线，2-32 位" />
+          </FormField>
+          <FormField label="昵称"
+            ><NInput v-model:value="profile.displayName" placeholder="显示名称" />
+          </FormField>
+        </div>
+
+        <div class="actions">
+          <NButton type="primary" :loading="profileSaving" @click="saveProfile">保存资料</NButton>
+        </div>
+      </section>
+
+      <!-- 安全 -->
+      <section v-else-if="tab === 'security'" class="panel">
+        <header class="panel-head">
+          <h2>账号安全</h2>
+          <p>修改密码、两步验证、免密登录和君子锁。</p>
+        </header>
+
+        <article class="block">
+          <h3>修改密码</h3>
+          <div class="grid">
+            <FormField label="当前密码"
+              ><NInput
+                v-model:value="passwordForm.current"
+                type="password"
+                show-password-on="click"
+                placeholder="当前密码"
+              />
+            </FormField>
+            <FormField label="新密码"
+              ><NInput
+                v-model:value="passwordForm.next"
+                type="password"
+                show-password-on="click"
+                placeholder="至少 6 位"
+              />
+            </FormField>
+            <FormField label="确认新密码"
+              ><NInput
+                v-model:value="passwordForm.confirm"
+                type="password"
+                show-password-on="click"
+                placeholder="再输入一次"
+              />
+            </FormField>
+          </div>
+          <div class="actions">
+            <NButton size="small" :loading="passwordBusy" @click="changePassword">
+              修改密码
+            </NButton>
+          </div>
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>两步验证</h3>
+            <span class="badge" :class="{ on: auth.user?.twoFactorEnabled }">
+              {{ auth.user?.twoFactorEnabled ? '已开启' : '未开启' }}
+            </span>
+          </div>
+
+          <template v-if="auth.user?.twoFactorEnabled">
+            <p class="block-tip">关闭需要输入当前动态验证码。</p>
+            <div class="inline">
+              <NInput
+                v-model:value="twofa.code"
+                maxlength="6"
+                placeholder="6 位验证码"
+                style="width: 10rem"
+              />
+              <NButton size="small" type="error" :loading="twofa.busy" @click="disableTwoFactor">
+                关闭两步验证
+              </NButton>
+            </div>
+          </template>
+
+          <template v-else-if="twofa.setup">
+            <div class="twofa-setup">
+              <img :src="twofa.setup.qrDataUrl" alt="两步验证二维码" />
+              <div class="twofa-info">
+                <p>用身份验证器扫描二维码，或手动输入密钥：</p>
+                <code class="secret" @click="copySecret">{{ twofa.setup.secret }}</code>
+                <div class="inline">
+                  <NInput
+                    v-model:value="twofa.code"
+                    maxlength="6"
+                    placeholder="6 位验证码"
+                    style="width: 10rem"
+                  />
+                  <NButton
+                    size="small"
+                    type="primary"
+                    :loading="twofa.busy"
+                    @click="enableTwoFactor"
+                  >
+                    <template #icon><IconCheck /></template>
+                    确认开启
+                  </NButton>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <p class="block-tip">开启后，登录时需要额外输入身份验证器里的 6 位动态码。</p>
+            <NButton size="small" :loading="twofa.busy" @click="setupTwoFactor">
+              <template #icon><IconShieldCheck /></template>
+              开启两步验证
+            </NButton>
+          </template>
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>免密登录</h3>
+            <NSwitch
+              :value="auth.user?.allowRemoteLogin ?? true"
+              @update:value="toggleRemoteLogin"
+            />
+          </div>
+          <p class="block-tip">
+            开启后，未登录设备可以输入用户名获取 6 位登录码，已登录设备批准后即可登录。
+          </p>
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>登录设备</h3>
+            <span class="badge">{{ sessions.length }} 台</span>
+          </div>
+          <p class="block-tip">
+            查看当前账号在哪些设备上保持登录；超出管理员设置的设备上限或有效期后需要重新登录。
+          </p>
+
+          <p v-if="sessionsLoading" class="block-tip">加载中…</p>
+          <template v-else>
+            <SelectionBar
+              v-if="selectedSessionIds.size > 0"
+              :count="selectedSessionIds.size"
+              unit="台"
+              :all-selected="allSessionsSelected"
+              class="session-selection"
+              @toggle-all="toggleAllSessions"
+              @clear="clearSessionSelection"
+            >
+              <NButton size="tiny" :loading="sessionsBusy" @click="revokeSelectedSessions">
+                退出设备
+              </NButton>
+            </SelectionBar>
+
+            <div class="session-list">
+              <div
+                v-for="item in pagedSessions"
+                :key="item.id"
+                class="session-row"
+                :class="{ current: item.current, selected: selectedSessionIds.has(item.id) }"
+              >
+                <NCheckbox
+                  v-if="!item.current"
+                  :checked="selectedSessionIds.has(item.id)"
+                  @update:checked="toggleSession(item.id)"
+                />
+                <span v-else class="session-check-placeholder" />
+                <span class="session-icon">
+                  <IconSmartphone v-if="item.mobile" />
+                  <IconMonitor v-else />
+                </span>
+                <div class="session-main">
+                  <div class="session-title">
+                    <span>{{ item.device }}</span>
+                    <span v-if="item.current" class="badge on">当前设备</span>
+                  </div>
+                  <span class="session-meta">
+                    {{ item.ip }} · 最后活跃：{{ formatSessionTime(item.lastSeenAt) }}
+                  </span>
+                </div>
+                <NButton
+                  v-if="!item.current"
+                  size="tiny"
+                  :loading="sessionsBusy"
+                  @click="revokeSession(item)"
+                >
+                  退出
+                </NButton>
+              </div>
+            </div>
+
+            <Pager
+              v-if="sessions.length > sessionsPageSize"
+              :page="sessionsPage"
+              :page-size="sessionsPageSize"
+              :total="sessions.length"
+              :sizes="[5, 10, 20]"
+              unit="台"
+              @update:page="changeSessionPage"
+              @update:page-size="changeSessionPageSize"
+            />
+          </template>
+
+          <div class="actions">
+            <NButton size="small" quaternary :loading="sessionsLoading" @click="loadSessions">
+              刷新
+            </NButton>
+            <NButton v-if="otherSessions.length > 0" size="small" @click="revokeOtherSessions">
+              退出其他所有设备
+            </NButton>
+          </div>
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>君子锁</h3>
+            <span class="badge" :class="{ on: hasLock }">{{ hasLock ? '已设置' : '未设置' }}</span>
+          </div>
+          <p class="block-tip">
+            纯前端页面锁，刷新或打开桌面时需要输入。忘记后清除浏览器数据即可绕过，防君子不防小人。
+          </p>
+          <div class="grid">
+            <FormField :label="hasLock ? '新密码（留空取消）' : '设置密码'">
+              <NInput
+                v-model:value="lockForm.password"
+                type="password"
+                show-password-on="click"
+                placeholder="设置君子锁密码"
+              />
+            </FormField>
+            <FormField label="确认密码"
+              ><NInput
+                v-model:value="lockForm.confirm"
+                type="password"
+                show-password-on="click"
+                placeholder="再输入一次"
+              />
+            </FormField>
+          </div>
+          <div class="actions">
+            <NButton size="small" :loading="lockBusy" @click="saveLock">保存</NButton>
+            <NButton v-if="hasLock" size="small" quaternary @click="clearLock">清除</NButton>
+          </div>
+        </article>
+
+        <article class="block danger-zone">
+          <div class="block-head">
+            <h3>注销账号</h3>
+          </div>
+          <p class="block-tip">
+            永久删除你的账号，以及聊天、笔记、文件管理目录、书签等全部数据。此操作不可恢复。
+          </p>
+          <div class="actions">
+            <NButton size="small" type="error" ghost @click="openDeleteAccount">注销账号</NButton>
+          </div>
+        </article>
+      </section>
+
+      <!-- 桌面 -->
+      <section v-else-if="tab === 'desktop'" class="panel">
+        <header class="panel-head">
+          <h2>桌面与任务栏</h2>
+          <p>选择要固定在任务栏的应用，固定后可以从任务栏直接打开。</p>
+        </header>
+        <div class="pin-list">
+          <div v-for="app in desktopApps" :key="app.key" class="pin-row">
+            <span class="pin-glyph"><component :is="app.icon" /></span>
+            <span class="pin-main">
+              <span class="pin-name">{{ app.title }}</span>
+              <span class="pin-meta">
+                {{ app.shortcut ? `快捷键 ${app.shortcut.toUpperCase()}` : '无快捷键' }}
+              </span>
+            </span>
+            <NSwitch
+              :value="uiSettings.isPinned(app.key)"
+              :disabled="
+                !uiSettings.isPinned(app.key) && uiSettings.pinnedApps.length >= MAX_PINNED_APPS
+              "
+              @update:value="toggleTaskbarPin(app.key)"
+            />
+          </div>
+        </div>
+        <p class="pin-hint">
+          已固定 {{ uiSettings.pinnedApps.length }} / {{ MAX_PINNED_APPS }} 个应用
+        </p>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>安装到桌面</h3>
+          </div>
+          <p class="block-tip">
+            把 Haven 安装成独立应用，从桌面或开始菜单直接打开，窗口里没有浏览器地址栏。
+          </p>
+          <div class="actions">
+            <NButton size="small" :disabled="isInstalled" @click="installApp">
+              {{ installLabel }}
+            </NButton>
+          </div>
+        </article>
+      </section>
+
+      <!-- 通知与同步 -->
+      <section v-else-if="tab === 'notify'" class="panel">
+        <header class="panel-head">
+          <h2>通知与同步</h2>
+          <p>隐身、外部应用转发和外部通知收信。</p>
+        </header>
+
+        <p v-if="notifyLoading" class="block-tip">加载通知设置中…</p>
+
+        <article class="row">
+          <div>
+            <h3>隐身</h3>
+            <p class="block-tip">开启后别人看到你离线，但消息仍会正常送达。</p>
+          </div>
+          <NSwitch :value="auth.user?.stealth ?? false" @update:value="toggleStealth" />
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>转发到外部应用</h3>
+            <NSwitch v-model:value="notify.forward.enabled" />
+          </div>
+          <p class="block-tip">
+            按下面勾选的通知类型转发到外部应用；勿扰通知不会转发，也不会转发到自己的收信接口。
+          </p>
+
+          <div class="grid">
+            <FormField label="请求方法"
+              ><NSelect
+                :virtual-scroll="false"
+                v-model:value="notify.forward.method"
+                :options="methodOptions"
+              />
+            </FormField>
+            <FormField label="请求体类型"
+              ><NSelect
+                :virtual-scroll="false"
+                v-model:value="notify.forward.contentType"
+                :options="contentTypeOptions"
+              />
+            </FormField>
+          </div>
+
+          <div class="field">
+            <span>转发哪些通知</span>
+            <NCheckboxGroup v-model:value="notify.forward.kinds">
+              <div class="kind-grid">
+                <NCheckbox
+                  v-for="option in forwardKindOptions"
+                  :key="option.value"
+                  :value="option.value"
+                  :label="option.label"
+                />
+              </div>
+            </NCheckboxGroup>
+          </div>
+
+          <FormField label="接口地址"
+            ><NInput
+              v-model:value="notify.forward.url"
+              placeholder="https://example.com/webhook?title={{title}}&text={{text}}"
+            />
+          </FormField>
+
+          <FormField label="请求头（JSON 对象）"
+            ><NInput
+              v-model:value="notify.forward.headers"
+              type="textarea"
+              :autosize="{ minRows: 3, maxRows: 8 }"
+              placeholder='{"Authorization":"Bearer xxx"}'
+            />
+          </FormField>
+
+          <FormField label="请求体"
+            ><NInput
+              v-model:value="notify.forward.body"
+              type="textarea"
+              :autosize="{ minRows: 4, maxRows: 10 }"
+              placeholder='{"title":"{{title}}","text":"{{text}}"}'
+            />
+          </FormField>
+
+          <p class="block-tip">
+            占位符：<code v-pre>{{ title }}</code
+            >、<code v-pre>{{ text }}</code
+            >、<code v-pre>{{ body }}</code
+            >、<code v-pre>{{ event }}</code
+            >、<code v-pre>{{ kind }}</code
+            >、<code v-pre>{{ app }}</code
+            >、<code v-pre>{{ time }}</code
+            >、<code v-pre>{{ payload.peerId }}</code
+            >。URL 里的占位符会自动编码；JSON 请求体会递归替换字符串值。
+          </p>
+
+          <div class="actions">
+            <NButton size="small" type="primary" :loading="forwardSaving" @click="saveForwarding">
+              保存转发设置
+            </NButton>
+            <NButton size="small" :loading="forwardTesting" @click="testForwarding">
+              测试发送
+            </NButton>
+          </div>
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>接收外部通知</h3>
+            <NSwitch v-model:value="notify.receive.enabled" />
+          </div>
+          <p class="block-tip">
+            开启后，外部应用可以调用下面的地址，把 text 作为通知内容发送到本应用。
+          </p>
+          <FormField label="收信地址"
+            ><div class="inline">
+              <NInput :value="receiveUrl || '开启并保存后生成'" readonly />
+              <NButton size="small" :disabled="!receiveUrl" @click="copyReceiveUrl">
+                <template #icon><IconCopy /></template>
+                复制
+              </NButton>
+              <NButton size="small" :loading="receiveRotating" @click="rotateReceiveToken">
+                重新生成
+              </NButton>
+            </div>
+          </FormField>
+          <p class="block-tip">
+            支持 GET / POST，参数
+            <code>text</code
+            >（必填）、<code>title</code>、<code>silent</code>。关闭后旧地址立即失效；外部通知不会再次转发，避免自己给自己循环。
+          </p>
+          <div class="actions">
+            <NButton size="small" type="primary" :loading="receiveSaving" @click="saveReceive">
+              保存收信设置
+            </NButton>
+          </div>
+        </article>
+      </section>
+
+      <!-- 系统 / 管理控制台 -->
+      <section v-else class="panel admin-panel">
+        <div class="admin-tabs">
+          <button
+            v-for="item in visibleAdminTabs"
+            :key="item.key"
+            :class="{ active: adminTab === item.key }"
+            @click="adminTab = item.key"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+
+        <AdminOverview v-if="adminTab === 'overview'" />
+        <AdminUsers v-else-if="adminTab === 'users'" />
+        <AdminLogs v-else-if="adminTab === 'logs'" />
+        <AdminRuntime v-else-if="adminTab === 'runtime'" />
+        <AdminPublicApi v-else-if="adminTab === 'api'" />
+
+        <template v-else>
+          <header class="panel-head">
+            <h2>系统设置</h2>
+            <p>仅管理员和超级管理员可见。</p>
+          </header>
+
+          <article class="row">
+            <div>
+              <h3>开放注册</h3>
+              <p class="block-tip">关闭后登录页不再显示注册入口，接口也会拒绝新注册。</p>
+            </div>
+            <NSwitch
+              :value="allowRegister"
+              :loading="systemBusy"
+              :disabled="!isSuper"
+              @update:value="toggleRegister"
+            />
+          </article>
+
+          <article class="block">
+            <div class="block-head">
+              <h3>动态配置</h3>
+              <span v-if="configLoading" class="block-tip">加载中…</span>
+            </div>
+            <p class="block-tip">
+              上传大小修改后立即用于新请求；日志单文件大小需要重启服务后生效。
+            </p>
+
+            <template v-if="isSuper">
+              <h4 class="sub-title">上传大小（MB）</h4>
+              <div class="config-grid">
+                <label class="field"
+                  ><span>文件管理器</span
+                  ><NInputNumber v-model:value="configForm.uploads.fileManager" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>文件库</span
+                  ><NInputNumber v-model:value="configForm.uploads.library" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>聊天图片</span
+                  ><NInputNumber v-model:value="configForm.uploads.chatImage" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>聊天语音</span
+                  ><NInputNumber v-model:value="configForm.uploads.chatVoice" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>聊天文件</span
+                  ><NInputNumber v-model:value="configForm.uploads.chatFile" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>图床图片</span
+                  ><NInputNumber v-model:value="configForm.uploads.imageHost" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>壁纸</span
+                  ><NInputNumber v-model:value="configForm.uploads.wallpaper" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>头像</span
+                  ><NInputNumber v-model:value="configForm.uploads.avatar" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>音乐</span><NInputNumber v-model:value="configForm.uploads.music" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>音乐封面</span
+                  ><NInputNumber v-model:value="configForm.uploads.musicCover" :min="1"
+                /></label>
+              </div>
+
+              <h4 class="sub-title">会话与登录安全</h4>
+              <div class="config-grid">
+                <label class="field"
+                  ><span>会话有效期（天）</span
+                  ><NInputNumber v-model:value="configForm.sessionDays" :min="1" :max="365"
+                /></label>
+                <label class="field"
+                  ><span>登录设备上限（台）</span
+                  ><NInputNumber v-model:value="configForm.sessionMaxPerUser" :min="1" :max="1000"
+                /></label>
+                <label class="field"
+                  ><span>单设备最长登录（天）</span
+                  ><NInputNumber
+                    v-model:value="configForm.sessionMaxLifetimeDays"
+                    :min="1"
+                    :max="365"
+                /></label>
+                <label class="field"
+                  ><span>登录限流窗口（分钟）</span
+                  ><NInputNumber v-model:value="configForm.loginWindowMinutes" :min="1" :max="1440"
+                /></label>
+                <label class="field"
+                  ><span>登录限流次数</span
+                  ><NInputNumber v-model:value="configForm.loginMaxAttempts" :min="1" :max="1000"
+                /></label>
+              </div>
+            </template>
+
+            <h4 class="sub-title">分享</h4>
+            <div class="config-grid">
+              <label class="field"
+                ><span>每月分享上限（条）</span
+                ><NInputNumber v-model:value="configForm.shareMonthlyLimit" :min="0" :max="10000"
+              /></label>
+            </div>
+
+            <p class="block-tip">分享上限按自然月统计每用户新建的分享数；填 0 表示不限制。</p>
+
+            <h4 class="sub-title">日志与清理</h4>
+            <div class="config-grid">
+              <label class="field"
+                ><span>日志保留（天）</span
+                ><NInputNumber v-model:value="configForm.logRetentionDays" :min="1" :max="365"
+              /></label>
+              <label class="field"
+                ><span>日志单文件（MB）</span
+                ><NInputNumber v-model:value="configForm.logMaxFileMb" :min="1" :max="1024"
+              /></label>
+              <label class="field"
+                ><span>文件库临时目录保留（天）</span
+                ><NInputNumber v-model:value="configForm.libraryTrashDays" :min="1" :max="365"
+              /></label>
+              <label class="field"
+                ><span>外部转发失败重试次数</span
+                ><NInputNumber v-model:value="configForm.forwardRetries" :min="0" :max="5"
+              /></label>
+            </div>
+
+            <p class="block-tip">
+              外部转发重试对全站生效：网络错误、429 和 5xx 会重试，4xx 不重试。
+            </p>
+
+            <template v-if="isSuper">
+              <div class="config-switch">
+                <div>
+                  <strong>允许文件管理器访问配置目录（.h_config）</strong>
+                  <p class="block-tip">
+                    开启后超级管理员可以在文件管理器中读写配置、数据库和日志；关闭时这些内容对文件管理器不可见。文件库、后台设置和分享不受影响。
+                  </p>
+                </div>
+                <NSwitch v-model:value="configForm.allowConfigDir" />
+              </div>
+
+              <FormField label="自定义 head 代码（HTML / CSS / JS）"
+                ><NInput
+                  v-model:value="configForm.customHead"
+                  type="textarea"
+                  :autosize="{ minRows: 3, maxRows: 10 }"
+                  placeholder="会注入到页面 </head> 前，例如统计脚本、meta、样式"
+                />
+              </FormField>
+              <FormField label="自定义 body 代码（HTML / JS）"
+                ><NInput
+                  v-model:value="configForm.customBody"
+                  type="textarea"
+                  :autosize="{ minRows: 3, maxRows: 10 }"
+                  placeholder="会注入到页面 </body> 前"
+                />
+              </FormField>
+              <p class="block-tip">
+                自定义代码拥有页面脚本权限，仅超级管理员可修改；保存后刷新页面生效。
+              </p>
+            </template>
+
+            <div class="actions">
+              <NButton size="small" type="primary" :loading="configSaving" @click="saveAdminConfig">
+                保存动态配置
+              </NButton>
+            </div>
+          </article>
+
+          <article v-if="isSuper" class="row">
+            <div>
+              <h3>SSH 加密密钥</h3>
+              <p class="block-tip">
+                当前密钥：{{ adminConfig?.secretKeyId ?? '—' }}。轮换会重新加密所有 SSH
+                凭据，建议先备份数据目录。
+              </p>
+            </div>
+            <NButton
+              size="small"
+              type="warning"
+              ghost
+              :loading="secretRotating"
+              @click="rotateSecretKey"
+            >
+              轮换密钥
+            </NButton>
+          </article>
+
+          <template v-if="isSuper">
+            <article class="row">
+              <div>
+                <h3>清理文件库</h3>
+                <p class="block-tip">
+                  清理失效引用、无引用文件和未发送成功的聊天附件；文件会移到临时目录而不是直接删除，仍被使用的内容不会移动。
+                </p>
+              </div>
+              <NButton size="small" :loading="libraryBusy" @click="cleanupLibrary">
+                清理文件库
+              </NButton>
+            </article>
+
+            <article class="row">
+              <div>
+                <h3>彻底删除临时目录</h3>
+                <p class="block-tip">
+                  清理文件库时移入的临时文件会永久删除，无法恢复；仍被引用的内容不在临时目录中。
+                </p>
+              </div>
+              <NButton
+                size="small"
+                type="error"
+                ghost
+                :loading="trashBusy"
+                @click="deleteLibraryTrash"
+              >
+                彻底删除临时目录
+              </NButton>
+            </article>
+
+            <article class="row">
+              <div>
+                <h3>清理缩略图</h3>
+                <p class="block-tip">
+                  直接删除选中的缩略图缓存，只删缓存文件，不影响原图/原文件；之后会按需重新生成。
+                </p>
+                <NCheckboxGroup v-model:value="thumbScopes">
+                  <div class="thumb-scopes">
+                    <NCheckbox
+                      v-for="item in THUMB_SCOPE_OPTIONS"
+                      :key="item.value"
+                      :value="item.value"
+                    >
+                      {{ item.label }}
+                    </NCheckbox>
+                  </div>
+                </NCheckboxGroup>
+              </div>
+              <NButton size="small" :loading="thumbBusy" @click="cleanupThumbnails">
+                清理缩略图
+              </NButton>
+            </article>
+          </template>
+
+          <article v-if="isSuper" class="row">
+            <div>
+              <h3>释放数据库空间</h3>
+              <p class="block-tip">
+                执行 SQLite VACUUM，回收删除数据留下的空闲页，缩小数据库文件；执行时会短暂占用资源。
+              </p>
+            </div>
+            <NButton size="small" :loading="vacuumBusy" @click="vacuumDatabase">
+              执行 VACUUM
+            </NButton>
+          </article>
+        </template>
+      </section>
+
+      <FormDialog
+        :show="deleteAccountOpen"
+        title="注销账号"
+        width="sm"
+        @mask-click="confirmDeleteAccountMask"
+        @esc="closeDeleteAccountNow"
+        @update:show="(value) => !value && closeDeleteAccountNow()"
+      >
+        <NForm label-placement="top" size="small">
+          <p class="danger-tip">
+            这会永久删除账号和全部数据，包括聊天、笔记、文件管理目录和书签，无法恢复。
+          </p>
+          <FormField label="当前密码">
+            <NInput
+              v-model:value="deleteAccountForm.password"
+              type="password"
+              show-password-on="click"
+              placeholder="确认当前密码"
+            />
+          </FormField>
+          <FormField v-if="currentUser?.twoFactorEnabled" label="两步验证码">
+            <NInput v-model:value="deleteAccountForm.code" maxlength="6" placeholder="6 位验证码" />
+          </FormField>
+        </NForm>
+        <template #footer>
+          <FormActions
+            submit-text="永久删除我的账号"
+            danger
+            :loading="deleteAccountBusy"
+            @cancel="closeDeleteAccountNow()"
+            @submit="submitDeleteAccount"
+          />
+        </template>
+      </FormDialog>
+    </main>
+
+    <ImageViewer
+      v-if="avatarViewerOpen"
+      :images="avatarViewerImages"
+      :start="0"
+      @close="avatarViewerOpen = false"
+    />
+  </div>
+</template>
+
+<style scoped>
+.settings-app {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  background: var(--h-surface);
+  container-type: inline-size;
+}
+
+.tabs {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+  width: 10.5rem;
+  padding: 0.5rem;
+  border-right: 1px solid var(--h-border);
+}
+
+.tab {
+  display: flex;
+  gap: 0.4375rem;
+  align-items: center;
+  height: 2.125rem;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.4375rem;
+}
+
+.tab:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.tab.active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+}
+
+.tabs-foot {
+  margin-top: auto;
+  padding: 0.5rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 42rem;
+}
+
+.admin-panel {
+  max-width: none;
+}
+
+.pin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.pin-row {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  padding: 0.5rem 0.625rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.pin-glyph {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 0.875rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 0.4375rem;
+}
+
+.pin-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pin-name {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--h-text);
+}
+
+.pin-meta {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.pin-hint {
+  margin: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1875rem;
+  padding: 0.1875rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.admin-tabs button {
+  height: 1.625rem;
+  padding: 0 0.75rem;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.admin-tabs button:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.admin-tabs button.active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+}
+
+.danger-zone {
+  border-color: color-mix(in oklab, var(--h-danger) 38%, var(--h-border));
+}
+
+.danger-zone h3 {
+  color: var(--h-danger);
+}
+
+.danger-tip {
+  padding: 0.5rem 0.625rem;
+  margin: 0;
+  font-size: 0.625rem;
+  line-height: 1.6;
+  color: var(--h-danger);
+  background: color-mix(in oklab, var(--h-danger) 10%, transparent);
+  border: 1px solid color-mix(in oklab, var(--h-danger) 28%, transparent);
+  border-radius: 0.5rem;
+}
+
+.panel-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.panel-head p {
+  margin: 0.1875rem 0 0;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.avatar-row {
+  display: flex;
+  gap: 0.875rem;
+  align-items: center;
+  padding: 0.875rem;
+  background: color-mix(in oklab, var(--h-surface-2) 78%, transparent);
+  border: 1px solid var(--h-border);
+  border-radius: 0.75rem;
+}
+
+.avatar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 4rem;
+  height: 4rem;
+  overflow: hidden;
+  font-size: 1.5rem;
+  font-weight: 600;
+  color: #fff;
+  background: linear-gradient(140deg, var(--h-primary), #6366f1);
+  border-radius: 1rem;
+  box-shadow: 0 0.375rem 1rem color-mix(in oklab, #000 14%, transparent);
+}
+
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.avatar.clickable {
+  cursor: zoom-in;
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.avatar.clickable:hover {
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--h-primary) 20%, transparent),
+    0 0.375rem 1rem color-mix(in oklab, #000 14%, transparent);
+  transform: scale(1.03);
+}
+
+.avatar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.avatar-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3125rem;
+  align-items: center;
+}
+
+.tip {
+  margin: 0;
+  font-size: 0.625rem;
+  line-height: 1.5;
+  color: var(--h-text-dim);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.5rem;
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem;
+}
+
+.thumb-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin-top: 0.375rem;
+}
+
+.sub-title {
+  margin: 0.25rem 0 0;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.kind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.25rem 0.75rem;
+  padding: 0.375rem 0.5rem;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.field-icon {
+  color: var(--h-text-dim);
+}
+
+.actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.block,
+.row {
+  padding: 0.75rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.625rem;
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.row {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.block h3,
+.row h3 {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.block-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.block-tip {
+  margin: 0;
+  font-size: 0.625rem;
+  line-height: 1.65;
+  color: var(--h-text-dim);
+}
+
+.config-switch {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 0.5rem 0;
+}
+
+.config-switch strong {
+  font-size: 0.6875rem;
+  color: var(--h-text-strong);
+}
+
+.badge {
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+}
+
+.badge.on {
+  color: var(--h-success);
+  border-color: color-mix(in oklab, var(--h-success) 40%, transparent);
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.inline .n-input {
+  flex: 1;
+  min-width: 10rem;
+}
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.session-selection {
+  margin-bottom: 0.375rem;
+}
+
+.session-check-placeholder {
+  flex-shrink: 0;
+  width: 1rem;
+}
+
+.session-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.5rem;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.session-row.current {
+  border-color: var(--h-primary-border);
+  background: var(--h-primary-soft);
+}
+
+.session-row.selected {
+  border-color: var(--h-primary);
+  box-shadow: 0 0 0 1px var(--h-primary-border);
+}
+
+.session-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 0.875rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 0.4375rem;
+}
+
+.session-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.session-title {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.session-meta {
+  overflow: hidden;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.twofa-setup {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+
+.twofa-setup img {
+  width: 9rem;
+  height: 9rem;
+  background: #fff;
+  border-radius: 0.5rem;
+}
+
+.twofa-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.twofa-info p {
+  margin: 0;
+}
+
+.secret {
+  padding: 0.25rem 0.375rem;
+  overflow-wrap: anywhere;
+  font-size: 0.625rem;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: var(--h-surface);
+  border: 1px dashed var(--h-border);
+  border-radius: 0.3125rem;
+}
+
+/* 侧边栏跟随设置窗口宽度收缩：窗口窄了先隐藏文字，只剩图标 */
+@container (max-width: 36rem) {
+  .tabs {
+    width: 3.25rem;
+    padding: 0.375rem;
+  }
+
+  .tab span,
+  .tabs-foot {
+    display: none;
+  }
+
+  .tab {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .content {
+    padding: 0.75rem;
+  }
+
+  .twofa-setup {
+    flex-direction: column;
+    align-items: center;
+  }
+}
+
+@container (max-width: 26rem) {
+  .tabs {
+    width: 2.75rem;
+    padding: 0.25rem;
+  }
+
+  .tab {
+    height: 1.875rem;
+  }
+
+  .content {
+    padding: 0.625rem;
+  }
+}
+</style>

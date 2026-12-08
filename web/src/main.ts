@@ -1,0 +1,69 @@
+import { createPinia } from 'pinia';
+import { createApp } from 'vue';
+
+import 'virtual:uno.css';
+import './styles/tokens.css';
+import './styles/overlays.css';
+
+import App from './App.vue';
+import { initPwaInstall } from './composables/usePwaInstall';
+import { installShiftSelectionGuard } from './composables/useShiftSelectionGuard';
+import { router } from './router';
+import { useSettingsStore } from './stores/settings';
+import { injectCustomCode } from './utils/customCode';
+import { initPageIcon, registerServiceWorker } from './utils/pageIcon';
+
+const app = createApp(App);
+const pinia = createPinia();
+
+app.use(pinia);
+
+console.info(
+  `%cHaven v${__APP_VERSION__}%c\n` +
+    '一个集书签管理、笔记、待办、文件、音乐、图床、SSH 终端、聊天和分享于一体的个人门户。\n\n' +
+    'GitHub: https://github.com/zxecsm/haven',
+  'font-weight:700;color:#22d3ee;font-size:14px',
+  'color:inherit;font-size:inherit;font-weight:normal',
+);
+
+initPageIcon();
+registerServiceWorker();
+initPwaInstall();
+installShiftSelectionGuard();
+
+// 在首屏渲染前应用主题 / 缩放，避免闪烁
+useSettingsStore();
+
+app.use(router);
+app.mount('#app');
+void injectCustomCode();
+
+/**
+ * vueuc 的 FocusTrap 会在弹窗两端插入 0×0、带 tabindex 的哨兵，并给它们
+ * aria-hidden。哨兵获得焦点时 Chrome 会报「aria-hidden on a focused element」。
+ * 这些哨兵只是焦点边界、没有可读内容，直接去掉 aria-hidden 即可。
+ */
+function stripFocusTrapAriaHidden(): void {
+  document.querySelectorAll<HTMLElement>('div[aria-hidden="true"][tabindex]').forEach((element) => {
+    const { position, width, height } = element.style;
+    const zero = (value: string): boolean => value === '0' || value === '0px';
+    if (position === 'absolute' && zero(width) && zero(height)) {
+      element.removeAttribute('aria-hidden');
+    }
+  });
+}
+
+const focusTrapObserver = new MutationObserver(stripFocusTrapAriaHidden);
+focusTrapObserver.observe(document.body, { childList: true, subtree: true });
+stripFocusTrapAriaHidden();
+
+document.addEventListener(
+  'focusin',
+  (event) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.matches?.('div[aria-hidden="true"][tabindex]')) {
+      target.removeAttribute('aria-hidden');
+    }
+  },
+  true,
+);

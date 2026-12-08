@@ -1,0 +1,4 @@
+**/node_modules/**
+**/dist/**
+**/app_data/**
+**/package-lock.json

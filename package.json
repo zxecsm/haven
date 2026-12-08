@@ -1,0 +1,23 @@
+{
+  "name": "haven",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Haven v1 personal portal: Vue 3 + TypeScript + Express 5",
+  "scripts": {
+    "setup": "npm install && npm --prefix server install && npm --prefix web install",
+    "server": "npm --prefix server run dev",
+    "web": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "build:server": "npm --prefix server run build",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix web run typecheck",
+    "test": "npm --prefix server test",
+    "format": "prettier --write server web"
+  },
+  "author": "ecan",
+  "license": "ISC",
+  "devDependencies": {
+    "eslint": "^10.14.0",
+    "globals": "^17.14.0",
+    "prettier": "^3.10.1"
+  }
+}

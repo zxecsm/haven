@@ -1,0 +1,150 @@
+import compression from 'compression';
+import cookieParser from 'cookie-parser';
+import express, { type Express } from 'express';
+import helmet from 'helmet';
+import { pinoHttp } from 'pino-http';
+
+import { getConfig } from './config/index.js';
+import { parseTrustProxy } from './config/env.js';
+import { initDatabase } from './db/index.js';
+import { attachUser } from './middleware/auth.js';
+import { verifyOrigin } from './middleware/csrf.js';
+import { errorHandler, notFoundApi } from './middleware/error.js';
+import { apiLimiter } from './middleware/rateLimit.js';
+import { requestId } from './middleware/requestId.js';
+import { adminRoutes } from './modules/admin/routes.js';
+import { requestMetrics } from './modules/admin/metrics.js';
+import { authRoutes } from './modules/auth/routes.js';
+import { bookmarkGroupRoutes, bookmarkRoutes } from './modules/bookmarks/routes.js';
+import { chatRoutes } from './modules/chat/routes.js';
+import { clipboardRoutes } from './modules/clipboard/routes.js';
+import { fileRoutes } from './modules/files/routes.js';
+import { imageRoutes, publicImageRoutes } from './modules/images/routes.js';
+import { libraryRoutes } from './modules/library/routes.js';
+import { musicRoutes } from './modules/music/routes.js';
+import { noteRoutes } from './modules/notes/routes.js';
+import { notebookRoutes } from './modules/notebooks/routes.js';
+import { notificationRoutes } from './modules/notifications/routes.js';
+import { notifyReceiveRoutes } from './modules/notifications/receive.js';
+import { reminderRoutes } from './modules/reminders/routes.js';
+import { searchRoutes } from './modules/search/routes.js';
+import { publicShareRoutes, shareRoutes } from './modules/shares/routes.js';
+import { publicApiRoutes } from './modules/publicapi/routes.js';
+import { sshRoutes } from './modules/ssh/routes.js';
+import { systemRoutes } from './modules/system/routes.js';
+import { markInterruptedTasks } from './modules/tasks/service.js';
+import { taskRoutes } from './modules/tasks/routes.js';
+import { uploadRoutes } from './modules/uploads/routes.js';
+import { userRoutes } from './modules/user/routes.js';
+import { wallpaperRoutes } from './modules/wallpapers/routes.js';
+import { logger } from './utils/logger.js';
+import { redactHeaders, redactRecord, redactUrl } from './utils/redact.js';
+import { mountWeb } from './web/static.js';
+
+/**
+ * 组装应用。
+ * 因为初始管理员要做 Argon2 哈希，初始化是异步的，所以 createApp 也返回 Promise。
+ */
+export async function createApp(): Promise<Express> {
+  await initDatabase();
+  markInterruptedTasks();
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', parseTrustProxy(getConfig().runtime.trustProxy));
+
+  app.use(requestId);
+  app.use(requestMetrics);
+  app.use(
+    pinoHttp({
+      logger,
+      genReqId(req) {
+        return (req as { requestId?: string }).requestId ?? req.id;
+      },
+      serializers: {
+        req(serialized) {
+          const request = serialized as unknown as Record<string, unknown>;
+          return {
+            ...request,
+            url: redactUrl(typeof request.url === 'string' ? request.url : ''),
+            query: redactRecord(request.query),
+            params: redactRecord(request.params),
+            headers: redactHeaders(request.headers as Record<string, unknown> | undefined),
+          };
+        },
+      },
+      customLogLevel(_req, res, err) {
+        if (err || res.statusCode >= 500) return 'error';
+        if (res.statusCode >= 400) return 'warn';
+        return 'info';
+      },
+    }),
+  );
+
+  app.use(
+    helmet({
+      // 壁纸/音乐/头像可能是外链，资源策略定稿前先关 CSP
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+    }),
+  );
+
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '5mb' }));
+  app.use(express.text({ type: 'text/plain', limit: '64kb' }));
+  app.use(cookieParser());
+
+  // WebSocket 升级请求不经过 Express，这里的压缩只影响普通 HTTP
+  app.use(
+    compression({
+      filter(req, res) {
+        if (req.headers.upgrade) return false;
+        return compression.filter(req, res);
+      },
+    }),
+  );
+
+  app.use(attachUser);
+
+  // /api 统一限流 + 写操作 Origin 校验
+  app.use('/api', apiLimiter);
+
+  // 外部通知收信接口不需要 Cookie / Origin，必须在 CSRF 校验之前挂载
+  app.use('/api/s', notifyReceiveRoutes);
+
+  app.use('/api', verifyOrigin);
+
+  app.use('/api/auth', authRoutes);
+  app.use('/api/users', userRoutes);
+  app.use('/api/notes', noteRoutes);
+  app.use('/api/notebooks', notebookRoutes);
+  app.use('/api/files', fileRoutes);
+  app.use('/api/shares', shareRoutes);
+  app.use('/api/public/shares', publicShareRoutes);
+  app.use('/api/public', publicApiRoutes);
+  app.use('/api/bookmarks', bookmarkRoutes);
+  app.use('/api/bookmark-groups', bookmarkGroupRoutes);
+  app.use('/api/wallpapers', wallpaperRoutes);
+  app.use('/api/music', musicRoutes);
+  app.use('/api/chat', chatRoutes);
+  app.use('/api/notifications', notificationRoutes);
+  app.use('/api/clipboard', clipboardRoutes);
+  app.use('/api/reminders', reminderRoutes);
+  app.use('/api/search', searchRoutes);
+  app.use('/api/images', imageRoutes);
+  app.use('/api/library', libraryRoutes);
+  app.use('/api/ssh', sshRoutes);
+  app.use('/api/uploads', uploadRoutes);
+  app.use('/api/tasks', taskRoutes);
+  app.use('/api/system', systemRoutes);
+  app.use('/api/admin', adminRoutes);
+  app.use('/i', publicImageRoutes);
+
+  // API 404 只拦 /api，后面的静态资源和 SPA 回退不受影响
+  app.use('/api', notFoundApi);
+
+  mountWeb(app);
+  app.use(errorHandler);
+
+  return app;
+}

@@ -1,0 +1,3473 @@
+<script setup lang="ts">
+import '@xterm/xterm/css/xterm.css';
+
+import { FitAddon } from '@xterm/addon-fit';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import { Terminal } from '@xterm/xterm';
+import { onKeyStroke, useDebounceFn, useElementSize, useResizeObserver } from '@vueuse/core';
+import IconArrowDown from '~icons/lucide/arrow-down';
+import IconArrowLeft from '~icons/lucide/arrow-left';
+import IconArrowRight from '~icons/lucide/arrow-right';
+import IconArrowUp from '~icons/lucide/arrow-up';
+import IconClipboardCopy from '~icons/lucide/clipboard-copy';
+import IconEllipsis from '~icons/lucide/ellipsis';
+import IconFolderOpen from '~icons/lucide/folder-open';
+import IconFolderPlus from '~icons/lucide/folder-plus';
+import IconHistory from '~icons/lucide/history';
+import IconMaximize2 from '~icons/lucide/maximize-2';
+import IconMinimize2 from '~icons/lucide/minimize-2';
+import IconPanelLeft from '~icons/lucide/panel-left';
+import IconPlus from '~icons/lucide/plus';
+import IconRefreshCw from '~icons/lucide/refresh-cw';
+import IconSend from '~icons/lucide/send';
+import IconServer from '~icons/lucide/server';
+import IconSearch from '~icons/lucide/search';
+import IconTerminal from '~icons/lucide/terminal';
+import IconX from '~icons/lucide/x';
+import CatEmpty from '@/components/CatEmpty.vue';
+import HighlightText from '@/components/HighlightText.vue';
+import SearchInput from '@/components/SearchInput.vue';
+import {
+  NButton,
+  NDropdown,
+  NForm,
+  NInput,
+  NRadioButton,
+  NRadioGroup,
+  NSelect,
+  useMessage,
+  type DropdownOption,
+} from 'naive-ui';
+import { useSafeDialog } from '@/composables/useSafeDialog';
+import { useDirtyForm } from '@/composables/useDirtyForm';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+
+import { sshApi, type SshHostInput } from '@/api/ssh';
+import ListSkeleton from '@/components/ListSkeleton.vue';
+import TopProgress from '@/components/TopProgress.vue';
+import FormActions from '@/components/ui/FormActions.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
+import FormField from '@/components/ui/FormField.vue';
+import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import { useSettingsStore } from '@/stores/settings';
+import { useRealtimeStore } from '@/stores/realtime';
+import type { SshExportConfig, SshGroup, SshHost } from '@/types/api';
+import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { APP_COMPACT_WIDTH } from '@/utils/layout';
+
+import QuickCommandsBar from './QuickCommandsBar.vue';
+import SshFileManager from './SshFileManager.vue';
+import SshGroupNodeItem from './SshGroupNodeItem.vue';
+import { buildSshTree, flattenSshGroups, ungroupedHosts, type SshGroupNode } from './tree';
+
+const message = useMessage();
+const dialog = useSafeDialog();
+const settings = useSettingsStore();
+const realtime = useRealtimeStore();
+
+/* ------------------------------- 主机树 ------------------------------- */
+
+const groups = ref<SshGroup[]>([]);
+const hosts = ref<SshHost[]>([]);
+const loading = ref(false);
+const initialLoading = computed(
+  () => loading.value && hosts.value.length === 0 && groups.value.length === 0,
+);
+const refreshing = computed(
+  () => loading.value && (hosts.value.length > 0 || groups.value.length > 0),
+);
+const expanded = reactive<Record<string, boolean>>({});
+
+const tree = computed(() => buildSshTree(groups.value, hosts.value));
+const loose = computed(() => ungroupedHosts(hosts.value));
+const hostSearch = ref('');
+const hostSearchDraft = ref('');
+
+function applyHostSearch(): void {
+  hostSearch.value = hostSearchDraft.value.trim();
+}
+
+function clearHostSearch(): void {
+  hostSearchDraft.value = '';
+  hostSearch.value = '';
+}
+
+const applyHostSearchDebounced = useDebounceFn(applyHostSearch, 220);
+
+watch(hostSearchDraft, () => applyHostSearchDebounced());
+
+function matchesHost(host: SshHost, keyword: string): boolean {
+  return (
+    host.title.toLowerCase().includes(keyword) ||
+    host.host.toLowerCase().includes(keyword) ||
+    host.username.toLowerCase().includes(keyword) ||
+    String(host.port).includes(keyword)
+  );
+}
+
+function filterTree(nodes: SshGroupNode[], keyword: string): SshGroupNode[] {
+  const result: SshGroupNode[] = [];
+  for (const node of nodes) {
+    if (node.name.toLowerCase().includes(keyword)) {
+      result.push(node);
+      continue;
+    }
+    const children = filterTree(node.children, keyword);
+    const hosts = node.hosts.filter((host) => matchesHost(host, keyword));
+    if (hosts.length > 0 || children.length > 0) {
+      result.push({ ...node, hosts, children });
+    }
+  }
+  return result;
+}
+
+const filteredTree = computed(() => {
+  const keyword = hostSearch.value.trim().toLowerCase();
+  return keyword ? filterTree(tree.value, keyword) : tree.value;
+});
+
+const filteredLoose = computed(() => {
+  const keyword = hostSearch.value.trim().toLowerCase();
+  return keyword ? loose.value.filter((host) => matchesHost(host, keyword)) : loose.value;
+});
+const groupOptions = computed(() =>
+  flattenSshGroups(tree.value).map((group) => ({
+    label: `${'　'.repeat(group.depth)}${group.name}`,
+    value: group.id,
+  })),
+);
+
+/* ----------------------------- 主机树选择 / 拖拽 ----------------------------- */
+
+type TreeItemKind = 'group' | 'host';
+
+interface FlatTreeItem {
+  kind: TreeItemKind;
+  id: string;
+}
+
+interface TreeDragPayload {
+  kind: TreeItemKind;
+  ids: string[];
+}
+
+interface TreeDropTarget {
+  kind: 'root' | 'group' | 'host';
+  id: string;
+  position: 'before' | 'after' | 'inside';
+  groupId?: string | null;
+  parentId?: string | null;
+}
+
+const treeRef = ref<HTMLElement>();
+const selectedHostIds = ref<Set<string>>(new Set());
+const selectedGroupIds = ref<Set<string>>(new Set());
+const treeAnchor = ref<FlatTreeItem | null>(null);
+const selecting = ref(false);
+const treeMoveTarget = ref('');
+const treeMoving = ref(false);
+const treeDrag = ref<TreeDragPayload | null>(null);
+const treeDropTarget = ref<TreeDropTarget | null>(null);
+
+const selectedTreeIds = computed(
+  () => new Set([...selectedHostIds.value, ...selectedGroupIds.value]),
+);
+const selectedTreeCount = computed(() => selectedHostIds.value.size + selectedGroupIds.value.size);
+const treeMoveOptions = computed(() => [{ label: '根目录', value: '' }, ...groupOptions.value]);
+const treeDropId = computed(() =>
+  treeDropTarget.value && treeDropTarget.value.kind !== 'root' ? treeDropTarget.value.id : null,
+);
+const treeDropPosition = computed(() => treeDropTarget.value?.position ?? null);
+const treeRootDrop = computed(() => treeDropTarget.value?.kind === 'root');
+
+function flattenVisibleTree(nodes: SshGroupNode[], out: FlatTreeItem[]): void {
+  for (const node of nodes) {
+    out.push({ kind: 'group', id: node.id });
+    if (!(expanded[node.id] ?? true)) continue;
+    for (const host of node.hosts) out.push({ kind: 'host', id: host.id });
+    flattenVisibleTree(node.children, out);
+  }
+}
+
+const visibleTreeItems = computed<FlatTreeItem[]>(() => {
+  const out: FlatTreeItem[] = [];
+  flattenVisibleTree(filteredTree.value, out);
+  for (const host of filteredLoose.value) out.push({ kind: 'host', id: host.id });
+  return out;
+});
+
+function clearTreeSelection(): void {
+  selectedHostIds.value = new Set();
+  selectedGroupIds.value = new Set();
+  treeAnchor.value = null;
+}
+
+function toggleSelectMode(): void {
+  selecting.value = !selecting.value;
+  if (!selecting.value) clearTreeSelection();
+}
+
+function exitSelectMode(): void {
+  if (!selecting.value) return;
+  clearTreeSelection();
+  selecting.value = false;
+}
+
+onKeyStroke('Escape', () => {
+  if (selecting.value) exitSelectMode();
+});
+
+function toggleTreeSelection(kind: TreeItemKind, id: string): void {
+  const target = kind === 'host' ? selectedHostIds : selectedGroupIds;
+  const next = new Set(target.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  target.value = next;
+  treeAnchor.value = { kind, id };
+}
+
+function replaceTreeSelection(items: FlatTreeItem[]): void {
+  const hosts = new Set<string>();
+  const groups = new Set<string>();
+  for (const item of items) {
+    if (item.kind === 'host') hosts.add(item.id);
+    else groups.add(item.id);
+  }
+  selectedHostIds.value = hosts;
+  selectedGroupIds.value = groups;
+}
+
+function onTreeSelect(kind: TreeItemKind, id: string, event: MouseEvent): void {
+  if (event.shiftKey) {
+    const items = visibleTreeItems.value;
+    const to = items.findIndex((item) => item.kind === kind && item.id === id);
+    if (to < 0) return;
+    const anchor = treeAnchor.value;
+    const from = anchor
+      ? items.findIndex((item) => item.kind === anchor.kind && item.id === anchor.id)
+      : -1;
+    if (from < 0) replaceTreeSelection([{ kind, id }]);
+    else {
+      const start = Math.min(from, to);
+      const end = Math.max(from, to);
+      replaceTreeSelection(items.slice(start, end + 1));
+    }
+    treeAnchor.value = { kind, id };
+    return;
+  }
+  toggleTreeSelection(kind, id);
+}
+
+async function moveSelectedTree(): Promise<void> {
+  const hostIds = [...selectedHostIds.value];
+  const groupIds = [...selectedGroupIds.value];
+  if (hostIds.length === 0 && groupIds.length === 0) return;
+  const target = treeMoveTarget.value || null;
+  if (target && selectedGroupIds.value.has(target)) {
+    message.warning('不能移动到选中的分组');
+    return;
+  }
+
+  treeMoving.value = true;
+  try {
+    if (hostIds.length > 0) await sshApi.positionHosts(hostIds, target, {});
+    if (groupIds.length > 0) await sshApi.positionGroups(groupIds, target, {});
+    await loadTree();
+    message.success('已移动');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    treeMoving.value = false;
+  }
+}
+
+function removeSelectedTree(): void {
+  const hostCount = selectedHostIds.value.size;
+  const groupCount = selectedGroupIds.value.size;
+  if (hostCount === 0 && groupCount === 0) return;
+  const hostIds = [...selectedHostIds.value];
+  const groupIds = [...selectedGroupIds.value];
+  dialog.warning({
+    title: '删除选中项',
+    content: `将删除 ${hostCount} 台主机、${groupCount} 个分组；分组内的主机会移到根目录。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        if (hostIds.length > 0) await sshApi.removeHosts(hostIds);
+        if (groupIds.length > 0) await sshApi.removeGroups(groupIds);
+        await loadTree();
+        message.success('已删除');
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function treeRowFromTarget(target: EventTarget | null): HTMLElement | null {
+  return target instanceof Element
+    ? (target.closest<HTMLElement>('[data-ssh-kind]') ?? null)
+    : null;
+}
+
+function onTreeDragStart(event: DragEvent): void {
+  const row = treeRowFromTarget(event.target);
+  if (!row) return;
+  const kind = row.dataset.sshKind as TreeItemKind | undefined;
+  const id = row.dataset.sshId;
+  if ((kind !== 'host' && kind !== 'group') || !id) return;
+
+  const selected = kind === 'host' ? selectedHostIds.value : selectedGroupIds.value;
+  const ids = selected.has(id) ? [...selected] : [id];
+  treeDrag.value = { kind, ids };
+  event.dataTransfer?.setData('application/x-haven-ssh', JSON.stringify({ kind, ids }));
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+}
+
+function onTreeDragOver(event: DragEvent): void {
+  const drag = treeDrag.value;
+  if (!drag) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+
+  const row = treeRowFromTarget(event.target);
+  if (!row) {
+    treeDropTarget.value = {
+      kind: 'root',
+      id: '',
+      position: 'inside',
+      groupId: null,
+      parentId: null,
+    };
+    return;
+  }
+
+  const kind = row.dataset.sshKind as TreeItemKind;
+  const id = row.dataset.sshId ?? '';
+  if (!id) return;
+  const rect = row.getBoundingClientRect();
+  const ratio = (event.clientY - rect.top) / Math.max(1, rect.height);
+
+  if (drag.kind === 'host') {
+    if (kind === 'group') {
+      const parentId = row.dataset.sshParentId || null;
+      if (ratio < 0.3) {
+        treeDropTarget.value = { kind: 'group', id, position: 'before', groupId: parentId };
+      } else if (ratio > 0.7) {
+        treeDropTarget.value = { kind: 'group', id, position: 'after', groupId: parentId };
+      } else {
+        treeDropTarget.value = { kind: 'group', id, position: 'inside', groupId: id };
+      }
+    } else {
+      const groupId = row.dataset.sshGroupId || null;
+      treeDropTarget.value = {
+        kind: 'host',
+        id,
+        position: ratio < 0.5 ? 'before' : 'after',
+        groupId,
+      };
+    }
+    return;
+  }
+
+  if (kind === 'group') {
+    const parentId = row.dataset.sshParentId || null;
+    if (ratio < 0.3) {
+      treeDropTarget.value = { kind: 'group', id, position: 'before', parentId };
+    } else if (ratio > 0.7) {
+      treeDropTarget.value = { kind: 'group', id, position: 'after', parentId };
+    } else {
+      treeDropTarget.value = { kind: 'group', id, position: 'inside', parentId: id };
+    }
+  } else {
+    const parentId = row.dataset.sshGroupId || null;
+    if (parentId) {
+      treeDropTarget.value = { kind: 'group', id: parentId, position: 'inside', parentId };
+    } else {
+      treeDropTarget.value = {
+        kind: 'root',
+        id: '',
+        position: 'inside',
+        parentId: null,
+      };
+    }
+  }
+}
+
+function resetTreeDrag(): void {
+  treeDrag.value = null;
+  treeDropTarget.value = null;
+}
+
+async function onTreeDrop(event: DragEvent): Promise<void> {
+  event.preventDefault();
+  const drag = treeDrag.value;
+  const drop = treeDropTarget.value;
+  if (!drag || !drop) {
+    resetTreeDrag();
+    return;
+  }
+
+  const anchor =
+    (drop.position === 'before' || drop.position === 'after') && !drag.ids.includes(drop.id)
+      ? drop.id
+      : null;
+  try {
+    if (drag.kind === 'host') {
+      await sshApi.positionHosts(drag.ids, drop.kind === 'root' ? null : (drop.groupId ?? null), {
+        beforeId: drop.position === 'before' ? anchor : null,
+        afterId: drop.position === 'after' ? anchor : null,
+      });
+    } else {
+      await sshApi.positionGroups(drag.ids, drop.kind === 'root' ? null : (drop.parentId ?? null), {
+        beforeId: drop.position === 'before' ? anchor : null,
+        afterId: drop.position === 'after' ? anchor : null,
+      });
+    }
+    await loadTree();
+    clearTreeSelection();
+    message.success('已移动');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    resetTreeDrag();
+  }
+}
+
+async function loadTree(): Promise<void> {
+  loading.value = true;
+  try {
+    const result = await sshApi.tree();
+    groups.value = result.groups;
+    hosts.value = result.hosts;
+    clearTreeSelection();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function loadHistory(): Promise<void> {
+  try {
+    history.value = await sshApi.history();
+  } catch {
+    // 历史命令失败不影响终端
+  }
+}
+
+onMounted(async () => {
+  document.addEventListener('pointerdown', onDocumentPointerDown);
+  await Promise.all([loadTree(), loadHistory()]);
+});
+
+function toggleGroup(id: string, open: boolean): void {
+  expanded[id] = open;
+}
+
+function onLooseHostClick(event: MouseEvent, host: SshHost): void {
+  if (!selecting.value) {
+    openHost(host);
+    return;
+  }
+  event.preventDefault();
+  onTreeSelect('host', host.id, event);
+}
+
+function onLooseHostCheck(event: MouseEvent, host: SshHost): void {
+  event.stopPropagation();
+  onTreeSelect('host', host.id, event);
+}
+
+function onLooseHostMenu(key: string, host: SshHost): void {
+  if (key === 'edit') startEditHost(host);
+  else if (key === 'delete') removeHost(host);
+}
+
+function onTreeDragLeave(event: DragEvent): void {
+  const related = event.relatedTarget;
+  if (related instanceof Node && treeRef.value?.contains(related)) return;
+  treeDropTarget.value = null;
+}
+
+/* ------------------------------ 主机表单 ------------------------------ */
+
+const hostModal = ref(false);
+const editingHost = ref<SshHost | null>(null);
+const savingHost = ref(false);
+const testingHost = ref(false);
+
+const hostForm = reactive({
+  title: '',
+  groupId: null as string | null,
+  host: '',
+  port: '22',
+  username: '',
+  authType: 'password' as 'password' | 'key',
+  password: '',
+  privateKey: '',
+  passphrase: '',
+});
+
+const hostGuard = useDirtyForm(
+  () => [
+    hostForm.title,
+    hostForm.groupId,
+    hostForm.host,
+    hostForm.port,
+    hostForm.username,
+    hostForm.authType,
+    hostForm.password,
+    hostForm.privateKey,
+    hostForm.passphrase,
+  ],
+  () => {
+    hostModal.value = false;
+  },
+  '主机信息已经修改，关闭后不会保留。',
+);
+const { closeNow: closeHostNow, confirmMaskClose: confirmHostMask } = hostGuard;
+
+function startAddHost(groupId: string | null): void {
+  editingHost.value = null;
+  Object.assign(hostForm, {
+    title: '',
+    groupId,
+    host: '',
+    port: '22',
+    username: '',
+    authType: 'password',
+    password: '',
+    privateKey: '',
+    passphrase: '',
+  });
+  hostModal.value = true;
+  hostGuard.markClean();
+}
+
+function startEditHost(host: SshHost): void {
+  editingHost.value = host;
+  Object.assign(hostForm, {
+    title: host.title,
+    groupId: host.groupId,
+    host: host.host,
+    port: String(host.port),
+    username: host.username,
+    authType: host.authType,
+    password: '',
+    privateKey: '',
+    passphrase: '',
+  });
+  hostModal.value = true;
+  hostGuard.markClean();
+}
+
+/** 组装接口参数：编辑时留空的密码/私钥表示「不改动」 */
+function hostPayload(): SshHostInput {
+  const base: SshHostInput = {
+    title: hostForm.title.trim(),
+    host: hostForm.host.trim(),
+    port: Number(hostForm.port) || 22,
+    username: hostForm.username.trim(),
+    authType: hostForm.authType,
+    groupId: hostForm.groupId,
+  };
+
+  if (hostForm.authType === 'password' && hostForm.password) {
+    base.password = hostForm.password;
+  }
+  if (hostForm.authType === 'key' && hostForm.privateKey) {
+    base.privateKey = hostForm.privateKey;
+    base.passphrase = hostForm.passphrase;
+  }
+  return base;
+}
+
+async function saveHost(): Promise<void> {
+  if (!hostForm.title.trim()) {
+    message.warning('请输入名称');
+    return;
+  }
+  if (!hostForm.host.trim()) {
+    message.warning('请输入主机地址');
+    return;
+  }
+  if (!hostForm.username.trim()) {
+    message.warning('请输入用户名');
+    return;
+  }
+
+  savingHost.value = true;
+  try {
+    if (editingHost.value) {
+      const patch: Partial<SshHostInput> = {
+        title: hostForm.title.trim(),
+        host: hostForm.host.trim(),
+        port: Number(hostForm.port) || 22,
+        username: hostForm.username.trim(),
+        groupId: hostForm.groupId,
+      };
+      // 只有用户显式改了认证方式或重填了凭据时才更新 secret
+      if (hostForm.authType !== editingHost.value.authType) {
+        patch.authType = hostForm.authType;
+      }
+      if (hostForm.authType === 'password' && hostForm.password) {
+        patch.authType = hostForm.authType;
+        patch.password = hostForm.password;
+      }
+      if (hostForm.authType === 'key' && hostForm.privateKey) {
+        patch.authType = hostForm.authType;
+        patch.privateKey = hostForm.privateKey;
+        patch.passphrase = hostForm.passphrase;
+      }
+
+      await sshApi.updateHost(editingHost.value.id, patch);
+      message.success('已保存');
+    } else {
+      if (hostForm.authType === 'password' && !hostForm.password) {
+        message.warning('请输入密码');
+        return;
+      }
+      if (hostForm.authType === 'key' && !hostForm.privateKey) {
+        message.warning('请粘贴私钥');
+        return;
+      }
+      await sshApi.createHost(hostPayload());
+      message.success('已添加');
+    }
+
+    closeHostNow();
+    await loadTree();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingHost.value = false;
+  }
+}
+
+async function testHost(): Promise<void> {
+  if (!hostForm.host.trim() || !hostForm.username.trim()) {
+    message.warning('先填写主机和用户名');
+    return;
+  }
+
+  testingHost.value = true;
+  try {
+    const result =
+      editingHost.value && !hostForm.password && !hostForm.privateKey
+        ? await sshApi.testHost(editingHost.value.id)
+        : await sshApi.testInput(hostPayload());
+    message.success(result.message);
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    testingHost.value = false;
+  }
+}
+
+function removeHost(host: SshHost): void {
+  dialog.warning({
+    title: '删除主机',
+    content: `「${host.title}」的配置会被删除。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await sshApi.removeHost(host.id);
+        closeTabByHost(host.id);
+        await loadTree();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+/* ------------------------------ 分组表单 ------------------------------ */
+
+const groupModal = ref(false);
+const editingGroup = ref<{ id: string; name: string } | null>(null);
+const groupForm = reactive({ name: '', parentId: null as string | null });
+
+const groupGuard = useDirtyForm(
+  () => [groupForm.name, groupForm.parentId],
+  () => {
+    groupModal.value = false;
+  },
+  '分组信息已经修改，关闭后不会保留。',
+);
+const { closeNow: closeSshGroupNow, confirmMaskClose: confirmSshGroupMask } = groupGuard;
+
+function startAddGroup(parentId: string | null): void {
+  editingGroup.value = null;
+  groupForm.name = '';
+  groupForm.parentId = parentId;
+  groupModal.value = true;
+  groupGuard.markClean();
+}
+
+function startRenameGroup(id: string, name: string): void {
+  editingGroup.value = { id, name };
+  groupForm.name = name;
+  groupForm.parentId = null;
+  groupModal.value = true;
+  groupGuard.markClean();
+}
+
+async function saveGroup(): Promise<void> {
+  const name = groupForm.name.trim();
+  if (!name) {
+    message.warning('请输入分组名称');
+    return;
+  }
+
+  try {
+    if (editingGroup.value) {
+      await sshApi.updateGroup(editingGroup.value.id, { name });
+    } else {
+      await sshApi.createGroup(name, groupForm.parentId);
+    }
+    closeSshGroupNow();
+    await loadTree();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function removeGroup(id: string): void {
+  dialog.warning({
+    title: '删除分组',
+    content: '子分组会一并删除，分组里的主机会移动到「未分组」。',
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await sshApi.removeGroup(id);
+        await loadTree();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+/* ------------------------------- 终端 ------------------------------- */
+
+type TabStatus = 'connecting' | 'open' | 'closed' | 'error';
+
+interface TerminalTab {
+  id: string;
+  title: string;
+  host: SshHost;
+  status: TabStatus;
+  error?: string;
+}
+
+interface Session {
+  tab: TerminalTab;
+  term: Terminal;
+  fit: FitAddon;
+  ws: WebSocket;
+  observer: ResizeObserver;
+  cleanupTouch: () => void;
+  cleanupKeys: () => void;
+  sendResize: (force?: boolean) => void;
+  lastCols: number;
+  lastRows: number;
+}
+
+const tabs = ref<TerminalTab[]>([]);
+const activeId = ref('');
+const sessions = new Map<string, Session>();
+const termEls = new Map<string, HTMLElement>();
+
+const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null);
+
+const MAX_TERMINAL_TABS = 20;
+const SSH_HOST_LIMIT = 1_000;
+const SSH_GROUP_LIMIT = 200;
+const tabsScroller = ref<HTMLElement>();
+const tabMetrics = ref<Array<{ id: string; width: number }>>([]);
+const visibleTabIds = ref<string[]>([]);
+const tabMenu = reactive({ show: false, x: 0, y: 0, tabId: '' });
+let tabPressTimer: number | null = null;
+let tabPressStartX = 0;
+let tabPressStartY = 0;
+let suppressTabClick = false;
+
+const hiddenTabs = computed(() =>
+  tabs.value.filter((tab) => !visibleTabIds.value.includes(tab.id)),
+);
+
+const overflowMenuOptions = computed<DropdownOption[]>(() => {
+  const options: DropdownOption[] = hiddenTabs.value.map((tab) => ({
+    label: tab.title,
+    key: `tab:${tab.id}`,
+  }));
+  if (options.length > 0) options.push(dividerOption('divider-tabs'));
+  options.push(
+    {
+      label: '关闭左侧标签页',
+      key: 'close-left',
+      disabled: !hasLeftTabs(activeId.value),
+    },
+    {
+      label: '关闭右侧标签页',
+      key: 'close-right',
+      disabled: !hasRightTabs(activeId.value),
+    },
+    dividerOption('divider-close'),
+    dangerOption('关闭所有标签页', 'close-all'),
+  );
+  return options;
+});
+
+const looseHostMenuOptions: DropdownOption[] = [
+  { label: '编辑', key: 'edit' },
+  dividerOption('divider-edit'),
+  dangerOption('删除主机', 'delete'),
+];
+
+const configMenuOptions: DropdownOption[] = [
+  { label: '导出主机配置', key: 'export-hosts' },
+  { label: '导出快捷命令', key: 'export-quick' },
+  dividerOption('divider-config'),
+  { label: '导入主机配置', key: 'import-hosts' },
+  { label: '导入快捷命令', key: 'import-quick' },
+];
+
+const importInput = ref<HTMLInputElement>();
+const importScope = ref<'hosts' | 'quick'>('hosts');
+const quickRefreshKey = ref(0);
+const quickCommandsRef = ref<InstanceType<typeof QuickCommandsBar> | null>(null);
+
+const refreshSshHosts = useDebounceFn(() => {
+  void loadTree();
+}, 150);
+
+const refreshSshQuick = useDebounceFn(() => {
+  void quickCommandsRef.value?.reload();
+}, 150);
+
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (!event || event.topic !== 'ssh') return;
+    const data = event.data as { type?: string } | null;
+    if (data?.type === 'hosts') refreshSshHosts();
+    else if (data?.type === 'quick') refreshSshQuick();
+  },
+);
+
+let sshRealtimeHadOpened = realtime.status === 'open';
+watch(
+  () => realtime.status,
+  (status) => {
+    if (status !== 'open') return;
+    if (sshRealtimeHadOpened) {
+      void loadTree();
+      void quickCommandsRef.value?.reload();
+    }
+    sshRealtimeHadOpened = true;
+  },
+);
+
+function onConfigMenu(key: string): void {
+  if (key === 'export-hosts') exportConfig('hosts');
+  else if (key === 'export-quick') exportConfig('quick');
+  else if (key === 'import-hosts') chooseImport('hosts');
+  else if (key === 'import-quick') chooseImport('quick');
+}
+
+function chooseImport(scope: 'hosts' | 'quick'): void {
+  importScope.value = scope;
+  if (importInput.value) {
+    importInput.value.value = '';
+    importInput.value.click();
+  }
+}
+
+function downloadJson(filename: string, value: unknown): void {
+  const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function exportConfig(scope: 'hosts' | 'quick'): void {
+  const download = async (): Promise<void> => {
+    try {
+      const data = await sshApi.exportConfig(scope);
+      downloadJson(`haven-ssh-${scope}-${new Date().toISOString().slice(0, 10)}.json`, data);
+      message.success(scope === 'hosts' ? '主机配置已导出' : '快捷命令配置已导出');
+    } catch (error) {
+      message.error((error as Error).message);
+    }
+  };
+
+  if (scope === 'hosts') {
+    dialog.warning({
+      title: '导出主机配置',
+      content: '导出的 JSON 文件会包含主机密码、私钥等明文凭据，请妥善保管，不要上传到公开位置。',
+      positiveText: '仍然导出',
+      negativeText: '取消',
+      onPositiveClick: download,
+    });
+    return;
+  }
+
+  void download();
+}
+
+async function onImportConfigChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  const scope = importScope.value;
+  let data: SshExportConfig;
+  try {
+    const parsed = JSON.parse(await file.text()) as SshExportConfig;
+    if (parsed.format !== 'haven-ssh' || parsed.version !== 1) {
+      throw new Error('不是有效的 Haven SSH 配置文件');
+    }
+    if (scope === 'hosts' && !parsed.hosts) {
+      throw new Error('这个文件里没有主机配置');
+    }
+    if (scope === 'quick' && !parsed.quickCommands) {
+      throw new Error('这个文件里没有快捷命令配置');
+    }
+    data = parsed;
+  } catch (error) {
+    message.error((error as Error).message);
+    return;
+  }
+
+  const hosts = scope === 'hosts' ? (data.hosts?.items ?? []) : [];
+  const groups = scope === 'hosts' ? (data.hosts?.groups?.length ?? 0) : 0;
+  const quickGroups = scope === 'quick' ? (data.quickCommands?.groups ?? []) : [];
+  const commands = quickGroups.reduce((sum, group) => sum + (group.commands?.length ?? 0), 0);
+  const missingSecrets = hosts.filter((host) =>
+    host.authType === 'password' ? !host.password : !host.privateKey,
+  ).length;
+
+  const content =
+    scope === 'hosts'
+      ? `将导入 ${groups} 个主机分组、${hosts.length} 台主机。${
+          missingSecrets > 0 ? `其中 ${missingSecrets} 台主机没有凭据，会被跳过。` : ''
+        }`
+      : `将导入 ${commands} 条快捷命令。`;
+
+  dialog.info({
+    title: scope === 'hosts' ? '导入主机配置' : '导入快捷命令配置',
+    content,
+    positiveText: '开始导入',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      const payload: SshExportConfig = {
+        format: 'haven-ssh',
+        version: 1,
+        exportedAt: data.exportedAt,
+        ...(scope === 'hosts' ? { hosts: data.hosts! } : { quickCommands: data.quickCommands! }),
+      };
+      try {
+        const result = await sshApi.importConfig(payload);
+        await loadTree();
+        quickRefreshKey.value += 1;
+        message.success(
+          scope === 'hosts'
+            ? `导入完成：新增主机 ${result.hostsImported} 台，跳过 ${result.hostsSkipped} 台`
+            : `导入完成：新增命令 ${result.commandsImported} 条，跳过 ${result.commandsSkipped} 条`,
+        );
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function measureTabs(): void {
+  const el = tabsScroller.value;
+  if (!el) return;
+  const metrics = [...el.querySelectorAll<HTMLElement>('.tab')]
+    .map((node) => ({ id: node.dataset.tabId ?? '', width: node.getBoundingClientRect().width }))
+    .filter((item) => item.id && item.width > 0);
+  tabMetrics.value = metrics;
+  updateVisibleTabs(el.clientWidth);
+}
+
+function updateVisibleTabs(containerWidth?: number): void {
+  const el = tabsScroller.value;
+  const width = containerWidth ?? el?.clientWidth ?? 0;
+  if (!el || width <= 0 || tabs.value.length === 0) {
+    visibleTabIds.value = tabs.value.map((tab) => tab.id);
+    return;
+  }
+
+  const gap = Number.parseFloat(getComputedStyle(el).columnGap || '0') || 0;
+  const rootFont = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const moreNode = el.querySelector<HTMLElement>('.tabs-more');
+  const moreWidth = moreNode?.getBoundingClientRect().width ?? rootFont * 1.75;
+  const moreMargin = moreNode
+    ? Number.parseFloat(getComputedStyle(moreNode).marginLeft || '0') || 0
+    : rootFont * 0.25;
+  const moreReserve = moreWidth + moreMargin + gap;
+  const metrics = tabMetrics.value;
+  const total = metrics.reduce((sum, item, index) => sum + item.width + (index > 0 ? gap : 0), 0);
+
+  let maxVisible = metrics.length;
+  if (total > width) {
+    const available = Math.max(0, width - moreReserve);
+    let used = 0;
+    let count = 0;
+    for (const item of metrics) {
+      const next = used + item.width + (count > 0 ? gap : 0);
+      if (next > available + 1) break;
+      used = next;
+      count += 1;
+    }
+    maxVisible = Math.max(1, count);
+  }
+
+  const activeIndex = tabs.value.findIndex((tab) => tab.id === activeId.value);
+  if (maxVisible >= tabs.value.length) {
+    visibleTabIds.value = tabs.value.map((tab) => tab.id);
+    return;
+  }
+
+  if (activeIndex >= maxVisible) {
+    visibleTabIds.value = [
+      ...tabs.value.slice(0, Math.max(0, maxVisible - 1)).map((tab) => tab.id),
+      tabs.value[activeIndex]!.id,
+    ];
+    return;
+  }
+
+  visibleTabIds.value = tabs.value.slice(0, maxVisible).map((tab) => tab.id);
+}
+
+useResizeObserver(tabsScroller, () => measureTabs());
+
+watch(
+  () => tabs.value.length,
+  () => void nextTick(measureTabs),
+);
+
+watch(activeId, () => updateVisibleTabs());
+
+function onOverflowTabSelect(key: string | number): void {
+  const value = String(key);
+  if (value === 'close-left') {
+    closeTabsForAction('left', activeId.value);
+    return;
+  }
+  if (value === 'close-right') {
+    closeTabsForAction('right', activeId.value);
+    return;
+  }
+  if (value === 'close-all') {
+    closeTabsForAction('all', activeId.value);
+    return;
+  }
+  if (value.startsWith('tab:')) activate(value.slice(4));
+}
+
+function hasLeftTabs(id: string): boolean {
+  return tabs.value.findIndex((tab) => tab.id === id) > 0;
+}
+
+function hasRightTabs(id: string): boolean {
+  const index = tabs.value.findIndex((tab) => tab.id === id);
+  return index >= 0 && index < tabs.value.length - 1;
+}
+
+function hasOtherTabs(id: string): boolean {
+  return tabs.value.some((tab) => tab.id !== id);
+}
+
+function openTabMenuAt(x: number, y: number, id: string): void {
+  tabMenu.tabId = id;
+  tabMenu.x = Math.max(4, Math.min(x, window.innerWidth - 180));
+  tabMenu.y = Math.max(4, Math.min(y, window.innerHeight - 200));
+  tabMenu.show = true;
+}
+
+function openTabMenu(event: MouseEvent, id: string): void {
+  event.preventDefault();
+  event.stopPropagation();
+  openTabMenuAt(event.clientX, event.clientY, id);
+}
+
+function closeTabMenu(): void {
+  tabMenu.show = false;
+  tabMenu.tabId = '';
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!tabMenu.show) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest('.tab-menu')) return;
+  closeTabMenu();
+}
+
+function clearTabPressTimer(): void {
+  if (tabPressTimer !== null) {
+    window.clearTimeout(tabPressTimer);
+    tabPressTimer = null;
+  }
+}
+
+function onTabPointerDown(event: PointerEvent, id: string): void {
+  if (event.pointerType === 'mouse') return;
+  clearTabPressTimer();
+  tabPressStartX = event.clientX;
+  tabPressStartY = event.clientY;
+  tabPressTimer = window.setTimeout(() => {
+    tabPressTimer = null;
+    suppressTabClick = true;
+    openTabMenuAt(tabPressStartX, tabPressStartY, id);
+  }, 450);
+}
+
+function onTabPointerMove(event: PointerEvent): void {
+  if (tabPressTimer === null) return;
+  if (Math.hypot(event.clientX - tabPressStartX, event.clientY - tabPressStartY) > 8) {
+    clearTabPressTimer();
+  }
+}
+
+function onTabClick(id: string): void {
+  if (suppressTabClick) {
+    suppressTabClick = false;
+    return;
+  }
+  activate(id);
+}
+
+function closeTabsByIds(ids: string[]): void {
+  const set = new Set(ids);
+  if (set.size === 0) return;
+  const index = tabs.value.findIndex((tab) => set.has(tab.id));
+  for (const id of set) destroy(id);
+  const next = tabs.value.filter((tab) => !set.has(tab.id));
+  tabs.value = next;
+  if (set.has(activeId.value) || !next.some((tab) => tab.id === activeId.value)) {
+    const neighbour = next[Math.min(Math.max(index, 0), next.length - 1)];
+    activeId.value = neighbour?.id ?? '';
+    if (neighbour) activate(neighbour.id);
+  }
+}
+
+type TabCloseAction = 'current' | 'left' | 'right' | 'others' | 'all';
+
+function closeTabsForAction(action: TabCloseAction, id: string): void {
+  const index = tabs.value.findIndex((tab) => tab.id === id);
+  if (index < 0) return;
+
+  if (action === 'current') {
+    closeTabsByIds([id]);
+    return;
+  }
+  if (action === 'left') {
+    closeTabsByIds(tabs.value.slice(0, index).map((tab) => tab.id));
+    return;
+  }
+  if (action === 'right') {
+    closeTabsByIds(tabs.value.slice(index + 1).map((tab) => tab.id));
+    return;
+  }
+  if (action === 'others') {
+    closeTabsByIds(tabs.value.filter((tab) => tab.id !== id).map((tab) => tab.id));
+    return;
+  }
+
+  dialog.warning({
+    title: '关闭全部标签页',
+    content: `确定关闭 ${tabs.value.length} 个终端标签页吗？`,
+    positiveText: '全部关闭',
+    negativeText: '取消',
+    onPositiveClick: () => {
+      closeTabsByIds(tabs.value.map((tab) => tab.id));
+    },
+  });
+}
+
+function runTabMenuAction(action: TabCloseAction): void {
+  const id = tabMenu.tabId;
+  closeTabMenu();
+  closeTabsForAction(action, id);
+}
+
+const root = ref<HTMLElement>();
+const { width, height } = useElementSize(root);
+const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
+const treeOpen = ref(false);
+
+const command = ref('');
+const history = ref<string[]>([]);
+const historyIndex = ref(-1);
+const ctrlActive = ref(false);
+const altActive = ref(false);
+const fileManagerOpen = ref(false);
+const fullWidth = ref(false);
+const fullHeight = ref(false);
+const savedQuickPercent = Number(localStorage.getItem('haven:ssh-quick-percent') ?? 35);
+const quickPercent = ref(
+  Number.isFinite(savedQuickPercent) ? Math.min(70, Math.max(15, savedQuickPercent)) : 35,
+);
+const workspaceRef = ref<HTMLElement>();
+const logOpen = ref(false);
+const logText = ref('');
+
+let tabSeq = 0;
+
+function setTermEl(id: string, el: Element | null): void {
+  if (el instanceof HTMLElement) termEls.set(id, el);
+  else termEls.delete(id);
+}
+
+function readVar(name: string, fallback: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+/** xterm 不认 CSS 变量，spawn 时读取一次当前主题色 */
+function terminalTheme() {
+  return {
+    background: readVar('--h-surface', '#0a101c'),
+    foreground: readVar('--h-text', '#e2e8f0'),
+    cursor: readVar('--h-primary', '#22d3ee'),
+    cursorAccent: readVar('--h-surface', '#0a101c'),
+    selectionBackground: readVar('--selection-bg', 'rgba(99, 102, 241, 0.35)'),
+    selectionForeground: readVar('--selection-fg', '#e2e8f0'),
+    black: '#0b1220',
+    red: '#f87171',
+    green: '#34d399',
+    yellow: '#fbbf24',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+    cyan: '#22d3ee',
+    white: '#e2e8f0',
+    brightBlack: '#64748b',
+    brightRed: '#fca5a5',
+    brightGreen: '#6ee7b7',
+    brightYellow: '#fcd34d',
+    brightBlue: '#93c5fd',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: '#f8fafc',
+  };
+}
+
+/** 终端字号跟随全局主题字号缩放（默认 16px 根字号下为 13px） */
+function terminalFontSize(): number {
+  const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  return Math.round(root * 0.8125);
+}
+
+/** xterm 默认不处理移动端滑动，这里把手指位移换算成 scrollLines，并补上惯性 */
+function attachTerminalTouch(el: HTMLElement, term: Terminal): () => void {
+  const MOVE_THRESHOLD = 6;
+  let moved = false;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let lastMoveTime = 0;
+  let velocity = 0;
+  let scrollAcc = 0;
+  let scrollCellH = 20;
+  let momentumId = 0;
+
+  function screenRect(): DOMRect | null {
+    const screen = el.querySelector('.xterm-screen');
+    return screen ? screen.getBoundingClientRect() : null;
+  }
+
+  function cellHeight(): number {
+    const rect = screenRect();
+    if (rect && term.rows) return rect.height / term.rows;
+    return (term.options.fontSize || 13) * 1.2;
+  }
+
+  function scrollByPixels(dy: number): void {
+    scrollAcc += dy;
+    const lines = Math.trunc(scrollAcc / scrollCellH);
+    if (lines) {
+      term.scrollLines(-lines);
+      scrollAcc -= lines * scrollCellH;
+    }
+  }
+
+  function stopMomentum(): void {
+    if (momentumId) cancelAnimationFrame(momentumId);
+    momentumId = 0;
+  }
+
+  function startMomentum(v: number): void {
+    if (Math.abs(v) < 0.05) return;
+    stopMomentum();
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(now - last, 50);
+      last = now;
+      scrollByPixels(v * dt);
+      v *= Math.exp(-0.004 * dt);
+      const buffer = term.buffer.active;
+      const atTop = buffer.viewportY <= 0;
+      const atBottom = buffer.viewportY >= buffer.baseY;
+      if (Math.abs(v) > 0.01 && !(atTop && v > 0) && !(atBottom && v < 0)) {
+        momentumId = requestAnimationFrame(step);
+      } else {
+        momentumId = 0;
+      }
+    };
+    momentumId = requestAnimationFrame(step);
+  }
+
+  function onTouchStart(event: TouchEvent): void {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    stopMomentum();
+    scrollAcc = 0;
+    velocity = 0;
+    scrollCellH = cellHeight();
+    moved = false;
+    startX = touch.clientX;
+    startY = touch.clientY;
+    lastY = touch.clientY;
+    lastMoveTime = performance.now();
+  }
+
+  function onTouchMove(event: TouchEvent): void {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+
+    if (
+      Math.abs(touch.clientY - startY) > MOVE_THRESHOLD ||
+      Math.abs(touch.clientX - startX) > MOVE_THRESHOLD
+    ) {
+      moved = true;
+    }
+    if (!moved) {
+      lastY = touch.clientY;
+      return;
+    }
+
+    event.preventDefault();
+    const dy = touch.clientY - lastY;
+    lastY = touch.clientY;
+    const now = performance.now();
+    const dt = now - lastMoveTime;
+    if (dt > 0) velocity = velocity * 0.5 + (dy / dt) * 0.5;
+    lastMoveTime = now;
+    scrollByPixels(dy);
+  }
+
+  function onTouchEnd(event: TouchEvent): void {
+    if (moved) {
+      if (event.cancelable) event.preventDefault();
+      startMomentum(performance.now() - lastMoveTime > 100 ? 0 : velocity);
+    }
+    moved = false;
+  }
+
+  el.addEventListener('touchstart', onTouchStart, { passive: false });
+  el.addEventListener('touchmove', onTouchMove, { passive: false });
+  el.addEventListener('touchend', onTouchEnd, { passive: false });
+  el.addEventListener('touchcancel', stopMomentum);
+
+  return () => {
+    stopMomentum();
+    el.removeEventListener('touchstart', onTouchStart);
+    el.removeEventListener('touchmove', onTouchMove);
+    el.removeEventListener('touchend', onTouchEnd);
+    el.removeEventListener('touchcancel', stopMomentum);
+  };
+}
+
+async function copyTerminalSelection(term: Terminal): Promise<void> {
+  const text = term.getSelection();
+  if (!text) {
+    message.info('请先选中要复制的终端文本');
+    return;
+  }
+
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(text);
+    message.success('已复制选中的内容');
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      document.execCommand('copy');
+      message.success('已复制选中的内容');
+    } catch {
+      message.error('复制失败，请手动选择文本');
+    } finally {
+      textarea.remove();
+    }
+  }
+}
+
+function attachTerminalKeys(el: HTMLElement, term: Terminal): () => void {
+  const handler = (event: KeyboardEvent) => {
+    if (
+      event.type === 'keydown' &&
+      (event.ctrlKey || event.metaKey) &&
+      event.shiftKey &&
+      (event.key.toLowerCase() === 'c' || event.code === 'KeyC')
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      void copyTerminalSelection(term);
+    }
+  };
+  el.addEventListener('keydown', handler, true);
+  return () => el.removeEventListener('keydown', handler, true);
+}
+
+function openHost(host: SshHost): void {
+  treeOpen.value = false;
+  clearTreeSelection();
+
+  const existing = tabs.value.find((tab) => tab.host.id === host.id);
+  if (existing) {
+    activate(existing.id);
+    return;
+  }
+
+  if (tabs.value.length >= MAX_TERMINAL_TABS) {
+    message.warning(`最多同时打开 ${MAX_TERMINAL_TABS} 个终端`);
+    return;
+  }
+
+  const tab: TerminalTab = {
+    id: `${host.id}-${++tabSeq}`,
+    title: host.title,
+    host,
+    status: 'connecting',
+  };
+  tabs.value = [...tabs.value, tab];
+  activeId.value = tab.id;
+
+  void nextTick(() => spawn(tab));
+}
+
+function spawn(source: TerminalTab): void {
+  // 必须拿 ref 数组里的响应式代理：直接改创建时的原始对象不会触发视图更新
+  const tab = tabs.value.find((item) => item.id === source.id) ?? source;
+  const el = termEls.get(tab.id);
+  if (!el) return;
+
+  const term = new Terminal({
+    cursorBlink: true,
+    fontSize: terminalFontSize(),
+    lineHeight: 1.2,
+    fontFamily: "'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace",
+    scrollback: 5000,
+    theme: terminalTheme(),
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon());
+  term.open(el);
+  const cleanupKeys = attachTerminalKeys(el, term);
+
+  try {
+    fit.fit();
+  } catch {
+    // 容器还没尺寸时忽略，ResizeObserver 会再触发
+  }
+
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(
+    `${protocol}//${location.host}/ws/terminal?hostId=${encodeURIComponent(tab.host.id)}`,
+  );
+
+  const cleanupTouch = attachTerminalTouch(el, term);
+
+  const session: Session = {
+    tab,
+    term,
+    fit,
+    ws,
+    cleanupTouch,
+    cleanupKeys,
+    sendResize: () => {},
+    lastCols: 0,
+    lastRows: 0,
+    observer: new ResizeObserver(() => {
+      if (el.clientWidth === 0 || el.clientHeight === 0) return;
+      if (tab.id !== activeId.value || resizingQuick) return;
+      scheduleRefit();
+    }),
+  };
+  session.observer.observe(el);
+  sessions.set(tab.id, session);
+
+  // 字体加载后单元格尺寸可能变化，再按最终字体度量校准一次
+  void document.fonts.ready.then(() => {
+    if (sessions.get(tab.id) === session) scheduleRefit(0);
+  });
+
+  const sendResize = (force = false) => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (!force && term.cols === session.lastCols && term.rows === session.lastRows) return;
+    session.lastCols = term.cols;
+    session.lastRows = term.rows;
+    ws.send(JSON.stringify({ t: 'resize', cols: term.cols, rows: term.rows }));
+  };
+
+  session.sendResize = sendResize;
+
+  term.onData((data) => handleTermInput(data, ws));
+
+  ws.onopen = () => {
+    sendResize(true);
+    term.focus();
+  };
+
+  ws.onmessage = (event) => {
+    let payload: { t?: string; data?: string; message?: string };
+    try {
+      payload = JSON.parse(String(event.data)) as typeof payload;
+    } catch {
+      return;
+    }
+
+    if (payload.t === 'data' && typeof payload.data === 'string') {
+      term.write(payload.data);
+    } else if (payload.t === 'ready') {
+      tab.status = 'open';
+      sendResize(true);
+    } else if (payload.t === 'error') {
+      tab.status = 'error';
+      tab.error = payload.message ?? '连接失败';
+      term.write(`\r\n\x1b[31m${payload.message ?? '连接失败'}\x1b[0m\r\n`);
+    } else if (payload.t === 'close') {
+      if (tab.status !== 'error') tab.status = 'closed';
+      term.write('\r\n\x1b[90m连接已断开\x1b[0m\r\n');
+    }
+  };
+
+  ws.onclose = () => {
+    if (tab.status === 'connecting') tab.status = 'error';
+    if (tab.status === 'open') tab.status = 'closed';
+  };
+
+  ws.onerror = () => {
+    if (tab.status !== 'error') {
+      tab.status = 'error';
+      tab.error = '终端连接失败';
+    }
+  };
+}
+
+function restart(tab: TerminalTab): void {
+  destroy(tab.id);
+  tab.status = 'connecting';
+  delete tab.error;
+  void nextTick(() => spawn(tab));
+}
+
+function destroy(id: string): void {
+  const session = sessions.get(id);
+  if (!session) return;
+  sessions.delete(id);
+  if (activeId.value === id) {
+    if (resizeSendTimer) {
+      clearTimeout(resizeSendTimer);
+      resizeSendTimer = null;
+    }
+  }
+
+  session.cleanupTouch();
+  session.cleanupKeys();
+  session.observer.disconnect();
+  try {
+    session.ws.close();
+  } catch {
+    // 忽略
+  }
+  session.term.dispose();
+}
+
+function activate(id: string): void {
+  activeId.value = id;
+  treeOpen.value = false;
+
+  const session = sessions.get(id);
+  if (session) {
+    void nextTick(() => {
+      try {
+        session.fit.fit();
+      } catch {
+        // 忽略
+      }
+      scheduleResizeSend(session);
+      session.term.focus();
+    });
+  }
+}
+
+function closeTab(id: string): void {
+  closeTabsByIds([id]);
+}
+
+function closeTabByHost(hostId: string): void {
+  closeTabsByIds(tabs.value.filter((tab) => tab.host.id === hostId).map((tab) => tab.id));
+}
+
+/* --------------------------- 命令输入 / 快捷键 --------------------------- */
+
+function currentSession(): Session | null {
+  return activeId.value ? (sessions.get(activeId.value) ?? null) : null;
+}
+
+let refitTimer: ReturnType<typeof setTimeout> | null = null;
+let resizeSendTimer: ReturnType<typeof setTimeout> | null = null;
+
+function fitActive(): void {
+  const session = currentSession();
+  if (!session) return;
+  try {
+    session.fit.fit();
+  } catch {
+    // 容器尺寸为 0 时忽略
+  }
+  session.sendResize();
+}
+
+function scheduleResizeSend(session: Session, delay = 1000): void {
+  if (resizeSendTimer) clearTimeout(resizeSendTimer);
+  resizeSendTimer = setTimeout(() => {
+    resizeSendTimer = null;
+    if (sessions.get(activeId.value) === session) session.sendResize();
+  }, delay);
+}
+
+/** 窗口/终端容器变化时统一防抖 1 秒，等布局稳定后再重排并同步 PTY 尺寸 */
+function scheduleRefit(delay = 1000): void {
+  if (refitTimer) clearTimeout(refitTimer);
+  refitTimer = setTimeout(() => {
+    refitTimer = null;
+    fitActive();
+  }, delay);
+}
+
+function resetModifiers(): void {
+  ctrlActive.value = false;
+  altActive.value = false;
+}
+
+function sendToTerminal(text: string, enter = false): boolean {
+  const session = currentSession();
+  if (!session || session.ws.readyState !== WebSocket.OPEN || activeTab.value?.status !== 'open') {
+    message.warning('请先打开并连接到一台主机');
+    return false;
+  }
+  session.ws.send(JSON.stringify({ t: 'input', data: enter ? `${text}\r` : text }));
+  session.term.focus();
+  return true;
+}
+
+function runCommandLine(): void {
+  const value = command.value;
+  if (!sendToTerminal(value, true)) return;
+
+  command.value = '';
+  historyIndex.value = -1;
+  if (!value.trim()) return;
+
+  void sshApi
+    .addHistory(value)
+    .then((items) => {
+      history.value = items;
+    })
+    .catch(() => undefined);
+}
+
+function handleCommandKey(event: KeyboardEvent): void {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    runCommandLine();
+    return;
+  }
+
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  if (history.value.length === 0) return;
+  event.preventDefault();
+
+  if (event.key === 'ArrowUp') {
+    historyIndex.value = Math.min(historyIndex.value + 1, history.value.length - 1);
+  } else {
+    historyIndex.value = Math.max(historyIndex.value - 1, -1);
+  }
+  command.value = historyIndex.value >= 0 ? (history.value[historyIndex.value] ?? '') : '';
+}
+
+const KEY_SEQUENCES: Record<string, string> = {
+  Escape: '\x1b',
+  Tab: '\t',
+  ArrowUp: '\x1b[A',
+  ArrowDown: '\x1b[B',
+  ArrowLeft: '\x1b[D',
+  ArrowRight: '\x1b[C',
+};
+
+function sendKey(key: string): void {
+  const sequence = KEY_SEQUENCES[key];
+  if (sequence) sendToTerminal(sequence, false);
+}
+
+const historyOptions = computed(() =>
+  history.value.map((value, index) => ({ label: value, key: String(index) })),
+);
+
+function selectHistory(key: string): void {
+  command.value = history.value[Number(key)] ?? '';
+}
+
+let repeatTimer: ReturnType<typeof setInterval> | null = null;
+
+function startRepeat(key: string): void {
+  stopRepeat();
+  sendKey(key);
+  repeatTimer = setInterval(() => sendKey(key), 80);
+}
+
+function stopRepeat(): void {
+  if (repeatTimer) clearInterval(repeatTimer);
+  repeatTimer = null;
+}
+
+function handleTermInput(data: string, ws: WebSocket): void {
+  let out = data;
+
+  if (ctrlActive.value && data.length === 1) {
+    out = String.fromCharCode(data.toUpperCase().charCodeAt(0) - 64);
+    resetModifiers();
+  } else if (altActive.value && data.length === 1) {
+    out = `\x1b${data}`;
+    resetModifiers();
+  }
+
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ t: 'input', data: out }));
+  }
+}
+
+function collectLog(): string {
+  const session = currentSession();
+  if (!session) return '';
+  const buffer = session.term.buffer.active;
+  let text = '';
+  for (let index = 0; index < buffer.length; index += 1) {
+    const line = buffer.getLine(index);
+    if (line) text += `${line.translateToString(true)}\n`;
+  }
+  return text;
+}
+
+function openLog(): void {
+  const text = collectLog();
+  if (!text) {
+    message.warning('没有可查看的终端内容');
+    return;
+  }
+  logText.value = text;
+  logOpen.value = true;
+}
+
+async function copyLogText(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(logText.value);
+    message.success('终端日志已复制');
+  } catch {
+    message.error('复制失败，请手动选择内容');
+  }
+}
+
+/* ------------------------------- 快捷高度 ------------------------------- */
+
+let resizeStartY = 0;
+let resizeStartPercent = 0;
+let resizingQuick = false;
+
+function startQuickResize(event: PointerEvent): void {
+  event.preventDefault();
+  const target = event.currentTarget as HTMLElement | null;
+  target?.setPointerCapture?.(event.pointerId);
+  resizeStartY = event.clientY;
+  resizeStartPercent = quickPercent.value;
+  resizingQuick = true;
+  window.addEventListener('pointermove', onQuickResize, { passive: false });
+  window.addEventListener('pointerup', stopQuickResize, { once: true });
+  window.addEventListener('pointercancel', stopQuickResize, { once: true });
+}
+
+function onQuickResize(event: PointerEvent): void {
+  event.preventDefault();
+  const workspaceHeight = workspaceRef.value?.clientHeight || 500;
+  const delta = ((resizeStartY - event.clientY) / workspaceHeight) * 100;
+  quickPercent.value = Math.max(15, Math.min(70, Math.round(resizeStartPercent + delta)));
+}
+
+function stopQuickResize(): void {
+  window.removeEventListener('pointermove', onQuickResize);
+  resizingQuick = false;
+  localStorage.setItem('haven:ssh-quick-percent', String(quickPercent.value));
+  requestAnimationFrame(() => scheduleRefit(0));
+}
+
+const STATUS_TEXT: Record<TabStatus, string> = {
+  connecting: '连接中…',
+  open: '已连接',
+  closed: '已断开',
+  error: '连接失败',
+};
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown);
+  window.removeEventListener('pointermove', onQuickResize);
+  clearTabPressTimer();
+  if (refitTimer) clearTimeout(refitTimer);
+  if (resizeSendTimer) clearTimeout(resizeSendTimer);
+  stopRepeat();
+  for (const id of [...sessions.keys()]) destroy(id);
+});
+
+// 主题或缩放改变时，重新渲染终端并同步尺寸
+watch(
+  () => [settings.isDark, settings.accent, settings.scale],
+  async () => {
+    await nextTick();
+    const theme = terminalTheme();
+    const fontSize = terminalFontSize();
+    for (const session of sessions.values()) {
+      session.term.options.theme = theme;
+      session.term.options.fontSize = fontSize;
+      session.term.refresh(0, session.term.rows - 1);
+    }
+    requestAnimationFrame(() => scheduleRefit(0));
+  },
+);
+
+// 容器尺寸、全宽/全高变化时，等调整结束再重新适配终端
+watch(
+  [height, fullWidth, fullHeight],
+  () => {
+    void nextTick(() => requestAnimationFrame(() => scheduleRefit(0)));
+  },
+  { immediate: true },
+);
+</script>
+
+<template>
+  <div
+    ref="root"
+    class="ssh-app"
+    :class="{ compact, 'full-width': fullWidth, 'full-height': fullHeight }"
+  >
+    <TopProgress :active="refreshing" />
+    <div v-if="treeOpen" class="backdrop" @click="treeOpen = false" />
+
+    <aside class="sidebar" :class="{ open: treeOpen }">
+      <div class="side-head">
+        <span class="side-title"><IconTerminal /> 终端</span>
+        <NDropdown trigger="click" size="small" :options="configMenuOptions" @select="onConfigMenu">
+          <NButton
+            class="h-icon-btn"
+            quaternary
+            size="small"
+            title="导入 / 导出配置"
+            aria-label="导入 / 导出配置"
+          >
+            <template #icon><IconEllipsis /></template>
+          </NButton>
+        </NDropdown>
+        <NButton
+          class="h-icon-btn"
+          quaternary
+          size="small"
+          title="新建分组"
+          aria-label="新建分组"
+          @click="startAddGroup(null)"
+        >
+          <template #icon><IconFolderPlus /></template>
+        </NButton>
+        <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
+        <NButton
+          class="h-icon-btn"
+          quaternary
+          size="small"
+          title="新建主机"
+          aria-label="新建主机"
+          @click="startAddHost(null)"
+        >
+          <template #icon><IconPlus /></template>
+        </NButton>
+      </div>
+
+      <input
+        ref="importInput"
+        class="hidden-input"
+        type="file"
+        accept=".json,application/json"
+        @change="onImportConfigChange"
+      />
+
+      <div class="side-search">
+        <SearchInput
+          v-model="hostSearchDraft"
+          placeholder="搜索主机名称或地址"
+          :show-button="false"
+          :debounce="300"
+          @search="applyHostSearch"
+          @clear="clearHostSearch"
+        />
+      </div>
+
+      <SelectionBar
+        v-if="selectedTreeCount > 0"
+        class="tree-selection"
+        :count="selectedTreeCount"
+        :show-select-all="false"
+        @clear="exitSelectMode"
+      >
+        <NSelect
+          v-model:value="treeMoveTarget"
+          size="tiny"
+          :options="treeMoveOptions"
+          :virtual-scroll="false"
+          class="tree-move-select"
+          placeholder="移动到"
+        />
+        <NButton size="tiny" :disabled="treeMoving" @click="moveSelectedTree">移动</NButton>
+        <NButton size="tiny" type="error" ghost @click="removeSelectedTree">删除</NButton>
+      </SelectionBar>
+
+      <div
+        ref="treeRef"
+        class="tree"
+        :class="{ 'root-drop': treeRootDrop }"
+        @dragstart="onTreeDragStart"
+        @dragover.prevent="onTreeDragOver"
+        @dragleave="onTreeDragLeave"
+        @drop.prevent="onTreeDrop"
+        @dragend="resetTreeDrag"
+      >
+        <ListSkeleton v-if="initialLoading" variant="list" :count="6" />
+        <CatEmpty
+          v-else-if="filteredTree.length === 0 && filteredLoose.length === 0"
+          size="xs"
+          :text="hostSearch ? '没有匹配的主机' : '还没有主机'"
+          :hint="hostSearch ? '换个关键词试试' : '点右上角 + 添加第一台主机'"
+        />
+
+        <SshGroupNodeItem
+          v-for="node in filteredTree"
+          :key="node.id"
+          :node="node"
+          :depth="0"
+          :selected-host-id="activeTab?.host.id ?? null"
+          :expanded="expanded"
+          :selected-ids="selectedTreeIds"
+          :select-mode="selecting"
+          :drop-target-id="treeDropId"
+          :drop-position="treeDropPosition"
+          :query="hostSearch"
+          @open-host="openHost"
+          @toggle="toggleGroup"
+          @select="onTreeSelect"
+          @add-host="startAddHost"
+          @add-group="startAddGroup"
+          @rename-group="startRenameGroup"
+          @delete-group="removeGroup"
+          @edit-host="startEditHost"
+          @delete-host="removeHost"
+        />
+
+        <div
+          v-for="host in filteredLoose"
+          :key="host.id"
+          class="loose-host"
+          :class="{
+            active: activeTab?.host.id === host.id,
+            selected: selectedTreeIds.has(host.id),
+            'drop-before': treeDropId === host.id && treeDropPosition === 'before',
+            'drop-after': treeDropId === host.id && treeDropPosition === 'after',
+          }"
+          :data-ssh-kind="'host'"
+          :data-ssh-id="host.id"
+          :data-ssh-group-id="''"
+          draggable="true"
+          @click="onLooseHostClick($event, host)"
+        >
+          <SelectionCheck
+            v-if="selecting"
+            class="loose-check"
+            :checked="selectedTreeIds.has(host.id)"
+            :label="`选择主机 ${host.title}`"
+            @pick="onLooseHostCheck($event, host)"
+          />
+          <IconServer class="loose-icon" />
+          <span class="loose-text">
+            <span class="loose-name"><HighlightText :text="host.title" :query="hostSearch" /></span>
+            <span class="loose-address">
+              <HighlightText
+                :text="`${host.username}@${host.host}:${host.port}`"
+                :query="hostSearch"
+              />
+            </span>
+          </span>
+          <span class="loose-actions" @click.stop @dragstart.stop data-no-touch-drag>
+            <NDropdown
+              trigger="click"
+              size="small"
+              placement="bottom-end"
+              :options="looseHostMenuOptions"
+              @select="(key) => onLooseHostMenu(String(key), host)"
+            >
+              <NButton class="h-icon-btn" quaternary size="tiny" title="更多" aria-label="更多">
+                <template #icon><IconEllipsis /></template>
+              </NButton>
+            </NDropdown>
+          </span>
+        </div>
+      </div>
+
+      <footer class="side-foot">
+        {{ hosts.length }}/{{ SSH_HOST_LIMIT }} 台主机 · {{ groups.length }}/{{
+          SSH_GROUP_LIMIT
+        }}
+        个分组 · 终端 {{ tabs.length }}/{{ MAX_TERMINAL_TABS }}
+      </footer>
+    </aside>
+
+    <main class="main">
+      <div class="tabs-bar">
+        <NButton
+          quaternary
+          size="small"
+          class="tree-toggle h-icon-btn"
+          title="主机列表"
+          aria-label="主机列表"
+          @click="treeOpen = !treeOpen"
+        >
+          <template #icon><IconPanelLeft /></template>
+        </NButton>
+
+        <div ref="tabsScroller" class="tabs">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            class="tab"
+            :class="{
+              active: tab.id === activeId,
+              'tab-hidden': !visibleTabIds.includes(tab.id),
+            }"
+            :data-tab-id="tab.id"
+            @click="onTabClick(tab.id)"
+            @contextmenu.prevent.stop="openTabMenu($event, tab.id)"
+            @pointerdown="onTabPointerDown($event, tab.id)"
+            @pointermove="onTabPointerMove"
+            @pointerup="clearTabPressTimer"
+            @pointerleave="clearTabPressTimer"
+            @pointercancel="clearTabPressTimer"
+          >
+            <i class="status-dot" :class="tab.status" />
+            <span class="tab-name">{{ tab.title }}</span>
+            <span class="tab-close" title="关闭" @pointerdown.stop @click.stop="closeTab(tab.id)">
+              <IconX />
+            </span>
+          </button>
+        </div>
+
+        <NDropdown
+          v-if="hiddenTabs.length > 0"
+          trigger="click"
+          size="small"
+          placement="bottom-end"
+          :options="overflowMenuOptions"
+          @select="onOverflowTabSelect"
+        >
+          <NButton
+            class="h-icon-btn"
+            quaternary
+            size="tiny"
+            title="更多标签页"
+            aria-label="更多标签页"
+          >
+            <template #icon><IconEllipsis /></template>
+          </NButton>
+        </NDropdown>
+
+        <NButton
+          class="h-icon-btn"
+          quaternary
+          size="small"
+          title="新建连接"
+          aria-label="新建连接"
+          @click="startAddHost(null)"
+        >
+          <template #icon><IconPlus /></template>
+        </NButton>
+      </div>
+
+      <div ref="workspaceRef" class="workspace">
+        <div class="terminal-shell">
+          <div class="terminal-area">
+            <div v-for="tab in tabs" :key="tab.id" v-show="tab.id === activeId" class="term-host">
+              <div :ref="(el) => setTermEl(tab.id, el as Element | null)" class="term-mount" />
+            </div>
+
+            <div v-if="!tabs.length" class="placeholder">
+              <CatEmpty text="终端还空着" hint="从左侧选一台主机，或先新建连接">
+                <NButton size="small" type="primary" @click="startAddHost(null)">
+                  <template #icon><IconPlus /></template>
+                  新建连接
+                </NButton>
+              </CatEmpty>
+            </div>
+
+            <div
+              v-else-if="activeTab && activeTab.status !== 'open'"
+              class="overlay"
+              :class="{ passive: activeTab.status === 'connecting' }"
+            >
+              <div class="overlay-card">
+                <span class="overlay-title">{{ STATUS_TEXT[activeTab.status] }}</span>
+                <p v-if="activeTab.error" class="overlay-error">{{ activeTab.error }}</p>
+                <p v-if="activeTab.status === 'closed'" class="overlay-error">
+                  终端会话已结束，可以重新连接同一台主机。
+                </p>
+                <div class="overlay-actions">
+                  <NButton
+                    v-if="activeTab.status !== 'connecting'"
+                    size="small"
+                    type="primary"
+                    @click="restart(activeTab)"
+                  >
+                    <template #icon><IconRefreshCw /></template>
+                    重新连接
+                  </NButton>
+                  <NButton size="small" @click="closeTab(activeTab.id)">关闭标签</NButton>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="command-bar">
+            <div class="command-input" :class="{ focus: command.length > 0 }">
+              <span class="prompt">$</span>
+              <input
+                v-model="command"
+                type="text"
+                autocomplete="off"
+                placeholder="输入命令，Enter 发送，↑↓ 切换历史"
+                @keydown="handleCommandKey"
+              />
+              <NButton
+                v-if="command"
+                quaternary
+                size="tiny"
+                class="input-clear h-icon-btn"
+                title="清空"
+                aria-label="清空"
+                @click="command = ''"
+              >
+                <template #icon><IconX /></template>
+              </NButton>
+            </div>
+
+            <NDropdown
+              trigger="click"
+              size="small"
+              :options="historyOptions"
+              @select="selectHistory"
+            >
+              <NButton
+                class="h-icon-btn"
+                quaternary
+                size="tiny"
+                title="历史命令"
+                aria-label="历史命令"
+                :disabled="history.length === 0"
+              >
+                <template #icon><IconHistory /></template>
+              </NButton>
+            </NDropdown>
+
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              type="primary"
+              title="发送命令"
+              aria-label="发送命令"
+              @click="runCommandLine"
+            >
+              <template #icon><IconSend /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="查看终端日志"
+              aria-label="查看终端日志"
+              @click="openLog"
+            >
+              <template #icon><IconClipboardCopy /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="文件管理"
+              aria-label="文件管理"
+              :disabled="!activeTab"
+              @click="fileManagerOpen = true"
+            >
+              <template #icon><IconFolderOpen /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              :class="{ 'is-active': fullWidth }"
+              quaternary
+              size="small"
+              :type="fullWidth ? 'primary' : 'default'"
+              title="全宽模式"
+              aria-label="全宽模式"
+              @click="fullWidth = !fullWidth"
+            >
+              <template #icon>
+                <IconMaximize2 v-if="!fullWidth" />
+                <IconMinimize2 v-else />
+              </template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              :class="{ 'is-active': fullHeight }"
+              quaternary
+              size="small"
+              :type="fullHeight ? 'primary' : 'default'"
+              :title="fullHeight ? '显示快捷命令' : '隐藏快捷命令'"
+              aria-label="切换快捷命令"
+              @click="fullHeight = !fullHeight"
+            >
+              <template #icon>
+                <IconArrowDown v-if="!fullHeight" />
+                <IconArrowUp v-else />
+              </template>
+            </NButton>
+          </div>
+        </div>
+
+        <div class="quick-footer" :style="{ height: `${quickPercent}%` }">
+          <div class="quick-resize" title="拖动调整高度" @pointerdown="startQuickResize" />
+          <div class="shortcut-bar">
+            <button class="key-btn" @click="sendKey('Tab')">Tab</button>
+            <button
+              class="key-btn"
+              :class="{ active: ctrlActive }"
+              @click="
+                ctrlActive = !ctrlActive;
+                altActive = false;
+              "
+            >
+              Ctrl
+            </button>
+            <button
+              class="key-btn"
+              :class="{ active: altActive }"
+              @click="
+                altActive = !altActive;
+                ctrlActive = false;
+              "
+            >
+              Alt
+            </button>
+            <button class="key-btn" @click="sendKey('Escape')">Esc</button>
+            <button
+              class="key-btn key-icon"
+              title="上"
+              @pointerdown.prevent="startRepeat('ArrowUp')"
+              @pointerup="stopRepeat"
+              @pointerleave="stopRepeat"
+              @pointercancel="stopRepeat"
+            >
+              <IconArrowUp />
+            </button>
+            <button
+              class="key-btn key-icon"
+              title="下"
+              @pointerdown.prevent="startRepeat('ArrowDown')"
+              @pointerup="stopRepeat"
+              @pointerleave="stopRepeat"
+              @pointercancel="stopRepeat"
+            >
+              <IconArrowDown />
+            </button>
+            <button
+              class="key-btn key-icon"
+              title="左"
+              @pointerdown.prevent="startRepeat('ArrowLeft')"
+              @pointerup="stopRepeat"
+              @pointerleave="stopRepeat"
+              @pointercancel="stopRepeat"
+            >
+              <IconArrowLeft />
+            </button>
+            <button
+              class="key-btn key-icon"
+              title="右"
+              @pointerdown.prevent="startRepeat('ArrowRight')"
+              @pointerup="stopRepeat"
+              @pointerleave="stopRepeat"
+              @pointercancel="stopRepeat"
+            >
+              <IconArrowRight />
+            </button>
+          </div>
+
+          <QuickCommandsBar
+            :key="quickRefreshKey"
+            ref="quickCommandsRef"
+            @run="(value: string, enter: boolean) => sendToTerminal(value, enter)"
+          />
+        </div>
+      </div>
+    </main>
+
+    <SshFileManager
+      v-model:show="fileManagerOpen"
+      :host-id="activeTab?.host.id ?? ''"
+      :host-title="activeTab?.title ?? ''"
+    />
+
+    <div
+      v-if="tabMenu.show"
+      class="tab-menu"
+      :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
+      @pointerdown.stop
+      @contextmenu.prevent
+    >
+      <button type="button" @click="runTabMenuAction('current')">关闭当前标签页</button>
+      <button
+        type="button"
+        :disabled="!hasLeftTabs(tabMenu.tabId)"
+        @click="runTabMenuAction('left')"
+      >
+        关闭左侧标签页
+      </button>
+      <button
+        type="button"
+        :disabled="!hasRightTabs(tabMenu.tabId)"
+        @click="runTabMenuAction('right')"
+      >
+        关闭右侧标签页
+      </button>
+      <button
+        type="button"
+        :disabled="!hasOtherTabs(tabMenu.tabId)"
+        @click="runTabMenuAction('others')"
+      >
+        关闭其他标签页
+      </button>
+      <span class="tab-menu-divider" />
+      <button type="button" class="danger" @click="runTabMenuAction('all')">关闭全部标签页</button>
+    </div>
+
+    <div v-if="logOpen" class="log-overlay" @click.self="logOpen = false">
+      <section class="log-panel">
+        <header class="log-head">
+          <span>终端日志</span>
+          <span class="log-hint">可直接选择文本，或点击复制全部</span>
+          <NButton size="tiny" @click="copyLogText">复制全部</NButton>
+          <NButton
+            class="h-icon-btn"
+            quaternary
+            size="tiny"
+            title="关闭"
+            aria-label="关闭"
+            @click="logOpen = false"
+          >
+            <template #icon><IconX /></template>
+          </NButton>
+        </header>
+        <pre class="log-content">{{ logText }}</pre>
+      </section>
+    </div>
+
+    <!-- 主机编辑 -->
+    <FormDialog
+      :show="hostModal"
+      :title="editingHost ? '编辑 SSH 主机' : '新建 SSH 主机'"
+      width="md"
+      @mask-click="confirmHostMask"
+      @esc="closeHostNow"
+      @update:show="(value) => !value && closeHostNow()"
+    >
+      <NForm label-placement="top" size="small">
+        <div class="form-row">
+          <FormField label="名称">
+            <NInput v-model:value="hostForm.title" placeholder="我的服务器" />
+          </FormField>
+          <FormField label="分组">
+            <NSelect
+              :virtual-scroll="false"
+              v-model:value="hostForm.groupId"
+              :options="groupOptions"
+              placeholder="未分组"
+              clearable
+            >
+              <template #empty>还没有分组，可直接保存到「未分组」</template>
+            </NSelect>
+          </FormField>
+        </div>
+
+        <div class="form-row">
+          <FormField label="主机地址" class="grow">
+            <NInput v-model:value="hostForm.host" placeholder="192.168.1.10 或 example.com" />
+          </FormField>
+          <FormField label="端口" class="port">
+            <NInput v-model:value="hostForm.port" placeholder="22" />
+          </FormField>
+        </div>
+
+        <FormField label="用户名">
+          <NInput v-model:value="hostForm.username" placeholder="root" />
+        </FormField>
+
+        <FormField label="认证方式">
+          <NRadioGroup v-model:value="hostForm.authType">
+            <NRadioButton value="password">密码</NRadioButton>
+            <NRadioButton value="key">私钥</NRadioButton>
+          </NRadioGroup>
+        </FormField>
+
+        <FormField
+          v-if="hostForm.authType === 'password'"
+          :label="`密码${editingHost ? '（留空表示不修改）' : ''}`"
+        >
+          <NInput
+            v-model:value="hostForm.password"
+            type="password"
+            show-password-on="click"
+            placeholder="SSH 登录密码"
+          />
+        </FormField>
+
+        <template v-else>
+          <FormField :label="`私钥${editingHost ? '（留空表示不修改）' : ''}`">
+            <NInput
+              v-model:value="hostForm.privateKey"
+              type="textarea"
+              :autosize="{ minRows: 4, maxRows: 10 }"
+              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+            />
+          </FormField>
+          <FormField label="私钥口令（可选）">
+            <NInput v-model:value="hostForm.passphrase" type="password" show-password-on="click" />
+          </FormField>
+        </template>
+
+        <p class="form-tip">密码和私钥会用 AES-256-GCM 加密后保存在服务端，接口不会返回明文。</p>
+      </NForm>
+
+      <template #footer>
+        <FormActions :loading="savingHost" @cancel="closeHostNow()" @submit="saveHost">
+          <template #extra>
+            <NButton size="small" :loading="testingHost" @click="testHost">测试连接</NButton>
+          </template>
+        </FormActions>
+      </template>
+    </FormDialog>
+
+    <!-- 分组编辑 -->
+    <FormDialog
+      :show="groupModal"
+      :title="editingGroup ? '重命名分组' : '新建分组'"
+      width="sm"
+      @mask-click="confirmSshGroupMask"
+      @esc="closeSshGroupNow"
+      @update:show="(value) => !value && closeSshGroupNow()"
+    >
+      <NForm label-placement="top" size="small">
+        <FormField label="分组名称" required>
+          <NInput
+            v-model:value="groupForm.name"
+            placeholder="生产环境"
+            @keydown.enter="saveGroup"
+          />
+        </FormField>
+        <FormField v-if="!editingGroup" label="上级分组">
+          <NSelect
+            :virtual-scroll="false"
+            v-model:value="groupForm.parentId"
+            :options="groupOptions"
+            placeholder="顶层分组"
+            clearable
+          />
+        </FormField>
+      </NForm>
+
+      <template #footer>
+        <FormActions @cancel="closeSshGroupNow()" @submit="saveGroup" />
+      </template>
+    </FormDialog>
+  </div>
+</template>
+
+<style scoped>
+.ssh-app {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--h-surface);
+}
+
+.sidebar {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  width: 16.5rem;
+  min-height: 0;
+  background: var(--h-surface);
+  border-right: 1px solid var(--h-border);
+}
+
+.side-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.125rem;
+  align-items: center;
+  height: 2.75rem;
+  padding: 0 0.5rem 0 0.75rem;
+}
+
+.side-title {
+  display: flex;
+  flex: 1;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.side-title svg {
+  color: var(--h-primary);
+}
+
+.head-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.head-btn:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.hidden-input {
+  display: none;
+}
+
+.side-search {
+  flex-shrink: 0;
+  min-width: 0;
+  margin: 0 0.5rem 0.375rem;
+}
+
+.tree {
+  flex: 1;
+  min-height: 0;
+  padding: 0 0.375rem 0.5rem;
+  overflow-y: auto;
+}
+
+.tree.root-drop {
+  background: color-mix(in oklab, var(--h-primary) 8%, transparent);
+  box-shadow: inset 0 0 0 1px var(--h-primary-border);
+}
+
+.tree-selection {
+  flex-shrink: 0;
+  margin: 0.25rem 0.5rem 0.5rem;
+}
+
+.tree-move-select {
+  width: 7.5rem;
+}
+
+.side-hint {
+  padding: 1rem 0.5rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+}
+
+.loose-host {
+  position: relative;
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  height: 2.5rem;
+  padding: 0 0.25rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  border-radius: 0.375rem;
+}
+
+.loose-check {
+  flex: none;
+}
+
+.loose-host:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.loose-host.active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+}
+
+.loose-host.selected {
+  background: color-mix(in oklab, var(--h-primary) 12%, transparent);
+}
+
+.loose-host.drop-before::before,
+.loose-host.drop-after::after {
+  position: absolute;
+  right: 0.25rem;
+  left: 0.25rem;
+  height: 2px;
+  background: var(--h-primary);
+  border-radius: 999px;
+  content: '';
+}
+
+.loose-host.drop-before::before {
+  top: -1px;
+}
+
+.loose-host.drop-after::after {
+  bottom: -1px;
+}
+
+.loose-icon {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+}
+
+.loose-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.loose-name {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loose-address {
+  overflow: hidden;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loose-act {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  font-size: 0.875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.loose-host:hover .loose-act {
+  display: flex;
+}
+
+.loose-host.selected .loose-act {
+  display: flex;
+}
+
+.loose-act:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.side-foot {
+  flex-shrink: 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  border-top: 1px solid var(--h-border);
+}
+
+.main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tabs-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 2.75rem;
+  padding-right: 0.375rem;
+  padding-left: 0.5rem;
+  background: var(--h-surface);
+  border-bottom: 1px solid var(--h-border);
+}
+
+.tree-toggle {
+  display: none;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  margin-left: 0;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.tabs {
+  position: relative;
+  display: flex;
+  flex: 1;
+  gap: 0.1875rem;
+  min-width: 0;
+  padding: 0.25rem 0;
+  overflow: hidden;
+}
+
+.tab.tab-hidden {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.tab {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.3125rem;
+  align-items: center;
+  max-width: 11rem;
+  height: 1.875rem;
+  padding: 0 0.3125rem 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+}
+
+.tab:hover {
+  background: var(--h-hover);
+}
+
+.tab.active {
+  color: var(--h-text-strong);
+  background: var(--h-surface-2);
+  border-color: var(--h-border);
+}
+
+.status-dot {
+  flex-shrink: 0;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+}
+
+.status-dot.connecting {
+  background: var(--h-warning);
+}
+
+.status-dot.open {
+  background: var(--h-success);
+}
+
+.status-dot.closed {
+  background: var(--h-text-dim);
+}
+
+.status-dot.error {
+  background: var(--h-danger);
+}
+
+.tab-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tab-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  border-radius: 0.25rem;
+  opacity: 0;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover {
+  color: var(--h-danger);
+  background: var(--h-hover);
+}
+
+.tabs-add {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-left: 0.25rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.tabs-more {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-left: 0.25rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.tabs-more:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+.tab-menu {
+  position: fixed;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  min-width: 9.5rem;
+  padding: 0.25rem;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  box-shadow: var(--h-shadow);
+}
+
+.tab-menu button {
+  height: 1.75rem;
+  padding: 0 0.5rem;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-text);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.3125rem;
+}
+
+.tab-menu button:hover:not(:disabled) {
+  background: var(--h-hover);
+}
+
+.tab-menu button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.tab-menu button.danger {
+  color: var(--h-danger);
+}
+
+.tab-menu-divider {
+  height: 1px;
+  margin: 0.25rem 0.25rem;
+  background: var(--h-border);
+}
+
+@media (hover: none) {
+  .loose-act {
+    display: flex;
+  }
+}
+
+.tabs-add:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.terminal-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--h-surface);
+}
+
+.command-bar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.25rem;
+  align-items: center;
+  padding: 0.375rem 0.5rem;
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
+}
+
+.command-input {
+  display: flex;
+  flex: 1;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 0;
+  height: 2rem;
+  padding: 0 0.5rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.4375rem;
+}
+
+.command-input:focus-within {
+  border-color: var(--h-primary-border);
+}
+
+.prompt {
+  flex-shrink: 0;
+  font-family: var(--code-font-family, monospace);
+  font-size: 0.8125rem;
+  color: var(--h-primary);
+}
+
+.command-input input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--code-font-family, monospace);
+  font-size: 0.8125rem;
+  color: var(--h-text);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.input-clear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.input-clear:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.cmd-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  font-size: 0.8125rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+}
+
+@media (hover: hover) {
+  .cmd-btn:hover:not(:disabled):not(.active):not(.primary) {
+    color: var(--h-text-strong);
+    background: var(--h-hover);
+    border-color: var(--h-border-strong);
+  }
+}
+
+.cmd-btn.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+@media (hover: hover) {
+  .cmd-btn.active:hover:not(:disabled) {
+    background: var(--h-primary-soft-hover);
+  }
+}
+
+.cmd-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.cmd-btn.primary {
+  color: var(--h-on-primary);
+  background: var(--h-primary);
+}
+
+.cmd-btn.primary:hover {
+  color: var(--h-on-primary);
+  background: var(--h-primary-hover);
+}
+
+.shortcut-bar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.25rem;
+  align-items: center;
+  padding: 0.25rem 0.5rem;
+  overflow-x: auto;
+  background: var(--h-surface);
+}
+
+.key-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  height: 1.5rem;
+  padding: 0 0.4375rem;
+  font-family: inherit;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.3125rem;
+}
+
+@media (hover: hover) {
+  .key-btn:hover:not(.active) {
+    color: var(--h-text-strong);
+    background: var(--h-hover);
+    border-color: var(--h-border-strong);
+  }
+}
+
+.key-btn.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+@media (hover: hover) {
+  .key-btn.active:hover {
+    background: var(--h-primary-soft-hover);
+  }
+}
+
+.key-btn.key-icon {
+  width: 1.75rem;
+  padding: 0;
+  font-size: 0.75rem;
+}
+
+.workspace {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.terminal-shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.quick-footer {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: visible;
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
+}
+
+.quick-footer :deep(.quick-bar) {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.quick-resize {
+  position: absolute;
+  top: -0.375rem;
+  right: 0;
+  left: 0;
+  z-index: 5;
+  height: 0.75rem;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.quick-resize::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2rem;
+  height: 0.1875rem;
+  content: '';
+  background: var(--h-border-strong);
+  border-radius: 999rem;
+  transform: translate(-50%, -50%);
+  opacity: 0.7;
+}
+
+.quick-resize:hover {
+  background: color-mix(in oklab, var(--h-primary) 20%, transparent);
+}
+
+.quick-resize:hover::after {
+  background: var(--h-primary);
+  opacity: 1;
+}
+
+.log-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem;
+  background: rgba(2, 6, 16, 0.42);
+}
+
+.log-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(96%, 60rem);
+  height: min(88%, 44rem);
+  overflow: hidden;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.75rem;
+  box-shadow: var(--h-shadow-strong);
+}
+
+.log-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  align-items: center;
+  height: 2.5rem;
+  padding: 0 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  border-bottom: 1px solid var(--h-border);
+}
+
+.log-hint {
+  flex: 1;
+  font-size: 0.625rem;
+  font-weight: 400;
+  color: var(--h-text-dim);
+}
+
+.log-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: 1.625rem;
+  padding: 0 0.5rem;
+  font-family: inherit;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.3125rem;
+}
+
+.log-btn:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.log-content {
+  flex: 1;
+  min-height: 0;
+  padding: 0.75rem;
+  margin: 0;
+  overflow: auto;
+  font-family: var(--code-font-family, monospace);
+  font-size: 0.6875rem;
+  line-height: 1.55;
+  color: var(--h-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  background: var(--h-surface-2);
+}
+
+.ssh-app.full-width .sidebar {
+  display: none;
+}
+
+.ssh-app.full-width .tree-toggle {
+  display: none;
+}
+
+.ssh-app.full-height .shortcut-bar,
+.ssh-app.full-height .quick-footer {
+  display: none;
+}
+
+.term-host {
+  position: absolute;
+  inset: 0;
+  padding: 0.5rem;
+  background: var(--h-surface);
+  touch-action: none;
+}
+
+.term-mount {
+  width: 100%;
+  height: 100%;
+}
+
+.term-mount :deep(.xterm) {
+  height: 100%;
+  background: transparent;
+}
+
+.term-mount :deep(.xterm-viewport) {
+  background-color: var(--h-surface) !important;
+}
+
+.placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  text-align: center;
+  color: var(--h-text-dim);
+}
+
+.placeholder-icon {
+  font-size: 2.75rem;
+  color: var(--h-primary);
+  opacity: 0.75;
+}
+
+.placeholder h2 {
+  margin: 0.375rem 0 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.placeholder p {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in oklab, var(--h-bg) 72%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.overlay.passive {
+  pointer-events: none;
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.overlay-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  max-width: min(26rem, 100%);
+  padding: 1.25rem 1.5rem;
+  text-align: center;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.75rem;
+  box-shadow: var(--h-shadow);
+}
+
+.overlay-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.overlay-error {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  word-break: break-word;
+}
+
+.overlay-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.form-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.form-row > :deep(.n-form-item) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.form-row .grow {
+  flex: 3;
+}
+
+.form-row .port {
+  flex: 1;
+  max-width: 7rem;
+}
+
+.form-tip {
+  margin: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.backdrop {
+  display: none;
+}
+
+.ssh-app.compact .tree-toggle {
+  display: flex;
+}
+
+.ssh-app.compact .sidebar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  width: min(82%, 17rem);
+  transform: translateX(-100%);
+  transition: transform 0.2s ease;
+}
+
+.ssh-app.compact .sidebar.open {
+  transform: none;
+}
+
+.ssh-app.compact .backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: block;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+@media (max-width: 640px) {
+  .form-row {
+    flex-direction: column;
+  }
+
+  .field.port {
+    max-width: none;
+  }
+}
+</style>

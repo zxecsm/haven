@@ -1,0 +1,90 @@
+import { get, patch, post, rawClient, del } from './http';
+import { xhrUpload } from '@/uploads/xhr';
+import type { User, UserSession } from '@/types/api';
+
+export interface ProfilePatch {
+  username?: string;
+  displayName?: string;
+  stealth?: boolean;
+  allowRemoteLogin?: boolean;
+  forwardEnabled?: boolean;
+  forwardUrl?: string;
+}
+
+export interface TwoFactorSetup {
+  secret: string;
+  otpauthUrl: string;
+  qrDataUrl: string;
+}
+
+export const userApi = {
+  updateProfile(input: ProfilePatch): Promise<User> {
+    return patch<User>('/users/me', input as Record<string, unknown>);
+  },
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean }> {
+    return post<{ ok: boolean }>('/users/password', { currentPassword, newPassword });
+  },
+
+  deleteAccount(password: string, code?: string): Promise<void> {
+    return rawClient<void>('/users/delete-account', {
+      method: 'POST',
+      body: { password, ...(code ? { code } : {}) },
+    });
+  },
+
+  sessions(): Promise<{ items: UserSession[] }> {
+    return get<{ items: UserSession[] }>('/users/sessions');
+  },
+
+  revokeSession(id: string): Promise<void> {
+    return del(`/users/sessions/${id}`);
+  },
+
+  revokeSessions(ids: string[]): Promise<{ revoked: number }> {
+    return rawClient<{ revoked: number }>('/users/sessions/batch', {
+      method: 'DELETE',
+      body: { ids },
+    });
+  },
+
+  revokeOtherSessions(): Promise<{ revoked: number }> {
+    return rawClient<{ revoked: number }>('/users/sessions?exceptCurrent=1', {
+      method: 'DELETE',
+    });
+  },
+
+  setupTwoFactor(): Promise<TwoFactorSetup> {
+    return post<TwoFactorSetup>('/users/2fa/setup');
+  },
+
+  enableTwoFactor(code: string): Promise<User> {
+    return post<User>('/users/2fa/enable', { code });
+  },
+
+  disableTwoFactor(code: string): Promise<User> {
+    return post<User>('/users/2fa/disable', { code });
+  },
+
+  uploadAvatar(
+    file: File,
+    onProgress?: (percent: number) => void,
+    signal?: AbortSignal,
+  ): Promise<User> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    return xhrUpload<User>('/api/users/avatar', form, { signal, onProgress });
+  },
+
+  removeAvatar(): Promise<User> {
+    return rawClient<User>('/users/avatar', { method: 'DELETE' });
+  },
+
+  systemSettings(): Promise<{ allowRegister: boolean }> {
+    return get<{ allowRegister: boolean }>('/system/settings');
+  },
+
+  updateSystemSettings(input: { allowRegister?: boolean }): Promise<{ allowRegister: boolean }> {
+    return patch<{ allowRegister: boolean }>('/system/settings', input as Record<string, unknown>);
+  },
+};

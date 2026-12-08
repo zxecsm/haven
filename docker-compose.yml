@@ -1,0 +1,26 @@
+services:
+  haven:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: haven
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      - HOST=0.0.0.0
+      - PORT=5555
+      # HTTP 部署时必须为 false，否则浏览器不会保存 Cookie
+      - COOKIE_SECURE=false
+      # 反向代理时按需打开
+      # - TRUST_PROXY=1
+      # 允许管理员在页面触发服务重启（Docker 会自动拉起）
+      - HAVEN_ALLOW_RESTART=1
+    ports:
+      - '5555:5555'
+    volumes:
+      # 挂载目录 = 管理员的文件管理根目录；应用配置在 .h_config
+      # 保留 haven-data 卷名，避免升级后数据卷变成空目录
+      - haven-data:/data
+
+volumes:
+  haven-data:

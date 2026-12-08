@@ -1,0 +1,1583 @@
+<script setup lang="ts">
+import IconArrowLeft from '~icons/lucide/arrow-left';
+import IconBookmark from '~icons/lucide/bookmark';
+import IconBookmarkPlus from '~icons/lucide/bookmark-plus';
+import IconDownload from '~icons/lucide/download';
+import IconFile from '~icons/lucide/file';
+import IconFolder from '~icons/lucide/folder';
+import IconHeart from '~icons/lucide/heart';
+import IconListPlus from '~icons/lucide/list-plus';
+import IconLock from '~icons/lucide/lock';
+import IconNotebookPen from '~icons/lucide/notebook-pen';
+import IconPanelLeft from '~icons/lucide/panel-left';
+import IconSave from '~icons/lucide/save';
+import { useMessage } from 'naive-ui';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+
+import { ApiError } from '@/api/http';
+import { musicApi } from '@/api/music';
+import { publicShareApi } from '@/api/shares';
+import { buildNoteTree, findTreeNode, type TreeNode } from '@/apps/notes/tree';
+import SharePlaylistPlayer from '@/apps/shares/SharePlaylistPlayer.vue';
+import PublicNoteTreeItem from '@/apps/shares/PublicNoteTreeItem.vue';
+import CatEmpty from '@/components/CatEmpty.vue';
+import HavenLogo from '@/components/HavenLogo.vue';
+import ImageViewer from '@/components/ImageViewer.vue';
+import Pager from '@/components/Pager.vue';
+import { useNoteImagePreview } from '@/composables/useNoteImagePreview';
+import { useAuthStore } from '@/stores/auth';
+import type {
+  NoteTreeResponse,
+  PublicBookmark,
+  PublicBookmarkShare,
+  PublicFileShare,
+  PublicNoteShare,
+  PublicPlaylistShare,
+  PublicShareInfo,
+  PublicNotebookShare,
+} from '@/types/api';
+import { renderNoteMarkdown } from '@/utils/markdown';
+
+const route = useRoute();
+const router = useRouter();
+const message = useMessage();
+const auth = useAuthStore();
+const token = computed(() => String(route.params.token ?? ''));
+
+const pageRoot = ref<HTMLElement | null>(null);
+const info = ref<PublicShareInfo | null>(null);
+const loading = ref(true);
+const error = ref('');
+const needPassword = ref(false);
+const password = ref('');
+const unlocking = ref(false);
+const currentPath = ref('');
+const filePage = ref(1);
+const filePageSize = ref(100);
+
+const owner = computed(() => info.value?.owner ?? null);
+const ownerName = computed(() => owner.value?.displayName || owner.value?.username || '');
+const ownerInitial = computed(() => (ownerName.value[0] ?? '?').toUpperCase());
+const ownerShowHandle = computed(() =>
+  Boolean(owner.value && owner.value.displayName !== owner.value.username),
+);
+const ownerAvatarFailed = ref(false);
+
+const {
+  open: imagePreviewOpen,
+  images: imagePreviewImages,
+  start: imagePreviewStart,
+  onClick: onPreviewImageClick,
+  onKeydown: onPreviewImageKeydown,
+} = useNoteImagePreview();
+
+watch(
+  () => owner.value?.avatar,
+  () => {
+    ownerAvatarFailed.value = false;
+  },
+);
+
+const pathSegments = computed(() => currentPath.value.split('/').filter(Boolean));
+const fileShare = computed(() =>
+  info.value && (info.value.share.kind === 'file' || info.value.share.kind === 'dir')
+    ? (info.value as PublicFileShare)
+    : null,
+);
+const noteShare = computed(() =>
+  info.value?.share.kind === 'note' ? (info.value as PublicNoteShare) : null,
+);
+const bookmarkShare = computed(() =>
+  info.value?.share.kind === 'bookmark_group' ? (info.value as PublicBookmarkShare) : null,
+);
+const playlistShare = computed(() =>
+  info.value?.share.kind === 'playlist' ? (info.value as PublicPlaylistShare) : null,
+);
+const notebookShare = computed(() =>
+  info.value?.share.kind === 'notebook' ? (info.value as PublicNotebookShare) : null,
+);
+
+const notebookData = ref<NoteTreeResponse>({ folders: [], notes: [] });
+const notebookTree = computed(() => buildNoteTree(notebookData.value));
+const notebookExpanded = ref<Record<string, boolean>>({});
+const notebookSidebarOpen = ref(false);
+const notebookMore = ref<Record<string, string | null>>({});
+const notebookLoading = ref<Record<string, boolean>>({});
+const notebookLoaded = ref<Record<string, boolean>>({});
+const selectedNotebookNote = ref<PublicNoteShare['note'] | null>(null);
+const notebookNoteLoading = ref(false);
+const notebookNoteHtml = computed(() =>
+  selectedNotebookNote.value ? renderNoteMarkdown(selectedNotebookNote.value.content) : '',
+);
+
+const bookmarkItems = ref<PublicBookmark[]>([]);
+const bookmarkLoading = ref(false);
+const bookmarkError = ref('');
+const bookmarkPage = ref(1);
+const bookmarkPageSize = ref(50);
+const bookmarkTotal = ref(0);
+let bookmarkSeq = 0;
+
+const savingKind = ref<'note' | 'playlist' | 'favorite' | 'bookmarks' | 'file' | ''>('');
+const savingBookmarkId = ref('');
+const savingTrackId = ref('');
+const savingEntryPath = ref('');
+const playlistFavorited = ref(false);
+const isOwnShare = computed(() => Boolean(info.value?.viewerIsOwner));
+
+function requireLogin(): boolean {
+  if (auth.user) return true;
+  void router.push({ name: 'login', query: { redirect: route.fullPath } });
+  return false;
+}
+
+function saveLabel(label: string, kind: typeof savingKind.value): string {
+  return savingKind.value === kind ? '保存中…' : label;
+}
+
+async function saveNote(): Promise<void> {
+  if (!requireLogin()) return;
+  savingKind.value = 'note';
+  try {
+    await publicShareApi.save(token.value, {});
+    message.success('已保存到我的笔记');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingKind.value = '';
+  }
+}
+
+async function savePlaylist(): Promise<void> {
+  if (!requireLogin()) return;
+  savingKind.value = 'playlist';
+  try {
+    await publicShareApi.save(token.value, {});
+    message.success('已保存到我的歌单');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingKind.value = '';
+  }
+}
+
+async function favoritePlaylist(): Promise<void> {
+  if (!requireLogin() || !playlistShare.value) return;
+  savingKind.value = 'favorite';
+  try {
+    const updated = await musicApi.favoritePlaylist(playlistShare.value.playlist.id, true);
+    playlistFavorited.value = updated.favorite;
+    message.success('已收藏歌单');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingKind.value = '';
+  }
+}
+
+async function saveBookmarkGroup(): Promise<void> {
+  if (!requireLogin()) return;
+  savingKind.value = 'bookmarks';
+  try {
+    await publicShareApi.save(token.value, {});
+    message.success('已保存到我的书签');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingKind.value = '';
+  }
+}
+
+async function saveBookmark(bookmarkId: string): Promise<void> {
+  if (!requireLogin()) return;
+  savingBookmarkId.value = bookmarkId;
+  try {
+    await publicShareApi.save(token.value, { bookmarkId });
+    message.success('书签已保存到我的书签');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingBookmarkId.value = '';
+  }
+}
+
+async function saveTrack(trackId: string): Promise<void> {
+  if (!requireLogin()) return;
+  savingTrackId.value = trackId;
+  try {
+    await publicShareApi.save(token.value, { trackId });
+    message.success('单曲已保存到我的音乐');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingTrackId.value = '';
+  }
+}
+
+async function saveEntry(entryPath: string): Promise<void> {
+  if (!requireLogin()) return;
+  savingEntryPath.value = entryPath;
+  try {
+    const result = await publicShareApi.save(token.value, {
+      destPath: '/',
+      entryPath,
+    });
+    message.success(result.kind === 'task' ? '已开始保存到我的文件' : '已保存到我的文件');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingEntryPath.value = '';
+  }
+}
+
+function loadTrackLyrics(trackId: string): Promise<string> {
+  return publicShareApi.trackLyrics(token.value, trackId).then((result) => result.lyrics);
+}
+
+async function saveSharedFile(): Promise<void> {
+  if (!requireLogin()) return;
+  savingKind.value = 'file';
+  try {
+    const result = await publicShareApi.save(token.value, { destPath: '/' });
+    message.success(result.kind === 'task' ? '已开始保存到我的文件' : '已保存到我的文件');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    savingKind.value = '';
+  }
+}
+
+const isFileShare = computed(() => info.value?.share.kind === 'file');
+const noteHtml = computed(() =>
+  info.value?.share.kind === 'note' ? renderNoteMarkdown(noteShare.value!.note.content) : '',
+);
+
+function applyMeta(): void {
+  let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+  if (!robots) {
+    robots = document.createElement('meta');
+    robots.name = 'robots';
+    document.head.append(robots);
+  }
+  robots.content = 'noindex,nofollow';
+}
+
+async function load(path = currentPath.value, page = 1): Promise<void> {
+  loading.value = true;
+  error.value = '';
+  try {
+    info.value = await publicShareApi.info(
+      token.value,
+      path || undefined,
+      page,
+      filePageSize.value,
+    );
+    currentPath.value = fileShare.value?.path ?? '';
+    if (fileShare.value) {
+      filePage.value = fileShare.value.page;
+      filePageSize.value = fileShare.value.pageSize;
+    }
+    document.title = `${info.value.share.title} · Haven 分享`;
+    needPassword.value = false;
+    if (notebookShare.value) await loadNotebookRoot();
+    else if (bookmarkShare.value) {
+      bookmarkTotal.value = bookmarkShare.value.total;
+      await loadBookmarkPage(1);
+    }
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'SHARE_PASSWORD') {
+      needPassword.value = true;
+    } else {
+      error.value = (err as Error).message;
+    }
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function unlock(): Promise<void> {
+  if (!password.value) return;
+  unlocking.value = true;
+  error.value = '';
+  try {
+    info.value = await publicShareApi.unlock(token.value, password.value);
+    needPassword.value = false;
+    password.value = '';
+    document.title = `${info.value.share.title} · Haven 分享`;
+    if (notebookShare.value) await loadNotebookRoot();
+    else if (bookmarkShare.value) {
+      bookmarkTotal.value = bookmarkShare.value.total;
+      await loadBookmarkPage(1);
+    }
+  } catch (err) {
+    error.value = (err as Error).message;
+  } finally {
+    unlocking.value = false;
+  }
+}
+
+async function loadBookmarkPage(page: number): Promise<void> {
+  if (!bookmarkShare.value) return;
+  const seq = ++bookmarkSeq;
+  bookmarkLoading.value = true;
+  bookmarkError.value = '';
+  try {
+    const result = await publicShareApi.bookmarkPage(
+      token.value,
+      Math.max(1, page),
+      bookmarkPageSize.value,
+    );
+    if (seq !== bookmarkSeq) return;
+    bookmarkItems.value = result.items;
+    bookmarkTotal.value = result.total;
+    bookmarkPage.value = result.page;
+  } catch (err) {
+    if (seq !== bookmarkSeq) return;
+    bookmarkError.value = (err as Error).message;
+  } finally {
+    if (seq === bookmarkSeq) bookmarkLoading.value = false;
+  }
+}
+
+function scrollPageTop(): void {
+  pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function changeBookmarkPage(page: number): void {
+  if (page === bookmarkPage.value) return;
+  scrollPageTop();
+  void loadBookmarkPage(page);
+}
+
+function changeBookmarkPageSize(size: number): void {
+  if (size === bookmarkPageSize.value) return;
+  bookmarkPageSize.value = size;
+  scrollPageTop();
+  void loadBookmarkPage(1);
+}
+
+function openFolder(relPath: string): void {
+  filePage.value = 1;
+  void load(relPath, 1);
+}
+
+function notebookKey(node: TreeNode): string {
+  return `${node.kind}:${node.id}`;
+}
+
+function mergeNotebookPage(page: {
+  folders: NoteTreeResponse['folders'];
+  notes: NoteTreeResponse['notes'];
+}): void {
+  const folders = new Map(notebookData.value.folders.map((item) => [item.id, item]));
+  for (const folder of page.folders) folders.set(folder.id, folder);
+
+  const notes = new Map(notebookData.value.notes.map((item) => [item.id, item]));
+  for (const note of page.notes) notes.set(note.id, note);
+
+  notebookData.value = { folders: [...folders.values()], notes: [...notes.values()] };
+}
+
+async function loadNotebookRoot(): Promise<void> {
+  const page = await publicShareApi.notebookChildren(token.value);
+  notebookData.value = { folders: page.folders, notes: page.notes };
+  notebookLoaded.value = { root: true };
+  notebookMore.value = { root: page.nextCursor };
+  notebookLoading.value = {};
+  notebookExpanded.value = {};
+  notebookSidebarOpen.value = false;
+  selectedNotebookNote.value = null;
+}
+
+async function ensureNotebookChildren(node: TreeNode): Promise<void> {
+  const key = notebookKey(node);
+  if (notebookLoaded.value[key] || notebookLoading.value[key]) return;
+
+  notebookLoading.value = { ...notebookLoading.value, [key]: true };
+  try {
+    const page = await publicShareApi.notebookChildren(token.value, node.id);
+    mergeNotebookPage(page);
+    notebookLoaded.value = { ...notebookLoaded.value, [key]: true };
+    notebookMore.value = { ...notebookMore.value, [key]: page.nextCursor };
+  } catch (err) {
+    error.value = (err as Error).message;
+  } finally {
+    notebookLoading.value = { ...notebookLoading.value, [key]: false };
+  }
+}
+
+async function toggleNotebookNode(id: string, open: boolean): Promise<void> {
+  notebookExpanded.value = { ...notebookExpanded.value, [id]: open };
+  if (!open) return;
+  const node = findTreeNode(notebookTree.value, id);
+  if (node) await ensureNotebookChildren(node);
+}
+
+async function loadMoreNotebook(id: string | null): Promise<void> {
+  const node = id ? findTreeNode(notebookTree.value, id) : null;
+  const key = node ? notebookKey(node) : 'root';
+  const cursor = notebookMore.value[key];
+  if (!cursor || notebookLoading.value[key]) return;
+
+  notebookLoading.value = { ...notebookLoading.value, [key]: true };
+  try {
+    const page = await publicShareApi.notebookChildren(token.value, id ?? undefined, cursor);
+    mergeNotebookPage(page);
+    notebookMore.value = { ...notebookMore.value, [key]: page.nextCursor };
+  } catch (err) {
+    error.value = (err as Error).message;
+  } finally {
+    notebookLoading.value = { ...notebookLoading.value, [key]: false };
+  }
+}
+
+async function selectNotebookNote(id: string): Promise<void> {
+  notebookSidebarOpen.value = false;
+  notebookNoteLoading.value = true;
+  error.value = '';
+  try {
+    const result = await publicShareApi.notebookNote(token.value, id);
+    selectedNotebookNote.value = result.note;
+  } catch (err) {
+    error.value = (err as Error).message;
+  } finally {
+    notebookNoteLoading.value = false;
+  }
+}
+
+function goUp(index: number): void {
+  filePage.value = 1;
+  void load(pathSegments.value.slice(0, index).join('/'), 1);
+}
+
+function changeFilePage(page: number): void {
+  if (page === filePage.value) return;
+  pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
+  void load(currentPath.value, page);
+}
+
+function changeFilePageSize(size: number): void {
+  if (size === filePageSize.value) return;
+  filePageSize.value = size;
+  filePage.value = 1;
+  pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
+  void load(currentPath.value, 1);
+}
+
+function formatSize(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`;
+  return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function formatDate(ms: number): string {
+  return new Date(ms).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function downloadUrl(relPath?: string): string {
+  return publicShareApi.downloadUrl(token.value, relPath);
+}
+
+function expiryText(): string {
+  const expiresAt = info.value?.share.expiresAt;
+  return expiresAt ? `有效期至 ${formatDate(expiresAt)}` : '永久有效';
+}
+
+onMounted(() => {
+  applyMeta();
+  void load('');
+});
+</script>
+
+<template>
+  <div ref="pageRoot" class="share-page">
+    <main class="card" :class="{ wide: noteShare || notebookShare }">
+      <header class="brand">
+        <RouterLink to="/" class="brand-home" title="返回桌面" aria-label="返回桌面">
+          <HavenLogo
+            class="brand-logo"
+            src="/assets/images/logo-paw.png"
+            aspect="286 / 101"
+            label="Haven"
+          />
+        </RouterLink>
+        <p>通过链接访问的内容</p>
+        <div v-if="owner" class="owner">
+          <img
+            v-if="owner.avatar && !ownerAvatarFailed"
+            :src="owner.avatar"
+            alt=""
+            @error="ownerAvatarFailed = true"
+          />
+          <span v-else class="owner-avatar">{{ ownerInitial }}</span>
+          <span class="owner-name">{{ ownerName }}</span>
+          <span v-if="ownerShowHandle" class="owner-username">@{{ owner.username }}</span>
+        </div>
+      </header>
+
+      <p v-if="loading" class="hint">加载中…</p>
+
+      <form v-else-if="needPassword" class="password" @submit.prevent="unlock">
+        <span class="lock"><IconLock /></span>
+        <h2>这个分享需要密码</h2>
+        <p class="hint">请输入分享者设置的访问密码。</p>
+        <input
+          v-model="password"
+          type="password"
+          placeholder="访问密码"
+          autocomplete="current-password"
+          autofocus
+        />
+        <p v-if="error" class="hint error">{{ error }}</p>
+        <button type="submit" :disabled="unlocking || !password">
+          {{ unlocking ? '验证中…' : '进入分享' }}
+        </button>
+      </form>
+
+      <p v-else-if="error" class="hint error">{{ error }}</p>
+
+      <template v-else-if="info">
+        <!-- 文件 / 文件夹 -->
+        <template v-if="fileShare">
+          <div class="share-head">
+            <div>
+              <h2>{{ info.share.title }}</h2>
+              <p class="meta">
+                {{ info.share.kind === 'dir' ? '文件夹' : '文件' }} · {{ expiryText() }}
+              </p>
+            </div>
+            <div class="share-actions">
+              <button
+                v-if="!isOwnShare"
+                class="save-btn"
+                :disabled="savingKind === 'file'"
+                @click="saveSharedFile"
+              >
+                <IconSave />
+                {{ saveLabel('保存到我的文件', 'file') }}
+              </button>
+              <a v-if="isFileShare" class="primary-btn" :href="downloadUrl()" download>
+                <IconDownload />
+                下载文件
+              </a>
+            </div>
+          </div>
+
+          <template v-if="!isFileShare">
+            <nav class="crumbs">
+              <button class="crumb" @click="goUp(0)">{{ info.share.title }}</button>
+              <template v-for="(part, index) in pathSegments" :key="index">
+                <span class="sep">/</span>
+                <button class="crumb" @click="goUp(index + 1)">{{ part }}</button>
+              </template>
+            </nav>
+
+            <CatEmpty
+              v-if="fileShare.entries.length === 0"
+              size="sm"
+              text="这个文件夹是空的"
+              hint="分享者还没有往这里放文件"
+            />
+            <div v-else class="list">
+              <div v-for="entry in fileShare.entries" :key="entry.relPath" class="row">
+                <button
+                  v-if="entry.kind === 'dir'"
+                  class="entry"
+                  @click="openFolder(entry.relPath)"
+                >
+                  <IconFolder class="entry-icon folder" />
+                  <span class="entry-name">{{ entry.name }}</span>
+                  <span class="entry-meta">文件夹</span>
+                </button>
+                <a v-else class="entry" :href="downloadUrl(entry.relPath)" download>
+                  <IconFile class="entry-icon" />
+                  <span class="entry-name">{{ entry.name }}</span>
+                  <span class="entry-meta">{{ formatSize(entry.size) }}</span>
+                  <IconDownload class="entry-download" />
+                </a>
+                <button
+                  v-if="!isOwnShare"
+                  class="entry-save"
+                  :disabled="savingEntryPath === entry.relPath"
+                  title="保存到我的文件"
+                  aria-label="保存到我的文件"
+                  @click="saveEntry(entry.relPath)"
+                >
+                  <IconSave />
+                </button>
+              </div>
+            </div>
+
+            <Pager
+              v-if="fileShare.total > 0"
+              :page="filePage"
+              :page-size="filePageSize"
+              :total="fileShare.total"
+              :sizes="[50, 100, 200]"
+              unit="项"
+              @update:page="changeFilePage"
+              @update:page-size="changeFilePageSize"
+            />
+
+            <p v-if="currentPath" class="back">
+              <button class="link" @click="goUp(Math.max(0, pathSegments.length - 1))">
+                <IconArrowLeft /> 返回上一级
+              </button>
+            </p>
+          </template>
+        </template>
+
+        <!-- 笔记分类 -->
+        <section v-else-if="notebookShare" class="notebook-share">
+          <div class="share-head">
+            <div class="nb-title">
+              <button
+                class="nb-toggle"
+                title="笔记分类"
+                aria-label="笔记分类"
+                :aria-expanded="notebookSidebarOpen"
+                @click="notebookSidebarOpen = !notebookSidebarOpen"
+              >
+                <IconPanelLeft />
+              </button>
+              <div>
+                <h2>{{ notebookShare.notebook.name }}</h2>
+                <p class="meta">笔记分类 · {{ expiryText() }}</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="nb-layout">
+            <div
+              v-if="notebookSidebarOpen"
+              class="nb-backdrop"
+              @click="notebookSidebarOpen = false"
+            />
+            <aside id="notebook-tree" class="nb-side" :class="{ open: notebookSidebarOpen }">
+              <PublicNoteTreeItem
+                v-for="node in notebookTree"
+                :key="node.id"
+                :node="node"
+                :depth="0"
+                :expanded="notebookExpanded"
+                :more-by-parent="notebookMore"
+                :loading-by-parent="notebookLoading"
+                :selected-id="selectedNotebookNote?.id ?? null"
+                @toggle="toggleNotebookNode"
+                @select="selectNotebookNote"
+                @load-more="loadMoreNotebook"
+              />
+              <p v-if="notebookLoading.root" class="hint">加载中…</p>
+              <button v-else-if="notebookMore.root" class="nb-more" @click="loadMoreNotebook(null)">
+                加载更多
+              </button>
+              <CatEmpty
+                v-if="notebookTree.length === 0 && !notebookLoading.root"
+                size="xs"
+                text="这个分类里还没有笔记"
+                hint="这个分类还在等第一篇笔记"
+              />
+            </aside>
+
+            <div class="nb-main">
+              <p v-if="notebookNoteLoading" class="hint">加载中…</p>
+              <article v-else-if="selectedNotebookNote" class="nb-note">
+                <h3>{{ selectedNotebookNote.title || '无标题笔记' }}</h3>
+                <p class="meta">更新于 {{ formatDate(selectedNotebookNote.updatedAt) }}</p>
+                <div class="tags">
+                  <span v-for="tag in selectedNotebookNote.tags" :key="tag" class="tag"
+                    >#{{ tag }}</span
+                  >
+                </div>
+                <div
+                  class="note-preview"
+                  v-html="notebookNoteHtml"
+                  @click="onPreviewImageClick"
+                  @keydown="onPreviewImageKeydown"
+                />
+              </article>
+              <p v-else class="hint">从左侧选择一篇笔记</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 笔记 -->
+        <article v-else-if="noteShare" class="note">
+          <div class="share-head">
+            <div>
+              <h2>{{ noteShare.note.title || '无标题笔记' }}</h2>
+              <p class="meta">笔记 · 更新于 {{ formatDate(noteShare.note.updatedAt) }}</p>
+            </div>
+            <div class="share-actions">
+              <button
+                v-if="!isOwnShare"
+                class="save-btn"
+                :disabled="savingKind === 'note'"
+                @click="saveNote"
+              >
+                <IconNotebookPen />
+                {{ saveLabel('保存到我的笔记', 'note') }}
+              </button>
+            </div>
+          </div>
+          <div class="tags">
+            <span v-for="tag in noteShare.note.tags" :key="tag" class="tag">#{{ tag }}</span>
+          </div>
+          <div
+            class="note-preview"
+            v-html="noteHtml"
+            @click="onPreviewImageClick"
+            @keydown="onPreviewImageKeydown"
+          />
+        </article>
+
+        <!-- 书签分组 -->
+        <section v-else-if="bookmarkShare" class="bookmarks">
+          <div class="share-head">
+            <div>
+              <h2>{{ bookmarkShare.group.name }}</h2>
+              <p class="meta">书签分组 · {{ bookmarkTotal }} 个书签 · {{ expiryText() }}</p>
+            </div>
+            <div class="share-actions">
+              <button
+                v-if="!isOwnShare"
+                class="save-btn"
+                :disabled="savingKind === 'bookmarks'"
+                @click="saveBookmarkGroup"
+              >
+                <IconBookmarkPlus />
+                {{ saveLabel('保存分组', 'bookmarks') }}
+              </button>
+            </div>
+          </div>
+
+          <p v-if="bookmarkLoading && bookmarkItems.length === 0" class="hint">加载中…</p>
+          <CatEmpty
+            v-else-if="bookmarkTotal === 0"
+            size="sm"
+            text="这个分组里还没有书签"
+            hint="分享者还没有添加书签"
+          />
+          <div v-else class="bookmark-list">
+            <div v-for="bookmark in bookmarkItems" :key="bookmark.id" class="bookmark">
+              <a
+                class="bookmark-link"
+                :href="bookmark.url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <img v-if="bookmark.iconUrl" class="bookmark-icon" :src="bookmark.iconUrl" alt="" />
+                <span v-else class="bookmark-icon blank"><IconBookmark /></span>
+                <span class="bookmark-body">
+                  <span class="bookmark-title">{{ bookmark.title }}</span>
+                  <span v-if="bookmark.description" class="bookmark-desc">{{
+                    bookmark.description
+                  }}</span>
+                  <span class="bookmark-url">{{ bookmark.url }}</span>
+                </span>
+              </a>
+              <button
+                v-if="!isOwnShare"
+                class="bookmark-save"
+                :disabled="savingBookmarkId === bookmark.id"
+                title="保存到我的书签"
+                aria-label="保存到我的书签"
+                @click="saveBookmark(bookmark.id)"
+              >
+                <IconBookmarkPlus />
+              </button>
+            </div>
+          </div>
+
+          <p v-if="bookmarkError" class="hint error">{{ bookmarkError }}</p>
+          <Pager
+            v-if="bookmarkTotal > 0"
+            :page="bookmarkPage"
+            :page-size="bookmarkPageSize"
+            :total="bookmarkTotal"
+            :sizes="[50, 100, 200]"
+            unit="个书签"
+            @update:page="changeBookmarkPage"
+            @update:page-size="changeBookmarkPageSize"
+          />
+        </section>
+
+        <!-- 歌单 -->
+        <section v-else-if="playlistShare" class="playlist">
+          <div class="share-head">
+            <div>
+              <h2>{{ playlistShare.playlist.name }}</h2>
+              <p class="meta">歌单 · {{ playlistShare.tracks.length }} 首 · {{ expiryText() }}</p>
+            </div>
+            <div class="share-actions">
+              <button
+                v-if="!isOwnShare"
+                class="save-btn"
+                :disabled="savingKind === 'playlist'"
+                @click="savePlaylist"
+              >
+                <IconListPlus />
+                {{ saveLabel('保存到我的歌单', 'playlist') }}
+              </button>
+              <button
+                v-if="!isOwnShare && playlistShare.playlist.visibility === 'public'"
+                class="save-btn"
+                :class="{ on: playlistFavorited }"
+                :disabled="savingKind === 'favorite'"
+                @click="favoritePlaylist"
+              >
+                <IconHeart />
+                {{ playlistFavorited ? '已收藏' : '收藏歌单' }}
+              </button>
+            </div>
+          </div>
+
+          <CatEmpty
+            v-if="playlistShare.tracks.length === 0"
+            size="sm"
+            text="这个歌单还没有可播放的歌曲"
+            hint="分享者还没有往歌单里加歌"
+          />
+          <SharePlaylistPlayer
+            v-else
+            :tracks="playlistShare.tracks"
+            :can-save="!isOwnShare"
+            :saving-track-id="savingTrackId"
+            :load-lyrics="loadTrackLyrics"
+            @save-track="saveTrack"
+          />
+        </section>
+      </template>
+    </main>
+
+    <ImageViewer
+      v-if="imagePreviewOpen"
+      :images="imagePreviewImages"
+      :start="imagePreviewStart"
+      @close="imagePreviewOpen = false"
+    />
+  </div>
+</template>
+
+<style scoped>
+.share-page {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  height: 100dvh;
+  overflow-y: auto;
+  padding: 4rem 1rem 2rem;
+  background:
+    radial-gradient(48rem 28rem at 50% -10%, var(--h-primary-soft), transparent 70%), var(--h-bg);
+}
+
+.card {
+  width: min(94vw, 46rem);
+  padding: 1.25rem 1.5rem 1.5rem;
+  background: var(--h-panel);
+  border: 1px solid var(--h-border);
+  border-radius: var(--h-radius-lg);
+  box-shadow: var(--h-shadow);
+  backdrop-filter: blur(1.25rem);
+}
+
+.card.wide {
+  width: min(94vw, 60rem);
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  padding-bottom: 0.875rem;
+  border-bottom: 1px solid var(--h-border);
+}
+
+.brand-logo {
+  width: 7rem;
+}
+
+.brand-home {
+  display: inline-flex;
+  border-radius: 0.375rem;
+  transition:
+    transform 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.brand-home:hover {
+  opacity: 0.85;
+  transform: translateY(-1px);
+}
+
+.brand-home:focus-visible {
+  outline: 2px solid var(--h-primary-border);
+  outline-offset: 3px;
+}
+
+.brand p {
+  margin: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.owner {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 0;
+  margin-top: 0.125rem;
+}
+
+.owner img,
+.owner-avatar {
+  flex-shrink: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.owner-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--h-on-primary);
+  background: var(--h-primary);
+}
+
+.owner-name {
+  overflow: hidden;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.owner-username {
+  flex-shrink: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.share-head {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 0 0.75rem;
+}
+
+.share-head h2 {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  word-break: break-word;
+}
+
+.meta {
+  margin: 0.1875rem 0 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.share-actions {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.save-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.save-btn:hover:not(:disabled) {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+  background: var(--h-primary-soft);
+}
+
+.save-btn.on {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+  background: var(--h-primary-soft);
+}
+
+.save-btn:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.save-btn svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.primary-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  height: 2.125rem;
+  padding: 0 0.875rem;
+  font-size: 0.75rem;
+  color: var(--h-on-primary);
+  text-decoration: none;
+  background: var(--h-primary);
+  border-radius: 0.5rem;
+}
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem;
+  align-items: center;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--h-border);
+  border-bottom: 1px solid var(--h-border);
+}
+
+.crumb {
+  padding: 0.125rem 0.375rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.crumb:hover {
+  color: var(--h-primary);
+  background: var(--h-hover);
+}
+
+.sep {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  opacity: 0.5;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem 0;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
+}
+
+.entry {
+  display: flex;
+  flex: 1;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+  height: 2.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.entry-save {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  margin-right: 0.25rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+}
+
+.entry-save:hover:not(:disabled) {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+}
+
+.entry-save:disabled {
+  cursor: wait;
+  opacity: 0.45;
+}
+
+.entry:hover {
+  background: var(--h-hover);
+}
+
+.entry-icon {
+  flex-shrink: 0;
+  color: var(--h-text-dim);
+}
+
+.entry-icon.folder {
+  color: var(--h-primary);
+}
+
+.entry-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.entry-meta {
+  flex-shrink: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.entry-download {
+  flex-shrink: 0;
+  color: var(--h-primary);
+}
+
+.back {
+  margin: 0.75rem 0 0;
+}
+
+.link {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+  padding: 0;
+  font-size: 0.6875rem;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.hint {
+  padding: 1.5rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.hint.error {
+  color: var(--h-danger);
+}
+
+.password {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  align-items: center;
+  padding: 1.5rem 0 0.5rem;
+}
+
+.lock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  font-size: 1.25rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 50%;
+}
+
+.password h2 {
+  margin: 0;
+  font-size: 0.9375rem;
+  color: var(--h-text-strong);
+}
+
+.password input {
+  width: min(100%, 18rem);
+  height: 2.25rem;
+  padding: 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--h-text);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  outline: none;
+}
+
+.password input:focus {
+  border-color: var(--h-primary);
+}
+
+.password button {
+  height: 2.25rem;
+  padding: 0 1.25rem;
+  font-size: 0.75rem;
+  color: var(--h-on-primary);
+  cursor: pointer;
+  background: var(--h-primary);
+  border: 0;
+  border-radius: 0.5rem;
+}
+
+.password button:disabled {
+  opacity: 0.5;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding-bottom: 0.5rem;
+}
+
+.tag {
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 999px;
+}
+
+.note-preview {
+  padding-top: 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.75;
+  color: var(--h-text);
+  overflow-wrap: anywhere;
+}
+
+.note-preview :deep(h1),
+.note-preview :deep(h2),
+.note-preview :deep(h3) {
+  margin: 1.25rem 0 0.5rem;
+  color: var(--h-text-strong);
+}
+
+.note-preview :deep(a) {
+  color: var(--h-primary);
+}
+
+.note-preview :deep(img) {
+  max-width: 100%;
+  border-radius: 0.5rem;
+}
+
+.note-preview :deep(img[data-original]) {
+  cursor: zoom-in;
+}
+
+.note-preview :deep(img[data-external]) {
+  cursor: pointer;
+}
+
+.note-preview :deep(img:focus-visible) {
+  outline: 2px solid var(--h-primary-border);
+  outline-offset: 2px;
+}
+
+.note-preview :deep(pre) {
+  padding: 0.75rem;
+  overflow: auto;
+  background: var(--h-surface-2);
+  border-radius: 0.5rem;
+}
+
+.note-preview :deep(code) {
+  padding: 0.0625rem 0.25rem;
+  font-size: 0.75rem;
+  background: var(--h-surface-2);
+  border-radius: 0.25rem;
+}
+
+.note-preview :deep(blockquote) {
+  padding-left: 0.75rem;
+  margin: 0.75rem 0;
+  color: var(--h-text-dim);
+  border-left: 2px solid var(--h-primary-border);
+}
+
+.bookmark-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding-top: 0.25rem;
+}
+
+.bookmark {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  padding: 0.125rem 0.25rem 0.125rem 0;
+  border-radius: 0.5rem;
+}
+
+.bookmark:hover {
+  background: var(--h-hover);
+}
+
+.bookmark-link {
+  display: flex;
+  flex: 1;
+  gap: 0.625rem;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 0.5rem 0.375rem 0.5rem 0.625rem;
+  text-decoration: none;
+  border-radius: 0.5rem;
+}
+
+.bookmark-save {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+}
+
+.bookmark-save:hover:not(:disabled) {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+}
+
+.bookmark-save:disabled {
+  cursor: wait;
+  opacity: 0.45;
+}
+
+.bookmark-icon {
+  width: 1.5rem;
+  height: 1.5rem;
+  object-fit: contain;
+  border-radius: 0.3125rem;
+}
+
+.bookmark-icon.blank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--h-text-dim);
+  background: var(--h-surface-2);
+}
+
+.bookmark-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bookmark-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.bookmark-desc {
+  margin-top: 0.125rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.bookmark-url {
+  margin-top: 0.125rem;
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notebook-share {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.nb-title {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.nb-title > div {
+  min-width: 0;
+}
+
+.nb-toggle {
+  display: none;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.nb-toggle:hover {
+  color: var(--h-primary);
+  background: var(--h-hover);
+  border-color: var(--h-primary-border);
+}
+
+.nb-toggle svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.nb-backdrop {
+  display: none;
+}
+
+.nb-layout {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
+  gap: 1rem;
+  min-height: 22rem;
+}
+
+.nb-side {
+  max-height: 68vh;
+  padding-right: 0.5rem;
+  overflow-y: auto;
+  border-right: 1px solid var(--h-border);
+}
+
+.nb-main {
+  min-width: 0;
+  max-height: 68vh;
+  overflow-y: auto;
+}
+
+.nb-note h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.nb-more {
+  display: block;
+  width: 100%;
+  padding: 0.375rem;
+  margin-top: 0.5rem;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.nb-more:hover {
+  color: var(--h-text);
+  background: var(--h-hover);
+}
+
+@media (max-width: 767px) {
+  .share-page {
+    padding: 1rem;
+  }
+
+  .share-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .share-actions {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .nb-toggle {
+    display: flex;
+  }
+
+  .nb-layout {
+    grid-template-columns: 1fr;
+    overflow: hidden;
+  }
+
+  .nb-side {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    width: min(86%, 18rem);
+    max-height: none;
+    padding: 0.25rem 0.5rem 0.5rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--h-surface);
+    border-right: 1px solid var(--h-border);
+    border-bottom: 0;
+    border-radius: 0 0.5rem 0.5rem 0;
+    box-shadow: 0.75rem 0 1.5rem rgba(0, 0, 0, 0.35);
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+
+  .nb-side.open {
+    transform: none;
+  }
+
+  .nb-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    display: block;
+    background: rgba(0, 0, 0, 0.45);
+  }
+}
+</style>

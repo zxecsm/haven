@@ -1,0 +1,142 @@
+import { noteRepo } from '../../db/repos/note.repo.js';
+import { notebookRepo } from '../../db/repos/notebook.repo.js';
+import { AppError } from '../../utils/errors.js';
+
+export const NOTE_LIMITS = {
+  notes: 10_000,
+  folders: 1_000,
+  depth: 8,
+  directNotes: 1_000,
+} as const;
+
+function depthError(): AppError {
+  return AppError.badRequest(`笔记层级最多 ${NOTE_LIMITS.depth} 层`);
+}
+
+export function folderDepth(userId: string, folderId: string): number {
+  return notebookRepo.depth(userId, folderId);
+}
+
+/** 笔记在混合树中的层级：分类层级 + 父笔记链长度 */
+export function noteDepth(userId: string, noteId: string): number {
+  let current = noteRepo.findById(userId, noteId);
+  let count = 0;
+  let top = current;
+
+  while (current) {
+    count += 1;
+    top = current;
+    current = current.parent_note_id ? noteRepo.findById(userId, current.parent_note_id) : null;
+  }
+
+  if (!top) return 0;
+  return count + (top.notebook_id ? folderDepth(userId, top.notebook_id) : 0);
+}
+
+function targetDepth(
+  userId: string,
+  notebookId: string | null,
+  parentNoteId: string | null,
+): number {
+  if (parentNoteId) return noteDepth(userId, parentNoteId) + 1;
+  if (notebookId) return folderDepth(userId, notebookId) + 1;
+  return 1;
+}
+
+function assertDepth(depth: number): void {
+  if (depth > NOTE_LIMITS.depth) throw depthError();
+}
+
+export function assertCanCreateNote(
+  userId: string,
+  notebookId: string | null,
+  parentNoteId: string | null,
+): void {
+  if (noteRepo.countAll(userId) >= NOTE_LIMITS.notes) {
+    throw AppError.badRequest(
+      `笔记数量已达上限（${NOTE_LIMITS.notes} 篇），请先清理回收站或删除旧笔记`,
+    );
+  }
+
+  assertDepth(targetDepth(userId, notebookId, parentNoteId));
+
+  if (noteRepo.countDirectActive(userId, notebookId, parentNoteId) >= NOTE_LIMITS.directNotes) {
+    throw AppError.badRequest(`该位置下笔记数量已达上限（${NOTE_LIMITS.directNotes} 篇）`);
+  }
+}
+
+export function assertCanMoveNote(
+  userId: string,
+  noteId: string,
+  notebookId: string | null,
+  parentNoteId: string | null,
+): void {
+  const existing = noteRepo.findById(userId, noteId);
+  if (!existing) return;
+
+  const depth = targetDepth(userId, notebookId, parentNoteId);
+  assertDepth(depth + noteRepo.subtreeHeight(userId, noteId));
+
+  if (existing.notebook_id === notebookId && existing.parent_note_id === parentNoteId) return;
+  if (noteRepo.countDirectActive(userId, notebookId, parentNoteId) >= NOTE_LIMITS.directNotes) {
+    throw AppError.badRequest(`目标位置下笔记数量已达上限（${NOTE_LIMITS.directNotes} 篇）`);
+  }
+}
+
+/** 批量移动：一次校验，避免循环里重复查计数 */
+export function assertCanMoveNotes(
+  userId: string,
+  noteIds: string[],
+  notebookId: string | null,
+): void {
+  const depth = targetDepth(userId, notebookId, null);
+  const ids = [...new Set(noteIds)];
+  let direct = noteRepo.countDirectActive(userId, notebookId, null);
+
+  for (const id of ids) {
+    const existing = noteRepo.findById(userId, id);
+    if (!existing) continue;
+    assertDepth(depth + noteRepo.subtreeHeight(userId, id));
+    if (existing.notebook_id === notebookId && existing.parent_note_id === null) direct -= 1;
+  }
+
+  if (direct + ids.length > NOTE_LIMITS.directNotes) {
+    throw AppError.badRequest(`目标位置下笔记数量已达上限（${NOTE_LIMITS.directNotes} 篇）`);
+  }
+}
+
+export function assertCanImportNotes(
+  userId: string,
+  notebookId: string | null,
+  count: number,
+): void {
+  if (count <= 0) return;
+  if (noteRepo.countAll(userId) + count > NOTE_LIMITS.notes) {
+    throw AppError.badRequest(
+      `导入后会超过笔记数量上限（${NOTE_LIMITS.notes} 篇），请先清理回收站或减少文件`,
+    );
+  }
+  assertDepth(targetDepth(userId, notebookId, null));
+  if (noteRepo.countDirectActive(userId, notebookId, null) + count > NOTE_LIMITS.directNotes) {
+    throw AppError.badRequest(`导入后会超过该位置下的笔记上限（${NOTE_LIMITS.directNotes} 篇）`);
+  }
+}
+
+export function assertCanCreateFolder(userId: string, parentId: string | null): void {
+  if (notebookRepo.countAll(userId) >= NOTE_LIMITS.folders) {
+    throw AppError.badRequest(
+      `分类数量已达上限（${NOTE_LIMITS.folders} 个），请先清理回收站或删除旧分类`,
+    );
+  }
+  const depth = parentId ? folderDepth(userId, parentId) + 1 : 1;
+  assertDepth(depth);
+}
+
+export function assertCanMoveFolder(
+  userId: string,
+  folderId: string,
+  parentId: string | null,
+): void {
+  const depth = parentId ? folderDepth(userId, parentId) + 1 : 1;
+  assertDepth(depth + notebookRepo.subtreeHeight(userId, folderId));
+}
