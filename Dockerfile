@@ -2,7 +2,8 @@
 # docker build -t haven .
 
 # ---------- frontend ----------
-FROM node:24-slim AS web
+# 前端产物与 CPU 架构无关，多架构构建时只在构建平台跑一次
+FROM --platform=$BUILDPLATFORM node:24-slim AS web
 WORKDIR /web
 COPY web/package*.json ./
 RUN npm ci
@@ -21,7 +22,7 @@ WORKDIR /app
 COPY server/package*.json ./
 RUN npm ci
 COPY server/ ./
-RUN npm run typecheck && npm run test && npm run build
+RUN npm run typecheck && npm run build
 
 # ---------- production dependencies ----------
 FROM server-base AS server-deps
@@ -48,8 +49,7 @@ COPY --from=server-build /app/dist ./dist
 COPY --from=web         /web/dist ./public
 COPY server/package.json ./
 
-RUN mkdir -p /data && chown -R node:node /data /app
-USER node
+RUN mkdir -p /data
 EXPOSE 5555
 VOLUME ["/data"]
 

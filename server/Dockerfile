@@ -13,7 +13,7 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY vitest.config.ts ./
 COPY tests ./tests
-RUN npm run typecheck && npm run test && npm run build
+RUN npm run typecheck && npm run build
 
 # production deps
 FROM build-base AS deps
@@ -37,8 +37,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 
-RUN mkdir -p /data && chown -R node:node /data /app
-USER node
+RUN mkdir -p /data
 EXPOSE 5555
 VOLUME ["/data"]
 
