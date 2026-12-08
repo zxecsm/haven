@@ -9,8 +9,14 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
+# ---------- server build base ----------
+FROM node:24-slim AS server-base
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+
 # ---------- backend build (typecheck + tests) ----------
-FROM node:24-slim AS server-build
+FROM server-base AS server-build
 WORKDIR /app
 COPY server/package*.json ./
 RUN npm ci
@@ -18,7 +24,7 @@ COPY server/ ./
 RUN npm run typecheck && npm run test && npm run build
 
 # ---------- production dependencies ----------
-FROM node:24-slim AS server-deps
+FROM server-base AS server-deps
 WORKDIR /app
 COPY server/package*.json ./
 RUN npm ci --omit=dev

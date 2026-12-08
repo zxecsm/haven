@@ -1,5 +1,11 @@
+# build base with native module toolchain
+FROM node:24-slim AS build-base
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+
 # build
-FROM node:24-slim AS build
+FROM build-base AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -10,7 +16,7 @@ COPY tests ./tests
 RUN npm run typecheck && npm run test && npm run build
 
 # production deps
-FROM node:24-slim AS deps
+FROM build-base AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
