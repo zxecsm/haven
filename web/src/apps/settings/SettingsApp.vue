@@ -31,7 +31,6 @@ import { notificationsApi } from '@/api/notifications';
 import { userApi, type TwoFactorSetup } from '@/api/user';
 import { tasksApi, type ThumbnailScope } from '@/api/tasks';
 import { useTaskStore } from '@/stores/tasks';
-import { useGentlemanLock } from '@/composables/useGentlemanLock';
 import { canInstall, installGuide, isInstalled, promptInstall } from '@/composables/usePwaInstall';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -66,7 +65,6 @@ const currentUser = computed(() => auth.user);
 const uploads = useUploadStore();
 const message = useMessage();
 const dialog = useSafeDialog();
-const lock = useGentlemanLock();
 const router = useRouter();
 const uiSettings = useSettingsStore();
 
@@ -173,10 +171,6 @@ const twofa = reactive<{ setup: TwoFactorSetup | null; code: string; busy: boole
   busy: false,
 });
 
-const lockForm = reactive({ password: '', confirm: '' });
-const lockBusy = ref(false);
-const lockConfigured = ref(false);
-const hasLock = computed(() => lockConfigured.value);
 const otherSessions = computed(() => sessions.value.filter((item) => !item.current));
 const sessionPageCount = computed(() =>
   Math.max(1, Math.ceil(sessions.value.length / Math.max(1, sessionsPageSize.value))),
@@ -295,10 +289,6 @@ function syncFromUser(): void {
   if (!user) return;
   profile.username = user.username;
   profile.displayName = user.displayName;
-  if (user.id) {
-    lock.init(user.id);
-    lockConfigured.value = lock.hasLock(user.id);
-  }
 }
 
 watch(() => auth.user, syncFromUser, { immediate: true, deep: true });
@@ -612,35 +602,6 @@ async function toggleRemoteLogin(value: boolean): Promise<void> {
   } catch (error) {
     message.error(errorText(error));
   }
-}
-
-async function saveLock(): Promise<void> {
-  if (!auth.user) return;
-  if (lockForm.password !== lockForm.confirm) {
-    message.warning('两次输入的君子锁密码不一致');
-    return;
-  }
-
-  lockBusy.value = true;
-  try {
-    const enable = !!lockForm.password;
-    await lock.configure(auth.user.id, lockForm.password);
-    lockConfigured.value = enable;
-    lockForm.password = '';
-    lockForm.confirm = '';
-    message.success(enable ? '君子锁已更新' : '君子锁已清除');
-  } catch (error) {
-    message.error(errorText(error));
-  } finally {
-    lockBusy.value = false;
-  }
-}
-
-async function clearLock(): Promise<void> {
-  if (!auth.user) return;
-  await lock.configure(auth.user.id, '');
-  lockConfigured.value = false;
-  message.success('君子锁已清除');
 }
 
 function openDeleteAccount(): void {
@@ -1175,7 +1136,7 @@ function initial(name: string | undefined): string {
       <section v-else-if="tab === 'security'" class="panel">
         <header class="panel-head">
           <h2>账号安全</h2>
-          <p>修改密码、两步验证、免密登录和君子锁。</p>
+          <p>修改密码、两步验证和免密登录。</p>
         </header>
 
         <article class="block">
@@ -1366,38 +1327,6 @@ function initial(name: string | undefined): string {
             <NButton v-if="otherSessions.length > 0" size="small" @click="revokeOtherSessions">
               退出其他所有设备
             </NButton>
-          </div>
-        </article>
-
-        <article class="block">
-          <div class="block-head">
-            <h3>君子锁</h3>
-            <span class="badge" :class="{ on: hasLock }">{{ hasLock ? '已设置' : '未设置' }}</span>
-          </div>
-          <p class="block-tip">
-            纯前端页面锁，刷新或打开桌面时需要输入。忘记后清除浏览器数据即可绕过，防君子不防小人。
-          </p>
-          <div class="grid">
-            <FormField :label="hasLock ? '新密码（留空取消）' : '设置密码'">
-              <NInput
-                v-model:value="lockForm.password"
-                type="password"
-                show-password-on="click"
-                placeholder="设置君子锁密码"
-              />
-            </FormField>
-            <FormField label="确认密码"
-              ><NInput
-                v-model:value="lockForm.confirm"
-                type="password"
-                show-password-on="click"
-                placeholder="再输入一次"
-              />
-            </FormField>
-          </div>
-          <div class="actions">
-            <NButton size="small" :loading="lockBusy" @click="saveLock">保存</NButton>
-            <NButton v-if="hasLock" size="small" quaternary @click="clearLock">清除</NButton>
           </div>
         </article>
 

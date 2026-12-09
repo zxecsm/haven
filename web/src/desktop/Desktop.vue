@@ -4,14 +4,12 @@ import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { remindersApi } from '@/api/reminders';
-import GentlemanLockOverlay from '@/components/GentlemanLockOverlay.vue';
 import DesktopWave from '@/components/DesktopWave.vue';
 import PasswordlessApproval from '@/components/PasswordlessApproval.vue';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
 import ScrollDigit from '@/components/ScrollDigit.vue';
 import { useClock } from '@/composables/useClock';
 import { useDesktopShortcuts } from '@/composables/useDesktopShortcuts';
-import { useGentlemanLock } from '@/composables/useGentlemanLock';
 import { useAuthStore } from '@/stores/auth';
 import { useChatIntentStore } from '@/stores/chatIntent';
 import { useClipboardStore } from '@/stores/clipboard';
@@ -41,8 +39,6 @@ const notifications = useNotificationStore();
 const settings = useSettingsStore();
 const wallpaper = useWallpaperStore();
 const dialog = useSafeDialog();
-const lock = useGentlemanLock();
-const lockLocked = lock.locked;
 
 useDesktopShortcuts();
 
@@ -173,9 +169,6 @@ watch(
   () => auth.user?.id,
   async (id) => {
     if (id && !wallpaper.isLoaded(id)) await wallpaper.load(id);
-    if (id) {
-      lock.init(id);
-    }
   },
   { immediate: true },
 );
@@ -357,9 +350,6 @@ onBeforeUnmount(() => {
 
     <!-- 免密登录批准请求（来自其它设备） -->
     <PasswordlessApproval />
-
-    <!-- 君子锁：盖住桌面和任务栏 -->
-    <GentlemanLockOverlay v-if="lockLocked" />
   </main>
 </template>
 

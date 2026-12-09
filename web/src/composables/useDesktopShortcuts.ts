@@ -1,6 +1,5 @@
 import { useEventListener } from '@vueuse/core';
 
-import { useGentlemanLock } from '@/composables/useGentlemanLock';
 import { appRegistry, type AppKey } from '@/desktop/registry';
 import { useLauncherStore } from '@/stores/launcher';
 import { useWindowStore } from '@/stores/window';
@@ -67,15 +66,14 @@ function musicCommandFor(event: KeyboardEvent): MusicCommand | null {
 
 /**
  * 桌面全局快捷键：单字母打开应用，Ctrl/Cmd+Alt 组合键控制音乐播放器。
- * 输入框、弹窗和君子锁激活时不响应，避免和正常输入冲突。
+ * 输入框、弹窗激活时不响应，避免和正常输入冲突。
  */
 export function useDesktopShortcuts(): void {
   const windows = useWindowStore();
   const launcher = useLauncherStore();
-  const lock = useGentlemanLock();
 
   useEventListener(window, 'keydown', (event: KeyboardEvent) => {
-    if (event.defaultPrevented || lock.locked.value) return;
+    if (event.defaultPrevented) return;
 
     const musicCommand = musicCommandFor(event);
     if (musicCommand) {

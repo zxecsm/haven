@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import IconLock from '~icons/lucide/lock';
 import IconLogOut from '~icons/lucide/log-out';
 import IconPin from '~icons/lucide/pin';
 import IconX from '~icons/lucide/x';
@@ -8,7 +7,6 @@ import { useMessage } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { useGentlemanLock } from '@/composables/useGentlemanLock';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import SearchInput from '@/components/SearchInput.vue';
@@ -25,10 +23,8 @@ const windows = useWindowStore();
 const auth = useAuthStore();
 const realtime = useRealtimeStore();
 const router = useRouter();
-const lock = useGentlemanLock();
 const settings = useSettingsStore();
 const message = useMessage();
-const lockConfigured = lock.configured;
 
 const query = ref('');
 const searchInput = ref<{ focus: () => void }>();
@@ -67,12 +63,6 @@ async function logout(): Promise<void> {
   close();
   await auth.logout();
   await router.replace({ name: 'login' });
-}
-
-function lockNow(): void {
-  if (!auth.user) return;
-  close();
-  lock.lock(auth.user.id);
 }
 
 watch(
@@ -116,9 +106,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             </p>
           </div>
           <div class="launcher-head-actions">
-            <button v-if="lockConfigured" class="head-action" title="锁定桌面" @click="lockNow">
-              <IconLock />
-            </button>
             <button class="head-action danger" title="退出登录" @click="logout">
               <IconLogOut />
             </button>
