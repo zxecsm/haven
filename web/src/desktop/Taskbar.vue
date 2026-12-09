@@ -155,9 +155,16 @@ const hiddenTaskOptions = computed<DropdownOption[]>(() => {
   const hasLeft = index > 0;
   const hasRight = index >= 0 && index < store.windows.length - 1;
   const hasAny = store.windows.length > 0;
+  const hasOthers = store.windows.length > 1;
+  const hasUnminimized = store.windows.some((win) => !win.minimized);
+  const hasOtherUnminimized = store.windows.some((win) => win.id !== anchor && !win.minimized);
 
   if (options.length > 0) options.push(dividerOption('divider-close'));
   options.push(
+    { key: '__minimize_all', label: '最小化所有窗口', disabled: !hasUnminimized },
+    { key: '__minimize_others', label: '最小化其他窗口', disabled: !hasOtherUnminimized },
+    dividerOption('divider-minimize'),
+    { key: '__close_others', label: '关闭其他窗口', disabled: !hasOthers },
     { key: '__close_left', label: '关闭左侧所有窗口', disabled: !hasLeft },
     { key: '__close_right', label: '关闭右侧所有窗口', disabled: !hasRight },
     { ...dangerOption('关闭所有窗口', '__close_all'), disabled: !hasAny },
@@ -184,12 +191,40 @@ function closeRight(): void {
   for (const win of store.windows.slice(index + 1)) store.close(win.id);
 }
 
+function closeOthers(): void {
+  const id = anchorId();
+  if (!id) return;
+  for (const win of [...store.windows]) {
+    if (win.id !== id) store.close(win.id);
+  }
+}
+
+function minimizeOthers(): void {
+  const id = anchorId();
+  if (!id) return;
+  for (const win of store.windows) {
+    if (win.id !== id) store.minimize(win.id);
+  }
+}
+
 function closeAll(): void {
   store.closeAll();
 }
 
 function onTaskOverflowSelect(key: string | number): void {
   const value = String(key);
+  if (value === '__minimize_all') {
+    store.minimizeAll();
+    return;
+  }
+  if (value === '__minimize_others') {
+    minimizeOthers();
+    return;
+  }
+  if (value === '__close_others') {
+    closeOthers();
+    return;
+  }
   if (value === '__close_left') {
     closeLeft();
     return;
