@@ -6,28 +6,23 @@ import { appConfigDir, appConfigFile } from './paths.js';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
+/** 配置结构版本，用于一次性迁移旧默认值 */
+const CONFIG_VERSION = 2;
 
 const UPLOAD_DEFAULTS = {
   fileManager: 10 * GB,
-  library: 10 * GB,
   chatImage: 20 * MB,
-  chatVoice: 50 * MB,
+  chatVoice: 10 * MB,
   chatFile: 10 * GB,
   imageHost: 20 * MB,
   wallpaper: 20 * MB,
   avatar: 5 * MB,
-  music: 200 * MB,
+  music: 50 * MB,
   musicCover: 5 * MB,
 };
 
 const UploadSchema = z.object({
   fileManager: z
-    .number()
-    .int()
-    .positive()
-    .max(100 * GB)
-    .default(10 * GB),
-  library: z
     .number()
     .int()
     .positive()
@@ -44,7 +39,7 @@ const UploadSchema = z.object({
     .int()
     .positive()
     .max(100 * GB)
-    .default(50 * MB),
+    .default(10 * MB),
   chatFile: z
     .number()
     .int()
@@ -74,7 +69,7 @@ const UploadSchema = z.object({
     .int()
     .positive()
     .max(100 * GB)
-    .default(200 * MB),
+    .default(50 * MB),
   musicCover: z
     .number()
     .int()
@@ -139,13 +134,13 @@ const LIMIT_DEFAULTS = {
   files: {
     favorites: 200,
     history: 100,
-    textFileMb: 2,
-    offlineDownloadGb: 4,
+    textFileMb: 10,
+    offlineDownloadGb: 10,
     scanFiles: 5_000,
     scanErrors: 12,
   },
   shares: { maxExpireDays: 365 },
-  clipboard: { maxMb: 1 },
+  clipboard: { maxMb: 2 },
   notifications: { max: 1_000 },
   tasks: { history: 100 },
 } as const;
@@ -161,6 +156,8 @@ const RATE_LIMIT_DEFAULTS = {
 } as const;
 
 export const ConfigFileSchema = z.object({
+  /** 配置结构版本，仅内部使用 */
+  configVersion: z.number().int().default(CONFIG_VERSION),
   /** 是否开放注册；默认关闭，首次创建管理员后由超级管理员按需开启 */
   allowRegister: z.boolean().default(false),
   /** 文件管理器行为 */
@@ -195,9 +192,9 @@ export const ConfigFileSchema = z.object({
   logs: z
     .object({
       retentionDays: z.number().int().min(1).max(365).default(14),
-      maxFileMb: z.number().int().min(1).max(1024).default(20),
+      maxFileMb: z.number().int().min(1).max(1024).default(10),
     })
-    .default({ retentionDays: 14, maxFileMb: 20 }),
+    .default({ retentionDays: 14, maxFileMb: 10 }),
   notifications: z
     .object({
       /** 外部转发失败后的全局重试次数（不含首次请求） */
@@ -269,7 +266,7 @@ export const ConfigFileSchema = z.object({
         .object({
           favorites: limitedInt(1, 100_000, LIMIT_DEFAULTS.files.favorites),
           history: limitedInt(1, 10_000, LIMIT_DEFAULTS.files.history),
-          textFileMb: limitedInt(1, 1_024, LIMIT_DEFAULTS.files.textFileMb),
+          textFileMb: limitedInt(1, 100, LIMIT_DEFAULTS.files.textFileMb),
           offlineDownloadGb: limitedInt(1, 10_240, LIMIT_DEFAULTS.files.offlineDownloadGb),
           scanFiles: limitedInt(1, 100_000, LIMIT_DEFAULTS.files.scanFiles),
           scanErrors: limitedInt(1, 1_000, LIMIT_DEFAULTS.files.scanErrors),
@@ -387,7 +384,51 @@ export const RateLimitsPatchSchema = z.object(patchShapeOf(ConfigFileSchema.shap
 
 const configPath = appConfigFile();
 
-let current: AppConfig = load();
+/** 旧默认值：只升级仍然等于这些值的配置，避免覆盖管理员手动设置 */
+const LEGACY_DEFAULTS = {
+  chatVoice: 50 * MB,
+  music: 200 * MB,
+  logsMaxFileMb: 20,
+  textFileMb: 2,
+  offlineDownloadGb: 4,
+  clipboardMaxMb: 1,
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function migrateConfig(raw: unknown): unknown {
+  const root = asRecord(raw);
+  if (!root) return raw;
+  const version = typeof root.configVersion === 'number' ? root.configVersion : 0;
+  if (version >= CONFIG_VERSION) return raw;
+
+  const uploads = asRecord(root.uploads);
+  if (uploads) {
+    if (uploads.chatVoice === LEGACY_DEFAULTS.chatVoice) uploads.chatVoice = 10 * MB;
+    if (uploads.music === LEGACY_DEFAULTS.music) uploads.music = 50 * MB;
+    // 文件库不再是独立配置，内部统一取各上传类型的最大上限
+    delete uploads.library;
+  }
+
+  const logs = asRecord(root.logs);
+  if (logs && logs.maxFileMb === LEGACY_DEFAULTS.logsMaxFileMb) logs.maxFileMb = 10;
+
+  const limits = asRecord(root.limits);
+  const files = asRecord(limits?.files);
+  if (files) {
+    if (files.textFileMb === LEGACY_DEFAULTS.textFileMb) files.textFileMb = 10;
+    if (files.offlineDownloadGb === LEGACY_DEFAULTS.offlineDownloadGb) files.offlineDownloadGb = 10;
+  }
+  const clipboard = asRecord(limits?.clipboard);
+  if (clipboard && clipboard.maxMb === LEGACY_DEFAULTS.clipboardMaxMb) clipboard.maxMb = 2;
+
+  root.configVersion = CONFIG_VERSION;
+  return root;
+}
 
 function load(): AppConfig {
   mkdirSync(appConfigDir(), { recursive: true });
@@ -398,6 +439,7 @@ function load(): AppConfig {
   } catch {
     // 不存在或损坏时使用默认值，下面会写回一份
   }
+  raw = migrateConfig(raw);
 
   const parsed = ConfigFileSchema.safeParse(raw);
   if (!parsed.success) {
@@ -407,6 +449,8 @@ function load(): AppConfig {
   if (JSON.stringify(raw) !== JSON.stringify(parsed.data)) save(parsed.data);
   return Object.freeze(parsed.data);
 }
+
+let current: AppConfig = load();
 
 function save(config: AppConfig): void {
   const tmp = `${configPath}.tmp`;

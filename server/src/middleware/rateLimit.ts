@@ -35,7 +35,7 @@ export const loginLimiter: RequestHandler = (req, res, next) => {
       validate: { creationStack: false },
       message: {
         code: 0,
-        codeText: `登录尝试过于频繁，请 ${security.loginWindowMinutes} 分钟后再试`,
+        codeText: '登录尝试过于频繁，请稍后再试',
         data: null,
       },
     });

@@ -144,8 +144,9 @@ describe('剪贴板', () => {
     expect(res.body.code).toBe('CLIPBOARD_EMPTY');
   });
 
-  it('超过 1MB 会被拒绝', async () => {
-    const tooLarge = 'a'.repeat(1024 * 1024 + 1);
+  it('超过上限会被拒绝', async () => {
+    const { getConfig } = await import('../src/config/index.js');
+    const tooLarge = 'a'.repeat(getConfig().limits.clipboard.maxMb * 1024 * 1024 + 1);
     const res = await adminAgent.post('/api/clipboard').send({ text: tooLarge });
     expect(res.status).toBe(413);
     expect(res.body.code).toBe('CLIPBOARD_TOO_LARGE');

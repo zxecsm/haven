@@ -309,6 +309,42 @@ describe('管理员接口', () => {
     await memberAgent.post('/api/admin/vacuum').expect(403);
   });
 
+  it('普通管理员不能修改日志、配额和限流配置', async () => {
+    await adminAgent
+      .post('/api/admin/users')
+      .send({ username: 'quota_admin', password: 'quota-pass-123', role: 'admin' })
+      .expect(201);
+
+    const quotaAdmin = request.agent(app);
+    await quotaAdmin
+      .post('/api/auth/login')
+      .send({ username: 'quota_admin', password: 'quota-pass-123' })
+      .expect(200);
+
+    await quotaAdmin
+      .put('/api/admin/config')
+      .send({ logs: { retentionDays: 30 } })
+      .expect(403);
+    await quotaAdmin
+      .put('/api/admin/config')
+      .send({ notifications: { forwardRetries: 3 } })
+      .expect(403);
+    await quotaAdmin
+      .put('/api/admin/config')
+      .send({ limits: { clipboard: { maxMb: 5 } } })
+      .expect(403);
+    await quotaAdmin
+      .put('/api/admin/config')
+      .send({ rateLimits: { apiPerMinute: 1000 } })
+      .expect(403);
+
+    const allowed = await quotaAdmin
+      .put('/api/admin/config')
+      .send({ shares: { monthlyLimit: 50 } })
+      .expect(200);
+    expect(allowed.body.shares.monthlyLimit).toBe(50);
+  });
+
   it('动态配置和密钥轮换', async () => {
     const initial = await adminAgent.get('/api/admin/config').expect(200);
     expect(initial.body.uploads.fileManager).toBeTypeOf('number');

@@ -287,13 +287,13 @@ const DEFAULT_LIMITS: LimitsConfig = {
   files: {
     favorites: 200,
     history: 100,
-    textFileMb: 2,
-    offlineDownloadGb: 4,
+    textFileMb: 10,
+    offlineDownloadGb: 10,
     scanFiles: 5_000,
     scanErrors: 12,
   },
   shares: { maxExpireDays: 365 },
-  clipboard: { maxMb: 1 },
+  clipboard: { maxMb: 2 },
   notifications: { max: 1_000 },
   tasks: { history: 100 },
 };
@@ -312,14 +312,13 @@ const configForm = ref({
   allowConfigDir: false,
   uploads: {
     fileManager: 10240,
-    library: 10240,
     chatImage: 20,
-    chatVoice: 50,
+    chatVoice: 10,
     chatFile: 10240,
     imageHost: 20,
     wallpaper: 20,
     avatar: 5,
-    music: 200,
+    music: 50,
     musicCover: 5,
   },
   sessionDays: 7,
@@ -329,13 +328,18 @@ const configForm = ref({
   loginMaxAttempts: 30,
   shareMonthlyLimit: 100,
   logRetentionDays: 14,
-  logMaxFileMb: 20,
+  logMaxFileMb: 10,
   forwardRetries: 1,
   limits: structuredClone(DEFAULT_LIMITS),
   rateLimits: structuredClone(DEFAULT_RATE_LIMITS),
   customHead: '',
   customBody: '',
 });
+
+const loginLimitHint = computed(
+  () =>
+    `同一个 IP 在 ${configForm.value.loginWindowMinutes} 分钟内输错 ${configForm.value.loginMaxAttempts} 次后，会被暂停登录，直到这个时间段结束。只影响该 IP，不会锁死账号。`,
+);
 
 const taskStore = useTaskStore();
 
@@ -1014,15 +1018,15 @@ async function saveAdminConfig(): Promise<void> {
     applyAdminConfig(
       await adminApi.updateConfig({
         shares: { monthlyLimit: configForm.value.shareMonthlyLimit },
-        logs: {
-          retentionDays: configForm.value.logRetentionDays,
-          maxFileMb: configForm.value.logMaxFileMb,
-        },
-        notifications: { forwardRetries: configForm.value.forwardRetries },
-        limits: configForm.value.limits,
-        rateLimits: configForm.value.rateLimits,
         ...(isSuper.value
           ? {
+              logs: {
+                retentionDays: configForm.value.logRetentionDays,
+                maxFileMb: configForm.value.logMaxFileMb,
+              },
+              notifications: { forwardRetries: configForm.value.forwardRetries },
+              limits: configForm.value.limits,
+              rateLimits: configForm.value.rateLimits,
               uploads,
               sessions: {
                 ttlDays: configForm.value.sessionDays,
@@ -1643,10 +1647,6 @@ function initial(name: string | undefined): string {
                   ><NInputNumber v-model:value="configForm.uploads.fileManager" :min="1"
                 /></label>
                 <label class="field"
-                  ><span>文件库</span
-                  ><NInputNumber v-model:value="configForm.uploads.library" :min="1"
-                /></label>
-                <label class="field"
                   ><span>聊天图片</span
                   ><NInputNumber v-model:value="configForm.uploads.chatImage" :min="1"
                 /></label>
@@ -1697,14 +1697,15 @@ function initial(name: string | undefined): string {
                     :max="365"
                 /></label>
                 <label class="field"
-                  ><span>登录限流窗口（分钟）</span
+                  ><span>统计时长（分钟）</span
                   ><NInputNumber v-model:value="configForm.loginWindowMinutes" :min="1" :max="1440"
                 /></label>
                 <label class="field"
-                  ><span>登录限流次数</span
+                  ><span>最多失败次数</span
                   ><NInputNumber v-model:value="configForm.loginMaxAttempts" :min="1" :max="1000"
                 /></label>
               </div>
+              <p class="block-tip">{{ loginLimitHint }}</p>
             </template>
 
             <h4 class="sub-title">分享</h4>
@@ -1717,7 +1718,8 @@ function initial(name: string | undefined): string {
 
             <p class="block-tip">分享上限按自然月统计每用户新建的分享数；填 0 表示不限制。</p>
 
-            <h4 class="sub-title">日志与清理</h4>
+            <template v-if="isSuper">
+              <h4 class="sub-title">日志与清理</h4>
             <div class="config-grid">
               <label class="field"
                 ><span>日志保留（天）</span
@@ -1968,7 +1970,7 @@ function initial(name: string | undefined): string {
                 ><NInputNumber
                   v-model:value="configForm.limits.files.textFileMb"
                   :min="1"
-                  :max="1024"
+                  :max="100"
               /></label>
               <label class="field"
                 ><span>离线下载（GB）</span
@@ -2073,6 +2075,7 @@ function initial(name: string | undefined): string {
             <p class="block-tip">
               全站 API 是兜底限流；其它接口在此基础上再单独限制。保存在下一次请求时生效。
             </p>
+            </template>
 
             <template v-if="isSuper">
               <div class="config-switch">

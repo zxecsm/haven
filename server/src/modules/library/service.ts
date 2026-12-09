@@ -40,7 +40,8 @@ import {
 } from './hash.js';
 
 function maxLibraryBytes(): number {
-  return getConfig().uploads.library;
+  // 文件库是内部存储层，取消独立配置：上限自动跟随各上传类型中的最大值
+  return Math.max(...Object.values(getConfig().uploads));
 }
 
 const CHALLENGE_TTL = 10 * 60 * 1000;

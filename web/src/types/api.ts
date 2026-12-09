@@ -679,7 +679,6 @@ export interface AdminUserList {
 
 export interface UploadConfig {
   fileManager: number;
-  library: number;
   chatImage: number;
   chatVoice: number;
   chatFile: number;

@@ -33,7 +33,6 @@ const ConfigPatchSchema = z
     uploads: z
       .object({
         fileManager: size.optional(),
-        library: size.optional(),
         chatImage: size.optional(),
         chatVoice: size.optional(),
         chatFile: size.optional(),
@@ -113,7 +112,7 @@ adminRoutes.get('/config', (req, res) => {
 adminRoutes.put('/config', (req, res) => {
   const input = ConfigPatchSchema.parse(req.body ?? {});
   if (!isSuperadmin(req.user)) {
-    const adminKeys = new Set(['shares', 'logs', 'notifications', 'limits', 'rateLimits', 'runtime']);
+    const adminKeys = new Set(['shares', 'runtime']);
     const forbidden = Object.entries(input).some(([key, value]) => {
       if (!adminKeys.has(key)) return true;
       if (key === 'runtime') {
@@ -124,7 +123,7 @@ adminRoutes.put('/config', (req, res) => {
       return false;
     });
     if (forbidden) {
-      throw AppError.forbidden('只有超级管理员可以修改安全、上传和运行环境配置');
+      throw AppError.forbidden('只有超级管理员可以修改日志、配额、限流、安全和上传配置');
     }
   }
   res.json(
