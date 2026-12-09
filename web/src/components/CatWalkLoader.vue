@@ -19,11 +19,10 @@ withDefaults(
     aria-live="polite"
     :aria-label="label"
   >
-    <div class="cat-walk" aria-hidden="true">
-      <span class="paw paw-1" />
-      <span class="paw paw-2" />
-      <span class="paw paw-3" />
-      <span class="paw paw-4" />
+    <div class="paw-stamp" aria-hidden="true">
+      <span class="stamp-ring ring-1" />
+      <span class="stamp-ring ring-2" />
+      <span class="stamp-paw" />
     </div>
     <p v-if="label" class="label">{{ label }}</p>
   </div>
@@ -52,61 +51,47 @@ withDefaults(
   z-index: 9500;
 }
 
-.cat-walk {
+.paw-stamp {
   position: relative;
+  display: grid;
   width: 4.6rem;
-  height: 7rem;
-  --rise: 6rem;
-  --paw-size: 1.1rem;
+  height: 4.6rem;
+  --paw-width: 2.2rem;
+  place-items: center;
 }
 
-.paw {
-  position: absolute;
-  bottom: 0;
-  width: var(--paw-size);
-  height: var(--paw-size);
+.stamp-paw {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: var(--paw-width);
+  aspect-ratio: 121 / 101;
   background-color: var(--cat-paw);
-  opacity: 0;
-  --paw-flip: 1;
-  transform: rotate(var(--paw-rotate, 0deg)) scaleX(var(--paw-flip, 1));
-  transform-origin: 50% 60%;
   -webkit-mask-image: url('/assets/images/icon-visible.svg');
   mask-image: url('/assets/images/icon-visible.svg');
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
   -webkit-mask-position: center;
   mask-position: center;
   -webkit-mask-size: contain;
   mask-size: contain;
-  filter: drop-shadow(0 0.2rem 0.35rem color-mix(in oklab, var(--cat-paw) 24%, transparent));
-  animation: cat-walk 2.2s linear infinite;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  filter: drop-shadow(0 0.35rem 0.5rem color-mix(in oklab, var(--cat-paw) 26%, transparent));
+  animation: paw-stamp 2.4s cubic-bezier(0.22, 0.8, 0.3, 1) infinite;
   will-change: opacity, transform;
 }
 
-.paw-1 {
-  left: 8%;
-  --paw-rotate: -8deg;
-  animation-delay: 0s;
+.stamp-ring {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  border: 1px solid color-mix(in oklab, var(--cat-paw) 42%, transparent);
+  border-radius: 50%;
+  opacity: 0;
+  animation: paw-ripple 2.4s cubic-bezier(0.16, 0.7, 0.25, 1) infinite;
 }
 
-.paw-2 {
-  right: 8%;
-  --paw-flip: -1;
-  --paw-rotate: 8deg;
-  animation-delay: -0.55s;
-}
-
-.paw-3 {
-  left: 18%;
-  --paw-rotate: -6deg;
-  animation-delay: -1.1s;
-}
-
-.paw-4 {
-  right: 18%;
-  --paw-flip: -1;
-  --paw-rotate: 6deg;
-  animation-delay: -1.65s;
+.ring-2 {
+  animation-delay: 0.5s;
 }
 
 .label {
@@ -121,68 +106,73 @@ withDefaults(
   min-height: 5.5rem;
 }
 
-.cat-walk-loader:not(.fullscreen) .cat-walk {
+.cat-walk-loader:not(.fullscreen) .paw-stamp {
   width: 3.8rem;
-  height: 5.6rem;
-  --rise: 4.8rem;
-  --paw-size: 0.9rem;
+  height: 3.8rem;
+  --paw-width: 1.8rem;
 }
 
 .cat-walk-loader:not(.fullscreen) .label {
   font-size: 0.6875rem;
 }
 
-@keyframes cat-walk {
+@keyframes paw-stamp {
   0% {
     opacity: 0;
-    transform: translateY(calc(var(--rise) * -1)) scale(0.92) rotate(var(--paw-rotate, 0deg))
-      scaleX(var(--paw-flip, 1));
+    transform: translateY(0.3rem) scale(0.82);
   }
 
   14% {
     opacity: 1;
-    transform: translateY(calc(var(--rise) * -0.86)) scale(1) rotate(var(--paw-rotate, 0deg))
-      scaleX(var(--paw-flip, 1));
+    transform: translateY(0) scale(1.05);
   }
 
-  56% {
+  28% {
     opacity: 1;
-    transform: translateY(calc(var(--rise) * -0.44)) scale(1) rotate(var(--paw-rotate, 0deg))
-      scaleX(var(--paw-flip, 1));
+    transform: translateY(0) scale(1);
   }
 
-  92% {
+  58% {
+    opacity: 0.9;
+    transform: translateY(0) scale(1);
+  }
+
+  76%,
+  100% {
     opacity: 0;
-    transform: translateY(calc(var(--rise) * -0.08)) scale(0.72) rotate(var(--paw-rotate, 0deg))
-      scaleX(var(--paw-flip, 1));
+    transform: translateY(0) scale(1.02);
+  }
+}
+
+@keyframes paw-ripple {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+
+  16% {
+    opacity: 0.45;
+  }
+
+  60% {
+    opacity: 0.18;
   }
 
   100% {
     opacity: 0;
-    transform: translateY(0) scale(0.72) rotate(var(--paw-rotate, 0deg)) scaleX(var(--paw-flip, 1));
+    transform: scale(1.18);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .paw {
-    opacity: 0.75;
+  .stamp-paw {
+    opacity: 1;
     animation: none;
+    transform: none;
   }
 
-  .paw-1 {
-    bottom: 0;
-  }
-
-  .paw-2 {
-    bottom: 25%;
-  }
-
-  .paw-3 {
-    bottom: 50%;
-  }
-
-  .paw-4 {
-    bottom: 75%;
+  .stamp-ring {
+    display: none;
   }
 }
 </style>
