@@ -9,7 +9,6 @@ import IconFile from '~icons/lucide/file';
 import IconForward from '~icons/lucide/forward';
 import IconImage from '~icons/lucide/image';
 import IconListChecks from '~icons/lucide/list-checks';
-import IconMessageCircle from '~icons/lucide/message-circle';
 import IconMic from '~icons/lucide/mic';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconMoreVertical from '~icons/lucide/more-vertical';
@@ -2222,8 +2221,6 @@ onBeforeUnmount(() => {
 
     <aside class="sidebar" :class="{ open: contactsOpen }">
       <div class="side-head">
-        <IconMessageCircle />
-        <span>聊天</span>
         <span v-if="unreadTotal() > 0" class="total-unread">{{ unreadTotal() }}</span>
 
         <span class="head-actions">
@@ -3006,19 +3003,13 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   gap: 0.375rem;
   align-items: center;
+  justify-content: flex-end;
   height: 2.75rem;
   padding: 0 0.75rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.side-head svg {
-  color: var(--h-primary);
 }
 
 .total-unread {
-  margin-left: auto;
+  margin-left: 0;
   padding: 0.0625rem 0.375rem;
   font-size: 0.625rem;
   color: #fff;
@@ -3030,11 +3021,6 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 0.125rem;
   align-items: center;
-  margin-left: auto;
-}
-
-.side-head .total-unread {
-  margin-left: 0;
 }
 
 .head-btn {

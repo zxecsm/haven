@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { useElementSize } from '@vueuse/core';
-import IconCalendarClock from '~icons/lucide/calendar-clock';
 import IconPlus from '~icons/lucide/plus';
 import { NButton, NDatePicker, NForm, NInput, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
@@ -986,13 +985,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="appRef" class="reminders-app">
-    <header class="topbar">
-      <div class="brand">
-        <IconCalendarClock />
-        <span>待办</span>
-      </div>
-    </header>
-
     <div class="tabs" role="tablist" aria-label="待办筛选">
       <button
         class="tab"
@@ -1144,29 +1136,6 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   background: var(--h-surface);
-}
-
-.topbar {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.75rem;
-  align-items: center;
-  height: 3rem;
-  padding: 0 0.75rem;
-  border-bottom: 1px solid var(--h-border);
-}
-
-.brand {
-  display: flex;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.brand svg {
-  color: var(--h-primary);
 }
 
 .summary {
@@ -1397,10 +1366,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 700px) {
-  .brand span {
-    display: none;
-  }
-
   .quick {
     flex-wrap: wrap;
   }

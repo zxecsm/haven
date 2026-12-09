@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onKeyStroke, useElementSize } from '@vueuse/core';
 import IconCopy from '~icons/lucide/copy';
-import IconImagePlus from '~icons/lucide/image-plus';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconUpload from '~icons/lucide/upload';
 import { NButton, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
@@ -453,11 +452,6 @@ function onThumbError(event: Event, item: HostedImage): void {
   <div ref="root" class="images-app" :class="{ compact }">
     <TopProgress :active="refreshing" />
     <header class="topbar">
-      <div class="brand">
-        <IconImagePlus />
-        <span>图床</span>
-      </div>
-
       <span class="count">{{ total }} 张</span>
 
       <NButton
@@ -687,21 +681,8 @@ function onThumbError(event: Event, item: HostedImage): void {
   border-bottom: 1px solid var(--h-border);
 }
 
-.brand {
-  display: flex;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.brand svg {
-  color: var(--h-primary);
-}
-
 .count {
-  margin-left: auto;
+  margin-right: auto;
   font-size: 0.6875rem;
   color: var(--h-text-dim);
 }
@@ -1033,10 +1014,6 @@ figcaption {
   justify-content: center;
   width: 2rem;
   padding: 0;
-}
-
-.images-app.compact .brand span {
-  display: none;
 }
 
 @media (hover: none) {

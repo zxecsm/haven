@@ -7,7 +7,6 @@ import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import IconClock from '~icons/lucide/clock';
 import IconFolderPlus from '~icons/lucide/folder-plus';
 import IconHistory from '~icons/lucide/history';
-import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconPlus from '~icons/lucide/plus';
 import IconSave from '~icons/lucide/save';
@@ -2104,11 +2103,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         <template #icon><IconPanelLeft /></template>
       </NButton>
 
-      <div class="app-title">
-        <IconNotebookPen />
-        <span>笔记</span>
-      </div>
-
       <div class="search-wrap">
         <SearchInput
           v-model="searchQuery"
@@ -2588,20 +2582,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   height: 3rem;
   padding: 0 0.75rem;
   border-bottom: 1px solid var(--h-border);
-}
-
-.app-title {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.app-title svg {
-  color: var(--h-primary);
 }
 
 .search-wrap {
@@ -3189,10 +3169,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   justify-content: center;
   width: 2rem;
   padding: 0;
-}
-
-.notes-app.compact .app-title span {
-  display: none;
 }
 
 .notes-app.compact .sidebar {

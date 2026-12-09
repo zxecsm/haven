@@ -703,11 +703,6 @@ function onCoverLoad(id: string): void {
   <div ref="root" class="wallpapers-app" :class="{ compact }">
     <TopProgress :active="refreshing" />
     <header class="topbar">
-      <div class="brand">
-        <IconImage />
-        <span>壁纸库</span>
-      </div>
-
       <div class="tabs">
         <button :class="{ active: type === 'desktop' }" @click="type = 'desktop'">桌面</button>
         <button :class="{ active: type === 'mobile' }" @click="type = 'mobile'">手机</button>
@@ -972,20 +967,6 @@ function onCoverLoad(id: string): void {
   height: 3rem;
   padding: 0 0.75rem;
   border-bottom: 1px solid var(--h-border);
-}
-
-.brand {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.brand svg {
-  color: var(--h-primary);
 }
 
 .tabs,
@@ -1323,10 +1304,6 @@ figcaption {
   justify-content: center;
   width: 2rem;
   padding: 0;
-}
-
-.wallpapers-app.compact .brand span {
-  display: none;
 }
 
 @media (hover: none) {

@@ -2679,7 +2679,6 @@ function onFileChange(event: Event): void {
         >
           <template #icon><IconPanelLeft /></template>
         </NButton>
-        <div class="brand"><IconMusic /><span>音乐</span></div>
 
         <div class="search-wrap">
           <SearchInput
@@ -3632,20 +3631,6 @@ function onFileChange(event: Event): void {
   border-bottom: 1px solid var(--h-border);
 }
 
-.brand {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.brand svg {
-  color: var(--h-primary);
-}
-
 .search-wrap {
   flex: 1;
   min-width: 0;
@@ -4366,10 +4351,6 @@ function onFileChange(event: Event): void {
   justify-content: center;
   width: 2rem;
   padding: 0;
-}
-
-.music-app.compact .brand span {
-  display: none;
 }
 
 .music-app.compact .sidebar {

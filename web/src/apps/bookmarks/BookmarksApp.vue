@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onKeyStroke, useElementSize } from '@vueuse/core';
 import IconBookmarkPlus from '~icons/lucide/bookmark-plus';
-import IconBookmarks from '~icons/lucide/book-marked';
 import IconDownload from '~icons/lucide/download';
 import IconFolderTree from '~icons/lucide/folder-tree';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
@@ -1141,11 +1140,6 @@ async function exportBookmarksFile(): Promise<void> {
           <template #icon><IconPanelLeft /></template>
         </NButton>
 
-        <div class="brand">
-          <IconBookmarks />
-          <span>书签</span>
-        </div>
-
         <div class="search-wrap">
           <SearchInput
             v-model="searchText"
@@ -1505,20 +1499,6 @@ async function exportBookmarksFile(): Promise<void> {
   height: 3.25rem;
   padding: 0 0.875rem;
   border-bottom: 1px solid var(--h-border);
-}
-
-.brand {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.brand svg {
-  color: var(--h-primary);
 }
 
 .search-wrap {
@@ -1920,10 +1900,6 @@ async function exportBookmarksFile(): Promise<void> {
   justify-content: center;
   width: 2rem;
   padding: 0;
-}
-
-.bookmarks-app.compact .brand span {
-  display: none;
 }
 
 .bookmarks-app.compact .sidebar {

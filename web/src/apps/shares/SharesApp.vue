@@ -14,7 +14,6 @@ import IconLock from '~icons/lucide/lock';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconRefresh from '~icons/lucide/refresh-cw';
-import IconShare2 from '~icons/lucide/share-2';
 
 import { sharesApi } from '@/api/shares';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -337,11 +336,7 @@ onMounted(() => void load());
   <div class="shares-app">
     <TopProgress :active="refreshing" />
     <header class="head">
-      <div class="title">
-        <IconShare2 />
-        <span>分享</span>
-        <span class="quota">{{ quotaText }}</span>
-      </div>
+      <span class="quota">{{ quotaText }}</span>
       <div class="filters">
         <button
           v-for="option in filterOptions"
@@ -485,22 +480,8 @@ onMounted(() => void load());
   align-items: center;
 }
 
-.title {
-  display: flex;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.title svg {
-  color: var(--h-primary);
-}
-
 .quota {
   padding: 0.0625rem 0.375rem;
-  margin-left: 0.25rem;
   font-size: 0.625rem;
   font-weight: 500;
   color: var(--h-text-dim);

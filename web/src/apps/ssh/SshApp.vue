@@ -22,7 +22,6 @@ import IconRefreshCw from '~icons/lucide/refresh-cw';
 import IconSend from '~icons/lucide/send';
 import IconServer from '~icons/lucide/server';
 import IconSearch from '~icons/lucide/search';
-import IconTerminal from '~icons/lucide/terminal';
 import IconX from '~icons/lucide/x';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HighlightText from '@/components/HighlightText.vue';
@@ -1890,7 +1889,6 @@ watch(
 
     <aside class="sidebar" :class="{ open: treeOpen }">
       <div class="side-head">
-        <span class="side-title"><IconTerminal /> 终端</span>
         <NDropdown trigger="click" size="small" :options="configMenuOptions" @select="onConfigMenu">
           <NButton
             class="h-icon-btn"
@@ -2561,22 +2559,9 @@ watch(
   flex-shrink: 0;
   gap: 0.125rem;
   align-items: center;
+  justify-content: flex-end;
   height: 2.75rem;
   padding: 0 0.5rem 0 0.75rem;
-}
-
-.side-title {
-  display: flex;
-  flex: 1;
-  gap: 0.375rem;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.side-title svg {
-  color: var(--h-primary);
 }
 
 .head-btn {
