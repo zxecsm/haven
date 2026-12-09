@@ -16,13 +16,22 @@ export interface EventMessage {
 
 export type ServerMessage =
   | EventMessage
-  | { t: 'haven'; connId: string; serverTime: number; topics: string[] }
+  | {
+      t: 'haven';
+      connId: string;
+      serverTime: number;
+      topics: string[];
+      /** 当前服务端托管的前端构建 ID，前端与自身版本不一致时提示刷新 */
+      buildId?: string | null;
+    }
   | { t: 'pong'; id?: string | number }
   | { t: 'resync'; topics: string[] }
   | { t: 'bye'; reason: string };
 
 /** 业务事件主题，新模块在这里登记，避免字符串散落 */
 export const TOPICS = {
+  /** 前端构建更新，提示在线客户端刷新 */
+  app: 'app',
   notify: 'notify',
   chat: 'chat',
   task: 'task',

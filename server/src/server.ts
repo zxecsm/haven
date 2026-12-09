@@ -15,11 +15,13 @@ import { initPresenceNotifications } from './modules/presence/service.js';
 import { initReminderScheduler, stopReminderScheduler } from './modules/reminders/scheduler.js';
 import { closeAllSftpSessions } from './modules/ssh/sftp.js';
 import { cleanupRevokedShares } from './modules/shares/service.js';
-import { attachRealtime, closeRealtime, onlineCount } from './realtime/hub.js';
+import { attachRealtime, closeRealtime, onlineCount, publish } from './realtime/hub.js';
+import { TOPICS } from './realtime/protocol.js';
 import { attachTerminal, closeTerminal } from './realtime/terminal.js';
 import { registerRestartHandler } from './runtime/restart.js';
 import { buildStartupSummary } from './utils/console.js';
 import { logger } from './utils/logger.js';
+import { watchWebBuild } from './web/build.js';
 
 // 让 ps / docker top 显示为 haven，而不是 node
 process.title = 'haven';
@@ -31,6 +33,13 @@ const app = await createApp();
 const server = createServer(app);
 attachRealtime(server);
 attachTerminal(server);
+
+// 检测前端构建变化：静态文件热替换（不重启进程）时，通知在线客户端刷新页面
+const stopBuildWatch = watchWebBuild((build) => {
+  logger.info({ buildId: build.id }, '前端构建已更新，通知在线客户端刷新');
+  publish(TOPICS.app, { buildId: build.id });
+});
+
 initPresenceNotifications();
 initReminderScheduler();
 startMetricsSampler();
@@ -145,6 +154,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
 
   logger.info({ signal, online: onlineCount() }, '正在关闭服务');
+  stopBuildWatch();
   stopReminderScheduler();
   stopMetricsSampler();
   stopResourceSampler();

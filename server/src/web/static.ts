@@ -1,11 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import express, { type Express } from 'express';
+import express, { type Express, type Response } from 'express';
 
 import { getConfig } from '../config/index.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { currentWebBuild } from './build.js';
 
 /**
  * 生产环境：优先托管前端构建产物（web/dist 拷到 server/public）。
@@ -25,12 +26,16 @@ export function mountWeb(app: Express): void {
     return;
   }
 
-  const baseIndex = readFileSync(indexFile, 'utf8');
+  function renderIndex(): string | null {
+    const build = currentWebBuild();
+    if (!build) return null;
 
-  function renderIndex(): string {
+    let html = build.html;
+    // 前端据此知道自己加载的是哪一版；服务端升级后通过 WS 对比这个 ID 提示刷新
+    html = html.replace('</head>', `<meta name="haven-build" content="${build.id}">\n</head>`);
+
     const config = getConfig();
     const hasCustom = Boolean(config.customHead.trim() || config.customBody.trim());
-    let html = baseIndex;
     if (hasCustom) {
       const marker = '<meta name="haven-custom-code" content="1">';
       html = html.replace('</head>', `${marker}\n</head>`);
@@ -44,9 +49,18 @@ export function mountWeb(app: Express): void {
     return html;
   }
 
-  app.get('/index.html', (_req, res) => {
+  function sendIndex(res: Response): void {
+    const html = renderIndex();
+    if (!html) {
+      res.status(503).type('text').send('前端构建不存在，请检查 HAVEN_PUBLIC_DIR');
+      return;
+    }
     res.setHeader('Cache-Control', 'no-cache');
-    res.type('html').send(renderIndex());
+    res.type('html').send(html);
+  }
+
+  app.get('/index.html', (_req, res) => {
+    sendIndex(res);
   });
 
   app.use(
@@ -69,7 +83,6 @@ export function mountWeb(app: Express): void {
 
   // SPA 回退：非 /api 的 GET 全部交给前端路由
   app.get(/^(?!\/api).*/, (_req, res) => {
-    res.setHeader('Cache-Control', 'no-cache');
-    res.type('html').send(renderIndex());
+    sendIndex(res);
   });
 }

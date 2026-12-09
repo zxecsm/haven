@@ -8,6 +8,7 @@ import { SESSION_COOKIE } from '../auth/cookie.js';
 import { resolveSession, type SessionUser } from '../auth/session.js';
 import type { PublicUser } from '../modules/user/types.js';
 import { logger } from '../utils/logger.js';
+import { currentBuildId } from '../web/build.js';
 import type { ClientMessage, EventMessage, ServerMessage } from './protocol.js';
 import { emitPresenceChange } from './presence.js';
 
@@ -183,6 +184,7 @@ function handleMessage(client: Client, raw: WebSocket.RawData): void {
         connId: client.id,
         serverTime: Date.now(),
         topics: [...client.topics],
+        buildId: currentBuildId(),
       });
       if (typeof message.seq === 'number') {
         for (const topic of message.topics) replay(client.ws, topic, message.seq);
@@ -291,7 +293,13 @@ export function attachRealtime(server: HttpServer): void {
       ws.on('close', () => dropClient(ws));
       ws.on('error', () => dropClient(ws));
 
-      send(ws, { t: 'haven', connId: client.id, serverTime: Date.now(), topics: [] });
+      send(ws, {
+        t: 'haven',
+        connId: client.id,
+        serverTime: Date.now(),
+        topics: [],
+        buildId: currentBuildId(),
+      });
       logger.debug({ connId: client.id, userId: user.id }, 'ws connected');
     });
   });

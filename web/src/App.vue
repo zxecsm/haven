@@ -12,6 +12,7 @@ import { computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 
 import AppearanceControl from '@/components/AppearanceControl.vue';
+import AppUpdateDialog from '@/components/AppUpdateDialog.vue';
 import CatWalkLoader from '@/components/CatWalkLoader.vue';
 import ClickHearts from '@/components/ClickHearts.vue';
 import { installTouchDrag } from '@/composables/useTouchDrag';
@@ -157,6 +158,7 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
           </template>
         </Suspense>
         <ClickHearts />
+        <AppUpdateDialog />
         <AppearanceControl
           v-if="showRouteAppearance"
           :show-desktop-options="false"

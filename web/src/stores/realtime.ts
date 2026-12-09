@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 
+import { clientBuildId } from '@/utils/appBuild';
+
 export type RealtimeStatus = 'idle' | 'connecting' | 'open' | 'closed';
 
 export interface RealtimeEvent {
@@ -17,12 +19,16 @@ interface ServerMessage {
   seq?: number;
   ts?: number;
   data?: unknown;
+  buildId?: string | null;
 }
 
 export const useRealtimeStore = defineStore('realtime', () => {
   const status = ref<RealtimeStatus>('idle');
   const connId = ref('');
   const lastEvent = ref<RealtimeEvent | null>(null);
+  /** 服务端托管的前端构建比本页面新，提示用户刷新 */
+  const updateAvailable = ref(false);
+  const updateBuildId = ref('');
 
   let socket: WebSocket | null = null;
   let retry = 0;
@@ -43,6 +49,43 @@ export const useRealtimeStore = defineStore('realtime', () => {
     deviceInfo = null;
     send({ t: 'device', deviceId: '' });
   }
+
+  function markUpdate(buildId: string): void {
+    updateBuildId.value = buildId;
+    updateAvailable.value = true;
+  }
+
+  /** 服务端下发的构建 ID 与页面自身不一致时，标记有新版本 */
+  function checkServerBuild(buildId: unknown): void {
+    // 开发模式没有注入 meta，交给 Vite HMR，不弹更新提示
+    if (!import.meta.env.PROD) return;
+    if (typeof buildId !== 'string' || !buildId) return;
+    // 旧版本页面没有 meta（clientBuildId 为空），也提示刷新，完成后即可正常对比
+    if (clientBuildId && buildId === clientBuildId) return;
+    markUpdate(buildId);
+  }
+
+  /**
+   * Service Worker 脚本本身变化时 controllerchange 会触发，作为 WS 之外的补充信号。
+   * 首次注册的 clients.claim() 也会触发一次，需要忽略。
+   */
+  function watchServiceWorker(): void {
+    if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
+
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let firstChange = true;
+
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController && firstChange) {
+        firstChange = false;
+        return;
+      }
+      firstChange = false;
+      if (!updateAvailable.value) markUpdate('service-worker');
+    });
+  }
+
+  watchServiceWorker();
 
   function schedule(delay?: number): void {
     if (timer) clearTimeout(timer);
@@ -72,6 +115,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
         JSON.stringify({
           t: 'sub',
           topics: [
+            'app',
             'notify',
             'chat',
             'auth',
@@ -101,7 +145,11 @@ export const useRealtimeStore = defineStore('realtime', () => {
         return;
       }
 
-      if (message.t === 'haven' && message.connId) connId.value = message.connId;
+      if (message.t === 'haven') {
+        if (message.connId) connId.value = message.connId;
+        // 服务重启后重连时，hello 里带着新构建 ID
+        checkServerBuild(message.buildId);
+      }
       if (message.t === 'event' && message.topic && typeof message.seq === 'number') {
         lastEvent.value = {
           topic: message.topic,
@@ -109,6 +157,10 @@ export const useRealtimeStore = defineStore('realtime', () => {
           ts: message.ts ?? Date.now(),
           data: message.data,
         };
+        if (message.topic === 'app') {
+          const data = message.data as { buildId?: unknown } | null | undefined;
+          checkServerBuild(data?.buildId);
+        }
       }
       if (message.t === 'bye') {
         socket?.close();
@@ -152,5 +204,16 @@ export const useRealtimeStore = defineStore('realtime', () => {
   window.addEventListener('online', resume);
   window.addEventListener('pageshow', resume);
 
-  return { status, connId, lastEvent, connect, disconnect, send, registerDevice, unregisterDevice };
+  return {
+    status,
+    connId,
+    lastEvent,
+    updateAvailable,
+    updateBuildId,
+    connect,
+    disconnect,
+    send,
+    registerDevice,
+    unregisterDevice,
+  };
 });

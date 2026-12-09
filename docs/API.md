@@ -1014,17 +1014,27 @@ GET /api/public/...?key=<token>
 ### 23.3 服务端消息
 
 ```json
-{ "t": "haven", "connId": "xxx", "serverTime": 1765000000000, "topics": ["notes"] }
+{
+  "t": "haven",
+  "connId": "xxx",
+  "serverTime": 1765000000000,
+  "topics": ["notes"],
+  "buildId": "a1b2c3d4e5f60718"
+}
 { "t": "event", "topic": "notes", "seq": 124, "ts": 1765000000000, "data": {} }
 { "t": "pong", "id": 1 }
 { "t": "resync", "topics": ["notes"] }
 { "t": "bye", "reason": "restart" }
 ```
 
+- `buildId` 是服务端当前托管的前端构建 ID（`index.html` 哈希）。页面加载的版本与它不一致时，前端会弹窗提示刷新。
+- 前端构建变化（Docker 重建或静态文件热替换）时，服务端会向 `app` 主题推送 `{ "buildId": "..." }`。
+
 ### 23.4 事件主题
 
 | topic        | 典型事件                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------- |
+| `app`        | 前端构建更新（`buildId`），提示在线页面刷新                                                 |
 | `notes`      | `note-created`、`note-updated`、`note-deleted`、`note-moved`、`notes-reordered`、`folder-*` |
 | `chat`       | 新消息、撤回、好友申请、好友变更、抖一抖、在线状态                                          |
 | `notify`     | 新通知、未读数变化                                                                          |
