@@ -37,7 +37,7 @@ function toFileShare(item: ShareItem): FileShare {
 export interface FileListOptions {
   page?: number;
   pageSize?: number;
-  sort?: 'name' | 'size' | 'mtime';
+  sort?: 'name' | 'size' | 'mtime' | 'ctime';
   dir?: 'asc' | 'desc';
   q?: string;
   showHidden?: boolean;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { NButton, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
+import { useRelativeTime } from '@/composables/useRelativeTime';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
@@ -14,7 +15,8 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useTaskStore } from '@/stores/tasks';
 import type { TrashItem } from '@/types/api';
-import { fileIcon, formatDate, formatSize } from './icons';
+import { formatFullTime } from '@/utils/relativeTime';
+import { fileIcon, formatSize } from './icons';
 
 const emit = defineEmits<{ 'refresh-tree': [] }>();
 
@@ -22,6 +24,7 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const tasks = useTaskStore();
 const mountedAt = Date.now();
+const relativeTime = useRelativeTime();
 const handledTasks = new Set<string>();
 
 const items = ref<TrashItem[]>([]);
@@ -278,7 +281,6 @@ onMounted(load);
           <tr>
             <th class="check-col">
               <SelectionCheck
-                block
                 :checked="allSelected"
                 :indeterminate="selected.length > 0 && !allSelected"
                 label="全选当前页"
@@ -295,7 +297,6 @@ onMounted(load);
           <tr v-for="item in items" :key="item.id">
             <td class="check-col">
               <SelectionCheck
-                block
                 :checked="selectedSet.has(item.id)"
                 :label="`选择 ${item.name}`"
                 @pick="onCheckboxClick(item.id, $event)"
@@ -311,8 +312,12 @@ onMounted(load);
             <td class="size clickable" title="查看属性" @click="openProperties(item)">
               {{ item.kind === 'dir' ? '—' : formatSize(item.size) }}
             </td>
-            <td class="time clickable" title="查看属性" @click="openProperties(item)">
-              {{ formatDate(item.deletedAt) }}
+            <td
+              class="time clickable"
+              :title="`${formatFullTime(item.deletedAt)}（点击查看属性）`"
+              @click="openProperties(item)"
+            >
+              {{ relativeTime(item.deletedAt) }}
             </td>
           </tr>
         </tbody>
@@ -452,7 +457,9 @@ onMounted(load);
   width: 2rem;
   padding-right: 0.25rem;
   padding-left: 0.25rem;
+  line-height: 0;
   text-align: center;
+  vertical-align: middle;
 }
 
 .empty-btn {
@@ -516,11 +523,11 @@ onMounted(load);
 }
 
 .list th:nth-child(4) {
-  width: 6rem;
+  width: 5rem;
 }
 
 .list th:nth-child(5) {
-  width: 8.5rem;
+  width: 7rem;
 }
 
 .list td {
@@ -561,7 +568,8 @@ onMounted(load);
 
 .size,
 .time {
-  color: var(--h-text-dim);
+  font-size: 0.6875rem;
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   white-space: nowrap;
 }
 

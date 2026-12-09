@@ -197,7 +197,7 @@ function sortEntries(entries: FileEntry[]): FileEntry[] {
   });
 }
 
-export type FileSortKey = 'name' | 'size' | 'mtime';
+export type FileSortKey = 'name' | 'size' | 'mtime' | 'ctime';
 export type FileSortDir = 'asc' | 'desc';
 
 interface FileListOptions {
@@ -243,6 +243,7 @@ function compareEntries(a: FileEntry, b: FileEntry, sort: FileSortKey, dir: File
   let result = 0;
   if (sort === 'name') result = a.name.localeCompare(b.name, 'zh-CN');
   else if (sort === 'size') result = a.size - b.size;
+  else if (sort === 'ctime') result = a.ctime - b.ctime;
   else result = a.mtime - b.mtime;
 
   if (result === 0) result = a.name.localeCompare(b.name, 'zh-CN');

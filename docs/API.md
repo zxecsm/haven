@@ -335,7 +335,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 请求要点：
 
-- `GET /list`：`path`、`page`、`pageSize`、`sort=name|size|mtime`、`dir=asc|desc`、`q`、`showHidden=0|1`
+- `GET /list`：`path`、`page`、`pageSize`、`sort=name|size|mtime|ctime`、`dir=asc|desc`、`q`、`showHidden=0|1`
 - `POST /exists`：`{ path, names: string[] }`，返回 `{ existing: string[] }`
 - `POST /dir`：`{ path, name }`
 - `POST /file`：`{ path, name, content? }`

@@ -39,6 +39,7 @@ import {
 } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { useRelativeTime } from '@/composables/useRelativeTime';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useElementSize, useStorage } from '@vueuse/core';
 
@@ -61,6 +62,7 @@ import { useRealtimeStore } from '@/stores/realtime';
 import { useTaskStore } from '@/stores/tasks';
 import type { DirSizeResult, FileEntry, MusicPlaylist, TaskStatus, TaskView } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { formatFullTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
 import { fileIcon, formatDate, formatSize } from './icons';
 import { dirSnapshots, type DirSnapshot } from './listCache';
@@ -136,8 +138,14 @@ const selectedSet = computed(() => new Set(selected.value));
 const selectionAnchor = ref<string | null>(null);
 const viewMode = useStorage<'list' | 'grid'>('haven:files:view', 'list');
 const showHidden = useStorage('haven:files:hidden', false);
-const sortKey = ref<'name' | 'size' | 'mtime'>('name');
+const sortKey = ref<'name' | 'size' | 'mtime' | 'ctime'>('name');
 const sortDir = ref<1 | -1>(1);
+const relativeTime = useRelativeTime();
+
+/** 列表统一按状态变更时间（ctime）显示，缺失时退回修改时间 */
+function entryTime(entry: FileEntry): number {
+  return entry.ctime || entry.mtime;
+}
 
 const query = ref('');
 const searchResults = ref<FileEntry[]>([]);
@@ -700,6 +708,7 @@ const visibleEntries = computed(() => {
     let result = 0;
     if (sortKey.value === 'name') result = a.name.localeCompare(b.name, 'zh-CN');
     if (sortKey.value === 'size') result = a.size - b.size;
+    if (sortKey.value === 'ctime') result = a.ctime - b.ctime;
     if (sortKey.value === 'mtime') result = a.mtime - b.mtime;
     return result * sortDir.value;
   });
@@ -784,7 +793,7 @@ function goToPage(next: number): void {
   if (contentRef.value) contentRef.value.scrollTop = 0;
 }
 
-function toggleSort(key: 'name' | 'size' | 'mtime'): void {
+function toggleSort(key: 'name' | 'size' | 'mtime' | 'ctime'): void {
   if (sortKey.value === key) {
     sortDir.value = sortDir.value === 1 ? -1 : 1;
     return;
@@ -2267,7 +2276,6 @@ onBeforeUnmount(() => {
             <tr>
               <th class="check-col">
                 <SelectionCheck
-                  block
                   :checked="allSelected"
                   :indeterminate="selected.length > 0 && !allSelected"
                   label="全选当前页"
@@ -2283,9 +2291,9 @@ onBeforeUnmount(() => {
                 <span v-if="sortKey === 'size'" class="sort">{{ sortDir === 1 ? '↑' : '↓' }}</span>
               </th>
               <th class="perm-col">权限 / 所属</th>
-              <th class="time-col" @click="toggleSort('mtime')">
-                修改时间
-                <span v-if="sortKey === 'mtime'" class="sort">{{ sortDir === 1 ? '↑' : '↓' }}</span>
+              <th class="time-col" @click="toggleSort('ctime')">
+                更新时间
+                <span v-if="sortKey === 'ctime'" class="sort">{{ sortDir === 1 ? '↑' : '↓' }}</span>
               </th>
               <th class="more-col"></th>
             </tr>
@@ -2308,7 +2316,6 @@ onBeforeUnmount(() => {
             >
               <td class="check-col">
                 <SelectionCheck
-                  block
                   :checked="selectedSet.has(entry.path)"
                   :label="`选择 ${entry.name}`"
                   @pick="onCheckboxClick(entry.path, $event)"
@@ -2378,10 +2385,10 @@ onBeforeUnmount(() => {
               </td>
               <td
                 class="time-col clickable"
-                title="点击查看属性"
+                :title="`${formatFullTime(entryTime(entry))}（点击查看属性）`"
                 @click.stop="openProperties(entry)"
               >
-                {{ formatDate(entry.mtime) }}
+                {{ relativeTime(entryTime(entry)) }}
               </td>
               <td class="more-col" @click.stop @pointerdown.stop>
                 <NDropdown
@@ -3399,7 +3406,9 @@ onBeforeUnmount(() => {
   width: 2rem;
   padding-right: 0.25rem;
   padding-left: 0.25rem;
+  line-height: 0;
   text-align: center;
+  vertical-align: middle;
 }
 
 .name-col {
@@ -3482,8 +3491,9 @@ onBeforeUnmount(() => {
 }
 
 .size-col {
-  width: 6.25rem;
-  color: var(--h-text-dim);
+  width: 5rem;
+  font-size: 0.6875rem;
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   white-space: nowrap;
 }
 
@@ -3503,8 +3513,9 @@ onBeforeUnmount(() => {
 }
 
 .perm-col {
-  width: 6.5rem;
-  color: var(--h-text-dim);
+  width: 5.25rem;
+  font-size: 0.6875rem;
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   white-space: nowrap;
 }
 
@@ -3517,14 +3528,15 @@ onBeforeUnmount(() => {
 
 .perm-mode {
   font-size: 0.625rem;
-  color: var(--h-text);
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   font-variant-numeric: tabular-nums;
 }
 
 .perm-owner {
   font-size: 0.5625rem;
-  color: var(--h-text-dim);
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 
 .perm-row {
@@ -3640,8 +3652,9 @@ onBeforeUnmount(() => {
 }
 
 .time-col {
-  width: 8.5rem;
-  color: var(--h-text-dim);
+  width: 7rem;
+  font-size: 0.6875rem;
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   white-space: nowrap;
 }
 

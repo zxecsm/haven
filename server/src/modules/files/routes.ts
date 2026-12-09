@@ -26,7 +26,7 @@ const listQuery = z.object({
   path: z.string().max(1024).default('/'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(100),
-  sort: z.enum(['name', 'size', 'mtime']).default('name'),
+  sort: z.enum(['name', 'size', 'mtime', 'ctime']).default('name'),
   dir: z.enum(['asc', 'desc']).default('asc'),
   q: z.string().trim().max(200).default(''),
   showHidden: z.coerce.number().int().min(0).max(1).default(0),

@@ -1,0 +1,42 @@
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+function pad(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** 完整时间：YYYY-MM-DD HH:mm */
+export function formatFullTime(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+/** 自然月差：不足一个整月时不计入 */
+function monthsBetween(from: Date, to: Date): number {
+  let months = (to.getFullYear() - from.getFullYear()) * 12 + (to.getMonth() - from.getMonth());
+  if (to.getDate() < from.getDate()) months -= 1;
+  return Math.max(0, months);
+}
+
+/**
+ * 文件列表使用的人性化时间：
+ * 刚刚 / N 分钟以前 / N 个小时以前 / N 天以前 / N 个月以前 / 完整时间
+ */
+export function formatRelativeTime(ms: number, now = Date.now()): string {
+  if (!ms) return '—';
+
+  const diff = now - ms;
+  // 远端时钟偏差导致的未来时间直接显示完整时间，避免一直显示「刚刚」
+  if (diff < 0) return formatFullTime(ms);
+  if (diff < MINUTE) return '刚刚';
+  if (diff < HOUR) return `${Math.floor(diff / MINUTE)} 分钟以前`;
+  if (diff < DAY) return `${Math.floor(diff / HOUR)} 个小时以前`;
+
+  const months = monthsBetween(new Date(ms), new Date(now));
+  if (months < 1) return `${Math.floor(diff / DAY)} 天以前`;
+  if (months < 12) return `${months} 个月以前`;
+  return formatFullTime(ms);
+}

@@ -12,6 +12,7 @@ import { NButton, NDropdown, NForm, NInput, useMessage, type DropdownOption } fr
 import { useElementSize, useStorage } from '@vueuse/core';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { useRelativeTime } from '@/composables/useRelativeTime';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
@@ -27,6 +28,7 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import type { SshRemoteItem } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { formatFullTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
 import { fileIcon } from '../files/icons';
 import SshFileEditor from './SshFileEditor.vue';
@@ -167,15 +169,7 @@ function formatSize(size: number): string {
   return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function formatTime(ms: number): string {
-  if (!ms) return '-';
-  return new Date(ms).toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
+const relativeTime = useRelativeTime();
 
 function iconFor(item: SshRemoteItem) {
   const ext = item.name.includes('.') ? (item.name.split('.').pop()?.toLowerCase() ?? '') : '';
@@ -759,7 +753,6 @@ async function copyPath(): Promise<void> {
                 <tr>
                   <th class="check-col">
                     <SelectionCheck
-                      block
                       :checked="allPageSelected"
                       :indeterminate="selected.size > 0 && !allPageSelected"
                       label="全选当前页"
@@ -776,7 +769,7 @@ async function copyPath(): Promise<void> {
                   </th>
                   <th class="perm-col">权限 / 所属</th>
                   <th class="time-col" @click="setSort('time')">
-                    修改时间
+                    更新时间
                     <span v-if="sortKey === 'time'" class="sort">{{ sortDesc ? '↓' : '↑' }}</span>
                   </th>
                   <th class="more-col"></th>
@@ -791,7 +784,6 @@ async function copyPath(): Promise<void> {
                 >
                   <td class="check-col">
                     <SelectionCheck
-                      block
                       :checked="selected.has(item.name)"
                       :label="`选择 ${item.name}`"
                       @pick="onCheckboxClick(item.name, $event)"
@@ -825,7 +817,7 @@ async function copyPath(): Promise<void> {
                                 ? '文件夹'
                                 : formatSize(item.size)
                           }}
-                          · {{ formatTime(item.mtime) }}
+                          · {{ relativeTime(item.mtime) }}
                         </span>
                       </span>
                       <span v-if="item.hardLink" class="tag" title="硬链接">硬链</span>
@@ -843,7 +835,9 @@ async function copyPath(): Promise<void> {
                       <span class="perm-owner">{{ item.uid }}:{{ item.gid }}</span>
                     </div>
                   </td>
-                  <td class="time-col">{{ formatTime(item.mtime) }}</td>
+                  <td class="time-col" :title="formatFullTime(item.mtime)">
+                    {{ relativeTime(item.mtime) }}
+                  </td>
                   <td class="more-col" @click.stop>
                     <NDropdown
                       trigger="click"
@@ -1237,7 +1231,9 @@ async function copyPath(): Promise<void> {
   width: 2rem;
   padding-right: 0.25rem;
   padding-left: 0.25rem;
+  line-height: 0;
   text-align: center;
+  vertical-align: middle;
 }
 
 .name-col {
@@ -1310,14 +1306,16 @@ async function copyPath(): Promise<void> {
 }
 
 .size-col {
-  width: 6.25rem;
-  color: var(--h-text-dim);
+  width: 5rem;
+  font-size: 0.6875rem;
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   white-space: nowrap;
 }
 
 .perm-col {
-  width: 6.5rem;
-  color: var(--h-text-dim);
+  width: 5.25rem;
+  font-size: 0.6875rem;
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   white-space: nowrap;
 }
 
@@ -1330,19 +1328,21 @@ async function copyPath(): Promise<void> {
 
 .perm-mode {
   font-size: 0.625rem;
-  color: var(--h-text);
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   font-variant-numeric: tabular-nums;
 }
 
 .perm-owner {
   font-size: 0.5625rem;
-  color: var(--h-text-dim);
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 
 .time-col {
-  width: 8.5rem;
-  color: var(--h-text-dim);
+  width: 7rem;
+  font-size: 0.6875rem;
+  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
   white-space: nowrap;
 }
 
