@@ -1,5 +1,7 @@
 import type { RequestHandler } from 'express';
 
+import { resourceSnapshot } from './resources.js';
+
 const startedAt = Date.now();
 const durations: number[] = [];
 const MAX_DURATIONS = 1000;
@@ -71,6 +73,10 @@ export interface MetricSample {
   time: number;
   cpu: number;
   memory: number;
+  hostCpu: number;
+  hostMemory: number;
+  hostSwap: number;
+  disk: number;
   requests: number;
   errors: number;
 }
@@ -88,11 +94,18 @@ function sample(): void {
   const elapsed = Math.max(1, now - lastTime);
   const current = requestSnapshot();
   const usage = ((cpu.user + cpu.system) / 1000 / elapsed) * 100;
+  const resources = resourceSnapshot();
+  const hostMemory = resources ? Math.max(0, resources.totalMem - resources.availableMem) : 0;
+  const hostSwap = resources ? Math.max(0, resources.swapTotal - resources.swapFree) : 0;
 
   samples.push({
     time: now,
     cpu: Math.max(0, usage),
     memory: process.memoryUsage().rss,
+    hostCpu: resources?.cpuUsage ?? 0,
+    hostMemory,
+    hostSwap,
+    disk: resources?.disk?.used ?? 0,
     requests: Math.max(0, current.total - lastTotal),
     errors: Math.max(0, errorTotal - lastErrors),
   });

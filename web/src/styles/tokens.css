@@ -165,6 +165,12 @@
   --h-primary-soft: color-mix(in oklab, var(--h-accent) 14%, transparent);
 }
 
+/* 有头像图片时不画任何底色，透明区域直接透出下层背景 */
+.h-avatar-transparent {
+  background: transparent !important;
+  background-image: none !important;
+}
+
 /* ------------------------------- 基础 ------------------------------- */
 * {
   box-sizing: border-box;

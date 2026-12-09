@@ -553,6 +553,7 @@ onMounted(() => {
           <img
             v-if="owner.avatar && !ownerAvatarFailed"
             :src="owner.avatar"
+            class="h-avatar-transparent"
             alt=""
             @error="ownerAvatarFailed = true"
           />

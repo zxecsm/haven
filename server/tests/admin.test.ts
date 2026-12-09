@@ -60,7 +60,18 @@ afterAll(async () => {
 
 describe('管理员接口', () => {
   it('只有管理员能访问概览和用户列表', async () => {
-    await adminAgent.get('/api/admin/overview').expect(200);
+    const overview = await adminAgent.get('/api/admin/overview').expect(200);
+    expect(overview.body.host).toBeTruthy();
+    expect(overview.body.app).toMatchObject({
+      notesTrashed: expect.any(Number),
+      imagesTrashed: expect.any(Number),
+      bookmarksTrashed: expect.any(Number),
+      musicTracksTrashed: expect.any(Number),
+      wallpapersTrashed: expect.any(Number),
+      tasksDone: expect.any(Number),
+      libraryItems: expect.any(Number),
+      libraryBytes: expect.any(Number),
+    });
     await adminAgent.get('/api/admin/users').expect(200);
 
     await memberAgent.get('/api/admin/overview').expect(403);

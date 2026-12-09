@@ -281,7 +281,11 @@ onBeforeUnmount(() => {
 
         <div v-else class="user-list">
           <div v-for="user in results" :key="user.id" class="user-row">
-            <span class="avatar" :style="{ background: avatarColor(user.id) }">
+            <span
+              class="avatar"
+              :class="{ 'h-avatar-transparent': Boolean(user.avatar) }"
+              :style="user.avatar ? undefined : { background: avatarColor(user.id) }"
+            >
               <img
                 v-if="user.avatar"
                 :src="avatarThumb(user.avatar)"
@@ -333,7 +337,13 @@ onBeforeUnmount(() => {
           />
           <div v-else class="user-list">
             <div v-for="request in requests.incoming" :key="request.id" class="user-row">
-              <span class="avatar" :style="{ background: avatarColor(request.user.id) }">
+              <span
+                class="avatar"
+                :class="{ 'h-avatar-transparent': Boolean(request.user.avatar) }"
+                :style="
+                  request.user.avatar ? undefined : { background: avatarColor(request.user.id) }
+                "
+              >
                 <img
                   v-if="request.user.avatar"
                   :src="avatarThumb(request.user.avatar)"
@@ -375,7 +385,13 @@ onBeforeUnmount(() => {
           />
           <div v-else class="user-list">
             <div v-for="request in requests.outgoing" :key="request.id" class="user-row">
-              <span class="avatar" :style="{ background: avatarColor(request.user.id) }">
+              <span
+                class="avatar"
+                :class="{ 'h-avatar-transparent': Boolean(request.user.avatar) }"
+                :style="
+                  request.user.avatar ? undefined : { background: avatarColor(request.user.id) }
+                "
+              >
                 <img
                   v-if="request.user.avatar"
                   :src="avatarThumb(request.user.avatar)"

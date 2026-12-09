@@ -1079,7 +1079,11 @@ function initial(name: string | undefined): string {
         <div class="avatar-row">
           <div
             class="avatar"
-            :class="{ empty: !auth.user?.avatar, clickable: Boolean(auth.user?.avatar) }"
+            :class="{
+              empty: !auth.user?.avatar,
+              clickable: Boolean(auth.user?.avatar),
+              'h-avatar-transparent': Boolean(auth.user?.avatar),
+            }"
             :title="auth.user?.avatar ? '点击预览头像' : undefined"
             @click="openAvatarPreview"
           >

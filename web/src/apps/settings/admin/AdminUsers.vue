@@ -633,7 +633,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
           </span>
 
           <div class="user-main">
-            <div class="avatar">
+            <div class="avatar" :class="{ 'h-avatar-transparent': Boolean(user.avatar) }">
               <img
                 v-if="user.avatar"
                 :src="avatarThumb(user.avatar)"

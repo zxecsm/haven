@@ -72,6 +72,10 @@ function formatTime(ms: number): string {
 const series = computed(() => data.value?.series ?? []);
 const cpuSeries = computed(() => series.value.map((item) => item.cpu));
 const memSeries = computed(() => series.value.map((item) => item.memory));
+const hostCpuSeries = computed(() => series.value.map((item) => item.hostCpu));
+const hostMemSeries = computed(() => series.value.map((item) => item.hostMemory));
+const hostSwapSeries = computed(() => series.value.map((item) => item.hostSwap));
+const diskSeries = computed(() => series.value.map((item) => item.disk));
 const requestSeries = computed(() => series.value.map((item) => item.requests));
 const errorSeries = computed(() => series.value.map((item) => item.errors));
 </script>
@@ -88,9 +92,7 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
             <span>宿主 CPU</span>
             <strong>{{ data.host.cpu.usage.toFixed(1) }}%</strong>
           </div>
-          <div class="bar">
-            <i :style="{ width: `${Math.min(100, Math.max(0, data.host.cpu.usage))}%` }" />
-          </div>
+          <Sparkline :values="hostCpuSeries" />
           <p>{{ data.host.cpu.cores }} 核 · {{ data.host.cpu.model }}</p>
         </article>
 
@@ -99,9 +101,7 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
             <span>宿主内存</span>
             <strong>{{ formatPercent(data.host.memory.usage) }}</strong>
           </div>
-          <div class="bar">
-            <i :style="{ width: formatPercent(data.host.memory.usage) }" />
-          </div>
+          <Sparkline :values="hostMemSeries" color="var(--h-warning)" />
           <p>
             {{ formatBytes(data.host.memory.used) }} /
             {{ formatBytes(data.host.memory.total) }}
@@ -113,9 +113,7 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
             <span>宿主 Swap</span>
             <strong>{{ formatPercent(data.host.memory.swapUsage) }}</strong>
           </div>
-          <div class="bar">
-            <i :style="{ width: formatPercent(data.host.memory.swapUsage) }" />
-          </div>
+          <Sparkline :values="hostSwapSeries" color="var(--h-accent, #6366f1)" />
           <p>
             {{ formatBytes(data.host.memory.swapUsed) }} /
             {{ formatBytes(data.host.memory.swapTotal) }}
@@ -148,9 +146,7 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
             <span>数据分区</span>
             <strong>{{ data.disk ? formatPercent(data.disk.usage) : '—' }}</strong>
           </div>
-          <div class="bar">
-            <i :style="{ width: data.disk ? formatPercent(data.disk.usage) : '0%' }" />
-          </div>
+          <Sparkline :values="diskSeries" color="var(--h-success)" />
           <p v-if="data.disk">
             {{ formatBytes(data.disk.used) }} / {{ formatBytes(data.disk.total) }}
           </p>
@@ -196,15 +192,33 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
         </article>
 
         <article class="panel-card">
-          <h3>应用数据</h3>
+          <h3>用户与在线</h3>
           <div class="stat-grid">
             <div>
-              <span>用户</span><b>{{ data.app.users.total }}</b>
+              <span>用户总数</span><b>{{ data.app.users.total }}</b>
             </div>
             <div>
               <span>启用 / 停用</span
               ><b>{{ data.app.users.active }} / {{ data.app.users.disabled }}</b>
             </div>
+            <div>
+              <span>管理员</span><b>{{ data.app.users.admins }}</b>
+            </div>
+            <div>
+              <span>在线用户</span><b>{{ data.app.onlineUsers }}</b>
+            </div>
+            <div>
+              <span>当前连接</span><b>{{ data.app.connections }}</b>
+            </div>
+            <div>
+              <span>登录会话</span><b>{{ data.app.sessions }}</b>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel-card">
+          <h3>内容数据</h3>
+          <div class="stat-grid">
             <div>
               <span>笔记</span><b>{{ data.app.notes }}</b>
             </div>
@@ -218,18 +232,95 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
               <span>书签</span><b>{{ data.app.bookmarks }}</b>
             </div>
             <div>
+              <span>书签分组</span><b>{{ data.app.bookmarkGroups }}</b>
+            </div>
+            <div>
               <span>音乐</span><b>{{ data.app.musicTracks }}</b>
+            </div>
+            <div>
+              <span>歌单</span><b>{{ data.app.musicPlaylists }}</b>
+            </div>
+            <div>
+              <span>壁纸</span><b>{{ data.app.wallpapers }}</b>
+            </div>
+            <div>
+              <span>分享</span><b>{{ data.app.shares }}</b>
+            </div>
+            <div>
+              <span>待办未完成</span><b>{{ data.app.remindersPending }}</b>
+            </div>
+            <div>
+              <span>待办已完成</span><b>{{ data.app.remindersCompleted }}</b>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel-card">
+          <h3>回收站</h3>
+          <div class="stat-grid">
+            <div>
+              <span>笔记</span><b>{{ data.app.notesTrashed }}</b>
+            </div>
+            <div>
+              <span>图床</span><b>{{ data.app.imagesTrashed }}</b>
+            </div>
+            <div>
+              <span>书签</span><b>{{ data.app.bookmarksTrashed }}</b>
+            </div>
+            <div>
+              <span>音乐</span><b>{{ data.app.musicTracksTrashed }}</b>
+            </div>
+            <div>
+              <span>歌单</span><b>{{ data.app.musicPlaylistsTrashed }}</b>
+            </div>
+            <div>
+              <span>壁纸</span><b>{{ data.app.wallpapersTrashed }}</b>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel-card">
+          <h3>任务与存储</h3>
+          <div class="stat-grid">
+            <div>
+              <span>任务运行</span><b>{{ data.app.tasksRunning }}</b>
+            </div>
+            <div>
+              <span>任务排队</span><b>{{ data.app.tasksQueued }}</b>
+            </div>
+            <div>
+              <span>任务完成</span><b>{{ data.app.tasksDone }}</b>
+            </div>
+            <div>
+              <span>任务失败</span><b>{{ data.app.tasksFailed }}</b>
             </div>
             <div>
               <span>通知</span><b>{{ data.app.notifications }}</b>
             </div>
             <div>
-              <span>任务</span
-              ><b>{{ data.app.tasksRunning }} 运行 / {{ data.app.tasksQueued }} 排队</b>
+              <span>数据库文件</span><b>{{ formatBytes(data.database.fileSize) }}</b>
             </div>
             <div>
-              <span>数据库</span
+              <span>WAL</span><b>{{ formatBytes(data.database.walSize) }}</b>
+            </div>
+            <div>
+              <span>数据库总计</span
               ><b>{{ formatBytes(data.database.fileSize + data.database.walSize) }}</b>
+            </div>
+            <div>
+              <span>页数</span><b>{{ data.database.pageCount }}</b>
+            </div>
+            <div>
+              <span>页大小</span><b>{{ formatBytes(data.database.pageSize) }}</b>
+            </div>
+            <div>
+              <span>空闲页</span><b>{{ data.database.freePages }}</b>
+            </div>
+            <div>
+              <span>文件库条目</span><b>{{ data.app.libraryItems }}</b>
+            </div>
+            <div>
+              <span>文件库数据</span><b>{{ formatBytes(data.app.libraryBytes) }}</b>
             </div>
           </div>
         </article>
@@ -357,20 +448,6 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-}
-
-.bar {
-  height: 0.375rem;
-  overflow: hidden;
-  background: var(--h-surface);
-  border-radius: 999rem;
-}
-
-.bar i {
-  display: block;
-  height: 100%;
-  background: linear-gradient(90deg, var(--h-primary), var(--h-accent, #6366f1));
-  border-radius: inherit;
 }
 
 .columns {

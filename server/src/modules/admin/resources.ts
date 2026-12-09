@@ -1,4 +1,8 @@
+import { statfs } from 'node:fs/promises';
+
 import si from 'systeminformation';
+
+import { env } from '../../config/env.js';
 
 export interface ResourceSnapshot {
   at: number;
@@ -7,6 +11,7 @@ export interface ResourceSnapshot {
   swapTotal: number;
   swapFree: number;
   cpuUsage: number;
+  disk: { path: string; total: number; free: number; used: number; usage: number } | null;
 }
 
 let snapshot: ResourceSnapshot | null = null;
@@ -17,7 +22,24 @@ async function sample(): Promise<void> {
   if (running) return;
   running = true;
   try {
-    const [mem, load] = await Promise.all([si.mem(), si.currentLoad()]);
+    const [mem, load, fs] = await Promise.all([
+      si.mem(),
+      si.currentLoad(),
+      statfs(env.dataDir).catch(() => null),
+    ]);
+    let disk: ResourceSnapshot['disk'] = null;
+    if (fs) {
+      const total = Number(fs.blocks) * Number(fs.bsize);
+      const free = Number(fs.bavail) * Number(fs.bsize);
+      const used = total - free;
+      disk = {
+        path: env.dataDir,
+        total,
+        free,
+        used,
+        usage: total > 0 ? used / total : 0,
+      };
+    }
     snapshot = {
       at: Date.now(),
       totalMem: mem.total,
@@ -25,6 +47,7 @@ async function sample(): Promise<void> {
       swapTotal: mem.swaptotal ?? 0,
       swapFree: mem.swapfree ?? 0,
       cpuUsage: load.currentLoad ?? 0,
+      disk,
     };
   } catch {
     // 采集失败时继续使用上一次数据

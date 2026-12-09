@@ -735,6 +735,10 @@ export interface MetricSample {
   time: number;
   cpu: number;
   memory: number;
+  hostCpu: number;
+  hostMemory: number;
+  hostSwap: number;
+  disk: number;
   requests: number;
   errors: number;
 }
@@ -791,13 +795,29 @@ export interface SystemOverview {
     connections: number;
     sessions: number;
     notes: number;
+    notesTrashed: number;
     notebooks: number;
     images: number;
+    imagesTrashed: number;
     bookmarks: number;
+    bookmarkGroups: number;
+    bookmarksTrashed: number;
     musicTracks: number;
+    musicPlaylists: number;
+    musicTracksTrashed: number;
+    musicPlaylistsTrashed: number;
+    wallpapers: number;
+    wallpapersTrashed: number;
+    shares: number;
+    remindersPending: number;
+    remindersCompleted: number;
     notifications: number;
     tasksRunning: number;
     tasksQueued: number;
+    tasksDone: number;
+    tasksFailed: number;
+    libraryItems: number;
+    libraryBytes: number;
   };
   requests: {
     startedAt: number;

@@ -371,7 +371,7 @@ function onTaskClick(id: string): void {
     <div class="left">
       <button
         class="user-button"
-        :class="{ active: launcher.open }"
+        :class="{ active: launcher.open, 'h-avatar-transparent': Boolean(auth.user?.avatar) }"
         title="打开应用菜单"
         :aria-expanded="launcher.open"
         @click="launcher.toggle()"

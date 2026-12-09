@@ -76,13 +76,29 @@ export interface Overview {
     connections: number;
     sessions: number;
     notes: number;
+    notesTrashed: number;
     notebooks: number;
     images: number;
+    imagesTrashed: number;
     bookmarks: number;
+    bookmarkGroups: number;
+    bookmarksTrashed: number;
     musicTracks: number;
+    musicPlaylists: number;
+    musicTracksTrashed: number;
+    musicPlaylistsTrashed: number;
+    wallpapers: number;
+    wallpapersTrashed: number;
+    shares: number;
+    remindersPending: number;
+    remindersCompleted: number;
     notifications: number;
     tasksRunning: number;
     tasksQueued: number;
+    tasksDone: number;
+    tasksFailed: number;
+    libraryItems: number;
+    libraryBytes: number;
   };
   requests: RequestSnapshot;
   series: MetricSample[];
@@ -100,7 +116,14 @@ async function fileSize(path: string): Promise<number> {
   }
 }
 
+let appCache: { at: number; value: Overview['app'] } | null = null;
+const APP_CACHE_MS = 30_000;
+
 function counts(): Overview['app'] {
+  if (appCache && Date.now() - appCache.at < APP_CACHE_MS) {
+    return { ...appCache.value, users: { ...appCache.value.users } };
+  }
+
   const row = stmt<
     [],
     {
@@ -110,13 +133,29 @@ function counts(): Overview['app'] {
       admins: number;
       sessions: number;
       notes: number;
+      notesTrashed: number;
       notebooks: number;
       images: number;
+      imagesTrashed: number;
       bookmarks: number;
+      bookmarkGroups: number;
+      bookmarksTrashed: number;
       musicTracks: number;
+      musicPlaylists: number;
+      musicTracksTrashed: number;
+      musicPlaylistsTrashed: number;
+      wallpapers: number;
+      wallpapersTrashed: number;
+      shares: number;
+      remindersPending: number;
+      remindersCompleted: number;
       notifications: number;
       tasksRunning: number;
       tasksQueued: number;
+      tasksDone: number;
+      tasksFailed: number;
+      libraryItems: number;
+      libraryBytes: number;
     }
   >(
     `SELECT
@@ -126,30 +165,34 @@ function counts(): Overview['app'] {
          (SELECT COUNT(*) FROM user WHERE role = 'admin' OR is_superadmin = 1) AS admins,
          (SELECT COUNT(*) FROM session) AS sessions,
          (SELECT COUNT(*) FROM note WHERE status = 'active') AS notes,
+         (SELECT COUNT(*) FROM note WHERE status = 'trashed') AS notesTrashed,
          (SELECT COUNT(*) FROM notebook WHERE deleted_at IS NULL) AS notebooks,
-         (SELECT COUNT(*) FROM image_host) AS images,
-         (SELECT COUNT(*) FROM bookmark) AS bookmarks,
-         (SELECT COUNT(*) FROM music_track) AS musicTracks,
+         (SELECT COUNT(*) FROM image_host WHERE deleted_at IS NULL) AS images,
+         (SELECT COUNT(*) FROM image_host WHERE deleted_at IS NOT NULL) AS imagesTrashed,
+         (SELECT COUNT(*) FROM bookmark WHERE deleted_at IS NULL) AS bookmarks,
+         (SELECT COUNT(*) FROM bmk_group) AS bookmarkGroups,
+         (SELECT COUNT(*) FROM bookmark WHERE deleted_at IS NOT NULL) AS bookmarksTrashed,
+         (SELECT COUNT(*) FROM music_track WHERE deleted_at IS NULL) AS musicTracks,
+         (SELECT COUNT(*) FROM music_playlist WHERE deleted_at IS NULL) AS musicPlaylists,
+         (SELECT COUNT(*) FROM music_track WHERE deleted_at IS NOT NULL) AS musicTracksTrashed,
+         (SELECT COUNT(*) FROM music_playlist WHERE deleted_at IS NOT NULL) AS musicPlaylistsTrashed,
+         (SELECT COUNT(*) FROM wallpaper WHERE deleted_at IS NULL) AS wallpapers,
+         (SELECT COUNT(*) FROM wallpaper WHERE deleted_at IS NOT NULL) AS wallpapersTrashed,
+         (SELECT COUNT(*) FROM share WHERE revoked_at IS NULL) AS shares,
+         (SELECT COUNT(*) FROM reminder WHERE done_at IS NULL) AS remindersPending,
+         (SELECT COUNT(*) FROM reminder WHERE done_at IS NOT NULL) AS remindersCompleted,
          (SELECT COUNT(*) FROM notification) AS notifications,
          (SELECT COUNT(*) FROM task WHERE status = 'running') AS tasksRunning,
-         (SELECT COUNT(*) FROM task WHERE status = 'queued') AS tasksQueued`,
-  ).get() ?? {
-    users: 0,
-    activeUsers: 0,
-    disabledUsers: 0,
-    admins: 0,
-    sessions: 0,
-    notes: 0,
-    notebooks: 0,
-    images: 0,
-    bookmarks: 0,
-    musicTracks: 0,
-    notifications: 0,
-    tasksRunning: 0,
-    tasksQueued: 0,
-  };
+         (SELECT COUNT(*) FROM task WHERE status = 'queued') AS tasksQueued,
+         (SELECT COUNT(*) FROM task WHERE status = 'done') AS tasksDone,
+         (SELECT COUNT(*) FROM task WHERE status IN ('error', 'cancelled', 'interrupted')) AS tasksFailed,
+         (SELECT COUNT(*) FROM library_item) AS libraryItems,
+         (SELECT COALESCE(SUM(size), 0) FROM library_blob) AS libraryBytes`,
+  ).get();
 
-  return {
+  if (!row) throw new Error('概览统计查询失败');
+
+  const value: Overview['app'] = {
     users: {
       total: row.users,
       active: row.activeUsers,
@@ -160,14 +203,32 @@ function counts(): Overview['app'] {
     connections: 0,
     sessions: row.sessions,
     notes: row.notes,
+    notesTrashed: row.notesTrashed,
     notebooks: row.notebooks,
     images: row.images,
+    imagesTrashed: row.imagesTrashed,
     bookmarks: row.bookmarks,
+    bookmarkGroups: row.bookmarkGroups,
+    bookmarksTrashed: row.bookmarksTrashed,
     musicTracks: row.musicTracks,
+    musicPlaylists: row.musicPlaylists,
+    musicTracksTrashed: row.musicTracksTrashed,
+    musicPlaylistsTrashed: row.musicPlaylistsTrashed,
+    wallpapers: row.wallpapers,
+    wallpapersTrashed: row.wallpapersTrashed,
+    shares: row.shares,
+    remindersPending: row.remindersPending,
+    remindersCompleted: row.remindersCompleted,
     notifications: row.notifications,
     tasksRunning: row.tasksRunning,
     tasksQueued: row.tasksQueued,
+    tasksDone: row.tasksDone,
+    tasksFailed: row.tasksFailed,
+    libraryItems: row.libraryItems,
+    libraryBytes: row.libraryBytes,
   };
+  appCache = { at: Date.now(), value };
+  return { ...value, users: { ...value.users } };
 }
 
 async function diskUsage(): Promise<Overview['disk']> {
@@ -189,10 +250,11 @@ async function diskUsage(): Promise<Overview['disk']> {
 }
 
 async function collect(): Promise<Overview> {
+  const resources = resourceSnapshot();
   const [dbSize, walSize, disk] = await Promise.all([
     fileSize(databaseFile()),
     fileSize(`${databaseFile()}-wal`),
-    diskUsage(),
+    resources?.disk ?? diskUsage(),
   ]);
 
   const processMemory = process.memoryUsage();
@@ -200,7 +262,6 @@ async function collect(): Promise<Overview> {
   const latest = series[series.length - 1];
   const processCpu = latest?.cpu ?? 0;
   const processRss = latest?.memory ?? processMemory.rss;
-  const resources = resourceSnapshot();
   const cpuList = cpus();
   const totalMem = resources?.totalMem ?? totalmem();
   const availableMem = resources?.availableMem ?? freemem();

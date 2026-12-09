@@ -2349,7 +2349,8 @@ onBeforeUnmount(() => {
 
           <span
             class="avatar"
-            :style="{ background: avatarColor(contact.id) }"
+            :class="{ 'h-avatar-transparent': Boolean(contact.avatar) }"
+            :style="contact.avatar ? undefined : { background: avatarColor(contact.id) }"
             :title="contact.self ? '' : '查看好友信息'"
             @click.stop="openFriendProfile(contact)"
           >
@@ -2561,7 +2562,8 @@ onBeforeUnmount(() => {
               <span
                 v-if="!msg.mine"
                 class="msg-avatar"
-                :style="{ background: avatarColor(msg.fromId) }"
+                :class="{ 'h-avatar-transparent': Boolean(peer.avatar) }"
+                :style="peer.avatar ? undefined : { background: avatarColor(msg.fromId) }"
               >
                 <img
                   v-if="peer.avatar"
@@ -2665,7 +2667,14 @@ onBeforeUnmount(() => {
                 </NDropdown>
               </span>
 
-              <span v-if="msg.mine && isGroupChat" class="msg-avatar self-avatar">
+              <span
+                v-if="msg.mine && isGroupChat"
+                class="msg-avatar"
+                :class="{
+                  'self-avatar': !auth.user?.avatar,
+                  'h-avatar-transparent': Boolean(auth.user?.avatar),
+                }"
+              >
                 <img
                   v-if="auth.user?.avatar"
                   :src="avatarThumb(auth.user.avatar)"
@@ -2888,8 +2897,13 @@ onBeforeUnmount(() => {
         <div class="friend-profile">
           <span
             class="profile-avatar"
-            :class="{ clickable: profileContact.avatar }"
-            :style="{ background: avatarColor(profileContact.id) }"
+            :class="{
+              clickable: profileContact.avatar,
+              'h-avatar-transparent': Boolean(profileContact.avatar),
+            }"
+            :style="
+              profileContact.avatar ? undefined : { background: avatarColor(profileContact.id) }
+            "
             :title="profileContact.avatar ? '查看头像原图' : ''"
             @click="openAvatarPreview"
           >
@@ -2951,7 +2965,11 @@ onBeforeUnmount(() => {
           :class="{ active: forwardTargetId === contact.id }"
           @click="forwardTargetId = contact.id"
         >
-          <span class="forward-avatar" :style="{ background: avatarColor(contact.id) }">
+          <span
+            class="forward-avatar"
+            :class="{ 'h-avatar-transparent': Boolean(contact.avatar) }"
+            :style="contact.avatar ? undefined : { background: avatarColor(contact.id) }"
+          >
             <img
               v-if="contact.avatar"
               :src="avatarThumb(contact.avatar)"
