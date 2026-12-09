@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import IconCopy from '~icons/lucide/copy';
 import IconMinus from '~icons/lucide/minus';
 import IconPin from '~icons/lucide/pin';
+import IconRefreshCw from '~icons/lucide/refresh-cw';
 import IconSquare from '~icons/lucide/square';
 import IconX from '~icons/lucide/x';
 
@@ -27,6 +28,12 @@ const settings = useSettingsStore();
 const definition = computed(() => appRegistry[props.win.app]);
 const active = computed(() => store.topId === props.win.id);
 const isMac = computed(() => settings.windowStyle === 'macos');
+
+/** 重载窗口内容，保留窗口本身的位置、尺寸和 props */
+const reloadKey = ref(0);
+function reloadWindow(): void {
+  reloadKey.value += 1;
+}
 
 const { width: viewportWidth, height: viewportHeight } = useWindowSize();
 /** 窄屏下窗口固定全屏，置顶和最大化没有意义，只保留最小化和关闭 */
@@ -357,6 +364,15 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
         <span class="title">{{ win.title }}</span>
         <div class="actions" data-no-drag>
           <button
+            class="win-action"
+            title="刷新窗口"
+            aria-label="刷新窗口"
+            @pointerdown.stop
+            @click.stop="reloadWindow"
+          >
+            <IconRefreshCw />
+          </button>
+          <button
             v-if="desktopViewport"
             class="win-action"
             :class="{ pinned: win.alwaysOnTop }"
@@ -398,7 +414,7 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
       </header>
 
       <div class="content">
-        <Suspense>
+        <Suspense :key="reloadKey">
           <component :is="definition.component" v-bind="win.props" />
           <template #fallback>
             <CatWalkLoader label="正在打开窗口…" />
