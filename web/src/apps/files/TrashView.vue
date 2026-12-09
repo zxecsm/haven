@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { NButton, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { useRelativeTime } from '@/composables/useRelativeTime';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
@@ -15,7 +14,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useTaskStore } from '@/stores/tasks';
 import type { TrashItem } from '@/types/api';
-import { formatFullTime } from '@/utils/relativeTime';
+import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { fileIcon, formatSize } from './icons';
 
 const emit = defineEmits<{ 'refresh-tree': [] }>();
@@ -24,7 +23,10 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const tasks = useTaskStore();
 const mountedAt = Date.now();
-const relativeTime = useRelativeTime();
+
+function relativeTime(ms: number): string {
+  return formatRelativeTime(ms);
+}
 const handledTasks = new Set<string>();
 
 const items = ref<TrashItem[]>([]);

@@ -39,7 +39,6 @@ import {
 } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { useRelativeTime } from '@/composables/useRelativeTime';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useElementSize, useStorage } from '@vueuse/core';
 
@@ -62,7 +61,7 @@ import { useRealtimeStore } from '@/stores/realtime';
 import { useTaskStore } from '@/stores/tasks';
 import type { DirSizeResult, FileEntry, MusicPlaylist, TaskStatus, TaskView } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
-import { formatFullTime } from '@/utils/relativeTime';
+import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
 import { fileIcon, formatDate, formatSize } from './icons';
 import { dirSnapshots, type DirSnapshot } from './listCache';
@@ -140,11 +139,14 @@ const viewMode = useStorage<'list' | 'grid'>('haven:files:view', 'list');
 const showHidden = useStorage('haven:files:hidden', false);
 const sortKey = ref<'name' | 'size' | 'mtime' | 'ctime'>('name');
 const sortDir = ref<1 | -1>(1);
-const relativeTime = useRelativeTime();
 
 /** 列表统一按状态变更时间（ctime）显示，缺失时退回修改时间 */
 function entryTime(entry: FileEntry): number {
   return entry.ctime || entry.mtime;
+}
+
+function relativeTime(ms: number): string {
+  return formatRelativeTime(ms);
 }
 
 const query = ref('');

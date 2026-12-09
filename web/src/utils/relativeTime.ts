@@ -1,6 +1,8 @@
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+/** 时钟轻微不同步的容差：刚创建的文件可能比浏览器时间晚几秒 */
+const CLOCK_SKEW_TOLERANCE = 5 * MINUTE;
 
 function pad(value: number): string {
   return String(value).padStart(2, '0');
@@ -29,8 +31,10 @@ export function formatRelativeTime(ms: number, now = Date.now()): string {
   if (!ms) return '—';
 
   const diff = now - ms;
-  // 远端时钟偏差导致的未来时间直接显示完整时间，避免一直显示「刚刚」
-  if (diff < 0) return formatFullTime(ms);
+  // 时钟轻微不同步时，刚创建的文件可能比浏览器时间晚一点，仍按「刚刚」显示
+  if (diff < 0) {
+    return -diff < CLOCK_SKEW_TOLERANCE ? '刚刚' : formatFullTime(ms);
+  }
   if (diff < MINUTE) return '刚刚';
   if (diff < HOUR) return `${Math.floor(diff / MINUTE)} 分钟以前`;
   if (diff < DAY) return `${Math.floor(diff / HOUR)} 个小时以前`;

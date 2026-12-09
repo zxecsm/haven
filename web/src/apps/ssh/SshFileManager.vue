@@ -12,7 +12,6 @@ import { NButton, NDropdown, NForm, NInput, useMessage, type DropdownOption } fr
 import { useElementSize, useStorage } from '@vueuse/core';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { useRelativeTime } from '@/composables/useRelativeTime';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
@@ -28,7 +27,7 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import type { SshRemoteItem } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
-import { formatFullTime } from '@/utils/relativeTime';
+import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
 import { fileIcon } from '../files/icons';
 import SshFileEditor from './SshFileEditor.vue';
@@ -169,7 +168,7 @@ function formatSize(size: number): string {
   return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-const relativeTime = useRelativeTime();
+const relativeTime = (ms: number): string => formatRelativeTime(ms);
 
 function iconFor(item: SshRemoteItem) {
   const ext = item.name.includes('.') ? (item.name.split('.').pop()?.toLowerCase() ?? '') : '';
