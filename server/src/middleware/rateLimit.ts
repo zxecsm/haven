@@ -7,7 +7,7 @@ import { env } from '../config/env.js';
 /** 全局 API 兜底限流，登录等敏感接口再单独加更严格的 */
 export const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 600,
+  limit: () => getConfig().rateLimits.apiPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   skip: () => env.nodeEnv === 'test',

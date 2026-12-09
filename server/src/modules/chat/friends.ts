@@ -1,4 +1,5 @@
 import { transaction } from '../../db/client.js';
+import { getConfig } from '../../config/index.js';
 import { chatRepo } from '../../db/repos/chat.repo.js';
 import {
   friendRepo,
@@ -16,8 +17,10 @@ import { avatarUrl, type UserRow } from '../user/types.js';
 
 export type FriendRelation = 'friend' | 'pending_out' | 'pending_in' | 'none';
 
-/** 好友数量上限（和产品约定一致） */
-export const MAX_FRIENDS = 5000;
+/** 好友数量上限 */
+function maxFriends(): number {
+  return getConfig().limits.friends.max;
+}
 
 export interface FriendUser {
   id: string;
@@ -124,8 +127,8 @@ export const friendService = {
 
   sendRequest(userId: string, targetId: string) {
     if (targetId === userId) throw AppError.badRequest('不能添加自己为朋友');
-    if (friendRepo.countFriends(userId) >= MAX_FRIENDS) {
-      throw AppError.badRequest(`好友数量已达上限（${MAX_FRIENDS}）`);
+    if (friendRepo.countFriends(userId) >= maxFriends()) {
+      throw AppError.badRequest(`好友数量已达上限（${maxFriends()}）`);
     }
 
     requireActiveUser(targetId, '用户不存在');
@@ -181,10 +184,10 @@ export const friendService = {
     const me = requireActiveUser(userId, '用户不存在');
 
     if (
-      friendRepo.countFriends(userId) >= MAX_FRIENDS ||
-      friendRepo.countFriends(requester.id) >= MAX_FRIENDS
+      friendRepo.countFriends(userId) >= maxFriends() ||
+      friendRepo.countFriends(requester.id) >= maxFriends()
     ) {
-      throw AppError.badRequest(`好友数量已达上限（${MAX_FRIENDS}）`);
+      throw AppError.badRequest(`好友数量已达上限（${maxFriends()}）`);
     }
 
     transaction(() => {

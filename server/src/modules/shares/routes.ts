@@ -124,7 +124,7 @@ const passwordHeader = (req: { get(name: string): string | undefined }) =>
  */
 const shareUnlockLimiter = rateLimit({
   windowMs: 60_000,
-  limit: 10,
+  limit: () => getConfig().rateLimits.shareUnlockPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   skipSuccessfulRequests: true,

@@ -77,7 +77,7 @@ authRoutes.post('/passwordless/request', loginLimiter, (req, res) => {
 
 const passwordlessStatusLimiter = rateLimit({
   windowMs: 60_000,
-  limit: 20,
+  limit: () => getConfig().rateLimits.authPasswordlessPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   // 轮询 pending/approved 的 200 不计入；只限制错误的验证码尝试

@@ -1,3 +1,4 @@
+import { getConfig } from '../../config/index.js';
 import { nowMs } from '../../utils/time.js';
 import { isUlid, ulid } from '../../utils/id.js';
 import { logger } from '../../utils/logger.js';
@@ -16,8 +17,6 @@ const MEMORY_RETENTION_MS = 10 * 60 * 1000;
 const EPHEMERAL_RETENTION_MS = 60 * 1000;
 const PROGRESS_EMIT_MS = 400;
 const PROGRESS_PERSIST_MS = 2000;
-const HISTORY_LIMIT = 100;
-const LIST_LIMIT = 100;
 
 export interface TaskView {
   id: string;
@@ -431,7 +430,7 @@ export function startTask(
   if (!ephemeral) {
     try {
       taskRepo.insert(toWrite(task));
-      taskRepo.trim(userId, HISTORY_LIMIT);
+      taskRepo.trim(userId, getConfig().limits.tasks.history);
     } catch (error) {
       logger.warn({ err: error, taskId: task.id }, '任务记录写入失败');
     }
@@ -456,7 +455,7 @@ export function startTask(
 export function listTasks(userId: string): TaskView[] {
   const merged = new Map<string, TaskView>();
   try {
-    for (const row of taskRepo.list(userId, HISTORY_LIMIT)) {
+    for (const row of taskRepo.list(userId, getConfig().limits.tasks.history)) {
       merged.set(row.id, rowToView(row));
     }
   } catch (error) {
@@ -467,7 +466,7 @@ export function listTasks(userId: string): TaskView[] {
     if (task.userId === userId) merged.set(task.id, toView(task));
   }
 
-  return [...merged.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, LIST_LIMIT);
+  return [...merged.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, getConfig().limits.tasks.history);
 }
 
 export function getTask(userId: string, id: string): TaskDetailView | null {

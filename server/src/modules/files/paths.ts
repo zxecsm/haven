@@ -18,7 +18,9 @@ import { isSuperadmin } from '../user/roles.js';
  * - 文件名按跨平台安全集合校验（Windows 保留名、非法字符、结尾点/空格）
  */
 
-export const TEXT_MAX_BYTES = 2 * 1024 * 1024;
+export function textMaxBytes(): number {
+  return getConfig().limits.files.textFileMb * 1024 * 1024;
+}
 
 const INVALID_NAME_CHARS = /[\\/:*?"<>|\u0000-\u001f]/;
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -564,7 +566,7 @@ export async function isProbablyTextFile(
   _name: string,
 ): Promise<boolean> {
   if (size === 0) return true;
-  if (size > TEXT_MAX_BYTES) return false;
+  if (size > textMaxBytes()) return false;
 
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   try {

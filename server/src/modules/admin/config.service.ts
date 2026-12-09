@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import { getConfig, updateConfig, type AppConfig } from '../../config/index.js';
+import { getConfig, updateConfig, type AppConfig, type DeepPartial } from '../../config/index.js';
 import { db } from '../../db/client.js';
 import { AppError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
@@ -15,6 +15,8 @@ export interface PublicConfig {
   shares: AppConfig['shares'];
   logs: AppConfig['logs'];
   notifications: AppConfig['notifications'];
+  limits: AppConfig['limits'];
+  rateLimits: AppConfig['rateLimits'];
   runtime: AppConfig['runtime'];
   customHead: string;
   customBody: string;
@@ -39,6 +41,8 @@ export interface ConfigPatch {
   shares?: Partial<AppConfig['shares']>;
   logs?: Partial<AppConfig['logs']>;
   notifications?: Partial<AppConfig['notifications']>;
+  limits?: DeepPartial<AppConfig['limits']>;
+  rateLimits?: Partial<AppConfig['rateLimits']>;
   runtime?: Partial<AppConfig['runtime']>;
   customHead?: string;
   customBody?: string;
@@ -55,6 +59,8 @@ function publicConfig(config = getConfig()): PublicConfig {
     shares: config.shares,
     logs: config.logs,
     notifications: config.notifications,
+    limits: config.limits,
+    rateLimits: config.rateLimits,
     runtime: config.runtime,
     customHead: config.customHead,
     customBody: config.customBody,
@@ -71,6 +77,35 @@ function publicConfig(config = getConfig()): PublicConfig {
   };
 }
 
+function mergeLimits(
+  current: AppConfig['limits'],
+  input: DeepPartial<AppConfig['limits']> | undefined,
+): AppConfig['limits'] {
+  if (!input) return current;
+  const nested = <K extends Exclude<keyof AppConfig['limits'], 'batch' | 'pageSize'>>(key: K) => ({
+    ...current[key],
+    ...((input[key] as Partial<AppConfig['limits'][K]> | undefined) ?? {}),
+  });
+  return {
+    batch: input.batch ?? current.batch,
+    pageSize: input.pageSize ?? current.pageSize,
+    notes: nested('notes'),
+    bookmarks: nested('bookmarks'),
+    images: nested('images'),
+    wallpapers: nested('wallpapers'),
+    music: nested('music'),
+    reminders: nested('reminders'),
+    ssh: nested('ssh'),
+    friends: nested('friends'),
+    search: nested('search'),
+    files: nested('files'),
+    shares: nested('shares'),
+    clipboard: nested('clipboard'),
+    notifications: nested('notifications'),
+    tasks: nested('tasks'),
+  };
+}
+
 function mergeConfig(input: ConfigPatch, current: AppConfig): AppConfig {
   return {
     ...current,
@@ -82,6 +117,8 @@ function mergeConfig(input: ConfigPatch, current: AppConfig): AppConfig {
     shares: { ...current.shares, ...(input.shares ?? {}) },
     logs: { ...current.logs, ...(input.logs ?? {}) },
     notifications: { ...current.notifications, ...(input.notifications ?? {}) },
+    limits: mergeLimits(current.limits, input.limits),
+    rateLimits: { ...current.rateLimits, ...(input.rateLimits ?? {}) },
     runtime: { ...current.runtime, ...(input.runtime ?? {}) },
     ...(input.customHead !== undefined ? { customHead: input.customHead } : {}),
     ...(input.customBody !== undefined ? { customBody: input.customBody } : {}),

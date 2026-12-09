@@ -1,15 +1,30 @@
+import { getConfig } from '../../config/index.js';
 import { musicRepo } from '../../db/repos/music.repo.js';
 import { AppError } from '../../utils/errors.js';
 
 export const MUSIC_LIMITS = {
-  tracks: 10_000,
-  playlists: 500,
-  playlistTracks: 2_000,
-  queue: 2_000,
-  favorites: 2_000,
-  favoritePlaylists: 2_000,
-  batch: 200,
-} as const;
+  get tracks() {
+    return getConfig().limits.music.tracks;
+  },
+  get playlists() {
+    return getConfig().limits.music.playlists;
+  },
+  get playlistTracks() {
+    return getConfig().limits.music.playlistTracks;
+  },
+  get queue() {
+    return getConfig().limits.music.queue;
+  },
+  get favorites() {
+    return getConfig().limits.music.favorites;
+  },
+  get favoritePlaylists() {
+    return getConfig().limits.music.favoritePlaylists;
+  },
+  get batch() {
+    return getConfig().limits.batch;
+  },
+};
 
 export function assertCanCreateTrack(userId: string): void {
   if (musicRepo.countTracksByOwner(userId) >= MUSIC_LIMITS.tracks) {

@@ -22,7 +22,9 @@ import { noteService } from '../notes/service.js';
 import { startTask } from '../tasks/service.js';
 import { publishToUser } from '../../realtime/hub.js';
 
-const MAX_EXPIRE_HOURS = 24 * 365;
+function maxExpireHours(): number {
+  return getConfig().limits.shares.maxExpireDays * 24;
+}
 const TOKEN_BYTES = 18;
 
 function publishShares(userId: string): void {
@@ -530,7 +532,7 @@ export const shareService = {
       passwordHash: password ? await hashPassword(password) : '',
       allowPrivateTracks: Boolean(input.allowPrivateTracks),
       expiresAt:
-        expiresHours === null ? null : now + Math.min(expiresHours, MAX_EXPIRE_HOURS) * 3600_000,
+        expiresHours === null ? null : now + Math.min(expiresHours, maxExpireHours()) * 3600_000,
       now,
     });
 
@@ -571,7 +573,7 @@ export const shareService = {
         if (!Number.isFinite(input.expiresHours) || input.expiresHours <= 0) {
           throw AppError.badRequest('有效期不合法');
         }
-        expiresAt = nowMs() + Math.min(input.expiresHours, MAX_EXPIRE_HOURS) * 3600_000;
+        expiresAt = nowMs() + Math.min(input.expiresHours, maxExpireHours()) * 3600_000;
       }
     }
 

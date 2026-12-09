@@ -41,7 +41,9 @@ import type {
   ForwardContentType,
   ForwardKind,
   ForwardMethod,
+  LimitsConfig,
   NotificationSettings,
+  RateLimitsConfig,
   User,
   UserSession,
 } from '@/types/api';
@@ -256,6 +258,56 @@ const THUMB_SCOPE_OPTIONS: Array<{ value: ThumbnailScope; label: string }> = [
 ];
 const thumbScopes = ref<ThumbnailScope[]>(THUMB_SCOPE_OPTIONS.map((item) => item.value));
 
+const DEFAULT_LIMITS: LimitsConfig = {
+  batch: 200,
+  pageSize: 200,
+  notes: { count: 10_000, folders: 1_000, depth: 8, direct: 1_000 },
+  bookmarks: { count: 20_000, groups: 1_000, depth: 8 },
+  images: { count: 10_000 },
+  wallpapers: { count: 10_000 },
+  music: {
+    tracks: 10_000,
+    playlists: 500,
+    playlistTracks: 2_000,
+    queue: 2_000,
+    favorites: 2_000,
+    favoritePlaylists: 2_000,
+  },
+  reminders: { pending: 5_000, total: 20_000 },
+  ssh: {
+    hosts: 1_000,
+    groups: 200,
+    groupDepth: 4,
+    quickGroups: 100,
+    quickCommandsPerGroup: 200,
+    quickCommandsTotal: 2_000,
+  },
+  friends: { max: 5_000 },
+  search: { engines: 20, history: 100 },
+  files: {
+    favorites: 200,
+    history: 100,
+    textFileMb: 2,
+    offlineDownloadGb: 4,
+    scanFiles: 5_000,
+    scanErrors: 12,
+  },
+  shares: { maxExpireDays: 365 },
+  clipboard: { maxMb: 1 },
+  notifications: { max: 1_000 },
+  tasks: { history: 100 },
+};
+
+const DEFAULT_RATE_LIMITS: RateLimitsConfig = {
+  apiPerMinute: 600,
+  authPasswordlessPerMinute: 20,
+  bookmarkMetadataPerMinute: 20,
+  searchIconPerMinute: 20,
+  shareUnlockPerMinute: 10,
+  sshTestPerMinute: 5,
+  forwardTestPerMinute: 5,
+};
+
 const configForm = ref({
   allowConfigDir: false,
   uploads: {
@@ -279,6 +331,8 @@ const configForm = ref({
   logRetentionDays: 14,
   logMaxFileMb: 20,
   forwardRetries: 1,
+  limits: structuredClone(DEFAULT_LIMITS),
+  rateLimits: structuredClone(DEFAULT_RATE_LIMITS),
   customHead: '',
   customBody: '',
 });
@@ -933,6 +987,8 @@ function applyAdminConfig(config: AdminConfig): void {
   configForm.value.logRetentionDays = config.logs.retentionDays;
   configForm.value.logMaxFileMb = config.logs.maxFileMb;
   configForm.value.forwardRetries = config.notifications.forwardRetries;
+  configForm.value.limits = structuredClone(config.limits);
+  configForm.value.rateLimits = structuredClone(config.rateLimits);
   configForm.value.customHead = config.customHead;
   configForm.value.customBody = config.customBody;
 }
@@ -963,6 +1019,8 @@ async function saveAdminConfig(): Promise<void> {
           maxFileMb: configForm.value.logMaxFileMb,
         },
         notifications: { forwardRetries: configForm.value.forwardRetries },
+        limits: configForm.value.limits,
+        rateLimits: configForm.value.rateLimits,
         ...(isSuper.value
           ? {
               uploads,
@@ -1679,6 +1737,343 @@ function initial(name: string | undefined): string {
               外部转发重试对全站生效：网络错误、429 和 5xx 会重试，4xx 不重试。
             </p>
 
+            <h4 class="sub-title">内容配额</h4>
+            <p class="block-tip">
+              配额是软上限：调低不会删除任何现有数据，超限用户只能先删除内容再新增；回收站内容继续占用配额，恢复回收站内容不会被拦截。
+            </p>
+
+            <h5 class="config-group">笔记</h5>
+            <div class="config-grid">
+              <label class="field"
+                ><span>笔记数量</span
+                ><NInputNumber v-model:value="configForm.limits.notes.count" :min="1" :max="1000000"
+              /></label>
+              <label class="field"
+                ><span>分类数量</span
+                ><NInputNumber v-model:value="configForm.limits.notes.folders" :min="1" :max="100000"
+              /></label>
+              <label class="field"
+                ><span>层级深度</span
+                ><NInputNumber v-model:value="configForm.limits.notes.depth" :min="1" :max="32"
+              /></label>
+              <label class="field"
+                ><span>单目录笔记</span
+                ><NInputNumber v-model:value="configForm.limits.notes.direct" :min="1" :max="100000"
+              /></label>
+            </div>
+
+            <h5 class="config-group">书签</h5>
+            <div class="config-grid">
+              <label class="field"
+                ><span>书签数量</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.bookmarks.count"
+                  :min="1"
+                  :max="1000000"
+              /></label>
+              <label class="field"
+                ><span>分组数量</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.bookmarks.groups"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>层级深度</span
+                ><NInputNumber v-model:value="configForm.limits.bookmarks.depth" :min="1" :max="32"
+              /></label>
+            </div>
+
+            <h5 class="config-group">媒体库</h5>
+            <div class="config-grid">
+              <label class="field"
+                ><span>图床图片</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.images.count"
+                  :min="1"
+                  :max="1000000"
+              /></label>
+              <label class="field"
+                ><span>壁纸</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.wallpapers.count"
+                  :min="1"
+                  :max="1000000"
+              /></label>
+              <label class="field"
+                ><span>音乐</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.music.tracks"
+                  :min="1"
+                  :max="1000000"
+              /></label>
+              <label class="field"
+                ><span>歌单</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.music.playlists"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>单歌单歌曲</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.music.playlistTracks"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>播放队列</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.music.queue"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>音乐收藏</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.music.favorites"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>收藏歌单</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.music.favoritePlaylists"
+                  :min="1"
+                  :max="100000"
+              /></label>
+            </div>
+
+            <h5 class="config-group">待办与提醒</h5>
+            <div class="config-grid">
+              <label class="field"
+                ><span>未完成待办</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.reminders.pending"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>待办总数</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.reminders.total"
+                  :min="1"
+                  :max="1000000"
+              /></label>
+            </div>
+
+            <h5 class="config-group">SSH</h5>
+            <div class="config-grid">
+              <label class="field"
+                ><span>主机数量</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.ssh.hosts"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>分组数量</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.ssh.groups"
+                  :min="1"
+                  :max="10000"
+              /></label>
+              <label class="field"
+                ><span>分组层级</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.ssh.groupDepth"
+                  :min="1"
+                  :max="32"
+              /></label>
+              <label class="field"
+                ><span>快捷分组</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.ssh.quickGroups"
+                  :min="1"
+                  :max="10000"
+              /></label>
+              <label class="field"
+                ><span>单分组快捷命令</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.ssh.quickCommandsPerGroup"
+                  :min="1"
+                  :max="10000"
+              /></label>
+              <label class="field"
+                ><span>快捷命令总数</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.ssh.quickCommandsTotal"
+                  :min="1"
+                  :max="100000"
+              /></label>
+            </div>
+
+            <h5 class="config-group">社交与其它</h5>
+            <div class="config-grid">
+              <label class="field"
+                ><span>好友数量</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.friends.max"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>搜索引擎</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.search.engines"
+                  :min="1"
+                  :max="1000"
+              /></label>
+              <label class="field"
+                ><span>搜索历史</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.search.history"
+                  :min="1"
+                  :max="10000"
+              /></label>
+              <label class="field"
+                ><span>文件收藏</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.files.favorites"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>文件历史</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.files.history"
+                  :min="1"
+                  :max="10000"
+              /></label>
+              <label class="field"
+                ><span>通知保留条数</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.notifications.max"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>任务历史</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.tasks.history"
+                  :min="1"
+                  :max="10000"
+              /></label>
+            </div>
+
+            <h4 class="sub-title">文件、分享与输入</h4>
+            <div class="config-grid">
+              <label class="field"
+                ><span>可编辑文本文件（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.files.textFileMb"
+                  :min="1"
+                  :max="1024"
+              /></label>
+              <label class="field"
+                ><span>离线下载（GB）</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.files.offlineDownloadGb"
+                  :min="1"
+                  :max="10240"
+              /></label>
+              <label class="field"
+                ><span>单次媒体扫描文件数</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.files.scanFiles"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>扫描错误记录条数</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.files.scanErrors"
+                  :min="1"
+                  :max="1000"
+              /></label>
+              <label class="field"
+                ><span>批量操作上限</span
+                ><NInputNumber v-model:value="configForm.limits.batch" :min="1" :max="1000"
+              /></label>
+              <label class="field"
+                ><span>列表每页上限</span
+                ><NInputNumber v-model:value="configForm.limits.pageSize" :min="1" :max="500"
+              /></label>
+              <label class="field"
+                ><span>分享最长有效期（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.shares.maxExpireDays"
+                  :min="1"
+                  :max="3650"
+              /></label>
+              <label class="field"
+                ><span>剪贴板内容上限（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.limits.clipboard.maxMb"
+                  :min="1"
+                  :max="100"
+              /></label>
+            </div>
+            <p class="block-tip">
+              批量操作上限用于图床、壁纸、音乐、SSH 等批量接口；列表每页上限限制分页接口一次返回的条数。
+            </p>
+
+            <h4 class="sub-title">接口限流（次 / 分钟）</h4>
+            <div class="config-grid">
+              <label class="field"
+                ><span>全站 API</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.apiPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>免密登录查询</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.authPasswordlessPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>书签元数据抓取</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.bookmarkMetadataPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>搜索引擎图标</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.searchIconPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>分享密码解锁</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.shareUnlockPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>SSH 连接测试</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.sshTestPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>通知转发测试</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.forwardTestPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+            </div>
+            <p class="block-tip">
+              全站 API 是兜底限流；其它接口在此基础上再单独限制。保存在下一次请求时生效。
+            </p>
+
             <template v-if="isSuper">
               <div class="config-switch">
                 <div>
@@ -2131,6 +2526,13 @@ function initial(name: string | undefined): string {
   font-size: 0.6875rem;
   font-weight: 600;
   color: var(--h-text-strong);
+}
+
+.config-group {
+  margin: 0.375rem 0 0;
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--h-text);
 }
 
 .kind-grid {

@@ -30,8 +30,13 @@ interface Candidate {
 const AUDIO_EXT = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'opus', 'webm']);
 const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'bmp']);
 const SYSTEM_DIRS = new Set(['.h_config', '.h_trash']);
-const MAX_FILES = 5000;
-const MAX_ERRORS = 12;
+function scanFileLimit(): number {
+  return getConfig().limits.files.scanFiles;
+}
+
+function scanErrorLimit(): number {
+  return getConfig().limits.files.scanErrors;
+}
 
 function extensionSet(kind: MediaKind): Set<string> {
   return kind === 'music' ? AUDIO_EXT : IMAGE_EXT;
@@ -123,7 +128,7 @@ export const mediaImportService = {
         }
       } catch (error) {
         failed += 1;
-        if (errors.length < MAX_ERRORS) {
+        if (errors.length < scanErrorLimit()) {
           errors.push(`${candidate.rel}：${(error as Error).message}`);
         }
       }
@@ -204,8 +209,8 @@ async function collect(
         name: item.name,
         size: Number(child.stat.size),
       });
-      if (out.length > MAX_FILES) {
-        throw AppError.badRequest(`一次最多扫描 ${MAX_FILES} 个文件，请缩小目录范围`);
+      if (out.length > scanFileLimit()) {
+        throw AppError.badRequest(`一次最多扫描 ${scanFileLimit()} 个文件，请缩小目录范围`);
       }
     }
   }

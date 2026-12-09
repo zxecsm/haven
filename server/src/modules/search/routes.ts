@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
+import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { searchEngineRepo } from '../../db/repos/search.repo.js';
 import { AppError } from '../../utils/errors.js';
@@ -24,7 +25,7 @@ searchRoutes.use(requireAuth);
 
 const iconLimiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 20,
+  limit: () => getConfig().rateLimits.searchIconPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
@@ -33,7 +34,7 @@ const iconLimiter = rateLimit({
       type: 'about:blank',
       title: '请求过于频繁',
       status: 429,
-      detail: '获取搜索引擎图标每分钟最多 20 次',
+      detail: `获取搜索引擎图标每分钟最多 ${getConfig().rateLimits.searchIconPerMinute} 次`,
       code: 'RATE_LIMITED',
       requestId: req.requestId,
     });

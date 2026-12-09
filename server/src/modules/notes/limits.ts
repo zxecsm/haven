@@ -1,13 +1,22 @@
+import { getConfig } from '../../config/index.js';
 import { noteRepo } from '../../db/repos/note.repo.js';
 import { notebookRepo } from '../../db/repos/notebook.repo.js';
 import { AppError } from '../../utils/errors.js';
 
 export const NOTE_LIMITS = {
-  notes: 10_000,
-  folders: 1_000,
-  depth: 8,
-  directNotes: 1_000,
-} as const;
+  get notes() {
+    return getConfig().limits.notes.count;
+  },
+  get folders() {
+    return getConfig().limits.notes.folders;
+  },
+  get depth() {
+    return getConfig().limits.notes.depth;
+  },
+  get directNotes() {
+    return getConfig().limits.notes.direct;
+  },
+};
 
 function depthError(): AppError {
   return AppError.badRequest(`笔记层级最多 ${NOTE_LIMITS.depth} 层`);

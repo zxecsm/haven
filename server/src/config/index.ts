@@ -106,7 +106,61 @@ function defaultCookieSecure(): 'auto' | 'always' | 'never' {
   return 'auto';
 }
 
-const ConfigFileSchema = z.object({
+function limitedInt(min: number, max: number, fallback: number) {
+  return z.number().int().min(min).max(max).default(fallback);
+}
+
+const LIMIT_DEFAULTS = {
+  batch: 200,
+  pageSize: 200,
+  notes: { count: 10_000, folders: 1_000, depth: 8, direct: 1_000 },
+  bookmarks: { count: 20_000, groups: 1_000, depth: 8 },
+  images: { count: 10_000 },
+  wallpapers: { count: 10_000 },
+  music: {
+    tracks: 10_000,
+    playlists: 500,
+    playlistTracks: 2_000,
+    queue: 2_000,
+    favorites: 2_000,
+    favoritePlaylists: 2_000,
+  },
+  reminders: { pending: 5_000, total: 20_000 },
+  ssh: {
+    hosts: 1_000,
+    groups: 200,
+    groupDepth: 4,
+    quickGroups: 100,
+    quickCommandsPerGroup: 200,
+    quickCommandsTotal: 2_000,
+  },
+  friends: { max: 5_000 },
+  search: { engines: 20, history: 100 },
+  files: {
+    favorites: 200,
+    history: 100,
+    textFileMb: 2,
+    offlineDownloadGb: 4,
+    scanFiles: 5_000,
+    scanErrors: 12,
+  },
+  shares: { maxExpireDays: 365 },
+  clipboard: { maxMb: 1 },
+  notifications: { max: 1_000 },
+  tasks: { history: 100 },
+} as const;
+
+const RATE_LIMIT_DEFAULTS = {
+  apiPerMinute: 600,
+  authPasswordlessPerMinute: 20,
+  bookmarkMetadataPerMinute: 20,
+  searchIconPerMinute: 20,
+  shareUnlockPerMinute: 10,
+  sshTestPerMinute: 5,
+  forwardTestPerMinute: 5,
+} as const;
+
+export const ConfigFileSchema = z.object({
   /** 是否开放注册；默认关闭，首次创建管理员后由超级管理员按需开启 */
   allowRegister: z.boolean().default(false),
   /** 文件管理器行为 */
@@ -150,6 +204,111 @@ const ConfigFileSchema = z.object({
       forwardRetries: z.number().int().min(0).max(5).default(1),
     })
     .default({ forwardRetries: 1 }),
+  /** 用户内容配额与文件/接口限制 */
+  limits: z
+    .object({
+      batch: limitedInt(1, 1_000, LIMIT_DEFAULTS.batch),
+      pageSize: limitedInt(1, 500, LIMIT_DEFAULTS.pageSize),
+      notes: z
+        .object({
+          count: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.notes.count),
+          folders: limitedInt(1, 100_000, LIMIT_DEFAULTS.notes.folders),
+          depth: limitedInt(1, 32, LIMIT_DEFAULTS.notes.depth),
+          direct: limitedInt(1, 100_000, LIMIT_DEFAULTS.notes.direct),
+        })
+        .default(LIMIT_DEFAULTS.notes),
+      bookmarks: z
+        .object({
+          count: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.bookmarks.count),
+          groups: limitedInt(1, 100_000, LIMIT_DEFAULTS.bookmarks.groups),
+          depth: limitedInt(1, 32, LIMIT_DEFAULTS.bookmarks.depth),
+        })
+        .default(LIMIT_DEFAULTS.bookmarks),
+      images: z
+        .object({ count: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.images.count) })
+        .default(LIMIT_DEFAULTS.images),
+      wallpapers: z
+        .object({ count: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.wallpapers.count) })
+        .default(LIMIT_DEFAULTS.wallpapers),
+      music: z
+        .object({
+          tracks: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.music.tracks),
+          playlists: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.playlists),
+          playlistTracks: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.playlistTracks),
+          queue: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.queue),
+          favorites: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.favorites),
+          favoritePlaylists: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.favoritePlaylists),
+        })
+        .default(LIMIT_DEFAULTS.music),
+      reminders: z
+        .object({
+          pending: limitedInt(1, 100_000, LIMIT_DEFAULTS.reminders.pending),
+          total: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.reminders.total),
+        })
+        .default(LIMIT_DEFAULTS.reminders),
+      ssh: z
+        .object({
+          hosts: limitedInt(1, 100_000, LIMIT_DEFAULTS.ssh.hosts),
+          groups: limitedInt(1, 10_000, LIMIT_DEFAULTS.ssh.groups),
+          groupDepth: limitedInt(1, 32, LIMIT_DEFAULTS.ssh.groupDepth),
+          quickGroups: limitedInt(1, 10_000, LIMIT_DEFAULTS.ssh.quickGroups),
+          quickCommandsPerGroup: limitedInt(1, 10_000, LIMIT_DEFAULTS.ssh.quickCommandsPerGroup),
+          quickCommandsTotal: limitedInt(1, 100_000, LIMIT_DEFAULTS.ssh.quickCommandsTotal),
+        })
+        .default(LIMIT_DEFAULTS.ssh),
+      friends: z
+        .object({ max: limitedInt(1, 100_000, LIMIT_DEFAULTS.friends.max) })
+        .default(LIMIT_DEFAULTS.friends),
+      search: z
+        .object({
+          engines: limitedInt(1, 1_000, LIMIT_DEFAULTS.search.engines),
+          history: limitedInt(1, 10_000, LIMIT_DEFAULTS.search.history),
+        })
+        .default(LIMIT_DEFAULTS.search),
+      files: z
+        .object({
+          favorites: limitedInt(1, 100_000, LIMIT_DEFAULTS.files.favorites),
+          history: limitedInt(1, 10_000, LIMIT_DEFAULTS.files.history),
+          textFileMb: limitedInt(1, 1_024, LIMIT_DEFAULTS.files.textFileMb),
+          offlineDownloadGb: limitedInt(1, 10_240, LIMIT_DEFAULTS.files.offlineDownloadGb),
+          scanFiles: limitedInt(1, 100_000, LIMIT_DEFAULTS.files.scanFiles),
+          scanErrors: limitedInt(1, 1_000, LIMIT_DEFAULTS.files.scanErrors),
+        })
+        .default(LIMIT_DEFAULTS.files),
+      shares: z
+        .object({ maxExpireDays: limitedInt(1, 3_650, LIMIT_DEFAULTS.shares.maxExpireDays) })
+        .default(LIMIT_DEFAULTS.shares),
+      clipboard: z
+        .object({ maxMb: limitedInt(1, 100, LIMIT_DEFAULTS.clipboard.maxMb) })
+        .default(LIMIT_DEFAULTS.clipboard),
+      notifications: z
+        .object({ max: limitedInt(1, 100_000, LIMIT_DEFAULTS.notifications.max) })
+        .default(LIMIT_DEFAULTS.notifications),
+      tasks: z
+        .object({ history: limitedInt(1, 10_000, LIMIT_DEFAULTS.tasks.history) })
+        .default(LIMIT_DEFAULTS.tasks),
+    })
+    .default(LIMIT_DEFAULTS),
+  /** 接口限流，单位：次/分钟 */
+  rateLimits: z
+    .object({
+      apiPerMinute: limitedInt(1, 100_000, RATE_LIMIT_DEFAULTS.apiPerMinute),
+      authPasswordlessPerMinute: limitedInt(
+        1,
+        100_000,
+        RATE_LIMIT_DEFAULTS.authPasswordlessPerMinute,
+      ),
+      bookmarkMetadataPerMinute: limitedInt(
+        1,
+        100_000,
+        RATE_LIMIT_DEFAULTS.bookmarkMetadataPerMinute,
+      ),
+      searchIconPerMinute: limitedInt(1, 100_000, RATE_LIMIT_DEFAULTS.searchIconPerMinute),
+      shareUnlockPerMinute: limitedInt(1, 100_000, RATE_LIMIT_DEFAULTS.shareUnlockPerMinute),
+      sshTestPerMinute: limitedInt(1, 100_000, RATE_LIMIT_DEFAULTS.sshTestPerMinute),
+      forwardTestPerMinute: limitedInt(1, 100_000, RATE_LIMIT_DEFAULTS.forwardTestPerMinute),
+    })
+    .default(RATE_LIMIT_DEFAULTS),
   /** 运行环境配置；与启动环境变量分离，页面可修改其中一部分 */
   runtime: z
     .object({
@@ -198,6 +357,33 @@ const ConfigFileSchema = z.object({
 
 export type AppConfig = z.infer<typeof ConfigFileSchema>;
 export type UploadConfig = AppConfig['uploads'];
+
+/** 深层可选，用于管理员增量更新嵌套配置 */
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
+};
+
+function optionalPatchField(schema: z.ZodType): z.ZodType {
+  let base = schema;
+  while (base instanceof z.ZodDefault) base = base.unwrap() as z.ZodType;
+  if (base instanceof z.ZodObject) {
+    base = z.object(patchShapeOf(base));
+  }
+  return base.optional();
+}
+
+function patchShapeOf(schema: z.ZodType): z.ZodRawShape {
+  let base = schema;
+  while (base instanceof z.ZodDefault) base = base.unwrap() as z.ZodType;
+  const shape = (base as z.ZodObject<z.ZodRawShape>).shape;
+  return Object.fromEntries(
+    Object.entries(shape).map(([key, field]) => [key, optionalPatchField(field as z.ZodType)]),
+  );
+}
+
+/** 只校验、不填默认值，避免增量更新把未提交的字段重置为默认值 */
+export const LimitsPatchSchema = z.object(patchShapeOf(ConfigFileSchema.shape.limits));
+export const RateLimitsPatchSchema = z.object(patchShapeOf(ConfigFileSchema.shape.rateLimits));
 
 const configPath = appConfigFile();
 

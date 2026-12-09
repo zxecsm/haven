@@ -4,6 +4,7 @@ import busboy from 'busboy';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 
+import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
@@ -45,7 +46,7 @@ const idString = z.string().refine(isUlid, 'ID 格式不正确');
 /** SSH 测试会发起真实 TCP 连接，按用户严格限流，避免被当作扫描器 */
 const sshTestLimiter = rateLimit({
   windowMs: 60_000,
-  limit: 5,
+  limit: () => getConfig().rateLimits.sshTestPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
@@ -54,7 +55,7 @@ const sshTestLimiter = rateLimit({
       type: 'about:blank',
       title: '请求过于频繁',
       status: 429,
-      detail: 'SSH 测试每分钟最多 5 次，请稍后再试',
+      detail: `SSH 测试每分钟最多 ${getConfig().rateLimits.sshTestPerMinute} 次，请稍后再试`,
       code: 'RATE_LIMITED',
       instance: req.originalUrl,
       requestId: req.requestId,

@@ -1,3 +1,4 @@
+import { getConfig } from '../../config/index.js';
 import { clipboardRepo, type ClipboardRow } from '../../db/repos/clipboard.repo.js';
 import { notificationRepo } from '../../db/repos/notification.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
@@ -5,8 +6,9 @@ import { AppError } from '../../utils/errors.js';
 import { nowMs } from '../../utils/time.js';
 import { notificationService } from '../notifications/service.js';
 
-/** 单个剪贴板内容的上限，和旧版保持一致（1MB，按 UTF-8 字节算） */
-export const CLIPBOARD_MAX_BYTES = 1024 * 1024;
+function clipboardMaxBytes(): number {
+  return getConfig().limits.clipboard.maxMb * 1024 * 1024;
+}
 const PREVIEW_LENGTH = 300;
 
 export interface ClipboardPublic {
@@ -41,12 +43,12 @@ export const clipboardService = {
   ): ClipboardPublic {
     const { text, source, clientConnId } = input;
     if (!text) throw AppError.badRequest('剪贴板内容为空', 'CLIPBOARD_EMPTY');
-    if (Buffer.byteLength(text, 'utf8') > CLIPBOARD_MAX_BYTES) {
+    if (Buffer.byteLength(text, 'utf8') > clipboardMaxBytes()) {
       throw new AppError(
         'CLIPBOARD_TOO_LARGE',
         '剪贴板内容过大',
         413,
-        `剪贴板内容不能超过 ${CLIPBOARD_MAX_BYTES / 1024 / 1024}MB`,
+        `剪贴板内容不能超过 ${getConfig().limits.clipboard.maxMb}MB`,
       );
     }
 

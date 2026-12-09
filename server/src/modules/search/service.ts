@@ -1,3 +1,4 @@
+import { getConfig } from '../../config/index.js';
 import { bookmarkRepo } from '../../db/repos/bookmark.repo.js';
 import {
   bookmarkHistoryRepo,
@@ -13,10 +14,6 @@ import { nowMs } from '../../utils/time.js';
 import { fetchHostIcon } from '../bookmarks/icons.js';
 import { saveIconBuffer } from '../bookmarks/metadata.js';
 import { libraryService } from '../library/service.js';
-
-export const SEARCH_ENGINE_LIMIT = 20;
-export const SEARCH_HISTORY_LIMIT = 100;
-export const BOOKMARK_HISTORY_LIMIT = 100;
 
 const ICON_HASH = /^[a-f0-9]{64}$/;
 const DEFAULT_ENGINE = {
@@ -147,8 +144,8 @@ export const searchService = {
       icon?: string;
     },
   ): Promise<PublicSearchEngine> {
-    if (searchEngineRepo.countByUser(userId) >= SEARCH_ENGINE_LIMIT) {
-      throw AppError.badRequest(`最多只能保存 ${SEARCH_ENGINE_LIMIT} 个搜索引擎`);
+    if (searchEngineRepo.countByUser(userId) >= getConfig().limits.search.engines) {
+      throw AppError.badRequest(`最多只能保存 ${getConfig().limits.search.engines} 个搜索引擎`);
     }
 
     const name = input.name.trim().slice(0, 40);
@@ -253,7 +250,7 @@ export const searchService = {
 
   history(userId: string, limit: number): PublicSearchHistory[] {
     return searchHistoryRepo
-      .list(userId, Math.min(50, Math.max(1, Math.trunc(limit))))
+      .list(userId, Math.min(getConfig().limits.search.history, Math.max(1, Math.trunc(limit))))
       .map(toHistory);
   },
 
@@ -284,7 +281,7 @@ export const searchService = {
 
   bookmarkHistory(userId: string, limit: number): PublicBookmarkHistory[] {
     return bookmarkHistoryRepo
-      .list(userId, Math.min(100, Math.max(1, Math.trunc(limit))))
+      .list(userId, Math.min(getConfig().limits.search.history, Math.max(1, Math.trunc(limit))))
       .map((row) => ({
         bookmarkId: row.bookmark_id,
         title: row.title,

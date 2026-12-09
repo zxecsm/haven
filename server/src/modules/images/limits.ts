@@ -1,11 +1,18 @@
+import { getConfig } from '../../config/index.js';
 import { imageRepo } from '../../db/repos/image.repo.js';
 import { AppError } from '../../utils/errors.js';
 
 export const IMAGE_LIMITS = {
-  perUser: 10_000,
-  batch: 200,
-  pageSize: 200,
-} as const;
+  get perUser() {
+    return getConfig().limits.images.count;
+  },
+  get batch() {
+    return getConfig().limits.batch;
+  },
+  get pageSize() {
+    return getConfig().limits.pageSize;
+  },
+};
 
 export function assertCanCreateImages(userId: string, count = 1): void {
   if (count <= 0) return;

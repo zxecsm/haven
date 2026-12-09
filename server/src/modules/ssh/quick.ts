@@ -10,10 +10,19 @@ import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { SSH_LIMITS, assertBatchSize } from './limits.js';
 
-const MAX_GROUPS = SSH_LIMITS.quickGroups;
-const MAX_COMMANDS = SSH_LIMITS.quickCommandsPerGroup;
-const MAX_TOTAL_COMMANDS = SSH_LIMITS.quickCommandsTotal;
 const MAX_HISTORY = 200;
+
+function maxQuickGroups(): number {
+  return SSH_LIMITS.quickGroups;
+}
+
+function maxQuickCommandsPerGroup(): number {
+  return SSH_LIMITS.quickCommandsPerGroup;
+}
+
+function maxQuickCommandsTotal(): number {
+  return SSH_LIMITS.quickCommandsTotal;
+}
 
 function toPublicGroup(row: SshQuickGroupRow) {
   return {
@@ -59,8 +68,8 @@ export const sshQuickService = {
   },
 
   createGroup(userId: string, title: string) {
-    if (sshQuickGroupRepo.listByUser(userId).length >= MAX_GROUPS) {
-      throw AppError.badRequest(`快捷命令分组最多 ${MAX_GROUPS} 个`);
+    if (sshQuickGroupRepo.listByUser(userId).length >= maxQuickGroups()) {
+      throw AppError.badRequest(`快捷命令分组最多 ${maxQuickGroups()} 个`);
     }
     const row = sshQuickGroupRepo.create({
       id: ulid(),
@@ -102,11 +111,11 @@ export const sshQuickService = {
     const group = sshQuickGroupRepo.findOwned(userId, input.groupId);
     if (!group) throw AppError.badRequest('快捷命令分组不存在');
     const allCommands = sshQuickCommandRepo.listByUser(userId);
-    if (allCommands.length >= MAX_TOTAL_COMMANDS) {
-      throw AppError.badRequest(`快捷命令总数最多 ${MAX_TOTAL_COMMANDS} 条`);
+    if (allCommands.length >= maxQuickCommandsTotal()) {
+      throw AppError.badRequest(`快捷命令总数最多 ${maxQuickCommandsTotal()} 条`);
     }
-    if (allCommands.filter((item) => item.group_id === group.id).length >= MAX_COMMANDS) {
-      throw AppError.badRequest(`每个分组最多 ${MAX_COMMANDS} 条快捷命令`);
+    if (allCommands.filter((item) => item.group_id === group.id).length >= maxQuickCommandsPerGroup()) {
+      throw AppError.badRequest(`每个分组最多 ${maxQuickCommandsPerGroup()} 条快捷命令`);
     }
 
     return toPublicCommand(

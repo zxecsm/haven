@@ -1,11 +1,18 @@
+import { getConfig } from '../../config/index.js';
 import { bookmarkGroupRepo, bookmarkRepo } from '../../db/repos/bookmark.repo.js';
 import { AppError } from '../../utils/errors.js';
 
 export const BOOKMARK_LIMITS = {
-  bookmarks: 20_000,
-  groups: 1_000,
-  depth: 8,
-} as const;
+  get bookmarks() {
+    return getConfig().limits.bookmarks.count;
+  },
+  get groups() {
+    return getConfig().limits.bookmarks.groups;
+  },
+  get depth() {
+    return getConfig().limits.bookmarks.depth;
+  },
+};
 
 function depthError(): AppError {
   return AppError.badRequest(`分组层级最多 ${BOOKMARK_LIMITS.depth} 层`);

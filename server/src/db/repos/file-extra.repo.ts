@@ -112,6 +112,7 @@ export const fileHistoryRepo = {
     name: string;
     kind: 'file' | 'dir';
     now: number;
+    limit?: number;
   }): void {
     stmt<Record<string, unknown>>(
       `INSERT INTO file_history (id, user_id, path, name, kind, opened_at)
@@ -120,14 +121,14 @@ export const fileHistoryRepo = {
        DO UPDATE SET name = excluded.name, kind = excluded.kind, opened_at = excluded.opened_at`,
     ).run(input);
 
-    // 每个用户只保留最近 100 条
+    // 每个用户只保留最近 N 条
     stmt<[string, string, number]>(
       `DELETE FROM file_history
        WHERE user_id = ?
          AND id NOT IN (
            SELECT id FROM file_history WHERE user_id = ? ORDER BY opened_at DESC LIMIT ?
          )`,
-    ).run(input.userId, input.userId, 100);
+    ).run(input.userId, input.userId, Math.max(1, input.limit ?? 100));
   },
 
   clear(userId: string): number {

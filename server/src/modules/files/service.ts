@@ -27,7 +27,7 @@ import { mapLimit } from '../../utils/async.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import {
-  TEXT_MAX_BYTES,
+  textMaxBytes,
   assertCanCreateAt,
   assertReadableName,
   assertValidName,
@@ -740,8 +740,8 @@ export const filesService = {
     if (!targetStat || !targetStat.isFile()) throw AppError.badRequest('不是文件');
 
     const name = baseName(normalized);
-    if (Number(targetStat.size) > TEXT_MAX_BYTES)
-      throw AppError.badRequest('文件超过 2MB，无法在线编辑');
+    if (Number(targetStat.size) > textMaxBytes())
+      throw AppError.badRequest('文件超过可编辑大小上限，无法在线编辑');
     if (!(await isProbablyTextFile(real, Number(targetStat.size), name))) {
       throw AppError.badRequest('该文件不是文本文件，无法在线编辑');
     }
@@ -769,7 +769,7 @@ export const filesService = {
     }
 
     const bytes = Buffer.byteLength(content, 'utf8');
-    if (bytes > TEXT_MAX_BYTES) throw AppError.badRequest('内容超过 2MB');
+    if (bytes > textMaxBytes()) throw AppError.badRequest('内容超过可编辑大小上限');
 
     const previous = await readFile(real, 'utf8');
     if (previous !== content) {

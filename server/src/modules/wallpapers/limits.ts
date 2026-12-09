@@ -1,11 +1,18 @@
+import { getConfig } from '../../config/index.js';
 import { wallpaperRepo } from '../../db/repos/wallpaper.repo.js';
 import { AppError } from '../../utils/errors.js';
 
 export const WALLPAPER_LIMITS = {
-  perUser: 10_000,
-  batch: 200,
-  pageSize: 200,
-} as const;
+  get perUser() {
+    return getConfig().limits.wallpapers.count;
+  },
+  get batch() {
+    return getConfig().limits.batch;
+  },
+  get pageSize() {
+    return getConfig().limits.pageSize;
+  },
+};
 
 export function assertCanCreateWallpapers(userId: string, count = 1): void {
   if (count <= 0) return;

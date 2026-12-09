@@ -1,3 +1,4 @@
+import { getConfig } from '../../config/index.js';
 import { notificationRepo, type NotificationRow } from '../../db/repos/notification.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
@@ -7,7 +8,9 @@ import { nowMs } from '../../utils/time.js';
 import { forwardNotification } from './forward.js';
 
 /** 每个用户最多保留的通知条数，超出后先删最旧的已读通知 */
-const NOTIFICATION_LIMIT = 1000;
+function notificationLimit(): number {
+  return getConfig().limits.notifications.max;
+}
 
 export interface NotificationInput {
   userId: string;
@@ -129,7 +132,7 @@ export const notificationService = {
 
     if (!existing) {
       try {
-        notificationRepo.trim(input.userId, NOTIFICATION_LIMIT);
+        notificationRepo.trim(input.userId, notificationLimit());
       } catch (error) {
         logger.warn({ err: error, userId: input.userId }, '通知裁剪失败');
       }

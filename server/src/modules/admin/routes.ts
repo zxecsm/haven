@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import { vacuumDatabase } from '../../db/client.js';
+import { LimitsPatchSchema, RateLimitsPatchSchema } from '../../config/index.js';
 import { env } from '../../config/env.js';
 import { requireAdmin, requireAuth, requireSuperadmin } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
@@ -66,6 +67,8 @@ const ConfigPatchSchema = z
     notifications: z
       .object({ forwardRetries: z.number().int().min(0).max(5).optional() })
       .optional(),
+    limits: LimitsPatchSchema.optional(),
+    rateLimits: RateLimitsPatchSchema.optional(),
     runtime: z
       .object({
         logLevel: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent']).optional(),
@@ -110,7 +113,7 @@ adminRoutes.get('/config', (req, res) => {
 adminRoutes.put('/config', (req, res) => {
   const input = ConfigPatchSchema.parse(req.body ?? {});
   if (!isSuperadmin(req.user)) {
-    const adminKeys = new Set(['shares', 'logs', 'notifications', 'runtime']);
+    const adminKeys = new Set(['shares', 'logs', 'notifications', 'limits', 'rateLimits', 'runtime']);
     const forbidden = Object.entries(input).some(([key, value]) => {
       if (!adminKeys.has(key)) return true;
       if (key === 'runtime') {

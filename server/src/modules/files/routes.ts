@@ -6,7 +6,7 @@ import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { isSuperadmin } from '../user/roles.js';
 import { startTask } from '../tasks/service.js';
-import { TEXT_MAX_BYTES, baseName } from './paths.js';
+import { baseName } from './paths.js';
 import { zipPaths, unzipFile } from './archive.js';
 import { fileExtrasService } from './extras.js';
 import { mediaImportService } from './media-import.js';
@@ -33,11 +33,12 @@ const listQuery = z.object({
 });
 
 const nameSchema = z.string().trim().min(1).max(255);
+const TEXT_INPUT_MAX = 100 * 1024 * 1024;
 
 const createSchema = z.object({
   path: z.string().max(1024).default('/'),
   name: nameSchema,
-  content: z.string().max(TEXT_MAX_BYTES).optional(),
+  content: z.string().max(TEXT_INPUT_MAX).optional(),
 });
 
 const renameSchema = z.object({
@@ -57,7 +58,7 @@ const textReadSchema = z.object({ path: z.string().min(1).max(1024) });
 
 const textWriteSchema = z.object({
   path: z.string().min(1).max(1024),
-  content: z.string().max(TEXT_MAX_BYTES),
+  content: z.string().max(TEXT_INPUT_MAX),
 });
 
 const trashRestoreSchema = z.object({
@@ -480,7 +481,7 @@ fileRoutes.get('/draft', (req, res) => {
 
 fileRoutes.put('/draft', async (req, res) => {
   const input = z
-    .object({ path: z.string().min(1).max(1024), content: z.string().max(TEXT_MAX_BYTES) })
+    .object({ path: z.string().min(1).max(1024), content: z.string().max(TEXT_INPUT_MAX) })
     .parse(req.body ?? {});
   res.json(await fileExtrasService.saveDraft(req.user!.id, input.path, input.content));
 });

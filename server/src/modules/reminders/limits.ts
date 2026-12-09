@@ -1,4 +1,10 @@
+import { getConfig } from '../../config/index.js';
+
 export const REMINDER_LIMITS = {
-  pending: 5_000,
-  total: 20_000,
-} as const;
+  get pending() {
+    return getConfig().limits.reminders.pending;
+  },
+  get total() {
+    return getConfig().limits.reminders.total;
+  },
+};

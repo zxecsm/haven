@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+import { getConfig } from '../../config/index.js';
 import { AppError } from '../../utils/errors.js';
 import { safeRequest } from '../../utils/net/ssrf.js';
 import {
@@ -16,7 +17,9 @@ import {
 } from './paths.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
 
-const MAX_BYTES = 4 * 1024 * 1024 * 1024;
+function maxOfflineBytes(): number {
+  return getConfig().limits.files.offlineDownloadGb * 1024 * 1024 * 1024;
+}
 
 function filenameFromHeaders(
   headers: Record<string, string | string[] | undefined>,
@@ -69,15 +72,15 @@ export async function offlineDownload(
   }
 
   const length = Number(response.headers['content-length'] ?? 0);
-  const total = Number.isFinite(length) && length > 0 ? Math.min(length, MAX_BYTES) : 0;
+  const total = Number.isFinite(length) && length > 0 ? Math.min(length, maxOfflineBytes()) : 0;
   const temp = join(dest.abs, `.offline-${randomUUID()}`);
   let received = 0;
 
   const guard = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       received += chunk.length;
-      if (received > MAX_BYTES) {
-        callback(AppError.badRequest('文件超过 4GB'));
+      if (received > maxOfflineBytes()) {
+        callback(AppError.badRequest('离线文件超过大小上限'));
         return;
       }
       context.set({

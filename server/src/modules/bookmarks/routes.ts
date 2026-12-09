@@ -4,6 +4,7 @@ import { Router, text as expressText } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
+import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { bookmarkRepo } from '../../db/repos/bookmark.repo.js';
 import { AppError } from '../../utils/errors.js';
@@ -92,7 +93,7 @@ const IconParams = z.object({
 
 const metadataLimiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 20,
+  limit: () => getConfig().rateLimits.bookmarkMetadataPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
@@ -101,7 +102,7 @@ const metadataLimiter = rateLimit({
       type: 'about:blank',
       title: '请求过于频繁',
       status: 429,
-      detail: '获取网站信息每分钟最多 20 次',
+      detail: `获取网站信息每分钟最多 ${getConfig().rateLimits.bookmarkMetadataPerMinute} 次`,
       code: 'RATE_LIMITED',
       requestId: req.requestId,
     });

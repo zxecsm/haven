@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
+import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
@@ -15,7 +16,7 @@ notificationRoutes.use(requireAuth);
 /** 转发测试会主动请求外部地址，和 SSH 主机测试一样按用户限流 */
 const forwardTestLimiter = rateLimit({
   windowMs: 60_000,
-  limit: 5,
+  limit: () => getConfig().rateLimits.forwardTestPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
@@ -24,7 +25,7 @@ const forwardTestLimiter = rateLimit({
       type: 'about:blank',
       title: '请求过于频繁',
       status: 429,
-      detail: '转发测试每分钟最多 5 次，请稍后再试',
+      detail: `转发测试每分钟最多 ${getConfig().rateLimits.forwardTestPerMinute} 次，请稍后再试`,
       code: 'RATE_LIMITED',
       instance: req.originalUrl,
       requestId: req.requestId,

@@ -690,6 +690,56 @@ export interface UploadConfig {
   musicCover: number;
 }
 
+export interface LimitsConfig {
+  batch: number;
+  pageSize: number;
+  notes: { count: number; folders: number; depth: number; direct: number };
+  bookmarks: { count: number; groups: number; depth: number };
+  images: { count: number };
+  wallpapers: { count: number };
+  music: {
+    tracks: number;
+    playlists: number;
+    playlistTracks: number;
+    queue: number;
+    favorites: number;
+    favoritePlaylists: number;
+  };
+  reminders: { pending: number; total: number };
+  ssh: {
+    hosts: number;
+    groups: number;
+    groupDepth: number;
+    quickGroups: number;
+    quickCommandsPerGroup: number;
+    quickCommandsTotal: number;
+  };
+  friends: { max: number };
+  search: { engines: number; history: number };
+  files: {
+    favorites: number;
+    history: number;
+    textFileMb: number;
+    offlineDownloadGb: number;
+    scanFiles: number;
+    scanErrors: number;
+  };
+  shares: { maxExpireDays: number };
+  clipboard: { maxMb: number };
+  notifications: { max: number };
+  tasks: { history: number };
+}
+
+export interface RateLimitsConfig {
+  apiPerMinute: number;
+  authPasswordlessPerMinute: number;
+  bookmarkMetadataPerMinute: number;
+  searchIconPerMinute: number;
+  shareUnlockPerMinute: number;
+  sshTestPerMinute: number;
+  forwardTestPerMinute: number;
+}
+
 export interface AdminConfig {
   allowRegister: boolean;
   files: { allowConfigDir: boolean };
@@ -699,6 +749,8 @@ export interface AdminConfig {
   shares: { monthlyLimit: number };
   logs: { retentionDays: number; maxFileMb: number };
   notifications: { forwardRetries: number };
+  limits: LimitsConfig;
+  rateLimits: RateLimitsConfig;
   runtime: {
     logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent';
     cookieSecure: 'auto' | 'always' | 'never';

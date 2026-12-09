@@ -1,4 +1,5 @@
-﻿import {
+﻿import { getConfig } from '../../config/index.js';
+import {
   fileFavoriteRepo,
   fileHistoryRepo,
   fileDraftRepo,
@@ -9,8 +10,9 @@ import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { baseName, normalizeRelRead, resolveExisting } from './paths.js';
 
-const FAVORITE_LIMIT = 200;
-export const HISTORY_LIMIT = 100;
+function favoriteLimit(): number {
+  return getConfig().limits.files.favorites;
+}
 
 function favoriteView(row: {
   id: string;
@@ -42,8 +44,8 @@ export const fileExtrasService = {
         return { favorited: false };
       }
 
-      if (fileFavoriteRepo.countByUser(userId) >= FAVORITE_LIMIT) {
-        throw AppError.badRequest(`收藏夹最多 ${FAVORITE_LIMIT} 项，请先取消一些收藏`);
+      if (fileFavoriteRepo.countByUser(userId) >= favoriteLimit()) {
+        throw AppError.badRequest(`收藏夹最多 ${favoriteLimit()} 项，请先取消一些收藏`);
       }
 
       const row = fileFavoriteRepo.insert({
@@ -59,7 +61,7 @@ export const fileExtrasService = {
   },
 
   history(userId: string) {
-    return fileHistoryRepo.listByUser(userId).map((row) => ({
+    return fileHistoryRepo.listByUser(userId, getConfig().limits.files.history).map((row) => ({
       id: row.id,
       path: row.path,
       name: row.name,
@@ -77,6 +79,7 @@ export const fileExtrasService = {
       name: baseName(resolved.rel) || '根目录',
       kind: resolved.targetStat?.isDirectory() ? 'dir' : 'file',
       now: nowMs(),
+      limit: getConfig().limits.files.history,
     });
   },
 

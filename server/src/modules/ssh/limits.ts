@@ -1,14 +1,29 @@
+import { getConfig } from '../../config/index.js';
 import { AppError } from '../../utils/errors.js';
 
 export const SSH_LIMITS = {
-  hosts: 1_000,
-  groups: 200,
-  groupDepth: 4,
-  quickGroups: 100,
-  quickCommandsPerGroup: 200,
-  quickCommandsTotal: 2_000,
-  batch: 200,
-} as const;
+  get hosts() {
+    return getConfig().limits.ssh.hosts;
+  },
+  get groups() {
+    return getConfig().limits.ssh.groups;
+  },
+  get groupDepth() {
+    return getConfig().limits.ssh.groupDepth;
+  },
+  get quickGroups() {
+    return getConfig().limits.ssh.quickGroups;
+  },
+  get quickCommandsPerGroup() {
+    return getConfig().limits.ssh.quickCommandsPerGroup;
+  },
+  get quickCommandsTotal() {
+    return getConfig().limits.ssh.quickCommandsTotal;
+  },
+  get batch() {
+    return getConfig().limits.batch;
+  },
+};
 
 export function assertBatchSize(count: number): void {
   if (count > SSH_LIMITS.batch) {
