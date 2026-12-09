@@ -11,7 +11,7 @@ import IconLock from '~icons/lucide/lock';
 import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconSave from '~icons/lucide/save';
-import { useMessage } from 'naive-ui';
+import { NSelect, useMessage } from 'naive-ui';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
@@ -25,9 +25,12 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer from '@/components/ImageViewer.vue';
 import Pager from '@/components/Pager.vue';
+import FormActions from '@/components/ui/FormActions.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
 import { useNoteImagePreview } from '@/composables/useNoteImagePreview';
 import { useAuthStore } from '@/stores/auth';
 import type {
+  MusicPlaylist,
   NoteTreeResponse,
   PublicBookmark,
   PublicBookmarkShare,
@@ -150,14 +153,59 @@ async function saveNote(): Promise<void> {
 }
 
 async function savePlaylist(): Promise<void> {
+  await openMusicSave();
+}
+
+const musicSaveOpen = ref(false);
+const musicSaveBusy = ref(false);
+const musicSaveTrackId = ref('');
+const musicTargetPlaylistId = ref('');
+const userPlaylists = ref<MusicPlaylist[]>([]);
+
+const musicTargetOptions = computed(() => {
+  const options = userPlaylists.value.map((playlist) => ({
+    label: playlist.name,
+    value: playlist.id,
+  }));
+  if (musicSaveTrackId.value) {
+    return [{ label: '仅保存到音乐库', value: '' }, ...options];
+  }
+  return [{ label: '新建歌单', value: '' }, ...options];
+});
+
+async function openMusicSave(trackId = ''): Promise<void> {
   if (!requireLogin()) return;
-  savingKind.value = 'playlist';
+  musicSaveTrackId.value = trackId;
+  musicTargetPlaylistId.value = '';
   try {
-    await publicShareApi.save(token.value, {});
-    message.success('已保存到我的歌单');
+    userPlaylists.value = await musicApi.playlists();
+  } catch {
+    userPlaylists.value = [];
+  }
+  musicSaveOpen.value = true;
+}
+
+async function confirmMusicSave(): Promise<void> {
+  if (!requireLogin()) return;
+  const trackId = musicSaveTrackId.value;
+  const playlistId = musicTargetPlaylistId.value || undefined;
+  musicSaveBusy.value = true;
+  if (trackId) savingTrackId.value = trackId;
+  else savingKind.value = 'playlist';
+  try {
+    if (trackId) {
+      await publicShareApi.save(token.value, { trackId, playlistId });
+      message.success(playlistId ? '单曲已保存并加入歌单' : '单曲已保存到我的音乐');
+    } else {
+      await publicShareApi.save(token.value, { playlistId });
+      message.success(playlistId ? '已保存到目标歌单' : '已保存到我的歌单');
+    }
+    musicSaveOpen.value = false;
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    musicSaveBusy.value = false;
+    savingTrackId.value = '';
     savingKind.value = '';
   }
 }
@@ -203,16 +251,7 @@ async function saveBookmark(bookmarkId: string): Promise<void> {
 }
 
 async function saveTrack(trackId: string): Promise<void> {
-  if (!requireLogin()) return;
-  savingTrackId.value = trackId;
-  try {
-    await publicShareApi.save(token.value, { trackId });
-    message.success('单曲已保存到我的音乐');
-  } catch (error) {
-    message.error((error as Error).message);
-  } finally {
-    savingTrackId.value = '';
-  }
+  await openMusicSave(trackId);
 }
 
 async function saveEntry(entryPath: string): Promise<void> {
@@ -858,6 +897,31 @@ onMounted(() => {
       </template>
     </main>
 
+    <FormDialog
+      v-model:show="musicSaveOpen"
+      :title="musicSaveTrackId ? '保存单曲' : '保存歌单'"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <label class="music-save-field">
+        <span>{{ musicSaveTrackId ? '保存到' : '目标歌单' }}</span>
+        <NSelect
+          :virtual-scroll="false"
+          v-model:value="musicTargetPlaylistId"
+          :options="musicTargetOptions"
+        />
+      </label>
+      <template #footer>
+        <FormActions
+          :submit-text="musicSaveTrackId ? '保存单曲' : '保存歌单'"
+          :loading="musicSaveBusy"
+          @cancel="musicSaveOpen = false"
+          @submit="confirmMusicSave"
+        />
+      </template>
+    </FormDialog>
+
     <ImageViewer
       v-if="imagePreviewOpen"
       :images="imagePreviewImages"
@@ -1001,6 +1065,14 @@ onMounted(() => {
   gap: 0.375rem;
   align-items: center;
   justify-content: flex-end;
+}
+
+.music-save-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
 }
 
 .save-btn {

@@ -144,11 +144,6 @@ const ConfigFileSchema = z.object({
       maxFileMb: z.number().int().min(1).max(1024).default(20),
     })
     .default({ retentionDays: 14, maxFileMb: 20 }),
-  libraryTrash: z
-    .object({
-      retentionDays: z.number().int().min(1).max(365).default(7),
-    })
-    .default({ retentionDays: 7 }),
   notifications: z
     .object({
       /** 外部转发失败后的全局重试次数（不含首次请求） */

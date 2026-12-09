@@ -71,22 +71,6 @@ wallpaperRoutes.get('/thumb/:id', async (req, res) => {
   res.sendFile(file, { dotfiles: 'allow' });
 });
 
-wallpaperRoutes.get('/display/:id', async (req, res) => {
-  const { id } = z.object({ id: idString }).parse(req.params);
-  const { w, h } = z
-    .object({
-      w: z.coerce.number().int().min(320).max(3840).default(1920),
-      h: z.coerce.number().int().min(240).max(2400).default(1080),
-    })
-    .parse(req.query);
-  const file = await wallpaperService.display(req.user!.id, id, w, h);
-
-  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.type('webp');
-  res.sendFile(file, { dotfiles: 'allow' });
-});
-
 const WallpaperIdsInput = z.object({ ids: z.array(idString).min(1).max(200) });
 
 wallpaperRoutes.get('/trash', (req, res) => {

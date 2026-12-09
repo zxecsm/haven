@@ -10,3 +10,22 @@ body.has-desktop-taskbar .n-modal-mask,
 body.has-desktop-taskbar .n-modal-body-wrapper {
   top: var(--h-taskbar);
 }
+
+/*
+ * 下拉菜单、选择面板、日期面板由 Naive UI 以 2000 起的 z-index 挂到 body 上，
+ * 而桌面任务栏是 9000。菜单靠近屏幕顶部时会钻到任务栏下面被挡住。把这些浮层
+ * 提到任务栏之上，保证任何位置打开都能完整显示。
+ */
+body.has-desktop-taskbar .n-popover,
+body.has-desktop-taskbar .n-dropdown,
+body.has-desktop-taskbar .n-base-select-menu,
+body.has-desktop-taskbar .n-date-panel,
+body.has-desktop-taskbar .n-time-picker-panel,
+body.has-desktop-taskbar .n-color-picker-panel {
+  z-index: 9400 !important;
+}
+
+/* 下拉选项不换行，避免“重命名”等在窄选择器里被拆成两行 */
+.n-base-select-option__content {
+  white-space: nowrap;
+}

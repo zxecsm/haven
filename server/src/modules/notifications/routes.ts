@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
 import { requireAuth } from '../../middleware/auth.js';
@@ -10,6 +11,26 @@ import { notificationService } from './service.js';
 
 export const notificationRoutes = Router();
 notificationRoutes.use(requireAuth);
+
+/** 转发测试会主动请求外部地址，和 SSH 主机测试一样按用户限流 */
+const forwardTestLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 5,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
+  handler: (req, res) => {
+    res.status(429).type('application/problem+json').json({
+      type: 'about:blank',
+      title: '请求过于频繁',
+      status: 429,
+      detail: '转发测试每分钟最多 5 次，请稍后再试',
+      code: 'RATE_LIMITED',
+      instance: req.originalUrl,
+      requestId: req.requestId,
+    });
+  },
+});
 
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
 
@@ -44,7 +65,7 @@ notificationRoutes.post('/settings/receive/rotate', (req, res) => {
   res.json(notificationSettingsService.rotateReceiveToken(req.user!.id));
 });
 
-notificationRoutes.post('/forward/test', async (req, res) => {
+notificationRoutes.post('/forward/test', forwardTestLimiter, async (req, res) => {
   const input = ForwardInput.parse(req.body ?? {});
   try {
     res.json(

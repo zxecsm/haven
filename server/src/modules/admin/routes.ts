@@ -63,9 +63,6 @@ const ConfigPatchSchema = z
         maxFileMb: z.number().int().min(1).max(1024).optional(),
       })
       .optional(),
-    libraryTrash: z
-      .object({ retentionDays: z.number().int().min(1).max(365).optional() })
-      .optional(),
     notifications: z
       .object({ forwardRetries: z.number().int().min(0).max(5).optional() })
       .optional(),
@@ -113,7 +110,7 @@ adminRoutes.get('/config', (req, res) => {
 adminRoutes.put('/config', (req, res) => {
   const input = ConfigPatchSchema.parse(req.body ?? {});
   if (!isSuperadmin(req.user)) {
-    const adminKeys = new Set(['shares', 'logs', 'libraryTrash', 'notifications', 'runtime']);
+    const adminKeys = new Set(['shares', 'logs', 'notifications', 'runtime']);
     const forbidden = Object.entries(input).some(([key, value]) => {
       if (!adminKeys.has(key)) return true;
       if (key === 'runtime') {

@@ -227,10 +227,10 @@ describe('外部转发重试', () => {
       headers: {},
       body: '{"title":"{{title}}"}',
       contentType: 'application/json' as const,
-      kinds: ['chat'] as const,
+      kinds: ['reminder'] as const,
     };
 
-    const result = await sendForward({ ...config, kinds: ['chat'] }, context, '', 2);
+    const result = await sendForward({ ...config, kinds: ['reminder'] }, context, '', 2);
     expect(result.ok).toBe(true);
     expect(result.attempts).toBe(3);
     expect(hits).toBe(3);
@@ -249,7 +249,7 @@ describe('外部转发重试', () => {
       {
         ...config,
         url: `http://127.0.0.1:${badPort}/hook`,
-        kinds: ['chat'],
+        kinds: ['reminder'],
       },
       context,
       '',

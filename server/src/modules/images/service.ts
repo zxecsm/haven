@@ -1,11 +1,10 @@
 import { readFile } from 'node:fs/promises';
 
-import { imageSize } from 'image-size';
-
 import { getConfig } from '../../config/index.js';
 import { imageRepo, type ImageHostRow } from '../../db/repos/image.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { IMAGE_LIMITS, assertBatchSize, assertCanCreateImages } from './limits.js';
@@ -79,16 +78,17 @@ export const imageService = {
 
     let dimensions;
     try {
-      dimensions = imageSize(buffer);
+      dimensions = await readImageMeta(buffer);
     } catch {
-      throw AppError.badRequest('无法识别图片格式');
+      dimensions = null;
     }
+    if (!dimensions) throw AppError.badRequest('无法识别图片格式');
     if (!dimensions.width || !dimensions.height) throw AppError.badRequest('图片尺寸不合法');
     if (dimensions.width * dimensions.height > 80_000_000) {
       throw AppError.badRequest('图片尺寸过大');
     }
 
-    const type = mime.split(';')[0]?.trim().toLowerCase() ?? '';
+    const type = normalizeImageMime(mime);
     const ext =
       MIME_EXT[type] ??
       (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp'].includes(
@@ -106,6 +106,20 @@ export const imageService = {
       return { ...toPublic(existing), duplicate: true };
     }
 
+    const itemTitle = title.trim().slice(0, 120) || `${ulid().slice(-6)}.${ext}`;
+    const trashed = imageRepo.findAnyByOwnerAndPath(userId, stored.hash);
+    if (trashed) {
+      imageRepo.revive(userId, trashed.id, {
+        title: itemTitle,
+        mime: mimeType,
+        width: dimensions.width,
+        height: dimensions.height,
+        size: buffer.length,
+      });
+      const row = imageRepo.findOwned(userId, trashed.id) ?? trashed;
+      return { ...toPublic(row), duplicate: true };
+    }
+
     assertCanCreateImages(userId);
 
     const id = ulid();
@@ -115,7 +129,7 @@ export const imageService = {
     const row = imageRepo.create({
       id,
       userId,
-      title: title.trim().slice(0, 120) || `${id.slice(-6)}.${ext}`,
+      title: itemTitle,
       path: stored.hash,
       mime: mimeType,
       width: dimensions.width,

@@ -103,6 +103,17 @@ export const imageRepo = {
     );
   },
 
+  /** 包含回收站记录，用于同内容重新上传时恢复旧图片 */
+  findAnyByOwnerAndPath(userId: string, path: string): ImageHostRow | null {
+    return (
+      stmt<[string, string], ImageHostRow>(
+        `SELECT * FROM image_host
+         WHERE user_id = ? AND path = ?
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      ).get(userId, path) ?? null
+    );
+  },
+
   create(input: {
     id: string;
     userId: string;
@@ -144,6 +155,19 @@ export const imageRepo = {
     return stmt<[string, string]>(
       'UPDATE image_host SET deleted_at = NULL WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL',
     ).run(userId, id).changes;
+  },
+
+  /** 恢复回收站图片并更新本次上传的元数据 */
+  revive(
+    userId: string,
+    id: string,
+    patch: { title: string; mime: string; width: number; height: number; size: number },
+  ): number {
+    return stmt<[string, string, number, number, number, string, string]>(
+      `UPDATE image_host
+       SET deleted_at = NULL, title = ?, mime = ?, width = ?, height = ?, size = ?
+       WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL`,
+    ).run(patch.title, patch.mime, patch.width, patch.height, patch.size, userId, id).changes;
   },
 
   purge(userId: string, id: string): ImageHostRow | null {

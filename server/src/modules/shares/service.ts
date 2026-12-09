@@ -231,6 +231,7 @@ export interface SaveShareInput {
   name?: string;
   bookmarkId?: string;
   trackId?: string;
+  playlistId?: string;
   entryPath?: string;
   destPath?: string;
 }
@@ -259,6 +260,7 @@ async function saveSharedPlaylist(row: ShareRow, userId: string, input: SaveShar
       row.target_id,
       input.trackId,
       row.allow_private_tracks === 1,
+      input.playlistId,
     );
     return { kind: 'track' as const, track };
   }
@@ -268,6 +270,7 @@ async function saveSharedPlaylist(row: ShareRow, userId: string, input: SaveShar
     row.target_id,
     row.allow_private_tracks === 1,
     input.name,
+    input.playlistId,
   );
   return { kind: 'playlist' as const, playlist };
 }
@@ -807,17 +810,12 @@ export const shareService = {
     return { path: blobPath(track.cover), mime: libraryService.blobMime(track.cover) };
   },
 
-  async publicCoverThumbnail(
-    token: string,
-    trackId: string,
-    size: number,
-    unlocked = false,
-  ): Promise<string> {
+  async publicCoverThumbnail(token: string, trackId: string, unlocked = false): Promise<string> {
     const track = shareService.publicTrack(token, trackId, unlocked);
     if (!track.cover || !libraryService.isBlobHash(track.cover)) {
       throw AppError.notFound('封面不存在');
     }
-    return musicCoverThumbnail(track.cover, size);
+    return musicCoverThumbnail(track.cover);
   },
 };
 

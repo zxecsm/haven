@@ -135,7 +135,7 @@ musicRoutes.get('/cover/:id', async (req, res) => {
     .parse(req.query);
 
   if (size) {
-    const file = await musicService.coverThumbnail(req.user!.id, id, size);
+    const file = await musicService.coverThumbnail(req.user!.id, id);
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.type('image/webp');

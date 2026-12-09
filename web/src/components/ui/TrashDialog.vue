@@ -3,12 +3,15 @@ import { NButton, useDialog } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
+import ListSkeleton from '@/components/ListSkeleton.vue';
 import Pager from '@/components/Pager.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem } from '@/components/ui/trash';
+import { scrollListToTop } from '@/utils/scroll';
 
 const props = withDefaults(
   defineProps<{
@@ -47,6 +50,7 @@ const emit = defineEmits<{
 
 const dialog = useDialog();
 const selectedIds = ref<Set<string>>(new Set());
+const rootRef = ref<HTMLElement | null>(null);
 const selectedCount = computed(() => selectedIds.value.size);
 const allSelected = computed(
   () => props.items.length > 0 && props.items.every((item) => selectedIds.value.has(item.id)),
@@ -119,6 +123,16 @@ function emptyTrash(): void {
 function close(): void {
   emit('update:show', false);
 }
+
+function changePage(next: number): void {
+  emit('update:page', next);
+  scrollListToTop(rootRef.value);
+}
+
+function changePageSize(size: number): void {
+  emit('update:pageSize', size);
+  scrollListToTop(rootRef.value);
+}
 </script>
 
 <template>
@@ -130,7 +144,8 @@ function close(): void {
     close-on-esc
     @update:show="emit('update:show', $event)"
   >
-    <div class="trash-dialog">
+    <div ref="rootRef" class="trash-dialog">
+      <TopProgress :active="loading && items.length > 0" />
       <slot name="tabs" />
       <p class="trash-hint">回收站中的内容仍占用数量上限，且不会自动清理，彻底删除后释放。</p>
 
@@ -147,7 +162,7 @@ function close(): void {
         <NButton size="tiny" type="error" ghost @click="purgeSelected">彻底删除</NButton>
       </SelectionBar>
 
-      <p v-if="loading && items.length === 0" class="trash-empty">加载中…</p>
+      <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="6" />
       <CatEmpty v-else-if="items.length === 0" size="sm" :text="emptyText" :hint="emptyHint" />
 
       <div v-else class="trash-list">
@@ -181,8 +196,8 @@ function close(): void {
         :total="total"
         :sizes="sizes"
         :unit="unit"
-        @update:page="emit('update:page', $event)"
-        @update:page-size="emit('update:pageSize', $event)"
+        @update:page="changePage"
+        @update:page-size="changePageSize"
       />
     </div>
 
@@ -199,6 +214,7 @@ function close(): void {
 
 <style scoped>
 .trash-dialog {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;

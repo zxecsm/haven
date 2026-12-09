@@ -26,6 +26,7 @@ import TopProgress from '@/components/TopProgress.vue';
 import type { ShareItem, ShareKind } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { writeClipboardText } from '@/utils/clipboard';
+import { scrollListToTop } from '@/utils/scroll';
 import { useRealtimeStore } from '@/stores/realtime';
 
 import ShareEditDialog from './ShareEditDialog.vue';
@@ -35,6 +36,7 @@ const BATCH_LIMIT = 200;
 const message = useMessage();
 const dialog = useSafeDialog();
 const realtime = useRealtimeStore();
+const rootRef = ref<HTMLElement | null>(null);
 
 const items = ref<ShareItem[]>([]);
 const loading = ref(true);
@@ -161,17 +163,20 @@ function chooseFilter(key: 'all' | ShareKind): void {
   filter.value = key;
   page.value = 1;
   void load();
+  scrollListToTop(rootRef.value);
 }
 
 function changePage(next: number): void {
   page.value = next;
   void load();
+  scrollListToTop(rootRef.value);
 }
 
 function changePageSize(size: number): void {
   pageSize.value = size;
   page.value = 1;
   void load();
+  scrollListToTop(rootRef.value);
 }
 
 function toggleSelected(id: string): void {
@@ -333,7 +338,7 @@ onMounted(() => void load());
 </script>
 
 <template>
-  <div class="shares-app">
+  <div ref="rootRef" class="shares-app">
     <TopProgress :active="refreshing" />
     <header class="head">
       <span class="quota">{{ quotaText }}</span>

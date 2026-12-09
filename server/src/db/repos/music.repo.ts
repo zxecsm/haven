@@ -275,6 +275,17 @@ export const musicRepo = {
     );
   },
 
+  /** 包含回收站记录，用于同内容重新上传时恢复旧曲目 */
+  findAnyByOwnerAndPath(userId: string, path: string): MusicTrackRow | null {
+    return (
+      stmt<[string, string], MusicTrackRow>(
+        `SELECT * FROM music_track
+         WHERE user_id = ? AND path = ?
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      ).get(userId, path) ?? null
+    );
+  },
+
   createTrack(input: {
     id: string;
     userId: string;

@@ -14,9 +14,11 @@ import ListSkeleton from '@/components/ListSkeleton.vue';
 import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import { useAuthStore } from '@/stores/auth';
 import type { AdminUser, AdminUserList, UserSession } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
+import { scrollListToTop } from '@/utils/scroll';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -143,17 +145,20 @@ onMounted(load);
 function applyFilters(): void {
   query.page = 1;
   void load();
+  scrollListToTop(root.value);
 }
 
 function changePage(next: number): void {
   query.page = Math.min(pageCount.value, Math.max(1, next));
   void load();
+  scrollListToTop(root.value);
 }
 
 function changePageSize(value: number): void {
   query.pageSize = value;
   query.page = 1;
   void load();
+  scrollListToTop(root.value);
 }
 
 function toggle(id: string): void {
@@ -553,6 +558,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
 
 <template>
   <div ref="root" class="users-admin" :class="{ compact }">
+    <TopProgress :active="loading && items.length > 0" />
     <div class="toolbar">
       <div class="filters">
         <SearchInput
@@ -630,7 +636,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
             <div class="avatar">
               <img
                 v-if="user.avatar"
-                :src="avatarThumb(user.avatar, 64)"
+                :src="avatarThumb(user.avatar)"
                 alt=""
                 loading="lazy"
                 decoding="async"
@@ -901,6 +907,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
 
 <style scoped>
 .users-admin {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;

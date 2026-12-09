@@ -45,10 +45,6 @@ function formatBytes(value: number): string {
   return `${size.toFixed(size >= 100 ? 0 : 1)} ${units[index]}`;
 }
 
-function formatRate(value: number): string {
-  return `${formatBytes(value)}/s`;
-}
-
 function formatPercent(value: number): string {
   return `${Math.min(100, Math.max(0, value * 100)).toFixed(1)}%`;
 }
@@ -89,43 +85,67 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
       <div class="cards">
         <article class="metric-card">
           <div class="metric-head">
-            <span>CPU</span>
-            <strong>{{ data.cpu.usage.toFixed(1) }}%</strong>
+            <span>宿主 CPU</span>
+            <strong>{{ data.host.cpu.usage.toFixed(1) }}%</strong>
+          </div>
+          <div class="bar">
+            <i :style="{ width: `${Math.min(100, Math.max(0, data.host.cpu.usage))}%` }" />
+          </div>
+          <p>{{ data.host.cpu.cores }} 核 · {{ data.host.cpu.model }}</p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>宿主内存</span>
+            <strong>{{ formatPercent(data.host.memory.usage) }}</strong>
+          </div>
+          <div class="bar">
+            <i :style="{ width: formatPercent(data.host.memory.usage) }" />
+          </div>
+          <p>
+            {{ formatBytes(data.host.memory.used) }} /
+            {{ formatBytes(data.host.memory.total) }}
+          </p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>宿主 Swap</span>
+            <strong>{{ formatPercent(data.host.memory.swapUsage) }}</strong>
+          </div>
+          <div class="bar">
+            <i :style="{ width: formatPercent(data.host.memory.swapUsage) }" />
+          </div>
+          <p>
+            {{ formatBytes(data.host.memory.swapUsed) }} /
+            {{ formatBytes(data.host.memory.swapTotal) }}
+          </p>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-head">
+            <span>Haven CPU</span>
+            <strong>{{ data.process.cpu.toFixed(1) }}%</strong>
           </div>
           <Sparkline :values="cpuSeries" />
-          <p>{{ data.cpu.cores }} 核 · {{ data.cpu.model }}</p>
+          <p>PID {{ data.server.pid }} · Node {{ data.server.node }}</p>
         </article>
 
         <article class="metric-card">
           <div class="metric-head">
-            <span>内存</span>
-            <strong>{{ formatPercent(data.memory.usage) }}</strong>
+            <span>Haven 内存</span>
+            <strong>{{ formatBytes(data.process.rss) }}</strong>
           </div>
           <Sparkline :values="memSeries" color="var(--h-warning)" />
-          <p>{{ formatBytes(data.memory.used) }} / {{ formatBytes(data.memory.total) }}</p>
+          <p>
+            Heap {{ formatBytes(data.process.heapUsed) }} /
+            {{ formatBytes(data.process.heapTotal) }}
+          </p>
         </article>
 
         <article class="metric-card">
           <div class="metric-head">
-            <span>虚拟内存</span>
-            <strong>{{ formatPercent(data.memory.swapUsage) }}</strong>
-          </div>
-          <div class="bar"><i :style="{ width: formatPercent(data.memory.swapUsage) }" /></div>
-          <p>{{ formatBytes(data.memory.swapUsed) }} / {{ formatBytes(data.memory.swapTotal) }}</p>
-        </article>
-
-        <article class="metric-card">
-          <div class="metric-head">
-            <span>网络</span>
-            <strong class="net-rate">↓ {{ formatRate(data.network.rxSec) }}</strong>
-          </div>
-          <p class="net-rate">↑ {{ formatRate(data.network.txSec) }}</p>
-          <p>{{ data.network.interfaces.map((item) => item.iface).join(' · ') || '无活动网卡' }}</p>
-        </article>
-
-        <article class="metric-card">
-          <div class="metric-head">
-            <span>磁盘</span>
+            <span>数据分区</span>
             <strong>{{ data.disk ? formatPercent(data.disk.usage) : '—' }}</strong>
           </div>
           <div class="bar">
@@ -337,11 +357,6 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-}
-
-.net-rate {
-  color: var(--h-primary);
-  font-variant-numeric: tabular-nums;
 }
 
 .bar {

@@ -1,5 +1,4 @@
 import { parseFile } from 'music-metadata';
-import { imageSize } from 'image-size';
 
 import {
   musicRepo,
@@ -15,6 +14,7 @@ import { userRepo } from '../../db/repos/user.repo.js';
 import { isUserDeviceOnline, listUserDevices, publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
 import { pinyinSortKey } from '../../utils/sortKey.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
@@ -218,16 +218,12 @@ const COVER_EXT_MIME: Record<string, string> = {
   bmp: 'image/bmp',
 };
 
-function validateCoverMime(buffer: Buffer, rawMime: string): string {
-  let detected = '';
-  try {
-    const dimensions = imageSize(buffer);
-    detected = (dimensions.type ?? '').toLowerCase();
-  } catch {
-    throw AppError.badRequest('无法识别封面图片');
-  }
+async function validateCoverMime(buffer: Buffer, rawMime: string): Promise<string> {
+  const meta = await readImageMeta(buffer);
+  if (!meta) throw AppError.badRequest('无法识别封面图片');
+  const detected = meta.type;
 
-  const type = rawMime.split(';')[0]?.trim().toLowerCase() ?? '';
+  const type = normalizeImageMime(rawMime);
   const resolved = COVER_MIME.has(type) ? type : COVER_EXT_MIME[detected];
   if (!resolved) throw AppError.badRequest('封面只支持 PNG/JPG/WebP/AVIF/GIF/BMP');
   return resolved;
@@ -348,6 +344,26 @@ async function cloneTrackToUser(
   const existing = musicRepo.findByOwnerAndPath(userId, track.path);
   if (existing) return { id: existing.id, cloned: false };
 
+  const trashed = musicRepo.findAnyByOwnerAndPath(userId, track.path);
+  if (trashed) {
+    musicRepo.restoreTrack(trashed.id, nowMs());
+    musicRepo.updateTrack(
+      trashed.id,
+      {
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        lyrics: track.lyrics,
+        visibility: 'private',
+        titleSort: pinyinSortKey(track.title),
+        artistSort: pinyinSortKey(track.artist),
+        albumSort: pinyinSortKey(track.album),
+      },
+      nowMs(),
+    );
+    return { id: trashed.id, cloned: true };
+  }
+
   assertCanCreateTrack(userId);
   const id = ulid();
   await libraryService.setRef('music', id, userId, track.path);
@@ -394,10 +410,39 @@ async function createTrackFromBlob(
     meta = null;
   }
 
+  const embedded = embeddedLyrics(meta);
+  const lyricsText = lyrics.trim() ? lyrics : embedded;
+  const title = (meta?.common.title ?? '').trim().slice(0, 200) || filename.replace(/\.[^.]+$/, '');
+  const artist = (meta?.common.artist ?? '').trim().slice(0, 200);
+  const album = (meta?.common.album ?? '').trim().slice(0, 200);
+
   const existing = musicRepo.findByOwnerAndPath(userId, blob.hash);
   if (existing) {
     const current = musicRepo.findTrackForViewer(userId, existing.id) ?? existing;
     return { ...toPublic(current, true), duplicate: true };
+  }
+
+  // 同内容曲目可能还在回收站，恢复旧记录并更新元数据
+  const trashed = musicRepo.findAnyByOwnerAndPath(userId, blob.hash);
+  if (trashed) {
+    musicRepo.restoreTrack(trashed.id, now);
+    musicRepo.updateTrack(
+      trashed.id,
+      {
+        title,
+        artist,
+        album,
+        lyrics: lyricsText.slice(0, 200_000),
+        visibility,
+        titleSort: pinyinSortKey(title),
+        artistSort: pinyinSortKey(artist),
+        albumSort: pinyinSortKey(album),
+      },
+      now,
+    );
+    publishLibrary(userId);
+    const row = musicRepo.findTrackForViewer(userId, trashed.id) ?? trashed;
+    return { ...toPublic(row, true), duplicate: true };
   }
 
   assertCanCreateTrack(userId);
@@ -413,12 +458,6 @@ async function createTrackFromBlob(
     cover = coverStored.hash;
     await libraryService.setRef('music_cover', id, userId, coverStored.hash);
   }
-
-  const embedded = embeddedLyrics(meta);
-  const lyricsText = lyrics.trim() ? lyrics : embedded;
-  const title = (meta?.common.title ?? '').trim().slice(0, 200) || filename.replace(/\.[^.]+$/, '');
-  const artist = (meta?.common.artist ?? '').trim().slice(0, 200);
-  const album = (meta?.common.album ?? '').trim().slice(0, 200);
 
   musicRepo.createTrack({
     id,
@@ -729,7 +768,7 @@ export const musicService = {
     const changes = cleanTrackChanges(patch);
     if (cover && cover.buffer.length > 0) {
       if (cover.buffer.length > 5 * 1024 * 1024) throw AppError.badRequest('封面不能超过 5MB');
-      const coverMime = validateCoverMime(cover.buffer, cover.mime);
+      const coverMime = await validateCoverMime(cover.buffer, cover.mime);
       const stored = await libraryService.storeBuffer(cover.buffer, coverMime);
       await applyCover(id, 'music_cover', userId, stored.hash);
       changes.cover = stored.hash;
@@ -807,12 +846,12 @@ export const musicService = {
     };
   },
 
-  async coverThumbnail(userId: string, id: string, size: number): Promise<string> {
+  async coverThumbnail(userId: string, id: string): Promise<string> {
     const row = requireTrackCoverAccess(userId, id);
     if (!row.cover || !libraryService.isBlobHash(row.cover)) {
       throw AppError.notFound('封面不存在');
     }
-    return musicCoverThumbnail(row.cover, size);
+    return musicCoverThumbnail(row.cover);
   },
 
   playlists(userId: string) {
@@ -1391,16 +1430,47 @@ export const musicService = {
   },
 
   /** 从分享链接复制歌单；分享已授权时可以复制私有歌曲 */
-  async copySharedPlaylist(userId: string, id: string, allowPrivate: boolean, name?: string) {
+  async copySharedPlaylist(
+    userId: string,
+    id: string,
+    allowPrivate: boolean,
+    name?: string,
+    targetPlaylistId?: string,
+  ) {
     const source = musicRepo.findPlaylistById(id);
     if (!source) throw AppError.notFound('分享的歌单不存在');
     const tracks = allowPrivate
       ? musicRepo.listPlaylistTracks(source.id, source.user_id)
       : musicRepo.listPlaylistTracks(source.id, '');
+    const target = targetPlaylistId ? musicRepo.findPlaylist(userId, targetPlaylistId) : null;
+    if (targetPlaylistId && !target) throw AppError.notFound('目标歌单不存在');
+
     const trimmed = name?.trim().slice(0, 100) || `${source.name}（分享）`;
-    assertCanCreatePlaylist(userId);
-    if (tracks.length > MUSIC_LIMITS.playlistTracks) {
-      throw AppError.badRequest(`单个歌单最多 ${MUSIC_LIMITS.playlistTracks} 首歌曲`);
+    if (!target) {
+      assertCanCreatePlaylist(userId);
+      if (tracks.length > MUSIC_LIMITS.playlistTracks) {
+        throw AppError.badRequest(`单个歌单最多 ${MUSIC_LIMITS.playlistTracks} 首歌曲`);
+      }
+    }
+
+    const targetIds: string[] = [];
+    const seen = new Set<string>();
+    let libraryChanged = false;
+    for (const track of tracks) {
+      const cloned = await cloneTrackToUser(userId, track);
+      libraryChanged ||= cloned.cloned;
+      if (!seen.has(cloned.id)) {
+        seen.add(cloned.id);
+        targetIds.push(cloned.id);
+      }
+    }
+
+    if (target) {
+      assertCanAddPlaylistTracks(target.id, targetIds.length);
+      musicRepo.addPlaylistTracks(target.id, targetIds);
+      if (libraryChanged) publishLibrary(userId);
+      publishPlaylists(userId);
+      return toPublicPlaylist(target, musicRepo.countPlaylistTracks(target.id));
     }
 
     const row = musicRepo.createPlaylist({
@@ -1412,30 +1482,19 @@ export const musicService = {
       now: nowMs(),
     });
 
-    const targetIds: string[] = [];
-    const seen = new Set<string>();
-    let libraryChanged = false;
-    for (const track of tracks) {
-      const target = await cloneTrackToUser(userId, track);
-      libraryChanged ||= target.cloned;
-      if (!seen.has(target.id)) {
-        seen.add(target.id);
-        targetIds.push(target.id);
-      }
-    }
-
     musicRepo.addPlaylistTracks(row.id, targetIds);
     if (libraryChanged) publishLibrary(userId);
     publishPlaylists(userId);
     return toPublicPlaylist(row, targetIds.length);
   },
 
-  /** 保存分享歌单中的单曲到自己的音乐库 */
+  /** 保存分享歌单中的单曲到自己的音乐库，可同时加入指定歌单 */
   async saveSharedTrack(
     userId: string,
     sourcePlaylistId: string,
     trackId: string,
     allowPrivate: boolean,
+    targetPlaylistId?: string,
   ) {
     const source = musicRepo.findPlaylistById(sourcePlaylistId);
     if (!source) throw AppError.notFound('分享的歌单不存在');
@@ -1447,6 +1506,15 @@ export const musicService = {
 
     const saved = await cloneTrackToUser(userId, track);
     if (saved.cloned) publishLibrary(userId);
+
+    if (targetPlaylistId) {
+      const target = musicRepo.findPlaylist(userId, targetPlaylistId);
+      if (!target) throw AppError.notFound('目标歌单不存在');
+      assertCanAddPlaylistTracks(target.id, 1);
+      musicRepo.addPlaylistTrack(target.id, saved.id);
+      publishPlaylists(userId);
+    }
+
     const row = musicRepo.findTrackForViewer(userId, saved.id);
     if (!row) throw AppError.notFound('歌曲不存在');
     return toPublic(row, true);

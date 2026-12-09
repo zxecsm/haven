@@ -102,6 +102,7 @@ export const publicShareApi = {
       name?: string;
       bookmarkId?: string;
       trackId?: string;
+      playlistId?: string;
       entryPath?: string;
       destPath?: string;
     },

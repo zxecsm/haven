@@ -27,12 +27,14 @@ import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import ShareDialog from '@/components/ShareDialog.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
+import { scrollListToTop } from '@/utils/scroll';
 import { useRealtimeStore } from '@/stores/realtime';
 import type {
   NoteDetail,
@@ -123,6 +125,7 @@ const moveTargetId = ref<string>(MOVE_ROOT);
 
 const trashOpen = ref(false);
 const trashLoading = ref(false);
+const trashBodyRef = ref<HTMLElement | null>(null);
 const trashItems = ref<NoteTrashItem[]>([]);
 const trashTotal = ref(0);
 const trashPage = ref(1);
@@ -1662,6 +1665,7 @@ function goTrashPage(next: number): void {
   trashPage.value = Math.min(trashTotalPages.value, Math.max(1, next));
   trashSelected.value = [];
   trashAnchor.value = null;
+  scrollListToTop(trashBodyRef.value);
 }
 
 function toggleTrashSelect(id: string, shiftKey = false): void {
@@ -1823,6 +1827,7 @@ watch(trashPageSize, () => {
   trashPage.value = 1;
   trashSelected.value = [];
   trashAnchor.value = null;
+  scrollListToTop(trashBodyRef.value);
 });
 
 /* ============================== 拖拽移动 ============================== */
@@ -2191,6 +2196,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
           @dragover.prevent
           @drop.prevent="onRootDrop"
         >
+          <TopProgress :active="Boolean(treeLoading[ROOT_KEY]) && treeNodes.length > 0" />
           <template v-if="searchActive">
             <p v-if="searching" class="side-empty">搜索中…</p>
             <CatEmpty
@@ -2397,7 +2403,8 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         text="回收站空空的"
         hint="删除的笔记会先来这里待着"
       />
-      <div v-else class="trash-body">
+      <div v-else ref="trashBodyRef" class="trash-body">
+        <TopProgress :active="trashLoading && trashItems.length > 0" />
         <div class="trash-toolbar">
           <span>共 {{ trashTotal }} 项</span>
           <MultiSelectButton :active="trashSelecting" @toggle="toggleTrashSelectMode" />
@@ -2766,6 +2773,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 }
 
 .trash-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -2896,6 +2904,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 }
 
 .side-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: 0 0.375rem 0.5rem;

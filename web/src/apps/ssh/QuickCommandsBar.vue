@@ -24,13 +24,14 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
-import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import type { SshQuickCommand, SshQuickGroup } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 
 const emit = defineEmits<{
   run: [command: string, enter: boolean];
 }>();
+
+const selectMode = defineModel<boolean>('selectMode', { default: false });
 
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -48,7 +49,6 @@ const groupAnchor = ref<string | null>(null);
 const selectedCommandIds = ref<Set<string>>(new Set());
 const commandAnchor = ref<string | null>(null);
 const moveTargetGroupId = ref('');
-const selectMode = ref(false);
 
 const selectedGroups = computed(() =>
   groups.value.filter((group) => selectedGroupIds.value.has(group.id)),
@@ -76,14 +76,6 @@ function clearGroupSelection(): void {
 function clearCommandSelection(): void {
   commandAnchor.value = null;
   selectedCommandIds.value = new Set();
-}
-
-function toggleSelectMode(): void {
-  selectMode.value = !selectMode.value;
-  if (!selectMode.value) {
-    clearGroupSelection();
-    clearCommandSelection();
-  }
 }
 
 function exitSelectMode(): void {
@@ -632,7 +624,6 @@ function runCommand(command: SshQuickCommand): void {
       >
         <template #icon><IconPlus /></template>
       </NButton>
-      <MultiSelectButton :active="selectMode" size="tiny" @toggle="toggleSelectMode" />
     </div>
 
     <SelectionBar

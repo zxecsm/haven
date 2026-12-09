@@ -1,7 +1,5 @@
 import { readFile } from 'node:fs/promises';
 
-import { imageSize } from 'image-size';
-
 import { getConfig } from '../../config/index.js';
 import {
   wallpaperRepo,
@@ -13,11 +11,12 @@ import { userRepo } from '../../db/repos/user.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { isSuperadmin } from '../user/roles.js';
 import { WALLPAPER_LIMITS, assertBatchSize, assertCanCreateWallpapers } from './limits.js';
-import { normalizeDisplaySize, wallpaperDisplay, wallpaperThumbnail } from './thumbnails.js';
+import { wallpaperThumbnail } from './thumbnails.js';
 
 export type { WallpaperType } from '../../db/repos/wallpaper.repo.js';
 
@@ -76,7 +75,7 @@ function toPublic(row: WallpaperRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     url: `/api/wallpapers/file/${row.id}`,
-    thumbUrl: `/api/wallpapers/thumb/${row.id}?v=2`,
+    thumbUrl: `/api/wallpapers/thumb/${row.id}?v=3`,
   };
 }
 
@@ -133,6 +132,18 @@ async function copyToOwn(
   const existing = wallpaperRepo.findByOwnerAndPath(userId, source.path);
   if (existing) {
     const full = wallpaperRepo.findForViewer(userId, existing.id) ?? existing;
+    return { row: full, duplicate: true };
+  }
+
+  const trashed = wallpaperRepo.findAnyByOwnerAndPath(userId, source.path);
+  if (trashed) {
+    wallpaperRepo.restore(userId, trashed.id);
+    wallpaperRepo.update(
+      trashed.id,
+      { title: source.title, type: source.type, visibility: 'private' },
+      nowMs(),
+    );
+    const full = wallpaperRepo.findForViewer(userId, trashed.id) ?? trashed;
     return { row: full, duplicate: true };
   }
 
@@ -261,8 +272,11 @@ export const wallpaperService = {
 
     let dimensions;
     try {
-      dimensions = imageSize(buffer);
+      dimensions = await readImageMeta(buffer);
     } catch {
+      dimensions = null;
+    }
+    if (!dimensions) {
       throw AppError.badRequest('无法识别图片，请上传 JPG/PNG/WebP 等格式');
     }
 
@@ -286,8 +300,8 @@ export const wallpaperService = {
       // 扩展名可信时仍允许，兼容部分客户端的非标准 content-type
     }
 
-    const mimeType = contentType.split(';')[0]?.trim().toLowerCase().startsWith('image/')
-      ? contentType.split(';')[0]!.trim().toLowerCase()
+    const mimeType = normalizeImageMime(contentType).startsWith('image/')
+      ? normalizeImageMime(contentType)
       : ext === 'jpg'
         ? 'image/jpeg'
         : `image/${ext}`;
@@ -295,6 +309,23 @@ export const wallpaperService = {
     const existing = wallpaperRepo.findByOwnerAndPath(userId, stored.hash);
     if (existing) {
       const full = wallpaperRepo.findForViewer(userId, existing.id) ?? existing;
+      return { ...toPublic(full), duplicate: true };
+    }
+
+    // 同内容壁纸可能还在回收站，恢复旧记录而不是插入新行，避免唯一索引冲突
+    const trashed = wallpaperRepo.findAnyByOwnerAndPath(userId, stored.hash);
+    if (trashed) {
+      wallpaperRepo.restore(userId, trashed.id);
+      wallpaperRepo.update(
+        trashed.id,
+        {
+          title: title.trim().slice(0, 100) || '未命名壁纸',
+          type: wallpaperType,
+          visibility: wallpaperVisibility,
+        },
+        nowMs(),
+      );
+      const full = wallpaperRepo.findForViewer(userId, trashed.id) ?? trashed;
       return { ...toPublic(full), duplicate: true };
     }
 
@@ -384,13 +415,6 @@ export const wallpaperService = {
     }
     if (!libraryService.isBlobHash(row.path)) throw AppError.notFound('壁纸文件不存在');
     return wallpaperThumbnail(row.path);
-  },
-
-  async display(userId: string, id: string, width: number, height: number): Promise<string> {
-    const row = requireVisible(userId, id);
-    if (!libraryService.isBlobHash(row.path)) throw AppError.notFound('壁纸文件不存在');
-    const [safeWidth, safeHeight] = normalizeDisplaySize(width, height);
-    return wallpaperDisplay(row.path, safeWidth, safeHeight);
   },
 
   async favorite(userId: string, id: string, favorite: boolean) {

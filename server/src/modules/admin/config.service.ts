@@ -14,7 +14,6 @@ export interface PublicConfig {
   security: AppConfig['security'];
   shares: AppConfig['shares'];
   logs: AppConfig['logs'];
-  libraryTrash: AppConfig['libraryTrash'];
   notifications: AppConfig['notifications'];
   runtime: AppConfig['runtime'];
   customHead: string;
@@ -39,7 +38,6 @@ export interface ConfigPatch {
   security?: Partial<AppConfig['security']>;
   shares?: Partial<AppConfig['shares']>;
   logs?: Partial<AppConfig['logs']>;
-  libraryTrash?: Partial<AppConfig['libraryTrash']>;
   notifications?: Partial<AppConfig['notifications']>;
   runtime?: Partial<AppConfig['runtime']>;
   customHead?: string;
@@ -56,7 +54,6 @@ function publicConfig(config = getConfig()): PublicConfig {
     security: config.security,
     shares: config.shares,
     logs: config.logs,
-    libraryTrash: config.libraryTrash,
     notifications: config.notifications,
     runtime: config.runtime,
     customHead: config.customHead,
@@ -84,7 +81,6 @@ function mergeConfig(input: ConfigPatch, current: AppConfig): AppConfig {
     security: { ...current.security, ...(input.security ?? {}) },
     shares: { ...current.shares, ...(input.shares ?? {}) },
     logs: { ...current.logs, ...(input.logs ?? {}) },
-    libraryTrash: { ...current.libraryTrash, ...(input.libraryTrash ?? {}) },
     notifications: { ...current.notifications, ...(input.notifications ?? {}) },
     runtime: { ...current.runtime, ...(input.runtime ?? {}) },
     ...(input.customHead !== undefined ? { customHead: input.customHead } : {}),

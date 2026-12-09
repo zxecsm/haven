@@ -7,6 +7,10 @@ import type { Wallpaper } from '@/types/api';
 
 export type WallpaperSlotType = 'desktop' | 'mobile';
 export type WallpaperSlots = Record<WallpaperSlotType, Wallpaper | null>;
+export interface WallpaperHistoryEntry {
+  wallpaper: Wallpaper;
+  appliedAt: number;
+}
 
 const EMPTY_SLOTS: WallpaperSlots = { desktop: null, mobile: null };
 
@@ -32,6 +36,61 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
   const loading = new Map<string, Promise<void>>();
   const switching = ref(false);
   const switchingType = ref<WallpaperSlotType | null>(null);
+  const HISTORY_LIMIT = 100;
+  const history = useStorage<Record<string, WallpaperHistoryEntry[]>>(
+    'haven:wallpaper:history:v2',
+    {},
+    undefined,
+    { serializer: StorageSerializers.object },
+  );
+  const legacyHistory = useStorage<Record<string, Wallpaper[]>>(
+    'haven:wallpaper:history:v1',
+    {},
+    undefined,
+    { serializer: StorageSerializers.object },
+  );
+  const historyMigrated = useStorage<Record<string, boolean>>(
+    'haven:wallpaper:history:migrated:v1',
+    {},
+    undefined,
+    { serializer: StorageSerializers.object },
+  );
+
+  function recent(userId: string): WallpaperHistoryEntry[] {
+    if (!historyMigrated.value[userId]) {
+      const old = legacyHistory.value[userId];
+      if (old?.length && !history.value[userId]) {
+        const now = Date.now();
+        history.value = {
+          ...history.value,
+          [userId]: old
+            .slice(0, HISTORY_LIMIT)
+            .map((wallpaper, index) => ({ wallpaper, appliedAt: now - index * 1000 })),
+        };
+      }
+      historyMigrated.value = { ...historyMigrated.value, [userId]: true };
+    }
+    return history.value[userId] ?? [];
+  }
+
+  function remember(userId: string, wallpaper: Wallpaper): void {
+    const list = recent(userId).filter((entry) => entry.wallpaper.id !== wallpaper.id);
+    list.unshift({ wallpaper, appliedAt: Date.now() });
+    history.value = { ...history.value, [userId]: list.slice(0, HISTORY_LIMIT) };
+  }
+
+  function clearHistory(userId: string): void {
+    const next = { ...history.value };
+    delete next[userId];
+    history.value = next;
+  }
+
+  function removeHistory(userId: string, entry: WallpaperHistoryEntry): void {
+    const list = recent(userId).filter(
+      (item) => item.appliedAt !== entry.appliedAt || item.wallpaper.id !== entry.wallpaper.id,
+    );
+    history.value = { ...history.value, [userId]: list };
+  }
 
   function slots(userId: string): WallpaperSlots {
     return users.value[userId] ?? EMPTY_SLOTS;
@@ -101,6 +160,7 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
 
   async function apply(userId: string, wallpaper: Wallpaper): Promise<void> {
     applySlots(userId, await wallpapersApi.setSlot(wallpaper.type, wallpaper.id));
+    remember(userId, wallpaper);
   }
 
   async function clear(userId: string, type: WallpaperSlotType): Promise<void> {
@@ -171,6 +231,9 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
     apply,
     clear,
     clearItem,
+    recent,
+    clearHistory,
+    removeHistory,
     switching,
     switchingType,
     switchRandom,

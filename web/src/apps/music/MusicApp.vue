@@ -696,7 +696,7 @@ function mapTrashTrack(track: MusicTrack): TrashItem {
     title: track.title,
     subtitle:
       [track.artist, track.album, track.ownerName].filter(Boolean).join(' · ') || '未知歌手',
-    thumbUrl: musicCoverThumb(track.coverUrl, 128) || undefined,
+    thumbUrl: musicCoverThumb(track.coverUrl) || undefined,
   };
 }
 
@@ -705,7 +705,7 @@ function mapTrashPlaylist(playlist: MusicPlaylist): TrashItem {
     id: playlist.id,
     title: playlist.name,
     subtitle: `${playlist.trackCount} 首 · ${playlist.ownerName || '未知用户'}`,
-    thumbUrl: musicCoverThumb(playlist.coverUrl, 128) || undefined,
+    thumbUrl: musicCoverThumb(playlist.coverUrl) || undefined,
   };
 }
 

@@ -128,6 +128,17 @@ export const wallpaperRepo = {
     );
   },
 
+  /** 包含回收站记录，用于同内容重新上传时恢复旧壁纸 */
+  findAnyByOwnerAndPath(userId: string, path: string): WallpaperRow | null {
+    return (
+      stmt<[string, string], WallpaperRow>(
+        `SELECT * FROM wallpaper
+         WHERE user_id = ? AND path = ?
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      ).get(userId, path) ?? null
+    );
+  },
+
   randomOwn(userId: string, type?: WallpaperType): WallpaperRow | null {
     if (type) {
       return (

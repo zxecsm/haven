@@ -15,6 +15,7 @@ import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useTaskStore } from '@/stores/tasks';
 import type { TrashItem } from '@/types/api';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
+import { scrollListToTop } from '@/utils/scroll';
 import { fileIcon, formatSize } from './icons';
 
 const emit = defineEmits<{ 'refresh-tree': [] }>();
@@ -39,6 +40,7 @@ const selectedSet = computed(() => new Set(selected.value));
 const selectionAnchor = ref<string | null>(null);
 const page = ref(1);
 const pageSize = useStorage('haven:trash:pageSize', 50);
+const bodyRef = ref<HTMLElement | null>(null);
 const propsItem = ref<TrashItem | null>(null);
 const propsOpen = ref(false);
 
@@ -68,6 +70,7 @@ const allSelected = computed(
 watch([page, pageSize], () => {
   selected.value = [];
   selectionAnchor.value = null;
+  scrollListToTop(bodyRef.value);
   void load();
 });
 
@@ -269,7 +272,7 @@ onMounted(load);
       </template>
     </div>
 
-    <div class="body">
+    <div ref="bodyRef" class="body">
       <ListSkeleton v-if="initialLoading" variant="list" :count="8" />
       <CatEmpty
         v-else-if="total === 0"

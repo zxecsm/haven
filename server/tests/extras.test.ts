@@ -378,6 +378,40 @@ describe('图床', () => {
     ).toBe(false);
   });
 
+  it('移入回收站后重新上传同内容会恢复原图片', async () => {
+    const buffer = Buffer.concat([PNG, Buffer.from('image-reupload-same-hash')]);
+    const upload = await agent
+      .post('/api/images/upload')
+      .field('title', '重新上传图片')
+      .attach('file', buffer, { filename: 'reupload-image.png', contentType: 'image/png' });
+    expect(upload.status).toBe(201);
+    const id = upload.body.id as string;
+
+    await agent.delete(`/api/images/${id}`).expect(204);
+    expect((await request(app).get(`/i/${id}`)).status).toBe(404);
+
+    const again = await agent
+      .post('/api/images/upload')
+      .field('title', '重新上传图片 2')
+      .attach('file', buffer, { filename: 'reupload-image-2.png', contentType: 'image/png' });
+    expect(again.status).toBe(201);
+    expect(again.body.id).toBe(id);
+    expect(again.body.duplicate).toBe(true);
+    expect(again.body.title).toBe('重新上传图片 2');
+    expect((await request(app).get(`/i/${id}`)).status).toBe(200);
+    expect(
+      (await agent.get('/api/images/trash')).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(false);
+
+    await agent.delete(`/api/images/${id}`).expect(204);
+    await agent
+      .post('/api/images/trash/purge')
+      .send({ ids: [id] })
+      .expect(200);
+  });
+
   it('拒绝伪装成图片的文件', async () => {
     const res = await agent.post('/api/images/upload').attach('file', Buffer.from('not an image'), {
       filename: 'bad.png',

@@ -17,7 +17,6 @@ import IconLayoutGrid from '~icons/lucide/layout-grid';
 import IconLink from '~icons/lucide/link';
 import IconList from '~icons/lucide/list';
 import IconPencil from '~icons/lucide/pencil';
-import IconPlus from '~icons/lucide/plus';
 import IconRefresh from '~icons/lucide/refresh-cw';
 import IconStar from '~icons/lucide/star';
 import IconTrash2 from '~icons/lucide/trash-2';
@@ -31,8 +30,6 @@ import {
   NForm,
   NInput,
   NInputNumber,
-  NRadioButton,
-  NRadioGroup,
   NSelect,
   useMessage,
   type DropdownOption,
@@ -92,6 +89,8 @@ const props = defineProps<{
   clipboard: { mode: 'copy' | 'cut'; paths: string[] } | null;
   canGoBack?: boolean;
   canGoForward?: boolean;
+  /** 只有前进/后退时才递增，用于决定是否恢复目录滚动位置 */
+  scrollRestoreToken?: number;
 }>();
 
 /** 小于 100KB 的图片直接显示原图，不值得再生成缩略图 */
@@ -164,8 +163,12 @@ const scrollPositions = new Map<string, number>();
 const rootRef = ref<HTMLElement>();
 const dragging = ref(false);
 const uploadConflict = useStorage<UploadConflict>('haven:files:uploadConflict', 'rename');
+const uploadConflictOptions: Array<{ label: string; value: UploadConflict }> = [
+  { label: '略过', value: 'skip' },
+  { label: '重命名', value: 'rename' },
+  { label: '覆盖', value: 'overwrite' },
+];
 const uploadMenuOpen = ref(false);
-const createMenuOpen = ref(false);
 const auth = useAuthStore();
 const uploads = useUploadStore();
 const isAdmin = computed(() => auth.user?.role === 'superadmin');
@@ -860,15 +863,19 @@ async function load(
 }
 
 watch(
-  () => props.path,
-  () => {
+  [() => props.path, () => props.scrollRestoreToken ?? 0],
+  ([path], previous) => {
+    const previousPath = previous?.[0];
+    const previousToken = previous?.[1];
     if (renderedPath.value) {
       scrollPositions.set(renderedPath.value, contentRef.value?.scrollTop ?? 0);
       saveDirSnapshot(renderedPath.value);
     }
-    renderedPath.value = props.path;
+    const restorePosition =
+      previousPath !== undefined && (props.scrollRestoreToken ?? 0) !== previousToken;
+    renderedPath.value = path;
     cancelPathEdit();
-    void load({ scrollTop: scrollPositions.get(props.path) });
+    void load({ scrollTop: restorePosition ? (scrollPositions.get(path) ?? 0) : 0 });
   },
   { immediate: true },
 );
@@ -1135,7 +1142,6 @@ function chooseUpload(kind: 'file' | 'folder'): void {
 }
 
 function chooseCreate(kind: 'dir' | 'file'): void {
-  createMenuOpen.value = false;
   openDialog(kind);
 }
 
@@ -2010,7 +2016,7 @@ onBeforeUnmount(() => {
           size="small"
           title="刷新当前目录"
           aria-label="刷新"
-          @click="load()"
+          @click="load({ silent: true, keepScroll: true, keepSelection: true })"
         >
           <template #icon><IconRefresh /></template>
         </NButton>
@@ -2041,11 +2047,21 @@ onBeforeUnmount(() => {
           class="h-icon-btn"
           quaternary
           size="small"
-          title="新建"
-          aria-label="新建"
-          @click="createMenuOpen = true"
+          title="新建文件"
+          aria-label="新建文件"
+          @click="chooseCreate('file')"
         >
-          <template #icon><IconPlus /></template>
+          <template #icon><IconFilePlus /></template>
+        </NButton>
+        <NButton
+          class="h-icon-btn"
+          quaternary
+          size="small"
+          title="新建文件夹"
+          aria-label="新建文件夹"
+          @click="chooseCreate('dir')"
+        >
+          <template #icon><IconFolderPlus /></template>
         </NButton>
         <NButton
           class="h-icon-btn"
@@ -2460,30 +2476,12 @@ onBeforeUnmount(() => {
       </div>
       <div class="choice-radio">
         <span class="choice-radio-label">重名时</span>
-        <NRadioGroup v-model:value="uploadConflict">
-          <NRadioButton value="skip">略过</NRadioButton>
-          <NRadioButton value="rename">重命名</NRadioButton>
-          <NRadioButton value="overwrite">覆盖</NRadioButton>
-        </NRadioGroup>
-      </div>
-    </FormDialog>
-
-    <FormDialog v-model:show="createMenuOpen" title="新建" width="sm" mask-closable close-on-esc>
-      <div class="choice-list">
-        <button class="choice-btn" @click="chooseCreate('file')">
-          <IconFilePlus />
-          <span class="choice-text">
-            <span class="choice-title">新建文件</span>
-            <span class="choice-desc">创建一个空白文本文件</span>
-          </span>
-        </button>
-        <button class="choice-btn" @click="chooseCreate('dir')">
-          <IconFolderPlus />
-          <span class="choice-text">
-            <span class="choice-title">新建文件夹</span>
-            <span class="choice-desc">在当前目录创建文件夹</span>
-          </span>
-        </button>
+        <NSelect
+          class="conflict-select"
+          :virtual-scroll="false"
+          v-model:value="uploadConflict"
+          :options="uploadConflictOptions"
+        />
       </div>
     </FormDialog>
 
@@ -3027,19 +3025,6 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 0.125rem;
   align-items: center;
-}
-
-.conflict-select {
-  height: 1.75rem;
-  max-width: 7.5rem;
-  padding: 0 0.25rem;
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-  outline: none;
 }
 
 .tool {
@@ -3607,7 +3592,7 @@ onBeforeUnmount(() => {
 
 .choice-radio {
   display: flex;
-  gap: 0.375rem;
+  gap: 0.5rem;
   align-items: center;
   margin-top: 0.75rem;
   font-size: 0.75rem;
@@ -3615,7 +3600,23 @@ onBeforeUnmount(() => {
 }
 
 .choice-radio-label {
+  flex-shrink: 0;
   margin-right: auto;
+  white-space: nowrap;
+}
+
+.conflict-select {
+  flex: 0 0 6.5rem;
+  width: 6.5rem;
+}
+
+.conflict-select :deep(.n-base-selection-label),
+.conflict-select :deep(.n-base-selection-input) {
+  white-space: nowrap;
+}
+
+.conflict-select :deep(.n-base-select-option__content) {
+  white-space: nowrap;
 }
 
 .props {

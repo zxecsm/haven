@@ -35,7 +35,7 @@ CREATE TABLE user (
   forward_headers    TEXT    NOT NULL DEFAULT '{}',
   forward_body       TEXT    NOT NULL DEFAULT '{"title":"{{title}}","text":"{{text}}","event":"{{event}}"}',
   forward_content_type TEXT  NOT NULL DEFAULT 'application/json',
-  forward_kinds      TEXT    NOT NULL DEFAULT 'chat,reminder',
+  forward_kinds      TEXT    NOT NULL DEFAULT 'chat,presence,reminder',
   receive_enabled    INTEGER NOT NULL DEFAULT 0,
   receive_token      TEXT    NOT NULL DEFAULT '',
   is_superadmin      INTEGER NOT NULL DEFAULT 0,

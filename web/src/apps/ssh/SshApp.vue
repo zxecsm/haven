@@ -208,6 +208,10 @@ function toggleSelectMode(): void {
   if (!selecting.value) clearTreeSelection();
 }
 
+watch(selecting, (value) => {
+  if (!value) clearTreeSelection();
+});
+
 function exitSelectMode(): void {
   if (!selecting.value) return;
   clearTreeSelection();
@@ -236,6 +240,10 @@ function replaceTreeSelection(items: FlatTreeItem[]): void {
   }
   selectedHostIds.value = hosts;
   selectedGroupIds.value = groups;
+}
+
+function selectAllTree(): void {
+  replaceTreeSelection(visibleTreeItems.value);
 }
 
 function onTreeSelect(kind: TreeItemKind, id: string, event: MouseEvent): void {
@@ -1675,20 +1683,20 @@ function resetModifiers(): void {
   altActive.value = false;
 }
 
-function sendToTerminal(text: string, enter = false): boolean {
+function sendToTerminal(text: string, enter = false, focusTerminal = true): boolean {
   const session = currentSession();
   if (!session || session.ws.readyState !== WebSocket.OPEN || activeTab.value?.status !== 'open') {
     message.warning('请先打开并连接到一台主机');
     return false;
   }
   session.ws.send(JSON.stringify({ t: 'input', data: enter ? `${text}\r` : text }));
-  session.term.focus();
+  if (focusTerminal) session.term.focus();
   return true;
 }
 
 function runCommandLine(): void {
   const value = command.value;
-  if (!sendToTerminal(value, true)) return;
+  if (!sendToTerminal(value, true, false)) return;
 
   command.value = '';
   historyIndex.value = -1;
@@ -1946,7 +1954,7 @@ watch(
         v-if="selectedTreeCount > 0"
         class="tree-selection"
         :count="selectedTreeCount"
-        :show-select-all="false"
+        @toggle-all="selectAllTree"
         @clear="exitSelectMode"
       >
         <NSelect
@@ -2348,6 +2356,7 @@ watch(
           <QuickCommandsBar
             :key="quickRefreshKey"
             ref="quickCommandsRef"
+            v-model:select-mode="selecting"
             @run="(value: string, enter: boolean) => sendToTerminal(value, enter)"
           />
         </div>

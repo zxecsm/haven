@@ -698,7 +698,6 @@ export interface AdminConfig {
   security: { loginWindowMinutes: number; loginMaxAttempts: number };
   shares: { monthlyLimit: number };
   logs: { retentionDays: number; maxFileMb: number };
-  libraryTrash: { retentionDays: number };
   notifications: { forwardRetries: number };
   runtime: {
     logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent';
@@ -757,30 +756,28 @@ export interface SystemOverview {
     startedAt: number;
     dataDir: string;
   };
-  cpu: { model: string; cores: number; usage: number; load: number[] };
-  memory: {
-    total: number;
-    free: number;
-    used: number;
-    usage: number;
-    swapTotal: number;
-    swapUsed: number;
-    swapFree: number;
-    swapUsage: number;
-    process: {
-      rss: number;
-      heapUsed: number;
-      heapTotal: number;
-      external: number;
-      arrayBuffers: number;
+  process: {
+    cpu: number;
+    rss: number;
+    heapUsed: number;
+    heapTotal: number;
+    external: number;
+    arrayBuffers: number;
+  };
+  host: {
+    cpu: { model: string; cores: number; usage: number; load: number[] };
+    memory: {
+      total: number;
+      free: number;
+      used: number;
+      usage: number;
+      swapTotal: number;
+      swapUsed: number;
+      swapFree: number;
+      swapUsage: number;
     };
   };
   disk: { path: string; total: number; free: number; used: number; usage: number } | null;
-  network: {
-    rxSec: number;
-    txSec: number;
-    interfaces: Array<{ iface: string; rxSec: number; txSec: number }>;
-  };
   database: {
     fileSize: number;
     walSize: number;

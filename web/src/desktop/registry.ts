@@ -4,6 +4,7 @@ import IconBookmark from '~icons/lucide/bookmark';
 import IconFolderOpen from '~icons/lucide/folder-open';
 import IconImage from '~icons/lucide/image';
 import IconImagePlus from '~icons/lucide/image-plus';
+import IconFilm from '~icons/lucide/film';
 import IconListTodo from '~icons/lucide/list-todo';
 import IconMessageCircle from '~icons/lucide/message-circle';
 import IconMusic from '~icons/lucide/music';
@@ -104,6 +105,12 @@ const registry = {
     icon: IconShare2,
     desktop: true,
     component: defineAsyncComponent(() => import('@/apps/shares/SharesApp.vue')),
+  },
+  video: {
+    title: '视频',
+    icon: IconFilm,
+    desktop: false,
+    component: defineAsyncComponent(() => import('@/apps/video/VideoPlayerApp.vue')),
   },
   settings: {
     title: '设置',

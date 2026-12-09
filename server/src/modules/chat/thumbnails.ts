@@ -16,20 +16,20 @@ const sharp = createRequire(import.meta.url)('sharp') as unknown as (
  * 聊天图片缩略图。
  *
  * 附件本身是内容寻址（BLAKE3），同一张图不会变，所以直接用 hash 做缓存文件名；
- * 首次访问生成 480px WebP，之后直接读缓存。
+ * 首次访问生成 320px WebP，之后直接读缓存。
  */
 export async function chatThumbnail(hash: string): Promise<string> {
   const dir = appPath('thumbnails', 'chat');
   await mkdir(dir, { recursive: true });
-  const target = join(dir, `${hash}.webp`);
+  const target = join(dir, `${hash}-320.webp`);
 
   if (existsSync(target)) return target;
 
-  const temp = join(dir, `.${hash}-${Date.now()}.tmp`);
+  const temp = join(dir, `.${hash}-320-${Date.now()}.tmp`);
   try {
     await sharp(blobPath(hash), { limitInputPixels: 80_000_000 })
       .rotate()
-      .resize(480, 480, { fit: 'inside', withoutEnlargement: true })
+      .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 78 })
       .toFile(temp);
     await rename(temp, target);

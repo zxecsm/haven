@@ -337,6 +337,42 @@ describe('外部转发与收信', () => {
     await adminAgent.patch(`/api/chat/friends/${aliceId}/muted`).send({ muted: false }).expect(200);
   });
 
+  it('好友上下线按勿扰状态转发', async () => {
+    received = [];
+    const { notificationService } = await import('../src/modules/notifications/service.js');
+
+    notificationService.push({
+      userId: adminId,
+      kind: 'presence',
+      title: 'Alice 上线了',
+      body: '',
+      app: 'chat',
+      payload: { peerId: aliceId, online: true },
+      dedupeKey: `presence:${aliceId}`,
+      refType: 'presence',
+      refId: aliceId,
+    });
+    await waitFor(() => received.length > 0);
+    const payload = JSON.parse((received[0] as { body: string }).body) as { event: string };
+    expect(payload.event).toBe('presence.change');
+
+    received = [];
+    notificationService.push({
+      userId: adminId,
+      kind: 'presence',
+      title: 'Alice 上线了',
+      body: '',
+      app: 'chat',
+      payload: { peerId: aliceId, online: true, silent: true },
+      dedupeKey: `presence:${aliceId}`,
+      refType: 'presence',
+      refId: aliceId,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(received).toHaveLength(0);
+    await adminAgent.delete('/api/notifications').expect(204);
+  });
+
   it('测试发送能请求到目标接口', async () => {
     received = [];
     const result = await adminAgent
@@ -391,7 +427,7 @@ describe('外部转发与收信', () => {
 
     await adminAgent
       .put('/api/notifications/settings')
-      .send({ forward: { ...forwardConfig(), kinds: ['chat', 'reminder'] } })
+      .send({ forward: { ...forwardConfig(), kinds: ['reminder'] } })
       .expect(200);
     await adminAgent.delete(`/api/reminders/${created.body.id}`).expect(204);
     await adminAgent.delete('/api/notifications').expect(204);

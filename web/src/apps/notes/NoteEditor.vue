@@ -52,6 +52,7 @@ import { useDirtyForm } from '@/composables/useDirtyForm';
 import { useNoteImagePreview } from '@/composables/useNoteImagePreview';
 import type { HostedImage } from '@/types/api';
 import { applySearchQuery, countSearchMatches, selectSearchMatch } from '@/utils/editorSearch';
+import { editorAutocomplete } from '@/utils/editorCompletion';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { configureMarkdownImages, sanitizeNoteHtml } from '@/utils/markdown';
 import { useUploadStore } from '@/uploads/queue';
@@ -717,6 +718,7 @@ function createView(): void {
         markdown(),
         theme,
         syntaxHighlighting(markdownHighlight),
+        editorAutocomplete,
         EditorView.domEventHandlers({
           paste(event) {
             const files = imageFiles(event.clipboardData?.files);

@@ -421,6 +421,51 @@ describe('壁纸分页与批量', () => {
       ),
     ).toBe(false);
   });
+
+  it('壁纸移入回收站后重新上传同内容会恢复原记录', async () => {
+    const buffer = Buffer.concat([PNG, Buffer.from('wallpaper-reupload-same-hash')]);
+    const upload = await agent
+      .post('/api/wallpapers/upload')
+      .field('type', 'desktop')
+      .field('title', '重新上传壁纸')
+      .attach('file', buffer, 'reupload-wall.png');
+    expect(upload.status).toBe(201);
+    const id = upload.body.id as string;
+
+    await agent.delete(`/api/wallpapers/${id}`).expect(204);
+    expect(
+      (await agent.get('/api/wallpapers/trash')).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(true);
+
+    const again = await agent
+      .post('/api/wallpapers/upload')
+      .field('type', 'desktop')
+      .field('title', '重新上传壁纸 2')
+      .attach('file', buffer, 'reupload-wall-2.png');
+    expect(again.status).toBe(201);
+    expect(again.body.id).toBe(id);
+    expect(again.body.duplicate).toBe(true);
+    expect(again.body.title).toBe('重新上传壁纸 2');
+
+    expect(
+      (await agent.get('/api/wallpapers').query({ scope: 'mine' })).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(true);
+    expect(
+      (await agent.get('/api/wallpapers/trash')).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(false);
+
+    await agent.delete(`/api/wallpapers/${id}`).expect(204);
+    await agent
+      .post('/api/wallpapers/trash/purge')
+      .send({ ids: [id] })
+      .expect(200);
+  });
 });
 
 describe('音乐', () => {
@@ -771,6 +816,40 @@ describe('音乐', () => {
     expect(hidden.body).toEqual({ updated: 1, skipped: 0 });
 
     await peerAgent.get(`/api/music/tracks/${trackId}`).expect(404);
+  });
+
+  it('曲目移入回收站后重新上传同内容会恢复原记录', async () => {
+    const buffer = wavBuffer(4);
+    const upload = await agent
+      .post('/api/music/upload')
+      .attach('file', buffer, { filename: 'reupload-tone.wav', contentType: 'audio/wav' });
+    expect(upload.status).toBe(201);
+    const id = upload.body.id as string;
+
+    await agent.delete(`/api/music/tracks/${id}`).expect(204);
+    expect(
+      (await agent.get('/api/music/tracks').query({ scope: 'mine' })).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(false);
+
+    const again = await agent
+      .post('/api/music/upload')
+      .attach('file', buffer, { filename: 'reupload-tone-2.wav', contentType: 'audio/wav' });
+    expect(again.status).toBe(201);
+    expect(again.body.id).toBe(id);
+    expect(again.body.duplicate).toBe(true);
+    expect(
+      (await agent.get('/api/music/tracks').query({ scope: 'mine' })).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(true);
+
+    await agent.delete(`/api/music/tracks/${id}`).expect(204);
+    await agent
+      .post('/api/music/tracks/trash/purge')
+      .send({ ids: [id] })
+      .expect(200);
   });
 
   it('删除歌曲和歌单', async () => {

@@ -12,20 +12,20 @@ const sharp = createRequire(import.meta.url)('sharp') as unknown as (
 ) => import('sharp').Sharp;
 
 /**
- * 图床缩略图：480px WebP，按图片内容 key 缓存。
+ * 图床缩略图：320px WebP，按图片内容 key 缓存。
  */
 export async function imageHostThumbnail(source: string, key: string): Promise<string> {
   const dir = appPath('thumbnails', 'image-host');
   await mkdir(dir, { recursive: true });
-  const target = join(dir, `${key}.webp`);
+  const target = join(dir, `${key}-320.webp`);
 
   if (existsSync(target)) return target;
 
-  const temp = join(dir, `.${key}-${Date.now()}.tmp`);
+  const temp = join(dir, `.${key}-320-${Date.now()}.tmp`);
   try {
     await sharp(source, { limitInputPixels: 80_000_000 })
       .rotate()
-      .resize(480, 480, { fit: 'inside', withoutEnlargement: true })
+      .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 78 })
       .toFile(temp);
     await rename(temp, target);

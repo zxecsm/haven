@@ -53,6 +53,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import { avatarOriginal } from '@/utils/avatar';
+import { scrollListToTop } from '@/utils/scroll';
 import AdminLogs from './admin/AdminLogs.vue';
 import AdminOverview from './admin/AdminOverview.vue';
 import AdminPublicApi from './admin/AdminPublicApi.vue';
@@ -101,6 +102,7 @@ const sessionsBusy = ref(false);
 const sessionsPage = ref(1);
 const sessionsPageSize = ref(10);
 const selectedSessionIds = ref<Set<string>>(new Set());
+const rootRef = ref<HTMLElement | null>(null);
 
 const TABS: Array<{ key: Tab; label: string; icon: typeof IconUser }> = [
   { key: 'profile', label: '资料', icon: IconUser },
@@ -200,7 +202,7 @@ const notify = reactive({
     headers: '{}',
     body: '{\n  "title": "{{title}}",\n  "text": "{{text}}"\n}',
     contentType: 'application/json' as ForwardContentType,
-    kinds: ['chat', 'reminder'] as ForwardKind[],
+    kinds: ['chat', 'presence', 'reminder'] as ForwardKind[],
   },
   receive: {
     enabled: false,
@@ -276,7 +278,6 @@ const configForm = ref({
   shareMonthlyLimit: 100,
   logRetentionDays: 14,
   logMaxFileMb: 20,
-  libraryTrashDays: 7,
   forwardRetries: 1,
   customHead: '',
   customBody: '',
@@ -435,12 +436,14 @@ function toggleAllSessions(): void {
 function changeSessionPage(page: number): void {
   sessionsPage.value = Math.min(sessionPageCount.value, Math.max(1, page));
   selectedSessionIds.value = new Set();
+  scrollListToTop(rootRef.value);
 }
 
 function changeSessionPageSize(size: number): void {
   sessionsPageSize.value = size;
   sessionsPage.value = 1;
   selectedSessionIds.value = new Set();
+  scrollListToTop(rootRef.value);
 }
 
 function revokeSelectedSessions(): void {
@@ -661,7 +664,9 @@ function applyNotifySettings(settings: NotificationSettings): void {
   notify.forward.headers = JSON.stringify(settings.forward.headers, null, 2);
   notify.forward.body = settings.forward.body;
   notify.forward.contentType = settings.forward.contentType;
-  notify.forward.kinds = [...settings.forward.kinds];
+  notify.forward.kinds = settings.forward.kinds.length
+    ? [...settings.forward.kinds]
+    : ['chat', 'presence', 'reminder'];
   notify.receive.enabled = settings.receive.enabled;
   notify.receive.token = settings.receive.token;
 }
@@ -927,7 +932,6 @@ function applyAdminConfig(config: AdminConfig): void {
   configForm.value.shareMonthlyLimit = config.shares.monthlyLimit;
   configForm.value.logRetentionDays = config.logs.retentionDays;
   configForm.value.logMaxFileMb = config.logs.maxFileMb;
-  configForm.value.libraryTrashDays = config.libraryTrash.retentionDays;
   configForm.value.forwardRetries = config.notifications.forwardRetries;
   configForm.value.customHead = config.customHead;
   configForm.value.customBody = config.customBody;
@@ -958,7 +962,6 @@ async function saveAdminConfig(): Promise<void> {
           retentionDays: configForm.value.logRetentionDays,
           maxFileMb: configForm.value.logMaxFileMb,
         },
-        libraryTrash: { retentionDays: configForm.value.libraryTrashDays },
         notifications: { forwardRetries: configForm.value.forwardRetries },
         ...(isSuper.value
           ? {
@@ -1037,7 +1040,7 @@ function initial(name: string | undefined): string {
 </script>
 
 <template>
-  <div class="settings-app">
+  <div ref="rootRef" class="settings-app">
     <aside class="tabs">
       <button
         v-for="item in visibleTabs"
@@ -1409,7 +1412,7 @@ function initial(name: string | undefined): string {
             <NSwitch v-model:value="notify.forward.enabled" />
           </div>
           <p class="block-tip">
-            按下面勾选的通知类型转发到外部应用；勿扰通知不会转发，也不会转发到自己的收信接口。
+            按下面勾选的通知类型转发到外部应用；设置了勿扰的好友的聊天和上下线不会转发，也不会转发到自己的收信接口。
           </p>
 
           <div class="grid">
@@ -1661,10 +1664,6 @@ function initial(name: string | undefined): string {
               <label class="field"
                 ><span>日志单文件（MB）</span
                 ><NInputNumber v-model:value="configForm.logMaxFileMb" :min="1" :max="1024"
-              /></label>
-              <label class="field"
-                ><span>文件库临时目录保留（天）</span
-                ><NInputNumber v-model:value="configForm.libraryTrashDays" :min="1" :max="365"
               /></label>
               <label class="field"
                 ><span>外部转发失败重试次数</span

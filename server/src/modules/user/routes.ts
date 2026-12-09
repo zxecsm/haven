@@ -176,7 +176,6 @@ userRoutes.get('/avatar/:userId', async (req, res) => {
   const userId = z.string().refine(isUlid, '用户标识不正确').parse(req.params.userId);
   const query = z
     .object({
-      size: z.coerce.number().int().min(32).max(256).optional(),
       original: z.enum(['1', 'true']).optional(),
     })
     .parse(req.query);
@@ -190,11 +189,8 @@ userRoutes.get('/avatar/:userId', async (req, res) => {
     return;
   }
 
-  const requested = query.size ?? 256;
-  const size = requested <= 64 ? 64 : requested <= 128 ? 128 : 256;
-
   try {
-    const thumb = await avatarService.thumbnail(userId, size);
+    const thumb = await avatarService.thumbnail(userId);
     res.setHeader('Cache-Control', 'private, max-age=86400');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.type('image/webp');

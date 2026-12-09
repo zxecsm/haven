@@ -9,6 +9,7 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SearchInput from '@/components/SearchInput.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import type { AdminLogEntry, AdminLogStats } from '@/types/api';
 
 const message = useMessage();
@@ -170,6 +171,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="logs-admin" :class="{ compact }">
+    <TopProgress :active="(loading || loadingOlder) && entries.length > 0" />
     <div class="stats">
       <div>
         <span>日志文件</span>
@@ -264,6 +266,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .logs-admin {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;

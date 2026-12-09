@@ -14,9 +14,11 @@ import { filesApi } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useAuthStore } from '@/stores/auth';
+import { useWindowStore } from '@/stores/window';
 import type { FileEntry } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { isPlayableVideo } from '@/utils/media';
 import DirectoryTree from './DirectoryTree.vue';
 import FileBrowser from './FileBrowser.vue';
 import FileEditor from './FileEditor.vue';
@@ -46,6 +48,8 @@ interface FileTab extends BaseTab {
   mtime: number;
   dirty: boolean;
   saving: boolean;
+  /** 从目录打开时记住目录标签，关闭文件后原样恢复前进/后退历史 */
+  returnTab?: DirTab;
 }
 
 interface TrashTab extends BaseTab {
@@ -57,11 +61,13 @@ type Tab = DirTab | FileTab | TrashTab;
 const message = useMessage();
 const dialog = useSafeDialog();
 const auth = useAuthStore();
+const windows = useWindowStore();
 
 const tabs = ref<Tab[]>([]);
 const activeId = ref<string | null>(null);
 const treeRefresh = ref(0);
 const clipboard = ref<{ mode: 'copy' | 'cut'; paths: string[] } | null>(null);
+const scrollRestoreToken = ref(0);
 
 const root = ref<HTMLElement>();
 const tabsRef = ref<HTMLElement>();
@@ -246,6 +252,7 @@ function moveHistory(delta: number): void {
     title: dirTitle(path),
     historyIndex: next,
   });
+  scrollRestoreToken.value += 1;
   void filesApi.recordHistory(path).catch(() => undefined);
 }
 
@@ -262,7 +269,24 @@ function goUp(): void {
   if (tab?.kind === 'dir') openDir(parentOf(tab.path));
 }
 
+function openVideoWindow(entry: FileEntry): void {
+  windows.open('video', {
+    title: entry.name,
+    key: entry.path,
+    singleton: true,
+    props: {
+      src: filesApi.rawUrl(entry.path),
+      downloadUrl: filesApi.downloadUrl(entry.path),
+      title: entry.name,
+    },
+  });
+}
+
 async function openFile(entry: FileEntry): Promise<void> {
+  if (isPlayableVideo(entry.name)) {
+    openVideoWindow(entry);
+    return;
+  }
   const current = activeTab.value;
   if (current?.kind === 'file' && current.dirty) {
     dialog.warning({
@@ -278,7 +302,11 @@ async function openFile(entry: FileEntry): Promise<void> {
 }
 
 async function doOpenFile(entry: FileEntry): Promise<void> {
-  const id = activeTab.value?.id ?? nextTabId();
+  const current = activeTab.value;
+  const id = current?.id ?? nextTabId();
+  const sourceTab =
+    current?.kind === 'dir' ? current : current?.kind === 'file' ? current.returnTab : undefined;
+  const returnTab = sourceTab ? { ...sourceTab, history: [...sourceTab.history] } : undefined;
 
   const base: Omit<FileTab, 'content' | 'isText' | 'mtime' | 'size'> = {
     id,
@@ -289,6 +317,7 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
     mime: entry.mime,
     dirty: false,
     saving: false,
+    returnTab,
   };
 
   if (!entry.isText) {
@@ -361,6 +390,13 @@ function removeTab(id: string): void {
   const index = tabs.value.findIndex((tab) => tab.id === id);
   if (index < 0) return;
 
+  const tab = tabs.value[index];
+  if (tab?.kind === 'file' && tab.returnTab) {
+    replaceTab(id, { ...tab.returnTab, id });
+    activeId.value = id;
+    return;
+  }
+
   tabs.value.splice(index, 1);
   if (activeId.value !== id) return;
 
@@ -384,6 +420,12 @@ function closeTab(id: string): void {
   }
 
   removeTab(id);
+}
+
+/** 文件编辑器关闭时已经保存草稿，直接恢复来源目录标签 */
+function closeFileTab(): void {
+  const tab = activeTab.value;
+  if (tab?.kind === 'file') removeTab(tab.id);
 }
 
 function batchClose(predicate: (tab: Tab, index: number) => boolean, label: string): void {
@@ -602,6 +644,7 @@ onBeforeUnmount(() => {
           :clipboard="clipboard"
           :can-go-back="canGoBack"
           :can-go-forward="canGoForward"
+          :scroll-restore-token="scrollRestoreToken"
           @open-dir="openDir"
           @open-file="openFile"
           @set-clipboard="clipboard = $event"
@@ -628,7 +671,7 @@ onBeforeUnmount(() => {
           "
           @update="onEditorUpdate"
           @save="saveActive"
-          @close="openDir(parentOf(activeTab.path))"
+          @close="closeFileTab"
         />
 
         <FilePreview
@@ -638,7 +681,7 @@ onBeforeUnmount(() => {
           :title="activeTab.title"
           :ext="activeTab.ext"
           :mime="activeTab.mime"
-          @close="openDir(parentOf(activeTab.path))"
+          @close="closeFileTab"
         />
 
         <TrashView v-else-if="activeTab?.kind === 'trash'" @refresh-tree="treeRefresh += 1" />

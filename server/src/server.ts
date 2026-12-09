@@ -9,7 +9,6 @@ import { closeDatabase } from './db/client.js';
 import { cleanupLogs } from './modules/admin/logs.service.js';
 import { startMetricsSampler, stopMetricsSampler } from './modules/admin/metrics.js';
 import { startResourceSampler, stopResourceSampler } from './modules/admin/resources.js';
-import { cleanupLibraryTrash } from './modules/library/service.js';
 import { cleanupAllStaleUploads } from './modules/uploads/service.js';
 import { initPresenceNotifications } from './modules/presence/service.js';
 import { initReminderScheduler, stopReminderScheduler } from './modules/reminders/scheduler.js';
@@ -68,19 +67,6 @@ const logCleanup = setInterval(
   24 * 60 * 60 * 1000,
 );
 logCleanup.unref();
-
-void cleanupLibraryTrash().catch((error) => {
-  logger.warn({ err: error }, '清理文件库临时目录失败');
-});
-const libraryTrashCleanup = setInterval(
-  () => {
-    void cleanupLibraryTrash().catch((error) => {
-      logger.warn({ err: error }, '清理文件库临时目录失败');
-    });
-  },
-  24 * 60 * 60 * 1000,
-);
-libraryTrashCleanup.unref();
 
 /** 删除上月及更早的已撤销分享，避免 share 表无限增长 */
 function cleanupRevokedShareRows(): void {

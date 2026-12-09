@@ -217,7 +217,7 @@ publicShareRoutes.get('/:token/owner/avatar', async (req, res) => {
     throw new AppError('SHARE_PASSWORD', '需要访问密码', 401, '请输入分享密码');
   }
 
-  const thumb = await avatarService.thumbnail(row.user_id, 128);
+  const thumb = await avatarService.thumbnail(row.user_id);
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Robots-Tag', 'noindex');
@@ -278,6 +278,7 @@ publicShareRoutes.post('/:token/save', requireAuth, shareUnlockLimiter, async (r
       name: z.string().trim().max(100).optional(),
       bookmarkId: idString.optional(),
       trackId: idString.optional(),
+      playlistId: idString.optional(),
       entryPath: z.string().max(2048).optional(),
       destPath: z.string().max(2048).optional(),
     })
@@ -382,7 +383,7 @@ publicShareRoutes.get('/:token/cover/:trackId', async (req, res) => {
   const unlocked = isUnlocked(req, token, row.password_hash);
 
   if (size) {
-    const file = await shareService.publicCoverThumbnail(token, trackId, size, unlocked);
+    const file = await shareService.publicCoverThumbnail(token, trackId, unlocked);
     res.setHeader('Cache-Control', 'private, max-age=86400');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.type('image/webp');

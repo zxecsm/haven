@@ -25,9 +25,11 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import type { SshRemoteItem } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
+import { scrollListToTop } from '@/utils/scroll';
 import { useUploadStore } from '@/uploads/queue';
 import { fileIcon } from '../files/icons';
 import SshFileEditor from './SshFileEditor.vue';
@@ -102,6 +104,7 @@ const allPageSelected = computed(
 
 watch([path, query, sortKey, sortDesc, pageSize], () => {
   page.value = 1;
+  scrollListToTop(listRef.value);
 });
 
 watch(totalPages, (total) => {
@@ -112,6 +115,16 @@ watch([page, pageSize, query, sortKey, sortDesc], () => {
   selected.value = new Set();
   selectionAnchor.value = null;
 });
+
+function changePage(next: number): void {
+  page.value = next;
+  scrollListToTop(listRef.value);
+}
+
+function changePageSize(next: number): void {
+  pageSize.value = next;
+  scrollListToTop(listRef.value);
+}
 
 const breadcrumbs = computed(() => {
   if (path.value === '/') return [{ name: '/', path: '/' }];
@@ -127,6 +140,7 @@ const breadcrumbs = computed(() => {
 
 const HIDDEN_CRUMB = '__hidden_crumb__';
 const crumbsRef = ref<HTMLElement>();
+const listRef = ref<HTMLElement>();
 const { width: crumbsWidth } = useElementSize(crumbsRef);
 const crumbBudget = computed(() => {
   const width = crumbsWidth.value;
@@ -731,6 +745,7 @@ async function copyPath(): Promise<void> {
         </SelectionBar>
 
         <div class="fm-list-wrap" @dragover.prevent @drop.prevent="onDrop">
+          <TopProgress :active="loading && items.length > 0" />
           <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="8" />
           <p v-else-if="error" class="fm-hint error">{{ error }}</p>
           <CatEmpty
@@ -746,7 +761,7 @@ async function copyPath(): Promise<void> {
             hint="换个关键词试试"
           />
 
-          <div v-else class="fm-list">
+          <div v-else ref="listRef" class="fm-list">
             <table class="list">
               <thead>
                 <tr>
@@ -867,8 +882,8 @@ async function copyPath(): Promise<void> {
             :page-size="pageSize"
             :total="totalCount"
             unit="项"
-            @update:page="page = $event"
-            @update:page-size="pageSize = $event"
+            @update:page="changePage"
+            @update:page-size="changePageSize"
           />
         </div>
 
@@ -1170,6 +1185,7 @@ async function copyPath(): Promise<void> {
 }
 
 .fm-list-wrap {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

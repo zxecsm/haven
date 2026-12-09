@@ -21,8 +21,8 @@ import {
   type MetricSample,
   type RequestSnapshot,
 } from './metrics.js';
-import { logStats } from './logs.service.js';
 import { resourceSnapshot } from './resources.js';
+import { logStats } from './logs.service.js';
 
 export interface Overview {
   generatedAt: number;
@@ -41,35 +41,28 @@ export interface Overview {
     startedAt: number;
     dataDir: string;
   };
-  cpu: {
-    model: string;
-    cores: number;
-    usage: number;
-    load: number[];
+  process: {
+    cpu: number;
+    rss: number;
+    heapUsed: number;
+    heapTotal: number;
+    external: number;
+    arrayBuffers: number;
   };
-  memory: {
-    total: number;
-    free: number;
-    used: number;
-    usage: number;
-    swapTotal: number;
-    swapUsed: number;
-    swapFree: number;
-    swapUsage: number;
-    process: {
-      rss: number;
-      heapUsed: number;
-      heapTotal: number;
-      external: number;
-      arrayBuffers: number;
+  host: {
+    cpu: { model: string; cores: number; usage: number; load: number[] };
+    memory: {
+      total: number;
+      free: number;
+      used: number;
+      usage: number;
+      swapTotal: number;
+      swapUsed: number;
+      swapFree: number;
+      swapUsage: number;
     };
   };
   disk: { path: string; total: number; free: number; used: number; usage: number } | null;
-  network: {
-    rxSec: number;
-    txSec: number;
-    interfaces: Array<{ iface: string; rxSec: number; txSec: number }>;
-  };
   database: {
     fileSize: number;
     walSize: number;
@@ -202,16 +195,19 @@ async function collect(): Promise<Overview> {
     diskUsage(),
   ]);
 
-  const cpuList = cpus();
+  const processMemory = process.memoryUsage();
+  const series = metricSeries();
+  const latest = series[series.length - 1];
+  const processCpu = latest?.cpu ?? 0;
+  const processRss = latest?.memory ?? processMemory.rss;
   const resources = resourceSnapshot();
+  const cpuList = cpus();
   const totalMem = resources?.totalMem ?? totalmem();
-  const available = resources?.availableMem ?? freemem();
-  const usedMem = Math.max(0, totalMem - available);
+  const availableMem = resources?.availableMem ?? freemem();
+  const usedMem = Math.max(0, totalMem - availableMem);
   const swapTotal = resources?.swapTotal ?? 0;
   const swapFree = resources?.swapFree ?? 0;
   const swapUsed = Math.max(0, swapTotal - swapFree);
-  const processMemory = process.memoryUsage();
-  const interfaces = resources?.interfaces ?? [];
 
   const pageCount = stmt<[], { page_count: number }>('PRAGMA page_count').get()?.page_count ?? 0;
   const pageSize = stmt<[], { page_size: number }>('PRAGMA page_size').get()?.page_size ?? 0;
@@ -239,35 +235,33 @@ async function collect(): Promise<Overview> {
       startedAt: Date.now() - Math.round(process.uptime() * 1000),
       dataDir: env.dataDir,
     },
-    cpu: {
-      model: cpuList[0]?.model?.trim() || 'CPU',
-      cores: cpuList.length,
-      usage: resources?.cpuUsage ?? 0,
-      load: loadavg(),
+    process: {
+      cpu: processCpu,
+      rss: processRss,
+      heapUsed: processMemory.heapUsed,
+      heapTotal: processMemory.heapTotal,
+      external: processMemory.external,
+      arrayBuffers: processMemory.arrayBuffers,
     },
-    memory: {
-      total: totalMem,
-      free: available,
-      used: usedMem,
-      usage: totalMem > 0 ? usedMem / totalMem : 0,
-      swapTotal,
-      swapUsed,
-      swapFree,
-      swapUsage: swapTotal > 0 ? swapUsed / swapTotal : 0,
-      process: {
-        rss: processMemory.rss,
-        heapUsed: processMemory.heapUsed,
-        heapTotal: processMemory.heapTotal,
-        external: processMemory.external,
-        arrayBuffers: processMemory.arrayBuffers,
+    host: {
+      cpu: {
+        model: cpuList[0]?.model?.trim() || 'CPU',
+        cores: cpuList.length,
+        usage: resources?.cpuUsage ?? 0,
+        load: loadavg(),
+      },
+      memory: {
+        total: totalMem,
+        free: availableMem,
+        used: usedMem,
+        usage: totalMem > 0 ? usedMem / totalMem : 0,
+        swapTotal,
+        swapFree,
+        swapUsed,
+        swapUsage: swapTotal > 0 ? swapUsed / swapTotal : 0,
       },
     },
     disk,
-    network: {
-      rxSec: interfaces.reduce((sum, item) => sum + item.rxSec, 0),
-      txSec: interfaces.reduce((sum, item) => sum + item.txSec, 0),
-      interfaces,
-    },
     database: {
       fileSize: dbSize,
       walSize,
@@ -277,7 +271,7 @@ async function collect(): Promise<Overview> {
     },
     app,
     requests: requestSnapshot(),
-    series: metricSeries(),
+    series,
     logs: logStats(),
   };
 }

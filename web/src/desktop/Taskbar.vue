@@ -378,7 +378,7 @@ function onTaskClick(id: string): void {
       >
         <img
           v-if="auth.user?.avatar"
-          :src="avatarThumb(auth.user.avatar, 64)"
+          :src="avatarThumb(auth.user.avatar)"
           alt=""
           loading="lazy"
           decoding="async"

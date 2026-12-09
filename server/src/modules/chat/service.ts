@@ -13,6 +13,7 @@ import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid, ulid } from '../../utils/id.js';
+import { normalizeImageMime } from '../../utils/imageMeta.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { notificationService } from '../notifications/service.js';
@@ -92,7 +93,7 @@ export function attachmentSpec(
   mime: string,
   originalName: string,
 ): ChatAttachmentSpec {
-  const type = mime.split(';')[0]?.trim().toLowerCase() ?? '';
+  const type = normalizeImageMime(mime);
   let ext = '';
 
   if (kind === 'image') {

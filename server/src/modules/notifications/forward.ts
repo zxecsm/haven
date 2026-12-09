@@ -30,6 +30,7 @@ export const FORWARD_KINDS: ForwardKind[] = [
 ];
 export const DEFAULT_FORWARD_KINDS: ForwardKind[] = [
   'chat',
+  'presence',
   'reminder',
   'friend',
   'task',
@@ -208,7 +209,7 @@ export function forwardConfigFromUser(row: UserRow): ForwardConfig {
     headers: parseForwardHeaders(row.forward_headers),
     body: row.forward_body,
     contentType: asContentType(row.forward_content_type),
-    kinds: kinds.length > 0 ? kinds : DEFAULT_FORWARD_KINDS,
+    kinds: row.forward_kinds.trim() ? kinds : DEFAULT_FORWARD_KINDS,
   };
 }
 

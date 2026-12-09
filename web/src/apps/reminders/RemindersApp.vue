@@ -9,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -1092,6 +1093,7 @@ onBeforeUnmount(() => {
     </SelectionBar>
 
     <div ref="scrollRef" class="content" @scroll.passive="onScroll">
+      <TopProgress :active="activeList.loading && activeList.items.length > 0" />
       <ListSkeleton
         v-if="activeList.loading && !activeList.items.length"
         variant="list"
@@ -1233,6 +1235,7 @@ onBeforeUnmount(() => {
 }
 
 .content {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: 0.75rem;

@@ -41,6 +41,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useAuthStore } from '@/stores/auth';
+import { useWindowStore } from '@/stores/window';
 import { useChatIntentStore } from '@/stores/chatIntent';
 import { useNotificationStore } from '@/stores/notifications';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -49,6 +50,7 @@ import { useUploadStore } from '@/uploads/queue';
 import { avatarOriginal, avatarThumb } from '@/utils/avatar';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { isPlayableVideo } from '@/utils/media';
 import FriendsDialog from './FriendsDialog.vue';
 import RemarkDialog from './RemarkDialog.vue';
 
@@ -59,6 +61,7 @@ const chatIntent = useChatIntentStore();
 const notifications = useNotificationStore();
 const realtime = useRealtimeStore();
 const uploads = useUploadStore();
+const windows = useWindowStore();
 
 const me = computed(() => auth.user?.id ?? '');
 const selfStealth = computed(() => auth.user?.stealth ?? false);
@@ -1394,6 +1397,29 @@ function onMessageContentClick(msg: ChatMessage, event: MouseEvent, action: () =
   action();
 }
 
+function openVideoMessage(msg: ChatMessage): void {
+  const src = chatFileUrl(msg);
+  windows.open('video', {
+    title: msg.name || '视频',
+    key: msg.fileUrl || msg.id,
+    singleton: true,
+    props: {
+      src,
+      downloadUrl: src,
+      title: msg.name || '视频',
+    },
+  });
+}
+
+function onFileMessageClick(msg: ChatMessage, event: MouseEvent): void {
+  if (!isPlayableVideo(msg.name)) {
+    onMessageContentClick(msg, event, () => undefined);
+    return;
+  }
+  event.preventDefault();
+  onMessageContentClick(msg, event, () => openVideoMessage(msg));
+}
+
 const visibleMessagePool = computed(() =>
   searchMode.value ? searchResults.value : messages.value,
 );
@@ -2608,9 +2634,10 @@ onBeforeUnmount(() => {
                     class="file"
                     :href="chatFileUrl(msg)"
                     :download="msg.name"
-                    @click.stop="onMessageContentClick(msg, $event, () => {})"
+                    @click.stop="onFileMessageClick(msg, $event)"
                   >
-                    <IconFile class="file-icon" />
+                    <IconPlay v-if="isPlayableVideo(msg.name)" class="file-icon" />
+                    <IconFile v-else class="file-icon" />
                     <span class="file-name">{{ msg.name || '文件' }}</span>
                     <span v-if="msg.size" class="file-size">{{ formatSize(msg.size) }}</span>
                     <IconDownload class="file-download" />

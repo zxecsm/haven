@@ -6,9 +6,11 @@ import IconImage from '~icons/lucide/image';
 import IconLock from '~icons/lucide/lock';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconRefresh from '~icons/lucide/refresh-cw';
+import IconTrash2 from '~icons/lucide/trash-2';
 import IconUpload from '~icons/lucide/upload';
 import {
   NButton,
+  NCheckbox,
   NDropdown,
   NForm,
   NInput,
@@ -37,7 +39,7 @@ import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem } from '@/components/ui/trash';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
-import { useWallpaperStore } from '@/stores/wallpaper';
+import { useWallpaperStore, type WallpaperHistoryEntry } from '@/stores/wallpaper';
 import type { Wallpaper, WallpaperVisibility } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
@@ -54,7 +56,7 @@ const uploads = useUploadStore();
 
 const items = ref<Wallpaper[]>([]);
 const type = useStorage<WallpaperType>('haven:wallpapers:type', 'desktop');
-const scope = useStorage<WallpaperScope>('haven:wallpapers:scope', 'mine');
+const scope = useStorage<WallpaperScope | 'history'>('haven:wallpapers:scope', 'mine');
 const page = ref(1);
 const pageSize = useStorage<number>('haven:wallpapers:pageSize', 60);
 const total = ref(0);
@@ -75,6 +77,79 @@ const uploadVisibility = useStorage<WallpaperVisibility>(
   'haven:wallpapers:uploadVisibility',
   'private',
 );
+const historyEntries = computed(() => {
+  const id = auth.user?.id;
+  return id ? wallpaperStore.recent(id) : [];
+});
+
+function historyTime(ms: number): string {
+  return new Date(ms).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function historyKey(entry: WallpaperHistoryEntry): string {
+  return `${entry.wallpaper.id}-${entry.appliedAt}`;
+}
+
+function historyThumbSrc(entry: WallpaperHistoryEntry): string {
+  const id = entry.wallpaper.id;
+  if (id) return `/api/wallpapers/thumb/${id}?v=3`;
+  return entry.wallpaper.thumbUrl || entry.wallpaper.url;
+}
+
+function historyOriginalSrc(entry: WallpaperHistoryEntry): string {
+  const id = entry.wallpaper.id;
+  if (id) return `/api/wallpapers/file/${id}`;
+  return entry.wallpaper.url;
+}
+
+const failedHistory = ref<Set<string>>(new Set());
+function onHistoryImageError(event: Event, entry: WallpaperHistoryEntry): void {
+  const img = event.target as HTMLImageElement;
+  if (img.dataset.fallback !== '1') {
+    img.dataset.fallback = '1';
+    img.src = historyOriginalSrc(entry);
+    return;
+  }
+  const next = new Set(failedHistory.value);
+  next.add(historyKey(entry));
+  failedHistory.value = next;
+}
+
+const historyRemoveOpen = ref(false);
+const historyRemoveTarget = ref<WallpaperHistoryEntry | null>(null);
+const historyRemoveWallpaper = ref(false);
+const historyRemoving = ref(false);
+
+function openHistoryRemove(entry: WallpaperHistoryEntry): void {
+  historyRemoveTarget.value = entry;
+  historyRemoveWallpaper.value = false;
+  historyRemoveOpen.value = true;
+}
+
+async function confirmHistoryRemove(): Promise<void> {
+  const entry = historyRemoveTarget.value;
+  if (!entry || !userId.value) return;
+  const alsoRemove = historyRemoveWallpaper.value && canDelete(entry.wallpaper);
+  historyRemoving.value = true;
+  try {
+    if (alsoRemove) {
+      await wallpapersApi.remove(entry.wallpaper.id);
+      wallpaperStore.clearItem(userId.value, entry.wallpaper.id);
+    }
+    wallpaperStore.removeHistory(userId.value, entry);
+    historyRemoveOpen.value = false;
+    message.success(alsoRemove ? '已删除历史，壁纸移入回收站' : '已删除历史记录');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    historyRemoving.value = false;
+  }
+}
 const loading = ref(false);
 const uploadBusy = ref(false);
 const fileInput = ref<HTMLInputElement>();
@@ -105,12 +180,13 @@ const appliedId = computed(() =>
 );
 
 const scopeOptions = computed(() => {
-  const options: Array<{ value: WallpaperScope; label: string }> = [
-    { value: 'mine', label: '我的壁纸' },
-    { value: 'public', label: '公开壁纸' },
-    { value: 'favorites', label: '我的收藏' },
+  const options: Array<{ value: WallpaperScope | 'history'; label: string }> = [
+    { value: 'mine', label: '我的' },
+    { value: 'public', label: '公开' },
+    { value: 'favorites', label: '收藏' },
   ];
-  if (isSuperadmin.value) options.push({ value: 'all', label: '全部壁纸' });
+  if (isSuperadmin.value) options.push({ value: 'all', label: '全部' });
+  options.push({ value: 'history', label: '历史' });
   return options;
 });
 
@@ -125,6 +201,7 @@ const visibilityOptions = [
 
 const typeLabel = computed(() => (type.value === 'desktop' ? '桌面' : '手机'));
 const emptyText = computed(() => {
+  if (scope.value === 'history') return '还没有切换记录';
   if (scope.value === 'public') return '还没有公开壁纸';
   if (scope.value === 'favorites') return '还没有收藏壁纸';
   if (scope.value === 'all') return '暂时没有壁纸';
@@ -314,6 +391,10 @@ async function scrollContentTop(): Promise<void> {
 }
 
 async function load(): Promise<void> {
+  if (scope.value === 'history') {
+    loading.value = false;
+    return;
+  }
   if (scope.value === 'all' && !isSuperadmin.value) scope.value = 'mine';
   loading.value = true;
   try {
@@ -762,8 +843,64 @@ function onCoverLoad(id: string): void {
       </button>
     </div>
 
+    <div v-if="scope === 'history'" ref="contentRef" class="content history-view">
+      <div class="history-head">
+        <span>最近切换的壁纸，最多保留 100 条</span>
+        <NButton
+          v-if="historyEntries.length > 0 && userId"
+          size="tiny"
+          quaternary
+          @click="wallpaperStore.clearHistory(userId)"
+        >
+          清空历史
+        </NButton>
+      </div>
+      <CatEmpty
+        v-if="historyEntries.length === 0"
+        text="还没有切换记录"
+        hint="应用过的壁纸会按时间出现在这里"
+      />
+      <div v-else class="history-list">
+        <article
+          v-for="entry in historyEntries"
+          :key="`${entry.wallpaper.id}-${entry.appliedAt}`"
+          class="history-row"
+          :class="{ applied: appliedId === entry.wallpaper.id }"
+        >
+          <span class="history-thumb">
+            <img
+              v-if="!failedHistory.has(historyKey(entry))"
+              :src="historyThumbSrc(entry)"
+              alt=""
+              @error="onHistoryImageError($event, entry)"
+            />
+            <IconImage v-else />
+          </span>
+          <div class="history-main">
+            <strong :title="entry.wallpaper.title">{{ entry.wallpaper.title }}</strong>
+            <span>
+              {{ entry.wallpaper.type === 'desktop' ? '桌面' : '手机' }} ·
+              {{ historyTime(entry.appliedAt) }}
+            </span>
+          </div>
+          <span v-if="appliedId === entry.wallpaper.id" class="history-current">当前</span>
+          <NButton size="tiny" @click="apply(entry.wallpaper)">使用</NButton>
+          <NButton
+            quaternary
+            size="tiny"
+            class="history-delete h-icon-btn"
+            title="删除历史记录"
+            aria-label="删除历史记录"
+            @click="openHistoryRemove(entry)"
+          >
+            <template #icon><IconTrash2 /></template>
+          </NButton>
+        </article>
+      </div>
+    </div>
+
     <SelectionBar
-      v-if="selectedCount > 0"
+      v-if="scope !== 'history' && selectedCount > 0"
       :count="selectedCount"
       unit="张"
       :all-selected="allSelected"
@@ -788,7 +925,7 @@ function onCoverLoad(id: string): void {
       </NButton>
     </SelectionBar>
 
-    <div ref="contentRef" class="content">
+    <div v-if="scope !== 'history'" ref="contentRef" class="content">
       <ListSkeleton v-if="initialLoading" variant="grid" :count="8" />
 
       <div v-else-if="items.length === 0" class="empty">
@@ -926,6 +1063,27 @@ function onCoverLoad(id: string): void {
       </template>
     </FormDialog>
 
+    <FormDialog v-model:show="historyRemoveOpen" title="删除历史记录" width="sm">
+      <div class="history-remove">
+        <p>确定删除「{{ historyRemoveTarget?.wallpaper.title }}」这条切换记录吗？</p>
+        <label
+          v-if="historyRemoveTarget && canDelete(historyRemoveTarget.wallpaper)"
+          class="history-remove-option"
+        >
+          <NCheckbox v-model:checked="historyRemoveWallpaper" />
+          <span>同时删除壁纸（移入回收站）</span>
+        </label>
+      </div>
+      <template #footer>
+        <FormActions
+          submit-text="删除"
+          :loading="historyRemoving"
+          @cancel="historyRemoveOpen = false"
+          @submit="confirmHistoryRemove"
+        />
+      </template>
+    </FormDialog>
+
     <TrashDialog
       v-model:show="trashOpen"
       title="壁纸回收站"
@@ -983,6 +1141,122 @@ function onCoverLoad(id: string): void {
 
 .batch-host {
   margin: 0.5rem 0.75rem 0;
+}
+
+.history-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.history-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.history-row {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  padding: 0.375rem 0.5rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.history-row.applied {
+  border-color: var(--h-primary);
+  background: var(--h-primary-soft);
+}
+
+.history-thumb {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 4.5rem;
+  height: 2.75rem;
+  overflow: hidden;
+  color: var(--h-text-dim);
+  background: var(--h-surface);
+  border-radius: 0.375rem;
+}
+
+.history-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.history-delete {
+  flex-shrink: 0;
+  color: var(--h-text-dim);
+}
+
+.history-delete:hover {
+  color: var(--h-danger);
+}
+
+.history-remove {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.history-remove p {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--h-text);
+}
+
+.history-remove-option {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+}
+
+.history-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.1875rem;
+  min-width: 0;
+}
+
+.history-main strong {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  color: var(--h-text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-main span {
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.history-current {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  color: var(--h-on-primary);
+  background: var(--h-primary);
+  border-radius: 999rem;
 }
 
 .tabs button,
@@ -1195,7 +1469,7 @@ function onCoverLoad(id: string): void {
   box-shadow: 0 0 0 1px var(--h-primary-border);
 }
 
-img {
+.card img {
   width: 100%;
   aspect-ratio: 16 / 10;
   object-fit: cover;
@@ -1209,14 +1483,14 @@ img {
     transform 0.42s ease;
 }
 
-img.loaded {
+.card img.loaded {
   background: var(--h-surface);
   opacity: 1;
   transform: scale(1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  img {
+  .card img {
     transition: none;
   }
 }

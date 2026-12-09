@@ -76,22 +76,6 @@ function libraryTrashRoot(): string {
   return appPath('library_trash');
 }
 
-/** 删除超过保留天数的文件库清理临时目录 */
-export async function cleanupLibraryTrash(): Promise<number> {
-  const cutoff = Date.now() - getConfig().libraryTrash.retentionDays * 24 * 60 * 60 * 1000;
-  let removed = 0;
-  const entries = await readdir(libraryTrashRoot(), { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const abs = join(libraryTrashRoot(), entry.name);
-    const info = await stat(abs).catch(() => null);
-    if (!info || info.mtimeMs >= cutoff) continue;
-    await rm(abs, { recursive: true, force: true }).catch(() => undefined);
-    removed += 1;
-  }
-  return removed;
-}
-
 export interface LibraryTrashCleanupResult {
   removedDirs: number;
   removedFiles: number;

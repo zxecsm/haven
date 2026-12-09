@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import { css } from '@codemirror/lang-css';
-import { html } from '@codemirror/lang-html';
-import { javascript } from '@codemirror/lang-javascript';
-import { json } from '@codemirror/lang-json';
-import { markdown } from '@codemirror/lang-markdown';
-import { python } from '@codemirror/lang-python';
-import { sql } from '@codemirror/lang-sql';
-import { xml } from '@codemirror/lang-xml';
 import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state';
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
 import { search } from '@codemirror/search';
 import { EditorView, keymap } from '@codemirror/view';
-import { indentWithTab, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import {
+  indentWithTab,
+  redo,
+  redoDepth,
+  toggleComment,
+  undo,
+  undoDepth,
+} from '@codemirror/commands';
 import { tags as hlTags } from '@lezer/highlight';
 import IconHistory from '~icons/lucide/history';
 import IconMinus from '~icons/lucide/minus';
@@ -34,6 +33,8 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import { useSettingsStore } from '@/stores/settings';
 import type { FileRevision, FileRevisionDetail } from '@/types/api';
 import { applySearchQuery, countSearchMatches, selectSearchMatch } from '@/utils/editorSearch';
+import { editorAutocomplete } from '@/utils/editorCompletion';
+import { editorLanguage } from '@/utils/editorLanguage';
 import DiffView from '@/components/DiffView.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 
@@ -297,43 +298,7 @@ function settingsExtension(): Extension {
   ];
 }
 
-const languageExtension = computed<Extension>(() => {
-  const ext = props.ext.toLowerCase();
-  switch (ext) {
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-    case 'jsx':
-      return javascript({ jsx: true });
-    case 'ts':
-    case 'tsx':
-      return javascript({ typescript: true, jsx: ext === 'tsx' });
-    case 'json':
-    case 'jsonc':
-      return json();
-    case 'md':
-    case 'markdown':
-      return markdown();
-    case 'html':
-    case 'htm':
-    case 'vue':
-    case 'svelte':
-      return html();
-    case 'css':
-    case 'scss':
-    case 'less':
-      return css();
-    case 'py':
-      return python();
-    case 'sql':
-      return sql();
-    case 'xml':
-    case 'svg':
-      return xml();
-    default:
-      return [];
-  }
-});
+const languageExtension = computed<Extension>(() => editorLanguage(props.ext));
 
 const theme = EditorView.theme({
   '&': {
@@ -394,12 +359,18 @@ function createView(): void {
       extensions: [
         basicSetup,
         keymap.of([indentWithTab]),
-        Prec.high(keymap.of([{ key: 'Mod-f', run: () => openSearch() }])),
+        Prec.high(
+          keymap.of([
+            { key: 'Mod-f', run: () => openSearch() },
+            { key: 'Mod-/', run: toggleComment },
+          ]),
+        ),
         search(),
         theme,
         syntaxCompartment.of(syntaxExtension()),
         settingsCompartment.of(settingsExtension()),
         language.of(languageExtension.value),
+        editorAutocomplete,
         EditorView.updateListener.of((update) => {
           refreshHistoryState();
           if (searchOpen.value) refreshSearchCounts();
