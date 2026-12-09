@@ -180,7 +180,13 @@ async function collect(
       throwIfAborted(context.signal);
       if (item.name.startsWith('.') || SYSTEM_DIRS.has(item.name)) continue;
 
-      const child = await describeChild(userId, dir, item.name);
+      let child: Awaited<ReturnType<typeof describeChild>> = null;
+      try {
+        child = await describeChild(userId, dir, item.name);
+      } catch {
+        // 单个无法解析的条目只跳过，不能让整个扫描中断
+        continue;
+      }
       if (!child || child.external || !child.stat || child.stat.isSymbolicLink()) continue;
 
       if (child.stat.isDirectory()) {

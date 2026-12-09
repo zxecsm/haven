@@ -7,7 +7,7 @@
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
-import { baseName, normalizeRel, resolveExisting } from './paths.js';
+import { baseName, normalizeRelRead, resolveExisting } from './paths.js';
 
 const FAVORITE_LIMIT = 200;
 export const HISTORY_LIMIT = 100;
@@ -85,7 +85,7 @@ export const fileExtrasService = {
   },
 
   draft(userId: string, rel: string) {
-    const path = normalizeRel(rel);
+    const path = normalizeRelRead(rel);
     const row = fileDraftRepo.find(userId, path);
     return row ? { content: row.content, size: row.size, updatedAt: row.updated_at } : null;
   },
@@ -100,11 +100,11 @@ export const fileExtrasService = {
   },
 
   removeDraft(userId: string, rel: string): void {
-    fileDraftRepo.remove(userId, normalizeRel(rel));
+    fileDraftRepo.remove(userId, normalizeRelRead(rel));
   },
 
   revisions(userId: string, rel: string) {
-    const path = normalizeRel(rel);
+    const path = normalizeRelRead(rel);
     return fileRevisionRepo.list(userId, path).map((row) => ({
       id: row.id,
       name: row.name,

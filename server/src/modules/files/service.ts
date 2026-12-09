@@ -29,6 +29,7 @@ import { ulid } from '../../utils/id.js';
 import {
   TEXT_MAX_BYTES,
   assertCanCreateAt,
+  assertReadableName,
   assertValidName,
   baseName,
   describeChild,
@@ -38,12 +39,14 @@ import {
   isProbablyTextFile,
   isReservedName,
   joinRel,
+  joinRelRead,
   mimeOf,
   parentRel,
-  normalizeRel,
+  normalizeRelRead,
   resolveExisting,
   resolveExistingDir,
   resolveNewTarget,
+  resolveNewTargetRead,
   trashRoot,
   type ResolvedPath,
 } from './paths.js';
@@ -287,10 +290,10 @@ function taskContext(context?: TaskContext): TaskContext {
   return context ?? NOOP_TASK_CONTEXT;
 }
 
-/** 列目录时跳过非法/无法规范化的文件名，避免单个坏条目导致整个目录读取失败 */
+/** 列目录时解析子项路径；特殊文件名只要结构安全就保留 */
 function safeChildRel(parent: string, name: string): string | null {
   try {
-    return joinRel(parent, name);
+    return joinRelRead(parent, name);
   } catch {
     return null;
   }
@@ -396,8 +399,8 @@ async function transferTarget(
   conflict: ConflictMode,
 ): Promise<{ name: string; rel: string; abs: string }> {
   let name = desiredName;
-  let rel = joinRel(dest.rel, name);
-  let target = await resolveNewTarget(userId, rel);
+  let rel = joinRelRead(dest.rel, name);
+  let target = await resolveNewTargetRead(userId, rel);
   const exists = await lstat(target.abs).catch(() => null);
 
   if (!exists) return { name, rel, abs: target.abs };
@@ -408,8 +411,8 @@ async function transferTarget(
 
   if (conflict === 'rename') {
     name = await uniqueNameIn(dest.abs, name);
-    rel = joinRel(dest.rel, name);
-    target = await resolveNewTarget(userId, rel);
+    rel = joinRelRead(dest.rel, name);
+    target = await resolveNewTargetRead(userId, rel);
     return { name, rel, abs: target.abs };
   }
 
@@ -436,14 +439,18 @@ async function prepareCopyTarget(
   destRel: string,
   filename: string,
   conflict: UploadConflictMode,
+  strictName = true,
 ): Promise<PreparedCopyTarget> {
-  assertValidName(filename);
+  if (strictName) assertValidName(filename);
+  else assertReadableName(filename);
   const dest = await resolveExistingDir(userId, destRel);
   assertCanCreateAt(dest.rel, filename);
 
+  const join = strictName ? joinRel : joinRelRead;
+  const resolveTarget = strictName ? resolveNewTarget : resolveNewTargetRead;
   let name = filename;
-  let targetRel = joinRel(dest.rel, name);
-  let target = await resolveNewTarget(userId, targetRel);
+  let targetRel = join(dest.rel, name);
+  let target = await resolveTarget(userId, targetRel);
   const exists = await lstat(target.abs).catch(() => null);
   let overwrite = false;
 
@@ -466,8 +473,8 @@ async function prepareCopyTarget(
     }
     if (conflict === 'rename') {
       name = await uniqueNameIn(dest.abs, name);
-      targetRel = joinRel(dest.rel, name);
-      target = await resolveNewTarget(userId, targetRel);
+      targetRel = join(dest.rel, name);
+      target = await resolveTarget(userId, targetRel);
     } else {
       if (exists.isDirectory()) throw AppError.conflict('同名文件夹已存在，无法覆盖');
       overwrite = true;
@@ -539,7 +546,6 @@ export const filesService = {
     const q = (options.q ?? '').trim().toLowerCase();
     const showHidden = options.showHidden ?? false;
 
-    const normalizedRel = normalizeRel(rel);
     const parent = await resolveExistingDir(userId, rel);
     const dirents = await readdir(parent.abs, { withFileTypes: true });
     const rev = String(parent.stat?.mtimeMs ?? 0);
@@ -784,11 +790,17 @@ export const filesService = {
     return { mtime: Number(after.mtimeMs), size: Number(after.size) };
   },
 
-  async createDir(userId: string, parent: string, name: string): Promise<FileEntry> {
-    assertValidName(name);
+  async createDir(
+    userId: string,
+    parent: string,
+    name: string,
+    strictName = true,
+  ): Promise<FileEntry> {
+    if (strictName) assertValidName(name);
+    else assertReadableName(name);
     assertCanCreateAt(parent, name);
-    const rel = joinRel(parent, name);
-    const target = await resolveNewTarget(userId, rel);
+    const rel = (strictName ? joinRel : joinRelRead)(parent, name);
+    const target = await (strictName ? resolveNewTarget : resolveNewTargetRead)(userId, rel);
     const exists = await lstat(target.abs).catch(() => null);
     if (exists) throw AppError.conflict('同名文件已存在');
 
@@ -1041,7 +1053,7 @@ export const filesService = {
       throw AppError.notFound('回收站文件已丢失');
     }
 
-    let target = await resolveNewTarget(userId, row.original_path);
+    let target = await resolveNewTargetRead(userId, row.original_path);
     await mkdir(dirname(target.abs), { recursive: true });
     const exists = await lstat(target.abs).catch(() => null);
 
@@ -1050,7 +1062,7 @@ export const filesService = {
       if (conflict === 'rename') {
         const name = await uniqueNameIn(dirname(target.abs), row.name);
         const parentRelPath = parentRel(row.original_path);
-        target = await resolveNewTarget(userId, joinRel(parentRelPath, name));
+        target = await resolveNewTargetRead(userId, joinRelRead(parentRelPath, name));
       } else {
         await rm(target.abs, { recursive: true, force: true });
       }
@@ -1124,7 +1136,7 @@ export const filesService = {
 
   /** 手动清理某个文件的历史版本 */
   clearRevisions(userId: string, rel: string): number {
-    return fileRevisionRepo.removeByPath(userId, normalizeRel(rel));
+    return fileRevisionRepo.removeByPath(userId, normalizeRelRead(rel));
   },
 
   /** 手动清理已不存在文件的历史记录，避免删文件后历史一直占库 */
@@ -1430,8 +1442,9 @@ export const filesService = {
     filename: string,
     sourceAbs: string,
     conflict: UploadConflictMode = 'rename',
+    strictName = true,
   ): Promise<FileEntry | PendingFileCopy> {
-    const prepared = await prepareCopyTarget(userId, destRel, filename, conflict);
+    const prepared = await prepareCopyTarget(userId, destRel, filename, conflict, strictName);
     if (prepared.skipped) return prepared.skipped;
 
     const size = Number((await stat(sourceAbs)).size);
@@ -1462,7 +1475,14 @@ export const filesService = {
 
     if (resolved.targetStat.isFile()) {
       const name = baseName(resolved.rel);
-      const result = await this.copyFromBlob(destUserId, destRel, name, resolved.real, 'rename');
+      const result = await this.copyFromBlob(
+        destUserId,
+        destRel,
+        name,
+        resolved.real,
+        'rename',
+        false,
+      );
       const entry = 'pending' in result ? await result.job : result;
       ctx.add({ files: 1, bytes: entry.size, detail: `保存 ${entry.name}` });
       return { kind: 'file', path: entry.path, name: entry.name };
@@ -1478,7 +1498,7 @@ export const filesService = {
       if ((await this.existingNames(destUserId, destRel, [targetName])).length === 0) break;
       targetName = `${base} (${index})`;
     }
-    const root = await this.createDir(destUserId, destRel, targetName);
+    const root = await this.createDir(destUserId, destRel, targetName, false);
 
     const copyDirectory = async (sourceAbs: string, targetParent: string): Promise<void> => {
       throwIfAborted(ctx.signal);
@@ -1488,7 +1508,7 @@ export const filesService = {
         if (dirent.isSymbolicLink()) continue;
         const childAbs = join(sourceAbs, dirent.name);
         if (dirent.isDirectory()) {
-          const child = await this.createDir(destUserId, targetParent, dirent.name);
+          const child = await this.createDir(destUserId, targetParent, dirent.name, false);
           await copyDirectory(childAbs, child.path);
           continue;
         }
@@ -1499,6 +1519,7 @@ export const filesService = {
           dirent.name,
           childAbs,
           'error',
+          false,
         );
         const entry = 'pending' in result ? await result.job : result;
         ctx.add({ files: 1, bytes: entry.size, detail: `保存 ${entry.name}` });

@@ -13,7 +13,7 @@ import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { bookmarkIconPath, bookmarkService } from '../bookmarks/service.js';
-import { baseName, normalizeRel, resolveExisting } from '../files/paths.js';
+import { baseName, normalizeRelRead, resolveExisting } from '../files/paths.js';
 import { filesService, resolveDownload } from '../files/service.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { musicCoverThumbnail } from '../music/thumbnails.js';
@@ -86,7 +86,7 @@ function resolveShare(token: string): ShareRow {
 
 /** 分享路径永远不能进入系统配置目录 */
 function assertShareablePath(rel: string): void {
-  const first = normalizeRel(rel).split('/').filter(Boolean)[0]?.toLowerCase();
+  const first = normalizeRelRead(rel).split('/').filter(Boolean)[0]?.toLowerCase();
   if (first === CONFIG_DIR_NAME) throw AppError.notFound('分享路径不存在');
 }
 
@@ -326,7 +326,9 @@ async function saveSharedFile(row: ShareRow, userId: string, destPath = '/', ent
   }
 
   const sourceRel = entryPath
-    ? normalizeRel(`${row.target_id === '/' ? '' : row.target_id}/${normalizeRel(entryPath)}`)
+    ? normalizeRelRead(
+        `${row.target_id === '/' ? '' : row.target_id}/${normalizeRelRead(entryPath)}`,
+      )
     : row.target_id;
   assertShareablePath(sourceRel);
   if (entryPath) {
@@ -441,9 +443,9 @@ async function publicDirListing(
   page = 1,
   pageSize = 100,
 ) {
-  const currentRel = relPath ? normalizeRel(relPath).replace(/^\//, '') : '';
+  const currentRel = relPath ? normalizeRelRead(relPath).replace(/^\//, '') : '';
   const target = currentRel
-    ? normalizeRel(`${row.target_id === '/' ? '' : row.target_id}/${currentRel}`)
+    ? normalizeRelRead(`${row.target_id === '/' ? '' : row.target_id}/${currentRel}`)
     : row.target_id;
   assertShareablePath(target);
 
@@ -743,7 +745,7 @@ export const shareService = {
     let target = row.target_id;
     if (row.kind === 'dir') {
       if (!relPath) throw AppError.badRequest('缺少文件路径');
-      target = normalizeRel(
+      target = normalizeRelRead(
         `${row.target_id === '/' ? '' : row.target_id}/${relPath.replace(/^\/+/, '')}`,
       );
     } else if (relPath) {

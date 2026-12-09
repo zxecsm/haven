@@ -38,7 +38,36 @@ export function assertValidName(name: string): void {
   if (/[. ]$/.test(name)) throw AppError.badRequest('文件名不能以点或空格结尾');
 }
 
-/** 把任意输入规范成 /a/b 形式；不合法直接抛 400 */
+/**
+ * 读取已有文件时的宽松校验。
+ *
+ * 文件可能是其它应用创建的，Linux/macOS 上 `:`、`?`、`*`、`|`、反斜杠等
+ * 都是合法文件名，不能因为写入时的跨平台限制就拒绝读取。
+ * 这里只保留结构安全：空名、`.`、`..`、`/`、NUL；Windows 上再加系统限制。
+ */
+export function assertReadableName(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (!name || name === '.' || name === '..') {
+    throw AppError.badRequest('文件名不合法');
+  }
+  if (name.length > 255) throw AppError.badRequest('文件名过长');
+
+  if (platform === 'win32') {
+    if (INVALID_NAME_CHARS.test(name)) throw AppError.badRequest('文件名包含非法字符');
+    if (WINDOWS_RESERVED.test(name)) throw AppError.badRequest('文件名是系统保留名');
+    if (/[. ]$/.test(name)) throw AppError.badRequest('文件名不能以点或空格结尾');
+    return;
+  }
+
+  // POSIX 只禁止路径分隔符和 NUL，其余字符交给文件系统
+  if (name.includes('/') || name.includes('\0')) {
+    throw AppError.badRequest('文件名包含非法字符');
+  }
+}
+
+/** 把任意输入规范成 /a/b 形式；写入接口使用，名字必须是跨平台安全名 */
 export function normalizeRel(input: string | undefined | null): string {
   const raw = (input ?? '').toString();
 
@@ -60,29 +89,63 @@ export function normalizeRel(input: string | undefined | null): string {
   return `/${segments.join('/')}`;
 }
 
+/** 读取已有路径时使用：允许其它系统/应用创建的合法文件名 */
+export function normalizeRelRead(
+  input: string | undefined | null,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const raw = (input ?? '').toString();
+
+  if (raw.length > 1024) throw AppError.badRequest('路径过长');
+  if (raw.includes('\0')) throw AppError.badRequest('路径不合法');
+  // Windows 的反斜杠是路径分隔符，读取路径也不能放进来；POSIX 下它是普通字符
+  if (platform === 'win32' && raw.includes('\\')) {
+    throw AppError.badRequest('路径不能包含反斜杠');
+  }
+
+  const segments = raw.split('/').filter((segment) => segment.length > 0);
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') throw AppError.badRequest('路径不合法');
+    assertReadableName(segment, platform);
+  }
+
+  if (segments[0] && segments[0].toLowerCase() === TRASH_DIR_NAME) {
+    throw AppError.badRequest('回收站请通过回收站页面访问');
+  }
+
+  return `/${segments.join('/')}`;
+}
+
 export function joinRel(parentRel: string, name: string): string {
   assertValidName(name);
-  const parent = normalizeRel(parentRel);
-  return normalizeRel(parent === '/' ? `/${name}` : `${parent}/${name}`);
+  const parent = normalizeRelRead(parentRel);
+  return normalizeRelRead(parent === '/' ? `/${name}` : `${parent}/${name}`);
+}
+
+/** 移动/复制已有条目时使用：名字来自磁盘上已存在的条目，允许特殊字符 */
+export function joinRelRead(parentRel: string, name: string): string {
+  assertReadableName(name);
+  const parent = normalizeRelRead(parentRel);
+  return normalizeRelRead(parent === '/' ? `/${name}` : `${parent}/${name}`);
 }
 
 /** 根目录仍然不允许新建 .h_config / .h_trash；已存在的 .h_config 可以正常浏览 */
 export function assertCanCreateAt(parentRel: string, name: string): void {
-  const parent = normalizeRel(parentRel);
+  const parent = normalizeRelRead(parentRel);
   if (parent === '/' && isReservedName(name)) {
     throw AppError.badRequest('根目录下不能创建系统保留名称');
   }
 }
 
 export function parentRel(rel: string): string {
-  const normalized = normalizeRel(rel);
+  const normalized = normalizeRelRead(rel);
   if (normalized === '/') return '/';
   const index = normalized.lastIndexOf('/');
   return index <= 0 ? '/' : normalized.slice(0, index);
 }
 
 export function baseName(rel: string): string {
-  const normalized = normalizeRel(rel);
+  const normalized = normalizeRelRead(rel);
   return normalized === '/' ? '' : normalized.slice(normalized.lastIndexOf('/') + 1);
 }
 
@@ -186,7 +249,7 @@ function isConfigRealAccessBlocked(rootReal: string, realPath: string): boolean 
 async function walk(userId: string, rel: string, options: WalkOptions): Promise<ResolvedPath> {
   const root = await ensureUserRoot(userId);
   const rootReal = (await realpath(root).catch(() => null)) ?? root;
-  const normalized = normalizeRel(rel);
+  const normalized = normalizeRelRead(rel);
   assertConfigDirAccess(normalized);
   const segments = normalized.split('/').filter(Boolean);
 
@@ -296,6 +359,18 @@ export async function resolveExistingDir(userId: string, rel: string) {
 
 /** 新建目标：父目录必须存在，最后一段允许不存在；已存在的外部链接交给调用方按同名处理 */
 export async function resolveNewTarget(userId: string, rel: string) {
+  const normalized = normalizeRelRead(rel);
+  const name = normalized === '/' ? '' : normalized.slice(normalized.lastIndexOf('/') + 1);
+  // 新建/重命名/上传的最后一段仍然必须符合写入规则
+  if (name) assertValidName(name);
+  return walk(userId, normalized, { finalMustExist: false, allowExternalFinal: true });
+}
+
+/**
+ * 移动、复制、从回收站恢复已有条目时使用。
+ * 最后一段来自磁盘上已存在的条目，允许特殊字符，只做结构校验。
+ */
+export async function resolveNewTargetRead(userId: string, rel: string) {
   return walk(userId, rel, { finalMustExist: false, allowExternalFinal: true });
 }
 
@@ -323,7 +398,7 @@ export async function describeChild(
   const info = await lstat(abs).catch(() => null);
   if (!info) return null;
 
-  const rel = joinRel(parent.rel, name);
+  const rel = joinRelRead(parent.rel, name);
 
   if (!info.isSymbolicLink()) {
     return {
