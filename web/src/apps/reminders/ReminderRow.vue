@@ -140,7 +140,7 @@ function onMenu(key: string | number): void {
   display: flex;
   gap: 0.5rem;
   align-items: center;
-  height: 3.125rem;
+  height: 3.75rem;
   padding: 0.375rem 0.5rem;
   margin-bottom: 0.375rem;
   background: var(--h-surface-2);
@@ -209,11 +209,16 @@ function onMenu(key: string | number): void {
 }
 
 .todo-note {
+  display: -webkit-box;
   overflow: hidden;
   font-size: 0.6875rem;
+  line-height: 1.4;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .due-chip {

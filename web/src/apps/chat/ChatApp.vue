@@ -3314,7 +3314,13 @@ onBeforeUnmount(() => {
 }
 
 .search-range {
-  flex: 0 1 16rem;
+  flex: 0 0 13rem;
+  width: 13rem;
+  min-width: 0;
+}
+
+.search-range :deep(.n-input) {
+  width: 100%;
 }
 
 .tool {

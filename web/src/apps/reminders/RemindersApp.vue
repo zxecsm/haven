@@ -59,7 +59,7 @@ interface RemindersRealtimeEvent {
 
 const PAGE_SIZE = 50;
 const CHUNK_SIZE = 50;
-const ROW_HEIGHT = 56;
+const ROW_HEIGHT = 66;
 const MAX_SELECT = 200;
 
 const message = useMessage();
@@ -100,7 +100,7 @@ const activeList = computed(() => lists[activeTab.value]);
 const counts = reactive({ pending: 0, done: 0 });
 let countsVersion = 0;
 
-const quickTitle = ref('');
+const quickText = ref('');
 const quickDue = ref<number | null>(null);
 
 const editOpen = ref(false);
@@ -768,9 +768,29 @@ async function togglePin(item: Reminder): Promise<void> {
   }
 }
 
+/** 第一行作为标题，其余行作为备注；保留内部换行 */
+function splitQuickText(input: string): { title: string; note: string } | null {
+  const text = input.replace(/\r\n?/g, '\n').trim();
+  if (!text) return null;
+
+  const lines = text.split('\n');
+  const index = lines.findIndex((line) => line.trim().length > 0);
+  if (index < 0) return null;
+
+  const firstLine = lines[index];
+  if (!firstLine) return null;
+
+  const first = firstLine.trim();
+  const title = first.slice(0, 200);
+  const overflow = first.slice(200);
+  const rest = [...lines.slice(0, index), ...lines.slice(index + 1)];
+  const note = [overflow, ...rest].join('\n').trim().slice(0, 2000);
+  return { title, note };
+}
+
 async function quickAdd(): Promise<void> {
-  const title = quickTitle.value.trim();
-  if (!title) {
+  const content = splitQuickText(quickText.value);
+  if (!content) {
     message.warning('请输入内容');
     return;
   }
@@ -778,14 +798,15 @@ async function quickAdd(): Promise<void> {
   try {
     const countsAtStart = countsVersion;
     const created = await remindersApi.create({
-      title,
+      title: content.title,
+      note: content.note,
       dueAt: quickDue.value,
     });
     const anchor = captureAnchor();
     insertIfInWindow('pending', created);
     if (countsVersion === countsAtStart) counts.pending += 1;
     void restoreAnchor(anchor);
-    quickTitle.value = '';
+    quickText.value = '';
     quickDue.value = null;
   } catch (error) {
     message.error((error as Error).message);
@@ -1017,30 +1038,38 @@ onBeforeUnmount(() => {
 
     <div v-if="activeTab === 'pending'" class="quick">
       <NInput
-        v-model:value="quickTitle"
-        placeholder="添加待办，可设置时间…"
-        @keydown.enter="quickAdd"
+        v-model:value="quickText"
+        type="textarea"
+        :autosize="{ minRows: 1, maxRows: 5 }"
+        :maxlength="2200"
+        class="quick-input"
+        placeholder="添加待办，第一行为标题，其余为备注…"
       />
-      <NDatePicker
-        v-model:value="quickDue"
-        type="datetime"
-        size="small"
-        clearable
-        :show-second="false"
-        class="date-picker"
-        title="截止时间（可选）"
-      />
-      <NButton
-        type="primary"
-        size="small"
-        class="add-btn"
-        :class="{ compact: compactAdd }"
-        title="添加待办"
-        @click="quickAdd"
-      >
-        <template #icon><IconPlus /></template>
-        <span v-if="!compactAdd">添加</span>
-      </NButton>
+      <div class="quick-foot">
+        <NDatePicker
+          v-model:value="quickDue"
+          type="datetime"
+          size="small"
+          clearable
+          :show-second="false"
+          class="date-picker"
+          title="截止时间（可选）"
+        />
+        <div class="quick-foot-actions">
+          <span v-if="!compactAdd" class="quick-hint">第一行为标题，其余为备注</span>
+          <NButton
+            type="primary"
+            size="small"
+            class="add-btn"
+            :class="{ compact: compactAdd }"
+            title="添加待办"
+            @click="quickAdd"
+          >
+            <template #icon><IconPlus /></template>
+            <span v-if="!compactAdd">添加</span>
+          </NButton>
+        </div>
+      </div>
     </div>
 
     <SelectionBar
@@ -1104,10 +1133,15 @@ onBeforeUnmount(() => {
     >
       <NForm label-placement="top" size="small">
         <FormField label="标题">
-          <NInput v-model:value="editTitle" />
+          <NInput v-model:value="editTitle" :maxlength="200" />
         </FormField>
         <FormField label="备注">
-          <NInput v-model:value="editNote" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" />
+          <NInput
+            v-model:value="editNote"
+            type="textarea"
+            :maxlength="2000"
+            :autosize="{ minRows: 3, maxRows: 6 }"
+          />
         </FormField>
         <FormField
           label="截止时间（可选）"
@@ -1151,31 +1185,51 @@ onBeforeUnmount(() => {
 .quick {
   display: flex;
   flex-shrink: 0;
+  flex-direction: column;
   gap: 0.5rem;
-  align-items: center;
   padding: 0.625rem 0.75rem;
   border-bottom: 1px solid var(--h-border);
 }
 
-.quick .n-input {
-  flex: 1;
-}
-
-.date-input {
-  height: 2.125rem;
-  padding: 0 0.5rem;
-  font-family: inherit;
-  font-size: 0.75rem;
-  color: var(--h-text);
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.5rem;
-  outline: none;
-  color-scheme: dark;
-}
-
-.date-input.wide {
+.quick-input {
   width: 100%;
+}
+
+.quick-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.quick-foot-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-left: auto;
+}
+
+.quick-hint {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+}
+
+.date-picker {
+  flex: 0 0 10rem;
+  width: 10rem;
+  min-width: 0;
+}
+
+.date-picker :deep(.n-input),
+.date-picker-wide :deep(.n-input) {
+  width: 100%;
+}
+
+.date-picker-wide {
+  width: 100%;
+  min-width: 0;
+  max-width: 18rem;
 }
 
 .content {
@@ -1366,14 +1420,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 700px) {
-  .quick {
-    flex-wrap: wrap;
-  }
-
-  .quick .date-input {
-    flex: 1;
-  }
-
   .due-chip {
     display: none;
   }
@@ -1450,10 +1496,6 @@ onBeforeUnmount(() => {
 .tab-action:hover {
   color: var(--h-danger);
   border-color: var(--h-danger);
-}
-
-.quick {
-  flex-wrap: wrap;
 }
 
 .add-btn {
