@@ -2515,16 +2515,6 @@ function onFileChange(event: Event): void {
           <NButton
             quaternary
             size="tiny"
-            class="h-icon-btn"
-            title="回收站"
-            aria-label="回收站"
-            @click="openMusicTrash('tracks')"
-          >
-            <template #icon><TrashIcon /></template>
-          </NButton>
-          <NButton
-            quaternary
-            size="tiny"
             class="side-upload h-icon-btn"
             title="上传音乐"
             aria-label="上传音乐"
@@ -2665,6 +2655,13 @@ function onFileChange(event: Event): void {
           hint="建一个歌单，把喜欢的歌收进来"
         />
       </div>
+
+      <footer class="side-foot">
+        <button type="button" class="foot-btn" title="回收站" @click="openMusicTrash('tracks')">
+          <TrashIcon />
+          <span>回收站</span>
+        </button>
+      </footer>
     </aside>
 
     <main class="main">
@@ -3508,6 +3505,41 @@ function onFileChange(event: Event): void {
   min-height: 0;
   padding: 0 0.375rem 0.5rem;
   overflow-y: auto;
+}
+
+.side-foot {
+  display: flex;
+  flex-shrink: 0;
+  padding: 0.375rem;
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
+}
+
+.foot-btn {
+  display: flex;
+  flex: 1;
+  gap: 0.3125rem;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.foot-btn:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+  border-color: var(--h-primary-border);
+}
+
+.foot-btn svg {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  color: var(--h-primary);
 }
 
 .playlist {

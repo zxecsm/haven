@@ -31,6 +31,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useRealtimeStore } from '@/stores/realtime';
 import type { Bookmark, BookmarkCounts, BookmarkGroup, BookmarkListResult } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
@@ -1111,7 +1112,6 @@ async function exportBookmarksFile(): Promise<void> {
         :counts="countsMap"
         :total="counts.all"
         :ungrouped="counts.ungrouped"
-        :trash-count="counts.trash"
         :drag-type="dragging?.type ?? null"
         :dragging-id="dragging?.id ?? null"
         :select-mode="selecting"
@@ -1125,6 +1125,20 @@ async function exportBookmarksFile(): Promise<void> {
         @drag-end="endDrag"
         @drop-on-group="dropOnGroup"
       />
+
+      <footer class="side-foot">
+        <button
+          type="button"
+          class="foot-btn"
+          :class="{ active: isTrash }"
+          title="回收站"
+          @click="onGroupSelect('trash')"
+        >
+          <TrashIcon />
+          <span>回收站</span>
+          <span v-if="counts.trash > 0" class="foot-count">{{ counts.trash }}</span>
+        </button>
+      </footer>
     </aside>
 
     <main class="main">
@@ -1453,6 +1467,53 @@ async function exportBookmarksFile(): Promise<void> {
   gap: 0.125rem;
   align-items: center;
   margin-left: auto;
+}
+
+.side-foot {
+  display: flex;
+  flex-shrink: 0;
+  padding: 0.375rem;
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
+}
+
+.foot-btn {
+  display: flex;
+  flex: 1;
+  gap: 0.3125rem;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.foot-btn:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+  border-color: var(--h-primary-border);
+}
+
+.foot-btn.active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.foot-btn svg {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  color: var(--h-primary);
+}
+
+.foot-count {
+  margin-left: auto;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
 }
 
 .side-add {

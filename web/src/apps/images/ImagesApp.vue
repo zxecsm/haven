@@ -454,17 +454,6 @@ function onThumbError(event: Event, item: HostedImage): void {
     <header class="topbar">
       <span class="count">{{ total }} 张</span>
 
-      <NButton
-        class="h-icon-btn"
-        quaternary
-        size="small"
-        title="回收站"
-        aria-label="回收站"
-        @click="openTrash"
-      >
-        <template #icon><TrashIcon /></template>
-      </NButton>
-
       <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
 
       <NButton
@@ -562,6 +551,13 @@ function onThumbError(event: Event, item: HostedImage): void {
         @update:page-size="changePageSize"
       />
     </div>
+
+    <footer class="status-foot">
+      <button type="button" class="foot-btn" title="回收站" @click="openTrash">
+        <TrashIcon />
+        <span>回收站</span>
+      </button>
+    </footer>
 
     <ImageViewer
       v-if="previewOpen"
@@ -715,6 +711,40 @@ function onThumbError(event: Event, item: HostedImage): void {
   min-height: 0;
   padding: 0.75rem;
   overflow-y: auto;
+}
+
+.status-foot {
+  display: flex;
+  flex-shrink: 0;
+  padding: 0.375rem 0.75rem;
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
+}
+
+.foot-btn {
+  display: flex;
+  gap: 0.3125rem;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.625rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.foot-btn:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+  border-color: var(--h-primary-border);
+}
+
+.foot-btn svg {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  color: var(--h-primary);
 }
 
 .hint {

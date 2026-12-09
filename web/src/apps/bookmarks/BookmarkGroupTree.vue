@@ -4,7 +4,6 @@ import IconInbox from '~icons/lucide/inbox';
 import { computed } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
-import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { BookmarkGroup } from '@/types/api';
 import BookmarkGroupItem from './BookmarkGroupItem.vue';
 import { buildGroupTree } from './tree';
@@ -17,7 +16,6 @@ const props = defineProps<{
   counts: Map<string, number>;
   total: number;
   ungrouped: number;
-  trashCount: number;
   dragType: 'bookmark' | 'group' | null;
   draggingId: string | null;
   selectMode?: boolean;
@@ -66,18 +64,6 @@ const roots = computed(() => buildGroupTree(props.groups));
       <IconInbox class="special-icon" />
       <span class="special-name">未分类</span>
       <span class="special-count">{{ ungrouped }}</span>
-    </button>
-
-    <button
-      class="special"
-      :class="{ active: selectedId === 'trash' }"
-      @click="emit('select', 'trash')"
-      @dragover.prevent.stop
-      @drop.prevent.stop
-    >
-      <TrashIcon class="special-icon" />
-      <span class="special-name">回收站</span>
-      <span class="special-count">{{ trashCount }}</span>
     </button>
 
     <div class="divider" />
