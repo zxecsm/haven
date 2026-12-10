@@ -47,6 +47,7 @@ body.has-desktop-taskbar .n-color-picker-panel {
  * - NCard 弹窗：FormDialog / AppUpdateDialog / PwaInstallPrompt 等全站业务弹窗
  * - NDialog 确认框：useSafeDialog
  * - 自定义弹窗：ClipboardDialog / PasswordlessApproval
+ * - 终端日志面板：SSH 应用的 .log-head
  *
  * Naive UI 的样式在运行时注入 head，普通全局规则会被压过去，
  * 因此这里用 html[data-window-style] 提高特异性，关键属性加 !important。
@@ -57,7 +58,9 @@ body.has-desktop-taskbar .n-color-picker-panel {
 html[data-window-style='macos'] .n-card-header__close,
 html[data-window-style='macos'] .n-dialog__close,
 html[data-window-style='macos'] .clip-dialog-close,
-html[data-window-style='macos'] .approval-card .close {
+html[data-window-style='macos'] .approval-card .close,
+html[data-window-style='macos'] .log-head .h-icon-btn,
+html[data-window-style='macos'] .fm-titlebar .fm-close {
   position: relative !important;
   display: flex !important;
   align-items: center !important;
@@ -77,7 +80,9 @@ html[data-window-style='macos'] .approval-card .close {
 html[data-window-style='macos'] .n-card-header__close:hover,
 html[data-window-style='macos'] .n-dialog__close:hover,
 html[data-window-style='macos'] .clip-dialog-close:hover,
-html[data-window-style='macos'] .approval-card .close:hover {
+html[data-window-style='macos'] .approval-card .close:hover,
+html[data-window-style='macos'] .log-head .h-icon-btn:hover,
+html[data-window-style='macos'] .fm-titlebar .fm-close:hover {
   background: color-mix(in oklab, var(--h-text) 8%, transparent) !important;
 }
 
@@ -85,7 +90,9 @@ html[data-window-style='macos'] .approval-card .close:hover {
 html[data-window-style='macos'] .n-card-header__close::before,
 html[data-window-style='macos'] .n-dialog__close::before,
 html[data-window-style='macos'] .clip-dialog-close::before,
-html[data-window-style='macos'] .approval-card .close::before {
+html[data-window-style='macos'] .approval-card .close::before,
+html[data-window-style='macos'] .log-head .h-icon-btn::before,
+html[data-window-style='macos'] .fm-titlebar .fm-close::before {
   content: '' !important;
   position: absolute !important;
   left: 50% !important;
@@ -102,14 +109,18 @@ html[data-window-style='macos'] .approval-card .close::before {
 html[data-window-style='macos'] .n-card-header__close:hover::before,
 html[data-window-style='macos'] .n-dialog__close:hover::before,
 html[data-window-style='macos'] .clip-dialog-close:hover::before,
-html[data-window-style='macos'] .approval-card .close:hover::before {
+html[data-window-style='macos'] .approval-card .close:hover::before,
+html[data-window-style='macos'] .log-head .h-icon-btn:hover::before,
+html[data-window-style='macos'] .fm-titlebar .fm-close:hover::before {
   background-color: #ff5f57 !important;
 }
 
 html[data-window-style='macos'] .n-card-header__close:active::before,
 html[data-window-style='macos'] .n-dialog__close:active::before,
 html[data-window-style='macos'] .clip-dialog-close:active::before,
-html[data-window-style='macos'] .approval-card .close:active::before {
+html[data-window-style='macos'] .approval-card .close:active::before,
+html[data-window-style='macos'] .log-head .h-icon-btn:active::before,
+html[data-window-style='macos'] .fm-titlebar .fm-close:active::before {
   filter: brightness(0.85) !important;
 }
 
@@ -130,7 +141,9 @@ html[data-window-style='macos'] .n-dialog__close .n-base-icon {
 html[data-window-style='macos'] .n-card-header__close svg,
 html[data-window-style='macos'] .n-dialog__close svg,
 html[data-window-style='macos'] .clip-dialog-close svg,
-html[data-window-style='macos'] .approval-card .close svg {
+html[data-window-style='macos'] .approval-card .close svg,
+html[data-window-style='macos'] .log-head .h-icon-btn svg,
+html[data-window-style='macos'] .fm-titlebar .fm-close svg {
   position: relative !important;
   z-index: 1 !important;
   display: block !important;
@@ -143,7 +156,9 @@ html[data-window-style='macos'] .approval-card .close svg {
 html[data-window-style='macos'] .n-card-header__close:hover svg,
 html[data-window-style='macos'] .n-dialog__close:hover svg,
 html[data-window-style='macos'] .clip-dialog-close:hover svg,
-html[data-window-style='macos'] .approval-card .close:hover svg {
+html[data-window-style='macos'] .approval-card .close:hover svg,
+html[data-window-style='macos'] .log-head .h-icon-btn:hover svg,
+html[data-window-style='macos'] .fm-titlebar .fm-close:hover svg {
   opacity: 1;
 }
 
@@ -186,4 +201,15 @@ html[data-window-style='macos'] .approval-card .close {
   top: 0.5rem;
   right: auto;
   left: 0.5rem;
+}
+
+/* ---- 终端日志面板：关闭按钮移到标题左侧（圆点样式走上面的通用规则） ---- */
+html[data-window-style='macos'] .log-head .h-icon-btn {
+  order: -1 !important;
+}
+
+/* ---- SSH 文件管理器：关闭按钮移到标题左侧（圆点样式走上面的通用规则） ---- */
+html[data-window-style='macos'] .fm-titlebar .fm-close {
+  order: -1 !important;
+  margin: 0 !important;
 }

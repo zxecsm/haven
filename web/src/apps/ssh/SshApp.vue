@@ -2402,7 +2402,7 @@ watch(
       <button type="button" class="danger" @click="runTabMenuAction('all')">关闭全部标签页</button>
     </div>
 
-    <div v-if="logOpen" class="log-overlay" @click.self="logOpen = false">
+    <div v-if="logOpen" class="log-overlay">
       <section class="log-panel">
         <header class="log-head">
           <span>终端日志</span>
@@ -3274,7 +3274,7 @@ watch(
   padding: 0.75rem;
   margin: 0;
   overflow: auto;
-  font-family: var(--code-font-family, monospace);
+  font-family: var(--h-font);
   font-size: 0.6875rem;
   line-height: 1.55;
   color: var(--h-text);
@@ -3282,6 +3282,26 @@ watch(
   word-break: break-word;
   user-select: text;
   background: var(--h-surface-2);
+}
+
+/* 关闭按钮图标几何居中：naive 的 .n-icon-slot 静止态只有 top:50% 没有 translateY 补偿，
+   过渡类移除后图标会偏下；让图标容器填满按钮并自行 flex 居中，不依赖过渡态 */
+.log-head :deep(.n-button__icon) {
+  width: 100% !important;
+  height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.log-head :deep(.n-icon-slot) {
+  position: static !important;
+  transform: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
 }
 
 .ssh-app.full-width .sidebar {
