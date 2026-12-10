@@ -1375,6 +1375,7 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     duration.value = 0;
     pendingSeek.value = null;
     setLyrics(null);
+    clearMediaSession();
     return;
   }
 
@@ -1385,6 +1386,13 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
   currentTime.value = position;
   duration.value = state.track.duration;
   pendingSeek.value = position;
+
+  if (sameTrack) {
+    syncMediaSessionState();
+    syncMediaSessionPosition();
+  } else {
+    updateMediaSession();
+  }
 
   if (!sameDevice) audio.value?.pause();
 
@@ -1655,31 +1663,41 @@ function seek(value: number): void {
   pendingSeek.value = null;
   if (audio.value) audio.value.currentTime = value;
   currentTime.value = value;
+  syncMediaSessionPosition();
   schedulePushState(700);
 }
 
 function onTimeUpdate(): void {
   if (audio.value) currentTime.value = audio.value.currentTime;
+  syncMediaSessionPosition();
 }
 
 function onLoadedMetadata(): void {
   if (!audio.value) return;
   duration.value = audio.value.duration;
-  if (pendingSeek.value === null) return;
+  if (pendingSeek.value === null) {
+    syncMediaSessionPosition();
+    return;
+  }
 
   const target = Math.min(pendingSeek.value, Math.max(0, audio.value.duration || 0));
   audio.value.currentTime = target;
   currentTime.value = target;
   pendingSeek.value = null;
+  syncMediaSessionPosition();
 }
 
 function onPlay(): void {
   playing.value = true;
+  syncMediaSessionState();
+  syncMediaSessionPosition();
   if (isActiveDevice.value && !suppressPush) schedulePushState(80);
 }
 
 function onPause(): void {
   playing.value = false;
+  syncMediaSessionState();
+  syncMediaSessionPosition();
   if (suppressPush) {
     suppressPush = false;
     return;
@@ -1740,6 +1758,7 @@ function removeQueueTrack(trackId: string): void {
       currentTime.value = 0;
       duration.value = 0;
       setLyrics(null);
+      clearMediaSession();
     }
   }
 
@@ -1766,8 +1785,72 @@ watch(
   },
 );
 
-function updateMediaSession(): void {
+const mediaSessionActions: MediaSessionAction[] = [
+  'play',
+  'pause',
+  'previoustrack',
+  'nexttrack',
+  'seekbackward',
+  'seekforward',
+  'seekto',
+];
+
+function setMediaAction(
+  action: MediaSessionAction,
+  handler: ((details: MediaSessionActionDetails) => void) | null,
+): void {
+  try {
+    navigator.mediaSession.setActionHandler(action, handler);
+  } catch {
+    // 浏览器不支持该动作时忽略
+  }
+}
+
+/** 同步系统媒体通知上的播放进度（时长 / 已播放 / 可拖动进度条） */
+function syncMediaSessionPosition(): void {
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  if (!current.value) return;
+
+  const player = audio.value;
+  const total =
+    player && Number.isFinite(player.duration) && player.duration > 0
+      ? player.duration
+      : duration.value;
+  if (!Number.isFinite(total) || total <= 0) return;
+
+  const rate = player && player.playbackRate > 0 ? player.playbackRate : 1;
+  const position = Math.min(Math.max(currentTime.value, 0), total);
+
+  try {
+    navigator.mediaSession.setPositionState({ duration: total, position, playbackRate: rate });
+  } catch {
+    // 参数非法时部分浏览器会抛错，忽略即可
+  }
+}
+
+function syncMediaSessionState(): void {
   if (!('mediaSession' in navigator) || !current.value) return;
+  navigator.mediaSession.playbackState = displayPlaying.value ? 'playing' : 'paused';
+}
+
+function clearMediaSession(): void {
+  if (!('mediaSession' in navigator)) return;
+  navigator.mediaSession.metadata = null;
+  navigator.mediaSession.playbackState = 'none';
+  for (const action of mediaSessionActions) setMediaAction(action, null);
+}
+
+function mediaSeekBy(offset: number): void {
+  const player = audio.value;
+  const base = isActiveDevice.value && player ? player.currentTime : currentTime.value;
+  seek(Math.min(Math.max(base + offset, 0), duration.value || base + offset));
+}
+
+function updateMediaSession(): void {
+  if (!('mediaSession' in navigator) || !current.value) {
+    clearMediaSession();
+    return;
+  }
 
   navigator.mediaSession.metadata = new MediaMetadata({
     title: current.value.title,
@@ -1778,10 +1861,18 @@ function updateMediaSession(): void {
       : [],
   });
 
-  navigator.mediaSession.setActionHandler('play', () => togglePlay());
-  navigator.mediaSession.setActionHandler('pause', () => audio.value?.pause());
-  navigator.mediaSession.setActionHandler('previoustrack', previous);
-  navigator.mediaSession.setActionHandler('nexttrack', () => step(1));
+  setMediaAction('play', () => togglePlay());
+  setMediaAction('pause', () => togglePlay());
+  setMediaAction('previoustrack', previous);
+  setMediaAction('nexttrack', () => step(1));
+  setMediaAction('seekbackward', (details) => mediaSeekBy(-(details.seekOffset ?? 10)));
+  setMediaAction('seekforward', (details) => mediaSeekBy(details.seekOffset ?? 10));
+  setMediaAction('seekto', (details) => {
+    if (details.action === 'seekto' && typeof details.seekTime === 'number') seek(details.seekTime);
+  });
+
+  syncMediaSessionState();
+  syncMediaSessionPosition();
 }
 
 /* ------------------------------- 歌曲操作 ------------------------------- */
