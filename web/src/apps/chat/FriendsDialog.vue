@@ -8,6 +8,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import SearchInput from '@/components/SearchInput.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import Pager from '@/components/Pager.vue';
 
 import { chatApi } from '@/api/chat';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -30,9 +31,12 @@ const realtime = useRealtimeStore();
 const activeTab = ref<'add' | 'requests'>('add');
 const keyword = ref('');
 const results = ref<FriendSearchUser[]>([]);
+const total = ref(0);
+const page = ref(1);
+const pageSize = ref(20);
+const pageSizes = [10, 20, 50];
 const searching = ref(false);
-const nextCursor = ref<string | null>(null);
-const loadingMore = ref(false);
+const listRef = ref<HTMLElement>();
 const requests = ref<FriendRequests>({ incoming: [], outgoing: [] });
 const loadingRequests = ref(false);
 const busyId = ref('');
@@ -42,23 +46,22 @@ const pendingTotal = computed(() => requests.value.incoming.length);
 
 let searchSeq = 0;
 
-async function search(): Promise<void> {
+/** 加载当前页：不填关键词时就是所有还不是好友的用户 */
+async function loadPage(): Promise<void> {
   const seq = ++searchSeq;
-  const keywordValue = keyword.value.trim();
-  if (!keywordValue) {
-    results.value = [];
-    nextCursor.value = null;
-    return;
-  }
-
   searching.value = true;
   try {
-    const page = await chatApi.searchFriends(keywordValue);
-    // 只接受最后一次搜索的结果，避免快速点两次时旧结果覆盖新结果
-    if (seq === searchSeq) {
-      results.value = page.items;
-      nextCursor.value = page.nextCursor;
-    }
+    const result = await chatApi.searchFriends(
+      keyword.value.trim(),
+      page.value,
+      pageSize.value,
+    );
+    // 只接受最后一次请求的结果，避免快速输入或翻页时旧结果覆盖新结果
+    if (seq !== searchSeq) return;
+    results.value = result.items;
+    total.value = result.total;
+    page.value = result.page;
+    pageSize.value = result.pageSize;
   } catch (error) {
     if (seq === searchSeq) message.error((error as Error).message);
   } finally {
@@ -66,22 +69,26 @@ async function search(): Promise<void> {
   }
 }
 
-async function loadMore(): Promise<void> {
-  if (!nextCursor.value || loadingMore.value || searching.value) return;
+function applySearch(): void {
+  page.value = 1;
+  void loadPage();
+}
 
-  const seq = searchSeq;
-  const cursor = nextCursor.value;
-  loadingMore.value = true;
-  try {
-    const page = await chatApi.searchFriends(keyword.value.trim(), cursor);
-    if (seq !== searchSeq) return;
-    results.value = [...results.value, ...page.items];
-    nextCursor.value = page.nextCursor;
-  } catch (error) {
-    message.error((error as Error).message);
-  } finally {
-    loadingMore.value = false;
-  }
+function changePage(next: number): void {
+  if (next === page.value) return;
+  page.value = next;
+  void loadPage().then(scrollListTop);
+}
+
+function changePageSize(size: number): void {
+  if (size === pageSize.value) return;
+  pageSize.value = size;
+  page.value = 1;
+  void loadPage().then(scrollListTop);
+}
+
+function scrollListTop(): void {
+  listRef.value?.scrollTo({ top: 0 });
 }
 
 async function loadRequests(): Promise<void> {
@@ -104,6 +111,7 @@ function switchTab(tab: 'add' | 'requests'): void {
   if (tab === 'requests') {
     void loadRequests();
   } else {
+    void loadPage();
     void nextTick(() => searchInput.value?.focus());
   }
 }
@@ -114,11 +122,11 @@ watch(
     if (!open) return;
     activeTab.value = props.tab ?? 'add';
     keyword.value = '';
+    page.value = 1;
     if (activeTab.value === 'requests') {
       void loadRequests();
     } else {
-      results.value = [];
-      keyword.value = '';
+      void loadPage();
       void nextTick(() => searchInput.value?.focus());
     }
   },
@@ -139,6 +147,7 @@ watch(
     const kind = (event.data as { kind?: string } | null)?.kind ?? '';
     if (!kind.startsWith('friend-')) return;
     void loadRequests();
+    if (activeTab.value === 'add') void loadPage();
   },
 );
 
@@ -158,7 +167,7 @@ async function addFriend(user: FriendSearchUser): Promise<void> {
       }
     }
     emit('changed');
-    await Promise.all([search(), loadRequests()]);
+    await Promise.all([loadPage(), loadRequests()]);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -174,7 +183,7 @@ async function acceptRequest(request: FriendRequest): Promise<void> {
     message.success(`你和 ${request.user.displayName} 已经是朋友了`);
     emit('changed');
     await loadRequests();
-    await search();
+    await loadPage();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -204,7 +213,7 @@ async function cancelRequest(request: FriendRequest): Promise<void> {
     await chatApi.cancelFriendRequest(request.id);
     message.info('已撤回好友申请');
     await loadRequests();
-    await search();
+    await loadPage();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -267,22 +276,21 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div v-if="activeTab === 'add'" class="panel-body">
+      <div v-if="activeTab === 'add'" ref="listRef" class="panel-body">
         <SearchInput
           ref="searchInput"
           v-model="keyword"
           placeholder="搜索用户名或昵称"
           :busy="searching"
-          @search="search"
+          @search="applySearch"
         />
 
-        <p v-if="searching" class="hint">搜索中…</p>
-        <p v-else-if="!keyword.trim()" class="hint">输入用户名或昵称后搜索</p>
+        <p v-if="searching && results.length === 0" class="hint">加载中…</p>
         <CatEmpty
           v-else-if="results.length === 0"
           size="xs"
-          text="没有找到用户"
-          hint="试试用户名或昵称"
+          :text="keyword.trim() ? '没有找到用户' : '暂时没有可以添加的用户'"
+          :hint="keyword.trim() ? '试试用户名或昵称' : '新用户注册后会出现在这里'"
         />
 
         <div v-else class="user-list">
@@ -326,9 +334,17 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <button v-if="nextCursor" class="load-more" :disabled="loadingMore" @click="loadMore">
-          {{ loadingMore ? '加载中…' : '加载更多' }}
-        </button>
+
+        <Pager
+          v-if="total > 0"
+          :page="page"
+          :page-size="pageSize"
+          :total="total"
+          :sizes="pageSizes"
+          unit="人"
+          @update:page="changePage"
+          @update:page-size="changePageSize"
+        />
       </div>
 
       <div v-else class="panel-body">
@@ -545,30 +561,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 0.25rem;
   margin-top: 0.5rem;
-}
-
-.load-more {
-  display: block;
-  width: 100%;
-  padding: 0.4375rem;
-  margin-top: 0.5rem;
-  font-family: inherit;
-  font-size: 0.75rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.load-more:hover {
-  color: var(--h-text);
-  background: var(--h-hover);
-}
-
-.load-more:disabled {
-  cursor: default;
-  opacity: 0.6;
 }
 
 .user-row {

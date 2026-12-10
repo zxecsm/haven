@@ -96,17 +96,19 @@ describe('联系人分页', () => {
     expect(seen[0]).toBe(adminId);
   });
 
-  it('空关键词不返回全站用户', async () => {
+  it('空关键词返回所有可添加的用户，这里已经全部是好友', async () => {
     const res = await adminAgent.get('/api/chat/friends/search').query({ q: '' });
     expect(res.status).toBe(200);
     expect(res.body.items).toHaveLength(0);
+    expect(res.body.total).toBe(0);
+    expect(res.body.page).toBe(1);
   });
 
   it('添加好友搜索会排除已经是好友的人', async () => {
     const res = await adminAgent.get('/api/chat/friends/search').query({ q: 'friend' });
     expect(res.status).toBe(200);
     expect((res.body.items as unknown[]).length).toBe(0);
-    expect(res.body.nextCursor).toBeNull();
+    expect(res.body.total).toBe(0);
   });
 
   it('发送消息更新排序和未读，已读后清零', async () => {

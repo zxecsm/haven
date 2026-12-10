@@ -54,7 +54,9 @@ export interface ChatContactPage {
 
 export interface FriendSearchPage {
   items: FriendSearchUser[];
-  nextCursor: string | null;
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface ChatContactsQuery {
@@ -141,10 +143,8 @@ export const chatApi = {
     return patch(`/chat/drafts/${peerId}`, { content });
   },
 
-  searchFriends(query: string, cursor?: string): Promise<FriendSearchPage> {
-    const params: Record<string, string | undefined> = { q: query };
-    if (cursor) params.cursor = cursor;
-    return get<FriendSearchPage>('/chat/friends/search', params);
+  searchFriends(query: string, page = 1, limit = 20): Promise<FriendSearchPage> {
+    return get<FriendSearchPage>('/chat/friends/search', { q: query, page, limit });
   },
 
   friendRequests(): Promise<FriendRequests> {

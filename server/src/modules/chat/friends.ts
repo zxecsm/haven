@@ -66,16 +66,19 @@ function updateStatus(id: string, status: FriendRequestStatus): void {
 }
 
 export const friendService = {
-  search(userId: string, query: string, cursor?: string) {
+  /** 添加好友：默认列出所有还不是好友的用户，支持按用户名 / 昵称搜索，服务端分页 */
+  search(userId: string, query: string, page: number, limit: number) {
     const online = new Set(onlineUserIds());
     const keyword = query.trim();
-    // 空关键词不搜全网用户；搜索只返回还没成为好友的人
-    if (!keyword) return { items: [], nextCursor: null as string | null };
-
-    const rows = userRepo.searchNonFriends(userId, keyword, 101, cursor);
-    const hasMore = rows.length > 100;
-    const page = rows.slice(0, 100);
-    const ids = page.map((user) => user.id);
+    const pageSize = Math.min(50, Math.max(1, Math.trunc(limit) || 20));
+    const total = userRepo.countNonFriends(userId, keyword);
+    const lastPage = Math.max(1, Math.ceil(total / pageSize));
+    const current = Math.min(Math.max(1, Math.trunc(page) || 1), lastPage);
+    const rows =
+      total === 0
+        ? []
+        : userRepo.listNonFriends(userId, keyword, pageSize, (current - 1) * pageSize);
+    const ids = rows.map((user) => user.id);
 
     const pendingMap = new Map<string, FriendRequestRow>();
     for (const request of friendRepo.pendingAmong(userId, ids)) {
@@ -83,7 +86,7 @@ export const friendService = {
       if (!pendingMap.has(peerId)) pendingMap.set(peerId, request);
     }
 
-    const items = page.map((user) => {
+    const items = rows.map((user) => {
       let relation: FriendRelation = 'none';
       let requestId: string | null = null;
 
@@ -96,8 +99,7 @@ export const friendService = {
       return { ...toFriendUser(user, online), relation, requestId };
     });
 
-    const last = page[page.length - 1];
-    return { items, nextCursor: hasMore && last ? last.username : null };
+    return { items, total, page: current, pageSize };
   },
 
   listRequests(userId: string): {

@@ -51,6 +51,26 @@ function adminWhere(query: Pick<AdminUserQuery, 'q' | 'status' | 'role'>): {
   return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', values };
 }
 
+/** 添加好友列表的公共过滤：只保留活跃用户，排除自己和已经是好友的人，可选关键词 */
+function nonFriendFilter(userId: string, query: string): { sql: string; values: unknown[] } {
+  const keyword = query.trim();
+  const values: unknown[] = [userId, userId];
+  let sql = `u.status = 'active'
+    AND u.id <> ?
+    AND NOT EXISTS (
+      SELECT 1 FROM friendship f WHERE f.user_id = ? AND f.friend_id = u.id
+    )`;
+
+  if (keyword) {
+    const escaped = keyword.replace(/[\\%_]/g, '\\$&');
+    const pattern = `%${escaped}%`;
+    sql += ` AND (u.username LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')`;
+    values.push(pattern, pattern);
+  }
+
+  return { sql, values };
+}
+
 export const userRepo = {
   findById(id: string): UserRow | null {
     return stmt<[string], UserRow>('SELECT * FROM user WHERE id = ?').get(id) ?? null;
@@ -88,22 +108,24 @@ export const userRepo = {
     ).all(pattern, pattern, limit);
   },
 
-  /** 添加好友搜索：排除自己、已经是好友的人，按用户名游标分页 */
-  searchNonFriends(userId: string, query: string, limit: number, cursor?: string): UserRow[] {
-    const escaped = query.replace(/[\\%_]/g, '\\$&');
-    const pattern = `%${escaped}%`;
-    return stmt<[string, string, string, string, string | null, string | null, number], UserRow>(
+  /** 添加好友列表：排除自己、已经是好友的人；关键词为空时返回全部 */
+  listNonFriends(userId: string, query: string, limit: number, offset: number): UserRow[] {
+    const filter = nonFriendFilter(userId, query);
+    return stmt<unknown[], UserRow>(
       `SELECT u.* FROM user u
-       WHERE u.status = 'active'
-         AND u.id <> ?
-         AND NOT EXISTS (
-           SELECT 1 FROM friendship f WHERE f.user_id = ? AND f.friend_id = u.id
-         )
-         AND (u.username LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')
-         AND (? IS NULL OR u.username COLLATE NOCASE > ?)
-       ORDER BY u.username COLLATE NOCASE
-       LIMIT ?`,
-    ).all(userId, userId, pattern, pattern, cursor ?? null, cursor ?? null, limit);
+       WHERE ${filter.sql}
+       ORDER BY u.username COLLATE NOCASE, u.id
+       LIMIT ? OFFSET ?`,
+    ).all(...filter.values, limit, offset);
+  },
+
+  countNonFriends(userId: string, query: string): number {
+    const filter = nonFriendFilter(userId, query);
+    return (
+      stmt<unknown[], { total: number }>(
+        `SELECT COUNT(*) AS total FROM user u WHERE ${filter.sql}`,
+      ).get(...filter.values)?.total ?? 0
+    );
   },
 
   adminList(query: AdminUserQuery): AdminUserRow[] {

@@ -75,6 +75,36 @@ describe('好友', () => {
     expect(alice.requestId).toBeNull();
   });
 
+  it('默认列出所有非好友用户，并支持分页和搜索', async () => {
+    const all = await adminAgent.get('/api/chat/friends/search');
+    expect(all.status).toBe(200);
+    expect(all.body.total).toBe(2);
+    expect(all.body.items.map((item: { username: string }) => item.username)).toEqual([
+      'alice',
+      'bob',
+    ]);
+    expect(all.body.page).toBe(1);
+    expect(all.body.pageSize).toBe(20);
+
+    const second = await adminAgent.get('/api/chat/friends/search').query({ page: 2, limit: 1 });
+    expect(second.body.total).toBe(2);
+    expect(second.body.page).toBe(2);
+    expect(second.body.pageSize).toBe(1);
+    expect(second.body.items).toHaveLength(1);
+    expect(second.body.items[0].username).toBe('bob');
+
+    const filtered = await adminAgent.get('/api/chat/friends/search').query({ q: 'bob' });
+    expect(filtered.body.total).toBe(1);
+    expect(filtered.body.items[0].id).toBe(bobId);
+
+    // 页码越界时收回到最后一页
+    const beyond = await adminAgent
+      .get('/api/chat/friends/search')
+      .query({ page: 99, limit: 1 });
+    expect(beyond.body.page).toBe(2);
+    expect(beyond.body.items[0].username).toBe('bob');
+  });
+
   it('非朋友不能发消息', async () => {
     const res = await aliceAgent
       .post('/api/chat/messages')

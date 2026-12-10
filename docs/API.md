@@ -592,7 +592,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | POST   | `/nudge`                       | 抖一抖              |
 | GET    | `/drafts/:peerId`              | 读取草稿            |
 | PATCH  | `/drafts/:peerId`              | 保存草稿            |
-| GET    | `/friends/search`              | 搜索用户            |
+| GET    | `/friends/search`              | 可添加的用户列表    |
 | GET    | `/friends/requests`            | 好友申请列表        |
 | POST   | `/friends/requests`            | 发起好友申请        |
 | POST   | `/friends/requests/:id/accept` | 接受申请            |
@@ -609,6 +609,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 请求要点：
 
 - 联系人：`limit`、`cursor`、`q`
+- 可添加的用户：`q?`、`page`、`limit`（排除自己和好友，服务端分页，返回 `items / total / page / pageSize`）
 - 消息列表：`peerId`、`before?`、`after?`、`limit`、`q?`、`from?`、`to?`
 - 发送：`{ peerId, type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
 - 撤回：`{ peerId, ids }`

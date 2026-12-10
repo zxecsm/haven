@@ -133,13 +133,14 @@ chatRoutes.patch('/drafts/:peerId', (req, res) => {
 
 chatRoutes.get('/friends/search', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { q, cursor } = z
+  const { q, page, limit } = z
     .object({
       q: z.string().trim().max(32).default(''),
-      cursor: z.string().trim().max(32).optional(),
+      page: z.coerce.number().int().min(1).max(100_000).default(1),
+      limit: z.coerce.number().int().min(1).max(50).default(20),
     })
     .parse(req.query);
-  res.json(friendService.search(req.user!.id, q, cursor));
+  res.json(friendService.search(req.user!.id, q, page, limit));
 });
 
 chatRoutes.get('/friends/requests', (req, res) => {
