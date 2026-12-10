@@ -12,6 +12,15 @@ body.has-desktop-taskbar .n-modal-body-wrapper {
 }
 
 /*
+ * Naive UI 的浮层用 #v-binder-view-measurer 计算上下可用空间。
+ * 桌面顶部有任务栏时，把这个测量基准下移，避免下拉框翻到任务栏区域。
+ * 目标元素和浮层容器共用同一基准，实际坐标不会偏移。
+ */
+body.has-desktop-taskbar #v-binder-view-measurer {
+  top: var(--h-taskbar) !important;
+}
+
+/*
  * 下拉菜单、选择面板、日期面板由 Naive UI 以 2000 起的 z-index 挂到 body 上，
  * 而桌面任务栏是 9000。菜单靠近屏幕顶部时会钻到任务栏下面被挡住。把这些浮层
  * 提到任务栏之上，保证任何位置打开都能完整显示。

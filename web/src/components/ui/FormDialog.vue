@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NModal } from 'naive-ui';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 
 const props = withDefaults(
   defineProps<{
@@ -32,6 +32,35 @@ const widthMap = {
 const dialogStyle = computed(() => ({
   width: `min(94vw, ${widthMap[props.width]})`,
 }));
+
+const bodyRef = ref<HTMLElement | null>(null);
+
+/** 不属于遮罩的浮层：下拉菜单、日期面板、其它弹窗等 */
+const FLOATING_LAYER_SELECTOR = [
+  '.n-popover',
+  '.n-dropdown',
+  '.n-base-select-menu',
+  '.n-date-panel',
+  '.n-time-picker-panel',
+  '.n-color-picker-panel',
+  '.n-modal',
+  '.n-dialog',
+  '.n-drawer',
+].join(', ');
+
+/**
+ * Naive UI 的 NModal 只要点击卡片以外的区域就会触发 mask-click，
+ * 包括 Teleport 到浮层里的下拉菜单、日期面板和其它弹窗。
+ * 这里只把真正落在当前弹窗遮罩上的点击转发给业务，避免选下拉选项时误关表单。
+ */
+function handleMaskClick(event: MouseEvent): void {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest(FLOATING_LAYER_SELECTOR)) return;
+  const container = bodyRef.value?.closest('.n-modal-container');
+  if (!container || !container.contains(target)) return;
+  emit('mask-click');
+}
 </script>
 
 <template>
@@ -45,10 +74,10 @@ const dialogStyle = computed(() => ({
     :mask-closable="maskClosable"
     :close-on-esc="closeOnEsc"
     @update:show="(value) => !value && emit('update:show', false)"
-    @mask-click="emit('mask-click')"
+    @mask-click="handleMaskClick"
     @esc="emit('esc')"
   >
-    <div class="form-dialog-body">
+    <div ref="bodyRef" class="form-dialog-body">
       <slot />
     </div>
     <template v-if="$slots.footer" #footer>

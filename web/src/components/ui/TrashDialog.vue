@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, useDialog } from 'naive-ui';
+import { NButton } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -11,6 +11,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem } from '@/components/ui/trash';
+import { useSafeDialog } from '@/composables/useSafeDialog';
 import { scrollListToTop } from '@/utils/scroll';
 
 const props = withDefaults(
@@ -48,7 +49,7 @@ const emit = defineEmits<{
   'update:pageSize': [size: number];
 }>();
 
-const dialog = useDialog();
+const dialog = useSafeDialog();
 const selectedIds = ref<Set<string>>(new Set());
 const rootRef = ref<HTMLElement | null>(null);
 const selectedCount = computed(() => selectedIds.value.size);
