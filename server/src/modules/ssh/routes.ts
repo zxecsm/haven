@@ -51,15 +51,18 @@ const sshTestLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
   handler: (req, res) => {
-    res.status(429).type('application/problem+json').json({
-      type: 'about:blank',
-      title: '请求过于频繁',
-      status: 429,
-      detail: `SSH 测试每分钟最多 ${getConfig().rateLimits.sshTestPerMinute} 次，请稍后再试`,
-      code: 'RATE_LIMITED',
-      instance: req.originalUrl,
-      requestId: req.requestId,
-    });
+    res
+      .status(429)
+      .type('application/problem+json')
+      .json({
+        type: 'about:blank',
+        title: '请求过于频繁',
+        status: 429,
+        detail: `SSH 测试每分钟最多 ${getConfig().rateLimits.sshTestPerMinute} 次，请稍后再试`,
+        code: 'RATE_LIMITED',
+        instance: req.originalUrl,
+        requestId: req.requestId,
+      });
   },
 });
 
@@ -112,7 +115,7 @@ const ImportHostInput = z.object({
 
 const ImportQuickCommandInput = z.object({
   title: z.string().trim().min(1).max(64),
-  command: z.string().min(1).max(2000),
+  command: z.string().min(1).max(10_000),
   enter: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
 });
