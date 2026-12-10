@@ -335,6 +335,13 @@ export async function fetchBuffer(
   const response = await safeRequest(rawUrl, options);
   const contentType = String(response.headers['content-type'] ?? '').toLowerCase();
 
+  // 对方已经声明了长度就直接拒绝，不用先下 1MB 再截断
+  const declared = Number(response.headers['content-length'] ?? '');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    response.stream.destroy();
+    throw AppError.badRequest('目标页面过大');
+  }
+
   const chunks: Buffer[] = [];
   let total = 0;
 

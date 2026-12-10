@@ -256,6 +256,8 @@ describe('图床', () => {
     expect(file.status).toBe(200);
     expect(file.headers['content-type']).toContain('image/png');
     expect(file.headers['cache-control']).toContain('immutable');
+    // 公开图床要能被别的站点直接引用（helmet 默认 CORP: same-origin 会被浏览器拦掉）
+    expect(file.headers['cross-origin-resource-policy']).toBe('cross-origin');
 
     const list = await agent.get('/api/images');
     expect(list.body.items).toHaveLength(1);
@@ -271,6 +273,7 @@ describe('图床', () => {
     const publicThumb = await request(app).get(`/i/${upload.body.id}/thumb`);
     expect(publicThumb.status).toBe(200);
     expect(publicThumb.headers['content-type']).toContain('image/webp');
+    expect(publicThumb.headers['cross-origin-resource-policy']).toBe('cross-origin');
 
     await agent.get('/api/images').query({ pageSize: 201 }).expect(400);
 

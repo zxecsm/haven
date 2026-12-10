@@ -126,6 +126,72 @@ describe('SSRF 防护', () => {
   });
 });
 
+describe('图标与页面校验', () => {
+  it('按文件头识别图片格式，HTML / JSON 一律不算图片', async () => {
+    const { sniffImageType } = await import('../src/utils/imageSniff.js');
+
+    expect(sniffImageType(PNG)?.mime).toBe('image/png');
+    expect(sniffImageType(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]))?.ext).toBe(
+      'jpg',
+    );
+    expect(sniffImageType(Buffer.from('GIF89a....', 'latin1'))?.ext).toBe('gif');
+    expect(sniffImageType(Buffer.from('RIFF1234WEBP', 'latin1'))?.ext).toBe('webp');
+    expect(sniffImageType(Buffer.from([0x00, 0x00, 0x01, 0x00, 0x01, 0x00]))?.ext).toBe('ico');
+    expect(
+      sniffImageType(Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'))
+        ?.ext,
+    ).toBe('svg');
+
+    expect(sniffImageType(Buffer.from('<!doctype html><html><body>404</body></html>'))).toBeNull();
+    expect(sniffImageType(Buffer.from('{"error":"not found"}'))).toBeNull();
+    expect(sniffImageType(Buffer.alloc(0))).toBeNull();
+  });
+
+  it('图标入库前拒绝伪装成图片的 HTML', async () => {
+    const { saveIconBuffer } = await import('../src/modules/bookmarks/metadata.js');
+    const { libraryService } = await import('../src/modules/library/service.js');
+
+    // 站点把 404 页面当 favicon.ico 返回，还带着 image/x-icon
+    await expect(
+      saveIconBuffer(Buffer.from('<html><body>not found</body></html>'), 'image/x-icon'),
+    ).rejects.toThrow('图标内容不是图片');
+
+    const hash = await saveIconBuffer(PNG, 'image/png');
+    expect(libraryService.isBlobHash(hash)).toBe(true);
+    expect(libraryService.blobMime(hash)).toContain('image/');
+  });
+
+  it('只解析 HTML：JSON 接口和错误页不会被当成网页', async () => {
+    const { createServer } = await import('node:http');
+    const { fetchSiteMetadata } = await import('../src/modules/bookmarks/metadata.js');
+
+    const server = createServer((req, res) => {
+      if (req.url === '/api.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"error":"not found"}');
+        return;
+      }
+      // 包括 /favicon.ico 在内都返回 HTML，图标应当被拒绝但页面本身可以解析
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<html><head><title>本地页面</title></head><body>hi</body></html>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      const page = await fetchSiteMetadata(`http://127.0.0.1:${port}/`);
+      expect(page.title).toBe('本地页面');
+      expect(page.icon).toBe('');
+
+      await expect(fetchSiteMetadata(`http://127.0.0.1:${port}/api.json`)).rejects.toThrow(
+        '目标不是网页',
+      );
+    } finally {
+      server.close();
+    }
+  });
+});
+
 describe('书签与分组', () => {
   it('创建嵌套分组和书签，树接口返回', async () => {
     const rootGroup = await agent.post('/api/bookmark-groups').send({ name: '开发' });

@@ -519,9 +519,13 @@ describe('统一分享', () => {
       .expect(200);
     expect(random.body.title).toBe('公开壁纸');
     expect(random.body.url).toContain('/api/public/wallpapers/');
+    // 公开接口常被外部站点直接引用，不能被 CORP: same-origin 拦掉
+    expect(random.headers['access-control-allow-origin']).toBe('*');
+    expect(random.headers['cross-origin-resource-policy']).toBe('cross-origin');
 
     const image = await request(app).get(random.body.url).query({ key: token }).expect(200);
     expect(image.headers['content-type']).toContain('image/');
+    expect(image.headers['cross-origin-resource-policy']).toBe('cross-origin');
 
     // 关闭接口后匿名也不会暴露
     await admin

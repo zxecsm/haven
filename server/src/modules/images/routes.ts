@@ -143,6 +143,12 @@ imageRoutes.post('/upload', (req, res, next) => {
 
 /** 公开图床访问，不走登录 */
 export const publicImageRoutes = Router();
+// 公开图床就是拿来外链的：helmet 默认的 CORP: same-origin 会让别的站点引用时
+// 报 net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin，这里显式放开
+publicImageRoutes.use((_req, res, next) => {
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  next();
+});
 
 publicImageRoutes.get('/:id/thumb', async (req, res) => {
   const file = await imageService.publicThumbnail(req.params.id);

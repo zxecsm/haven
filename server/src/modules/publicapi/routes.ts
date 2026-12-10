@@ -1,12 +1,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
-import { Router, type Request, type RequestHandler } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { sniffImageType } from '../../utils/imageSniff.js';
 import { parseSafeUrl } from '../../utils/net/ssrf.js';
 import { fetchSiteMetadata } from '../bookmarks/metadata.js';
 import { blobPath, libraryService } from '../library/service.js';
@@ -47,6 +48,21 @@ function rateLimit(key: string, limit: number): void {
   }
 }
 
+/**
+ * 公开接口统一的响应头。
+ * CORP 必须显式放开：helmet 默认给所有响应加 `Cross-Origin-Resource-Policy: same-origin`，
+ * 浏览器会用它拦截跨站加载，报 `net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin`
+ * （即使响应是 200，图片也拿不到）。公开接口本来就是给外部引用的，这里改成 cross-origin。
+ */
+function setPublicApiHeaders(res: Response): void {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-API-Key');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('X-Robots-Tag', 'noindex');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+}
+
 const requirePublicApi =
   (feature: 'randomWallpaper' | 'favicon'): RequestHandler =>
   (req, res, next) => {
@@ -77,22 +93,14 @@ const requirePublicApi =
       return;
     }
 
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-API-Key');
-    res.setHeader('X-Robots-Tag', 'noindex');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    setPublicApiHeaders(res);
     next();
   };
 
 export const publicApiRoutes = Router();
 
 publicApiRoutes.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-API-Key');
-  res.setHeader('X-Robots-Tag', 'noindex');
-  res.setHeader('Referrer-Policy', 'no-referrer');
+  setPublicApiHeaders(res);
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
@@ -151,9 +159,12 @@ async function loadIcon(rawUrl: string): Promise<{ data: Buffer; mime: string }>
   if (!path) throw AppError.notFound('没有找到网站图标');
 
   const data = await readFile(path);
-  const mime = libraryService.blobMime(meta.icon) || 'image/png';
-  iconCache.set(key, { data, mime, expiresAt: Date.now() + ICON_TTL });
-  return { data, mime };
+  // 库里的 blob 可能来自旧数据：响应前再确认一次内容真的是图片，MIME 以内容为准
+  const sniffed = sniffImageType(data);
+  if (!sniffed) throw AppError.notFound('没有找到网站图标');
+
+  iconCache.set(key, { data, mime: sniffed.mime, expiresAt: Date.now() + ICON_TTL });
+  return { data, mime: sniffed.mime };
 }
 
 publicApiRoutes.get('/favicon', requirePublicApi('favicon'), async (req, res) => {

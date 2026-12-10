@@ -77,10 +77,8 @@ async function fetchHostIcon(host: string): Promise<string> {
         timeoutMs: 4000,
         accept: 'image/*,*/*;q=0.8',
       });
-      const type = icon.contentType.split(';')[0]?.trim().toLowerCase() ?? '';
-      if (type.startsWith('image/') || icon.finalUrl.pathname.toLowerCase().endsWith('.ico')) {
-        return await saveIconBuffer(icon.buffer, type || 'image/x-icon', icon.finalUrl.href);
-      }
+      // 只按内容判断：/favicon.ico 经常返回 HTML 错误页，交给 saveIconBuffer 拒绝
+      return await saveIconBuffer(icon.buffer, icon.contentType);
     } catch {
       // 换下一个协议 / 继续解析页面
     }

@@ -980,7 +980,12 @@ GET /api/public/...?key=<token>
 - `GET /wallpapers/random`：`type=desktop|mobile`、`format=json|redirect`
 - `GET /favicon`：`url`、`format=image|json`
 
-公开 API 响应带 `Access-Control-Allow-Origin: *`，并按配置限流。
+`/favicon` 的抓取限制：只接受 HTML 页面（`Content-Type` + 正文判断），页面最大 1MB、图标最大 512KB；
+图标必须能按文件头识别为 png / jpg / gif / webp / avif / ico / bmp / svg，否则按“没有找到网站图标”返回 404。
+
+公开 API 响应带 `Access-Control-Allow-Origin: *` 与 `Cross-Origin-Resource-Policy: cross-origin`，
+可以被其他站点直接以 `<img>`、`<audio>` 或 `fetch` 引用（helmet 默认的 `same-origin` 会被浏览器以
+`ERR_BLOCKED_BY_RESPONSE.NotSameOrigin` 拦掉），并按配置限流。
 
 ---
 
