@@ -33,7 +33,7 @@ afterAll(async () => {
 });
 
 describe('文件库', () => {
-  it('秒传、列表和下载', async () => {
+  it('内容入库、简单哈希探测与块挑战校验', async () => {
     const content = Buffer.from('haven library content '.repeat(100));
     const source = join(dataDir, 'library-source.bin');
     writeFileSync(source, content);
@@ -47,7 +47,7 @@ describe('文件库', () => {
     expect(stored.hash).toBe(fullHash);
     expect(stored.quickHash).toBe(quickHash);
 
-    // 简单哈希命中 -> 块挑战 -> 完整哈希 -> 秒传
+    // 简单哈希命中 -> 块挑战 -> 完整哈希
     const probe = await agent.post('/api/library/probe').send({ size: content.length, quickHash });
     expect(probe.body.match).toBe(true);
     const challenge = probe.body.challenge as {
@@ -69,25 +69,6 @@ describe('文件库', () => {
       .post('/api/library/challenge/verify')
       .send({ challengeId: challenge.id, responses });
     expect(verified.body.passed).toBe(true);
-
-    const instant = await agent.post('/api/library/instant').send({
-      challengeId: challenge.id,
-      fullHash,
-      name: 'library-copy.bin',
-      mime: 'application/octet-stream',
-    });
-    expect(instant.body.matched).toBe(true);
-    expect(instant.body.item.hash).toBe(fullHash);
-
-    const list = await agent.get('/api/library');
-    expect(list.body.items).toHaveLength(1);
-    expect(list.body.stats.blobs).toBe(1);
-    expect(list.body.stats.logicalSize).toBe(content.length);
-    expect(list.body.stats.physicalSize).toBe(content.length);
-
-    const download = await agent.get(`/api/library/files/${instant.body.item.id}/download`);
-    expect(download.status).toBe(200);
-    expect(Buffer.from(download.body).toString()).toBe(content.toString());
   });
 
   it('挑战失败不会误判为秒传', async () => {

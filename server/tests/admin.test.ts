@@ -69,7 +69,7 @@ describe('管理员接口', () => {
       musicTracksTrashed: expect.any(Number),
       wallpapersTrashed: expect.any(Number),
       tasksDone: expect.any(Number),
-      libraryItems: expect.any(Number),
+      libraryBlobs: expect.any(Number),
       libraryBytes: expect.any(Number),
     });
     await adminAgent.get('/api/admin/users').expect(200);

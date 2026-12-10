@@ -867,7 +867,7 @@ export interface SystemOverview {
     tasksQueued: number;
     tasksDone: number;
     tasksFailed: number;
-    libraryItems: number;
+    libraryBlobs: number;
     libraryBytes: number;
   };
   requests: {

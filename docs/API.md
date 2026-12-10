@@ -750,26 +750,21 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 ## 17. 资源库 `/api/library`
 
-全部需要登录。资源库是所有上传文件的去重存储层。
+全部需要登录。资源库是所有上传文件的去重存储层（按内容哈希存储，不做独立条目）。
 
-| 方法   | 路径                  | 说明                              |
-| ------ | --------------------- | --------------------------------- |
-| POST   | `/probe`              | 按大小 + 快速哈希探测是否已有文件 |
-| POST   | `/challenge/verify`   | 校验分块挑战                      |
-| POST   | `/instant`            | 秒传为资源库文件                  |
-| POST   | `/instant-upload`     | 秒传到具体业务目标                |
-| GET    | `/`                   | 资源库文件列表                    |
-| GET    | `/stats`              | 资源库统计                        |
-| POST   | `/cleanup`            | 清理资源库（管理员，任务）        |
-| GET    | `/files/:id/download` | 下载资源                          |
-| GET    | `/files/:id`          | 预览资源                          |
-| DELETE | `/files/:id`          | 删除资源                          |
+| 方法 | 路径                  | 说明                              |
+| ---- | --------------------- | --------------------------------- |
+| POST | `/probe`              | 按大小 + 快速哈希探测是否已有文件 |
+| POST | `/challenge/verify`   | 校验分块挑战                      |
+| POST | `/instant-upload`     | 秒传到具体业务目标                |
+| POST | `/cleanup`            | 清理资源库（管理员，任务）        |
+| POST | `/cleanup-trash`      | 彻底删除清理临时目录（管理员）    |
+| POST | `/cleanup-thumbnails` | 清理缩略图（管理员，任务）        |
 
 请求要点：
 
 - `probe`：`{ size, quickHash }`
 - `challenge/verify`：`{ challengeId, responses: [{ index, hash }] }`
-- `instant`：`{ challengeId, fullHash, name, mime? }`
 - `instant-upload`：`{ challengeId, fullHash, purpose, meta? }`
   - `purpose`：`file`、`chat`、`music`、`wallpaper`、`image`、`avatar`、`bookmark-icon`
   - `meta` 随 purpose 变化（如文件为 `{ path, name, conflict? }`）

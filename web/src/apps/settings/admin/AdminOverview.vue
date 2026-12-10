@@ -317,7 +317,7 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
               <span>空闲页</span><b>{{ data.database.freePages }}</b>
             </div>
             <div>
-              <span>文件库条目</span><b>{{ data.app.libraryItems }}</b>
+              <span>文件库条目</span><b>{{ data.app.libraryBlobs }}</b>
             </div>
             <div>
               <span>文件库数据</span><b>{{ formatBytes(data.app.libraryBytes) }}</b>

@@ -17,12 +17,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { getConfig } from '../../config/index.js';
 import { appPath } from '../../config/paths.js';
 import { db } from '../../db/client.js';
-import {
-  libraryBlobRepo,
-  libraryItemRepo,
-  libraryRefRepo,
-  type LibraryItemRow,
-} from '../../db/repos/library.repo.js';
+import { libraryBlobRepo, libraryRefRepo } from '../../db/repos/library.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { resolveRelative } from '../../utils/storage.js';
@@ -160,31 +155,8 @@ async function moveToQuarantine(
   return true;
 }
 
-function cleanName(name: string): string {
-  return (
-    name
-      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 255) || '未命名文件'
-  );
-}
-
 function cleanMime(mime: string | undefined): string {
   return (mime ?? '').split(';')[0]?.trim().slice(0, 120) || 'application/octet-stream';
-}
-
-function publicItem(row: LibraryItemRow) {
-  return {
-    id: row.id,
-    name: row.name,
-    mime: row.mime,
-    size: row.size,
-    hash: row.blob_hash,
-    createdAt: row.created_at,
-    url: `/api/library/files/${row.id}`,
-    downloadUrl: `/api/library/files/${row.id}/download`,
-  };
 }
 
 function cleanupChallenges(): void {
@@ -192,34 +164,6 @@ function cleanupChallenges(): void {
   for (const [id, challenge] of challenges) {
     if (now - challenge.createdAt > CHALLENGE_TTL) challenges.delete(id);
   }
-}
-
-function createItem(
-  userId: string,
-  blobHash: string,
-  name: string,
-  mime: string,
-  size: number,
-): LibraryItemRow {
-  const item = libraryItemRepo.create({
-    id: ulid(),
-    userId,
-    blobHash,
-    name: cleanName(name),
-    mime: cleanMime(mime),
-    size,
-    now: nowMs(),
-  });
-
-  libraryRefRepo.add({
-    ownerType: 'library',
-    ownerId: item.id,
-    userId,
-    blobHash,
-    now: nowMs(),
-  });
-
-  return item;
 }
 
 export function isBlobHash(value: string): boolean {
@@ -237,7 +181,6 @@ export function blobInUse(hash: string): boolean {
     .prepare(
       `
       SELECT 1 FROM library_ref   WHERE blob_hash = ?
-      UNION ALL SELECT 1 FROM library_item  WHERE blob_hash = ?
       UNION ALL SELECT 1 FROM chat_message  WHERE type <> 'text' AND content = ?
       UNION ALL SELECT 1 FROM music_track   WHERE path = ? OR cover = ?
       UNION ALL SELECT 1 FROM wallpaper     WHERE path = ?
@@ -247,7 +190,7 @@ export function blobInUse(hash: string): boolean {
       UNION ALL SELECT 1 FROM search_engine WHERE icon = ?
       `,
     )
-    .get(hash, hash, hash, hash, hash, hash, hash, hash, hash, hash);
+    .get(hash, hash, hash, hash, hash, hash, hash, hash, hash);
   return Boolean(row);
 }
 
@@ -513,11 +456,6 @@ const ORPHAN_REF_SQL: Record<string, string> = {
       SELECT 1 FROM bookmark b
       WHERE b.id = library_ref.owner_id AND b.icon = library_ref.blob_hash
     )`,
-  library: `owner_type = 'library'
-    AND NOT EXISTS (
-      SELECT 1 FROM library_item i
-      WHERE i.id = library_ref.owner_id AND i.blob_hash = library_ref.blob_hash
-    )`,
   search_engine_icon: `owner_type = 'search_engine_icon'
     AND NOT EXISTS (
       SELECT 1 FROM search_engine s
@@ -599,8 +537,7 @@ export async function sweepLibrary(context: TaskContext): Promise<LibrarySweepRe
     .prepare(
       `SELECT hash, size FROM library_blob b
        WHERE b.created_at < ?
-         AND NOT EXISTS (SELECT 1 FROM library_ref r WHERE r.blob_hash = b.hash)
-         AND NOT EXISTS (SELECT 1 FROM library_item i WHERE i.blob_hash = b.hash)`,
+         AND NOT EXISTS (SELECT 1 FROM library_ref r WHERE r.blob_hash = b.hash)`,
     )
     .all(graceCutoff) as Array<{ hash: string; size: number }>;
 
@@ -769,29 +706,9 @@ export const libraryService = {
     return true;
   },
 
-  async instant(userId: string, challengeId: string, fullHash: string, name: string, mime: string) {
-    cleanupChallenges();
-    const challenge = challenges.get(challengeId);
-    if (!challenge || challenge.userId !== userId || !challenge.passed) {
-      throw AppError.badRequest('挑战尚未通过或已过期');
-    }
-
-    challenges.delete(challengeId);
-
-    if (!HASH_PATTERN.test(fullHash) || fullHash !== challenge.blobHash) {
-      return { matched: false as const };
-    }
-
-    const blob = libraryBlobRepo.findByHash(fullHash);
-    if (!blob) return { matched: false as const };
-
-    const item = createItem(userId, blob.hash, name, mime, blob.size);
-    return { matched: true as const, item: publicItem(item) };
-  },
-
   /**
    * 秒传到具体业务目标前，先消费挑战并拿到 blob 信息。
-   * 不创建文件库条目，文件库只作为内容寻址存储。
+   * 文件库只作为内容寻址存储。
    */
   consumeChallenge(userId: string, challengeId: string, fullHash: string) {
     cleanupChallenges();
@@ -810,40 +727,6 @@ export const libraryService = {
     if (!blob) return null;
 
     return { hash: blob.hash, size: blob.size, mime: blob.mime };
-  },
-
-  list(userId: string) {
-    return {
-      items: libraryItemRepo.listByUser(userId).map(publicItem),
-      stats: libraryItemRepo.stats(userId),
-    };
-  },
-
-  stats(userId: string) {
-    return libraryItemRepo.stats(userId);
-  },
-
-  file(userId: string, id: string) {
-    const item = libraryItemRepo.findOwned(userId, id);
-    if (!item) throw AppError.notFound('文件不存在');
-    return {
-      path: blobPath(item.blob_hash),
-      name: item.name,
-      mime: item.mime,
-    };
-  },
-
-  async remove(userId: string, id: string): Promise<void> {
-    const item = libraryItemRepo.findOwned(userId, id);
-    if (!item) throw AppError.notFound('文件不存在');
-    libraryItemRepo.remove(userId, id);
-
-    const ref = libraryRefRepo.find('library', id);
-    if (ref) {
-      await removeRef('library', id);
-    } else if (libraryBlobRepo.countItems(item.blob_hash) === 0) {
-      await gcBlob(item.blob_hash);
-    }
   },
 };
 

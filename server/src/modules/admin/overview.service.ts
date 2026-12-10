@@ -97,7 +97,7 @@ export interface Overview {
     tasksQueued: number;
     tasksDone: number;
     tasksFailed: number;
-    libraryItems: number;
+    libraryBlobs: number;
     libraryBytes: number;
   };
   requests: RequestSnapshot;
@@ -154,7 +154,7 @@ function counts(): Overview['app'] {
       tasksQueued: number;
       tasksDone: number;
       tasksFailed: number;
-      libraryItems: number;
+      libraryBlobs: number;
       libraryBytes: number;
     }
   >(
@@ -186,7 +186,7 @@ function counts(): Overview['app'] {
          (SELECT COUNT(*) FROM task WHERE status = 'queued') AS tasksQueued,
          (SELECT COUNT(*) FROM task WHERE status = 'done') AS tasksDone,
          (SELECT COUNT(*) FROM task WHERE status IN ('error', 'cancelled', 'interrupted')) AS tasksFailed,
-         (SELECT COUNT(*) FROM library_item) AS libraryItems,
+         (SELECT COUNT(*) FROM library_blob) AS libraryBlobs,
          (SELECT COALESCE(SUM(size), 0) FROM library_blob) AS libraryBytes`,
   ).get();
 
@@ -224,7 +224,7 @@ function counts(): Overview['app'] {
     tasksQueued: row.tasksQueued,
     tasksDone: row.tasksDone,
     tasksFailed: row.tasksFailed,
-    libraryItems: row.libraryItems,
+    libraryBlobs: row.libraryBlobs,
     libraryBytes: row.libraryBytes,
   };
   appCache = { at: Date.now(), value };

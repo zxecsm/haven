@@ -805,4 +805,15 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 2,
+    name: 'drop-library-item',
+    sql: `
+-- 文件库只作为内容寻址存储（library_blob + library_ref），
+-- 用户可见的“文件库条目”（library_item）从未启用，直接删除。
+DROP TABLE IF EXISTS library_item;
+
+DELETE FROM library_ref WHERE owner_type = 'library';
+`,
+  },
 ];
