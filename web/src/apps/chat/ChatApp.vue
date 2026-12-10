@@ -3762,9 +3762,10 @@ onBeforeUnmount(() => {
 }
 
 .bubble.self {
-  color: var(--h-on-primary);
-  background: var(--h-primary);
-  border-color: transparent;
+  color: var(--h-text-strong);
+  background: color-mix(in oklab, var(--h-primary) 20%, var(--h-surface));
+  border-color: color-mix(in oklab, var(--h-primary) 26%, var(--h-border));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
   border-radius: 1rem 1rem 0.25rem 1rem;
 }
 
@@ -3774,7 +3775,7 @@ onBeforeUnmount(() => {
 }
 
 .bubble.self.media {
-  background: var(--h-primary);
+  background: color-mix(in oklab, var(--h-primary) 14%, var(--h-surface-2));
 }
 
 .bubble.media .image-wrap,

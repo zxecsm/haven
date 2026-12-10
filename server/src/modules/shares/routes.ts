@@ -15,6 +15,9 @@ import { shareService } from './service.js';
 const shareToken = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, '分享码不正确');
 const idString = z.string().refine(isUlid, '分享 ID 不正确');
 
+const SHARE_KINDS = ['file', 'dir', 'note', 'bookmark_group', 'playlist', 'notebook'] as const;
+type ShareKindQuery = (typeof SHARE_KINDS)[number];
+
 const CreateShareInput = z.object({
   kind: z.enum(['file', 'note', 'bookmark_group', 'playlist', 'notebook']),
   target: z.string().trim().min(1).max(2048),
@@ -52,18 +55,27 @@ shareRoutes.get('/', (req, res) => {
   const query = z
     .object({
       kind: z.enum(['file', 'note', 'bookmark_group', 'playlist', 'notebook']).optional(),
+      /** 多选过滤，逗号分隔，例如 note,notebook */
+      kinds: z.string().max(200).optional(),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(100).default(20),
     })
     .parse(req.query);
-  const kinds = query.kind
-    ? query.kind === 'file'
-      ? (['file', 'dir'] as const)
-      : ([query.kind] as const)
-    : undefined;
-  res.json(
-    shareService.list(req.user!.id, kinds ? [...kinds] : undefined, query.page, query.pageSize),
-  );
+
+  let kinds: ShareKindQuery[] | undefined;
+  if (query.kinds) {
+    const requested = query.kinds
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const invalid = requested.find((item) => !SHARE_KINDS.includes(item as ShareKindQuery));
+    if (invalid) throw AppError.badRequest(`分享类型不正确：${invalid}`);
+    kinds = requested as ShareKindQuery[];
+  } else if (query.kind) {
+    kinds = query.kind === 'file' ? ['file', 'dir'] : [query.kind];
+  }
+
+  res.json(shareService.list(req.user!.id, kinds, query.page, query.pageSize));
 });
 
 shareRoutes.post('/', async (req, res) => {

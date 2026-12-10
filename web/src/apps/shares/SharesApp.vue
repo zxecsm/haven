@@ -43,7 +43,15 @@ const loading = ref(true);
 const initialLoading = computed(() => loading.value && items.value.length === 0);
 const refreshing = computed(() => loading.value && items.value.length > 0);
 const error = ref('');
-const filter = ref<'all' | ShareKind>('all');
+
+type ShareFilter = 'all' | 'notes' | 'bookmarks' | 'playlists' | 'files';
+const filter = ref<ShareFilter>('all');
+const SHARE_FILTER_KINDS: Record<Exclude<ShareFilter, 'all'>, ShareKind[]> = {
+  notes: ['note', 'notebook'],
+  bookmarks: ['bookmark_group'],
+  playlists: ['playlist'],
+  files: ['file', 'dir'],
+};
 const page = ref(1);
 const pageSize = ref(20);
 const total = ref(0);
@@ -55,13 +63,12 @@ const selecting = ref(false);
 const editOpen = ref(false);
 const editTarget = ref<ShareItem | null>(null);
 
-const filterOptions: Array<{ key: 'all' | ShareKind; label: string }> = [
+const filterOptions: Array<{ key: ShareFilter; label: string }> = [
   { key: 'all', label: '全部' },
-  { key: 'note', label: '笔记' },
-  { key: 'notebook', label: '笔记分类' },
-  { key: 'bookmark_group', label: '书签分组' },
-  { key: 'playlist', label: '歌单' },
-  { key: 'file', label: '文件' },
+  { key: 'notes', label: '笔记' },
+  { key: 'bookmarks', label: '书签' },
+  { key: 'playlists', label: '歌单' },
+  { key: 'files', label: '文件' },
 ];
 
 const rowActionOptions: DropdownOption[] = [
@@ -89,7 +96,7 @@ function kindLabel(kind: ShareKind): string {
     case 'notebook':
       return '笔记分类';
     case 'bookmark_group':
-      return '书签分组';
+      return '书签';
     case 'playlist':
       return '歌单';
     case 'dir':
@@ -136,7 +143,7 @@ async function load(): Promise<void> {
   error.value = '';
   try {
     const result = await sharesApi.list({
-      kind: filter.value === 'all' ? undefined : filter.value,
+      kinds: filter.value === 'all' ? undefined : SHARE_FILTER_KINDS[filter.value],
       page: page.value,
       pageSize: pageSize.value,
     });
@@ -158,7 +165,7 @@ async function load(): Promise<void> {
   }
 }
 
-function chooseFilter(key: 'all' | ShareKind): void {
+function chooseFilter(key: ShareFilter): void {
   if (filter.value === key) return;
   filter.value = key;
   page.value = 1;
@@ -382,7 +389,7 @@ onMounted(() => void load());
     <CatEmpty
       v-else-if="items.length === 0"
       :text="filter === 'all' ? '还没有分享，猫帮你看着' : '这个分类还没有分享'"
-      hint="可以在笔记、书签分组、歌单或文件管理器里创建"
+      hint="可以在笔记、书签、歌单或文件管理器里创建"
     />
 
     <template v-else>

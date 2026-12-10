@@ -19,6 +19,8 @@ export interface CreateShareOptions {
 
 export interface ListShareOptions {
   kind?: ShareKind;
+  /** 多选过滤，例如笔记包含 note 和 notebook */
+  kinds?: ShareKind[];
   page?: number;
   pageSize?: number;
 }
@@ -33,6 +35,7 @@ export const sharesApi = {
   list(options: ListShareOptions = {}): Promise<ShareListResponse> {
     return get<ShareListResponse>('/shares', {
       kind: options.kind,
+      kinds: options.kinds?.join(','),
       page: options.page,
       pageSize: options.pageSize,
     });

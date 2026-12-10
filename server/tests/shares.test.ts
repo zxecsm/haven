@@ -565,6 +565,22 @@ describe('统一分享', () => {
       .expect(200);
     expect(filtered.body.items.every((item: { kind: string }) => item.kind === 'note')).toBe(true);
 
+    // kinds 支持合并筛选：笔记分类和普通笔记放到同一个标签页
+    const mergedNotes = await admin
+      .get('/api/shares')
+      .query({ kinds: 'note,notebook', page: 1, pageSize: 100 })
+      .expect(200);
+    expect(
+      mergedNotes.body.items.every(
+        (item: { kind: string }) => item.kind === 'note' || item.kind === 'notebook',
+      ),
+    ).toBe(true);
+
+    await admin
+      .get('/api/shares')
+      .query({ kinds: 'note,unknown', page: 1, pageSize: 20 })
+      .expect(400);
+
     // kind=file 同时包含文件和文件夹，不应该出现笔记
     const files = await admin
       .get('/api/shares')
