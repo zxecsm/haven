@@ -3,6 +3,8 @@ import cookieParser from 'cookie-parser';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
+import { z } from 'zod';
+import { zhCN } from 'zod/locales';
 
 import { getConfig } from './config/index.js';
 import { parseTrustProxy } from './config/env.js';
@@ -40,6 +42,9 @@ import { wallpaperRoutes } from './modules/wallpapers/routes.js';
 import { logger } from './utils/logger.js';
 import { redactHeaders, redactRecord, redactUrl } from './utils/redact.js';
 import { mountWeb } from './web/static.js';
+
+/** 参数校验默认消息启用 zod 官方简体中文语言包；schema 里手写的中文 message 不受影响 */
+z.config(zhCN());
 
 /**
  * 组装应用。
