@@ -130,12 +130,14 @@ export const useSettingsStore = defineStore('settings', () => {
   /**
    * 把设置同步到 DOM：
    * - data-theme / data-accent 驱动 CSS 变量
+   * - data-window-style 驱动弹窗关闭按钮的 macOS 主题（overlays.css）
    * - font-size 驱动所有 rem 尺寸
    */
   watchEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = isDark.value ? 'dark' : 'light';
     root.dataset.accent = accent.value;
+    root.dataset.windowStyle = windowStyle.value;
 
     const fontSize = BASE_FONT_SIZE * scale.value;
     root.style.fontSize = `${fontSize}px`;

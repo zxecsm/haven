@@ -38,3 +38,152 @@ body.has-desktop-taskbar .n-color-picker-panel {
 .n-base-select-option__content {
   white-space: nowrap;
 }
+
+/*
+ * ================= macOS 弹窗主题 =================
+ * 设置 → 外观 → 窗口按钮选 macOS 时，所有弹窗的关闭按钮从 Windows 风格的
+ * 右上角 × 换成左上角红色圆点，视觉参数与桌面窗口标题栏的红绿灯
+ * （WindowFrame.vue 的 .traffic-dot）保持一致。覆盖：
+ * - NCard 弹窗：FormDialog / AppUpdateDialog / PwaInstallPrompt 等全站业务弹窗
+ * - NDialog 确认框：useSafeDialog
+ * - 自定义弹窗：ClipboardDialog / PasswordlessApproval
+ *
+ * Naive UI 的样式在运行时注入 head，普通全局规则会被压过去，
+ * 因此这里用 html[data-window-style] 提高特异性，关键属性加 !important。
+ */
+
+/* ---- 关闭按钮 = 窗口标题栏红绿灯同款交互（.traffic-dot 的参数照搬） ---- */
+/* 不依赖 naive 运行时注入的样式，自身补齐布局；按钮 1.5rem 做热区，红点画在 ::before 上 */
+html[data-window-style='macos'] .n-card-header__close,
+html[data-window-style='macos'] .n-dialog__close,
+html[data-window-style='macos'] .clip-dialog-close,
+html[data-window-style='macos'] .approval-card .close {
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 1.5rem !important;
+  height: 1.5rem !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  color: rgb(0 0 0 / 55%) !important;
+  cursor: pointer !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+}
+
+/* 悬停时按钮出现淡淡的圆形底，和窗口红绿灯一致 */
+html[data-window-style='macos'] .n-card-header__close:hover,
+html[data-window-style='macos'] .n-dialog__close:hover,
+html[data-window-style='macos'] .clip-dialog-close:hover,
+html[data-window-style='macos'] .approval-card .close:hover {
+  background: color-mix(in oklab, var(--h-text) 8%, transparent) !important;
+}
+
+/* 红点画在 ::before 上，绝对定位保证与按钮同心 */
+html[data-window-style='macos'] .n-card-header__close::before,
+html[data-window-style='macos'] .n-dialog__close::before,
+html[data-window-style='macos'] .clip-dialog-close::before,
+html[data-window-style='macos'] .approval-card .close::before {
+  content: '' !important;
+  position: absolute !important;
+  left: 50% !important;
+  top: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  box-sizing: border-box !important;
+  width: 0.8125rem !important;
+  height: 0.8125rem !important;
+  background-color: #ff5f57 !important;
+  border-radius: 50% !important;
+  transition: filter 0.15s ease !important;
+}
+
+html[data-window-style='macos'] .n-card-header__close:hover::before,
+html[data-window-style='macos'] .n-dialog__close:hover::before,
+html[data-window-style='macos'] .clip-dialog-close:hover::before,
+html[data-window-style='macos'] .approval-card .close:hover::before {
+  background-color: #ff5f57 !important;
+}
+
+html[data-window-style='macos'] .n-card-header__close:active::before,
+html[data-window-style='macos'] .n-dialog__close:active::before,
+html[data-window-style='macos'] .clip-dialog-close:active::before,
+html[data-window-style='macos'] .approval-card .close:active::before {
+  filter: brightness(0.85) !important;
+}
+
+/* × 与红点同心居中，且浮在红点之上（定位元素会盖住文档流内容，需 z-index 提层） */
+/* naive 的 svg 外面还包着一层 <i class="n-base-icon">（inline-block + line-height 排版，
+   svg 坐在字体基线上会随字体偏移），让它撑满按钮并用 flex 几何居中，彻底摆脱基线影响 */
+html[data-window-style='macos'] .n-card-header__close .n-base-icon,
+html[data-window-style='macos'] .n-dialog__close .n-base-icon {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 100% !important;
+  height: 100% !important;
+  font-style: normal;
+  line-height: 1 !important;
+}
+
+html[data-window-style='macos'] .n-card-header__close svg,
+html[data-window-style='macos'] .n-dialog__close svg,
+html[data-window-style='macos'] .clip-dialog-close svg,
+html[data-window-style='macos'] .approval-card .close svg {
+  position: relative !important;
+  z-index: 1 !important;
+  display: block !important;
+  width: 0.5rem !important;
+  height: 0.5rem !important;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+html[data-window-style='macos'] .n-card-header__close:hover svg,
+html[data-window-style='macos'] .n-dialog__close:hover svg,
+html[data-window-style='macos'] .clip-dialog-close:hover svg,
+html[data-window-style='macos'] .approval-card .close:hover svg {
+  opacity: 1;
+}
+
+/* ---- NCard 弹窗：关闭按钮移到标题左侧（header 是 flex 容器，order 生效） ---- */
+html[data-window-style='macos'] .n-card-header__close {
+  order: -1 !important;
+  margin: 0 0.5rem 0 0 !important;
+}
+
+/* ---- NDialog 确认框：关闭按钮从右上角移到左上角，标题 / 内容让出空间 ---- */
+html[data-window-style='macos'] .n-dialog__close {
+  position: absolute !important;
+  top: var(--n-padding) !important;
+  right: auto !important;
+  left: var(--n-padding) !important;
+  margin: 0 !important;
+}
+
+html[data-window-style='macos'] .n-dialog:has(.n-dialog__close) .n-dialog__title {
+  padding-left: calc(1.5rem + 0.625rem);
+}
+
+html[data-window-style='macos']
+  .n-dialog:has(.n-dialog__close):not(:has(.n-dialog__title))
+  .n-dialog__content {
+  padding-left: calc(1.5rem + 0.625rem);
+}
+
+/* ---- 剪贴板收信弹窗：关闭按钮移到标题左侧（圆点样式走上面的通用规则） ---- */
+html[data-window-style='macos'] .clip-dialog-head {
+  justify-content: flex-start;
+}
+
+html[data-window-style='macos'] .clip-dialog-close {
+  order: -1;
+}
+
+/* ---- 免密登录审批卡：关闭按钮移到左上角（圆点样式走上面的通用规则） ---- */
+html[data-window-style='macos'] .approval-card .close {
+  top: 0.5rem;
+  right: auto;
+  left: 0.5rem;
+}
