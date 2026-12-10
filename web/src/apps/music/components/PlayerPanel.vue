@@ -19,6 +19,7 @@ import { computed } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
 import type { MusicDevice, MusicTrack } from '@/types/api';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import LyricsView from './LyricsView.vue';
 import PlayerControls from './PlayerControls.vue';
 import PlayerProgress from './PlayerProgress.vue';
@@ -147,7 +148,12 @@ function coverStyle(): Record<string, string> {
       <div class="panel-body">
         <div class="panel-left">
           <div class="big-cover">
-            <img v-if="track.coverUrl" :src="track.coverUrl" :alt="track.title" />
+            <img
+              v-if="track.coverUrl && !imageFailed(track.coverUrl)"
+              :src="track.coverUrl"
+              :alt="track.title"
+              @error="markImageFailed(track.coverUrl)"
+            />
             <IconMusic v-else />
           </div>
 

@@ -210,6 +210,7 @@ function switchMode(next: 'login' | 'register'): void {
     <section class="card" :class="{ 'has-mascots': mode !== 'remote' }">
       <div v-if="mode !== 'remote'" class="login-mascots" aria-hidden="true">
         <img
+          v-image-fallback.hide
           class="login-mascot login-mascot--left"
           :class="{ 'is-visible': !passwordFocused }"
           src="/assets/images/left_open.png"
@@ -217,6 +218,7 @@ function switchMode(next: 'login' | 'register'): void {
           draggable="false"
         />
         <img
+          v-image-fallback.hide
           class="login-mascot login-mascot--left"
           :class="{ 'is-visible': passwordFocused }"
           src="/assets/images/left_close.png"
@@ -224,6 +226,7 @@ function switchMode(next: 'login' | 'register'): void {
           draggable="false"
         />
         <img
+          v-image-fallback.hide
           class="login-mascot login-mascot--right"
           :class="{ 'is-visible': !passwordFocused }"
           src="/assets/images/right_open.png"
@@ -231,6 +234,7 @@ function switchMode(next: 'login' | 'register'): void {
           draggable="false"
         />
         <img
+          v-image-fallback.hide
           class="login-mascot login-mascot--right"
           :class="{ 'is-visible': passwordFocused }"
           src="/assets/images/right_close.png"

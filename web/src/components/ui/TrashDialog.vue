@@ -12,6 +12,7 @@ import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem } from '@/components/ui/trash';
 import { useSafeDialog } from '@/composables/useSafeDialog';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { scrollListToTop } from '@/utils/scroll';
 
 const props = withDefaults(
@@ -180,7 +181,13 @@ function changePageSize(size: number): void {
             @pick="toggle(item.id)"
           />
           <span class="trash-thumb">
-            <img v-if="item.thumbUrl" :src="item.thumbUrl" alt="" loading="lazy" />
+            <img
+              v-if="item.thumbUrl && !imageFailed(item.thumbUrl)"
+              :src="item.thumbUrl"
+              alt=""
+              loading="lazy"
+              @error="markImageFailed(item.thumbUrl)"
+            />
             <TrashIcon v-else />
           </span>
           <span class="trash-main">

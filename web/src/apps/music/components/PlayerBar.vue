@@ -7,6 +7,7 @@ import IconSkipForward from '~icons/lucide/skip-forward';
 import { computed } from 'vue';
 
 import type { MusicTrack } from '@/types/api';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { musicCoverThumb } from '@/utils/musicCover';
 
 const props = defineProps<{
@@ -59,7 +60,12 @@ const subtitle = computed(() => {
     </div>
 
     <div class="bar-cover">
-      <img v-if="track?.coverUrl" :src="musicCoverThumb(track.coverUrl)" :alt="track.title" />
+      <img
+        v-if="track?.coverUrl && !imageFailed(track.coverUrl)"
+        :src="musicCoverThumb(track.coverUrl)"
+        :alt="track.title"
+        @error="markImageFailed(track.coverUrl)"
+      />
       <IconMusic v-else />
     </div>
 

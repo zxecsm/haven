@@ -13,6 +13,7 @@ import { chatApi } from '@/api/chat';
 import { useRealtimeStore } from '@/stores/realtime';
 import type { FriendRequest, FriendRequests, FriendSearchUser } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 
 const props = defineProps<{
   open: boolean;
@@ -221,6 +222,11 @@ function avatarColor(id: string): string {
   return palette[index] as string;
 }
 
+/** 头像地址存在且没有加载失败时才显示图片，否则回退到首字色块 */
+function showAvatar(url: string | null | undefined): boolean {
+  return Boolean(url) && !imageFailed(url);
+}
+
 function relationLabel(user: FriendSearchUser): string {
   if (user.relation === 'friend') return '已是朋友';
   if (user.relation === 'pending_out') return '已发送';
@@ -283,15 +289,16 @@ onBeforeUnmount(() => {
           <div v-for="user in results" :key="user.id" class="user-row">
             <span
               class="avatar"
-              :class="{ 'h-avatar-transparent': Boolean(user.avatar) }"
-              :style="user.avatar ? undefined : { background: avatarColor(user.id) }"
+              :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }"
+              :style="showAvatar(user.avatar) ? undefined : { background: avatarColor(user.id) }"
             >
               <img
-                v-if="user.avatar"
+                v-if="showAvatar(user.avatar)"
                 :src="avatarThumb(user.avatar)"
                 alt=""
                 loading="lazy"
                 decoding="async"
+                @error="markImageFailed(user.avatar)"
               />
               <template v-else>{{ initial(user.displayName) }}</template>
               <i v-if="user.online" class="online" />
@@ -339,17 +346,20 @@ onBeforeUnmount(() => {
             <div v-for="request in requests.incoming" :key="request.id" class="user-row">
               <span
                 class="avatar"
-                :class="{ 'h-avatar-transparent': Boolean(request.user.avatar) }"
+                :class="{ 'h-avatar-transparent': showAvatar(request.user.avatar) }"
                 :style="
-                  request.user.avatar ? undefined : { background: avatarColor(request.user.id) }
+                  showAvatar(request.user.avatar)
+                    ? undefined
+                    : { background: avatarColor(request.user.id) }
                 "
               >
                 <img
-                  v-if="request.user.avatar"
+                  v-if="showAvatar(request.user.avatar)"
                   :src="avatarThumb(request.user.avatar)"
                   alt=""
                   loading="lazy"
                   decoding="async"
+                  @error="markImageFailed(request.user.avatar)"
                 />
                 <template v-else>{{ initial(request.user.displayName) }}</template>
               </span>
@@ -387,17 +397,20 @@ onBeforeUnmount(() => {
             <div v-for="request in requests.outgoing" :key="request.id" class="user-row">
               <span
                 class="avatar"
-                :class="{ 'h-avatar-transparent': Boolean(request.user.avatar) }"
+                :class="{ 'h-avatar-transparent': showAvatar(request.user.avatar) }"
                 :style="
-                  request.user.avatar ? undefined : { background: avatarColor(request.user.id) }
+                  showAvatar(request.user.avatar)
+                    ? undefined
+                    : { background: avatarColor(request.user.id) }
                 "
               >
                 <img
-                  v-if="request.user.avatar"
+                  v-if="showAvatar(request.user.avatar)"
                   :src="avatarThumb(request.user.avatar)"
                   alt=""
                   loading="lazy"
                   decoding="async"
+                  @error="markImageFailed(request.user.avatar)"
                 />
                 <template v-else>{{ initial(request.user.displayName) }}</template>
               </span>

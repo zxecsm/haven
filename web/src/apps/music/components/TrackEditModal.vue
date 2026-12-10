@@ -7,6 +7,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { musicApi, type MusicUpdateInput } from '@/api/music';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import type { MusicTrack, MusicVisibility } from '@/types/api';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { musicCoverThumb } from '@/utils/musicCover';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -161,7 +162,12 @@ async function save(): Promise<void> {
     <NForm label-placement="top" size="small" :class="{ loading }">
       <div class="cover-row">
         <div class="cover-preview">
-          <img v-if="previewUrl" :src="previewUrl" alt="封面预览" />
+          <img
+            v-if="previewUrl && !imageFailed(previewUrl)"
+            :src="previewUrl"
+            alt="封面预览"
+            @error="markImageFailed(previewUrl)"
+          />
           <IconMusic v-else />
         </div>
         <div class="cover-side">

@@ -49,6 +49,7 @@ import type { ChatContact, ChatMessage, ChatUser } from '@/types/api';
 import { useUploadStore } from '@/uploads/queue';
 import { avatarOriginal, avatarThumb } from '@/utils/avatar';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { isPlayableVideo } from '@/utils/media';
 import FriendsDialog from './FriendsDialog.vue';
@@ -2120,7 +2121,7 @@ function openImage(msg: ChatMessage): void {
 function openAvatarPreview(): void {
   const contact = profileContact.value;
   const src = avatarOriginal(contact?.avatar);
-  if (!contact || !src) return;
+  if (!contact || !src || !showAvatar(contact.avatar)) return;
   avatarViewerImages.value = [
     {
       src,
@@ -2129,12 +2130,6 @@ function openAvatarPreview(): void {
     },
   ];
   avatarViewerOpen.value = true;
-}
-
-function onImageError(event: Event, msg: ChatMessage): void {
-  const image = event.target as HTMLImageElement;
-  const full = new URL(msg.fileUrl, window.location.origin).href;
-  if (msg.fileUrl && image.src !== full) image.src = msg.fileUrl;
 }
 
 function formatSize(bytes: number): string {
@@ -2185,6 +2180,11 @@ function avatarColor(id: string): string {
   const palette = ['#22d3ee', '#6366f1', '#34d399', '#fbbf24', '#fb7185', '#a78bfa'];
   const index = [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % palette.length;
   return palette[index] as string;
+}
+
+/** 头像地址存在且没有加载失败时才显示图片，否则回退到首字色块 */
+function showAvatar(url: string | null | undefined): boolean {
+  return Boolean(url) && !imageFailed(url);
 }
 
 function unreadTotal(): number {
@@ -2349,19 +2349,20 @@ onBeforeUnmount(() => {
 
           <span
             class="avatar"
-            :class="{ 'h-avatar-transparent': Boolean(contact.avatar) }"
-            :style="contact.avatar ? undefined : { background: avatarColor(contact.id) }"
+            :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
+            :style="showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }"
             :title="contact.self ? '' : '查看好友信息'"
             @click.stop="openFriendProfile(contact)"
           >
             <img
-              v-if="contact.avatar"
+              v-if="showAvatar(contact.avatar)"
               :src="avatarThumb(contact.avatar)"
               alt=""
               width="32"
               height="32"
               loading="lazy"
               decoding="async"
+              @error="markImageFailed(contact.avatar)"
             />
             <template v-else>{{ contact.self ? '助' : initial(contact.displayName) }}</template>
             <i
@@ -2562,17 +2563,20 @@ onBeforeUnmount(() => {
               <span
                 v-if="!msg.mine"
                 class="msg-avatar"
-                :class="{ 'h-avatar-transparent': Boolean(peer.avatar) }"
-                :style="peer.avatar ? undefined : { background: avatarColor(msg.fromId) }"
+                :class="{ 'h-avatar-transparent': showAvatar(peer.avatar) }"
+                :style="
+                  showAvatar(peer.avatar) ? undefined : { background: avatarColor(msg.fromId) }
+                "
               >
                 <img
-                  v-if="peer.avatar"
+                  v-if="showAvatar(peer.avatar)"
                   :src="avatarThumb(peer.avatar)"
                   alt=""
                   width="32"
                   height="32"
                   loading="lazy"
                   decoding="async"
+                  @error="markImageFailed(peer.avatar)"
                 />
                 <template v-else>{{ initial(peer.displayName) }}</template>
               </span>
@@ -2607,13 +2611,13 @@ onBeforeUnmount(() => {
 
                   <div v-else-if="msg.type === 'image'" class="image-wrap">
                     <img
+                      v-image-fallback="msg.fileUrl"
                       class="image"
                       :src="msg.thumbUrl || msg.fileUrl"
                       alt="图片"
                       loading="lazy"
                       decoding="async"
                       @click="onMessageContentClick(msg, $event, () => openImage(msg))"
-                      @error="onImageError($event, msg)"
                     />
                     <span v-if="msg.size" class="media-size">{{ formatSize(msg.size) }}</span>
                   </div>
@@ -2671,18 +2675,19 @@ onBeforeUnmount(() => {
                 v-if="msg.mine && isGroupChat"
                 class="msg-avatar"
                 :class="{
-                  'self-avatar': !auth.user?.avatar,
-                  'h-avatar-transparent': Boolean(auth.user?.avatar),
+                  'self-avatar': !showAvatar(auth.user?.avatar),
+                  'h-avatar-transparent': showAvatar(auth.user?.avatar),
                 }"
               >
                 <img
-                  v-if="auth.user?.avatar"
-                  :src="avatarThumb(auth.user.avatar)"
+                  v-if="showAvatar(auth.user?.avatar)"
+                  :src="avatarThumb(auth.user?.avatar)"
                   alt=""
                   width="32"
                   height="32"
                   loading="lazy"
                   decoding="async"
+                  @error="markImageFailed(auth.user?.avatar)"
                 />
                 <template v-else>我</template>
               </span>
@@ -2898,23 +2903,26 @@ onBeforeUnmount(() => {
           <span
             class="profile-avatar"
             :class="{
-              clickable: profileContact.avatar,
-              'h-avatar-transparent': Boolean(profileContact.avatar),
+              clickable: showAvatar(profileContact.avatar),
+              'h-avatar-transparent': showAvatar(profileContact.avatar),
             }"
             :style="
-              profileContact.avatar ? undefined : { background: avatarColor(profileContact.id) }
+              showAvatar(profileContact.avatar)
+                ? undefined
+                : { background: avatarColor(profileContact.id) }
             "
-            :title="profileContact.avatar ? '查看头像原图' : ''"
+            :title="showAvatar(profileContact.avatar) ? '查看头像原图' : ''"
             @click="openAvatarPreview"
           >
             <img
-              v-if="profileContact.avatar"
+              v-if="showAvatar(profileContact.avatar)"
               :src="avatarThumb(profileContact.avatar)"
               alt=""
               width="144"
               height="144"
               loading="lazy"
               decoding="async"
+              @error="markImageFailed(profileContact.avatar)"
             />
             <template v-else>{{ initial(profileContact.displayName) }}</template>
           </span>
@@ -2967,15 +2975,16 @@ onBeforeUnmount(() => {
         >
           <span
             class="forward-avatar"
-            :class="{ 'h-avatar-transparent': Boolean(contact.avatar) }"
-            :style="contact.avatar ? undefined : { background: avatarColor(contact.id) }"
+            :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
+            :style="showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }"
           >
             <img
-              v-if="contact.avatar"
+              v-if="showAvatar(contact.avatar)"
               :src="avatarThumb(contact.avatar)"
               alt=""
               loading="lazy"
               decoding="async"
+              @error="markImageFailed(contact.avatar)"
             />
             <template v-else>{{ contact.self ? '助' : initial(contact.displayName) }}</template>
           </span>

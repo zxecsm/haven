@@ -40,6 +40,7 @@ import type {
   PublicShareInfo,
   PublicNotebookShare,
 } from '@/types/api';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { renderNoteMarkdown } from '@/utils/markdown';
 
 const route = useRoute();
@@ -814,7 +815,13 @@ onMounted(() => {
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                <img v-if="bookmark.iconUrl" class="bookmark-icon" :src="bookmark.iconUrl" alt="" />
+                <img
+                  v-if="bookmark.iconUrl && !imageFailed(bookmark.iconUrl)"
+                  class="bookmark-icon"
+                  :src="bookmark.iconUrl"
+                  alt=""
+                  @error="markImageFailed(bookmark.iconUrl)"
+                />
                 <span v-else class="bookmark-icon blank"><IconBookmark /></span>
                 <span class="bookmark-body">
                   <span class="bookmark-title">{{ bookmark.title }}</span>

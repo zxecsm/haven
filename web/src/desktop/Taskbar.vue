@@ -18,10 +18,16 @@ import { useWindowStore, type WindowItem } from '@/stores/window';
 import { appRegistry, type AppKey } from './registry';
 import { avatarThumb } from '@/utils/avatar';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 
 const store = useWindowStore();
 const realtime = useRealtimeStore();
 const auth = useAuthStore();
+
+/** 头像地址存在且没有加载失败时才显示图片，否则回退到首字 */
+function showAvatar(url: string | null | undefined): boolean {
+  return Boolean(url) && !imageFailed(url);
+}
 const clipboard = useClipboardStore();
 const launcher = useLauncherStore();
 const notifications = useNotificationStore();
@@ -371,17 +377,18 @@ function onTaskClick(id: string): void {
     <div class="left">
       <button
         class="user-button"
-        :class="{ active: launcher.open, 'h-avatar-transparent': Boolean(auth.user?.avatar) }"
+        :class="{ active: launcher.open, 'h-avatar-transparent': showAvatar(auth.user?.avatar) }"
         title="打开应用菜单"
         :aria-expanded="launcher.open"
         @click="launcher.toggle()"
       >
         <img
-          v-if="auth.user?.avatar"
-          :src="avatarThumb(auth.user.avatar)"
+          v-if="showAvatar(auth.user?.avatar)"
+          :src="avatarThumb(auth.user?.avatar)"
           alt=""
           loading="lazy"
           decoding="async"
+          @error="markImageFailed(auth.user?.avatar)"
         />
         <span v-else>{{ (auth.user?.username?.[0] ?? '?').toUpperCase() }}</span>
       </button>

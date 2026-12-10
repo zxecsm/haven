@@ -15,6 +15,7 @@ import PlayerProgress from '@/apps/music/components/PlayerProgress.vue';
 import PlayerVolume from '@/apps/music/components/PlayerVolume.vue';
 import LyricsView from '@/apps/music/components/LyricsView.vue';
 import type { PublicPlaylistShare } from '@/types/api';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 
 type ShareTrack = PublicPlaylistShare['tracks'][number];
 type PlayMode = 'all' | 'one' | 'shuffle';
@@ -270,7 +271,12 @@ onBeforeUnmount(() => {
 
     <div v-if="currentTrack" class="now-playing">
       <div class="cover">
-        <img v-if="currentTrack.coverUrl" :src="currentTrack.coverUrl" :alt="currentTrack.title" />
+        <img
+          v-if="currentTrack.coverUrl && !imageFailed(currentTrack.coverUrl)"
+          :src="currentTrack.coverUrl"
+          :alt="currentTrack.title"
+          @error="markImageFailed(currentTrack.coverUrl)"
+        />
         <IconMusic v-else class="cover-placeholder" />
         <button
           class="cover-toggle"
@@ -367,7 +373,13 @@ onBeforeUnmount(() => {
             <IconPlay v-else-if="currentTrack?.id === track.id" />
             <template v-else>{{ index + 1 }}</template>
           </span>
-          <img v-if="track.coverUrl" class="track-cover" :src="track.coverUrl" alt="" />
+          <img
+            v-if="track.coverUrl && !imageFailed(track.coverUrl)"
+            class="track-cover"
+            :src="track.coverUrl"
+            alt=""
+            @error="markImageFailed(track.coverUrl)"
+          />
           <span v-else class="track-cover blank"><IconMusic /></span>
           <span class="track-title">
             <b>{{ track.title }}</b>

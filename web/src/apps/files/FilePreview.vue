@@ -129,6 +129,7 @@ onMounted(() => {
     <div class="stage">
       <img
         v-if="kind === 'image'"
+        v-image-fallback
         :src="url"
         :alt="currentTitle"
         class="image"

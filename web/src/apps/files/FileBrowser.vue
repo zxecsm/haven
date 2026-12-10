@@ -2248,6 +2248,7 @@ onBeforeUnmount(() => {
             <div class="card-media">
               <img
                 v-if="isImage(entry)"
+                v-image-fallback="filesApi.rawUrl(entry.path)"
                 class="card-thumb"
                 :src="imagePreviewUrl(entry)"
                 :alt="entry.name"
@@ -2343,6 +2344,7 @@ onBeforeUnmount(() => {
                 <div class="name-inner">
                   <img
                     v-if="isImage(entry)"
+                    v-image-fallback="filesApi.rawUrl(entry.path)"
                     class="row-thumb"
                     :src="imagePreviewUrl(entry)"
                     :alt="entry.name"

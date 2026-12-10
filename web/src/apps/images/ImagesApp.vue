@@ -439,13 +439,6 @@ function sizeText(item: HostedImage): string {
   if (item.size < 1024 * 1024) return `${(item.size / 1024).toFixed(1)} KB`;
   return `${(item.size / 1024 / 1024).toFixed(1)} MB`;
 }
-
-function onThumbError(event: Event, item: HostedImage): void {
-  const img = event.target as HTMLImageElement;
-  if (img.dataset.fallback === '1') return;
-  img.dataset.fallback = '1';
-  img.src = item.url;
-}
 </script>
 
 <template>
@@ -511,11 +504,11 @@ function onThumbError(event: Event, item: HostedImage): void {
           />
           <div class="thumb">
             <img
+              v-image-fallback="item.url"
               :src="item.thumbUrl || item.url"
               :alt="item.title"
               loading="lazy"
               decoding="async"
-              @error="onThumbError($event, item)"
             />
           </div>
 
@@ -572,7 +565,7 @@ function onThumbError(event: Event, item: HostedImage): void {
       <div class="results">
         <article v-for="item in uploadResults" :key="item.id" class="result-item">
           <div class="result-preview">
-            <img :src="item.thumbUrl || item.url" :alt="item.title" />
+            <img v-image-fallback="item.url" :src="item.thumbUrl || item.url" :alt="item.title" />
           </div>
 
           <div class="result-info">

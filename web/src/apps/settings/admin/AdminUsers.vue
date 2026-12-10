@@ -18,6 +18,7 @@ import TopProgress from '@/components/TopProgress.vue';
 import { useAuthStore } from '@/stores/auth';
 import type { AdminUser, AdminUserList, UserSession } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { scrollListToTop } from '@/utils/scroll';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -281,6 +282,11 @@ async function submitTransfer(): Promise<void> {
 
 function initial(name: string): string {
   return (name.trim()[0] ?? '?').toUpperCase();
+}
+
+/** 头像地址存在且没有加载失败时才显示图片，否则回退到首字色块 */
+function showAvatar(url: string | null | undefined): boolean {
+  return Boolean(url) && !imageFailed(url);
 }
 
 function formatTime(ms: number | null): string {
@@ -633,13 +639,14 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
           </span>
 
           <div class="user-main">
-            <div class="avatar" :class="{ 'h-avatar-transparent': Boolean(user.avatar) }">
+            <div class="avatar" :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }">
               <img
-                v-if="user.avatar"
+                v-if="showAvatar(user.avatar)"
                 :src="avatarThumb(user.avatar)"
                 alt=""
                 loading="lazy"
                 decoding="async"
+                @error="markImageFailed(user.avatar)"
               />
               <span v-else>{{ initial(user.displayName || user.username) }}</span>
             </div>

@@ -8,6 +8,7 @@ import './styles/overlays.css';
 import App from './App.vue';
 import { initPwaInstall } from './composables/usePwaInstall';
 import { installShiftSelectionGuard } from './composables/useShiftSelectionGuard';
+import { applyImageFallback, vImageFallback } from './directives/imageFallback';
 import { router } from './router';
 import { useSettingsStore } from './stores/settings';
 import { injectCustomCode } from './utils/customCode';
@@ -17,6 +18,7 @@ const app = createApp(App);
 const pinia = createPinia();
 
 app.use(pinia);
+app.directive('image-fallback', vImageFallback);
 
 console.info(
   `%cHaven v${__APP_VERSION__}%c\n` +
@@ -37,6 +39,21 @@ useSettingsStore();
 app.use(router);
 app.mount('#app');
 void injectCustomCode();
+
+/**
+ * 笔记正文由 v-html 渲染，图片没法挂指令，这里在捕获阶段统一补一个失败占位。
+ * 其余图片由 v-image-fallback 指令或各自的备用元素处理。
+ */
+document.addEventListener(
+  'error',
+  (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLImageElement)) return;
+    if (!target.closest('.md-block-body, .note-preview')) return;
+    applyImageFallback(target);
+  },
+  true,
+);
 
 /**
  * vueuc 的 FocusTrap 会在弹窗两端插入 0×0、带 tabindex 的哨兵，并给它们

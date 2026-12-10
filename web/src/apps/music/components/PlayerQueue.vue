@@ -8,6 +8,7 @@ import { nextTick, onMounted, ref, watch } from 'vue';
 import { formatDuration } from '@/api/music';
 import CatEmpty from '@/components/CatEmpty.vue';
 import type { MusicTrack } from '@/types/api';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { musicCoverThumb } from '@/utils/musicCover';
 
 const props = defineProps<{
@@ -83,10 +84,11 @@ watch(
       >
         <span class="queue-cover" :class="{ current: track.id === currentId }">
           <img
-            v-if="track.coverUrl"
+            v-if="track.coverUrl && !imageFailed(track.coverUrl)"
             :src="musicCoverThumb(track.coverUrl)"
             :alt="track.title"
             loading="lazy"
+            @error="markImageFailed(track.coverUrl)"
           />
           <IconListMusic v-else />
           <span v-if="track.id === currentId" class="queue-state">

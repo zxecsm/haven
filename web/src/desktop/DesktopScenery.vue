@@ -40,14 +40,27 @@ async function randomWallpaper(): Promise<void> {
 <template>
   <div class="desktop-scenery">
     <div class="scenery-grass" aria-hidden="true" />
-    <img class="scenery-dandelion" src="/assets/images/dandelion.png" alt="" aria-hidden="true" />
     <img
+      v-image-fallback.hide
+      class="scenery-dandelion"
+      src="/assets/images/dandelion.png"
+      alt=""
+      aria-hidden="true"
+    />
+    <img
+      v-image-fallback.hide
       class="scenery-dandelion-loading"
       src="/assets/images/dandelion.gif"
       alt=""
       aria-hidden="true"
     />
-    <img class="scenery-grass-tuft" src="/assets/images/grass.gif" alt="" aria-hidden="true" />
+    <img
+      v-image-fallback.hide
+      class="scenery-grass-tuft"
+      src="/assets/images/grass.gif"
+      alt=""
+      aria-hidden="true"
+    />
     <RunningCat />
 
     <button
@@ -58,7 +71,7 @@ async function randomWallpaper(): Promise<void> {
       @click="randomWallpaper"
     >
       <i class="windmill-stick" aria-hidden="true" />
-      <img src="/assets/images/bgqh.png" alt="" />
+      <img v-image-fallback.hide src="/assets/images/bgqh.png" alt="" />
     </button>
   </div>
 </template>

@@ -57,6 +57,7 @@ import type {
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import { deviceLabel } from '@/utils/device';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { onMusicCommand, type MusicCommand } from '@/utils/musicCommands';
 import { musicCoverThumb } from '@/utils/musicCover';
 import { useUploadStore } from '@/uploads/queue';
@@ -3142,10 +3143,11 @@ function onFileChange(event: Event): void {
                   />
                   <div class="track-cover" :class="{ current: current?.id === track.id }">
                     <img
-                      v-if="track.coverUrl"
+                      v-if="track.coverUrl && !imageFailed(track.coverUrl)"
                       :src="musicCoverThumb(track.coverUrl)"
                       :alt="track.title"
                       loading="lazy"
+                      @error="markImageFailed(track.coverUrl)"
                     />
                     <IconMusic v-else />
                     <span v-if="current?.id === track.id" class="track-cover-state">
@@ -3315,9 +3317,10 @@ function onFileChange(event: Event): void {
             @click="openCoverPreview(propertyTrack)"
           >
             <img
-              v-if="propertyTrack.coverUrl"
+              v-if="propertyTrack.coverUrl && !imageFailed(propertyTrack.coverUrl)"
               :src="musicCoverThumb(propertyTrack.coverUrl)"
               alt=""
+              @error="markImageFailed(propertyTrack.coverUrl)"
             />
             <IconMusic v-else />
           </div>

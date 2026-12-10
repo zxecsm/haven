@@ -55,6 +55,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import { avatarOriginal } from '@/utils/avatar';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { scrollListToTop } from '@/utils/scroll';
 import AdminLogs from './admin/AdminLogs.vue';
 import AdminOverview from './admin/AdminOverview.vue';
@@ -430,7 +431,7 @@ function onAvatarChange(event: Event): void {
 
 function openAvatarPreview(): void {
   const src = avatarOriginal(auth.user?.avatar);
-  if (!src) return;
+  if (!src || !showAvatar(auth.user?.avatar)) return;
   avatarViewerImages.value = [
     {
       src,
@@ -1099,6 +1100,11 @@ function vacuumDatabase(): void {
 function initial(name: string | undefined): string {
   return (name?.trim()[0] ?? '?').toUpperCase();
 }
+
+/** 头像地址存在且没有加载失败时才显示图片，否则回退到首字色块 */
+function showAvatar(url: string | null | undefined): boolean {
+  return Boolean(url) && !imageFailed(url);
+}
 </script>
 
 <template>
@@ -1142,19 +1148,20 @@ function initial(name: string | undefined): string {
           <div
             class="avatar"
             :class="{
-              empty: !auth.user?.avatar,
-              clickable: Boolean(auth.user?.avatar),
-              'h-avatar-transparent': Boolean(auth.user?.avatar),
+              empty: !showAvatar(auth.user?.avatar),
+              clickable: showAvatar(auth.user?.avatar),
+              'h-avatar-transparent': showAvatar(auth.user?.avatar),
             }"
-            :title="auth.user?.avatar ? '点击预览头像' : undefined"
+            :title="showAvatar(auth.user?.avatar) ? '点击预览头像' : undefined"
             @click="openAvatarPreview"
           >
             <img
-              v-if="auth.user?.avatar"
-              :src="auth.user.avatar"
+              v-if="showAvatar(auth.user?.avatar)"
+              :src="auth.user?.avatar"
               alt="头像"
               loading="lazy"
               decoding="async"
+              @error="markImageFailed(auth.user?.avatar)"
             />
             <span v-else>{{ initial(auth.user?.username) }}</span>
           </div>
