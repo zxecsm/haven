@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
 import { clipboardApi, type ClipboardContent } from '@/api/clipboard';
@@ -154,3 +154,7 @@ export const useClipboardStore = defineStore('clipboard', () => {
     reset,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useClipboardStore, import.meta.hot));
+}

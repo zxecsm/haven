@@ -1,5 +1,5 @@
 import { usePreferredDark, useStorage } from '@vueuse/core';
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { computed, watchEffect } from 'vue';
 import type { Component } from 'vue';
 
@@ -173,3 +173,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setWallpaperGrayscale,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useSettingsStore, import.meta.hot));
+}

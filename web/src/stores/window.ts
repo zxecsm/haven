@@ -1,5 +1,5 @@
 import { useStorage } from '@vueuse/core';
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import type { Component } from 'vue';
 
@@ -245,3 +245,7 @@ export const useWindowStore = defineStore('windows', () => {
     reorder,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useWindowStore, import.meta.hot));
+}

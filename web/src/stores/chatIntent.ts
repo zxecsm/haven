@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { ref } from 'vue';
 
 export type ChatIntentTab = 'add' | 'requests';
@@ -30,3 +30,7 @@ export const useChatIntentStore = defineStore('chat-intent', () => {
 
   return { intent, openPeer, openTab, consume };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useChatIntentStore, import.meta.hot));
+}

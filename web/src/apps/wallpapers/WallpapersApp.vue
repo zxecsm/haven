@@ -6,6 +6,7 @@ import IconImage from '~icons/lucide/image';
 import IconLock from '~icons/lucide/lock';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconRefresh from '~icons/lucide/refresh-cw';
+import IconStar from '~icons/lucide/star';
 import IconTrash2 from '~icons/lucide/trash-2';
 import IconUpload from '~icons/lucide/upload';
 import {
@@ -125,6 +126,31 @@ const historyRemoveOpen = ref(false);
 const historyRemoveTarget = ref<WallpaperHistoryEntry | null>(null);
 const historyRemoveWallpaper = ref(false);
 const historyRemoving = ref(false);
+
+const historyFavoriteBusy = ref<Set<string>>(new Set());
+
+/** 收藏 / 取消收藏历史记录里的壁纸，并把最新状态同步回本地历史快照 */
+async function toggleHistoryFavorite(entry: WallpaperHistoryEntry): Promise<void> {
+  const key = historyKey(entry);
+  historyFavoriteBusy.value = new Set(historyFavoriteBusy.value).add(key);
+  try {
+    const result = await wallpapersApi.favorite(entry.wallpaper.id, !entry.wallpaper.favorite);
+    if (userId.value) {
+      wallpaperStore.updateHistoryWallpaper(userId.value, entry.wallpaper.id, result.wallpaper);
+    }
+    if (result.copied) {
+      message.success('已收藏并添加到你的壁纸库');
+    } else {
+      message.success(result.wallpaper.favorite ? '已收藏' : '已取消收藏');
+    }
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    const next = new Set(historyFavoriteBusy.value);
+    next.delete(key);
+    historyFavoriteBusy.value = next;
+  }
+}
 
 function openHistoryRemove(entry: WallpaperHistoryEntry): void {
   historyRemoveTarget.value = entry;
@@ -776,13 +802,6 @@ function sizeText(item: Wallpaper): string {
   return `${item.width} × ${item.height}`;
 }
 
-function onThumbError(event: Event, item: Wallpaper): void {
-  const img = event.target as HTMLImageElement;
-  if (img.dataset.fallback === '1') return;
-  img.dataset.fallback = '1';
-  img.src = item.url;
-}
-
 function onCoverLoad(id: string): void {
   if (loadedCovers.value[id]) return;
   loadedCovers.value = { ...loadedCovers.value, [id]: true };
@@ -897,6 +916,18 @@ function onCoverLoad(id: string): void {
           <NButton
             quaternary
             size="tiny"
+            class="history-fav h-icon-btn"
+            :class="{ fav: entry.wallpaper.favorite }"
+            :title="entry.wallpaper.favorite ? '取消收藏' : '收藏'"
+            :aria-label="entry.wallpaper.favorite ? '取消收藏' : '收藏'"
+            :loading="historyFavoriteBusy.has(historyKey(entry))"
+            @click="toggleHistoryFavorite(entry)"
+          >
+            <template #icon><IconStar /></template>
+          </NButton>
+          <NButton
+            quaternary
+            size="tiny"
             class="history-delete h-icon-btn"
             title="删除历史记录"
             aria-label="删除历史记录"
@@ -965,13 +996,13 @@ function onCoverLoad(id: string): void {
             @pick="onPick(item, $event)"
           />
           <img
+            v-image-fallback="item.url"
             :src="item.thumbUrl || item.url"
             :alt="item.title"
             :class="{ loaded: loadedCovers[item.id] }"
             loading="lazy"
             decoding="async"
             @load="onCoverLoad(item.id)"
-            @error="onThumbError($event, item)"
           />
           <span v-if="item.visibility === 'private'" class="visibility-badge">
             <IconLock />
@@ -1221,6 +1252,24 @@ function onCoverLoad(id: string): void {
 
 .history-delete:hover {
   color: var(--h-danger);
+}
+
+/* 历史记录的收藏按钮：已收藏显示填充星标 */
+.history-fav {
+  flex-shrink: 0;
+  color: var(--h-text-dim);
+}
+
+.history-fav:hover {
+  color: var(--h-warning);
+}
+
+.history-fav.fav {
+  color: var(--h-warning);
+}
+
+.history-fav.fav svg {
+  fill: currentColor;
 }
 
 .history-remove {

@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
 import { notificationsApi } from '@/api/notifications';
@@ -340,3 +340,7 @@ export const useNotificationStore = defineStore('notifications', () => {
     resumeToast,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useNotificationStore, import.meta.hot));
+}

@@ -1,5 +1,5 @@
 import { StorageSerializers, useStorage } from '@vueuse/core';
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { ref } from 'vue';
 
 import { wallpapersApi, type WallpaperSlots as ApiWallpaperSlots } from '@/api/wallpapers';
@@ -88,6 +88,14 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
   function removeHistory(userId: string, entry: WallpaperHistoryEntry): void {
     const list = recent(userId).filter(
       (item) => item.appliedAt !== entry.appliedAt || item.wallpaper.id !== entry.wallpaper.id,
+    );
+    history.value = { ...history.value, [userId]: list };
+  }
+
+  /** 历史条目里的壁纸快照同步（收藏状态变化时更新同 id 的所有条目） */
+  function updateHistoryWallpaper(userId: string, wallpaperId: string, wallpaper: Wallpaper): void {
+    const list = recent(userId).map((entry) =>
+      entry.wallpaper.id === wallpaperId ? { ...entry, wallpaper } : entry,
     );
     history.value = { ...history.value, [userId]: list };
   }
@@ -234,8 +242,13 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
     recent,
     clearHistory,
     removeHistory,
+    updateHistoryWallpaper,
     switching,
     switchingType,
     switchRandom,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useWallpaperStore, import.meta.hot));
+}

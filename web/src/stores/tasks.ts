@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
 import { tasksApi } from '@/api/tasks';
@@ -206,3 +206,7 @@ export const useTaskStore = defineStore('tasks', () => {
     reset,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useTaskStore, import.meta.hot));
+}

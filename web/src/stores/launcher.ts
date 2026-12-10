@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { ref } from 'vue';
 
 /** 左下角 Haven 应用启动器 */
@@ -19,3 +19,7 @@ export const useLauncherStore = defineStore('launcher', () => {
 
   return { open, toggle, close, show };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useLauncherStore, import.meta.hot));
+}

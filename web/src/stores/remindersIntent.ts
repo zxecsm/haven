@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { ref } from 'vue';
 
 export interface RemindersIntent {
@@ -23,3 +23,7 @@ export const useRemindersIntentStore = defineStore('reminders-intent', () => {
 
   return { intent, open, consume };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useRemindersIntentStore, import.meta.hot));
+}
