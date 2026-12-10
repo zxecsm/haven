@@ -13,12 +13,14 @@ import HavenLogo from '@/components/HavenLogo.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { bookmarksApi, hostOf } from '@/api/bookmarks';
 import { searchApi } from '@/api/search';
+import { useRealtimeStore } from '@/stores/realtime';
 import type { Bookmark, BookmarkHistoryEntry, SearchEngine, SearchHistoryEntry } from '@/types/api';
 import { shouldAutofocusSearch } from '@/utils/autofocus';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -112,6 +114,9 @@ async function loadRecentBookmarks(): Promise<void> {
   }
 }
 
+const realtime = useRealtimeStore();
+let realtimeHadOpened = realtime.status === 'open';
+
 onMounted(() => {
   clearLegacyStorage();
   void loadEngines();
@@ -121,6 +126,111 @@ onMounted(() => {
     void nextTick(() => searchInput.value?.focus());
   }
 });
+
+/* ------------------------------ 多端同步 ------------------------------ */
+
+interface SearchRealtimeEvent {
+  kind:
+    | 'engines'
+    | 'current-engine'
+    | 'history'
+    | 'history-cleared'
+    | 'bookmark-history'
+    | 'bookmark-history-cleared';
+  items?: SearchEngine[];
+  currentEngineId?: string | null;
+  engineId?: string;
+  item?: SearchHistoryEntry | BookmarkHistoryEntry;
+}
+
+function applyEngines(items: SearchEngine[], currentId: string | null | undefined): void {
+  engines.value = items;
+  const next = currentId ?? items[0]?.id;
+  if (next) currentEngineId.value = next;
+}
+
+function applyHistoryEntry(item: SearchHistoryEntry): void {
+  history.value = [item, ...history.value.filter((entry) => entry.query !== item.query)].slice(
+    0,
+    HISTORY_SHOW,
+  );
+}
+
+function applyRecentBookmark(item: BookmarkHistoryEntry): void {
+  recentBookmarks.value = [
+    item,
+    ...recentBookmarks.value.filter((entry) => entry.bookmarkId !== item.bookmarkId),
+  ].slice(0, RECENT_BOOKMARKS);
+}
+
+function handleSearchEvent(event: SearchRealtimeEvent): void {
+  switch (event.kind) {
+    case 'engines':
+      if (Array.isArray(event.items)) applyEngines(event.items, event.currentEngineId);
+      break;
+    case 'current-engine':
+      if (event.engineId && engines.value.some((item) => item.id === event.engineId)) {
+        currentEngineId.value = event.engineId;
+      }
+      break;
+    case 'history':
+      if (event.item && 'query' in event.item) applyHistoryEntry(event.item);
+      break;
+    case 'history-cleared':
+      history.value = [];
+      break;
+    case 'bookmark-history':
+      if (event.item && 'bookmarkId' in event.item) applyRecentBookmark(event.item);
+      break;
+    case 'bookmark-history-cleared':
+      recentBookmarks.value = [];
+      break;
+  }
+}
+
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (!event) return;
+    // 书签被编辑/删除后，最近打开列表里的标题、图标、失效条目也要跟着刷新
+    if (event.topic === 'bookmarks') {
+      scheduleRecentBookmarkRefresh();
+      return;
+    }
+    if (event.topic !== 'search') return;
+    const data = event.data as SearchRealtimeEvent | null;
+    if (!data || typeof data.kind !== 'string') return;
+    handleSearchEvent(data);
+  },
+);
+
+let bookmarkRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleRecentBookmarkRefresh(): void {
+  if (bookmarkRefreshTimer) return;
+  bookmarkRefreshTimer = setTimeout(() => {
+    bookmarkRefreshTimer = null;
+    void loadRecentBookmarks();
+  }, 250);
+}
+
+onBeforeUnmount(() => {
+  if (bookmarkRefreshTimer) clearTimeout(bookmarkRefreshTimer);
+});
+
+watch(
+  () => realtime.status,
+  (status) => {
+    if (status !== 'open') return;
+    // 断线重连后补一次全量，避免错过离线期间的变更
+    if (realtimeHadOpened) {
+      void loadEngines();
+      void loadHistory();
+      void loadRecentBookmarks();
+    }
+    realtimeHadOpened = true;
+  },
+);
 
 watch(query, () => {
   const needle = query.value.trim();
@@ -742,10 +852,11 @@ function openManager(): void {
                 @click="engineMenuOpen = !engineMenuOpen"
               >
                 <img
-                  v-if="currentEngine?.icon"
+                  v-if="currentEngine?.icon && !imageFailed(engineIconUrl(currentEngine.icon))"
                   :src="engineIconUrl(currentEngine.icon)"
                   alt=""
                   class="engine-select-icon"
+                  @error="markImageFailed(engineIconUrl(currentEngine.icon))"
                 />
                 <span
                   v-else
@@ -764,10 +875,11 @@ function openManager(): void {
                   @click="selectEngine(item.id)"
                 >
                   <img
-                    v-if="item.icon"
+                    v-if="item.icon && !imageFailed(engineIconUrl(item.icon))"
                     :src="engineIconUrl(item.icon)"
                     alt=""
                     class="engine-select-icon"
+                    @error="markImageFailed(engineIconUrl(item.icon))"
                   />
                   <span v-else class="engine-badge" :style="{ background: item.color }">
                     {{ item.letter }}
@@ -922,7 +1034,12 @@ function openManager(): void {
               class="bookmark"
               @click="openRecentBookmark(item)"
             >
-              <img v-if="item.icon" :src="`/api/bookmarks/icons/${item.icon}`" alt="" />
+              <img
+                v-if="item.icon && !imageFailed(`/api/bookmarks/icons/${item.icon}`)"
+                :src="`/api/bookmarks/icons/${item.icon}`"
+                alt=""
+                @error="markImageFailed(`/api/bookmarks/icons/${item.icon}`)"
+              />
               <span v-else class="bookmark-letter">{{ (item.title[0] ?? '?').toUpperCase() }}</span>
               <span class="bookmark-text">
                 <span class="bookmark-name">{{ item.title }}</span>
@@ -944,7 +1061,13 @@ function openManager(): void {
     >
       <div class="engine-list">
         <div v-for="item in engines" :key="item.id" class="engine-row">
-          <img v-if="item.icon" :src="engineIconUrl(item.icon)" alt="" class="engine-row-icon" />
+          <img
+            v-if="item.icon && !imageFailed(engineIconUrl(item.icon))"
+            :src="engineIconUrl(item.icon)"
+            alt=""
+            class="engine-row-icon"
+            @error="markImageFailed(engineIconUrl(item.icon))"
+          />
           <span v-else class="engine-badge" :style="{ background: item.color }">{{
             item.letter
           }}</span>
@@ -1009,7 +1132,13 @@ function openManager(): void {
 
         <div class="icon-field">
           <span class="icon-label">图标</span>
-          <img v-if="draft.icon" :src="engineIconUrl(draft.icon)" alt="" class="engine-form-icon" />
+          <img
+            v-if="draft.icon && !imageFailed(engineIconUrl(draft.icon))"
+            :src="engineIconUrl(draft.icon)"
+            alt=""
+            class="engine-form-icon"
+            @error="markImageFailed(engineIconUrl(draft.icon))"
+          />
           <span v-else class="engine-badge" :style="{ background: draft.color }">
             {{ draft.letter || '?' }}
           </span>

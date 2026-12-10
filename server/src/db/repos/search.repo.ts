@@ -189,16 +189,17 @@ export const searchHistoryRepo = {
     engineId: string | null;
     engineName: string;
     now: number;
-  }): void {
-    stmt<Record<string, unknown>>(
+  }): SearchHistoryRow {
+    const row = stmt<Record<string, unknown>, SearchHistoryRow>(
       `INSERT INTO search_history (id, user_id, query, engine_id, engine_name, searched_at)
        VALUES (@id, @userId, @query, @engineId, @engineName, @now)
        ON CONFLICT (user_id, query)
        DO UPDATE SET
          engine_id = excluded.engine_id,
          engine_name = excluded.engine_name,
-         searched_at = excluded.searched_at`,
-    ).run(input);
+         searched_at = excluded.searched_at
+       RETURNING *`,
+    ).get(input);
 
     stmt<[string, string, number]>(
       `DELETE FROM search_history
@@ -207,6 +208,9 @@ export const searchHistoryRepo = {
            SELECT id FROM search_history WHERE user_id = ? ORDER BY searched_at DESC, id DESC LIMIT ?
          )`,
     ).run(input.userId, input.userId, 100);
+
+    if (!row) throw new Error('保存搜索历史失败');
+    return row;
   },
 
   clear(userId: string): number {

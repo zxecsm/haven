@@ -7,6 +7,7 @@ import {
   searchPreferenceRepo,
   type SearchEngineRow,
 } from '../../db/repos/search.repo.js';
+import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { parseHttpUrl } from '../../utils/net/ssrf.js';
@@ -109,29 +110,41 @@ function hostOfTemplate(template: string): string {
   return sampleUrl(template).hostname.toLowerCase();
 }
 
+/** 多端同步：搜索窗口的引擎列表、当前引擎、历史记录都走同一个 topic */
+function emit(userId: string, data: Record<string, unknown>): void {
+  publishToUser(userId, 'search', data);
+}
+
+function enginesView(userId: string): {
+  items: PublicSearchEngine[];
+  currentEngineId: string | null;
+} {
+  if (searchEngineRepo.countByUser(userId) === 0) {
+    const now = nowMs();
+    const row = searchEngineRepo.create({
+      id: ulid(),
+      userId,
+      ...DEFAULT_ENGINE,
+      icon: '',
+      sortOrder: now,
+      now,
+    });
+    searchPreferenceRepo.set(userId, row.id);
+  }
+
+  const items = searchEngineRepo.listByUser(userId).map(toEngine);
+  let currentEngineId = searchPreferenceRepo.get(userId);
+  if (!currentEngineId || !items.some((item) => item.id === currentEngineId)) {
+    currentEngineId = items[0]?.id ?? null;
+    if (currentEngineId) searchPreferenceRepo.set(userId, currentEngineId);
+  }
+
+  return { items, currentEngineId };
+}
+
 export const searchService = {
   engines(userId: string): { items: PublicSearchEngine[]; currentEngineId: string | null } {
-    if (searchEngineRepo.countByUser(userId) === 0) {
-      const now = nowMs();
-      const row = searchEngineRepo.create({
-        id: ulid(),
-        userId,
-        ...DEFAULT_ENGINE,
-        icon: '',
-        sortOrder: now,
-        now,
-      });
-      searchPreferenceRepo.set(userId, row.id);
-    }
-
-    const items = searchEngineRepo.listByUser(userId).map(toEngine);
-    let currentEngineId = searchPreferenceRepo.get(userId);
-    if (!currentEngineId || !items.some((item) => item.id === currentEngineId)) {
-      currentEngineId = items[0]?.id ?? null;
-      if (currentEngineId) searchPreferenceRepo.set(userId, currentEngineId);
-    }
-
-    return { items, currentEngineId };
+    return enginesView(userId);
   },
 
   async createEngine(
@@ -167,6 +180,7 @@ export const searchService = {
 
     if (icon) await libraryService.setRef('search_engine_icon', row.id, userId, icon);
     if (!searchPreferenceRepo.get(userId)) searchPreferenceRepo.set(userId, row.id);
+    emit(userId, { kind: 'engines', ...enginesView(userId) });
     return toEngine(row);
   },
 
@@ -208,6 +222,7 @@ export const searchService = {
       if (existing.icon) await libraryService.removeRef('search_engine_icon', id);
       if (icon) await libraryService.setRef('search_engine_icon', id, userId, icon);
     }
+    emit(userId, { kind: 'engines', ...enginesView(userId) });
     return toEngine(row);
   },
 
@@ -226,6 +241,7 @@ export const searchService = {
     if (!current || current === id) {
       searchPreferenceRepo.set(userId, remaining[0]?.id ?? null);
     }
+    emit(userId, { kind: 'engines', ...enginesView(userId) });
   },
 
   setCurrentEngine(userId: string, engineId: string): void {
@@ -233,6 +249,7 @@ export const searchService = {
       throw AppError.notFound('搜索引擎不存在');
     }
     searchPreferenceRepo.set(userId, engineId);
+    emit(userId, { kind: 'current-engine', engineId });
   },
 
   async uploadIcon(buffer: Buffer, mime: string): Promise<string> {
@@ -254,7 +271,10 @@ export const searchService = {
       .map(toHistory);
   },
 
-  recordHistory(userId: string, input: { query: string; engineId?: string | null }): void {
+  recordHistory(
+    userId: string,
+    input: { query: string; engineId?: string | null },
+  ): PublicSearchHistory | null {
     const query = input.query.trim().slice(0, 200);
     if (!query) throw AppError.badRequest('请输入关键词');
 
@@ -263,9 +283,9 @@ export const searchService = {
       const current = searchPreferenceRepo.get(userId);
       engine = current ? searchEngineRepo.findOwned(userId, current) : null;
     }
-    if (!engine) return;
+    if (!engine) return null;
 
-    searchHistoryRepo.upsert({
+    const row = searchHistoryRepo.upsert({
       id: ulid(),
       userId,
       query,
@@ -273,10 +293,15 @@ export const searchService = {
       engineName: engine.name,
       now: nowMs(),
     });
+
+    const item = toHistory(row);
+    emit(userId, { kind: 'history', item });
+    return item;
   },
 
   clearHistory(userId: string): void {
     searchHistoryRepo.clear(userId);
+    emit(userId, { kind: 'history-cleared' });
   },
 
   bookmarkHistory(userId: string, limit: number): PublicBookmarkHistory[] {
@@ -292,13 +317,26 @@ export const searchService = {
   },
 
   recordBookmarkOpen(userId: string, bookmarkId: string): void {
-    if (!bookmarkRepo.findOwned(userId, bookmarkId)) {
+    const bookmark = bookmarkRepo.findOwned(userId, bookmarkId);
+    if (!bookmark) {
       throw AppError.notFound('书签不存在');
     }
-    bookmarkHistoryRepo.upsert({ userId, bookmarkId, now: nowMs() });
+    const now = nowMs();
+    bookmarkHistoryRepo.upsert({ userId, bookmarkId, now });
+    emit(userId, {
+      kind: 'bookmark-history',
+      item: {
+        bookmarkId: bookmark.id,
+        title: bookmark.title,
+        url: bookmark.url,
+        icon: bookmark.icon,
+        openedAt: now,
+      },
+    });
   },
 
   clearBookmarkHistory(userId: string): void {
     bookmarkHistoryRepo.clear(userId);
+    emit(userId, { kind: 'bookmark-history-cleared' });
   },
 };

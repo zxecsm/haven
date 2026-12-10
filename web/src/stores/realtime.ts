@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { ref } from 'vue';
 
 import { clientBuildId } from '@/utils/appBuild';
@@ -131,6 +131,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
             'bookmarks',
             'shares',
             'ssh',
+            'search',
           ],
         }),
       );
@@ -217,3 +218,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
     unregisterDevice,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useRealtimeStore, import.meta.hot));
+}
