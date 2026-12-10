@@ -107,11 +107,12 @@ export const mediaImportService = {
             candidate.name,
             mimeOf(candidate.name),
             input.visibility,
+            { publishLibrary: false },
           );
           if (track.duplicate) duplicates += 1;
           else imported += 1;
           if (input.playlistId) {
-            musicService.addPlaylistTrack(userId, input.playlistId, track.id);
+            musicService.addPlaylistTrack(userId, input.playlistId, track.id, { publish: false });
           }
         } else {
           const buffer = await readFile(candidate.abs);
@@ -141,10 +142,13 @@ export const mediaImportService = {
       });
     }
 
-    if (imported > 0) {
+    if (imported > 0 || duplicates > 0) {
       publishToUser(userId, input.kind === 'music' ? 'music' : 'wallpapers', {
         type: 'library',
       });
+      if (input.kind === 'music' && input.playlistId) {
+        publishToUser(userId, 'music', { type: 'playlists', userId });
+      }
     }
 
     return {

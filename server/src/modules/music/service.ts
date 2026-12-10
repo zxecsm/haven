@@ -397,6 +397,7 @@ async function createTrackFromBlob(
   filename: string,
   lyrics: string,
   visibility: MusicVisibility,
+  options: { publishLibrary?: boolean } = {},
 ) {
   extensionFor(filename, blob.mime);
 
@@ -440,7 +441,7 @@ async function createTrackFromBlob(
       },
       now,
     );
-    publishLibrary(userId);
+    if (options.publishLibrary !== false) publishLibrary(userId);
     const row = musicRepo.findTrackForViewer(userId, trashed.id) ?? trashed;
     return { ...toPublic(row, true), duplicate: true };
   }
@@ -477,7 +478,7 @@ async function createTrackFromBlob(
     now,
   });
 
-  publishLibrary(userId);
+  if (options.publishLibrary !== false) publishLibrary(userId);
 
   const row = musicRepo.findTrackForViewer(userId, id);
   if (!row) throw new Error('保存音乐失败');
@@ -703,6 +704,7 @@ export const musicService = {
     filename: string,
     mime: string,
     visibility: MusicVisibility = 'private',
+    options: { publishLibrary?: boolean } = {},
   ) {
     const stored = await libraryService.storeFile(absPath, mime);
     return createTrackFromBlob(
@@ -711,6 +713,7 @@ export const musicService = {
       filename,
       '',
       visibility,
+      options,
     );
   },
 
@@ -1188,7 +1191,12 @@ export const musicService = {
     return this.playlist(userId, id).tracks;
   },
 
-  addPlaylistTrack(userId: string, playlistId: string, trackId: string) {
+  addPlaylistTrack(
+    userId: string,
+    playlistId: string,
+    trackId: string,
+    options: { publish?: boolean } = {},
+  ) {
     const playlist = musicRepo.findPlaylist(userId, playlistId);
     if (!playlist) throw AppError.notFound('歌单不存在');
     requireTrackAccess(userId, trackId);
@@ -1197,7 +1205,7 @@ export const musicService = {
       .some((item) => item.track_id === trackId);
     if (!exists) assertCanAddPlaylistTracks(playlistId, 1);
     const added = musicRepo.addPlaylistTracks(playlistId, [trackId]);
-    publishPlaylists(userId);
+    if (options.publish !== false) publishPlaylists(userId);
     return { added };
   },
 

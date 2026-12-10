@@ -20,7 +20,7 @@ import {
 } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { wallpapersApi, type WallpaperScope } from '@/api/wallpapers';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -53,6 +53,7 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const wallpaperStore = useWallpaperStore();
 const uploads = useUploadStore();
+let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
 const items = ref<Wallpaper[]>([]);
 const type = useStorage<WallpaperType>('haven:wallpapers:type', 'desktop');
@@ -517,10 +518,18 @@ watch(
   () => realtime.lastEvent,
   (event) => {
     if (event?.topic === 'wallpapers' && (event.data as { type?: string })?.type === 'library') {
-      void load();
+      // 批量导入可能连续触发多次 library，合并成一次列表刷新
+      if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+      libraryReloadTimer = setTimeout(() => {
+        libraryReloadTimer = null;
+        void load();
+      }, 400);
     }
   },
 );
+onBeforeUnmount(() => {
+  if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+});
 watch(isSuperadmin, (admin) => {
   if (!admin && scope.value === 'all') scope.value = 'mine';
 });
@@ -1063,7 +1072,13 @@ function onCoverLoad(id: string): void {
       </template>
     </FormDialog>
 
-    <FormDialog v-model:show="historyRemoveOpen" title="删除历史记录" width="sm">
+    <FormDialog
+      v-model:show="historyRemoveOpen"
+      title="删除历史记录"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
       <div class="history-remove">
         <p>确定删除「{{ historyRemoveTarget?.wallpaper.title }}」这条切换记录吗？</p>
         <label

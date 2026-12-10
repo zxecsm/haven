@@ -172,6 +172,7 @@ let syncTimer: ReturnType<typeof setInterval> | null = null;
 let deviceUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteSeekTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null;
+let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let musicCommandOff: (() => void) | null = null;
 let suppressPush = false;
 
@@ -1209,6 +1210,7 @@ onBeforeUnmount(() => {
   if (deviceUpdateTimer) clearTimeout(deviceUpdateTimer);
   if (remoteSeekTimer) clearTimeout(remoteSeekTimer);
   if (remoteVolumeTimer) clearTimeout(remoteVolumeTimer);
+  if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
   musicCommandOff?.();
   realtime.unregisterDevice();
   if (isRemoteControlling.value) exitRemoteControl(false);
@@ -1243,7 +1245,12 @@ watch(
       return;
     }
     if (data?.type === 'library') {
-      void load();
+      // 导入/批量操作可能连续触发多次 library，合并成一次列表刷新
+      if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+      libraryReloadTimer = setTimeout(() => {
+        libraryReloadTimer = null;
+        void load();
+      }, 400);
       return;
     }
     if (

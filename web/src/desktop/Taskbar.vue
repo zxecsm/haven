@@ -505,8 +505,6 @@ function onTaskClick(id: string): void {
   padding: 0 0.75rem;
   border-bottom: 1px solid color-mix(in oklab, var(--h-border) 70%, transparent);
   background-color: var(--h-taskbar-bg);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   transition:
     background-color 0.22s ease,
     border-color 0.22s ease;
