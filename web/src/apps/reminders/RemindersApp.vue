@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useElementSize } from '@vueuse/core';
+import { useElementSize, useStorage } from '@vueuse/core';
 import IconPlus from '~icons/lucide/plus';
 import { NButton, NDatePicker, NForm, NInput, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
@@ -8,6 +8,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
+import Pager from '@/components/Pager.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -21,25 +22,15 @@ import { useRemindersIntentStore } from '@/stores/remindersIntent';
 import type { Reminder } from '@/types/api';
 import ReminderRow from './ReminderRow.vue';
 
+type PendingGroup = 'due' | 'plain';
+
 interface ListState {
   items: Reminder[];
-  cursor: string | null;
-  hasMore: boolean;
   loading: boolean;
-  loadingMore: boolean;
   loaded: boolean;
   stale: boolean;
-  scrollTop: number;
-  viewport: number;
   selected: string[];
   anchorId: string | null;
-}
-
-interface ChunkView {
-  key: number;
-  visible: boolean;
-  height: number;
-  items: Reminder[];
 }
 
 interface RemindersRealtimeEvent {
@@ -58,10 +49,16 @@ interface RemindersRealtimeEvent {
   counts?: { pending: number; done: number };
 }
 
-const PAGE_SIZE = 50;
-const CHUNK_SIZE = 50;
-const ROW_HEIGHT = 66;
+/** 单次拉取的条数（服务端单页上限 100）；待办总量有上限，一次取全后在前端分页 */
+const FETCH_SIZE = 100;
 const MAX_SELECT = 200;
+const PAGE_SIZES = [20, 50, 100];
+
+/** 未完成待办的两个视图：有截止时间 / 没有截止时间 */
+const PENDING_GROUPS: Array<{ value: PendingGroup; label: string; title: string }> = [
+  { value: 'due', label: '有期限', title: '有截止时间的待办' },
+  { value: 'plain', label: '无期限', title: '没有截止时间的待办' },
+];
 
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -73,20 +70,15 @@ const intentStore = useRemindersIntentStore();
 const appRef = ref<HTMLElement | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 const { width: appWidth } = useElementSize(appRef);
-const { height: scrollHeight } = useElementSize(scrollRef);
 const compactAdd = computed(() => appWidth.value > 0 && appWidth.value < 420);
 
 function emptyList(): ListState {
   return {
     items: [],
-    cursor: null,
-    hasMore: false,
-    loading: false,
-    loadingMore: false,
+    // 首帧就显示骨架屏，避免列表加载前闪一下空状态
+    loading: true,
     loaded: false,
     stale: false,
-    scrollTop: 0,
-    viewport: 0,
     selected: [],
     anchorId: null,
   };
@@ -139,7 +131,81 @@ const batchActions = computed(() => {
   ];
 });
 
-const activeChunks = computed(() => buildChunks(activeList.value));
+/** 用户选过的视图；null 表示还没选过，按数据自动选一个 */
+const pendingGroup = useStorage<PendingGroup | null>('haven:reminders:group', null);
+const pagerPage = ref(1);
+const pagerSize = useStorage<number>('haven:reminders:page-size', 20);
+
+/** 有截止时间（含提醒时间）的待办归入「有期限」 */
+function hasDue(item: Reminder): boolean {
+  return Boolean(item.dueAt ?? item.remindAt);
+}
+
+const dueCount = computed(() => lists.pending.items.filter(hasDue).length);
+const plainCount = computed(() => lists.pending.items.length - dueCount.value);
+
+/** 没选过视图时优先展示有内容的那个，避免一进来就是空列表 */
+const activeGroup = computed<PendingGroup>(() => {
+  if (pendingGroup.value) return pendingGroup.value;
+  return dueCount.value > 0 || plainCount.value === 0 ? 'due' : 'plain';
+});
+
+/** 当前视图下要展示的待办 */
+const displayItems = computed<Reminder[]>(() => {
+  if (activeTab.value === 'done') return lists.done.items;
+  const wantDue = activeGroup.value === 'due';
+  return lists.pending.items.filter((item) => hasDue(item) === wantDue);
+});
+
+const totalItems = computed(() => displayItems.value.length);
+const totalPages = computed(() => Math.max(1, Math.ceil(totalItems.value / pagerSize.value)));
+const pagedItems = computed<Reminder[]>(() => {
+  const start = (pagerPage.value - 1) * pagerSize.value;
+  return displayItems.value.slice(start, start + pagerSize.value);
+});
+
+const emptyText = computed(() => {
+  if (activeTab.value === 'done') return '还没有已完成的待办';
+  return activeGroup.value === 'due' ? '还没有设定期限的待办' : '还没有不设期限的待办';
+});
+
+const emptyHint = computed(() => {
+  if (activeTab.value === 'done') return '完成的事情会出现在这里';
+  return activeGroup.value === 'due'
+    ? '给待办加上截止时间，到点就会提醒你'
+    : '随手记下、不设截止时间的待办会归到这里';
+});
+
+function scrollListTop(): void {
+  void nextTick(() => scrollRef.value?.scrollTo({ top: 0 }));
+}
+
+function setGroup(group: PendingGroup): void {
+  if (activeGroup.value === group) return;
+  pendingGroup.value = group;
+  pagerPage.value = 1;
+  lists.pending.selected = [];
+  lists.pending.anchorId = null;
+  scrollListTop();
+}
+
+function changePage(next: number): void {
+  if (next === pagerPage.value) return;
+  pagerPage.value = next;
+  scrollListTop();
+}
+
+function changePageSize(size: number): void {
+  if (size === pagerSize.value) return;
+  pagerSize.value = size;
+  pagerPage.value = 1;
+  scrollListTop();
+}
+
+// 删除 / 完成 / 切换视图后条目变少，页码超出范围时回到最后一页
+watch([totalItems, pagerSize], () => {
+  if (pagerPage.value > totalPages.value) pagerPage.value = totalPages.value;
+});
 
 function sortTime(item: Reminder): number {
   return item.dueAt ?? item.remindAt ?? Number.MAX_SAFE_INTEGER;
@@ -169,82 +235,7 @@ function sortList(scope: ReminderScope): void {
   lists[scope].items.sort(compareFor(scope));
 }
 
-function scrollElement(): HTMLElement | null {
-  return scrollRef.value;
-}
-
-interface ScrollAnchor {
-  scope: ReminderScope;
-  id: string | null;
-  offset: number;
-  scrollTop: number;
-}
-
-/** 记录视口第一条待办，更新数据后保持视觉位置 */
-function captureAnchor(scope: ReminderScope = activeTab.value): ScrollAnchor | null {
-  const element = scrollElement();
-  const state = lists[scope];
-  if (!element || activeTab.value !== scope) return null;
-
-  const firstIndex = Math.floor(state.scrollTop / ROW_HEIGHT);
-  const item = state.items[firstIndex];
-  return {
-    scope,
-    id: item?.id ?? null,
-    offset: item ? firstIndex * ROW_HEIGHT - state.scrollTop : 0,
-    scrollTop: state.scrollTop,
-  };
-}
-
-async function restoreAnchor(anchor: ScrollAnchor | null): Promise<void> {
-  if (!anchor || activeTab.value !== anchor.scope) return;
-  await nextTick();
-
-  const element = scrollElement();
-  if (!element) return;
-  const state = lists[anchor.scope];
-  state.viewport = element.clientHeight;
-
-  let target = anchor.scrollTop;
-  if (anchor.id) {
-    const index = state.items.findIndex((item) => item.id === anchor.id);
-    if (index >= 0) target = index * ROW_HEIGHT - anchor.offset;
-  }
-
-  const max = Math.max(0, state.items.length * ROW_HEIGHT - element.clientHeight);
-  target = Math.min(Math.max(0, target), max);
-  state.scrollTop = target;
-  element.scrollTop = target;
-}
-
-function buildChunks(state: ListState): ChunkView[] {
-  const total = state.items.length;
-  if (total === 0) return [];
-
-  const firstIndex = Math.floor(state.scrollTop / ROW_HEIGHT);
-  const lastIndex = Math.floor(
-    (state.scrollTop + Math.max(state.viewport, ROW_HEIGHT)) / ROW_HEIGHT,
-  );
-  const firstChunk = Math.max(0, Math.floor(firstIndex / CHUNK_SIZE) - 1);
-  const lastChunk = Math.floor(lastIndex / CHUNK_SIZE) + 1;
-  const chunkCount = Math.ceil(total / CHUNK_SIZE);
-  const chunks: ChunkView[] = [];
-
-  for (let index = 0; index < chunkCount; index += 1) {
-    const start = index * CHUNK_SIZE;
-    const length = Math.min(CHUNK_SIZE, total - start);
-    const visible = index >= firstChunk && index <= lastChunk;
-    chunks.push({
-      key: index,
-      visible,
-      height: length * ROW_HEIGHT,
-      items: visible ? state.items.slice(start, start + length) : [],
-    });
-  }
-  return chunks;
-}
-
-function insertIfInWindow(scope: ReminderScope, item: Reminder): void {
+function insertSorted(scope: ReminderScope, item: Reminder): void {
   const state = lists[scope];
   if (!state.loaded) return;
   if (state.items.some((entry) => entry.id === item.id)) return;
@@ -258,10 +249,7 @@ function insertIfInWindow(scope: ReminderScope, item: Reminder): void {
     else high = mid;
   }
 
-  // 超出已加载窗口时只更新计数，等“加载更多”再出现
-  if (low < state.items.length || !state.hasMore) {
-    state.items.splice(low, 0, item);
-  }
+  state.items.splice(low, 0, item);
 }
 
 function removeFromList(scope: ReminderScope, id: string): void {
@@ -350,7 +338,7 @@ function relocateReminder(reminder: Reminder): void {
   if (wasPending && target !== 'pending') removeSelection('pending', new Set([id]));
   if (wasDone && target !== 'done') removeSelection('done', new Set([id]));
 
-  if (lists[target].loaded) insertIfInWindow(target, reminder);
+  if (lists[target].loaded) insertSorted(target, reminder);
 }
 
 function removeReminders(ids: string[]): void {
@@ -404,7 +392,7 @@ function applyBulk(
   removeSelection(from, affected);
 
   if (lists[to].loaded) {
-    for (const item of moved) insertIfInWindow(to, item);
+    for (const item of moved) insertSorted(to, item);
   }
 
   if (editing.value && affected.has(editing.value.id)) {
@@ -416,8 +404,6 @@ function applyBulk(
 }
 
 function handleRemindersEvent(event: RemindersRealtimeEvent): void {
-  const anchor = captureAnchor();
-
   if (event.counts) {
     countsVersion += 1;
     counts.pending = event.counts.pending;
@@ -443,8 +429,6 @@ function handleRemindersEvent(event: RemindersRealtimeEvent): void {
       editing.value = null;
     }
   }
-
-  void restoreAnchor(anchor);
 }
 
 async function resyncReminders(): Promise<void> {
@@ -491,125 +475,80 @@ const inflight: Record<ReminderScope, Promise<void> | null> = {
   done: null,
 };
 
+/** 游标分页拉取某个列表的全部条目 */
+async function fetchAll(scope: ReminderScope): Promise<Reminder[]> {
+  const items: Reminder[] = [];
+  let cursor: string | null = null;
+
+  // 待办总量有上限，循环拉完即可；guard 只是防止异常情况下死循环
+  for (let guard = 0; guard < 100; guard += 1) {
+    const page = await remindersApi.page(scope, { limit: FETCH_SIZE, cursor });
+    items.push(...page.items);
+    if (!page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  return items;
+}
+
 async function runLoad(scope: ReminderScope, reset: boolean): Promise<void> {
   const state = lists[scope];
-  if (reset || !state.loaded) state.loading = true;
-  else state.loadingMore = true;
+  state.loading = true;
 
   try {
-    const page = await remindersApi.page(scope, {
-      limit: PAGE_SIZE,
-      cursor: reset ? null : state.cursor,
-    });
-
-    if (reset || !state.loaded) {
-      state.items = page.items;
-      state.loaded = true;
-      state.stale = false;
+    const items = await fetchAll(scope);
+    items.sort(compareFor(scope));
+    state.items = items;
+    state.loaded = true;
+    state.stale = false;
+    if (reset) {
       state.selected = [];
       state.anchorId = null;
-      state.scrollTop = 0;
-      const element = scrollElement();
-      if (element && activeTab.value === scope) element.scrollTop = 0;
-    } else {
-      const seen = new Set(state.items.map((item) => item.id));
-      for (const item of page.items) {
-        if (seen.has(item.id)) continue;
-        state.items.push(item);
-        seen.add(item.id);
-      }
     }
-
-    state.cursor = page.nextCursor;
-    state.hasMore = Boolean(page.nextCursor);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
     state.loading = false;
-    state.loadingMore = false;
     inflight[scope] = null;
   }
 
   await nextTick();
-  maybeFill(scope);
 }
 
 function loadPage(scope: ReminderScope, reset = false): Promise<void> {
   const current = inflight[scope];
   if (current) return current;
-
-  const state = lists[scope];
-  if (!reset && state.loaded && !state.hasMore) return Promise.resolve();
+  if (!reset && lists[scope].loaded) return Promise.resolve();
 
   const task = runLoad(scope, reset);
   inflight[scope] = task;
   return task;
 }
 
-function maybeFill(scope: ReminderScope): void {
-  const state = lists[scope];
-  const element = scrollElement();
-  if (!element || activeTab.value !== scope) return;
-  state.viewport = element.clientHeight;
-  if (!state.hasMore || state.loading || state.loadingMore) return;
-  if (element.scrollHeight <= element.clientHeight + ROW_HEIGHT * 2) {
-    void loadPage(scope);
-  }
-}
-
-function onScroll(): void {
-  const scope = activeTab.value;
-  const state = lists[scope];
-  const element = scrollElement();
-  if (!element) return;
-
-  state.scrollTop = element.scrollTop;
-  state.viewport = element.clientHeight;
-
-  if (
-    state.hasMore &&
-    !state.loading &&
-    !state.loadingMore &&
-    element.scrollTop + element.clientHeight >= element.scrollHeight - ROW_HEIGHT * 5
-  ) {
-    void loadPage(scope);
-  }
-}
-
 async function switchTab(scope: ReminderScope): Promise<void> {
   if (activeTab.value === scope) return;
 
-  const element = scrollElement();
-  if (element) lists[activeTab.value].scrollTop = element.scrollTop;
-
   activeTab.value = scope;
-  const state = lists[scope];
+  pagerPage.value = 1;
 
-  if (!state.loaded || state.stale) {
-    await loadPage(scope, true);
-  }
+  const state = lists[scope];
+  if (!state.loaded || state.stale) await loadPage(scope, true);
 
   await nextTick();
-  if (element) {
-    state.viewport = element.clientHeight;
-    element.scrollTop = state.scrollTop;
-  }
-  maybeFill(scope);
+  scrollListTop();
 }
 
 function isSelected(item: Reminder): boolean {
   return activeList.value.selected.includes(item.id);
 }
 
-function selectRange(state: ListState, fromId: string, toId: string): void {
-  const ids = state.items.map((item) => item.id);
+function selectRange(fromId: string, toId: string): void {
+  const state = activeList.value;
+  const ids = pagedItems.value.map((item) => item.id);
   const from = ids.indexOf(fromId);
   const to = ids.indexOf(toId);
   if (from < 0 || to < 0) return;
 
-  const start = Math.min(from, to);
-  const end = Math.max(from, to);
-  let range = ids.slice(start, end + 1);
+  let range = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
   if (range.length > MAX_SELECT) {
     range = range.slice(0, MAX_SELECT);
     message.warning(`一次最多选择 ${MAX_SELECT} 项`);
@@ -619,9 +558,10 @@ function selectRange(state: ListState, fromId: string, toId: string): void {
 
 function onSelect(item: Reminder, event: MouseEvent): void {
   const state = activeList.value;
+  const anchor = state.anchorId;
 
-  if (event.shiftKey && state.anchorId) {
-    selectRange(state, state.anchorId, item.id);
+  if (event.shiftKey && anchor) {
+    selectRange(anchor, item.id);
     return;
   }
 
@@ -670,7 +610,6 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
   const ids = [...state.selected];
   if (ids.length === 0) return;
 
-  const anchor = captureAnchor(scope);
   const idSet = new Set(ids);
   const countsAtStart = countsVersion;
   try {
@@ -707,10 +646,6 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
       state.items = state.items.map((item) => (idSet.has(item.id) ? { ...item, pinned } : item));
       sortList(scope);
     }
-
-    void restoreAnchor(anchor);
-    await nextTick();
-    maybeFill(scope);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -724,23 +659,21 @@ async function toggle(item: Reminder): Promise<void> {
     doneAt: item.doneAt ? null : Date.now(),
     updatedAt: Date.now(),
   };
-  const anchor = captureAnchor();
 
   removeFromList(from, item.id);
-  if (lists[to].loaded) insertIfInWindow(to, optimistic);
+  if (lists[to].loaded) insertSorted(to, optimistic);
   if (from === 'pending') counts.pending = Math.max(0, counts.pending - 1);
   else counts.done = Math.max(0, counts.done - 1);
   if (to === 'pending') counts.pending += 1;
   else counts.done += 1;
-  void restoreAnchor(anchor);
 
   try {
     const updated = await remindersApi.toggle(item.id);
     removeFromList(to, item.id);
-    if (lists[to].loaded) insertIfInWindow(to, updated);
+    if (lists[to].loaded) insertSorted(to, updated);
   } catch (error) {
     removeFromList(to, item.id);
-    if (lists[from].loaded) insertIfInWindow(from, item);
+    if (lists[from].loaded) insertSorted(from, item);
     if (from === 'pending') counts.pending += 1;
     else counts.done += 1;
     if (to === 'pending') counts.pending = Math.max(0, counts.pending - 1);
@@ -752,19 +685,17 @@ async function toggle(item: Reminder): Promise<void> {
 async function togglePin(item: Reminder): Promise<void> {
   const scope: ReminderScope = item.doneAt ? 'done' : 'pending';
   const optimistic: Reminder = { ...item, pinned: !item.pinned, updatedAt: Date.now() };
-  const anchor = captureAnchor();
 
   removeFromList(scope, item.id);
-  insertIfInWindow(scope, optimistic);
-  void restoreAnchor(anchor);
+  insertSorted(scope, optimistic);
 
   try {
     const updated = await remindersApi.update(item.id, { pinned: !item.pinned });
     removeFromList(scope, item.id);
-    insertIfInWindow(scope, updated);
+    insertSorted(scope, updated);
   } catch (error) {
     removeFromList(scope, item.id);
-    insertIfInWindow(scope, item);
+    insertSorted(scope, item);
     message.error((error as Error).message);
   }
 }
@@ -803,10 +734,16 @@ async function quickAdd(): Promise<void> {
       note: content.note,
       dueAt: quickDue.value,
     });
-    const anchor = captureAnchor();
-    insertIfInWindow('pending', created);
+    insertSorted('pending', created);
     if (countsVersion === countsAtStart) counts.pending += 1;
-    void restoreAnchor(anchor);
+
+    // 新待办落在另一个视图时切过去，避免“添加后看不见”
+    const group: PendingGroup = hasDue(created) ? 'due' : 'plain';
+    if (activeGroup.value !== group) {
+      pendingGroup.value = group;
+      pagerPage.value = 1;
+    }
+
     quickText.value = '';
     quickDue.value = null;
   } catch (error) {
@@ -831,14 +768,12 @@ function clearCompleted(): void {
     positiveText: '清空',
     negativeText: '取消',
     onPositiveClick: async () => {
-      const anchor = captureAnchor();
       try {
         const result = await remindersApi.clearCompleted();
         lists.done.items = [];
         lists.done.selected = [];
         lists.done.anchorId = null;
         counts.done = 0;
-        void restoreAnchor(anchor);
         message.success(`已清空 ${result.removed} 条已完成待办`);
       } catch (error) {
         message.error((error as Error).message);
@@ -846,6 +781,7 @@ function clearCompleted(): void {
     },
   });
 }
+
 async function saveEdit(): Promise<void> {
   const item = editing.value;
   if (!item) return;
@@ -867,31 +803,29 @@ async function saveEdit(): Promise<void> {
     dueAt,
     updatedAt: Date.now(),
   };
-  const anchor = captureAnchor(scope);
 
   savingEditId = item.id;
   closeReminderNow();
   if (orderChanged) {
     removeFromList(scope, item.id);
-    insertIfInWindow(scope, optimistic);
+    insertSorted(scope, optimistic);
   } else {
     replaceInList(scope, optimistic);
   }
   editing.value = optimistic;
-  void restoreAnchor(anchor);
 
   try {
     const updated = await remindersApi.update(item.id, { title, note, dueAt });
     if (orderChanged) {
       removeFromList(scope, item.id);
-      insertIfInWindow(scope, updated);
+      insertSorted(scope, updated);
     } else {
       replaceInList(scope, updated);
     }
     editing.value = updated;
   } catch (error) {
     removeFromList(scope, item.id);
-    if (orderChanged) insertIfInWindow(scope, item);
+    if (orderChanged) insertSorted(scope, item);
     else replaceInList(scope, item);
     editing.value = item;
     message.error((error as Error).message);
@@ -910,14 +844,12 @@ function remove(item: Reminder): void {
       const countsAtStart = countsVersion;
       try {
         await remindersApi.remove(item.id);
-        const anchor = captureAnchor();
         removeFromList('pending', item.id);
         removeFromList('done', item.id);
         if (countsVersion === countsAtStart) {
           if (item.doneAt) counts.done = Math.max(0, counts.done - 1);
           else counts.pending = Math.max(0, counts.pending - 1);
         }
-        void restoreAnchor(anchor);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -931,6 +863,7 @@ function onMenu(item: Reminder, key: string | number): void {
   else if (key === 'uncomplete') void toggle(item);
 }
 
+/** 从通知中心点开待办：切到对应视图并翻到所在页，高亮该条目 */
 async function focusIntent(): Promise<void> {
   const intent = intentStore.intent;
   if (!intent?.id || focusing) return;
@@ -938,39 +871,46 @@ async function focusIntent(): Promise<void> {
   focusing = true;
   try {
     if (activeTab.value !== 'pending') {
-      const element = scrollElement();
-      if (element) lists[activeTab.value].scrollTop = element.scrollTop;
       activeTab.value = 'pending';
+      pagerPage.value = 1;
       await nextTick();
     }
 
     if (!lists.pending.loaded) await loadPage('pending', true);
-
-    let index = lists.pending.items.findIndex((item) => item.id === intent.id);
-    let attempts = 0;
-    while (index < 0 && lists.pending.hasMore && attempts < 10) {
-      await loadPage('pending');
-      index = lists.pending.items.findIndex((item) => item.id === intent.id);
-      attempts += 1;
+    let item = lists.pending.items.find((entry) => entry.id === intent.id);
+    if (!item && lists.pending.loaded) {
+      // 通知可能先于实时事件到达，刷新一次再找
+      await loadPage('pending', true);
+      item = lists.pending.items.find((entry) => entry.id === intent.id);
     }
 
-    if (index >= 0) {
-      const target = Math.max(
-        0,
-        index * ROW_HEIGHT - (scrollElement()?.clientHeight ?? lists.pending.viewport) / 2,
-      );
-      lists.pending.scrollTop = target;
-      await nextTick();
-      const element = scrollElement();
-      if (element) element.scrollTop = target;
+    if (item) {
+      const group: PendingGroup = hasDue(item) ? 'due' : 'plain';
+      if (activeGroup.value !== group) {
+        pendingGroup.value = group;
+        await nextTick();
+      }
 
-      await nextTick();
-      highlightId.value = intent.id;
+      const index = displayItems.value.findIndex((entry) => entry.id === item.id);
+      if (index >= 0) {
+        const target = Math.floor(index / pagerSize.value) + 1;
+        if (target !== pagerPage.value) {
+          pagerPage.value = target;
+          await nextTick();
+        }
+      }
+
+      highlightId.value = item.id;
       if (highlightTimer) clearTimeout(highlightTimer);
       highlightTimer = setTimeout(() => {
         highlightId.value = null;
         highlightTimer = null;
       }, 2200);
+
+      await nextTick();
+      document
+        .querySelector(`[data-reminder-id="${item.id}"]`)
+        ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
 
     intentStore.consume(intent.token);
@@ -978,11 +918,6 @@ async function focusIntent(): Promise<void> {
     focusing = false;
   }
 }
-
-watch(scrollHeight, (height) => {
-  activeList.value.viewport = height;
-  if (height > 0) maybeFill(activeTab.value);
-});
 
 watch(
   () => [intentStore.intent?.token, lists.pending.items.length, lists.pending.loaded] as const,
@@ -1034,6 +969,24 @@ onBeforeUnmount(() => {
         @click="clearCompleted"
       >
         清空已完成
+      </button>
+    </div>
+
+    <div v-if="activeTab === 'pending'" class="group-bar" role="tablist" aria-label="按期限筛选">
+      <button
+        v-for="group in PENDING_GROUPS"
+        :key="group.value"
+        class="group-tab"
+        :class="{ active: activeGroup === group.value }"
+        role="tab"
+        :aria-selected="activeGroup === group.value"
+        :title="group.title"
+        @click="setGroup(group.value)"
+      >
+        {{ group.label }}
+        <span class="group-count">
+          {{ group.value === 'due' ? dueCount : plainCount }}
+        </span>
       </button>
     </div>
 
@@ -1092,36 +1045,31 @@ onBeforeUnmount(() => {
       </NButton>
     </SelectionBar>
 
-    <div ref="scrollRef" class="content" @scroll.passive="onScroll">
+    <div ref="scrollRef" class="content">
       <TopProgress :active="activeList.loading && activeList.items.length > 0" />
-      <ListSkeleton
-        v-if="activeList.loading && !activeList.items.length"
-        variant="list"
-        :count="8"
-      />
-      <CatEmpty
-        v-else-if="!activeList.items.length"
-        :text="activeTab === 'pending' ? '还没有待办，今天想完成什么？' : '还没有已完成的待办'"
-        :hint="activeTab === 'pending' ? '猫也在等你的第一件事' : '完成的事情会出现在这里'"
-      />
+      <ListSkeleton v-if="activeList.loading && !activeList.items.length" variant="list" :count="8" />
+      <CatEmpty v-else-if="totalItems === 0" :text="emptyText" :hint="emptyHint" />
       <template v-else>
-        <template v-for="chunk in activeChunks" :key="chunk.key">
-          <div v-if="chunk.visible" class="todo-chunk">
-            <ReminderRow
-              v-for="item in chunk.items"
-              :key="item.id"
-              :item="item"
-              :selected="isSelected(item)"
-              :highlighted="highlightId === item.id"
-              @toggle="toggle"
-              @pin="togglePin"
-              @select="onSelect"
-              @menu="onMenu"
-            />
-          </div>
-          <div v-else class="todo-spacer" :style="{ height: `${chunk.height}px` }"></div>
-        </template>
-        <p v-if="activeList.loadingMore" class="hint">加载中…</p>
+        <ReminderRow
+          v-for="item in pagedItems"
+          :key="item.id"
+          :item="item"
+          :selected="isSelected(item)"
+          :highlighted="highlightId === item.id"
+          @toggle="toggle"
+          @pin="togglePin"
+          @select="onSelect"
+          @menu="onMenu"
+        />
+        <Pager
+          :page="pagerPage"
+          :page-size="pagerSize"
+          :total="totalItems"
+          :sizes="PAGE_SIZES"
+          unit="项"
+          @update:page="changePage"
+          @update:page-size="changePageSize"
+        />
       </template>
     </div>
 
@@ -1501,6 +1449,60 @@ onBeforeUnmount(() => {
   border-color: var(--h-danger);
 }
 
+/* 未完成下的两个视图：有期限 / 无期限 */
+.group-bar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.1875rem;
+  width: fit-content;
+  margin: 0.5rem 0.75rem 0;
+  padding: 0.1875rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.group-tab {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  height: 1.625rem;
+  padding: 0 0.625rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.group-tab:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.group-tab.active {
+  font-weight: 600;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+}
+
+.group-count {
+  padding: 0 0.3125rem;
+  font-size: 0.625rem;
+  line-height: 1.125rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface);
+  border-radius: 999rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-tab.active .group-count {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+}
+
 .add-btn {
   display: flex;
   flex-shrink: 0;
@@ -1529,14 +1531,5 @@ onBeforeUnmount(() => {
 
 .batch-host {
   margin: 0 0.75rem 0.5rem;
-}
-
-.todo-chunk {
-  display: flex;
-  flex-direction: column;
-}
-
-.todo-spacer {
-  flex-shrink: 0;
 }
 </style>

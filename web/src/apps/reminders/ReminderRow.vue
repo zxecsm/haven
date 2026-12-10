@@ -99,6 +99,8 @@ function onMenu(key: string | number): void {
       pinned: item.pinned,
       highlight: highlighted,
       selected,
+      soon: !item.doneAt && remaining?.tone === 'soon',
+      overdue: !item.doneAt && remaining?.tone === 'overdue',
     }"
     :data-reminder-id="item.id"
     @click="emit('select', item, $event)"
@@ -153,6 +155,18 @@ function onMenu(key: string | number): void {
 
 .todo.pinned {
   border-color: var(--h-primary-border);
+}
+
+/* 快到期：卡片描边转警告色 */
+.todo.soon {
+  border-color: color-mix(in oklab, var(--h-warning) 45%, var(--h-border));
+  background: color-mix(in oklab, var(--h-warning) 6%, var(--h-surface-2));
+}
+
+/* 已逾期：卡片描边与底色转危险色 */
+.todo.overdue {
+  border-color: color-mix(in oklab, var(--h-danger) 50%, var(--h-border));
+  background: color-mix(in oklab, var(--h-danger) 7%, var(--h-surface-2));
 }
 
 .todo.done {
