@@ -1,6 +1,7 @@
 node_modules
 .history
 dist
+prebuilt
 coverage
 app_data
 haven.env

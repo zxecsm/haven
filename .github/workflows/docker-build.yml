@@ -29,8 +29,11 @@ jobs:
             server/package-lock.json
             web/package-lock.json
 
+      # --ignore-scripts：npm ci 会因 better-sqlite3 的 binding.gyp 自动跑 node-gyp
+      # 重新编译（锁文件里没有 gypfile:false），跑测试完全用不到，纯属浪费时间。
+      # 运行时用的是包内自带的预编译二进制。
       - name: Install server dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm ci --no-audit --no-fund --ignore-scripts
         working-directory: server
 
       - name: Run server tests
@@ -46,8 +49,75 @@ jobs:
         run: npm run typecheck
         working-directory: web
 
+  # 前端产物和 server bundle 与 CPU 架构无关：在普通 runner 上各构建一次，
+  # 两个架构的镜像构建通过 buildx 命名上下文复用（见 Dockerfile 的 runtime-dist），
+  # 不再在 amd64 / arm64 上各跑一遍 npm ci + vite build + tsc。
+  # 拆成两个 job 与 test 并行，谁慢谁决定关键路径。
+  prepare-web:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:only
+        working-directory: web
+
+      - name: Upload web dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  # 与 Dockerfile 的 server-build 阶段保持一致（含类型检查），本地 docker build
+  # 仍然走 Dockerfile，不依赖本 job。
+  prepare-server:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Build server
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run typecheck
+          npm run build
+        working-directory: server
+
+      - name: Upload server dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-dist
+          path: server/dist
+          if-no-files-found: error
+          retention-days: 1
+
   build:
-    needs: test
+    needs: [test, prepare-web, prepare-server]
     permissions:
       contents: read
       packages: write
@@ -70,6 +140,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 架构无关的前端 / server bundle，两个 prepare job 已经构建好
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: prebuilt/web
+
+      - name: Download server dist
+        uses: actions/download-artifact@v4
+        with:
+          name: server-dist
+          path: prebuilt/server
+
+      # 提前校验产物布局（prebuilt/web、prebuilt/server），
+      # 避免 artifact 目录结构变化时给出难以理解的 buildx 报错
+      - name: Verify build artifacts
+        run: |
+          test -f prebuilt/web/index.html
+          test -f prebuilt/server/server.js
+          du -sh prebuilt/web prebuilt/server
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -80,13 +171,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 单架构构建、按 digest 推送；多架构标签由 merge job 合成
+      # 单架构构建、按 digest 推送；多架构标签由 merge job 合成。
+      # runtime-dist 只装目标架构的生产依赖 + 拷贝预构建产物，
+      # 所以这里每个架构只剩 npm ci（有 gha 层缓存）和最终打包。
       - name: Build and push ${{ matrix.arch }} by digest
         id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
+          target: runtime-dist
+          build-contexts: |
+            webdist=./prebuilt/web
+            serverdist=./prebuilt/server
           platforms: ${{ matrix.platform }}
           provenance: false
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true

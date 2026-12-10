@@ -13,3 +13,8 @@ server/app_data
 **/.env
 **/*.log
 **/coverage
+**/.DS_Store
+**/.idea
+**/.vscode
+# CI 里作为 buildx 命名上下文单独传入，不需要塞进主构建上下文
+prebuilt
