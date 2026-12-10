@@ -3,6 +3,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # 国内网络可设为 https://registry.npmmirror.com 加快依赖安装
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
     container_name: haven
     restart: unless-stopped
     environment:

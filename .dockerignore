@@ -1,8 +1,14 @@
 .git
 .github
+.gitignore
+docs
+expand
 node_modules
 **/node_modules
 **/dist
+**/.vite
+**/.vitest-cache
+**/*.tsbuildinfo
 server/app_data
 **/.env
 **/*.log
