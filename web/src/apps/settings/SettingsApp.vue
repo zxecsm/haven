@@ -56,6 +56,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import { avatarOriginal } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { isWakeLockSupported, keepAwakeStatus } from '@/utils/keepAwake';
 import { scrollListToTop } from '@/utils/scroll';
 import AdminLogs from './admin/AdminLogs.vue';
 import AdminOverview from './admin/AdminOverview.vue';
@@ -139,6 +140,36 @@ function toggleTaskbarPin(app: AppKey): void {
 const installLabel = computed(() =>
   isInstalled.value ? '已安装' : canInstall.value ? '安装到桌面' : '查看安装方法',
 );
+
+const wakeLockSupported = isWakeLockSupported();
+
+const keepAwakeLabel = computed(() => {
+  switch (keepAwakeStatus.value) {
+    case 'pending':
+      return '正在申请屏幕常亮…';
+    case 'wake-lock':
+      return '屏幕常亮已生效';
+    case 'fallback':
+      return '兼容模式运行中';
+    case 'suspended':
+      return '已挂起，回到前台后自动恢复';
+    default:
+      return '未生效';
+  }
+});
+
+const realtimeLabel = computed(() => {
+  switch (realtime.status) {
+    case 'open':
+      return '已连接';
+    case 'connecting':
+      return '连接中…';
+    case 'closed':
+      return '已断开，正在重连…';
+    default:
+      return '未连接';
+  }
+});
 
 async function installApp(): Promise<void> {
   if (isInstalled.value) {
@@ -1446,6 +1477,34 @@ function showAvatar(url: string | null | undefined): boolean {
         <p class="pin-hint">
           已固定 {{ uiSettings.pinnedApps.length }} / {{ MAX_PINNED_APPS }} 个应用
         </p>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>保持常亮与连接</h3>
+            <NSwitch :value="uiSettings.keepAwake" @update:value="uiSettings.setKeepAwake" />
+          </div>
+          <p class="block-tip">
+            开启后会申请屏幕常亮，让页面保持在前台；Haven 平时也会每 25 秒与服务器确认一次连接，
+            链路假死会自动重连。只对当前浏览器生效，笔记本和手机开启后会略微增加耗电。
+          </p>
+          <p class="block-tip">
+            屏幕常亮：{{ uiSettings.keepAwake ? keepAwakeLabel : '未开启' }} · 服务器连接：{{
+              realtimeLabel
+            }}
+            <template v-if="uiSettings.keepAwake && !wakeLockSupported">
+              （当前浏览器不支持 Wake Lock，将使用兼容模式）
+            </template>
+          </p>
+          <div class="actions">
+            <NButton
+              size="small"
+              :disabled="realtime.status === 'open'"
+              @click="realtime.connect()"
+            >
+              重新连接
+            </NButton>
+          </div>
+        </article>
 
         <article class="block">
           <div class="block-head">

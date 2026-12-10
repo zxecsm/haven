@@ -73,116 +73,118 @@ onKeyStroke('Escape', () => {
 
     <Transition name="panel">
       <div v-if="open" class="panel">
-        <div class="panel-title">外观与缩放</div>
-
-        <div class="row">
-          <span class="label-text">界面缩放</span>
-          <div class="zoom">
-            <button class="step" :disabled="!settings.canZoomOut" @click="settings.zoomOut">
-              <IconMinus />
-            </button>
-            <span class="value">{{ settings.percent }}</span>
-            <button class="step" :disabled="!settings.canZoomIn" @click="settings.zoomIn">
-              <IconPlus />
-            </button>
-            <button class="reset" @click="settings.resetZoom">重置</button>
-          </div>
-        </div>
-
-        <div class="row">
-          <span class="label-text">主题</span>
-          <div class="segmented">
-            <button
-              v-for="option in THEME_OPTIONS"
-              :key="option.value"
-              :class="{ active: settings.theme === option.value }"
-              @click="settings.theme = option.value"
-            >
-              <component :is="option.icon" />
-              <span>{{ option.label }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div v-if="showDesktopOptions" class="row">
-          <span class="label-text">窗口按钮</span>
-          <div class="segmented">
-            <button
-              v-for="option in WINDOW_STYLE_OPTIONS"
-              :key="option.value"
-              :class="{ active: settings.windowStyle === option.value }"
-              @click="settings.windowStyle = option.value"
-            >
-              <span>{{ option.label }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="row">
-          <span class="label-text">主题色</span>
-          <div class="swatches">
-            <button
-              v-for="accent in ACCENT_OPTIONS"
-              :key="accent.value"
-              class="swatch"
-              :class="{ active: settings.accent === accent.value }"
-              :style="{ background: accent.color }"
-              :title="accent.label"
-              @click="settings.accent = accent.value"
-            />
-          </div>
-        </div>
-
-        <template v-if="showDesktopOptions">
-          <div class="group-title">壁纸效果</div>
+        <div class="panel-body">
+          <div class="panel-title">外观与缩放</div>
 
           <div class="row">
-            <span class="label-text">模糊度</span>
-            <div class="slider-row">
-              <input
-                class="slider"
-                type="range"
-                min="0"
-                max="24"
-                step="1"
-                :value="blurValue"
-                :aria-valuetext="`${blurValue}px`"
-                @input="onWallpaperBlur"
-              />
-              <span class="slider-value">{{ blurValue }}px</span>
+            <span class="label-text">界面缩放</span>
+            <div class="zoom">
+              <button class="step" :disabled="!settings.canZoomOut" @click="settings.zoomOut">
+                <IconMinus />
+              </button>
+              <span class="value">{{ settings.percent }}</span>
+              <button class="step" :disabled="!settings.canZoomIn" @click="settings.zoomIn">
+                <IconPlus />
+              </button>
+              <button class="reset" @click="settings.resetZoom">重置</button>
             </div>
           </div>
 
           <div class="row">
-            <span class="label-text">黑白度</span>
-            <div class="slider-row">
-              <input
-                class="slider"
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                :value="grayscaleValue"
-                :aria-valuetext="`${grayscaleValue}%`"
-                @input="onWallpaperGrayscale"
-              />
-              <span class="slider-value">{{ grayscaleValue }}%</span>
+            <span class="label-text">主题</span>
+            <div class="segmented">
+              <button
+                v-for="option in THEME_OPTIONS"
+                :key="option.value"
+                :class="{ active: settings.theme === option.value }"
+                @click="settings.theme = option.value"
+              >
+                <component :is="option.icon" />
+                <span>{{ option.label }}</span>
+              </button>
             </div>
           </div>
-        </template>
 
-        <div class="row">
-          <span class="label-text">点击爱心</span>
-          <div class="segmented">
-            <button :class="{ active: settings.clickHearts }" @click="settings.clickHearts = true">
-              <span>显示</span>
-            </button>
-            <button
-              :class="{ active: !settings.clickHearts }"
-              @click="settings.clickHearts = false"
-            >
-              <span>隐藏</span>
-            </button>
+          <div v-if="showDesktopOptions" class="row">
+            <span class="label-text">窗口按钮</span>
+            <div class="segmented">
+              <button
+                v-for="option in WINDOW_STYLE_OPTIONS"
+                :key="option.value"
+                :class="{ active: settings.windowStyle === option.value }"
+                @click="settings.windowStyle = option.value"
+              >
+                <span>{{ option.label }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="row">
+            <span class="label-text">主题色</span>
+            <div class="swatches">
+              <button
+                v-for="accent in ACCENT_OPTIONS"
+                :key="accent.value"
+                class="swatch"
+                :class="{ active: settings.accent === accent.value }"
+                :style="{ background: accent.color }"
+                :title="accent.label"
+                @click="settings.accent = accent.value"
+              />
+            </div>
+          </div>
+
+          <template v-if="showDesktopOptions">
+            <div class="group-title">壁纸效果</div>
+
+            <div class="row">
+              <span class="label-text">模糊度</span>
+              <div class="slider-row">
+                <input
+                  class="slider"
+                  type="range"
+                  min="0"
+                  max="24"
+                  step="1"
+                  :value="blurValue"
+                  :aria-valuetext="`${blurValue}px`"
+                  @input="onWallpaperBlur"
+                />
+                <span class="slider-value">{{ blurValue }}px</span>
+              </div>
+            </div>
+
+            <div class="row">
+              <span class="label-text">黑白度</span>
+              <div class="slider-row">
+                <input
+                  class="slider"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  :value="grayscaleValue"
+                  :aria-valuetext="`${grayscaleValue}%`"
+                  @input="onWallpaperGrayscale"
+                />
+                <span class="slider-value">{{ grayscaleValue }}%</span>
+              </div>
+            </div>
+          </template>
+
+          <div class="row">
+            <span class="label-text">点击爱心</span>
+            <div class="segmented">
+              <button :class="{ active: settings.clickHearts }" @click="settings.clickHearts = true">
+                <span>显示</span>
+              </button>
+              <button
+                :class="{ active: !settings.clickHearts }"
+                @click="settings.clickHearts = false"
+              >
+                <span>隐藏</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -235,15 +237,30 @@ onKeyStroke('Escape', () => {
   z-index: 9500;
   display: flex;
   flex-direction: column;
-  gap: 0.875rem;
   width: 19rem;
-  padding: 1rem;
+  max-height: calc(100dvh - var(--h-taskbar) - 1.5rem);
+  padding: 0.375rem;
+  overflow: hidden;
   background: var(--h-surface);
   border: 1px solid var(--h-border);
   border-radius: var(--h-radius-lg);
   box-shadow: var(--h-shadow);
-  max-height: calc(100dvh - var(--h-taskbar) - 1.5rem);
+}
+
+/**
+ * 滚动放在内层：外层负责圆角裁切，内层留出内边距，
+ * 滚动条和滚动内容都不会碰到或探出面板边框。
+ */
+.panel-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.875rem;
+  min-height: 0;
+  padding: 0.625rem;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .panel-title {
@@ -424,7 +441,6 @@ onKeyStroke('Escape', () => {
     left: 0.5rem;
     width: auto;
     max-height: 70vh;
-    overflow-y: auto;
   }
 }
 </style>

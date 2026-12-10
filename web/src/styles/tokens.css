@@ -91,7 +91,6 @@
   --h-shadow-strong: 0 1.875rem 5rem rgba(0, 0, 0, 0.5), 0 0 0 1px var(--h-primary-border);
 
   --h-on-primary: var(--h-accent-contrast);
-  --h-grid-line: rgba(148, 163, 184, 0.06);
 
   /* 文本选中态：深色下用亮青底 + 浅灰字 */
   --selection-bg: rgba(34, 211, 238, 0.3);
@@ -140,7 +139,6 @@
   --h-shadow-strong: 0 1.5rem 3.5rem rgba(15, 23, 42, 0.18), 0 0 0 1px var(--h-primary-border);
 
   --h-on-primary: #ffffff;
-  --h-grid-line: rgba(15, 23, 42, 0.05);
 
   /* 文本选中态：浅色下用深青底 + 深色字 */
   --selection-bg: rgba(14, 116, 144, 0.25);

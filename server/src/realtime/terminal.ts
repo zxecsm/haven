@@ -25,9 +25,20 @@ interface TerminalSession {
   client: Client;
   shell: ClientChannel | null;
   closed: boolean;
+  /** 最近一次收到客户端消息 / pong 的时间，用于判定链路是否假死 */
+  lastSeenAt: number;
 }
 
 const MAX_SESSIONS_PER_USER = 20;
+
+/**
+ * 心跳间隔。必须小于常见反向代理的空闲超时（Nginx 默认 60s、Cloudflare 约 100s），
+ * 否则终端空闲一会儿就会被代理掐断。
+ */
+const HEARTBEAT_MS = 25_000;
+
+/** 连续多久没有任何响应就认为连接已经死了，主动回收 SSH 会话 */
+const HEARTBEAT_TIMEOUT_MS = 100_000;
 
 /** ssh2 的 CJS 导出无法被 ESM 静态分析，用 createRequire 拿构造函数 */
 const { Client: SshClient } = createRequire(import.meta.url)('ssh2') as typeof import('ssh2');
@@ -36,6 +47,7 @@ const sessions = new Map<WebSocket, TerminalSession>();
 const userCount = new Map<string, number>();
 
 let wss: WebSocketServer | null = null;
+let heartbeat: NodeJS.Timeout | null = null;
 
 function send(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
@@ -125,6 +137,7 @@ export function attachTerminal(server: HttpServer): void {
           client: new SshClient(),
           shell: null,
           closed: false,
+          lastSeenAt: Date.now(),
         };
         sessions.set(ws, session);
 
@@ -142,6 +155,9 @@ export function attachTerminal(server: HttpServer): void {
 
         ws.on('close', () => cleanup(ws));
         ws.on('error', () => cleanup(ws));
+        ws.on('pong', () => {
+          session.lastSeenAt = Date.now();
+        });
         ws.on('message', (raw) => {
           let message: { t?: string; data?: string; cols?: number; rows?: number };
           try {
@@ -149,6 +165,8 @@ export function attachTerminal(server: HttpServer): void {
           } catch {
             return;
           }
+
+          session.lastSeenAt = Date.now();
 
           if (message.t === 'input' && typeof message.data === 'string') {
             session.shell?.write(message.data);
@@ -210,6 +228,36 @@ export function attachTerminal(server: HttpServer): void {
       socket.destroy();
     });
   });
+
+  // 空闲保活：只靠 SSH 自己的 keepalive 保不住浏览器 ↔ 服务端这一段，
+  // 反向代理会按「没有数据帧」计时并在 60s 左右切断 WebSocket。
+  heartbeat = setInterval(() => {
+    const now = Date.now();
+    for (const [ws, session] of [...sessions]) {
+      if (ws.readyState !== WebSocket.OPEN) {
+        cleanup(ws);
+        continue;
+      }
+
+      // 浏览器被挂起 / 网络中断时 pong 不会回来，超时后直接断开回收 SSH 会话；
+      // 不发 close 文本帧，让浏览器识别为异常关闭并触发自动重连
+      if (now - session.lastSeenAt > HEARTBEAT_TIMEOUT_MS) {
+        ws.terminate();
+        cleanup(ws);
+        continue;
+      }
+
+      // 原生 ping 帧 + 应用层 ping 各发一份：
+      // 前者让浏览器自动回 pong，后者保证只转发数据帧的代理也能看到流量
+      try {
+        ws.ping();
+      } catch {
+        // 连接已经不可用，下一轮会被清理
+      }
+      send(ws, { t: 'ping' });
+    }
+  }, HEARTBEAT_MS);
+  heartbeat.unref();
 }
 
 /** 停用 / 删除账号时关闭该用户全部终端 */
@@ -258,4 +306,7 @@ export async function closeTerminal(reason = 'shutdown'): Promise<void> {
     wss.close(() => resolve());
   });
   wss = null;
+
+  if (heartbeat) clearInterval(heartbeat);
+  heartbeat = null;
 }

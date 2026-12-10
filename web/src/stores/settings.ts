@@ -67,6 +67,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const wallpaperGrayscale = useStorage<number>('haven:wallpaper-grayscale', 0);
   const clickHearts = useStorage<boolean>('haven:click-hearts', true);
   const pinnedApps = useStorage<AppKey[]>('haven:taskbar-pinned', ['search']);
+  /** 保持屏幕常亮 / 保持连接：按浏览器保存，默认关闭 */
+  const keepAwake = useStorage<boolean>('haven:keep-awake', false);
 
   const normalizedPins = normalizePinnedApps(pinnedApps.value);
   if (!Array.isArray(pinnedApps.value) || normalizedPins.length !== pinnedApps.value.length) {
@@ -127,6 +129,10 @@ export const useSettingsStore = defineStore('settings', () => {
     wallpaperGrayscale.value = Math.min(100, Math.max(0, Math.round(Number(value) || 0)));
   }
 
+  function setKeepAwake(value: boolean): void {
+    keepAwake.value = value;
+  }
+
   /**
    * 把设置同步到 DOM：
    * - data-theme / data-accent 驱动 CSS 变量
@@ -158,6 +164,8 @@ export const useSettingsStore = defineStore('settings', () => {
     wallpaperGrayscale,
     clickHearts,
     pinnedApps,
+    keepAwake,
+    setKeepAwake,
     isDark,
     percent,
     canZoomIn,

@@ -62,6 +62,7 @@ import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
 import { fileIcon, formatDate, formatSize } from './icons';
 import { dirSnapshots, type DirSnapshot } from './listCache';
+import { recallDirScroll, rememberDirScroll } from './tabMemory';
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg']);
 
@@ -85,6 +86,8 @@ function typeLabel(entry: FileEntry): string {
 }
 
 const props = defineProps<{
+  /** 所属标签页，切走再切回来时用它找回浏览位置 */
+  tabId: string;
   path: string;
   clipboard: { mode: 'copy' | 'cut'; paths: string[] } | null;
   canGoBack?: boolean;
@@ -159,7 +162,6 @@ const fileInput = ref<HTMLInputElement>();
 const folderInput = ref<HTMLInputElement>();
 const contentRef = ref<HTMLElement>();
 const renderedPath = ref('');
-const scrollPositions = new Map<string, number>();
 const rootRef = ref<HTMLElement>();
 const dragging = ref(false);
 const uploadConflict = useStorage<UploadConflict>('haven:files:uploadConflict', 'rename');
@@ -772,6 +774,13 @@ function restoreScroll(top: number): void {
   el.scrollTop = Math.min(Math.max(0, top), max);
 }
 
+/** 记住当前目录的滚动位置，切换标签页或前进/后退后用它还原 */
+function captureScroll(path: string): number {
+  const top = contentRef.value?.scrollTop ?? 0;
+  if (path) rememberDirScroll(props.tabId, path, top);
+  return top;
+}
+
 const pagedEntries = computed(() => {
   if (!query.value) return entries.value;
   const safePage = Math.min(page.value, totalPages.value);
@@ -868,14 +877,14 @@ watch(
     const previousPath = previous?.[0];
     const previousToken = previous?.[1];
     if (renderedPath.value) {
-      scrollPositions.set(renderedPath.value, contentRef.value?.scrollTop ?? 0);
-      saveDirSnapshot(renderedPath.value);
+      saveDirSnapshot(renderedPath.value, captureScroll(renderedPath.value));
     }
+    // 首次挂载（切回该标签页）同样还原位置；同一标签内换目录则回到顶部
     const restorePosition =
-      previousPath !== undefined && (props.scrollRestoreToken ?? 0) !== previousToken;
+      previousPath === undefined || (props.scrollRestoreToken ?? 0) !== previousToken;
     renderedPath.value = path;
     cancelPathEdit();
-    void load({ scrollTop: restorePosition ? (scrollPositions.get(path) ?? 0) : 0 });
+    void load({ scrollTop: restorePosition ? (recallDirScroll(props.tabId, path) ?? 0) : 0 });
   },
   { immediate: true },
 );
@@ -1892,7 +1901,9 @@ function cancelSearch(): void {
 }
 
 onBeforeUnmount(() => {
-  saveDirSnapshot(renderedPath.value);
+  if (renderedPath.value) {
+    saveDirSnapshot(renderedPath.value, captureScroll(renderedPath.value));
+  }
   if (completionTimer) clearTimeout(completionTimer);
   if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
   const current = searchTaskId.value;

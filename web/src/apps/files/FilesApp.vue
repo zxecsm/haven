@@ -138,10 +138,12 @@ function onOverflowSelect(key: string | number): void {
 }
 
 let tabSeq = 0;
+/** 桌面里可能同时开着多个文件窗口，给标签 id 加实例前缀，避免窗口之间串用浏览位置 */
+const tabNamespace = `files-${Math.random().toString(36).slice(2, 10)}`;
 
 function nextTabId(): string {
   tabSeq += 1;
-  return `tab:${tabSeq}`;
+  return `${tabNamespace}:${tabSeq}`;
 }
 
 function dirTitle(path: string): string {
@@ -640,6 +642,7 @@ onBeforeUnmount(() => {
         <FileBrowser
           v-if="activeTab?.kind === 'dir'"
           :key="activeTab.id"
+          :tab-id="activeTab.id"
           :path="activeTab.path"
           :clipboard="clipboard"
           :can-go-back="canGoBack"
@@ -658,6 +661,7 @@ onBeforeUnmount(() => {
         <FileEditor
           v-else-if="activeTab?.kind === 'file' && activeTab.isText"
           :key="activeTab.id"
+          :tab-id="activeTab.id"
           :path="activeTab.path"
           :title="activeTab.title"
           :content="activeTab.content"

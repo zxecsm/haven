@@ -4,12 +4,12 @@ import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { remindersApi } from '@/api/reminders';
-import DesktopWave from '@/components/DesktopWave.vue';
 import PasswordlessApproval from '@/components/PasswordlessApproval.vue';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
 import ScrollDigit from '@/components/ScrollDigit.vue';
 import { useClock } from '@/composables/useClock';
 import { useDesktopShortcuts } from '@/composables/useDesktopShortcuts';
+import { installWindowScrollMemory } from '@/composables/useWindowScrollMemory';
 import { useAuthStore } from '@/stores/auth';
 import { useChatIntentStore } from '@/stores/chatIntent';
 import { useClipboardStore } from '@/stores/clipboard';
@@ -39,6 +39,9 @@ const notifications = useNotificationStore();
 const settings = useSettingsStore();
 const wallpaper = useWallpaperStore();
 const dialog = useSafeDialog();
+
+/** 切到别的浏览器标签页再回来时，记住并恢复各窗口的滚动位置 */
+let disposeScrollMemory: (() => void) | null = null;
 
 useDesktopShortcuts();
 
@@ -282,6 +285,16 @@ watch(
   },
 );
 
+// 保持常亮由设置里的开关控制，切换后立即生效；页面卸载时释放锁
+watch(
+  () => settings.keepAwake,
+  (enabled) => {
+    if (enabled) startKeepAwake();
+    else stopKeepAwake();
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
   // 首屏先画默认渐变，下一帧再允许壁纸进入，避免缓存壁纸抢在首帧出现
   requestAnimationFrame(() => {
@@ -293,13 +306,15 @@ onMounted(() => {
   // 弹窗 Teleport 到 body，用 body 类把它们的可用区域限制在任务栏以下
   document.body.classList.add('has-desktop-taskbar');
   realtime.connect();
-  startKeepAwake();
+  disposeScrollMemory = installWindowScrollMemory();
   setTimeout(() => void checkPendingTodos(), 900);
 });
 
 onBeforeUnmount(() => {
   document.body.classList.remove('has-desktop-taskbar');
   stopKeepAwake();
+  disposeScrollMemory?.();
+  disposeScrollMemory = null;
 });
 </script>
 
@@ -314,7 +329,6 @@ onBeforeUnmount(() => {
           :style="wallpaperImageStyle(wallpaperImageUrl)"
         />
       </div>
-      <div class="grid-overlay" />
 
       <section class="hero">
         <p class="haven">你好，{{ auth.user?.displayName ?? auth.user?.username ?? '朋友' }}</p>
@@ -337,7 +351,6 @@ onBeforeUnmount(() => {
     </div>
 
     <DesktopScenery />
-    <DesktopWave />
     <WindowLayer />
     <AppLauncher />
     <Taskbar />
@@ -398,17 +411,6 @@ onBeforeUnmount(() => {
   to {
     opacity: 0.89;
   }
-}
-
-.grid-overlay {
-  position: absolute;
-  inset: 0;
-  opacity: 0.35;
-  background-image:
-    linear-gradient(var(--h-grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--h-grid-line) 1px, transparent 1px);
-  background-size: 3rem 3rem;
-  mask-image: radial-gradient(circle at 50% 30%, #000 0%, transparent 75%);
 }
 
 .hero {

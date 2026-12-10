@@ -4,9 +4,22 @@
  * 优先使用 Screen Wake Lock API（Chrome / Edge / 新版 Safari）。
  * 不支持或申请失败时，退回循环播放静音的小视频，这是 iOS 上常见的保活方案。
  * 页面切到后台时浏览器会自动释放锁，回到前台会立即重新申请。
+ * 是否开启由设置里的「保持常亮」开关控制，默认关闭。
  */
 
+import { ref } from 'vue';
+
 const RETRY_MS = 15_000;
+
+export type KeepAwakeStatus = 'off' | 'pending' | 'wake-lock' | 'fallback' | 'suspended';
+
+/** 设置页展示用：当前常亮状态 */
+export const keepAwakeStatus = ref<KeepAwakeStatus>('off');
+
+/** 是否支持 Screen Wake Lock；不支持时走静音视频兜底 */
+export function isWakeLockSupported(): boolean {
+  return typeof navigator !== 'undefined' && 'wakeLock' in navigator;
+}
 
 let started = false;
 let sentinel: WakeLockSentinel | null = null;
@@ -17,7 +30,8 @@ let fallbackStream: MediaStream | null = null;
 let fallbackTimer: ReturnType<typeof setInterval> | null = null;
 let gestureHandler: (() => void) | null = null;
 
-function setStatus(status: 'wake-lock' | 'fallback' | 'off'): void {
+function setStatus(status: KeepAwakeStatus): void {
+  keepAwakeStatus.value = status;
   document.documentElement.dataset.keepAwake = status;
 }
 
@@ -115,18 +129,25 @@ function enableFallback(): void {
 async function requestWakeLock(): Promise<void> {
   if (!started || document.visibilityState !== 'visible') return;
   if (!('wakeLock' in navigator) || !navigator.wakeLock) {
+    // 没有 API 时重试不会成功，直接用兼容模式
     enableFallback();
-    retryLater();
     return;
   }
-  if (sentinel) return;
+  if (sentinel) {
+    // 浏览器没有在切后台时释放锁，回到前台直接沿用
+    setStatus('wake-lock');
+    return;
+  }
 
   clearRetry();
   try {
     sentinel = await navigator.wakeLock.request('screen');
     sentinel.addEventListener('release', () => {
       sentinel = null;
-      if (started && document.visibilityState === 'visible') retryLater();
+      if (started && document.visibilityState === 'visible') {
+        setStatus('suspended');
+        retryLater();
+      }
     });
     stopFallback();
     setStatus('wake-lock');
@@ -145,6 +166,7 @@ function handleVisibility(): void {
   } else {
     clearRetry();
     stopFallback();
+    if (started) setStatus('suspended');
   }
 }
 
@@ -161,6 +183,7 @@ export function startKeepAwake(): void {
   window.addEventListener('pageshow', handleOnline);
   // 让浏览器尽量不回收本站数据（PWA 安装场景下更稳）
   void navigator.storage?.persist?.().catch(() => undefined);
+  setStatus('pending');
   void requestWakeLock();
 }
 

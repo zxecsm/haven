@@ -162,9 +162,16 @@ npm run format         # Prettier 格式化
 
 ## Nginx 反向代理
 
-SFTP 上传和文件下载需要流式转发，建议关闭 Nginx 的请求体和响应缓冲：
+SFTP 上传和文件下载需要流式转发，建议关闭 Nginx 的请求体和响应缓冲；
+SSH 终端走 WebSocket，还需要转发 `Upgrade` 头，并把空闲超时放宽：
 
 ```nginx
+# 放在 http 块内，WebSocket 升级时保持 Connection: upgrade
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 80;
     server_name haven.example.com;
@@ -175,6 +182,8 @@ server {
         proxy_http_version 1.1;                                       # 流式转发的前提，必须 1.1
         proxy_set_header Host $host;                                  # 透传域名
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;  # 真实客户端 IP
+        proxy_set_header Upgrade $http_upgrade;                       # WebSocket 升级
+        proxy_set_header Connection $connection_upgrade;              # WebSocket 升级
 
         proxy_request_buffering off;   # 关键：请求体不缓冲，边收边转发
         proxy_buffering off;           # 响应不缓冲，下载立即开始
@@ -186,6 +195,9 @@ server {
 
 - `proxy_request_buffering off` 必须配合 `proxy_http_version 1.1`
 - 反向代理时按需设置 `TRUST_PROXY`（见 [环境变量](#环境变量)）
+- Haven 会每 25 秒给终端发一次心跳；如果仍出现空闲约 60 秒断开，优先检查
+  Nginx / Cloudflare Tunnel / 负载均衡的空闲超时是否小于 60 秒，并把 `/ws/terminal`
+  的 `proxy_read_timeout` 调大
 
 ## Caddy 反向代理
 

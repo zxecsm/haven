@@ -763,7 +763,7 @@ function removeGroup(id: string): void {
 
 /* ------------------------------- 终端 ------------------------------- */
 
-type TabStatus = 'connecting' | 'open' | 'closed' | 'error';
+type TabStatus = 'connecting' | 'open' | 'reconnecting' | 'closed' | 'error';
 
 interface TerminalTab {
   id: string;
@@ -777,14 +777,31 @@ interface Session {
   tab: TerminalTab;
   term: Terminal;
   fit: FitAddon;
-  ws: WebSocket;
+  /** 重连时会被替换成新的连接，未连接时为 null */
+  ws: WebSocket | null;
   observer: ResizeObserver;
   cleanupTouch: () => void;
   cleanupKeys: () => void;
   sendResize: (force?: boolean) => void;
   lastCols: number;
   lastRows: number;
+  /** 用户主动关闭标签页，不再自动重连 */
+  disposed: boolean;
+  /** 服务端明确结束（shell 退出、鉴权失败、会话过期），不自动重连 */
+  fatal: boolean;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  reconnectAttempts: number;
+  /** 最近一次收到服务端消息的时间，用于发现链路假死 */
+  lastMessageAt: number;
+  /** 是否成功连接过，用于重连成功后的提示 */
+  everReady: boolean;
 }
+
+/** 心跳间隔与空闲判定：服务端每 25s 也会发 ping，这里再单向补一份 */
+const TERMINAL_PING_MS = 25_000;
+const TERMINAL_IDLE_TIMEOUT_MS = 80_000;
+/** 连续重连次数上限，超过后交给用户手动重连 */
+const TERMINAL_RECONNECT_MAX = 10;
 
 const tabs = ref<TerminalTab[]>([]);
 const activeId = ref('');
@@ -1502,23 +1519,24 @@ function spawn(source: TerminalTab): void {
     // 容器还没尺寸时忽略，ResizeObserver 会再触发
   }
 
-  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(
-    `${protocol}//${location.host}/ws/terminal?hostId=${encodeURIComponent(tab.host.id)}`,
-  );
-
   const cleanupTouch = attachTerminalTouch(el, term);
 
   const session: Session = {
     tab,
     term,
     fit,
-    ws,
+    ws: null,
     cleanupTouch,
     cleanupKeys,
     sendResize: () => {},
     lastCols: 0,
     lastRows: 0,
+    disposed: false,
+    fatal: false,
+    reconnectTimer: null,
+    reconnectAttempts: 0,
+    lastMessageAt: Date.now(),
+    everReady: false,
     observer: new ResizeObserver(() => {
       if (el.clientWidth === 0 || el.clientHeight === 0) return;
       if (tab.id !== activeId.value || resizingQuick) return;
@@ -1533,6 +1551,31 @@ function spawn(source: TerminalTab): void {
     if (sessions.get(tab.id) === session) scheduleRefit(0);
   });
 
+  term.onData((data) => handleTermInput(data, session));
+  connectTerminal(session);
+}
+
+/** 建立（或重建）终端 WebSocket；Terminal 实例和滚动缓冲会保留 */
+function connectTerminal(session: Session): void {
+  if (session.disposed || session.ws) return;
+
+  if (session.reconnectTimer) {
+    clearTimeout(session.reconnectTimer);
+    session.reconnectTimer = null;
+  }
+
+  const { tab, term } = session;
+  session.fatal = false;
+  tab.status = session.reconnectAttempts > 0 ? 'reconnecting' : 'connecting';
+  delete tab.error;
+
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(
+    `${protocol}//${location.host}/ws/terminal?hostId=${encodeURIComponent(tab.host.id)}`,
+  );
+  session.ws = ws;
+  session.lastMessageAt = Date.now();
+
   const sendResize = (force = false) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (!force && term.cols === session.lastCols && term.rows === session.lastRows) return;
@@ -1540,10 +1583,7 @@ function spawn(source: TerminalTab): void {
     session.lastRows = term.rows;
     ws.send(JSON.stringify({ t: 'resize', cols: term.cols, rows: term.rows }));
   };
-
   session.sendResize = sendResize;
-
-  term.onData((data) => handleTermInput(data, ws));
 
   ws.onopen = () => {
     sendResize(true);
@@ -1551,6 +1591,8 @@ function spawn(source: TerminalTab): void {
   };
 
   ws.onmessage = (event) => {
+    session.lastMessageAt = Date.now();
+
     let payload: { t?: string; data?: string; message?: string };
     try {
       payload = JSON.parse(String(event.data)) as typeof payload;
@@ -1560,31 +1602,167 @@ function spawn(source: TerminalTab): void {
 
     if (payload.t === 'data' && typeof payload.data === 'string') {
       term.write(payload.data);
+    } else if (payload.t === 'ping') {
+      // 服务端心跳：回 pong 让服务端知道这条链路还活着
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'pong' }));
     } else if (payload.t === 'ready') {
+      const reconnected = session.everReady;
+      session.everReady = true;
+      session.reconnectAttempts = 0;
       tab.status = 'open';
+      delete tab.error;
+      if (reconnected) term.write('\r\n\x1b[90m已重新连接\x1b[0m\r\n');
       sendResize(true);
+      term.focus();
     } else if (payload.t === 'error') {
+      session.fatal = true;
       tab.status = 'error';
       tab.error = payload.message ?? '连接失败';
       term.write(`\r\n\x1b[31m${payload.message ?? '连接失败'}\x1b[0m\r\n`);
     } else if (payload.t === 'close') {
+      session.fatal = true;
       if (tab.status !== 'error') tab.status = 'closed';
       term.write('\r\n\x1b[90m连接已断开\x1b[0m\r\n');
     }
   };
 
-  ws.onclose = () => {
-    if (tab.status === 'connecting') tab.status = 'error';
-    if (tab.status === 'open') tab.status = 'closed';
+  ws.onclose = (event?: Event) => {
+    if (session.ws !== ws) return;
+    session.ws = null;
+    if (session.disposed) return;
+
+    // 服务端明确结束（shell 退出 / 鉴权失败 / 会话过期）时重连没有意义
+    if (session.fatal) {
+      if (tab.status !== 'error' && tab.status !== 'closed') tab.status = 'closed';
+      return;
+    }
+
+    // 登录状态失效 / 会话被吊销，重连也会被拒绝
+    if ((event as CloseEvent | undefined)?.code === 4001) {
+      tab.status = 'closed';
+      tab.error = '登录状态已失效，请重新登录';
+      return;
+    }
+
+    scheduleReconnect(session);
   };
 
   ws.onerror = () => {
-    if (tab.status !== 'error') {
-      tab.status = 'error';
-      tab.error = '终端连接失败';
-    }
+    // 统一在 onclose 里处理，避免重复重连
   };
 }
+
+/** 网络中断、代理掐断后自动重连，指数退避避免刷服务端 */
+function scheduleReconnect(session: Session): void {
+  if (session.disposed || session.reconnectTimer) return;
+
+  if (session.reconnectAttempts >= TERMINAL_RECONNECT_MAX) {
+    session.tab.status = 'closed';
+    session.tab.error = '连接已断开，请手动重新连接';
+    return;
+  }
+
+  const delay = Math.min(30_000, 1_000 * 2 ** session.reconnectAttempts);
+  session.reconnectAttempts += 1;
+  session.tab.status = 'reconnecting';
+  session.reconnectTimer = setTimeout(() => {
+    session.reconnectTimer = null;
+    connectTerminal(session);
+  }, delay);
+}
+
+let terminalPingTimer: ReturnType<typeof setInterval> | null = null;
+
+function startTerminalPing(): void {
+  if (terminalPingTimer) return;
+
+  terminalPingTimer = setInterval(() => {
+    // 后台标签页的定时器会被节流，静默时交给服务端心跳维持连接
+    if (document.visibilityState !== 'visible') return;
+
+    const now = Date.now();
+    for (const session of sessions.values()) {
+      const ws = session.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) continue;
+
+      // 连续多个心跳周期没收到任何消息，说明链路已经假死
+      if (now - session.lastMessageAt > TERMINAL_IDLE_TIMEOUT_MS) {
+        try {
+          ws.close();
+        } catch {
+          // 忽略
+        }
+        continue;
+      }
+
+      try {
+        ws.send(JSON.stringify({ t: 'ping' }));
+      } catch {
+        // 忽略
+      }
+    }
+  }, TERMINAL_PING_MS);
+}
+
+function stopTerminalPing(): void {
+  if (terminalPingTimer) clearInterval(terminalPingTimer);
+  terminalPingTimer = null;
+}
+
+/** 页面回到前台 / 网络恢复时立刻补心跳或重连，不用等退避定时器 */
+function resumeTerminals(): void {
+  if (document.visibilityState !== 'visible') return;
+
+  for (const session of sessions.values()) {
+    if (session.disposed) continue;
+
+    const ws = session.ws;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (Date.now() - session.lastMessageAt > TERMINAL_IDLE_TIMEOUT_MS) {
+        // 链路假死时 onclose 可能永远不来，主动关闭触发重连
+        try {
+          ws.close();
+        } catch {
+          // 忽略
+        }
+      } else {
+        try {
+          ws.send(JSON.stringify({ t: 'ping' }));
+        } catch {
+          // 忽略
+        }
+      }
+      continue;
+    }
+
+    if (session.reconnectTimer) {
+      clearTimeout(session.reconnectTimer);
+      session.reconnectTimer = null;
+      connectTerminal(session);
+      continue;
+    }
+
+    if (!session.fatal && session.tab.status !== 'error') {
+      session.reconnectAttempts = 0;
+      connectTerminal(session);
+    }
+  }
+}
+
+onMounted(() => {
+  startTerminalPing();
+  document.addEventListener('visibilitychange', resumeTerminals);
+  window.addEventListener('online', resumeTerminals);
+  window.addEventListener('pageshow', resumeTerminals);
+});
+
+onBeforeUnmount(() => {
+  stopTerminalPing();
+  document.removeEventListener('visibilitychange', resumeTerminals);
+  window.removeEventListener('online', resumeTerminals);
+  window.removeEventListener('pageshow', resumeTerminals);
+});
 
 function restart(tab: TerminalTab): void {
   destroy(tab.id);
@@ -1597,6 +1775,11 @@ function destroy(id: string): void {
   const session = sessions.get(id);
   if (!session) return;
   sessions.delete(id);
+  session.disposed = true;
+  if (session.reconnectTimer) {
+    clearTimeout(session.reconnectTimer);
+    session.reconnectTimer = null;
+  }
   if (activeId.value === id) {
     if (resizeSendTimer) {
       clearTimeout(resizeSendTimer);
@@ -1608,7 +1791,7 @@ function destroy(id: string): void {
   session.cleanupKeys();
   session.observer.disconnect();
   try {
-    session.ws.close();
+    session.ws?.close();
   } catch {
     // 忽略
   }
@@ -1685,7 +1868,12 @@ function resetModifiers(): void {
 
 function sendToTerminal(text: string, enter = false, focusTerminal = true): boolean {
   const session = currentSession();
-  if (!session || session.ws.readyState !== WebSocket.OPEN || activeTab.value?.status !== 'open') {
+  if (
+    !session ||
+    !session.ws ||
+    session.ws.readyState !== WebSocket.OPEN ||
+    activeTab.value?.status !== 'open'
+  ) {
     message.warning('请先打开并连接到一台主机');
     return false;
   }
@@ -1764,7 +1952,7 @@ function stopRepeat(): void {
   repeatTimer = null;
 }
 
-function handleTermInput(data: string, ws: WebSocket): void {
+function handleTermInput(data: string, session: Session): void {
   let out = data;
 
   if (ctrlActive.value && data.length === 1) {
@@ -1775,7 +1963,8 @@ function handleTermInput(data: string, ws: WebSocket): void {
     resetModifiers();
   }
 
-  if (ws.readyState === WebSocket.OPEN) {
+  const ws = session.ws;
+  if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ t: 'input', data: out }));
   }
 }
@@ -1846,6 +2035,7 @@ function stopQuickResize(): void {
 const STATUS_TEXT: Record<TabStatus, string> = {
   connecting: '连接中…',
   open: '已连接',
+  reconnecting: '正在重连…',
   closed: '已断开',
   error: '连接失败',
 };
@@ -2156,7 +2346,10 @@ watch(
             <div
               v-else-if="activeTab && activeTab.status !== 'open'"
               class="overlay"
-              :class="{ passive: activeTab.status === 'connecting' }"
+              :class="{
+                passive:
+                  activeTab.status === 'connecting' || activeTab.status === 'reconnecting',
+              }"
             >
               <div class="overlay-card">
                 <span class="overlay-title">{{ STATUS_TEXT[activeTab.status] }}</span>
@@ -2827,6 +3020,17 @@ watch(
 
 .status-dot.connecting {
   background: var(--h-warning);
+}
+
+.status-dot.reconnecting {
+  background: var(--h-warning);
+  animation: status-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes status-pulse {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .status-dot.open {

@@ -37,8 +37,11 @@ import { editorAutocomplete } from '@/utils/editorCompletion';
 import { editorLanguage } from '@/utils/editorLanguage';
 import DiffView from '@/components/DiffView.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
+import { recallEditorMemory, rememberEditorMemory } from './tabMemory';
 
 const props = defineProps<{
+  /** 所属标签页，切走再切回来时用它找回光标和滚动位置 */
+  tabId: string;
   path: string;
   title: string;
   content: string;
@@ -349,13 +352,26 @@ const theme = EditorView.theme({
   },
 });
 
+/** 光标位置限制在文档范围内，避免换过内容后越界 */
+function clampOffset(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(Math.max(0, Math.round(value)), props.content.length);
+}
+
 function createView(): void {
   if (!host.value) return;
+
+  // 切回该标签页时沿用上次的光标和滚动位置；同一标签换了文件则重新从顶部开始
+  const memory = recallEditorMemory(props.tabId);
+  const restore = memory && memory.path === props.path ? memory : null;
 
   view = new EditorView({
     parent: host.value,
     state: EditorState.create({
       doc: props.content,
+      selection: restore
+        ? { anchor: clampOffset(restore.anchor), head: clampOffset(restore.head) }
+        : undefined,
       extensions: [
         basicSetup,
         keymap.of([indentWithTab]),
@@ -381,6 +397,7 @@ function createView(): void {
         }),
       ],
     }),
+    scrollTo: restore?.scroll,
   });
 
   refreshHistoryState();
@@ -508,6 +525,15 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  if (view) {
+    const { anchor, head } = view.state.selection.main;
+    rememberEditorMemory(props.tabId, {
+      path: props.path,
+      scroll: view.scrollSnapshot(),
+      anchor,
+      head,
+    });
+  }
   if (draftTimer) clearTimeout(draftTimer);
   if (props.dirty) {
     const content = view?.state.doc.toString() ?? props.content;
