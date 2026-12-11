@@ -36,6 +36,7 @@ import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
+import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -73,22 +74,18 @@ const isGroupChat = computed(() => false);
 const contacts = ref<ChatContact[]>([]);
 const contactsLoading = ref(false);
 const contactFilter = ref('');
+const contactQuery = ref('');
+const contactPage = ref(1);
+const contactsTotal = ref(0);
 const contactsRef = ref<HTMLElement | null>(null);
 const contactsScrollTop = ref(0);
 const pendingContactReorder = ref(false);
 const totalUnread = ref(0);
 
-const filteredContacts = computed(() => {
-  const keyword = contactFilter.value.trim().toLowerCase();
-  if (!keyword) return contacts.value;
-  return contacts.value.filter(
-    (contact) =>
-      contact.displayName.toLowerCase().includes(keyword) ||
-      contact.nickname.toLowerCase().includes(keyword) ||
-      contact.username.toLowerCase().includes(keyword) ||
-      contact.remark.toLowerCase().includes(keyword),
-  );
-});
+const CONTACTS_PAGE_SIZE = 200;
+let contactLoadSeq = 0;
+let contactReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
 const BATCH_LIMIT = 200;
 const selectMode = ref(false);
 const selectedContactIds = ref<string[]>([]);
@@ -183,25 +180,15 @@ const forwardOpen = ref(false);
 const forwardTargetId = ref('');
 const forwardFilter = ref('');
 const forwardQuery = ref('');
-const forwardVisible = ref(100);
+const forwardResults = shallowRef<ChatContact[]>([]);
+const forwardTotal = ref(0);
+const forwardPage = ref(1);
+const forwardLoading = ref(false);
 const forwardListRef = ref<HTMLElement | null>(null);
 const forwardSearchInput = ref<{ focus: () => void }>();
 const FORWARD_PAGE_SIZE = 100;
+let forwardLoadSeq = 0;
 const forwarding = ref(false);
-
-const forwardFilteredContacts = computed(() => {
-  const keyword = forwardQuery.value.trim().toLowerCase();
-  if (!keyword) return contacts.value;
-  return contacts.value.filter((contact) =>
-    [contact.displayName, contact.nickname, contact.username, contact.remark].some((value) =>
-      value.toLowerCase().includes(keyword),
-    ),
-  );
-});
-
-const forwardResults = computed(() => forwardFilteredContacts.value.slice(0, forwardVisible.value));
-
-const forwardHasMore = computed(() => forwardVisible.value < forwardFilteredContacts.value.length);
 
 const chatMoreOptions = computed<DropdownOption[]>(() => [
   { key: 'search', label: '搜索消息' },
@@ -466,15 +453,26 @@ watch(draft, () => {
   scheduleDraftSave();
 });
 
-const CONTACTS_LIMIT = 5000;
-
-async function loadContacts(): Promise<void> {
-  if (contactsLoading.value) return;
+async function loadContacts(autoSelect = true): Promise<void> {
+  if (contactReloadTimer) {
+    clearTimeout(contactReloadTimer);
+    contactReloadTimer = null;
+  }
+  const seq = ++contactLoadSeq;
   contactsLoading.value = true;
 
   try {
-    const page = await chatApi.contacts({ limit: CONTACTS_LIMIT });
+    const page = await chatApi.contacts({
+      page: contactPage.value,
+      pageSize: CONTACTS_PAGE_SIZE,
+      q: contactQuery.value,
+    });
+    // 只接受最后一次请求的结果，避免快速搜索或翻页时旧结果覆盖新结果
+    if (seq !== contactLoadSeq) return;
+
     contacts.value = page.items;
+    contactsTotal.value = page.total;
+    contactPage.value = page.page;
     pendingContactReorder.value = false;
 
     const current = peer.value
@@ -482,24 +480,41 @@ async function loadContacts(): Promise<void> {
       : undefined;
     if (current) {
       peer.value = current;
-    } else if (!peer.value && !contactFilter.value.trim()) {
+    } else if (autoSelect && !peer.value && !contactQuery.value) {
       const preferred = contacts.value.find((contact) => contact.self) ?? contacts.value[0];
       if (preferred) await selectContact(preferred);
     }
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === contactLoadSeq) message.error((error as Error).message);
   } finally {
-    contactsLoading.value = false;
+    if (seq === contactLoadSeq) contactsLoading.value = false;
   }
 }
 
-/** 全部好友已在本地，输入即过滤 */
-function applyContactSort(): void {
-  contacts.value.sort((a, b) => {
-    if (a.self !== b.self) return a.self ? -1 : 1;
-    return (b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0);
-  });
-  pendingContactReorder.value = false;
+function reloadContactsSoon(delay = 200): void {
+  if (contactReloadTimer) clearTimeout(contactReloadTimer);
+  contactReloadTimer = setTimeout(() => {
+    contactReloadTimer = null;
+    void loadContacts();
+  }, delay);
+}
+
+function applyContactSearch(): void {
+  contactQuery.value = contactFilter.value.trim();
+  contactPage.value = 1;
+  clearContactSelection();
+  contactsScrollTop.value = 0;
+  contactsRef.value?.scrollTo({ top: 0 });
+  void loadContacts();
+}
+
+function changeContactPage(next: number): void {
+  if (next === contactPage.value) return;
+  contactPage.value = next;
+  clearContactSelection();
+  contactsScrollTop.value = 0;
+  contactsRef.value?.scrollTo({ top: 0 });
+  void loadContacts();
 }
 
 interface HighlightPart {
@@ -508,7 +523,7 @@ interface HighlightPart {
 }
 
 function highlightParts(text: string): HighlightPart[] {
-  const keyword = contactFilter.value.trim();
+  const keyword = contactQuery.value.trim();
   if (!keyword) return [{ text, mark: false }];
 
   const lower = text.toLowerCase();
@@ -533,20 +548,23 @@ function onContactsScroll(event: Event): void {
   const element = event.target as HTMLElement | null;
   if (!element) return;
   contactsScrollTop.value = element.scrollTop;
-  if (pendingContactReorder.value && element.scrollTop <= 8) applyContactSort();
+  if (
+    pendingContactReorder.value &&
+    !contactsLoading.value &&
+    contactPage.value === 1 &&
+    element.scrollTop <= 8
+  ) {
+    void loadContacts();
+  }
 }
 
 function jumpToLatestContacts(): void {
-  applyContactSort();
+  contactPage.value = 1;
+  clearContactSelection();
   contactsScrollTop.value = 0;
-  if (contactsRef.value) contactsRef.value.scrollTop = 0;
+  contactsRef.value?.scrollTo({ top: 0 });
+  void loadContacts();
 }
-
-watch(contactFilter, () => {
-  pendingContactReorder.value = false;
-  contactsScrollTop.value = 0;
-  if (contactsRef.value) contactsRef.value.scrollTop = 0;
-});
 
 async function refreshTotalUnread(): Promise<void> {
   try {
@@ -687,6 +705,7 @@ function removeSelectedContacts(): void {
       try {
         const result = await chatApi.removeFriendsBatch(ids);
         contacts.value = contacts.value.filter((contact) => !target.has(contact.id));
+        contactsTotal.value = Math.max(0, contactsTotal.value - result.removed);
         if (peer.value && target.has(peer.value.id)) {
           peer.value = null;
           messages.value = [];
@@ -694,7 +713,7 @@ function removeSelectedContacts(): void {
         }
         clearContactSelection();
         selectMode.value = false;
-        await Promise.all([loadRequestCount(), refreshTotalUnread()]);
+        await Promise.all([loadContacts(false), loadRequestCount(), refreshTotalUnread()]);
         message.success(`已删除 ${result.removed} 位好友`);
       } catch (error) {
         message.error((error as Error).message);
@@ -845,9 +864,6 @@ async function applyChatIntent(): Promise<void> {
   if (!contact) {
     try {
       contact = await chatApi.contact(target.peerId);
-      if (!contacts.value.some((item) => item.id === contact!.id)) {
-        contacts.value.unshift(contact);
-      }
     } catch {
       contact = undefined;
     }
@@ -873,13 +889,14 @@ function removeFriend(contact: ChatContact | null = peer.value): void {
       try {
         await chatApi.removeFriend(target.id);
         contacts.value = contacts.value.filter((contact) => contact.id !== target.id);
+        contactsTotal.value = Math.max(0, contactsTotal.value - 1);
         if (peer.value?.id === target.id) {
           peer.value = null;
           messages.value = [];
           hasMore.value = false;
         }
         message.success('已删除朋友，聊天记录已清空');
-        await loadRequestCount();
+        await Promise.all([loadContacts(false), loadRequestCount(), refreshTotalUnread()]);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1515,29 +1532,7 @@ function clearConversation(): void {
         searchMode.value = false;
         selectionMode.value = false;
         selectedIds.value = [];
-        contacts.value = contacts.value.map((contact) =>
-          contact.id === target.id
-            ? {
-                ...contact,
-                unread: 0,
-                lastMessage: {
-                  id: 'thread:cleared',
-                  fromId: me.value,
-                  toId: target.id,
-                  type: 'text' as const,
-                  content: '聊天记录已清空',
-                  fileUrl: '',
-                  thumbUrl: '',
-                  size: 0,
-                  name: '',
-                  duration: 0,
-                  createdAt: contact.lastMessage?.createdAt ?? Date.now(),
-                  mine: true,
-                },
-              }
-            : contact,
-        );
-        void refreshTotalUnread();
+        await Promise.all([loadContacts(), refreshTotalUnread()]);
         message.success('聊天记录已清空');
       } catch (error) {
         message.error((error as Error).message);
@@ -1554,35 +1549,55 @@ function openForward(): void {
   forwardTargetId.value = '';
   forwardFilter.value = '';
   forwardQuery.value = '';
-  forwardVisible.value = FORWARD_PAGE_SIZE;
+  forwardResults.value = [];
+  forwardTotal.value = 0;
+  forwardPage.value = 1;
   forwardOpen.value = true;
+  void loadForwardContacts();
   void nextTick(() => {
     forwardSearchInput.value?.focus();
     if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
   });
 }
 
-function applyForwardSearch(): void {
-  forwardQuery.value = forwardFilter.value.trim();
-  forwardVisible.value = FORWARD_PAGE_SIZE;
-  if (
-    forwardTargetId.value &&
-    !forwardFilteredContacts.value.some((contact) => contact.id === forwardTargetId.value)
-  ) {
-    forwardTargetId.value = '';
+async function loadForwardContacts(): Promise<void> {
+  const seq = ++forwardLoadSeq;
+  forwardLoading.value = true;
+
+  try {
+    const page = await chatApi.contacts({
+      page: forwardPage.value,
+      pageSize: FORWARD_PAGE_SIZE,
+      q: forwardQuery.value,
+    });
+    if (seq !== forwardLoadSeq) return;
+
+    forwardResults.value = page.items;
+    forwardTotal.value = page.total;
+    forwardPage.value = page.page;
+  } catch (error) {
+    if (seq === forwardLoadSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === forwardLoadSeq) forwardLoading.value = false;
   }
-  if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
 }
 
-function onForwardScroll(event: Event): void {
-  const el = event.currentTarget as HTMLElement;
-  if (!forwardHasMore.value) return;
-  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 64) {
-    forwardVisible.value = Math.min(
-      forwardFilteredContacts.value.length,
-      forwardVisible.value + FORWARD_PAGE_SIZE,
-    );
-  }
+function changeForwardPage(next: number): void {
+  if (next === forwardPage.value) return;
+  forwardPage.value = next;
+  forwardResults.value = [];
+  if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
+  void loadForwardContacts();
+}
+
+function applyForwardSearch(): void {
+  forwardQuery.value = forwardFilter.value.trim();
+  forwardTargetId.value = '';
+  forwardResults.value = [];
+  forwardTotal.value = 0;
+  forwardPage.value = 1;
+  if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
+  void loadForwardContacts();
 }
 
 async function doForward(): Promise<void> {
@@ -1605,75 +1620,37 @@ async function doForward(): Promise<void> {
 }
 
 function patchContact(id: string, patch: Partial<ChatContact>): boolean {
+  let found = false;
   const index = contacts.value.findIndex((contact) => contact.id === id);
   const existing = index >= 0 ? contacts.value[index] : undefined;
-  if (!existing) return false;
-  contacts.value.splice(index, 1, { ...existing, ...patch });
-  return true;
-}
-
-function contactFromUser(user: ChatUser): ChatContact {
-  return {
-    id: user.id,
-    username: user.username,
-    displayName: user.displayName,
-    nickname: user.displayName,
-    remark: '',
-    avatar: user.avatar,
-    online: user.online,
-    self: false,
-    muted: false,
-    unread: 0,
-    draft: '',
-    lastMessage: null,
-  };
-}
-
-function upsertContactFromUser(user: ChatUser): void {
-  const index = contacts.value.findIndex((contact) => contact.id === user.id);
-  const existing = index >= 0 ? contacts.value[index] : undefined;
   if (existing) {
-    contacts.value.splice(index, 1, {
-      ...existing,
-      username: user.username,
-      nickname: user.displayName,
-      displayName: existing.remark || user.displayName,
-      avatar: user.avatar,
-      online: user.online,
-    });
-  } else {
-    contacts.value.push(contactFromUser(user));
+    contacts.value.splice(index, 1, { ...existing, ...patch });
+    found = true;
   }
-  if (contactsScrollTop.value <= 8) applyContactSort();
+  if (peer.value?.id === id) {
+    peer.value = { ...peer.value, ...patch };
+    found = true;
+  }
+  if (profileContact.value?.id === id) {
+    profileContact.value = { ...profileContact.value, ...patch };
+    found = true;
+  }
+  return found;
 }
 
 function touchContact(incoming: ChatMessage): void {
   const otherId = incoming.fromId === me.value ? incoming.toId : incoming.fromId;
-  const atTop = contactsScrollTop.value <= 8;
+  const contact = contacts.value.find((item) => item.id === otherId);
+  const unread =
+    otherId === peer.value?.id || incoming.fromId === me.value ? 0 : (contact?.unread ?? 0) + 1;
 
-  if (!patchContact(otherId, {})) {
-    // 新消息来自还没加载的联系人（例如超过一次加载上限），补单个联系人
-    void chatApi
-      .contact(otherId)
-      .then((contact) => {
-        const exists = contacts.value.some((item) => item.id === contact.id);
-        if (!exists) contacts.value.push(contact);
-        const unread =
-          contact.id === peer.value?.id || incoming.fromId === me.value
-            ? 0
-            : (contact.unread ?? 0) + 1;
-        patchContact(contact.id, { lastMessage: incoming, unread });
-        if (atTop) applyContactSort();
-        else pendingContactReorder.value = true;
-      })
-      .catch(() => undefined);
+  patchContact(otherId, { lastMessage: incoming, unread });
+
+  if (contactPage.value === 1 && contactsScrollTop.value <= 8) {
+    // 当前在第一页顶部时重新拉取，让最新会话回到正确位置
+    reloadContactsSoon();
   } else {
-    const contact = contacts.value.find((item) => item.id === otherId);
-    const unread =
-      otherId === peer.value?.id || incoming.fromId === me.value ? 0 : (contact?.unread ?? 0) + 1;
-    patchContact(otherId, { lastMessage: incoming, unread });
-    if (atTop) applyContactSort();
-    else pendingContactReorder.value = true;
+    pendingContactReorder.value = true;
   }
 
   if (incoming.toId === me.value) void refreshTotalUnread();
@@ -1695,9 +1672,7 @@ async function handleFriendEvent(data: {
       const id = data.userId;
       const online = data.online;
       if (!id || typeof online !== 'boolean') break;
-      contacts.value = contacts.value.map((contact) =>
-        contact.id === id ? { ...contact, online } : contact,
-      );
+      patchContact(id, { online });
       break;
     }
     case 'friend-remark': {
@@ -1725,7 +1700,7 @@ async function handleFriendEvent(data: {
       await loadRequestCount();
       break;
     case 'friend-accepted':
-      if (data.friend) upsertContactFromUser(data.friend);
+      await loadContacts();
       await loadRequestCount();
       break;
     case 'friend-request-rejected':
@@ -1745,6 +1720,7 @@ async function handleFriendEvent(data: {
         messages.value = [];
         hasMore.value = false;
       }
+      await loadContacts(false);
       await loadRequestCount();
       void refreshTotalUnread();
       break;
@@ -2241,6 +2217,7 @@ onBeforeUnmount(() => {
   recorder?.stream.getTracks().forEach((track) => track.stop());
   voiceAudio?.pause();
   if (draftTimer) clearTimeout(draftTimer);
+  if (contactReloadTimer) clearTimeout(contactReloadTimer);
   void persistDraft();
 });
 </script>
@@ -2285,7 +2262,8 @@ onBeforeUnmount(() => {
           v-model="contactFilter"
           placeholder="搜索朋友"
           :busy="contactsLoading"
-          :show-button="false"
+          :maxlength="64"
+          @search="applyContactSearch"
         />
       </div>
 
@@ -2321,7 +2299,7 @@ onBeforeUnmount(() => {
         </button>
 
         <button
-          v-for="contact in filteredContacts"
+          v-for="contact in contacts"
           :key="contact.id"
           v-memo="[
             contact.id,
@@ -2332,7 +2310,7 @@ onBeforeUnmount(() => {
             contact.unread,
             contact.draft,
             contact.lastMessage,
-            contactFilter,
+            contactQuery,
             peer?.id === contact.id,
             selectMode,
             checkedContacts.has(contact.id),
@@ -2355,7 +2333,9 @@ onBeforeUnmount(() => {
           <span
             class="avatar"
             :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
-            :style="showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }"
+            :style="
+              showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
+            "
             :title="contact.self ? '' : '查看好友信息'"
             @click.stop="openFriendProfile(contact)"
           >
@@ -2412,16 +2392,26 @@ onBeforeUnmount(() => {
 
         <ListSkeleton v-if="contactsInitialLoading" variant="list" :count="6" />
         <CatEmpty
-          v-else-if="filteredContacts.length === 0 && contactFilter.trim()"
+          v-else-if="contacts.length === 0 && contactQuery"
           size="xs"
           text="没有找到朋友"
           hint="试试用户名、昵称或备注"
         />
         <CatEmpty
-          v-else-if="filteredContacts.length === 0"
+          v-else-if="contacts.length === 0"
           size="xs"
           text="还没有朋友"
           hint="点上方按钮添加第一个朋友"
+        />
+
+        <Pager
+          class="contacts-pager"
+          :page="contactPage"
+          :page-size="CONTACTS_PAGE_SIZE"
+          :total="contactsTotal"
+          :sizes="[CONTACTS_PAGE_SIZE]"
+          unit="位"
+          @update:page="changeContactPage"
         />
       </div>
     </aside>
@@ -2965,15 +2955,12 @@ onBeforeUnmount(() => {
           ref="forwardSearchInput"
           v-model="forwardFilter"
           placeholder="搜索联系人"
-          :show-button="false"
-          :debounce="250"
           @search="applyForwardSearch"
-          @clear="applyForwardSearch"
         />
       </div>
-      <div ref="forwardListRef" class="forward-list" @scroll.passive="onForwardScroll">
+      <div ref="forwardListRef" class="forward-list">
         <CatEmpty
-          v-if="forwardResults.length === 0"
+          v-if="!forwardLoading && forwardResults.length === 0"
           size="xs"
           text="没有匹配的联系人"
           hint="换个名字，或者先添加好友"
@@ -2988,7 +2975,9 @@ onBeforeUnmount(() => {
           <span
             class="forward-avatar"
             :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
-            :style="showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }"
+            :style="
+              showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
+            "
           >
             <img
               v-if="showAvatar(contact.avatar)"
@@ -3004,7 +2993,16 @@ onBeforeUnmount(() => {
             <HighlightText :text="contact.displayName" :query="forwardQuery" />
           </span>
         </button>
-        <p v-if="forwardHasMore" class="forward-more">继续向下滚动加载更多</p>
+        <p v-if="forwardLoading" class="forward-more">加载中…</p>
+        <Pager
+          class="forward-pager"
+          :page="forwardPage"
+          :page-size="FORWARD_PAGE_SIZE"
+          :total="forwardTotal"
+          :sizes="[FORWARD_PAGE_SIZE]"
+          unit="位"
+          @update:page="changeForwardPage"
+        />
       </div>
       <template #footer>
         <div class="forward-actions">
@@ -3139,6 +3137,10 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 0 0.375rem 0.5rem;
   overflow-y: auto;
+}
+
+.contacts-pager {
+  margin: 0.25rem 0 0.5rem;
 }
 
 .reorder-hint {
@@ -3588,6 +3590,10 @@ onBeforeUnmount(() => {
   font-size: 0.625rem;
   color: var(--h-text-dim);
   text-align: center;
+}
+
+.forward-pager {
+  flex-shrink: 0;
 }
 
 .forward-row {

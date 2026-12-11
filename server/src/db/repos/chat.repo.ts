@@ -91,6 +91,19 @@ const CONTACT_SELECT = `
   LEFT JOIN chat_message m ON m.id = t.last_message_id
 `;
 
+const CONTACT_FILTER = `
+  WHERE t.user_id = ?
+    AND t.peer_id <> t.user_id
+    AND u.status = 'active'
+    AND f.user_id IS NOT NULL
+    AND (
+      ? = ''
+      OR u.username LIKE ? ESCAPE '\\'
+      OR u.display_name LIKE ? ESCAPE '\\'
+      OR COALESCE(f.remark, '') LIKE ? ESCAPE '\\'
+    )
+`;
+
 export const chatRepo = {
   findById(id: string): ChatMessageRow | null {
     return (
@@ -478,55 +491,26 @@ export const chatRepo = {
   /** 最近聊天优先，其余按账号创建顺序（peer_id 是 ULID，天然递增） */
   listContacts(
     userId: string,
-    query: {
-      limit: number;
-      keyword: string;
-      beforeAt: number | null;
-      beforePeer: string | null;
-    },
+    query: { limit: number; offset: number; keyword: string },
   ): ChatContactRow[] {
     const pattern = `%${escapeLike(query.keyword)}%`;
-    return stmt<
-      [
-        string,
-        number | null,
-        number | null,
-        number | null,
-        string | null,
-        string,
-        string,
-        string,
-        string,
-        number,
-      ],
-      ChatContactRow
-    >(
-      `${CONTACT_SELECT}
-       WHERE t.user_id = ?
-         AND t.peer_id <> t.user_id
-         AND u.status = 'active'
-         AND f.user_id IS NOT NULL
-         AND (? IS NULL OR t.last_message_at < ? OR (t.last_message_at = ? AND t.peer_id > ?))
-         AND (
-           ? = ''
-           OR u.username LIKE ? ESCAPE '\\'
-           OR u.display_name LIKE ? ESCAPE '\\'
-           OR COALESCE(f.remark, '') LIKE ? ESCAPE '\\'
-         )
+    return stmt<[string, string, string, string, string, number, number], ChatContactRow>(
+      `${CONTACT_SELECT}${CONTACT_FILTER}
        ORDER BY t.last_message_at DESC, t.peer_id ASC
-       LIMIT ?`,
-    ).all(
-      userId,
-      query.beforeAt,
-      query.beforeAt,
-      query.beforeAt,
-      query.beforePeer,
-      query.keyword,
-      pattern,
-      pattern,
-      pattern,
-      query.limit,
-    );
+       LIMIT ? OFFSET ?`,
+    ).all(userId, query.keyword, pattern, pattern, pattern, query.limit, query.offset);
+  },
+
+  countContacts(userId: string, keyword: string): number {
+    const pattern = `%${escapeLike(keyword)}%`;
+    const row = stmt<[string, string, string, string, string], { count: number }>(
+      `SELECT COUNT(*) AS count
+       FROM chat_thread t
+       JOIN user u ON u.id = t.peer_id
+       LEFT JOIN friendship f ON f.user_id = t.user_id AND f.friend_id = t.peer_id
+       ${CONTACT_FILTER}`,
+    ).get(userId, keyword, pattern, pattern, pattern);
+    return row?.count ?? 0;
   },
 
   findContact(userId: string, peerId: string): ChatContactRow | null {

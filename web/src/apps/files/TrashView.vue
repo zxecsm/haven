@@ -628,50 +628,6 @@ onMounted(load);
   word-break: break-all;
 }
 
-.pager {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-  justify-content: center;
-  padding: 0.625rem 0 0.25rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-}
-
-.pager button {
-  height: 1.625rem;
-  padding: 0 0.625rem;
-  font-size: 0.6875rem;
-  color: var(--h-text);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.pager button:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
-
-.pager label {
-  display: flex;
-  gap: 0.25rem;
-  align-items: center;
-}
-
-.pager select {
-  height: 1.625rem;
-  padding: 0 0.25rem;
-  font-size: 0.625rem;
-  color: var(--h-text);
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-  outline: none;
-}
-
 .list th,
 .list td {
   vertical-align: middle;

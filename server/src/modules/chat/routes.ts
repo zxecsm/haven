@@ -19,8 +19,8 @@ chatRoutes.use(requireAuth);
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
 
 const ContactsQuery = z.object({
-  limit: z.coerce.number().int().min(1).max(5000).default(50),
-  cursor: z.string().max(200).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(200),
   q: z.string().trim().max(64).default(''),
 });
 

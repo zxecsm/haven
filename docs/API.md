@@ -609,7 +609,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 请求要点：
 
-- 联系人：`limit`、`cursor`、`q`
+- 联系人：`page`、`pageSize`（最大 200）、`q`；返回 `items / total / page / pageSize`
 - 可添加的用户：`q?`、`page`、`limit`（排除自己和好友，服务端分页，返回 `items / total / page / pageSize`）
 - 消息列表：`peerId`、`before?`、`after?`、`limit`、`q?`、`from?`、`to?`
 - 发送：`{ peerId, type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`

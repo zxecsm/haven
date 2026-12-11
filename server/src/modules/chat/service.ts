@@ -146,30 +146,6 @@ function toPublic(row: ChatMessageRow, viewerId: string) {
   };
 }
 
-interface ContactsCursor {
-  at: number;
-  peer: string;
-}
-
-function encodeCursor(row: { last_message_at: number; peer_id: string }): string {
-  return Buffer.from(`${row.last_message_at}:${row.peer_id}`, 'utf8').toString('base64url');
-}
-
-function decodeCursor(value: string | null | undefined): ContactsCursor | null {
-  if (!value) return null;
-  try {
-    const raw = Buffer.from(value, 'base64url').toString('utf8');
-    const separator = raw.indexOf(':');
-    if (separator < 0) return null;
-    const at = Number(raw.slice(0, separator));
-    const peer = raw.slice(separator + 1);
-    if (!Number.isInteger(at) || at < 0 || !isUlid(peer)) return null;
-    return { at, peer };
-  } catch {
-    return null;
-  }
-}
-
 function toContact(row: ChatContactRow, viewerId: string, online: Set<string>, draft: string) {
   const nickname = row.display_name || row.username;
   const message: ChatMessageRow | null = row.m_id
@@ -267,59 +243,51 @@ function messagesInConversation(ids: string[], userId: string, peerId: string): 
 }
 
 export const chatService = {
-  contacts(
-    userId: string,
-    options: { limit: number; cursor?: string | null; q?: string } = { limit: 50 },
-  ) {
+  contacts(userId: string, options: { page?: number; pageSize?: number; q?: string } = {}) {
     const online = new Set(onlineUserIds());
     const keyword = options.q?.trim() ?? '';
-    const cursor = decodeCursor(options.cursor);
-    const rows = chatRepo.listContacts(userId, {
-      limit: options.limit + 1,
-      keyword,
-      beforeAt: cursor?.at ?? null,
-      beforePeer: cursor?.peer ?? null,
-    });
+    const pageSize = Math.min(200, Math.max(1, Math.trunc(options.pageSize ?? 200) || 200));
 
-    const hasMore = rows.length > options.limit;
-    const page = rows.slice(0, options.limit);
+    const self = keyword ? null : userRepo.findById(userId);
+    const includeSelf = self !== null;
+    const total = chatRepo.countContacts(userId, keyword) + (includeSelf ? 1 : 0);
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(Math.max(1, Math.trunc(options.page ?? 1) || 1), pageCount);
+
+    // 文件传输助手固定在第一页最上面；第一页实际只查 pageSize - 1 个好友
+    const offset = includeSelf ? Math.max(0, (page - 1) * pageSize - 1) : (page - 1) * pageSize;
+    const limit = includeSelf && page === 1 ? pageSize - 1 : pageSize;
+    const rows = limit > 0 ? chatRepo.listContacts(userId, { limit, offset, keyword }) : [];
+
     const drafts = new Map(
       chatRepo
         .draftsFor(
           userId,
-          page.map((row) => row.peer_id),
+          rows.map((row) => row.peer_id),
         )
         .map((row) => [row.peer_id, row.content]),
     );
-    const items = page.map((row) => toContact(row, userId, online, drafts.get(row.peer_id) ?? ''));
+    const items = rows.map((row) => toContact(row, userId, online, drafts.get(row.peer_id) ?? ''));
 
-    // 文件传输助手固定在第一页最上面，搜索和后续分页里不重复出现
-    if (!cursor && !keyword) {
-      const self = userRepo.findById(userId);
-      if (self) {
-        const selfLast = chatRepo.lastBetween(userId, userId);
-        items.unshift({
-          id: userId,
-          username: self.username,
-          displayName: '文件传输助手',
-          nickname: self.display_name || self.username,
-          remark: '',
-          avatar: avatarUrl(self),
-          online: true,
-          self: true,
-          muted: false,
-          lastMessage: selfLast ? toPublic(selfLast, userId) : null,
-          unread: 0,
-          draft: chatRepo.getDraft(userId, userId)?.content ?? '',
-        });
-      }
+    if (includeSelf && page === 1) {
+      const selfLast = chatRepo.lastBetween(userId, userId);
+      items.unshift({
+        id: userId,
+        username: self.username,
+        displayName: '文件传输助手',
+        nickname: self.display_name || self.username,
+        remark: '',
+        avatar: avatarUrl(self),
+        online: true,
+        self: true,
+        muted: false,
+        lastMessage: selfLast ? toPublic(selfLast, userId) : null,
+        unread: 0,
+        draft: chatRepo.getDraft(userId, userId)?.content ?? '',
+      });
     }
 
-    const last = page[page.length - 1];
-    return {
-      items,
-      nextCursor: hasMore && last ? encodeCursor(last) : null,
-    };
+    return { items, total, page, pageSize };
   },
 
   contact(userId: string, peerId: string) {

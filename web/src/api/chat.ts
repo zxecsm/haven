@@ -49,7 +49,9 @@ export interface ChatRecallResult {
 
 export interface ChatContactPage {
   items: ChatContact[];
-  nextCursor: string | null;
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface FriendSearchPage {
@@ -60,15 +62,17 @@ export interface FriendSearchPage {
 }
 
 export interface ChatContactsQuery {
-  limit?: number;
-  cursor?: string;
+  page?: number;
+  pageSize?: number;
   q?: string;
 }
 
 export const chatApi = {
   contacts(query: ChatContactsQuery = {}): Promise<ChatContactPage> {
-    const params: Record<string, string | number | undefined> = { limit: query.limit };
-    if (query.cursor) params.cursor = query.cursor;
+    const params: Record<string, string | number | undefined> = {
+      page: query.page,
+      pageSize: query.pageSize,
+    };
     if (query.q) params.q = query.q;
     return get<ChatContactPage>('/chat/contacts', params);
   },

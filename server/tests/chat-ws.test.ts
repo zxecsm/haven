@@ -165,7 +165,7 @@ describe('聊天实时事件', () => {
     ]);
     expect(event.peerId).toBe(adminId);
 
-    const contacts = await adminAgent.get('/api/chat/contacts').query({ limit: 5 });
+    const contacts = await adminAgent.get('/api/chat/contacts');
     const contact = (
       contacts.body.items as { id: string; lastMessage: { content: string } | null }[]
     ).find((item) => item.id === aliceId);
@@ -207,7 +207,7 @@ describe('聊天实时事件', () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(nudged).toBe(false);
 
-    const contacts = await aliceAgent.get('/api/chat/contacts').query({ limit: 5 });
+    const contacts = await aliceAgent.get('/api/chat/contacts');
     const contact = (
       contacts.body.items as { id: string; lastMessage: { content: string } | null }[]
     ).find((item) => item.id === adminId);

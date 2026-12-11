@@ -53,11 +53,7 @@ async function loadPage(): Promise<void> {
   const seq = ++searchSeq;
   searching.value = true;
   try {
-    const result = await chatApi.searchFriends(
-      keyword.value.trim(),
-      page.value,
-      pageSize.value,
-    );
+    const result = await chatApi.searchFriends(keyword.value.trim(), page.value, pageSize.value);
     // 只接受最后一次请求的结果，避免快速输入或翻页时旧结果覆盖新结果
     if (seq !== searchSeq) return;
     results.value = result.items;
@@ -292,6 +288,7 @@ onBeforeUnmount(() => {
           v-model="keyword"
           placeholder="搜索用户名或昵称"
           :busy="searching"
+          :show-button="true"
           @search="applySearch"
         />
 
