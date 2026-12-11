@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import IconRefresh from '~icons/lucide/refresh-cw';
 import { NButton, NCheckbox, NCheckboxGroup, NSwitch, useMessage } from 'naive-ui';
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useElementSize } from '@vueuse/core';
 
 import { adminApi } from '@/api/admin';
@@ -10,13 +10,24 @@ import HighlightText from '@/components/HighlightText.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import TopProgress from '@/components/TopProgress.vue';
+import VirtualList from '@/components/VirtualList.vue';
+import type { VirtualListAnchor } from '@/composables/useVirtualListController';
+import { useSettingsStore } from '@/stores/settings';
 import type { AdminLogEntry, AdminLogStats } from '@/types/api';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 
 const message = useMessage();
+const settings = useSettingsStore();
 const root = ref<HTMLElement>();
 const { width } = useElementSize(root);
 const compact = computed(() => width.value > 0 && width.value < 640);
 const entries = ref<AdminLogEntry[]>([]);
+const listRef = ref<{
+  capturePosition: () => VirtualListAnchor;
+  restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
+  scrollToTop: () => void;
+} | null>(null);
+const logRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.scale));
 const stats = ref<AdminLogStats | null>(null);
 const loading = ref(false);
 const loadingOlder = ref(false);
@@ -102,6 +113,7 @@ async function load(reset = true): Promise<void> {
     hasMore.value = result.hasMore;
     nextBefore.value = result.nextBefore;
     expanded.value = new Set();
+    listRef.value?.scrollToTop();
     await loadStats();
   } catch (error) {
     message.error((error as Error).message);
@@ -142,11 +154,16 @@ async function poll(): Promise<void> {
       limit: 100,
     });
     if (result.items.length > 0) {
+      const anchor = listRef.value?.capturePosition() ?? null;
       const ids = new Set(entries.value.map((entry) => entry.id));
       entries.value = [
         ...result.items.filter((entry) => !ids.has(entry.id)),
         ...entries.value,
       ].slice(0, 500);
+      if (anchor) {
+        await nextTick();
+        await listRef.value?.restorePosition(anchor);
+      }
     }
   } catch {
     // 轮询失败保持原列表，不刷错误提示
@@ -219,47 +236,56 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="log-list">
-      <ListSkeleton v-if="loading && entries.length === 0" variant="text" :count="8" />
-      <CatEmpty
-        v-else-if="entries.length === 0"
-        size="sm"
-        text="没有匹配的日志"
-        hint="换个关键词或时间范围"
-      />
-
-      <div v-for="entry in entries" :key="entry.id" class="log-row">
-        <span class="log-time">{{ formatTime(entry.time) }}</span>
-        <span class="log-level" :class="levelClass(entry.level)">{{
-          entry.level.toUpperCase()
-        }}</span>
-        <div class="log-main">
-          <div class="log-message">
-            <span><HighlightText :text="entry.msg" :query="filters.q" /></span>
-            <span v-if="entry.method" class="log-request">
-              <HighlightText :text="entry.method" :query="filters.q" />
-              <HighlightText :text="entry.url" :query="filters.q" />
-              {{ entry.status ?? '' }}
-              <template v-if="entry.durationMs !== undefined">· {{ entry.durationMs }}ms</template>
-            </span>
+    <VirtualList
+      ref="listRef"
+      class="log-list"
+      :items="entries"
+      :item-size="logRowSize"
+      item-resizable
+      key-field="id"
+      height="min(32rem, 55vh)"
+      :has-more="hasMore"
+      :loading-more="loadingOlder"
+      @load-more="loadOlder"
+    >
+      <template #default="{ item: entry }">
+        <div class="log-row">
+          <span class="log-time">{{ formatTime(entry.time) }}</span>
+          <span class="log-level" :class="levelClass(entry.level)">{{
+            entry.level.toUpperCase()
+          }}</span>
+          <div class="log-main">
+            <div class="log-message">
+              <span><HighlightText :text="entry.msg" :query="filters.q" /></span>
+              <span v-if="entry.method" class="log-request">
+                <HighlightText :text="entry.method" :query="filters.q" />
+                <HighlightText :text="entry.url" :query="filters.q" />
+                {{ entry.status ?? '' }}
+                <template v-if="entry.durationMs !== undefined"
+                  >· {{ entry.durationMs }}ms</template
+                >
+              </span>
+            </div>
+            <button
+              v-if="Object.keys(entry.data).length > 0"
+              class="expand"
+              @click="toggle(entry.id)"
+            >
+              {{ expanded.has(entry.id) ? '收起详情' : '查看详情' }}
+            </button>
+            <pre v-if="expanded.has(entry.id)" class="log-json">{{ json(entry) }}</pre>
           </div>
-          <button
-            v-if="Object.keys(entry.data).length > 0"
-            class="expand"
-            @click="toggle(entry.id)"
-          >
-            {{ expanded.has(entry.id) ? '收起详情' : '查看详情' }}
-          </button>
-          <pre v-if="expanded.has(entry.id)" class="log-json">{{ json(entry) }}</pre>
         </div>
-      </div>
-    </div>
+      </template>
+
+      <template #empty>
+        <ListSkeleton v-if="loading" variant="text" :count="8" />
+        <CatEmpty v-else size="sm" text="没有匹配的日志" hint="换个关键词或时间范围" />
+      </template>
+    </VirtualList>
 
     <div class="footer">
       <span v-if="autoRefresh" class="live-dot">实时刷新中 · 3 秒</span>
-      <NButton v-if="hasMore" size="small" :loading="loadingOlder" @click="loadOlder">
-        加载更早
-      </NButton>
     </div>
   </div>
 </template>
@@ -364,10 +390,7 @@ onBeforeUnmount(() => {
 }
 
 .log-list {
-  flex: 1;
-  min-height: 12rem;
-  max-height: min(32rem, 55vh);
-  overflow-y: auto;
+  flex: none;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.5rem;

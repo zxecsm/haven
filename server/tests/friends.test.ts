@@ -93,14 +93,22 @@ describe('好友', () => {
     expect(second.body.items).toHaveLength(1);
     expect(second.body.items[0].username).toBe('bob');
 
+    const cursorFirst = await adminAgent.get('/api/chat/friends/search').query({ limit: 1 });
+    expect(cursorFirst.body.items[0].username).toBe('alice');
+    expect(cursorFirst.body.nextCursor).toEqual(expect.any(String));
+
+    const cursorSecond = await adminAgent
+      .get('/api/chat/friends/search')
+      .query({ limit: 1, cursor: cursorFirst.body.nextCursor });
+    expect(cursorSecond.body.items[0].username).toBe('bob');
+    expect(cursorSecond.body.nextCursor).toBeNull();
+
     const filtered = await adminAgent.get('/api/chat/friends/search').query({ q: 'bob' });
     expect(filtered.body.total).toBe(1);
     expect(filtered.body.items[0].id).toBe(bobId);
 
     // 页码越界时收回到最后一页
-    const beyond = await adminAgent
-      .get('/api/chat/friends/search')
-      .query({ page: 99, limit: 1 });
+    const beyond = await adminAgent.get('/api/chat/friends/search').query({ page: 99, limit: 1 });
     expect(beyond.body.page).toBe(2);
     expect(beyond.body.items[0].username).toBe('bob');
   });

@@ -1411,7 +1411,6 @@ function onCoverLoad(id: string): void {
       ref="trashDialogRef"
       v-model:show="trashOpen"
       title="壁纸回收站"
-      virtual
       :items="trashItems"
       :loading="trashLoading"
       :loading-more="trashLoadingMore"

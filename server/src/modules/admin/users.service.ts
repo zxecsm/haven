@@ -4,6 +4,7 @@ import { userRepo, type AdminUserQuery, type AdminUserRow } from '../../db/repos
 import { sessionRepo } from '../../db/repos/session.repo.js';
 import { onlineUserIds } from '../../realtime/hub.js';
 import { closeAllUserConnections } from '../../realtime/closeUser.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { logger } from '../../utils/logger.js';
@@ -28,6 +29,7 @@ export interface AdminUserListResult {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
   summary: {
     total: number;
     active: number;
@@ -101,18 +103,50 @@ function audit(
 }
 
 export const adminUserService = {
-  list(query: AdminUserQuery): AdminUserListResult {
+  list(query: AdminUserQuery, rawCursor?: string): AdminUserListResult {
     const online = new Set(onlineUserIds());
     const page = Math.floor((query.offset ?? 0) / query.limit) + 1;
+    const total = userRepo.adminCount(query);
+    const summary = {
+      ...userRepo.adminSummary(),
+      online: online.size,
+    };
+    const scope = `admin:users:${query.q ?? ''}:${query.status ?? ''}:${query.role ?? ''}`;
+    const view = (row: AdminUserRow) => toAdminUser(row, online);
+
+    if (rawCursor) {
+      const values = decodeCursor(rawCursor, scope);
+      if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+        throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+      }
+      const pageData = toCursorPage(
+        userRepo.adminListAfter(
+          { ...query, limit: query.limit + 1 },
+          { createdAt: values[0], id: values[1] },
+        ),
+        query.limit,
+        (row) => encodeCursor(scope, [row.created_at, row.id]),
+      );
+      return {
+        items: pageData.items.map(view),
+        total,
+        page: 1,
+        pageSize: query.limit,
+        nextCursor: pageData.nextCursor,
+        summary,
+      };
+    }
+
+    const rows = userRepo.adminList(query);
+    const last = rows[rows.length - 1];
     return {
-      items: userRepo.adminList(query).map((row) => toAdminUser(row, online)),
-      total: userRepo.adminCount(query),
+      items: rows.map(view),
+      total,
       page,
       pageSize: query.limit,
-      summary: {
-        ...userRepo.adminSummary(),
-        online: online.size,
-      },
+      nextCursor:
+        page * query.limit < total && last ? encodeCursor(scope, [last.created_at, last.id]) : null,
+      summary,
     };
   },
 

@@ -171,6 +171,8 @@ publicShareRoutes.get('/:token', shareUnlockLimiter, async (req, res) => {
       path: z.string().max(2048).optional(),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(100),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
   const rel = query.path;
@@ -184,7 +186,8 @@ publicShareRoutes.get('/:token', shareUnlockLimiter, async (req, res) => {
     rel,
     unlocked,
     query.page,
-    query.pageSize,
+    query.limit ?? query.pageSize,
+    query.cursor,
     req.user?.id,
   );
   if (password && row.password_hash) {
@@ -266,10 +269,12 @@ publicShareRoutes.get('/:token/notebook/children', shareUnlockLimiter, async (re
 
 publicShareRoutes.get('/:token/bookmarks', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
-  const { page, pageSize } = z
+  const { page, pageSize, limit, cursor } = z
     .object({
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(50),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
 
@@ -277,9 +282,10 @@ publicShareRoutes.get('/:token/bookmarks', shareUnlockLimiter, async (req, res) 
   const payload = await shareService.publicBookmarkPage(
     token,
     page,
-    pageSize,
+    limit ?? pageSize,
     passwordHeader(req),
     isUnlocked(req, token, row.password_hash),
+    cursor,
   );
 
   res.setHeader('Cache-Control', 'no-store');

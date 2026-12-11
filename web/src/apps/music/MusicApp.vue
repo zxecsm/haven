@@ -3693,7 +3693,6 @@ function onFileChange(event: Event): void {
       ref="trashDialogRef"
       v-model:show="trashOpen"
       :title="trashTab === 'tracks' ? '音乐回收站 · 歌曲' : '音乐回收站 · 歌单'"
-      virtual
       :items="trashItems"
       :loading="trashLoading"
       :loading-more="trashLoadingMore"

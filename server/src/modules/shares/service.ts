@@ -216,20 +216,57 @@ function bookmarkGroupPayload(row: ShareRow) {
   };
 }
 
-function bookmarkPagePayload(row: ShareRow, page: number, pageSize: number) {
+function bookmarkPagePayload(row: ShareRow, page: number, pageSize: number, rawCursor?: string) {
   const { ids } = bookmarkGroupContext(row);
-  const { rows, total } = bookmarkRepo.listPageByGroups(
+  const total = bookmarkRepo.countByGroups(row.user_id, [...ids]);
+  const scope = `public:bookmarks:${row.id}`;
+
+  if (rawCursor) {
+    const values = decodeCursor(rawCursor, scope);
+    if (
+      !values ||
+      typeof values[0] !== 'number' ||
+      typeof values[1] !== 'number' ||
+      typeof values[2] !== 'string'
+    ) {
+      throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+    }
+    const pageData = toCursorPage(
+      bookmarkRepo.listAfterByGroups(
+        row.user_id,
+        [...ids],
+        { sortOrder: values[0], updatedAt: values[1], id: values[2] },
+        pageSize + 1,
+      ),
+      pageSize,
+      (item) => encodeCursor(scope, [item.sort_order, item.updated_at, item.id]),
+    );
+    return {
+      items: pageData.items.map((item) => publicBookmark(row, item)),
+      total,
+      page: 1,
+      pageSize,
+      nextCursor: pageData.nextCursor,
+    };
+  }
+
+  const { rows } = bookmarkRepo.listPageByGroups(
     row.user_id,
     [...ids],
     pageSize,
     (page - 1) * pageSize,
   );
+  const last = rows[rows.length - 1];
 
   return {
     items: rows.map((item) => publicBookmark(row, item)),
     total,
     page,
     pageSize,
+    nextCursor:
+      page * pageSize < total && last
+        ? encodeCursor(scope, [last.sort_order, last.updated_at, last.id])
+        : null,
   };
 }
 
@@ -451,6 +488,7 @@ async function publicDirListing(
   relPath: string | undefined,
   page = 1,
   pageSize = 100,
+  cursor?: string,
 ) {
   const currentRel = relPath ? normalizeRelRead(relPath).replace(/^\//, '') : '';
   const target = currentRel
@@ -458,7 +496,7 @@ async function publicDirListing(
     : row.target_id;
   assertShareablePath(target);
 
-  const listing = await filesService.list(row.user_id, target, { page, pageSize });
+  const listing = await filesService.list(row.user_id, target, { page, pageSize, cursor });
   const prefix = row.target_id === '/' ? '/' : `${row.target_id}/`;
   return {
     path: currentRel,
@@ -474,6 +512,7 @@ async function publicDirListing(
     total: listing.total,
     page: listing.page,
     pageSize: listing.pageSize,
+    nextCursor: listing.nextCursor,
   };
 }
 
@@ -655,6 +694,7 @@ export const shareService = {
     unlocked = false,
     page = 1,
     pageSize = 100,
+    cursor?: string,
     viewerId?: string,
   ) {
     const row = resolveShare(token);
@@ -664,11 +704,11 @@ export const shareService = {
 
     if (row.kind === 'file') {
       shareRepo.touch(row.id, nowMs());
-      return { ...base, path: '', entries: [], total: 0, page, pageSize };
+      return { ...base, path: '', entries: [], total: 0, page, pageSize, nextCursor: null };
     }
 
     if (row.kind === 'dir') {
-      const listing = await publicDirListing(row, relPath, page, pageSize);
+      const listing = await publicDirListing(row, relPath, page, pageSize, cursor);
       shareRepo.touch(row.id, nowMs());
       return { ...base, ...listing };
     }
@@ -678,18 +718,19 @@ export const shareService = {
     return payload;
   },
 
-  /** 公开的书签分组：分页读取分享分组子树内的书签 */
+  /** 公开的书签分组：游标读取分享分组子树内的书签 */
   async publicBookmarkPage(
     token: string,
     page: number,
     pageSize: number,
     password?: string,
     unlocked = false,
+    cursor?: string,
   ) {
     const row = resolveShare(token);
     await assertPassword(row, password, unlocked);
     if (row.kind !== 'bookmark_group') throw AppError.notFound('分享不是书签');
-    return bookmarkPagePayload(row, page, pageSize);
+    return bookmarkPagePayload(row, page, pageSize, cursor);
   },
 
   /** 登录用户把公开分享保存到自己的空间 */

@@ -8,6 +8,7 @@ import {
 } from '../../db/repos/friend.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser } from '../../realtime/hub.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
@@ -66,40 +67,76 @@ function updateStatus(id: string, status: FriendRequestStatus): void {
 }
 
 export const friendService = {
-  /** 添加好友：默认列出所有还不是好友的用户，支持按用户名 / 昵称搜索，服务端分页 */
-  search(userId: string, query: string, page: number, limit: number) {
+  /** 添加好友：默认列出所有还不是好友的用户，支持按用户名 / 昵称搜索，游标分页 */
+  search(userId: string, query: string, page: number, limit: number, rawCursor?: string) {
     const online = new Set(onlineUserIds());
     const keyword = query.trim();
     const pageSize = Math.min(50, Math.max(1, Math.trunc(limit) || 20));
     const total = userRepo.countNonFriends(userId, keyword);
+    const scope = `chat:friend-search:${keyword}`;
+
+    const mapRows = (rows: UserRow[]) => {
+      const ids = rows.map((user) => user.id);
+      const pendingMap = new Map<string, FriendRequestRow>();
+      for (const request of friendRepo.pendingAmong(userId, ids)) {
+        const peerId = request.from_id === userId ? request.to_id : request.from_id;
+        if (!pendingMap.has(peerId)) pendingMap.set(peerId, request);
+      }
+
+      return rows.map((user) => {
+        let relation: FriendRelation = 'none';
+        let requestId: string | null = null;
+
+        const pending = pendingMap.get(user.id);
+        if (pending) {
+          relation = pending.from_id === userId ? 'pending_out' : 'pending_in';
+          requestId = pending.id;
+        }
+
+        return { ...toFriendUser(user, online), relation, requestId };
+      });
+    };
+
+    if (rawCursor) {
+      const values = decodeCursor(rawCursor, scope);
+      if (!values || typeof values[0] !== 'string' || typeof values[1] !== 'string') {
+        throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+      }
+      const pageData = toCursorPage(
+        userRepo.listNonFriendsAfter(
+          userId,
+          keyword,
+          { username: values[0], id: values[1] },
+          pageSize + 1,
+        ),
+        pageSize,
+        (user) => encodeCursor(scope, [user.username, user.id]),
+      );
+      return {
+        items: mapRows(pageData.items),
+        total,
+        page: 1,
+        pageSize,
+        nextCursor: pageData.nextCursor,
+      };
+    }
+
     const lastPage = Math.max(1, Math.ceil(total / pageSize));
     const current = Math.min(Math.max(1, Math.trunc(page) || 1), lastPage);
     const rows =
       total === 0
         ? []
         : userRepo.listNonFriends(userId, keyword, pageSize, (current - 1) * pageSize);
-    const ids = rows.map((user) => user.id);
+    const last = rows[rows.length - 1];
 
-    const pendingMap = new Map<string, FriendRequestRow>();
-    for (const request of friendRepo.pendingAmong(userId, ids)) {
-      const peerId = request.from_id === userId ? request.to_id : request.from_id;
-      if (!pendingMap.has(peerId)) pendingMap.set(peerId, request);
-    }
-
-    const items = rows.map((user) => {
-      let relation: FriendRelation = 'none';
-      let requestId: string | null = null;
-
-      const pending = pendingMap.get(user.id);
-      if (pending) {
-        relation = pending.from_id === userId ? 'pending_out' : 'pending_in';
-        requestId = pending.id;
-      }
-
-      return { ...toFriendUser(user, online), relation, requestId };
-    });
-
-    return { items, total, page: current, pageSize };
+    return {
+      items: mapRows(rows),
+      total,
+      page: current,
+      pageSize,
+      nextCursor:
+        current * pageSize < total && last ? encodeCursor(scope, [last.username, last.id]) : null,
+    };
   },
 
   listRequests(userId: string): {

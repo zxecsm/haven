@@ -207,6 +207,28 @@ describe('统一分享', () => {
     const titles = all.body.items.map((item: { title: string }) => item.title);
     expect(titles).toContain('子分组书签');
     expect(titles).not.toContain('外部书签');
+
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let guard = 0; guard < 10; guard += 1) {
+      const params: Record<string, unknown> = { limit: 2 };
+      if (cursor) params.cursor = cursor;
+      const res = await request(app)
+        .get(`/api/public/shares/${share.body.token}/bookmarks`)
+        .query(params)
+        .expect(200);
+      seen.push(...res.body.items.map((item: { title: string }) => item.title));
+      cursor = res.body.nextCursor;
+      if (!cursor) break;
+    }
+    expect(cursor).toBeNull();
+    expect(seen).toHaveLength(4);
+    expect(new Set(seen).size).toBe(4);
+
+    await request(app)
+      .get(`/api/public/shares/${share.body.token}/bookmarks`)
+      .query({ cursor: 'broken' })
+      .expect(400);
   });
 
   it('分享书签分组：分页接口受密码保护', async () => {
@@ -258,6 +280,22 @@ describe('统一分享', () => {
       .expect(200);
     expect(second.body.total).toBe(3);
     expect(second.body.entries).toHaveLength(1);
+
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let guard = 0; guard < 10; guard += 1) {
+      const params: Record<string, unknown> = { limit: 2 };
+      if (cursor) params.cursor = cursor;
+      const res = await request(app)
+        .get(`/api/public/shares/${share.body.token}`)
+        .query(params)
+        .expect(200);
+      seen.push(...res.body.entries.map((entry: { name: string }) => entry.name));
+      cursor = res.body.nextCursor;
+      if (!cursor) break;
+    }
+    expect(cursor).toBeNull();
+    expect(seen.sort()).toEqual(['page-1.txt', 'page-2.txt', 'page-3.txt']);
   });
 
   it('保存公开分享到自己的空间：笔记、书签、文件', async () => {

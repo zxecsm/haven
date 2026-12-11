@@ -96,6 +96,32 @@ describe('联系人分页', () => {
     expect(seen[0]).toBe(adminId);
   });
 
+  it('按游标分页，不重复也不遗漏', async () => {
+    const seen: string[] = [];
+    let cursor: string | null = null;
+
+    for (let guard = 0; guard < 10; guard += 1) {
+      const res = await adminAgent
+        .get('/api/chat/contacts')
+        .query(cursor ? { limit: 2, cursor } : { limit: 2 });
+      expect(res.status).toBe(200);
+
+      const items = res.body.items as ContactItem[];
+      seen.push(...items.map((item) => item.id));
+      cursor = res.body.nextCursor as string | null;
+      if (!cursor) break;
+    }
+
+    expect(cursor).toBeNull();
+    expect(seen).toHaveLength(6);
+    expect(new Set(seen).size).toBe(6);
+    expect(seen[0]).toBe(adminId);
+
+    const invalid = await adminAgent.get('/api/chat/contacts').query({ cursor: 'bad-cursor' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.code).toBe('CURSOR_INVALID');
+  });
+
   it('搜索按服务端分页，不包含文件传输助手', async () => {
     const first = await adminAgent
       .get('/api/chat/contacts')

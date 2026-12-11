@@ -11,6 +11,7 @@ import { friendRepo } from '../../db/repos/friend.repo.js';
 import { libraryBlobRepo } from '../../db/repos/library.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser } from '../../realtime/hub.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid, ulid } from '../../utils/id.js';
 import { normalizeImageMime } from '../../utils/imageMeta.js';
@@ -243,35 +244,28 @@ function messagesInConversation(ids: string[], userId: string, peerId: string): 
 }
 
 export const chatService = {
-  contacts(userId: string, options: { page?: number; pageSize?: number; q?: string } = {}) {
+  contacts(
+    userId: string,
+    options: {
+      page?: number;
+      pageSize?: number;
+      q?: string;
+      cursor?: string;
+    } = {},
+  ) {
     const online = new Set(onlineUserIds());
     const keyword = options.q?.trim() ?? '';
     const pageSize = Math.min(200, Math.max(1, Math.trunc(options.pageSize ?? 200) || 200));
+    const scope = `chat:contacts:${keyword}`;
 
     const self = keyword ? null : userRepo.findById(userId);
     const includeSelf = self !== null;
     const total = chatRepo.countContacts(userId, keyword) + (includeSelf ? 1 : 0);
-    const pageCount = Math.max(1, Math.ceil(total / pageSize));
-    const page = Math.min(Math.max(1, Math.trunc(options.page ?? 1) || 1), pageCount);
 
-    // 文件传输助手固定在第一页最上面；第一页实际只查 pageSize - 1 个好友
-    const offset = includeSelf ? Math.max(0, (page - 1) * pageSize - 1) : (page - 1) * pageSize;
-    const limit = includeSelf && page === 1 ? pageSize - 1 : pageSize;
-    const rows = limit > 0 ? chatRepo.listContacts(userId, { limit, offset, keyword }) : [];
-
-    const drafts = new Map(
-      chatRepo
-        .draftsFor(
-          userId,
-          rows.map((row) => row.peer_id),
-        )
-        .map((row) => [row.peer_id, row.content]),
-    );
-    const items = rows.map((row) => toContact(row, userId, online, drafts.get(row.peer_id) ?? ''));
-
-    if (includeSelf && page === 1) {
+    const selfContact = () => {
+      if (!self) return null;
       const selfLast = chatRepo.lastBetween(userId, userId);
-      items.unshift({
+      return {
         id: userId,
         username: self.username,
         displayName: '文件传输助手',
@@ -284,10 +278,68 @@ export const chatService = {
         lastMessage: selfLast ? toPublic(selfLast, userId) : null,
         unread: 0,
         draft: chatRepo.getDraft(userId, userId)?.content ?? '',
-      });
+      };
+    };
+
+    const mapRows = (rows: ChatContactRow[]) => {
+      const drafts = new Map(
+        chatRepo
+          .draftsFor(
+            userId,
+            rows.map((row) => row.peer_id),
+          )
+          .map((row) => [row.peer_id, row.content]),
+      );
+      return rows.map((row) => toContact(row, userId, online, drafts.get(row.peer_id) ?? ''));
+    };
+
+    if (options.cursor) {
+      const values = decodeCursor(options.cursor, scope);
+      if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+        throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+      }
+      const pageData = toCursorPage(
+        chatRepo.listContactsAfter(userId, {
+          limit: pageSize + 1,
+          keyword,
+          lastMessageAt: values[0],
+          peerId: values[1],
+        }),
+        pageSize,
+        (row) => encodeCursor(scope, [row.last_message_at, row.peer_id]),
+      );
+      return {
+        items: mapRows(pageData.items),
+        total,
+        page: 1,
+        pageSize,
+        nextCursor: pageData.nextCursor,
+      };
     }
 
-    return { items, total, page, pageSize };
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(Math.max(1, Math.trunc(options.page ?? 1) || 1), pageCount);
+
+    // 文件传输助手固定在第一页最上面；第一页实际只查 pageSize - 1 个好友
+    const offset = includeSelf ? Math.max(0, (page - 1) * pageSize - 1) : (page - 1) * pageSize;
+    const limit = includeSelf && page === 1 ? Math.max(0, pageSize - 1) : pageSize;
+    const rows = limit > 0 ? chatRepo.listContacts(userId, { limit, offset, keyword }) : [];
+
+    const items = mapRows(rows);
+    const contact = selfContact();
+    if (includeSelf && page === 1 && contact) items.unshift(contact);
+    const last = rows[rows.length - 1];
+
+    return {
+      items,
+      total,
+      page,
+      pageSize,
+      nextCursor:
+        page * pageSize < total && last
+          ? encodeCursor(scope, [last.last_message_at, last.peer_id])
+          : null,
+    };
   },
 
   contact(userId: string, peerId: string) {

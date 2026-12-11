@@ -66,11 +66,13 @@ export const publicShareApi = {
     relPath?: string,
     page?: number,
     pageSize?: number,
+    cursor?: string,
   ): Promise<PublicShareInfo> {
     return get<PublicShareInfo>(`/public/shares/${token}`, {
       path: relPath || undefined,
       page,
       pageSize,
+      cursor,
     });
   },
 
@@ -97,8 +99,17 @@ export const publicShareApi = {
     });
   },
 
-  bookmarkPage(token: string, page: number, pageSize: number): Promise<PublicBookmarkPage> {
-    return get<PublicBookmarkPage>(`/public/shares/${token}/bookmarks`, { page, pageSize });
+  bookmarkPage(
+    token: string,
+    page: number,
+    pageSize: number,
+    cursor?: string,
+  ): Promise<PublicBookmarkPage> {
+    return get<PublicBookmarkPage>(`/public/shares/${token}/bookmarks`, {
+      page,
+      pageSize,
+      cursor,
+    });
   },
 
   save(

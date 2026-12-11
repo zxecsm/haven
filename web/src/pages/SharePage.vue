@@ -24,11 +24,12 @@ import PublicNoteTreeItem from '@/apps/shares/PublicNoteTreeItem.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer from '@/components/ImageViewer.vue';
-import Pager from '@/components/Pager.vue';
+import VirtualList from '@/components/VirtualList.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import { useNoteImagePreview } from '@/composables/useNoteImagePreview';
 import { useAuthStore } from '@/stores/auth';
+import { useSettingsStore } from '@/stores/settings';
 import type {
   MusicPlaylist,
   NoteTreeResponse,
@@ -42,12 +43,16 @@ import type {
 } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { renderNoteMarkdown } from '@/utils/markdown';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 
 const route = useRoute();
 const router = useRouter();
 const message = useMessage();
 const auth = useAuthStore();
+const settings = useSettingsStore();
 const token = computed(() => String(route.params.token ?? ''));
+const fileRowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
+const bookmarkRowSize = computed(() => Math.round(3.75 * BASE_FONT_SIZE * settings.scale));
 
 const pageRoot = ref<HTMLElement | null>(null);
 const info = ref<PublicShareInfo | null>(null);
@@ -57,8 +62,9 @@ const needPassword = ref(false);
 const password = ref('');
 const unlocking = ref(false);
 const currentPath = ref('');
-const filePage = ref(1);
 const filePageSize = ref(100);
+const fileNextCursor = ref<string | null>(null);
+const fileLoadingMore = ref(false);
 
 const owner = computed(() => info.value?.owner ?? null);
 const ownerName = computed(() => owner.value?.displayName || owner.value?.username || '');
@@ -118,9 +124,9 @@ const notebookNoteHtml = computed(() =>
 const bookmarkItems = ref<PublicBookmark[]>([]);
 const bookmarkLoading = ref(false);
 const bookmarkError = ref('');
-const bookmarkPage = ref(1);
 const bookmarkPageSize = ref(50);
 const bookmarkTotal = ref(0);
+const bookmarkNextCursor = ref<string | null>(null);
 let bookmarkSeq = 0;
 
 const savingKind = ref<'note' | 'playlist' | 'favorite' | 'bookmarks' | 'file' | ''>('');
@@ -303,27 +309,20 @@ function applyMeta(): void {
   robots.content = 'noindex,nofollow';
 }
 
-async function load(path = currentPath.value, page = 1): Promise<void> {
+async function load(path = currentPath.value): Promise<void> {
   loading.value = true;
   error.value = '';
   try {
-    info.value = await publicShareApi.info(
-      token.value,
-      path || undefined,
-      page,
-      filePageSize.value,
-    );
+    info.value = await publicShareApi.info(token.value, path || undefined, 1, filePageSize.value);
     currentPath.value = fileShare.value?.path ?? '';
-    if (fileShare.value) {
-      filePage.value = fileShare.value.page;
-      filePageSize.value = fileShare.value.pageSize;
-    }
+    fileNextCursor.value = fileShare.value?.nextCursor ?? null;
     document.title = `${info.value.share.title} · Haven 分享`;
     needPassword.value = false;
     if (notebookShare.value) await loadNotebookRoot();
     else if (bookmarkShare.value) {
       bookmarkTotal.value = bookmarkShare.value.total;
-      await loadBookmarkPage(1);
+      bookmarkNextCursor.value = null;
+      await loadBookmarkPage(true);
     }
   } catch (err) {
     if (err instanceof ApiError && err.code === 'SHARE_PASSWORD') {
@@ -333,6 +332,40 @@ async function load(path = currentPath.value, page = 1): Promise<void> {
     }
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadMoreFiles(): Promise<void> {
+  const cursor = fileNextCursor.value;
+  const current = fileShare.value;
+  if (!cursor || !current || fileLoadingMore.value) return;
+
+  fileLoadingMore.value = true;
+  try {
+    const next = await publicShareApi.info(
+      token.value,
+      current.path || undefined,
+      1,
+      filePageSize.value,
+      cursor,
+    );
+    if (next.share.kind !== 'file' && next.share.kind !== 'dir') return;
+    const nextFile = next as PublicFileShare;
+    if (nextFile.path !== current.path) return;
+    const known = new Set(current.entries.map((entry) => entry.relPath));
+    current.entries = [
+      ...current.entries,
+      ...nextFile.entries.filter((entry) => !known.has(entry.relPath)),
+    ];
+    current.total = nextFile.total;
+    current.page = nextFile.page;
+    current.pageSize = nextFile.pageSize;
+    current.nextCursor = nextFile.nextCursor;
+    fileNextCursor.value = nextFile.nextCursor;
+  } catch (err) {
+    message.error((err as Error).message);
+  } finally {
+    fileLoadingMore.value = false;
   }
 }
 
@@ -348,7 +381,8 @@ async function unlock(): Promise<void> {
     if (notebookShare.value) await loadNotebookRoot();
     else if (bookmarkShare.value) {
       bookmarkTotal.value = bookmarkShare.value.total;
-      await loadBookmarkPage(1);
+      bookmarkNextCursor.value = null;
+      await loadBookmarkPage(true);
     }
   } catch (err) {
     error.value = (err as Error).message;
@@ -357,7 +391,7 @@ async function unlock(): Promise<void> {
   }
 }
 
-async function loadBookmarkPage(page: number): Promise<void> {
+async function loadBookmarkPage(reset = false): Promise<void> {
   if (!bookmarkShare.value) return;
   const seq = ++bookmarkSeq;
   bookmarkLoading.value = true;
@@ -365,13 +399,22 @@ async function loadBookmarkPage(page: number): Promise<void> {
   try {
     const result = await publicShareApi.bookmarkPage(
       token.value,
-      Math.max(1, page),
+      1,
       bookmarkPageSize.value,
+      reset ? undefined : (bookmarkNextCursor.value ?? undefined),
     );
     if (seq !== bookmarkSeq) return;
-    bookmarkItems.value = result.items;
+    if (reset) {
+      bookmarkItems.value = result.items;
+    } else {
+      const known = new Set(bookmarkItems.value.map((item) => item.id));
+      bookmarkItems.value = [
+        ...bookmarkItems.value,
+        ...result.items.filter((item) => !known.has(item.id)),
+      ];
+    }
     bookmarkTotal.value = result.total;
-    bookmarkPage.value = result.page;
+    bookmarkNextCursor.value = result.nextCursor;
   } catch (err) {
     if (seq !== bookmarkSeq) return;
     bookmarkError.value = (err as Error).message;
@@ -380,26 +423,18 @@ async function loadBookmarkPage(page: number): Promise<void> {
   }
 }
 
+async function loadMoreBookmarks(): Promise<void> {
+  if (bookmarkLoading.value || !bookmarkNextCursor.value) return;
+  await loadBookmarkPage(false);
+}
+
 function scrollPageTop(): void {
   pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-function changeBookmarkPage(page: number): void {
-  if (page === bookmarkPage.value) return;
-  scrollPageTop();
-  void loadBookmarkPage(page);
-}
-
-function changeBookmarkPageSize(size: number): void {
-  if (size === bookmarkPageSize.value) return;
-  bookmarkPageSize.value = size;
-  scrollPageTop();
-  void loadBookmarkPage(1);
-}
-
 function openFolder(relPath: string): void {
-  filePage.value = 1;
-  void load(relPath, 1);
+  fileNextCursor.value = null;
+  void load(relPath);
 }
 
 function notebookKey(node: TreeNode): string {
@@ -487,22 +522,8 @@ async function selectNotebookNote(id: string): Promise<void> {
 }
 
 function goUp(index: number): void {
-  filePage.value = 1;
-  void load(pathSegments.value.slice(0, index).join('/'), 1);
-}
-
-function changeFilePage(page: number): void {
-  if (page === filePage.value) return;
-  pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
-  void load(currentPath.value, page);
-}
-
-function changeFilePageSize(size: number): void {
-  if (size === filePageSize.value) return;
-  filePageSize.value = size;
-  filePage.value = 1;
-  pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
-  void load(currentPath.value, 1);
+  fileNextCursor.value = null;
+  void load(pathSegments.value.slice(0, index).join('/'));
 }
 
 function formatSize(size: number): string {
@@ -621,52 +642,52 @@ onMounted(() => {
               </template>
             </nav>
 
-            <CatEmpty
-              v-if="fileShare.entries.length === 0"
-              size="sm"
-              text="这个文件夹是空的"
-              hint="分享者还没有往这里放文件"
-            />
-            <div v-else class="list">
-              <div v-for="entry in fileShare.entries" :key="entry.relPath" class="row">
-                <button
-                  v-if="entry.kind === 'dir'"
-                  class="entry"
-                  @click="openFolder(entry.relPath)"
-                >
-                  <IconFolder class="entry-icon folder" />
-                  <span class="entry-name">{{ entry.name }}</span>
-                  <span class="entry-meta">文件夹</span>
-                </button>
-                <a v-else class="entry" :href="downloadUrl(entry.relPath)" download>
-                  <IconFile class="entry-icon" />
-                  <span class="entry-name">{{ entry.name }}</span>
-                  <span class="entry-meta">{{ formatSize(entry.size) }}</span>
-                  <IconDownload class="entry-download" />
-                </a>
-                <button
-                  v-if="!isOwnShare"
-                  class="entry-save"
-                  :disabled="savingEntryPath === entry.relPath"
-                  title="保存到我的文件"
-                  aria-label="保存到我的文件"
-                  @click="saveEntry(entry.relPath)"
-                >
-                  <IconSave />
-                </button>
-              </div>
-            </div>
+            <VirtualList
+              class="share-file-list"
+              :items="fileShare.entries"
+              :item-size="fileRowSize"
+              item-resizable
+              key-field="relPath"
+              height="min(56vh, 30rem)"
+              :has-more="Boolean(fileNextCursor)"
+              :loading-more="fileLoadingMore"
+              :padding-bottom="6"
+              @load-more="loadMoreFiles"
+            >
+              <template #default="{ item: entry }">
+                <div class="row">
+                  <button
+                    v-if="entry.kind === 'dir'"
+                    class="entry"
+                    @click="openFolder(entry.relPath)"
+                  >
+                    <IconFolder class="entry-icon folder" />
+                    <span class="entry-name">{{ entry.name }}</span>
+                    <span class="entry-meta">文件夹</span>
+                  </button>
+                  <a v-else class="entry" :href="downloadUrl(entry.relPath)" download>
+                    <IconFile class="entry-icon" />
+                    <span class="entry-name">{{ entry.name }}</span>
+                    <span class="entry-meta">{{ formatSize(entry.size) }}</span>
+                    <IconDownload class="entry-download" />
+                  </a>
+                  <button
+                    v-if="!isOwnShare"
+                    class="entry-save"
+                    :disabled="savingEntryPath === entry.relPath"
+                    title="保存到我的文件"
+                    aria-label="保存到我的文件"
+                    @click="saveEntry(entry.relPath)"
+                  >
+                    <IconSave />
+                  </button>
+                </div>
+              </template>
 
-            <Pager
-              v-if="fileShare.total > 0"
-              :page="filePage"
-              :page-size="filePageSize"
-              :total="fileShare.total"
-              :sizes="[50, 100, 200]"
-              unit="项"
-              @update:page="changeFilePage"
-              @update:page-size="changeFilePageSize"
-            />
+              <template #empty>
+                <CatEmpty size="sm" text="这个文件夹是空的" hint="分享者还没有往这里放文件" />
+              </template>
+            </VirtualList>
 
             <p v-if="currentPath" class="back">
               <button class="link" @click="goUp(Math.max(0, pathSegments.length - 1))">
@@ -800,61 +821,61 @@ onMounted(() => {
             </div>
           </div>
 
-          <p v-if="bookmarkLoading && bookmarkItems.length === 0" class="hint">加载中…</p>
-          <CatEmpty
-            v-else-if="bookmarkTotal === 0"
-            size="sm"
-            text="这个分组里还没有书签"
-            hint="分享者还没有添加书签"
-          />
-          <div v-else class="bookmark-list">
-            <div v-for="bookmark in bookmarkItems" :key="bookmark.id" class="bookmark">
-              <a
-                class="bookmark-link"
-                :href="bookmark.url"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <img
-                  v-if="bookmark.iconUrl && !imageFailed(bookmark.iconUrl)"
-                  class="bookmark-icon"
-                  :src="bookmark.iconUrl"
-                  alt=""
-                  @error="markImageFailed(bookmark.iconUrl)"
-                />
-                <span v-else class="bookmark-icon blank"><IconBookmark /></span>
-                <span class="bookmark-body">
-                  <span class="bookmark-title">{{ bookmark.title }}</span>
-                  <span v-if="bookmark.description" class="bookmark-desc">{{
-                    bookmark.description
-                  }}</span>
-                  <span class="bookmark-url">{{ bookmark.url }}</span>
-                </span>
-              </a>
-              <button
-                v-if="!isOwnShare"
-                class="bookmark-save"
-                :disabled="savingBookmarkId === bookmark.id"
-                title="保存到我的书签"
-                aria-label="保存到我的书签"
-                @click="saveBookmark(bookmark.id)"
-              >
-                <IconBookmarkPlus />
-              </button>
-            </div>
-          </div>
+          <VirtualList
+            class="share-bookmark-list"
+            :items="bookmarkItems"
+            :item-size="bookmarkRowSize"
+            item-resizable
+            key-field="id"
+            height="min(56vh, 30rem)"
+            :has-more="Boolean(bookmarkNextCursor)"
+            :loading-more="bookmarkLoading"
+            :load-error="bookmarkError"
+            :padding-bottom="6"
+            @load-more="loadMoreBookmarks"
+          >
+            <template #default="{ item: bookmark }">
+              <div class="bookmark">
+                <a
+                  class="bookmark-link"
+                  :href="bookmark.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <img
+                    v-if="bookmark.iconUrl && !imageFailed(bookmark.iconUrl)"
+                    class="bookmark-icon"
+                    :src="bookmark.iconUrl"
+                    alt=""
+                    @error="markImageFailed(bookmark.iconUrl)"
+                  />
+                  <span v-else class="bookmark-icon blank"><IconBookmark /></span>
+                  <span class="bookmark-body">
+                    <span class="bookmark-title">{{ bookmark.title }}</span>
+                    <span v-if="bookmark.description" class="bookmark-desc">{{
+                      bookmark.description
+                    }}</span>
+                    <span class="bookmark-url">{{ bookmark.url }}</span>
+                  </span>
+                </a>
+                <button
+                  v-if="!isOwnShare"
+                  class="bookmark-save"
+                  :disabled="savingBookmarkId === bookmark.id"
+                  title="保存到我的书签"
+                  aria-label="保存到我的书签"
+                  @click="saveBookmark(bookmark.id)"
+                >
+                  <IconBookmarkPlus />
+                </button>
+              </div>
+            </template>
 
-          <p v-if="bookmarkError" class="hint error">{{ bookmarkError }}</p>
-          <Pager
-            v-if="bookmarkTotal > 0"
-            :page="bookmarkPage"
-            :page-size="bookmarkPageSize"
-            :total="bookmarkTotal"
-            :sizes="[50, 100, 200]"
-            unit="个书签"
-            @update:page="changeBookmarkPage"
-            @update:page-size="changeBookmarkPageSize"
-          />
+            <template #empty>
+              <p v-if="bookmarkLoading" class="hint">加载中…</p>
+              <CatEmpty v-else size="sm" text="这个分组里还没有书签" hint="分享者还没有添加书签" />
+            </template>
+          </VirtualList>
         </section>
 
         <!-- 歌单 -->
@@ -1172,6 +1193,12 @@ onMounted(() => {
   padding: 0.25rem 0;
 }
 
+.share-file-list,
+.share-bookmark-list {
+  flex: none;
+  padding-top: 0.25rem;
+}
+
 .row {
   display: flex;
   align-items: center;
@@ -1422,6 +1449,7 @@ onMounted(() => {
   gap: 0.25rem;
   align-items: center;
   padding: 0.125rem 0.25rem 0.125rem 0;
+  margin-bottom: 0.375rem;
   border-radius: 0.5rem;
 }
 

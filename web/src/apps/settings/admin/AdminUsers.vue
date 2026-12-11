@@ -4,21 +4,24 @@ import IconRefresh from '~icons/lucide/refresh-cw';
 import { NButton, NCheckbox, NForm, NInput, NSelect, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useElementSize } from '@vueuse/core';
 
 import { adminApi } from '@/api/admin';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
+import VirtualList from '@/components/VirtualList.vue';
+import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import { useAuthStore } from '@/stores/auth';
+import { useSettingsStore } from '@/stores/settings';
 import type { AdminUser, AdminUserList, UserSession } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { scrollListToTop } from '@/utils/scroll';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -27,12 +30,28 @@ import FormField from '@/components/ui/FormField.vue';
 const message = useMessage();
 const dialog = useSafeDialog();
 const auth = useAuthStore();
+const settings = useSettingsStore();
 const root = ref<HTMLElement>();
 const { width } = useElementSize(root);
 const compact = computed(() => width.value > 0 && width.value < 640);
 
 const data = ref<AdminUserList | null>(null);
 const loading = ref(false);
+const loadingMore = ref(false);
+const nextCursor = ref<string | null>(null);
+const listError = ref('');
+const listRef = ref<{
+  capturePosition: () => VirtualListAnchor;
+  restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
+  scrollToTop: () => void;
+} | null>(null);
+const userRowSize = computed(() => Math.round(3.75 * BASE_FONT_SIZE * settings.scale));
+const listHeight = computed(() =>
+  Math.min(
+    Math.max(1, data.value?.items.length ?? 0) * userRowSize.value,
+    Math.round(32 * BASE_FONT_SIZE * settings.scale),
+  ),
+);
 const selected = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
 const busy = ref(false);
@@ -108,9 +127,6 @@ const sessionsLoading = ref(false);
 const sessionsBusy = ref(false);
 
 const items = computed(() => data.value?.items ?? []);
-const pageCount = computed(() =>
-  data.value ? Math.max(1, Math.ceil(data.value.total / data.value.pageSize)) : 1,
-);
 const pageIds = computed(() =>
   items.value.filter((item) => canManage(item)).map((item) => item.id),
 );
@@ -122,18 +138,27 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : '操作失败';
 }
 
+function userQuery(cursor?: string) {
+  return adminApi.users({
+    q: query.q.trim() || undefined,
+    status: query.status || undefined,
+    role: query.role || undefined,
+    page: 1,
+    pageSize: query.pageSize,
+    cursor,
+  });
+}
+
 async function load(): Promise<void> {
   loading.value = true;
+  listError.value = '';
   try {
-    data.value = await adminApi.users({
-      q: query.q.trim() || undefined,
-      status: query.status || undefined,
-      role: query.role || undefined,
-      page: query.page,
-      pageSize: query.pageSize,
-    });
+    const page = await userQuery();
+    data.value = page;
+    nextCursor.value = page.nextCursor;
     selected.value = new Set();
     selectionAnchor.value = null;
+    listRef.value?.scrollToTop();
   } catch (error) {
     message.error(errorText(error));
   } finally {
@@ -141,22 +166,61 @@ async function load(): Promise<void> {
   }
 }
 
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value;
+  if (!cursor || loading.value || loadingMore.value) return;
+
+  loadingMore.value = true;
+  listError.value = '';
+  try {
+    const page = await userQuery(cursor);
+    if (!data.value) return;
+    const known = new Set(data.value.items.map((user) => user.id));
+    data.value = {
+      ...page,
+      items: [...data.value.items, ...page.items.filter((user) => !known.has(user.id))],
+    };
+    nextCursor.value = page.nextCursor;
+  } catch (error) {
+    listError.value = errorText(error);
+  } finally {
+    loadingMore.value = false;
+  }
+}
+
+/** 刷新到当前已加载深度，并按可见项锚点还原滚动位置 */
+async function reloadLoaded(): Promise<void> {
+  const depth = Math.max(query.pageSize, data.value?.items.length ?? 0);
+  const anchor = listRef.value?.capturePosition() ?? null;
+  try {
+    const collected: AdminUser[] = [];
+    let cursor: string | null = null;
+    let latest: AdminUserList | null = null;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 30; page += 1) {
+      const result = await userQuery(cursor ?? undefined);
+      latest = result;
+      collected.push(...result.items);
+      latestCursor = result.nextCursor;
+      if (collected.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    if (latest) data.value = { ...latest, items: collected };
+    nextCursor.value = latestCursor;
+    if (anchor) {
+      await nextTick();
+      await listRef.value?.restorePosition(anchor);
+    }
+  } catch (error) {
+    message.error(errorText(error));
+  }
+}
+
 onMounted(load);
 
 function applyFilters(): void {
-  query.page = 1;
-  void load();
-  scrollListToTop(root.value);
-}
-
-function changePage(next: number): void {
-  query.page = Math.min(pageCount.value, Math.max(1, next));
-  void load();
-  scrollListToTop(root.value);
-}
-
-function changePageSize(value: number): void {
-  query.pageSize = value;
   query.page = 1;
   void load();
   scrollListToTop(root.value);
@@ -245,7 +309,7 @@ async function changeRole(user: AdminUser): Promise<void> {
   try {
     await adminApi.setUserRole(user.id, role);
     message.success(role === 'admin' ? '已设为管理员' : '已降为成员');
-    await load();
+    await reloadLoaded();
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -272,7 +336,7 @@ async function submitTransfer(): Promise<void> {
     closeTransferNow();
     message.success('超级管理员身份已转移，请重新登录');
     await auth.fetchUser();
-    await load();
+    await reloadLoaded();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -332,7 +396,7 @@ async function submitAdd(): Promise<void> {
     });
     closeAddNow();
     message.success('用户已创建');
-    await load();
+    await reloadLoaded();
   } catch (error) {
     message.error(errorText(error));
   } finally {
@@ -355,7 +419,7 @@ async function setStatus(user: AdminUser, status: 'active' | 'disabled'): Promis
   try {
     await adminApi.setUserStatus(user.id, status);
     message.success(status === 'disabled' ? '用户已停用' : '用户已启用');
-    await load();
+    await reloadLoaded();
   } catch (error) {
     message.error(errorText(error));
   }
@@ -415,7 +479,7 @@ function confirmReset2fa(user: AdminUser): void {
       try {
         await adminApi.resetUserTwoFactor(user.id);
         message.success('两步验证已重置');
-        await load();
+        await reloadLoaded();
       } catch (error) {
         message.error(errorText(error));
       }
@@ -433,7 +497,7 @@ function confirmDelete(user: AdminUser): void {
       try {
         await adminApi.removeUser(user.id);
         message.success('用户已删除');
-        await load();
+        await reloadLoaded();
       } catch (error) {
         message.error(errorText(error));
       }
@@ -551,7 +615,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
               .join('；'),
           );
         }
-        await load();
+        await reloadLoaded();
       } catch (error) {
         message.error(errorText(error));
       } finally {
@@ -623,136 +687,136 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
           <span>操作</span>
         </div>
 
-        <div
-          v-for="user in items"
-          :key="user.id"
-          class="user-row"
-          :class="{ disabled: user.status === 'disabled' }"
-          @click="onRowClick(user, $event)"
+        <VirtualList
+          ref="listRef"
+          class="user-list"
+          :items="items"
+          :item-size="userRowSize"
+          :height="listHeight"
+          key-field="id"
+          :has-more="Boolean(nextCursor)"
+          :loading-more="loadingMore"
+          :load-error="listError"
+          @load-more="loadMore"
         >
-          <span class="select-cell" @click.capture="onSelectClick(user, $event)">
-            <NCheckbox
-              :checked="selected.has(user.id)"
-              :disabled="!canManage(user)"
-              @update:checked="toggle(user.id)"
-            />
-          </span>
+          <template #default="{ item: user }">
+            <div
+              class="user-row"
+              :class="{ disabled: user.status === 'disabled' }"
+              @click="onRowClick(user, $event)"
+            >
+              <span class="select-cell" @click.capture="onSelectClick(user, $event)">
+                <NCheckbox
+                  :checked="selected.has(user.id)"
+                  :disabled="!canManage(user)"
+                  @update:checked="toggle(user.id)"
+                />
+              </span>
 
-          <div class="user-main">
-            <div class="avatar" :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }">
-              <img
-                v-if="showAvatar(user.avatar)"
-                :src="avatarThumb(user.avatar)"
-                alt=""
-                loading="lazy"
-                decoding="async"
-                @error="markImageFailed(user.avatar)"
-              />
-              <span v-else>{{ initial(user.displayName || user.username) }}</span>
-            </div>
-            <div class="user-name">
-              <strong>
-                <HighlightText :text="user.displayName || user.username" :query="query.q" />
-              </strong>
-              <span
-                >@<HighlightText :text="user.username" :query="query.q" /> · 创建于
-                {{ formatTime(user.createdAt) }}</span
+              <div class="user-main">
+                <div class="avatar" :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }">
+                  <img
+                    v-if="showAvatar(user.avatar)"
+                    :src="avatarThumb(user.avatar)"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    @error="markImageFailed(user.avatar)"
+                  />
+                  <span v-else>{{ initial(user.displayName || user.username) }}</span>
+                </div>
+                <div class="user-name">
+                  <strong>
+                    <HighlightText :text="user.displayName || user.username" :query="query.q" />
+                  </strong>
+                  <span
+                    >@<HighlightText :text="user.username" :query="query.q" /> · 创建于
+                    {{ formatTime(user.createdAt) }}</span
+                  >
+                </div>
+                <i v-if="user.online" class="online-dot" title="在线" />
+              </div>
+
+              <span class="badge" :class="user.role">{{ roleLabel(user.role) }}</span>
+              <span class="badge" :class="user.status">{{
+                user.status === 'active' ? '启用' : '停用'
+              }}</span>
+              <span class="badge" :class="{ on: user.twoFactorEnabled }">
+                {{ user.twoFactorEnabled ? '已开' : '未开' }}
+              </span>
+              <span class="session"
+                >{{ user.sessionCount }} 个 / {{ formatTime(user.lastSeenAt) }}</span
               >
+
+              <div class="row-actions">
+                <NButton
+                  text
+                  size="tiny"
+                  :disabled="isSelf(user) || !canManage(user)"
+                  @click="confirmStatus(user)"
+                >
+                  {{ user.status === 'active' ? '停用' : '启用' }}
+                </NButton>
+                <NButton
+                  text
+                  size="tiny"
+                  :disabled="isSelf(user) || !canManage(user)"
+                  @click="openPassword(user)"
+                >
+                  重置密码
+                </NButton>
+                <NButton
+                  text
+                  size="tiny"
+                  :disabled="isSelf(user) || !canManage(user)"
+                  @click="confirmReset2fa(user)"
+                >
+                  重置 2FA
+                </NButton>
+                <NButton
+                  text
+                  size="tiny"
+                  :disabled="isSelf(user) || !canManage(user)"
+                  @click="openSessions(user)"
+                >
+                  登录设备
+                </NButton>
+                <NButton
+                  v-if="isSuper && user.role !== 'superadmin'"
+                  text
+                  size="tiny"
+                  @click="changeRole(user)"
+                >
+                  {{ user.role === 'admin' ? '降为成员' : '设为管理员' }}
+                </NButton>
+                <NButton
+                  v-if="isSuper && user.role === 'admin' && !isSelf(user)"
+                  text
+                  size="tiny"
+                  @click="openTransfer(user)"
+                >
+                  移交
+                </NButton>
+                <NButton
+                  text
+                  size="tiny"
+                  type="error"
+                  :disabled="isSelf(user) || !canManage(user)"
+                  @click="confirmDelete(user)"
+                >
+                  删除
+                </NButton>
+              </div>
             </div>
-            <i v-if="user.online" class="online-dot" title="在线" />
-          </div>
+          </template>
 
-          <span class="badge" :class="user.role">{{ roleLabel(user.role) }}</span>
-          <span class="badge" :class="user.status">{{
-            user.status === 'active' ? '启用' : '停用'
-          }}</span>
-          <span class="badge" :class="{ on: user.twoFactorEnabled }">
-            {{ user.twoFactorEnabled ? '已开' : '未开' }}
-          </span>
-          <span class="session"
-            >{{ user.sessionCount }} 个 / {{ formatTime(user.lastSeenAt) }}</span
-          >
-
-          <div class="row-actions">
-            <NButton
-              text
-              size="tiny"
-              :disabled="isSelf(user) || !canManage(user)"
-              @click="confirmStatus(user)"
-            >
-              {{ user.status === 'active' ? '停用' : '启用' }}
-            </NButton>
-            <NButton
-              text
-              size="tiny"
-              :disabled="isSelf(user) || !canManage(user)"
-              @click="openPassword(user)"
-            >
-              重置密码
-            </NButton>
-            <NButton
-              text
-              size="tiny"
-              :disabled="isSelf(user) || !canManage(user)"
-              @click="confirmReset2fa(user)"
-            >
-              重置 2FA
-            </NButton>
-            <NButton
-              text
-              size="tiny"
-              :disabled="isSelf(user) || !canManage(user)"
-              @click="openSessions(user)"
-            >
-              登录设备
-            </NButton>
-            <NButton
-              v-if="isSuper && user.role !== 'superadmin'"
-              text
-              size="tiny"
-              @click="changeRole(user)"
-            >
-              {{ user.role === 'admin' ? '降为成员' : '设为管理员' }}
-            </NButton>
-            <NButton
-              v-if="isSuper && user.role === 'admin' && !isSelf(user)"
-              text
-              size="tiny"
-              @click="openTransfer(user)"
-            >
-              移交
-            </NButton>
-            <NButton
-              text
-              size="tiny"
-              type="error"
-              :disabled="isSelf(user) || !canManage(user)"
-              @click="confirmDelete(user)"
-            >
-              删除
-            </NButton>
-          </div>
-        </div>
-
-        <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="8" />
-        <CatEmpty
-          v-if="!loading && items.length === 0"
-          size="sm"
-          text="没有匹配的用户"
-          hint="试试用户名、昵称或角色筛选"
-        />
+          <template #empty>
+            <ListSkeleton v-if="loading" variant="list" :count="8" />
+            <CatEmpty v-else size="sm" text="没有匹配的用户" hint="试试用户名、昵称或角色筛选" />
+          </template>
+        </VirtualList>
       </div>
     </div>
-
-    <Pager
-      :page="data?.page ?? 1"
-      :page-size="query.pageSize"
-      :total="data?.total ?? 0"
-      :sizes="[20, 50, 100]"
-      unit="人"
-      @update:page="changePage"
-      @update:page-size="changePageSize"
-    />
 
     <SelectionBar
       v-if="selected.size > 0"

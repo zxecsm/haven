@@ -125,6 +125,20 @@ describe('管理员接口', () => {
     const paged = await adminAgent.get('/api/admin/users').query({ page: 1, pageSize: 1 });
     expect(paged.body.items).toHaveLength(1);
     expect(paged.body.pageSize).toBe(1);
+    expect(paged.body.nextCursor).toEqual(expect.any(String));
+
+    const cursorPage = await adminAgent
+      .get('/api/admin/users')
+      .query({ limit: 1, cursor: paged.body.nextCursor });
+    expect(cursorPage.body.items).toHaveLength(1);
+    expect(cursorPage.body.items[0].id).not.toBe(paged.body.items[0].id);
+    expect(cursorPage.body.total).toBe(paged.body.total);
+
+    const invalidCursor = await adminAgent
+      .get('/api/admin/users')
+      .query({ limit: 1, cursor: 'bad-cursor' });
+    expect(invalidCursor.status).toBe(400);
+    expect(invalidCursor.body.code).toBe('CURSOR_INVALID');
 
     await adminAgent
       .patch(`/api/admin/users/${id}/status`)

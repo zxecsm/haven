@@ -75,10 +75,13 @@
 
 ### 1.5 分页
 
-两种风格：
+列表默认使用游标分页：`limit` + `cursor`，返回 `{ items, total?, nextCursor }`。
 
-- 偏移分页：`page`（从 1 开始）+ `pageSize`，返回 `{ items, total, page, pageSize }`。
-- 游标分页：`limit` + `cursor`，返回 `{ items, nextCursor }`（如通知、待办、笔记树子节点）。
+- 首次请求不传 `cursor`（或传 `page=1`）；之后把上一页的 `nextCursor` 原样传回。
+- `nextCursor` 为 `null` 表示已经到末尾。
+- 游标对客户端不透明，不要自行拼接；排序 / 筛选 / 搜索变化后必须从第一页重新开始。
+- `limit` 默认值按资源决定，通常最大 200；为兼容旧客户端，多数列表仍接受 `page` / `pageSize`。
+- 日志使用 `before` / `after` 时间游标，笔记全文搜索因排名不稳定保留 offset 游标。
 
 时间字段统一为 Unix 毫秒。资源 ID 为 26 位 ULID。
 
@@ -971,11 +974,11 @@ GET /api/public/...?key=<token>
 - `?key=` 主要用于图片嵌入（`<img src>` 无法设置 Header）；服务端日志和错误响应会对 `key` 做脱敏。
 - 如果开启匿名访问，则可以不传 Token。
 
-| 方法 | 路径                   | 说明                                    |
-| ---- | ---------------------- | --------------------------------------- |
-| GET  | `/wallpapers/random`   | 随机公开壁纸；默认直接返回图片文件      |
-| GET  | `/wallpapers/:id/file` | 公开壁纸原图                            |
-| GET  | `/favicon`             | 网站图标；默认直接返回图片文件          |
+| 方法 | 路径                   | 说明                               |
+| ---- | ---------------------- | ---------------------------------- |
+| GET  | `/wallpapers/random`   | 随机公开壁纸；默认直接返回图片文件 |
+| GET  | `/wallpapers/:id/file` | 公开壁纸原图                       |
+| GET  | `/favicon`             | 网站图标；默认直接返回图片文件     |
 
 查询参数：
 

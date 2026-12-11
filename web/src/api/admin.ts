@@ -16,6 +16,7 @@ export interface AdminUserQuery {
   role?: 'superadmin' | 'admin' | 'member';
   page?: number;
   pageSize?: number;
+  cursor?: string;
 }
 
 export interface AdminLogQuery {
@@ -38,6 +39,7 @@ export const adminApi = {
       role: query.role,
       page: query.page ?? 1,
       pageSize: query.pageSize ?? 20,
+      cursor: query.cursor,
     });
   },
 

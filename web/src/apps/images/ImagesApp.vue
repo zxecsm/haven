@@ -851,7 +851,6 @@ function sizeText(item: HostedImage): string {
       ref="trashDialogRef"
       v-model:show="trashOpen"
       title="图床回收站"
-      virtual
       :items="trashItems"
       :loading="trashLoading"
       :loading-more="trashLoadingMore"

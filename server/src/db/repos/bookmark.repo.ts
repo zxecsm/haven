@@ -300,6 +300,37 @@ export const bookmarkRepo = {
     return { rows, total };
   },
 
+  listAfterByGroups(
+    userId: string,
+    groupIds: string[],
+    cursor: BookmarkListCursor,
+    limit: number,
+  ): BookmarkRow[] {
+    if (groupIds.length === 0) return [];
+    if (cursor.sortOrder === null) throw new Error('手动排序游标缺少 sort_order');
+
+    const placeholders = groupIds.map(() => '?').join(', ');
+    return stmt<unknown[], BookmarkRow>(
+      `SELECT * FROM bookmark
+       WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})
+         AND (
+           sort_order > ?
+           OR (sort_order = ? AND (updated_at < ? OR (updated_at = ? AND id < ?)))
+         )
+       ORDER BY sort_order, updated_at DESC, id DESC
+       LIMIT ?`,
+    ).all(
+      userId,
+      ...groupIds,
+      cursor.sortOrder,
+      cursor.sortOrder,
+      cursor.updatedAt,
+      cursor.updatedAt,
+      cursor.id,
+      limit,
+    );
+  },
+
   countByGroups(userId: string, groupIds: string[]): number {
     if (groupIds.length === 0) return 0;
     const placeholders = groupIds.map(() => '?').join(', ');

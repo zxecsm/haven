@@ -18,7 +18,6 @@ import { sshApi } from '@/api/ssh';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -91,11 +90,7 @@ const sortedItems = computed(() => {
 
 const totalCount = computed(() => filteredItems.value.length);
 const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)));
-const pagedItems = computed(() => {
-  const safePage = Math.min(page.value, totalPages.value);
-  const start = (safePage - 1) * pageSize.value;
-  return sortedItems.value.slice(start, start + pageSize.value);
-});
+const pagedItems = computed(() => sortedItems.value);
 
 const allPageSelected = computed(
   () =>
@@ -876,17 +871,6 @@ async function copyPath(): Promise<void> {
               </tbody>
             </table>
           </div>
-        </div>
-
-        <div v-if="totalCount > pageSize" class="fm-pager">
-          <Pager
-            :page="page"
-            :page-size="pageSize"
-            :total="totalCount"
-            unit="项"
-            @update:page="changePage"
-            @update:page-size="changePageSize"
-          />
         </div>
 
         <footer class="fm-foot">

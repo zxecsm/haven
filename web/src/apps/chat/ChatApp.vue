@@ -86,7 +86,7 @@ const contactsLoading = ref(false);
 const contactsLoadingMore = ref(false);
 const contactFilter = ref('');
 const contactQuery = ref('');
-const contactPage = ref(1);
+const contactsNextCursor = ref<string | null>(null);
 const contactsTotal = ref(0);
 const contactsListRef = ref<VirtualListInst | null>(null);
 let contactsScrollTop = 0;
@@ -96,9 +96,6 @@ const contactItemSize = computed(() => 3.25 * BASE_FONT_SIZE * settings.scale);
 const totalUnread = ref(0);
 
 const CONTACTS_PAGE_SIZE = 200;
-const contactPageCount = computed(() =>
-  Math.max(1, Math.ceil(contactsTotal.value / CONTACTS_PAGE_SIZE)),
-);
 let contactLoadSeq = 0;
 let contactReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -198,7 +195,7 @@ const forwardFilter = ref('');
 const forwardQuery = ref('');
 const forwardResults = shallowRef<ChatContact[]>([]);
 const forwardTotal = ref(0);
-const forwardPage = ref(1);
+const forwardNextCursor = ref<string | null>(null);
 const forwardLoading = ref(false);
 const forwardLoadingMore = ref(false);
 const forwardListRef = ref<VirtualListInst | null>(null);
@@ -206,9 +203,6 @@ const forwardListRef = ref<VirtualListInst | null>(null);
 const forwardItemSize = computed(() => 2.875 * BASE_FONT_SIZE * settings.scale);
 const forwardSearchInput = ref<{ focus: () => void }>();
 const FORWARD_PAGE_SIZE = 200;
-const forwardPageCount = computed(() =>
-  Math.max(1, Math.ceil(forwardTotal.value / FORWARD_PAGE_SIZE)),
-);
 let forwardLoadSeq = 0;
 const forwarding = ref(false);
 
@@ -486,12 +480,11 @@ async function loadContacts(autoSelect = true, append = false): Promise<void> {
 
   try {
     const page = await chatApi.contacts({
-      // 非追加加载总是回到第一页，避免滚动加载多页后刷新只剩最后一页
-      page: append ? contactPage.value + 1 : 1,
       pageSize: CONTACTS_PAGE_SIZE,
       q: contactQuery.value,
+      cursor: append ? (contactsNextCursor.value ?? undefined) : undefined,
     });
-    // 只接受最后一次请求的结果，避免快速搜索或翻页时旧结果覆盖新结果
+    // 只接受最后一次请求的结果，避免快速搜索或续页时旧结果覆盖新结果
     if (seq !== contactLoadSeq) return;
 
     if (append) {
@@ -505,7 +498,7 @@ async function loadContacts(autoSelect = true, append = false): Promise<void> {
       pendingContactReorder.value = false;
     }
     contactsTotal.value = page.total;
-    contactPage.value = page.page;
+    contactsNextCursor.value = page.nextCursor;
 
     const current = peer.value
       ? contacts.value.find((contact) => contact.id === peer.value?.id)
@@ -536,7 +529,7 @@ function reloadContactsSoon(delay = 200): void {
 
 function applyContactSearch(): void {
   contactQuery.value = contactFilter.value.trim();
-  contactPage.value = 1;
+  contactsNextCursor.value = null;
   clearContactSelection();
   contactsScrollTop = 0;
   contactsListRef.value?.scrollTo({ position: 'top' });
@@ -581,7 +574,7 @@ function onContactsScroll(event: Event): void {
     !contactsLoadingMore.value &&
     element.scrollTop <= 8
   ) {
-    contactPage.value = 1;
+    contactsNextCursor.value = null;
     void loadContacts();
     return;
   }
@@ -591,15 +584,14 @@ function onContactsScroll(event: Event): void {
     distanceToBottom <= 120 &&
     !contactsLoading.value &&
     !contactsLoadingMore.value &&
-    contacts.value.length < contactsTotal.value &&
-    contactPage.value < contactPageCount.value
+    contactsNextCursor.value
   ) {
     void loadContacts(false, true);
   }
 }
 
 function jumpToLatestContacts(): void {
-  contactPage.value = 1;
+  contactsNextCursor.value = null;
   clearContactSelection();
   contactsScrollTop = 0;
   contactsListRef.value?.scrollTo({ position: 'top' });
@@ -1591,7 +1583,7 @@ function openForward(): void {
   forwardQuery.value = '';
   forwardResults.value = [];
   forwardTotal.value = 0;
-  forwardPage.value = 1;
+  forwardNextCursor.value = null;
   forwardOpen.value = true;
   void loadForwardContacts(true);
   void nextTick(() => {
@@ -1611,9 +1603,9 @@ async function loadForwardContacts(reset = false): Promise<void> {
 
   try {
     const page = await chatApi.contacts({
-      page: reset ? 1 : forwardPage.value + 1,
       pageSize: FORWARD_PAGE_SIZE,
       q: forwardQuery.value,
+      cursor: reset ? undefined : (forwardNextCursor.value ?? undefined),
     });
     if (seq !== forwardLoadSeq) return;
 
@@ -1627,7 +1619,7 @@ async function loadForwardContacts(reset = false): Promise<void> {
       ];
     }
     forwardTotal.value = page.total;
-    forwardPage.value = page.page;
+    forwardNextCursor.value = page.nextCursor;
   } catch (error) {
     if (seq === forwardLoadSeq) message.error((error as Error).message);
   } finally {
@@ -1641,12 +1633,7 @@ async function loadForwardContacts(reset = false): Promise<void> {
 function onForwardScroll(event: Event): void {
   const element = event.target as HTMLElement | null;
   if (!element) return;
-  if (
-    forwardLoading.value ||
-    forwardLoadingMore.value ||
-    forwardResults.value.length >= forwardTotal.value ||
-    forwardPage.value >= forwardPageCount.value
-  ) {
+  if (forwardLoading.value || forwardLoadingMore.value || !forwardNextCursor.value) {
     return;
   }
   const distanceToBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -1658,7 +1645,7 @@ function applyForwardSearch(): void {
   forwardTargetId.value = '';
   forwardResults.value = [];
   forwardTotal.value = 0;
-  forwardPage.value = 1;
+  forwardNextCursor.value = null;
   forwardListRef.value?.scrollTo({ position: 'top' });
   void loadForwardContacts(true);
 }

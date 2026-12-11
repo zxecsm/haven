@@ -14,18 +14,23 @@ const PageQuery = z.object({
   role: z.enum(['superadmin', 'admin', 'member']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  cursor: z.string().max(4096).optional(),
 });
 
 adminUserRoutes.get('/', (req, res) => {
   const query = PageQuery.parse(req.query);
   res.json(
-    adminUserService.list({
-      q: query.q,
-      status: query.status,
-      role: query.role,
-      limit: query.pageSize,
-      offset: (query.page - 1) * query.pageSize,
-    }),
+    adminUserService.list(
+      {
+        q: query.q,
+        status: query.status,
+        role: query.role,
+        limit: query.limit ?? query.pageSize,
+        offset: (query.page - 1) * (query.limit ?? query.pageSize),
+      },
+      query.cursor,
+    ),
   );
 });
 

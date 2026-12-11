@@ -299,6 +299,7 @@ export interface PublicFileShare extends PublicShareBase {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 export interface PublicNoteShare extends PublicShareBase {
@@ -339,6 +340,7 @@ export interface PublicBookmarkPage {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 export interface PublicPlaylistShare extends PublicShareBase {
@@ -673,6 +675,7 @@ export interface AdminUserList {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
   summary: {
     total: number;
     active: number;

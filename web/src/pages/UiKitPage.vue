@@ -5,7 +5,6 @@ import IconTrash2 from '~icons/lucide/trash-2';
 import { NButton, NCheckbox, NCard, NForm, NInput, NSelect, NSwitch, useMessage } from 'naive-ui';
 import { ref } from 'vue';
 
-import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -20,8 +19,6 @@ const input = ref('示例内容');
 const select = ref('member');
 const checked = ref(true);
 const switched = ref(true);
-const page = ref(1);
-const pageSize = ref(50);
 
 const selectOptions = [
   { label: '成员', value: 'member' },
@@ -95,7 +92,7 @@ function submit(): void {
       </div>
     </NCard>
 
-    <NCard title="批量操作与分页" :bordered="false" class="ui-card">
+    <NCard title="批量操作" :bordered="false" class="ui-card">
       <SelectionBar
         :count="3"
         all-selected
@@ -105,13 +102,6 @@ function submit(): void {
         <NButton size="tiny" type="error" ghost>删除</NButton>
         <NButton size="tiny">移动</NButton>
       </SelectionBar>
-      <Pager
-        v-model:page="page"
-        v-model:page-size="pageSize"
-        :total="500"
-        unit="项"
-        class="ui-pager"
-      />
     </NCard>
   </div>
 

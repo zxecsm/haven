@@ -501,6 +501,32 @@ export const chatRepo = {
     ).all(userId, query.keyword, pattern, pattern, pattern, query.limit, query.offset);
   },
 
+  listContactsAfter(
+    userId: string,
+    query: { limit: number; keyword: string; lastMessageAt: number; peerId: string },
+  ): ChatContactRow[] {
+    const pattern = `%${escapeLike(query.keyword)}%`;
+    return stmt<
+      [string, string, string, string, string, number, number, string, number],
+      ChatContactRow
+    >(
+      `${CONTACT_SELECT}${CONTACT_FILTER}
+         AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.peer_id > ?))
+       ORDER BY t.last_message_at DESC, t.peer_id ASC
+       LIMIT ?`,
+    ).all(
+      userId,
+      query.keyword,
+      pattern,
+      pattern,
+      pattern,
+      query.lastMessageAt,
+      query.lastMessageAt,
+      query.peerId,
+      query.limit,
+    );
+  },
+
   countContacts(userId: string, keyword: string): number {
     const pattern = `%${escapeLike(keyword)}%`;
     const row = stmt<[string, string, string, string, string], { count: number }>(

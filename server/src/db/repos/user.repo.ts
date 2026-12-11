@@ -119,6 +119,25 @@ export const userRepo = {
     ).all(...filter.values, limit, offset);
   },
 
+  listNonFriendsAfter(
+    userId: string,
+    query: string,
+    cursor: { username: string; id: string },
+    limit: number,
+  ): UserRow[] {
+    const filter = nonFriendFilter(userId, query);
+    return stmt<unknown[], UserRow>(
+      `SELECT u.* FROM user u
+       WHERE ${filter.sql}
+         AND (
+           u.username COLLATE NOCASE > ?
+           OR (u.username COLLATE NOCASE = ? AND u.id > ?)
+         )
+       ORDER BY u.username COLLATE NOCASE, u.id
+       LIMIT ?`,
+    ).all(...filter.values, cursor.username, cursor.username, cursor.id, limit);
+  },
+
   countNonFriends(userId: string, query: string): number {
     const filter = nonFriendFilter(userId, query);
     return (
@@ -136,9 +155,23 @@ export const userRepo = {
               (SELECT MAX(s.last_seen_at) FROM session s WHERE s.user_id = u.id) AS last_seen_at
        FROM user u
        ${where.sql}
-       ORDER BY u.created_at DESC
+       ORDER BY u.created_at DESC, u.id DESC
        LIMIT ? OFFSET ?`,
     ).all(...where.values, query.limit, query.offset);
+  },
+
+  adminListAfter(query: AdminUserQuery, cursor: { createdAt: number; id: string }): AdminUserRow[] {
+    const where = adminWhere(query);
+    return stmt<unknown[], AdminUserRow>(
+      `SELECT u.*,
+              (SELECT COUNT(*) FROM session s WHERE s.user_id = u.id) AS session_count,
+              (SELECT MAX(s.last_seen_at) FROM session s WHERE s.user_id = u.id) AS last_seen_at
+       FROM user u
+       ${where.sql || 'WHERE 1 = 1'}
+         AND (u.created_at < ? OR (u.created_at = ? AND u.id < ?))
+       ORDER BY u.created_at DESC, u.id DESC
+       LIMIT ?`,
+    ).all(...where.values, cursor.createdAt, cursor.createdAt, cursor.id, query.limit);
   },
 
   adminCount(query: Pick<AdminUserQuery, 'q' | 'status' | 'role'>): number {

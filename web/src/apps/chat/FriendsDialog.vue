@@ -34,16 +34,13 @@ const activeTab = ref<'add' | 'requests'>('add');
 const keyword = ref('');
 const results = ref<FriendSearchUser[]>([]);
 const total = ref(0);
-const page = ref(1);
-const pageSize = ref(50);
+const nextCursor = ref<string | null>(null);
+const pageSize = 50;
 const searching = ref(false);
 const searchingMore = ref(false);
 const listRef = ref<VirtualListInst | null>(null);
 /** 虚拟列表 item-size 单位是 px，3rem 行高 + 0.25rem 间距，跟随界面缩放 */
 const userItemSize = computed(() => 3.25 * BASE_FONT_SIZE * settings.scale);
-const totalPages = computed(() =>
-  Math.max(1, Math.ceil(total.value / Math.max(1, pageSize.value))),
-);
 const requests = ref<FriendRequests>({ incoming: [], outgoing: [] });
 const loadingRequests = ref(false);
 const busyId = ref('');
@@ -65,9 +62,13 @@ async function loadPage(reset = true): Promise<void> {
     searchingMore.value = true;
   }
   try {
-    const targetPage = reset ? 1 : page.value + 1;
-    const result = await chatApi.searchFriends(keyword.value.trim(), targetPage, pageSize.value);
-    // 只接受最后一次请求的结果，避免快速输入或翻页时旧结果覆盖新结果
+    const result = await chatApi.searchFriends(
+      keyword.value.trim(),
+      1,
+      pageSize,
+      reset ? undefined : (nextCursor.value ?? undefined),
+    );
+    // 只接受最后一次请求的结果，避免快速输入或续页时旧结果覆盖新结果
     if (seq !== searchSeq) return;
     if (reset) {
       results.value = result.items;
@@ -76,8 +77,7 @@ async function loadPage(reset = true): Promise<void> {
       results.value = [...results.value, ...result.items.filter((user) => !known.has(user.id))];
     }
     total.value = result.total;
-    page.value = result.page;
-    pageSize.value = result.pageSize;
+    nextCursor.value = result.nextCursor;
   } catch (error) {
     if (seq === searchSeq) message.error((error as Error).message);
   } finally {
@@ -91,20 +91,13 @@ async function loadPage(reset = true): Promise<void> {
 function onResultsScroll(event: Event): void {
   const element = event.target as HTMLElement | null;
   if (!element) return;
-  if (
-    searching.value ||
-    searchingMore.value ||
-    results.value.length >= total.value ||
-    page.value >= totalPages.value
-  ) {
-    return;
-  }
+  if (searching.value || searchingMore.value || !nextCursor.value) return;
   const distanceToBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
   if (distanceToBottom <= 120) void loadPage(false);
 }
 
 function applySearch(): void {
-  page.value = 1;
+  nextCursor.value = null;
   listRef.value?.scrollTo({ position: 'top' });
   void loadPage();
 }
@@ -140,7 +133,7 @@ watch(
     if (!open) return;
     activeTab.value = props.tab ?? 'add';
     keyword.value = '';
-    page.value = 1;
+    nextCursor.value = null;
     if (activeTab.value === 'requests') {
       void loadRequests();
     } else {

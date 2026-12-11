@@ -21,12 +21,21 @@ const idString = z.string().refine(isUlid, 'ID 格式不正确');
 const ContactsQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(200),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  cursor: z.string().max(4096).optional(),
   q: z.string().trim().max(64).default(''),
 });
 
 chatRoutes.get('/contacts', (req, res) => {
   const query = ContactsQuery.parse(req.query);
-  res.json(chatService.contacts(req.user!.id, query));
+  res.json(
+    chatService.contacts(req.user!.id, {
+      page: query.page,
+      pageSize: query.limit ?? query.pageSize,
+      q: query.q,
+      cursor: query.cursor,
+    }),
+  );
 });
 
 chatRoutes.get('/contacts/:peerId', (req, res) => {
@@ -133,14 +142,15 @@ chatRoutes.patch('/drafts/:peerId', (req, res) => {
 
 chatRoutes.get('/friends/search', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { q, page, limit } = z
+  const { q, page, limit, cursor } = z
     .object({
       q: z.string().trim().max(32).default(''),
       page: z.coerce.number().int().min(1).max(100_000).default(1),
       limit: z.coerce.number().int().min(1).max(50).default(20),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(friendService.search(req.user!.id, q, page, limit));
+  res.json(friendService.search(req.user!.id, q, page, limit, cursor));
 });
 
 chatRoutes.get('/friends/requests', (req, res) => {

@@ -4,7 +4,6 @@ import { computed, nextTick, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import Pager from '@/components/Pager.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -13,7 +12,6 @@ import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useSettingsStore } from '@/stores/settings';
 import { BASE_FONT_SIZE } from '@/utils/rem';
-import { scrollListToTop } from '@/utils/scroll';
 
 const props = withDefaults(
   defineProps<{
@@ -22,27 +20,18 @@ const props = withDefaults(
     items: TrashItem[];
     loading?: boolean;
     total?: number;
-    page?: number;
-    pageSize?: number;
     unit?: string;
     emptyText?: string;
     emptyHint?: string;
-    sizes?: number[];
-    /** 使用虚拟列表 + 滚动到底部自动加载；不开启时保持原来的分页模式 */
-    virtual?: boolean;
     hasMore?: boolean;
     loadingMore?: boolean;
   }>(),
   {
     loading: false,
     total: 0,
-    page: 1,
-    pageSize: 60,
     unit: '项',
     emptyText: '回收站是空的',
     emptyHint: '删除的内容会先来到这里',
-    sizes: () => [60, 100, 200],
-    virtual: false,
     hasMore: false,
     loadingMore: false,
   },
@@ -53,15 +42,12 @@ const emit = defineEmits<{
   restore: [ids: string[]];
   purge: [ids: string[]];
   empty: [];
-  'update:page': [page: number];
-  'update:pageSize': [size: number];
   'load-more': [];
 }>();
 
 const dialog = useSafeDialog();
 const settings = useSettingsStore();
 const selectedIds = ref<Set<string>>(new Set());
-const rootRef = ref<HTMLElement | null>(null);
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 
 /** 回收站行高：缩略图 2.25rem + 内边距，按界面缩放取整 */
@@ -142,26 +128,14 @@ function close(): void {
   emit('update:show', false);
 }
 
-function changePage(next: number): void {
-  emit('update:page', next);
-  scrollListToTop(rootRef.value);
-}
-
-function changePageSize(size: number): void {
-  emit('update:pageSize', size);
-  scrollListToTop(rootRef.value);
-}
-
 function scrollElement(): HTMLElement | null {
-  return props.virtual ? (listRef.value?.getScrollContainer() ?? null) : rootRef.value;
+  return listRef.value?.getScrollContainer() ?? null;
 }
 
 /** 记录当前第一条可见项，供恢复/删除后还原滚动位置 */
 function capturePosition(): TrashScrollPosition {
   const element = scrollElement();
   const top = element?.scrollTop ?? 0;
-  if (!props.virtual) return { key: null, offset: 0, top };
-
   const rowSize = virtualRowSize.value;
   const index = rowSize > 0 ? Math.floor(top / rowSize) : 0;
   return {
@@ -175,11 +149,6 @@ async function restorePosition(position: TrashScrollPosition): Promise<void> {
   await nextTick();
   const element = scrollElement();
   if (!element) return;
-
-  if (!props.virtual) {
-    element.scrollTop = position.top;
-    return;
-  }
 
   const index = position.key ? props.items.findIndex((item) => item.id === position.key) : -1;
   const target = index >= 0 ? index * virtualRowSize.value + position.offset : position.top;
@@ -228,7 +197,7 @@ defineExpose({ capturePosition, restorePosition });
       <CatEmpty v-else-if="items.length === 0" size="sm" :text="emptyText" :hint="emptyHint" />
 
       <NVirtualList
-        v-else-if="virtual"
+        v-else
         ref="listRef"
         class="trash-list trash-virtual"
         :style="{ height: virtualListHeight, '--trash-row-height': `${virtualRowSize}px` }"
@@ -248,28 +217,6 @@ defineExpose({ capturePosition, restorePosition });
           />
         </template>
       </NVirtualList>
-
-      <div v-else class="trash-list">
-        <TrashRow
-          v-for="item in items"
-          :key="item.id"
-          :item="item"
-          :selected="selectedIds.has(item.id)"
-          @toggle="toggle(item.id)"
-          @pick="toggle(item.id)"
-        />
-      </div>
-
-      <Pager
-        v-if="!virtual && total > pageSize"
-        :page="page"
-        :page-size="pageSize"
-        :total="total"
-        :sizes="sizes"
-        :unit="unit"
-        @update:page="changePage"
-        @update:page-size="changePageSize"
-      />
     </div>
 
     <template #footer>
