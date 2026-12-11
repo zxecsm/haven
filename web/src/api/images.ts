@@ -7,11 +7,12 @@ export interface ImagePage {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 export const imagesApi = {
-  list(page = 1, pageSize = 60): Promise<ImagePage> {
-    return get<ImagePage>('/images', { page, pageSize });
+  list(page = 1, pageSize = 60, cursor?: string): Promise<ImagePage> {
+    return get<ImagePage>('/images', { page, pageSize, cursor });
   },
 
   upload(
@@ -38,8 +39,8 @@ export const imagesApi = {
     return post<{ removed: number }>('/images/batch/delete', { ids });
   },
 
-  trash(page = 1, pageSize = 60): Promise<ImagePage> {
-    return get<ImagePage>('/images/trash', { page, pageSize });
+  trash(page = 1, pageSize = 60, cursor?: string): Promise<ImagePage> {
+    return get<ImagePage>('/images/trash', { page, pageSize, cursor });
   },
 
   restore(ids: string[]): Promise<{ restored: number }> {

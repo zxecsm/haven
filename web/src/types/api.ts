@@ -152,6 +152,7 @@ export interface FileListResult {
   page: number;
   pageSize: number;
   rev: string;
+  nextCursor: string | null;
 }
 
 export interface FileTextResult {
@@ -375,6 +376,7 @@ export interface TrashListResult {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 /* ------------------------------- 书签 ------------------------------- */

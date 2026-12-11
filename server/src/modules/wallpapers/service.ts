@@ -3,11 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { getConfig } from '../../config/index.js';
 import {
   wallpaperRepo,
+  type WallpaperListCursor,
   type WallpaperRow,
+  type WallpaperTrashCursor,
   type WallpaperType,
   type WallpaperVisibility,
 } from '../../db/repos/wallpaper.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
@@ -52,6 +55,31 @@ function extensionFor(contentType: string, detected?: string): string {
 
 function userIsSuperadmin(userId: string): boolean {
   return isSuperadmin(userRepo.findById(userId));
+}
+
+function wallpaperScope(scope: string, type?: string): string {
+  return `wallpapers:${scope}:${type ?? 'all'}`;
+}
+
+function readWallpaperCursor(raw: string, scope: string): WallpaperListCursor {
+  const values = decodeCursor(raw, scope);
+  if (
+    !values ||
+    typeof values[0] !== 'number' ||
+    typeof values[1] !== 'number' ||
+    typeof values[2] !== 'string'
+  ) {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return { favorite: values[0], createdAt: values[1], id: values[2] };
+}
+
+function readWallpaperTrashCursor(raw: string): WallpaperTrashCursor {
+  const values = decodeCursor(raw, 'wallpapers:trash');
+  if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return { deletedAt: values[0], id: values[1] };
 }
 
 function canView(row: WallpaperRow, userId: string): boolean {
@@ -174,18 +202,41 @@ export const wallpaperService = {
     type?: WallpaperType,
     page = 1,
     pageSize = 60,
+    rawCursor?: string,
   ) {
     if (scope === 'all' && !userIsSuperadmin(userId)) {
       throw AppError.forbidden('只有超级管理员可以查看全部壁纸');
     }
     const size = Math.min(WALLPAPER_LIMITS.pageSize, Math.max(1, Math.trunc(pageSize) || 60));
+    const cursorScope = wallpaperScope(scope, type);
+
+    if (rawCursor) {
+      const cursor = readWallpaperCursor(rawCursor, cursorScope);
+      const rows = wallpaperRepo.listAfter(userId, scope, type, size + 1, cursor);
+      const result = toCursorPage(rows, size, (row) =>
+        encodeCursor(cursorScope, [row.favorite ?? 0, row.created_at, row.id]),
+      );
+      return {
+        items: result.items.map(toPublic),
+        total: wallpaperRepo.count(userId, scope, type),
+        page: 1,
+        pageSize: size,
+        nextCursor: result.nextCursor,
+      };
+    }
+
     const current = Math.max(1, Math.trunc(page) || 1);
     const result = wallpaperRepo.listPage(userId, scope, type, size, (current - 1) * size);
+    const last = result.items[result.items.length - 1];
     return {
       items: result.items.map(toPublic),
       total: result.total,
       page: current,
       pageSize: size,
+      nextCursor:
+        current * size < result.total && last
+          ? encodeCursor(cursorScope, [last.favorite ?? 0, last.created_at, last.id])
+          : null,
     };
   },
 
@@ -478,15 +529,36 @@ export const wallpaperService = {
     return { removed: unique.length };
   },
 
-  trashList(userId: string, page = 1, pageSize = 60) {
+  trashList(userId: string, page = 1, pageSize = 60, rawCursor?: string) {
     const size = Math.min(WALLPAPER_LIMITS.pageSize, Math.max(1, Math.trunc(pageSize) || 60));
+
+    if (rawCursor) {
+      const cursor = readWallpaperTrashCursor(rawCursor);
+      const rows = wallpaperRepo.listTrashAfter(userId, size + 1, cursor);
+      const result = toCursorPage(rows, size, (row) =>
+        encodeCursor('wallpapers:trash', [row.deleted_at, row.id]),
+      );
+      return {
+        items: result.items.map(toPublic),
+        total: wallpaperRepo.countTrash(userId),
+        page: 1,
+        pageSize: size,
+        nextCursor: result.nextCursor,
+      };
+    }
+
     const current = Math.max(1, Math.trunc(page) || 1);
     const result = wallpaperRepo.listTrashPage(userId, size, (current - 1) * size);
+    const last = result.items[result.items.length - 1];
     return {
       items: result.items.map(toPublic),
       total: result.total,
       page: current,
       pageSize: size,
+      nextCursor:
+        current * size < result.total && last
+          ? encodeCursor('wallpapers:trash', [last.deleted_at, last.id])
+          : null,
     };
   },
 

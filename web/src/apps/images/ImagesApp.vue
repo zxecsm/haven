@@ -11,7 +11,6 @@ import { imagesApi } from '@/api/images';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import Pager from '@/components/Pager.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -19,11 +18,15 @@ import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
+import VirtualList from '@/components/VirtualList.vue';
+import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useSettingsStore } from '@/stores/settings';
 import type { HostedImage } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { useUploadStore } from '@/uploads/queue';
 
 type UploadResult = HostedImage & { duplicate?: boolean };
@@ -32,19 +35,31 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const uploads = useUploadStore();
 const realtime = useRealtimeStore();
+const settings = useSettingsStore();
+
+const PAGE_SIZE = 60;
+const TRASH_PAGE_SIZE = 50;
+const BATCH_LIMIT = 200;
 
 const items = ref<HostedImage[]>([]);
-const page = ref(1);
-const pageSize = ref(60);
 const total = ref(0);
 const loading = ref(false);
+const loadingMore = ref(false);
+const listError = ref('');
+const nextCursor = ref<string | null>(null);
 const uploadBusy = ref(false);
 const fileInput = ref<HTMLInputElement>();
 const resultOpen = ref(false);
 const uploadResults = ref<UploadResult[]>([]);
 const root = ref<HTMLElement>();
-const contentRef = ref<HTMLElement>();
+const contentHostRef = ref<HTMLElement>();
+const gridRef = ref<{
+  capturePosition: () => VirtualListAnchor;
+  restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
+  scrollToTop: () => void;
+} | null>(null);
 const { width } = useElementSize(root);
+const { width: contentWidth } = useElementSize(contentHostRef);
 const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
 const selectedIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
@@ -55,17 +70,49 @@ const trashItems = ref<TrashItem[]>([]);
 const trashTotal = ref(0);
 const trashHasMore = ref(false);
 const trashLoadingMore = ref(false);
+const trashNextCursor = ref<string | null>(null);
 const trashDialogRef = ref<{
   capturePosition: () => TrashScrollPosition;
   restorePosition: (position: TrashScrollPosition) => Promise<void>;
 } | null>(null);
-const TRASH_PAGE_SIZE = 50;
-let trashPages = 0;
 let trashLoadSeq = 0;
+let loadSeq = 0;
+let suppressRealtimeUntil = 0;
 const previewOpen = ref(false);
 const previewStart = ref(0);
 
-const BATCH_LIMIT = 200;
+/** 网格卡片按 11rem 最小宽度自动分列，虚拟列表按行渲染 */
+const gridGap = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+const gridMinWidth = computed(() => Math.round(11 * BASE_FONT_SIZE * settings.scale));
+const gridColumns = computed(() => {
+  const available = contentWidth.value;
+  if (available <= 0) return 1;
+  return Math.max(
+    1,
+    Math.floor((available + gridGap.value) / (gridMinWidth.value + gridGap.value)),
+  );
+});
+const gridRowSize = computed(() => {
+  const columns = gridColumns.value;
+  const cell =
+    (Math.max(1, contentWidth.value) - gridGap.value * Math.max(0, columns - 1)) /
+    Math.max(1, columns);
+  const thumb = (cell * 10) / 16;
+  return Math.round(thumb + 4.5 * BASE_FONT_SIZE * settings.scale + gridGap.value);
+});
+const gridResetKey = computed(
+  () => `${gridColumns.value}:${Math.round(contentWidth.value / 40)}:${settings.scale}`,
+);
+const gridRows = computed(() => {
+  const columns = gridColumns.value;
+  const rows: Array<{ key: string; items: HostedImage[] }> = [];
+  for (let index = 0; index < items.value.length; index += columns) {
+    const rowItems = items.value.slice(index, index + columns);
+    rows.push({ key: rowItems.map((item) => item.id).join('|'), items: rowItems });
+  }
+  return rows;
+});
+
 const copyOptions = [
   { label: '复制直链', key: 'url' },
   { label: '复制 Markdown', key: 'markdown' },
@@ -190,44 +237,100 @@ function openPreview(item: HostedImage): void {
   previewOpen.value = true;
 }
 
-async function scrollContentTop(): Promise<void> {
-  await nextTick();
-  contentRef.value?.scrollTo({ top: 0 });
+function scrollContentTop(): void {
+  gridRef.value?.scrollToTop();
+}
+
+function listPage(cursor: string | null): Promise<Awaited<ReturnType<typeof imagesApi.list>>> {
+  return imagesApi.list(1, PAGE_SIZE, cursor ?? undefined);
 }
 
 async function load(): Promise<void> {
+  const seq = ++loadSeq;
   loading.value = true;
+  listError.value = '';
   try {
-    const result = await imagesApi.list(page.value, pageSize.value);
+    const result = await listPage(null);
+    if (seq !== loadSeq) return;
     items.value = result.items;
     total.value = result.total;
-    if (result.items.length === 0 && result.total > 0 && page.value > 1) {
-      const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
-      if (lastPage !== page.value) {
-        page.value = lastPage;
-        await load();
-        return;
-      }
-    }
+    nextCursor.value = result.nextCursor;
     clearSelection();
+    await nextTick();
+    scrollContentTop();
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === loadSeq) {
+      listError.value = (error as Error).message;
+      message.error((error as Error).message);
+    }
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
-function changePage(next: number): void {
-  if (next === page.value) return;
-  page.value = next;
-  void load().then(scrollContentTop);
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value;
+  if (!cursor || loading.value || loadingMore.value) return;
+
+  const seq = loadSeq;
+  loadingMore.value = true;
+  listError.value = '';
+  try {
+    const result = await listPage(cursor);
+    if (seq !== loadSeq) return;
+    const known = new Set(items.value.map((item) => item.id));
+    items.value = [...items.value, ...result.items.filter((item) => !known.has(item.id))];
+    total.value = result.total;
+    nextCursor.value = result.nextCursor;
+  } catch (error) {
+    if (seq === loadSeq) listError.value = (error as Error).message;
+  } finally {
+    if (seq === loadSeq) loadingMore.value = false;
+  }
 }
 
-function changePageSize(size: number): void {
-  if (size === pageSize.value) return;
-  pageSize.value = size;
-  page.value = 1;
-  void load().then(scrollContentTop);
+/** 刷新到当前已加载深度，并按可见项锚点还原滚动位置 */
+async function reloadLoaded(): Promise<void> {
+  const depth = Math.max(PAGE_SIZE, items.value.length);
+  const anchor = gridRef.value?.capturePosition() ?? null;
+  const seq = ++loadSeq;
+  loading.value = true;
+  listError.value = '';
+  try {
+    const collected: HostedImage[] = [];
+    let cursor: string | null = null;
+    let latestTotal = total.value;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 20; page += 1) {
+      const result = await listPage(cursor);
+      if (seq !== loadSeq) return;
+      latestTotal = result.total;
+      collected.push(...result.items);
+      latestCursor = result.nextCursor;
+      if (collected.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    items.value = collected;
+    total.value = latestTotal;
+    nextCursor.value = latestCursor;
+    if (anchor) {
+      await nextTick();
+      await gridRef.value?.restorePosition(anchor);
+    }
+  } catch (error) {
+    if (seq === loadSeq) {
+      listError.value = (error as Error).message;
+      message.error((error as Error).message);
+    }
+  } finally {
+    if (seq === loadSeq) loading.value = false;
+  }
+}
+
+function markSelfWrite(): void {
+  suppressRealtimeUntil = Date.now() + 1200;
 }
 
 function mapTrashItem(item: HostedImage): TrashItem {
@@ -239,35 +342,20 @@ function mapTrashItem(item: HostedImage): TrashItem {
   };
 }
 
-/** 从第 1 页开始连续拉取，直到达到 target 条或没有更多 */
-async function fetchTrashPages(
-  target: number,
-): Promise<{ rows: TrashItem[]; total: number; pages: number }> {
-  const rows: TrashItem[] = [];
-  let total = 0;
-  let pages = 0;
-
-  for (let page = 1; page <= 20; page += 1) {
-    const result = await imagesApi.trash(page, TRASH_PAGE_SIZE);
-    total = result.total;
-    pages = page;
-    for (const item of result.items) rows.push(mapTrashItem(item));
-    if (rows.length >= target || result.items.length === 0 || rows.length >= total) break;
-  }
-
-  return { rows, total, pages };
+function trashPage(cursor: string | null): Promise<Awaited<ReturnType<typeof imagesApi.trash>>> {
+  return imagesApi.trash(1, TRASH_PAGE_SIZE, cursor ?? undefined);
 }
 
 async function loadTrash(): Promise<void> {
   const seq = ++trashLoadSeq;
   trashLoading.value = true;
   try {
-    const result = await fetchTrashPages(TRASH_PAGE_SIZE);
+    const result = await trashPage(null);
     if (seq !== trashLoadSeq) return;
-    trashItems.value = result.rows;
+    trashItems.value = result.items.map(mapTrashItem);
     trashTotal.value = result.total;
-    trashPages = result.pages;
-    trashHasMore.value = result.rows.length < result.total;
+    trashNextCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
@@ -276,27 +364,27 @@ async function loadTrash(): Promise<void> {
 }
 
 async function loadMoreTrash(): Promise<void> {
-  if (trashLoading.value || trashLoadingMore.value || !trashHasMore.value) return;
+  const cursor = trashNextCursor.value;
+  if (trashLoading.value || trashLoadingMore.value || !cursor) return;
 
   const seq = trashLoadSeq;
   trashLoadingMore.value = true;
   try {
-    const next = trashPages + 1;
-    const result = await imagesApi.trash(next, TRASH_PAGE_SIZE);
+    const result = await trashPage(cursor);
     if (seq !== trashLoadSeq) return;
 
-    trashPages = next;
     const known = new Set(trashItems.value.map((item) => item.id));
     trashItems.value = [
       ...trashItems.value,
       ...result.items.map(mapTrashItem).filter((item) => !known.has(item.id)),
     ];
     trashTotal.value = result.total;
-    trashHasMore.value = trashItems.value.length < result.total;
+    trashNextCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
-    trashLoadingMore.value = false;
+    if (seq === trashLoadSeq) trashLoadingMore.value = false;
   }
 }
 
@@ -305,16 +393,29 @@ async function reloadTrashPreservingScroll(): Promise<void> {
   const position = trashDialogRef.value?.capturePosition() ?? null;
   const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
   const seq = ++trashLoadSeq;
-
   trashLoadingMore.value = false;
   trashLoading.value = true;
+
   try {
-    const result = await fetchTrashPages(depth);
-    if (seq !== trashLoadSeq) return;
-    trashItems.value = result.rows;
-    trashTotal.value = result.total;
-    trashPages = result.pages;
-    trashHasMore.value = result.rows.length < result.total;
+    const rows: TrashItem[] = [];
+    let cursor: string | null = null;
+    let latestTotal = trashTotal.value;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 20; page += 1) {
+      const result = await trashPage(cursor);
+      if (seq !== trashLoadSeq) return;
+      latestTotal = result.total;
+      rows.push(...result.items.map(mapTrashItem));
+      latestCursor = result.nextCursor;
+      if (rows.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    trashItems.value = rows;
+    trashTotal.value = latestTotal;
+    trashNextCursor.value = latestCursor;
+    trashHasMore.value = Boolean(latestCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
@@ -326,7 +427,7 @@ async function reloadTrashPreservingScroll(): Promise<void> {
 
 function openTrash(): void {
   trashOpen.value = true;
-  trashPages = 0;
+  trashNextCursor.value = null;
   trashHasMore.value = false;
   void loadTrash();
 }
@@ -334,8 +435,9 @@ function openTrash(): void {
 async function restoreTrash(ids: string[]): Promise<void> {
   try {
     const result = await imagesApi.restore(ids);
+    markSelfWrite();
     message.success(`已恢复 ${result.restored} 张图片`);
-    await Promise.all([load(), reloadTrashPreservingScroll()]);
+    await Promise.all([reloadLoaded(), reloadTrashPreservingScroll()]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -344,8 +446,9 @@ async function restoreTrash(ids: string[]): Promise<void> {
 async function purgeTrash(ids: string[]): Promise<void> {
   try {
     const result = await imagesApi.purge(ids);
+    markSelfWrite();
     message.success(`已彻底删除 ${result.purged} 张图片`);
-    await Promise.all([load(), reloadTrashPreservingScroll()]);
+    await reloadTrashPreservingScroll();
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -354,8 +457,12 @@ async function purgeTrash(ids: string[]): Promise<void> {
 async function emptyTrash(): Promise<void> {
   try {
     const result = await imagesApi.emptyTrash();
+    markSelfWrite();
     message.success(`已清空回收站，共 ${result.purged} 张图片`);
-    await Promise.all([load(), loadTrash()]);
+    trashItems.value = [];
+    trashTotal.value = 0;
+    trashNextCursor.value = null;
+    trashHasMore.value = false;
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -366,9 +473,26 @@ onMounted(load);
 watch(
   () => realtime.lastEvent,
   (event) => {
-    if (event?.topic === 'images') void load();
+    if (event?.topic !== 'images') return;
+    if (Date.now() < suppressRealtimeUntil) return;
+    void reloadLoaded();
   },
 );
+
+/** 上传成功后直接插入列表顶部，不重新拉整页，避免滚动位置被拉回顶部 */
+function insertUploadedImage(result: UploadResult): void {
+  markSelfWrite();
+  uploadResults.value = [result, ...uploadResults.value];
+  resultOpen.value = true;
+  if (items.value.some((item) => item.id === result.id)) return;
+
+  const anchor = gridRef.value?.capturePosition() ?? null;
+  items.value = [result, ...items.value];
+  total.value += 1;
+  if (anchor) {
+    void nextTick().then(() => gridRef.value?.restorePosition(anchor));
+  }
+}
 
 async function upload(files: File[]): Promise<void> {
   if (!files.length) return;
@@ -381,10 +505,7 @@ async function upload(files: File[]): Promise<void> {
         file,
         meta: { title: file.name.replace(/\.[^.]+$/, '') },
         onSuccess: (result) => {
-          uploadResults.value = [result as UploadResult, ...uploadResults.value];
-          resultOpen.value = true;
-          page.value = 1;
-          void load();
+          insertUploadedImage(result as UploadResult);
         },
         onError: (error) => {
           message.error(`${file.name}：${error.message}`);
@@ -450,7 +571,8 @@ function remove(item: HostedImage): void {
     onPositiveClick: async () => {
       try {
         await imagesApi.remove(item.id);
-        await load();
+        markSelfWrite();
+        removeLocal([item.id]);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -485,13 +607,23 @@ function batchDelete(): void {
     onPositiveClick: async () => {
       try {
         const result = await imagesApi.batchRemove(ids);
+        markSelfWrite();
         message.success(`已删除 ${result.removed} 张图片`);
-        await load();
+        removeLocal(ids);
       } catch (error) {
         message.error((error as Error).message);
       }
     },
   });
+}
+
+function removeLocal(ids: string[]): void {
+  const removed = new Set(ids);
+  const before = items.value.length;
+  items.value = items.value.filter((item) => !removed.has(item.id));
+  total.value = Math.max(0, total.value - (before - items.value.length));
+  selectedIds.value = new Set([...selectedIds.value].filter((id) => !removed.has(id)));
+  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
 }
 
 function sizeText(item: HostedImage): string {
@@ -538,71 +670,96 @@ function sizeText(item: HostedImage): string {
       <NButton size="tiny" type="error" ghost @click="batchDelete">删除</NButton>
     </SelectionBar>
 
-    <div ref="contentRef" class="content">
+    <div ref="contentHostRef" class="content">
       <ListSkeleton v-if="initialLoading" variant="grid" :count="8" />
 
-      <div v-else-if="items.length === 0" class="empty">
-        <CatEmpty text="相册里还没有鱼" hint="上传第一张图片，猫会帮你看着">
-          <NButton size="small" type="primary" @click="fileInput?.click()">上传第一张</NButton>
-        </CatEmpty>
-      </div>
-
-      <div v-else class="grid">
-        <figure
-          v-for="item in items"
-          :key="item.id"
-          class="card"
-          :class="{ selected: selectedIds.has(item.id) }"
-          @click="onCardClick(item, $event)"
-        >
-          <SelectionCheck
-            v-if="selecting"
-            class="pick"
-            :checked="selectedIds.has(item.id)"
-            :label="`选择 ${item.title}`"
-            @pick="onPick(item, $event)"
-          />
-          <div class="thumb">
-            <img
-              v-image-fallback="item.url"
-              :src="item.thumbUrl || item.url"
-              :alt="item.title"
-              loading="lazy"
-              decoding="async"
-            />
-          </div>
-
-          <figcaption>
-            <span class="title" :title="item.title">{{ item.title }}</span>
-            <span class="meta">{{ item.width }}×{{ item.height }} · {{ sizeText(item) }}</span>
-          </figcaption>
-
-          <div class="actions" @click.stop>
-            <NDropdown
-              trigger="click"
-              size="small"
-              placement="bottom-end"
-              :options="itemMenuOptions"
-              @select="(key) => onItemMenu(item, key)"
+      <VirtualList
+        v-else
+        ref="gridRef"
+        class="image-grid"
+        :items="gridRows"
+        :item-size="gridRowSize"
+        item-resizable
+        key-field="key"
+        :reset-key="gridResetKey"
+        :has-more="Boolean(nextCursor)"
+        :loading-more="loadingMore"
+        :load-error="listError"
+        :padding-bottom="gridGap"
+        @load-more="loadMore"
+      >
+        <template #default="{ item: row }">
+          <div
+            class="grid"
+            :style="{
+              gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
+              columnGap: `${gridGap}px`,
+              rowGap: '0px',
+              paddingBottom: `${gridGap}px`,
+            }"
+          >
+            <figure
+              v-for="item in row.items"
+              :key="item.id"
+              class="card"
+              :class="{ selected: selectedIds.has(item.id) }"
+              @click="onCardClick(item, $event)"
             >
-              <NButton quaternary size="tiny" class="act h-icon-btn" title="更多" aria-label="更多">
-                <template #icon><IconMoreHorizontal /></template>
-              </NButton>
-            </NDropdown>
-          </div>
-        </figure>
-      </div>
+              <SelectionCheck
+                v-if="selecting"
+                class="pick"
+                :checked="selectedIds.has(item.id)"
+                :label="`选择 ${item.title}`"
+                @pick="onPick(item, $event)"
+              />
+              <div class="thumb">
+                <img
+                  v-image-fallback="item.url"
+                  :src="item.thumbUrl || item.url"
+                  :alt="item.title"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </div>
 
-      <Pager
-        v-if="!loading && total > 0"
-        :page="page"
-        :page-size="pageSize"
-        :total="total"
-        :sizes="[60, 120, 200]"
-        unit="张"
-        @update:page="changePage"
-        @update:page-size="changePageSize"
-      />
+              <figcaption>
+                <span class="title" :title="item.title">{{ item.title }}</span>
+                <span class="meta">{{ item.width }}×{{ item.height }} · {{ sizeText(item) }}</span>
+              </figcaption>
+
+              <div class="actions" @click.stop>
+                <NDropdown
+                  trigger="click"
+                  size="small"
+                  placement="bottom-end"
+                  :options="itemMenuOptions"
+                  @select="(key) => onItemMenu(item, key)"
+                >
+                  <NButton
+                    quaternary
+                    size="tiny"
+                    class="act h-icon-btn"
+                    title="更多"
+                    aria-label="更多"
+                  >
+                    <template #icon><IconMoreHorizontal /></template>
+                  </NButton>
+                </NDropdown>
+              </div>
+            </figure>
+          </div>
+        </template>
+
+        <template #empty>
+          <div class="empty">
+            <CatEmpty text="相册里还没有鱼" hint="上传第一张图片，猫会帮你看着">
+              <NButton size="small" type="primary" @click="fileInput?.click()">
+                上传第一张
+              </NButton>
+            </CatEmpty>
+          </div>
+        </template>
+      </VirtualList>
     </div>
 
     <footer class="status-foot">
@@ -761,10 +918,17 @@ function sizeText(item: HostedImage): string {
 }
 
 .content {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0.75rem;
-  overflow-y: auto;
+  overflow: hidden;
+}
+
+.image-grid {
+  flex: 1;
+  min-height: 0;
 }
 
 .status-foot {
@@ -811,11 +975,13 @@ function sizeText(item: HostedImage): string {
 
 .empty {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 0.5rem;
   align-items: center;
   justify-content: center;
-  height: 70%;
+  width: 100%;
+  height: 100%;
   color: var(--h-text-dim);
 }
 

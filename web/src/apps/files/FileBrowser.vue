@@ -43,12 +43,13 @@ import { useElementSize, useStorage } from '@vueuse/core';
 import { filesApi, type FileConflict } from '@/api/files';
 import { musicApi } from '@/api/music';
 import type { UploadConflict } from '@/api/uploads';
-import Pager from '@/components/Pager.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import TopProgress from '@/components/TopProgress.vue';
+import VirtualList from '@/components/VirtualList.vue';
+import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -148,6 +149,15 @@ const viewMode = useStorage<'list' | 'grid'>('haven:files:view', 'list');
 /** 列表视图虚拟列表行高：与原来的 2.25rem 行高一致，按界面缩放取整 */
 const listRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const gridRef = ref<{
+  capturePosition: () => VirtualListAnchor;
+  restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
+  scrollToTop: () => void;
+  getScrollContainer: () => HTMLElement | null | undefined;
+} | null>(null);
+const nextCursor = ref<string | null>(null);
+const loadingMore = ref(false);
+const listError = ref('');
 const showHidden = useStorage('haven:files:hidden', false);
 const sortKey = ref<'name' | 'size' | 'mtime' | 'ctime'>('name');
 const sortDir = ref<1 | -1>(1);
@@ -173,6 +183,28 @@ const folderInput = ref<HTMLInputElement>();
 const contentRef = ref<HTMLElement>();
 const renderedPath = ref('');
 const rootRef = ref<HTMLElement>();
+const { width: contentWidth } = useElementSize(contentRef);
+/** 网格按 7.5rem 最小宽度分列，虚拟列表按行渲染 */
+const gridGap = computed(() => Math.round(0.625 * BASE_FONT_SIZE * settings.scale));
+const gridMinWidth = computed(() => Math.round(7.5 * BASE_FONT_SIZE * settings.scale));
+const gridColumns = computed(() => {
+  const available = contentWidth.value;
+  if (available <= 0) return 1;
+  return Math.max(
+    1,
+    Math.floor((available + gridGap.value) / (gridMinWidth.value + gridGap.value)),
+  );
+});
+const gridRowSize = computed(() => {
+  const columns = gridColumns.value;
+  const cell =
+    (Math.max(1, contentWidth.value) - gridGap.value * Math.max(0, columns - 1)) /
+    Math.max(1, columns);
+  return Math.round((cell * 3) / 4 + 4.6 * BASE_FONT_SIZE * settings.scale + gridGap.value);
+});
+const gridResetKey = computed(
+  () => `${gridColumns.value}:${Math.round(contentWidth.value / 40)}:${settings.scale}`,
+);
 const dragging = ref(false);
 const uploadConflict = useStorage<UploadConflict>('haven:files:uploadConflict', 'rename');
 const uploadConflictOptions: Array<{ label: string; value: UploadConflict }> = [
@@ -277,7 +309,7 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
   if (task.type === 'trash' || task.type === 'delete') {
     selected.value = [];
     selectionAnchor.value = null;
-    void load({ silent: true, keepScroll: true });
+    void reloadPreserving();
     emit('refresh-tree');
     return;
   }
@@ -296,7 +328,7 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
       'chown',
     ].includes(task.type)
   ) {
-    void load({ silent: true, keepScroll: true, keepSelection: true });
+    void reloadPreserving(true);
     emit('refresh-tree');
   }
 }
@@ -734,30 +766,34 @@ const visibleEntries = computed(() => {
 const totalCount = computed(() => (query.value ? visibleEntries.value.length : totalEntries.value));
 const initialLoading = computed(() => loading.value && totalCount.value === 0);
 const refreshing = computed(() => loading.value && totalCount.value > 0);
-
+const gridRows = computed(() => {
+  const columns = gridColumns.value;
+  const rows: Array<{ key: string; entries: FileEntry[] }> = [];
+  for (let index = 0; index < visibleEntries.value.length; index += columns) {
+    const rowEntries = visibleEntries.value.slice(index, index + columns);
+    rows.push({ key: rowEntries.map((entry) => entry.path).join('|'), entries: rowEntries });
+  }
+  return rows;
+});
 const allSelected = computed(
   () =>
-    pagedEntries.value.length > 0 &&
-    pagedEntries.value.every((entry) => selectedSet.value.has(entry.path)),
+    visibleEntries.value.length > 0 &&
+    visibleEntries.value.every((entry) => selectedSet.value.has(entry.path)),
 );
 
-const page = ref(1);
-// 后端批量删除/移动一次最多 200 个，每页上限保持一致
+// 单次向服务端请求的条数；后端批量删除/移动一次最多 200 个
 const pageSize = useStorage('haven:files:pageSize', 100);
-const totalPages = computed(() =>
-  Math.max(1, Math.ceil(totalCount.value / Math.max(1, pageSize.value))),
-);
 
 function snapshotKey(path: string): string {
   return `${path}|${pageSize.value}|${showHidden.value ? 'h' : 'v'}`;
 }
 
-/** 列表视图滚动在 NVirtualList 内部，网格视图仍在 contentRef 上 */
+/** 列表视图滚动在 NVirtualList 内部，网格视图在 VirtualList 内部 */
 function scrollElement(): HTMLElement | null {
   if (viewMode.value === 'list') {
     return listRef.value?.getScrollContainer() ?? contentRef.value ?? null;
   }
-  return contentRef.value ?? null;
+  return gridRef.value?.getScrollContainer() ?? contentRef.value ?? null;
 }
 
 function saveDirSnapshot(path: string, scrollTop?: number): void {
@@ -770,7 +806,7 @@ function saveDirSnapshot(path: string, scrollTop?: number): void {
   dirSnapshots.set(key, {
     entries: entries.value,
     total: totalEntries.value,
-    page: page.value,
+    nextCursor: nextCursor.value,
     scrollTop: scrollTop ?? scrollElement()?.scrollTop ?? 0,
   });
 }
@@ -781,7 +817,7 @@ function hydrateDirSnapshot(path: string): DirSnapshot | null {
   if (!snapshot) return null;
   entries.value = snapshot.entries;
   totalEntries.value = snapshot.total;
-  page.value = snapshot.page;
+  nextCursor.value = snapshot.nextCursor;
   return snapshot;
 }
 
@@ -799,33 +835,6 @@ function captureScroll(path: string): number {
   return top;
 }
 
-const pagedEntries = computed(() => {
-  if (!query.value) return entries.value;
-  const safePage = Math.min(page.value, totalPages.value);
-  const start = (safePage - 1) * pageSize.value;
-  return visibleEntries.value.slice(start, start + pageSize.value);
-});
-
-watch([() => props.path, query, sortKey, sortDir, showHidden, pageSize], () => {
-  page.value = 1;
-});
-
-watch(totalPages, (total) => {
-  if (page.value > total) page.value = total;
-});
-
-// 翻页 / 改每页条数时清空选择，保证一次批量操作不会超过后端 200 条上限
-watch([page, pageSize], () => {
-  selected.value = [];
-  selectionAnchor.value = null;
-});
-
-function goToPage(next: number): void {
-  page.value = Math.min(totalPages.value, Math.max(1, next));
-  const el = scrollElement();
-  if (el) el.scrollTop = 0;
-}
-
 function toggleSort(key: 'name' | 'size' | 'mtime' | 'ctime'): void {
   if (sortKey.value === key) {
     sortDir.value = sortDir.value === 1 ? -1 : 1;
@@ -835,10 +844,104 @@ function toggleSort(key: 'name' | 'size' | 'mtime' | 'ctime'): void {
   sortDir.value = 1;
 }
 
-watch([page, pageSize, sortKey, sortDir, showHidden], () => {
+watch([sortKey, sortDir, showHidden], () => {
   if (query.value) return;
   void load({ silent: true });
 });
+
+/** 目录列表滚到底部时继续拉取下一页 */
+function onListScroll(event: Event): void {
+  const el = event.target as HTMLElement | null;
+  if (!el) return;
+  maybeLoadMore(el);
+}
+
+function maybeLoadMore(el: HTMLElement): void {
+  if (!nextCursor.value || loading.value || loadingMore.value || query.value) return;
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - listRowSize.value * 3) return;
+  void loadMoreEntries();
+}
+
+async function loadMoreEntries(): Promise<void> {
+  const cursor = nextCursor.value;
+  if (!cursor || loadingMore.value || loading.value) return;
+
+  const seq = scrollLoadSeq;
+  loadingMore.value = true;
+  listError.value = '';
+  try {
+    const result = await filesApi.list(props.path, {
+      pageSize: pageSize.value,
+      cursor,
+      sort: sortKey.value,
+      dir: sortDir.value === 1 ? 'asc' : 'desc',
+      showHidden: showHidden.value,
+    });
+    if (seq !== scrollLoadSeq) return;
+    const known = new Set(entries.value.map((entry) => entry.path));
+    entries.value = [...entries.value, ...result.entries.filter((entry) => !known.has(entry.path))];
+    totalEntries.value = result.total;
+    nextCursor.value = result.nextCursor;
+    saveDirSnapshot(props.path, scrollElement()?.scrollTop ?? 0);
+  } catch (err) {
+    if (seq === scrollLoadSeq) listError.value = (err as Error).message;
+  } finally {
+    if (seq === scrollLoadSeq) loadingMore.value = false;
+  }
+}
+
+let scrollLoadSeq = 0;
+
+/** 重载到当前已加载深度，并按滚动位置还原（删除/重命名/上传后使用） */
+async function reloadPreserving(keepSelection = false): Promise<void> {
+  const top = scrollElement()?.scrollTop ?? 0;
+  const anchor = viewMode.value === 'grid' ? (gridRef.value?.capturePosition() ?? null) : null;
+  const depth = Math.max(pageSize.value, entries.value.length);
+  const seq = ++scrollLoadSeq;
+
+  listError.value = '';
+  try {
+    const collected: FileEntry[] = [];
+    let cursor: string | null = null;
+    let latestTotal = totalEntries.value;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 30; page += 1) {
+      const result = await filesApi.list(props.path, {
+        pageSize: pageSize.value,
+        cursor: cursor ?? undefined,
+        sort: sortKey.value,
+        dir: sortDir.value === 1 ? 'asc' : 'desc',
+        showHidden: showHidden.value,
+      });
+      if (seq !== scrollLoadSeq) return;
+      latestTotal = result.total;
+      collected.push(...result.entries);
+      latestCursor = result.nextCursor;
+      if (collected.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    entries.value = collected;
+    totalEntries.value = latestTotal;
+    nextCursor.value = latestCursor;
+    if (!keepSelection) {
+      selected.value = [];
+      selectionAnchor.value = null;
+    }
+    saveDirSnapshot(props.path, top);
+    if (query.value.trim()) void runSearch();
+    await nextTick();
+    if (anchor && viewMode.value === 'grid') {
+      await gridRef.value?.restorePosition(anchor);
+    } else {
+      restoreScroll(top);
+    }
+  } catch (err) {
+    listError.value = (err as Error).message;
+    message.error((err as Error).message);
+  }
+}
 
 async function load(
   options: {
@@ -862,31 +965,37 @@ async function load(
     selectionAnchor.value = null;
   }
   dirSizes.clear();
+  const seq = ++scrollLoadSeq;
   try {
     const result = await filesApi.list(props.path, {
-      page: page.value,
       pageSize: pageSize.value,
       sort: sortKey.value,
       dir: sortDir.value === 1 ? 'asc' : 'desc',
       showHidden: showHidden.value,
     });
+    if (seq !== scrollLoadSeq) return;
     entries.value = result.entries;
     totalEntries.value = result.total;
-    if (result.page !== page.value) page.value = result.page;
+    nextCursor.value = result.nextCursor;
+    listError.value = '';
     saveDirSnapshot(props.path, savedTop);
     // 搜索状态下 entries 不是当前视图的数据源，需要重新跑一次搜索
     if (query.value.trim()) void runSearch();
   } catch (err) {
+    if (seq !== scrollLoadSeq) return;
     error.value = (err as Error).message;
     if ((err as { code?: string }).code === 'CONFIG_DIR_DISABLED') {
       configDirBlocked.value = true;
     }
     entries.value = [];
     totalEntries.value = 0;
+    nextCursor.value = null;
   } finally {
-    if (!options.silent) loading.value = false;
-    await nextTick();
-    restoreScroll(savedTop);
+    if (seq === scrollLoadSeq) {
+      if (!options.silent) loading.value = false;
+      await nextTick();
+      restoreScroll(savedTop);
+    }
   }
 }
 
@@ -896,7 +1005,11 @@ async function refresh(): Promise<void> {
 
   refreshBusy.value = true;
   try {
-    await load({ silent: true, keepScroll: true, keepSelection: true });
+    if (query.value.trim()) {
+      await runSearch();
+      return;
+    }
+    await reloadPreserving(true);
   } finally {
     refreshBusy.value = false;
   }
@@ -929,7 +1042,7 @@ function toggleSelect(path: string): void {
 
 /** Shift 选择：从上次锚点到当前项之间的所有行（限于当前页） */
 function selectRange(path: string): void {
-  const list = pagedEntries.value.map((entry) => entry.path);
+  const list = visibleEntries.value.map((entry) => entry.path);
   const to = list.indexOf(path);
   if (to < 0) return;
 
@@ -947,8 +1060,9 @@ function selectRange(path: string): void {
 }
 
 function selectAllEntries(): void {
-  selected.value = pagedEntries.value.map((entry) => entry.path);
-  selectionAnchor.value = pagedEntries.value[0]?.path ?? null;
+  const list = visibleEntries.value.slice(0, 200).map((entry) => entry.path);
+  selected.value = list;
+  selectionAnchor.value = list[0] ?? null;
 }
 
 function toggleSelectAll(): void {
@@ -1226,7 +1340,7 @@ function scheduleUploadRefresh(): void {
   if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
   uploadRefreshTimer = setTimeout(() => {
     uploadRefreshTimer = null;
-    void load({ silent: true, keepScroll: true, keepSelection: true });
+    void reloadPreserving(true);
     emit('refresh-tree');
   }, 500);
 }
@@ -1248,7 +1362,7 @@ watch(
     if (data.type === 'file-ready') {
       emit('refresh-tree');
       if (data.path === props.path) {
-        void load({ silent: true, keepScroll: true, keepSelection: true });
+        void reloadPreserving(true);
         message.success(`文件已就绪：${data.name ?? ''}`);
       }
     } else if (data.type === 'file-copy-failed') {
@@ -1557,7 +1671,7 @@ async function submitDialog(): Promise<void> {
     }
 
     closeDialogNow();
-    await load({ silent: true, keepScroll: true, keepSelection: true });
+    await reloadPreserving(true);
     emit('refresh-tree');
   } catch (err) {
     message.error((err as Error).message);
@@ -2203,7 +2317,7 @@ onBeforeUnmount(() => {
       </div>
 
       <NButton v-if="selected.length === 0" text size="tiny" @click="toggleSelectAll">
-        {{ allSelected ? '取消全选' : totalCount > pageSize ? '全选本页' : '全选' }}
+        {{ allSelected ? '取消全选' : totalCount > visibleEntries.length ? '全选已加载' : '全选' }}
       </NButton>
     </div>
 
@@ -2256,91 +2370,117 @@ onBeforeUnmount(() => {
       />
 
       <div v-else ref="contentRef" class="list-scroll" :class="{ 'is-list': viewMode === 'list' }">
-        <div v-if="viewMode === 'grid'" class="grid">
-          <div
-            v-for="entry in pagedEntries"
-            :key="entry.path"
-            class="card"
-            :class="{
-              selected: selectedSet.has(entry.path),
-              'drop-target': dropTargetPath === entry.path,
-            }"
-            draggable="true"
-            @click="onRowClick(entry, $event)"
-            @dragstart="onEntryDragStart(entry, $event)"
-            @dragend="onEntryDragEnd"
-            @dragover="onDirDragOver(entry, $event)"
-            @dragleave="onDirDragLeave(entry, $event)"
-            @drop="onDirDrop(entry, $event)"
-          >
-            <SelectionCheck
-              class="card-check"
-              :checked="selectedSet.has(entry.path)"
-              :label="`选择 ${entry.name}`"
-              @pick="onCheckboxClick(entry.path, $event)"
-            />
-            <span class="card-more" @click.stop @pointerdown.stop>
-              <NDropdown
-                trigger="click"
-                size="small"
-                :options="entryMenuOptions(entry)"
-                @select="(key: string | number) => onEntryMenu(entry, key)"
-              >
-                <NButton
-                  class="h-icon-btn"
-                  quaternary
-                  size="tiny"
-                  title="更多操作"
-                  aria-label="更多操作"
-                >
-                  <template #icon><IconEllipsis /></template>
-                </NButton>
-              </NDropdown>
-            </span>
-            <div class="card-media">
-              <img
-                v-if="isImage(entry)"
-                v-image-fallback="filesApi.rawUrl(entry.path)"
-                class="card-thumb"
-                :src="imagePreviewUrl(entry)"
-                :alt="entry.name"
-                loading="lazy"
-              />
-              <component
-                v-else
-                :is="fileIcon(entry.name, entry.kind, entry.ext)"
-                class="card-icon"
-              />
-            </div>
-            <span class="card-name">
-              <HighlightText :text="entry.name" :query="query" />
-            </span>
-            <span
-              class="card-meta"
-              :title="entry.kind === 'dir' ? '点击计算文件夹大小' : undefined"
-              @click.stop="entry.kind === 'dir' && loadDirSize(entry)"
+        <VirtualList
+          v-if="viewMode === 'grid'"
+          ref="gridRef"
+          class="file-grid"
+          :items="gridRows"
+          :item-size="gridRowSize"
+          item-resizable
+          key-field="key"
+          :reset-key="gridResetKey"
+          :has-more="Boolean(nextCursor) && !query"
+          :loading-more="loadingMore"
+          :load-error="listError"
+          :padding-bottom="gridGap"
+          @load-more="loadMoreEntries"
+        >
+          <template #default="{ item: row }">
+            <div
+              class="grid"
+              :style="{
+                gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
+                columnGap: `${gridGap}px`,
+                rowGap: '0px',
+                paddingBottom: `${gridGap}px`,
+              }"
             >
-              <template v-if="entry.isSymlink">
-                <IconLink class="meta-icon" />
-                {{ entry.linkExternal ? '外部链接' : '链接' }}
-              </template>
-              <template v-else-if="entry.hardLink">
-                <IconLink class="meta-icon" />
-                硬链接
-              </template>
-              <template v-else-if="entry.kind === 'dir'">
-                {{
-                  sizeLoading.has(entry.path)
-                    ? '计算中…'
-                    : dirSizes.has(entry.path)
-                      ? formatSize(dirSizes.get(entry.path)!.size)
-                      : '文件夹'
-                }}
-              </template>
-              <template v-else>{{ formatSize(entry.size) }}</template>
-            </span>
-          </div>
-        </div>
+              <div
+                v-for="entry in row.entries"
+                :key="entry.path"
+                class="card"
+                :class="{
+                  selected: selectedSet.has(entry.path),
+                  'drop-target': dropTargetPath === entry.path,
+                }"
+                draggable="true"
+                @click="onRowClick(entry, $event)"
+                @dragstart="onEntryDragStart(entry, $event)"
+                @dragend="onEntryDragEnd"
+                @dragover="onDirDragOver(entry, $event)"
+                @dragleave="onDirDragLeave(entry, $event)"
+                @drop="onDirDrop(entry, $event)"
+              >
+                <SelectionCheck
+                  class="card-check"
+                  :checked="selectedSet.has(entry.path)"
+                  :label="`选择 ${entry.name}`"
+                  @pick="onCheckboxClick(entry.path, $event)"
+                />
+                <span class="card-more" @click.stop @pointerdown.stop>
+                  <NDropdown
+                    trigger="click"
+                    size="small"
+                    :options="entryMenuOptions(entry)"
+                    @select="(key: string | number) => onEntryMenu(entry, key)"
+                  >
+                    <NButton
+                      class="h-icon-btn"
+                      quaternary
+                      size="tiny"
+                      title="更多操作"
+                      aria-label="更多操作"
+                    >
+                      <template #icon><IconEllipsis /></template>
+                    </NButton>
+                  </NDropdown>
+                </span>
+                <div class="card-media">
+                  <img
+                    v-if="isImage(entry)"
+                    v-image-fallback="filesApi.rawUrl(entry.path)"
+                    class="card-thumb"
+                    :src="imagePreviewUrl(entry)"
+                    :alt="entry.name"
+                    loading="lazy"
+                  />
+                  <component
+                    v-else
+                    :is="fileIcon(entry.name, entry.kind, entry.ext)"
+                    class="card-icon"
+                  />
+                </div>
+                <span class="card-name">
+                  <HighlightText :text="entry.name" :query="query" />
+                </span>
+                <span
+                  class="card-meta"
+                  :title="entry.kind === 'dir' ? '点击计算文件夹大小' : undefined"
+                  @click.stop="entry.kind === 'dir' && loadDirSize(entry)"
+                >
+                  <template v-if="entry.isSymlink">
+                    <IconLink class="meta-icon" />
+                    {{ entry.linkExternal ? '外部链接' : '链接' }}
+                  </template>
+                  <template v-else-if="entry.hardLink">
+                    <IconLink class="meta-icon" />
+                    硬链接
+                  </template>
+                  <template v-else-if="entry.kind === 'dir'">
+                    {{
+                      sizeLoading.has(entry.path)
+                        ? '计算中…'
+                        : dirSizes.has(entry.path)
+                          ? formatSize(dirSizes.get(entry.path)!.size)
+                          : '文件夹'
+                    }}
+                  </template>
+                  <template v-else>{{ formatSize(entry.size) }}</template>
+                </span>
+              </div>
+            </div>
+          </template>
+        </VirtualList>
 
         <div v-else class="list">
           <div class="list-head">
@@ -2348,7 +2488,7 @@ onBeforeUnmount(() => {
               <SelectionCheck
                 :checked="allSelected"
                 :indeterminate="selected.length > 0 && !allSelected"
-                label="全选当前页"
+                label="全选已加载"
                 @pick="toggleSelectAll"
               />
             </div>
@@ -2372,11 +2512,12 @@ onBeforeUnmount(() => {
             ref="listRef"
             class="list-virtual"
             :style="{ '--files-row-height': `${listRowSize}px` }"
-            :items="pagedEntries"
+            :items="visibleEntries"
             :item-size="listRowSize"
             key-field="path"
             ignore-item-resize
             :padding-bottom="4"
+            @scroll="onListScroll"
           >
             <template #default="{ item: entry }">
               <div
@@ -2494,16 +2635,6 @@ onBeforeUnmount(() => {
             </template>
           </NVirtualList>
         </div>
-
-        <Pager
-          v-if="totalCount > pageSize"
-          :page="page"
-          :page-size="pageSize"
-          :total="totalCount"
-          unit="项"
-          @update:page="goToPage"
-          @update:page-size="pageSize = $event"
-        />
       </div>
     </div>
 
@@ -3246,10 +3377,17 @@ onBeforeUnmount(() => {
 }
 
 .list-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+.file-grid {
   flex: 1;
   min-height: 0;
-  padding-bottom: 0.75rem;
-  overflow-y: auto;
 }
 
 /* 列表视图由 NVirtualList 自己滚动，外层只负责排版 */

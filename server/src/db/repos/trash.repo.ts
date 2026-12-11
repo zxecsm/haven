@@ -56,6 +56,16 @@ export const trashRepo = {
     ).all(userId, limit, offset);
   },
 
+  listAfter(userId: string, limit: number, cursor: { deletedAt: number; id: string }): TrashRow[] {
+    return stmt<[string, number, number, string, number], TrashRow>(
+      `SELECT * FROM file_trash
+       WHERE user_id = ?
+         AND (deleted_at < ? OR (deleted_at = ? AND id < ?))
+       ORDER BY deleted_at DESC, id DESC
+       LIMIT ?`,
+    ).all(userId, cursor.deletedAt, cursor.deletedAt, cursor.id, limit);
+  },
+
   countByUser(userId: string): number {
     return (
       stmt<[string], { total: number }>(

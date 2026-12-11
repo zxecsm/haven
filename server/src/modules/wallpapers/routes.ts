@@ -28,10 +28,19 @@ wallpaperRoutes.get('/', (req, res) => {
       scope: z.enum(['mine', 'public', 'favorites', 'all']).default('mine'),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(60),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
   res.json(
-    wallpaperService.list(req.user!.id, query.scope, query.type, query.page, query.pageSize),
+    wallpaperService.list(
+      req.user!.id,
+      query.scope,
+      query.type,
+      query.page,
+      query.limit ?? query.pageSize,
+      query.cursor,
+    ),
   );
 });
 
@@ -78,9 +87,18 @@ wallpaperRoutes.get('/trash', (req, res) => {
     .object({
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(60),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(wallpaperService.trashList(req.user!.id, query.page, query.pageSize));
+  res.json(
+    wallpaperService.trashList(
+      req.user!.id,
+      query.page,
+      query.limit ?? query.pageSize,
+      query.cursor,
+    ),
+  );
 });
 
 wallpaperRoutes.post('/trash/restore', (req, res) => {

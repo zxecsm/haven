@@ -24,9 +24,13 @@ imageRoutes.get('/', (req, res) => {
     .object({
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(60),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(imageService.list(req.user!.id, query.page, query.pageSize));
+  res.json(
+    imageService.list(req.user!.id, query.page, query.limit ?? query.pageSize, query.cursor),
+  );
 });
 
 imageRoutes.get('/thumb/:id', async (req, res) => {
@@ -45,9 +49,13 @@ imageRoutes.get('/trash', (req, res) => {
     .object({
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(60),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(imageService.trashList(req.user!.id, query.page, query.pageSize));
+  res.json(
+    imageService.trashList(req.user!.id, query.page, query.limit ?? query.pageSize, query.cursor),
+  );
 });
 
 imageRoutes.post('/trash/restore', (req, res) => {

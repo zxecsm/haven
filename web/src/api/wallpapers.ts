@@ -15,6 +15,7 @@ export interface WallpaperPage {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 export const wallpapersApi = {
@@ -23,8 +24,9 @@ export const wallpapersApi = {
     type?: WallpaperType,
     page = 1,
     pageSize = 60,
+    cursor?: string,
   ): Promise<WallpaperPage> {
-    return get<WallpaperPage>('/wallpapers', { scope, type, page, pageSize });
+    return get<WallpaperPage>('/wallpapers', { scope, type, page, pageSize, cursor });
   },
 
   random(type?: WallpaperType): Promise<Wallpaper | null> {
@@ -91,8 +93,8 @@ export const wallpapersApi = {
     return post<{ removed: number }>('/wallpapers/batch/delete', { ids });
   },
 
-  trash(page = 1, pageSize = 60): Promise<WallpaperPage> {
-    return get<WallpaperPage>('/wallpapers/trash', { page, pageSize });
+  trash(page = 1, pageSize = 60, cursor?: string): Promise<WallpaperPage> {
+    return get<WallpaperPage>('/wallpapers/trash', { page, pageSize, cursor });
   },
 
   restore(ids: string[]): Promise<{ restored: number }> {

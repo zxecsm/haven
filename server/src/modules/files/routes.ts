@@ -30,6 +30,8 @@ const listQuery = z.object({
   path: z.string().max(1024).default('/'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(100),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  cursor: z.string().max(4096).optional(),
   sort: z.enum(['name', 'size', 'mtime', 'ctime']).default('name'),
   dir: z.enum(['asc', 'desc']).default('asc'),
   q: z.string().trim().max(200).default(''),
@@ -79,11 +81,12 @@ fileRoutes.get('/list', async (req, res) => {
   res.json(
     await filesService.list(req.user!.id, query.path, {
       page: query.page,
-      pageSize: query.pageSize,
+      pageSize: query.limit ?? query.pageSize,
       sort: query.sort,
       dir: query.dir,
       q: query.q,
       showHidden: query.showHidden === 1,
+      cursor: query.cursor,
     }),
   );
 });
@@ -344,9 +347,13 @@ fileRoutes.get('/trash', (req, res) => {
     .object({
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(50),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(filesService.listTrash(req.user!.id, query.page, query.pageSize));
+  res.json(
+    filesService.listTrash(req.user!.id, query.page, query.limit ?? query.pageSize, query.cursor),
+  );
 });
 
 fileRoutes.post('/trash/restore', async (req, res) => {

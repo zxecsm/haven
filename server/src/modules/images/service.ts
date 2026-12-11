@@ -1,7 +1,13 @@
 import { readFile } from 'node:fs/promises';
 
 import { getConfig } from '../../config/index.js';
-import { imageRepo, type ImageHostRow } from '../../db/repos/image.repo.js';
+import {
+  imageRepo,
+  type ImageHostRow,
+  type ImageListCursor,
+  type ImageTrashCursor,
+} from '../../db/repos/image.repo.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
@@ -57,16 +63,53 @@ function toPublic(row: ImageHostRow) {
   };
 }
 
+function readImageCursor(raw: string): ImageListCursor {
+  const values = decodeCursor(raw, 'images:list');
+  if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return { createdAt: values[0], id: values[1] };
+}
+
+function readImageTrashCursor(raw: string): ImageTrashCursor {
+  const values = decodeCursor(raw, 'images:trash');
+  if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return { deletedAt: values[0], id: values[1] };
+}
+
 export const imageService = {
-  list(userId: string, page = 1, pageSize = 60) {
+  list(userId: string, page = 1, pageSize = 60, rawCursor?: string) {
     const size = Math.min(IMAGE_LIMITS.pageSize, Math.max(1, Math.trunc(pageSize) || 60));
+
+    if (rawCursor) {
+      const cursor = readImageCursor(rawCursor);
+      const rows = imageRepo.listAfter(userId, cursor, size + 1);
+      const result = toCursorPage(rows, size, (row) =>
+        encodeCursor('images:list', [row.created_at, row.id]),
+      );
+      return {
+        items: result.items.map(toPublic),
+        total: imageRepo.countActive(userId),
+        page: 1,
+        pageSize: size,
+        nextCursor: result.nextCursor,
+      };
+    }
+
     const current = Math.max(1, Math.trunc(page) || 1);
     const result = imageRepo.listPage(userId, size, (current - 1) * size);
+    const last = result.items[result.items.length - 1];
     return {
       items: result.items.map(toPublic),
       total: result.total,
       page: current,
       pageSize: size,
+      nextCursor:
+        current * size < result.total && last
+          ? encodeCursor('images:list', [last.created_at, last.id])
+          : null,
     };
   },
 
@@ -168,15 +211,36 @@ export const imageService = {
     return { removed: unique.length };
   },
 
-  trashList(userId: string, page = 1, pageSize = 60) {
+  trashList(userId: string, page = 1, pageSize = 60, rawCursor?: string) {
     const size = Math.min(IMAGE_LIMITS.pageSize, Math.max(1, Math.trunc(pageSize) || 60));
+
+    if (rawCursor) {
+      const cursor = readImageTrashCursor(rawCursor);
+      const rows = imageRepo.listTrashAfter(userId, cursor, size + 1);
+      const result = toCursorPage(rows, size, (row) =>
+        encodeCursor('images:trash', [row.deleted_at, row.id]),
+      );
+      return {
+        items: result.items.map(toPublic),
+        total: imageRepo.countTrash(userId),
+        page: 1,
+        pageSize: size,
+        nextCursor: result.nextCursor,
+      };
+    }
+
     const current = Math.max(1, Math.trunc(page) || 1);
     const result = imageRepo.listTrashPage(userId, size, (current - 1) * size);
+    const last = result.items[result.items.length - 1];
     return {
       items: result.items.map(toPublic),
       total: result.total,
       page: current,
       pageSize: size,
+      nextCursor:
+        current * size < result.total && last
+          ? encodeCursor('images:trash', [last.deleted_at, last.id])
+          : null,
     };
   },
 

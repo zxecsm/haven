@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, type Dirent } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -24,6 +24,7 @@ import { appPath } from '../../config/paths.js';
 import { trashRepo } from '../../db/repos/trash.repo.js';
 import { fileDraftRepo, fileRevisionRepo } from '../../db/repos/file-extra.repo.js';
 import { mapLimit } from '../../utils/async.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import {
@@ -210,6 +211,7 @@ interface FileListOptions {
   dir: FileSortDir;
   q: string;
   showHidden: boolean;
+  cursor?: string;
 }
 
 interface CachedListing {
@@ -251,6 +253,44 @@ function compareEntries(a: FileEntry, b: FileEntry, sort: FileSortKey, dir: File
 
   if (result === 0) result = a.name.localeCompare(b.name, 'zh-CN');
   return result * sign;
+}
+
+/** 名称排序只需目录标记和名称，避免为了游标 stat 整页之外的文件 */
+function direntForCompare(dirent: Dirent): FileEntry {
+  return {
+    kind: dirent.isDirectory() ? 'dir' : 'file',
+    name: dirent.name,
+    size: 0,
+    ctime: 0,
+    mtime: 0,
+  } as FileEntry;
+}
+
+function readFileCursor(raw: string, scope: string): FileEntry {
+  const values = decodeCursor(raw, scope);
+  if (
+    !values ||
+    values.length !== 5 ||
+    (values[0] !== 'dir' && values[0] !== 'file') ||
+    typeof values[1] !== 'string' ||
+    typeof values[2] !== 'number' ||
+    typeof values[3] !== 'number' ||
+    typeof values[4] !== 'number'
+  ) {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+
+  return {
+    kind: values[0],
+    name: values[1],
+    size: values[2],
+    ctime: values[3],
+    mtime: values[4],
+  } as FileEntry;
+}
+
+function encodeFileCursor(scope: string, entry: FileEntry): string {
+  return encodeCursor(scope, [entry.kind, entry.name, entry.size, entry.ctime, entry.mtime]);
 }
 
 function visibleName(
@@ -538,6 +578,7 @@ export const filesService = {
     page: number;
     pageSize: number;
     rev: string;
+    nextCursor: string | null;
   }> {
     const pageSize = Math.min(200, Math.max(1, options.pageSize ?? 100));
     const requestedPage = Math.max(1, options.page ?? 1);
@@ -558,9 +599,13 @@ export const filesService = {
       return true;
     });
 
+    const cursorScope = `files:list:${parent.rel}:${sort}:${dir}:${q}:${showHidden ? 1 : 0}`;
+    const cursorEntry = options.cursor ? readFileCursor(options.cursor, cursorScope) : null;
+
     let total = visible.length;
     let page = requestedPage;
-    let entries: FileEntry[];
+    let entries: FileEntry[] = [];
+    let nextCursor: string | null = null;
 
     if (sort === 'name') {
       const sign = dir === 'asc' ? 1 : -1;
@@ -571,11 +616,21 @@ export const filesService = {
         return a.name.localeCompare(b.name, 'zh-CN') * sign;
       });
       total = ordered.length;
-      page = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
-      const start = (page - 1) * pageSize;
-      const pageDirents = ordered.slice(start, start + pageSize);
 
-      // 只 stat 当前页，避免上万个文件全部 lstat
+      let start = 0;
+      if (cursorEntry) {
+        const found = ordered.findIndex(
+          (dirent) => compareEntries(direntForCompare(dirent), cursorEntry, 'name', dir) > 0,
+        );
+        start = found < 0 ? ordered.length : found;
+        page = 1;
+      } else {
+        page = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
+        start = (page - 1) * pageSize;
+      }
+
+      const pageDirents = ordered.slice(start, start + pageSize + 1);
+      // 只 stat 当前页（多取一条判断是否还有下一页），避免上万个文件全部 lstat
       entries = (
         await mapLimit(pageDirents, 16, async (dirent) => {
           const item = await describeChild(userId, parent, dirent.name).catch(() => null);
@@ -583,6 +638,13 @@ export const filesService = {
           return toEntry(item, dirent.name);
         })
       ).filter((entry): entry is FileEntry => entry !== null);
+
+      entries = entries.slice(0, pageSize);
+      const last = entries[entries.length - 1];
+      nextCursor =
+        last && start + entries.length < ordered.length
+          ? encodeFileCursor(cursorScope, last)
+          : null;
     } else {
       // 按大小/时间排序需要完整元数据：构建目录索引并缓存
       pruneListCache();
@@ -614,9 +676,26 @@ export const filesService = {
       });
       filtered.sort((a, b) => compareEntries(a, b, sort, dir));
       total = filtered.length;
-      page = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
-      const start = (page - 1) * pageSize;
-      entries = filtered.slice(start, start + pageSize);
+
+      let start = 0;
+      if (cursorEntry) {
+        const found = filtered.findIndex(
+          (entry) => compareEntries(entry, cursorEntry, sort, dir) > 0,
+        );
+        start = found < 0 ? filtered.length : found;
+        page = 1;
+      } else {
+        page = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
+        start = (page - 1) * pageSize;
+      }
+
+      const slice = filtered.slice(start, start + pageSize + 1);
+      entries = slice.slice(0, pageSize);
+      const last = entries[entries.length - 1];
+      nextCursor =
+        last && start + entries.length < filtered.length
+          ? encodeFileCursor(cursorScope, last)
+          : null;
     }
 
     return {
@@ -627,6 +706,7 @@ export const filesService = {
       page,
       pageSize,
       rev,
+      nextCursor,
     };
   },
 
@@ -1039,11 +1119,41 @@ export const filesService = {
     return { removed };
   },
 
-  listTrash(userId: string, page = 1, pageSize = 50) {
+  listTrash(userId: string, page = 1, pageSize = 50, rawCursor?: string) {
     const size = Math.min(200, Math.max(1, pageSize));
     const total = trashRepo.countByUser(userId);
+
+    if (rawCursor) {
+      const values = decodeCursor(rawCursor, 'files:trash');
+      if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+        throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+      }
+      const rows = trashRepo.listAfter(userId, size + 1, {
+        deletedAt: values[0],
+        id: values[1],
+      });
+      const result = toCursorPage(rows, size, (row) =>
+        encodeCursor('files:trash', [row.deleted_at, row.id]),
+      );
+      return {
+        items: result.items.map((row) => ({
+          id: row.id,
+          name: row.name,
+          originalPath: row.original_path,
+          kind: row.kind,
+          size: row.size,
+          deletedAt: row.deleted_at,
+        })),
+        total,
+        page: 1,
+        pageSize: size,
+        nextCursor: result.nextCursor,
+      };
+    }
+
     const current = Math.min(Math.max(1, page), Math.max(1, Math.ceil(total / size)));
     const rows = trashRepo.listPage(userId, size, (current - 1) * size);
+    const last = rows[rows.length - 1];
     return {
       items: rows.map((row) => ({
         id: row.id,
@@ -1056,6 +1166,10 @@ export const filesService = {
       total,
       page: current,
       pageSize: size,
+      nextCursor:
+        current * size < total && last
+          ? encodeCursor('files:trash', [last.deleted_at, last.id])
+          : null,
     };
   },
 

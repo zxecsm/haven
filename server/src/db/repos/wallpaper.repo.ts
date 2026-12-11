@@ -17,6 +17,7 @@ export interface WallpaperRow {
   visibility: WallpaperVisibility;
   created_at: number;
   updated_at: number;
+  deleted_at: number | null;
   owner_name?: string;
   owner_username?: string;
   favorite?: number;
@@ -38,6 +39,22 @@ const WALLPAPER_SELECT = `
   FROM wallpaper w
   JOIN user u ON u.id = w.user_id
 `;
+
+export interface WallpaperListCursor {
+  favorite: number;
+  createdAt: number;
+  id: string;
+}
+
+export interface WallpaperTrashCursor {
+  deletedAt: number;
+  id: string;
+}
+
+const FAVORITE_EXPR = `(CASE WHEN EXISTS(
+  SELECT 1 FROM wallpaper_favorite wf
+  WHERE wf.wallpaper_id = w.id AND wf.user_id = ?
+) THEN 1 ELSE 0 END)`;
 
 export const wallpaperRepo = {
   listPage(
@@ -82,6 +99,77 @@ export const wallpaperRepo = {
       )?.total ?? 0;
 
     return { items, total };
+  },
+
+  listAfter(
+    viewerId: string,
+    scope: WallpaperScope,
+    type: WallpaperType | undefined,
+    limit: number,
+    cursor: WallpaperListCursor,
+  ): WallpaperRow[] {
+    const where: string[] = ['w.deleted_at IS NULL'];
+    const params: unknown[] = [];
+
+    if (scope === 'mine') {
+      where.push('w.user_id = ?');
+      params.push(viewerId);
+    } else if (scope === 'public') {
+      where.push("w.visibility = 'public'");
+    } else if (scope === 'favorites') {
+      where.push(
+        'EXISTS(SELECT 1 FROM wallpaper_favorite mine WHERE mine.wallpaper_id = w.id AND mine.user_id = ?)',
+      );
+      params.push(viewerId);
+      where.push("(w.visibility = 'public' OR w.user_id = ?)");
+      params.push(viewerId);
+    }
+
+    if (type) {
+      where.push('w.type = ?');
+      params.push(type);
+    }
+
+    // 收藏排序会随用户操作变化，keyset 只保证同一时刻的快照顺序；前端按 id 去重
+    where.push(`((${FAVORITE_EXPR}), w.created_at, w.id) < (?, ?, ?)`);
+    params.push(viewerId, cursor.favorite, cursor.createdAt, cursor.id);
+
+    return stmt<unknown[], WallpaperRow>(
+      `${WALLPAPER_SELECT}
+       WHERE ${where.join(' AND ')}
+       ORDER BY favorite DESC, w.created_at DESC, w.id DESC
+       LIMIT ?`,
+    ).all(viewerId, ...params, limit);
+  },
+
+  count(viewerId: string, scope: WallpaperScope, type: WallpaperType | undefined): number {
+    const where: string[] = ['w.deleted_at IS NULL'];
+    const params: unknown[] = [];
+
+    if (scope === 'mine') {
+      where.push('w.user_id = ?');
+      params.push(viewerId);
+    } else if (scope === 'public') {
+      where.push("w.visibility = 'public'");
+    } else if (scope === 'favorites') {
+      where.push(
+        'EXISTS(SELECT 1 FROM wallpaper_favorite mine WHERE mine.wallpaper_id = w.id AND mine.user_id = ?)',
+      );
+      params.push(viewerId);
+      where.push("(w.visibility = 'public' OR w.user_id = ?)");
+      params.push(viewerId);
+    }
+
+    if (type) {
+      where.push('w.type = ?');
+      params.push(type);
+    }
+
+    return (
+      stmt<unknown[], { total: number }>(
+        `SELECT COUNT(*) AS total FROM wallpaper w WHERE ${where.join(' AND ')}`,
+      ).get(...params)?.total ?? 0
+    );
   },
 
   countByOwner(userId: string): number {
@@ -274,6 +362,24 @@ export const wallpaperRepo = {
         'SELECT COUNT(*) AS total FROM wallpaper WHERE user_id = ? AND deleted_at IS NOT NULL',
       ).get(userId)?.total ?? 0;
     return { items, total };
+  },
+
+  listTrashAfter(userId: string, limit: number, cursor: WallpaperTrashCursor): WallpaperRow[] {
+    return stmt<[string, number, number, string, number], WallpaperRow>(
+      `SELECT * FROM wallpaper
+       WHERE user_id = ? AND deleted_at IS NOT NULL
+         AND (deleted_at < ? OR (deleted_at = ? AND id < ?))
+       ORDER BY deleted_at DESC, id DESC
+       LIMIT ?`,
+    ).all(userId, cursor.deletedAt, cursor.deletedAt, cursor.id, limit);
+  },
+
+  countTrash(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        'SELECT COUNT(*) AS total FROM wallpaper WHERE user_id = ? AND deleted_at IS NOT NULL',
+      ).get(userId)?.total ?? 0
+    );
   },
 
   emptyTrash(userId: string): WallpaperRow[] {

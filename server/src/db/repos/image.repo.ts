@@ -13,6 +13,16 @@ export interface ImageHostRow {
   deleted_at: number | null;
 }
 
+export interface ImageListCursor {
+  createdAt: number;
+  id: string;
+}
+
+export interface ImageTrashCursor {
+  deletedAt: number;
+  id: string;
+}
+
 export const imageRepo = {
   listPage(
     userId: string,
@@ -32,6 +42,16 @@ export const imageRepo = {
     return { items, total };
   },
 
+  listAfter(userId: string, cursor: ImageListCursor, limit: number): ImageHostRow[] {
+    return stmt<[string, number, number, string, number], ImageHostRow>(
+      `SELECT * FROM image_host
+       WHERE user_id = ? AND deleted_at IS NULL
+         AND (created_at < ? OR (created_at = ? AND id < ?))
+       ORDER BY created_at DESC, id DESC
+       LIMIT ?`,
+    ).all(userId, cursor.createdAt, cursor.createdAt, cursor.id, limit);
+  },
+
   listTrashPage(
     userId: string,
     limit: number,
@@ -48,6 +68,32 @@ export const imageRepo = {
         'SELECT COUNT(*) AS total FROM image_host WHERE user_id = ? AND deleted_at IS NOT NULL',
       ).get(userId)?.total ?? 0;
     return { items, total };
+  },
+
+  listTrashAfter(userId: string, cursor: ImageTrashCursor, limit: number): ImageHostRow[] {
+    return stmt<[string, number, number, string, number], ImageHostRow>(
+      `SELECT * FROM image_host
+       WHERE user_id = ? AND deleted_at IS NOT NULL
+         AND (deleted_at < ? OR (deleted_at = ? AND id < ?))
+       ORDER BY deleted_at DESC, id DESC
+       LIMIT ?`,
+    ).all(userId, cursor.deletedAt, cursor.deletedAt, cursor.id, limit);
+  },
+
+  countActive(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        'SELECT COUNT(*) AS total FROM image_host WHERE user_id = ? AND deleted_at IS NULL',
+      ).get(userId)?.total ?? 0
+    );
+  },
+
+  countTrash(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        'SELECT COUNT(*) AS total FROM image_host WHERE user_id = ? AND deleted_at IS NOT NULL',
+      ).get(userId)?.total ?? 0
+    );
   },
 
   /** 配额统计包含回收站，防止通过回收站绕过数量上限 */

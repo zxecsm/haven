@@ -27,7 +27,6 @@ import { wallpapersApi, type WallpaperScope } from '@/api/wallpapers';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import Pager from '@/components/Pager.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -37,13 +36,17 @@ import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
+import VirtualList from '@/components/VirtualList.vue';
 import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
+import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useSettingsStore } from '@/stores/settings';
 import { useWallpaperStore, type WallpaperHistoryEntry } from '@/stores/wallpaper';
 import type { Wallpaper, WallpaperVisibility } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { useUploadStore } from '@/uploads/queue';
 
 type WallpaperType = 'desktop' | 'mobile';
@@ -53,16 +56,30 @@ const realtime = useRealtimeStore();
 const message = useMessage();
 const dialog = useSafeDialog();
 const wallpaperStore = useWallpaperStore();
+const settings = useSettingsStore();
 const uploads = useUploadStore();
 let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+const PAGE_SIZE = 60;
+const TRASH_PAGE_SIZE = 50;
+const BATCH_LIMIT = 200;
 
 const items = ref<Wallpaper[]>([]);
 const type = useStorage<WallpaperType>('haven:wallpapers:type', 'desktop');
 const scope = useStorage<WallpaperScope | 'history'>('haven:wallpapers:scope', 'mine');
-const page = ref(1);
-const pageSize = useStorage<number>('haven:wallpapers:pageSize', 60);
 const total = ref(0);
+const loading = ref(false);
+const loadingMore = ref(false);
+const listError = ref('');
+const nextCursor = ref<string | null>(null);
+const contentHostRef = ref<HTMLElement>();
 const contentRef = ref<HTMLElement>();
+const gridRef = ref<{
+  capturePosition: () => VirtualListAnchor;
+  restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
+  scrollToTop: () => void;
+} | null>(null);
+const { width: contentWidth } = useElementSize(contentHostRef);
 const selectedIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
 const selecting = ref(false);
@@ -72,13 +89,14 @@ const trashItems = ref<TrashItem[]>([]);
 const trashTotal = ref(0);
 const trashHasMore = ref(false);
 const trashLoadingMore = ref(false);
+const trashNextCursor = ref<string | null>(null);
 const trashDialogRef = ref<{
   capturePosition: () => TrashScrollPosition;
   restorePosition: (position: TrashScrollPosition) => Promise<void>;
 } | null>(null);
-const TRASH_PAGE_SIZE = 50;
-let trashPages = 0;
 let trashLoadSeq = 0;
+let loadSeq = 0;
+let suppressRealtimeUntil = 0;
 const previewOpen = ref(false);
 const previewStart = ref(0);
 const loadedCovers = ref<Record<string, boolean>>({});
@@ -86,6 +104,38 @@ const uploadVisibility = useStorage<WallpaperVisibility>(
   'haven:wallpapers:uploadVisibility',
   'private',
 );
+
+/** 壁纸网格按 12rem 最小宽度分列，虚拟列表按行渲染 */
+const gridGap = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+const gridMinWidth = computed(() => Math.round(12 * BASE_FONT_SIZE * settings.scale));
+const gridColumns = computed(() => {
+  const available = contentWidth.value;
+  if (available <= 0) return 1;
+  return Math.max(
+    1,
+    Math.floor((available + gridGap.value) / (gridMinWidth.value + gridGap.value)),
+  );
+});
+const gridRowSize = computed(() => {
+  const columns = gridColumns.value;
+  const cell =
+    (Math.max(1, contentWidth.value) - gridGap.value * Math.max(0, columns - 1)) /
+    Math.max(1, columns);
+  const thumb = (cell * 10) / 16;
+  return Math.round(thumb + 4.5 * BASE_FONT_SIZE * settings.scale + gridGap.value);
+});
+const gridResetKey = computed(
+  () => `${gridColumns.value}:${Math.round(contentWidth.value / 40)}:${settings.scale}`,
+);
+const gridRows = computed(() => {
+  const columns = gridColumns.value;
+  const rows: Array<{ key: string; items: Wallpaper[] }> = [];
+  for (let index = 0; index < items.value.length; index += columns) {
+    const rowItems = items.value.slice(index, index + columns);
+    rows.push({ key: rowItems.map((item) => item.id).join('|'), items: rowItems });
+  }
+  return rows;
+});
 const historyEntries = computed(() => {
   const id = auth.user?.id;
   return id ? wallpaperStore.recent(id) : [];
@@ -188,7 +238,6 @@ async function confirmHistoryRemove(): Promise<void> {
     historyRemoving.value = false;
   }
 }
-const loading = ref(false);
 const uploadBusy = ref(false);
 const fileInput = ref<HTMLInputElement>();
 
@@ -246,7 +295,6 @@ const emptyText = computed(() => {
   return `还没有自己的${typeLabel.value}壁纸`;
 });
 
-const BATCH_LIMIT = 200;
 const initialLoading = computed(() => loading.value && items.value.length === 0);
 const refreshing = computed(() => loading.value && items.value.length > 0);
 const selectedCount = computed(() => selectedIds.value.size);
@@ -314,9 +362,10 @@ async function setWallpaperVisibility(
   visibility: WallpaperVisibility,
 ): Promise<void> {
   try {
-    await wallpapersApi.update(item.id, { visibility });
+    const updated = await wallpapersApi.update(item.id, { visibility });
+    markSelfWrite();
+    item.visibility = updated.visibility;
     message.success(visibility === 'public' ? '已设为公开' : '已设为私密');
-    await load();
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -423,9 +472,15 @@ function openPreview(item: Wallpaper): void {
   previewOpen.value = true;
 }
 
-async function scrollContentTop(): Promise<void> {
-  await nextTick();
-  contentRef.value?.scrollTo({ top: 0 });
+function scrollContentTop(): void {
+  gridRef.value?.scrollToTop();
+}
+
+function listPage(cursor: string | null): Promise<Awaited<ReturnType<typeof wallpapersApi.list>>> {
+  if (scope.value === 'history') {
+    return Promise.resolve({ items: [], total: 0, page: 1, pageSize: PAGE_SIZE, nextCursor: null });
+  }
+  return wallpapersApi.list(scope.value, type.value, 1, PAGE_SIZE, cursor ?? undefined);
 }
 
 async function load(): Promise<void> {
@@ -434,38 +489,102 @@ async function load(): Promise<void> {
     return;
   }
   if (scope.value === 'all' && !isSuperadmin.value) scope.value = 'mine';
+
+  const seq = ++loadSeq;
   loading.value = true;
+  listError.value = '';
   try {
-    const result = await wallpapersApi.list(scope.value, type.value, page.value, pageSize.value);
+    const result = await listPage(null);
+    if (seq !== loadSeq) return;
     items.value = result.items;
     total.value = result.total;
-    if (result.items.length === 0 && result.total > 0 && page.value > 1) {
-      const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
-      if (lastPage !== page.value) {
-        page.value = lastPage;
-        await load();
-        return;
-      }
-    }
+    nextCursor.value = result.nextCursor;
     clearSelection();
+    await nextTick();
+    scrollContentTop();
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === loadSeq) {
+      listError.value = (error as Error).message;
+      message.error((error as Error).message);
+    }
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
-function changePage(next: number): void {
-  if (next === page.value) return;
-  page.value = next;
-  void load().then(scrollContentTop);
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value;
+  if (!cursor || loading.value || loadingMore.value) return;
+
+  const seq = loadSeq;
+  loadingMore.value = true;
+  listError.value = '';
+  try {
+    const result = await listPage(cursor);
+    if (seq !== loadSeq) return;
+    const known = new Set(items.value.map((item) => item.id));
+    items.value = [...items.value, ...result.items.filter((item) => !known.has(item.id))];
+    total.value = result.total;
+    nextCursor.value = result.nextCursor;
+  } catch (error) {
+    if (seq === loadSeq) listError.value = (error as Error).message;
+  } finally {
+    if (seq === loadSeq) loadingMore.value = false;
+  }
 }
 
-function changePageSize(size: number): void {
-  if (size === pageSize.value) return;
-  pageSize.value = size;
-  page.value = 1;
-  void load().then(scrollContentTop);
+/** 刷新到当前已加载深度，并按可见项锚点还原滚动位置 */
+async function reloadLoaded(): Promise<void> {
+  if (scope.value === 'history') return;
+  const depth = Math.max(PAGE_SIZE, items.value.length);
+  const anchor = gridRef.value?.capturePosition() ?? null;
+  const seq = ++loadSeq;
+  loading.value = true;
+  listError.value = '';
+  try {
+    const collected: Wallpaper[] = [];
+    let cursor: string | null = null;
+    let latestTotal = total.value;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 20; page += 1) {
+      const result = await listPage(cursor);
+      if (seq !== loadSeq) return;
+      latestTotal = result.total;
+      collected.push(...result.items);
+      latestCursor = result.nextCursor;
+      if (collected.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    items.value = collected;
+    total.value = latestTotal;
+    nextCursor.value = latestCursor;
+    if (anchor) {
+      await nextTick();
+      await gridRef.value?.restorePosition(anchor);
+    }
+  } catch (error) {
+    if (seq === loadSeq) {
+      listError.value = (error as Error).message;
+      message.error((error as Error).message);
+    }
+  } finally {
+    if (seq === loadSeq) loading.value = false;
+  }
+}
+
+function markSelfWrite(): void {
+  suppressRealtimeUntil = Date.now() + 1200;
+}
+
+function removeLocal(ids: string[]): void {
+  const removed = new Set(ids);
+  const before = items.value.length;
+  items.value = items.value.filter((item) => !removed.has(item.id));
+  total.value = Math.max(0, total.value - (before - items.value.length));
+  selectedIds.value = new Set([...selectedIds.value].filter((id) => !removed.has(id)));
+  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
 }
 
 function mapTrashItem(item: Wallpaper): TrashItem {
@@ -477,35 +596,22 @@ function mapTrashItem(item: Wallpaper): TrashItem {
   };
 }
 
-/** 从第 1 页开始连续拉取，直到达到 target 条或没有更多 */
-async function fetchTrashPages(
-  target: number,
-): Promise<{ rows: TrashItem[]; total: number; pages: number }> {
-  const rows: TrashItem[] = [];
-  let total = 0;
-  let pages = 0;
-
-  for (let page = 1; page <= 20; page += 1) {
-    const result = await wallpapersApi.trash(page, TRASH_PAGE_SIZE);
-    total = result.total;
-    pages = page;
-    for (const item of result.items) rows.push(mapTrashItem(item));
-    if (rows.length >= target || result.items.length === 0 || rows.length >= total) break;
-  }
-
-  return { rows, total, pages };
+function trashPage(
+  cursor: string | null,
+): Promise<Awaited<ReturnType<typeof wallpapersApi.trash>>> {
+  return wallpapersApi.trash(1, TRASH_PAGE_SIZE, cursor ?? undefined);
 }
 
 async function loadTrash(): Promise<void> {
   const seq = ++trashLoadSeq;
   trashLoading.value = true;
   try {
-    const result = await fetchTrashPages(TRASH_PAGE_SIZE);
+    const result = await trashPage(null);
     if (seq !== trashLoadSeq) return;
-    trashItems.value = result.rows;
+    trashItems.value = result.items.map(mapTrashItem);
     trashTotal.value = result.total;
-    trashPages = result.pages;
-    trashHasMore.value = result.rows.length < result.total;
+    trashNextCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
@@ -514,27 +620,27 @@ async function loadTrash(): Promise<void> {
 }
 
 async function loadMoreTrash(): Promise<void> {
-  if (trashLoading.value || trashLoadingMore.value || !trashHasMore.value) return;
+  const cursor = trashNextCursor.value;
+  if (trashLoading.value || trashLoadingMore.value || !cursor) return;
 
   const seq = trashLoadSeq;
   trashLoadingMore.value = true;
   try {
-    const next = trashPages + 1;
-    const result = await wallpapersApi.trash(next, TRASH_PAGE_SIZE);
+    const result = await trashPage(cursor);
     if (seq !== trashLoadSeq) return;
 
-    trashPages = next;
     const known = new Set(trashItems.value.map((item) => item.id));
     trashItems.value = [
       ...trashItems.value,
       ...result.items.map(mapTrashItem).filter((item) => !known.has(item.id)),
     ];
     trashTotal.value = result.total;
-    trashHasMore.value = trashItems.value.length < result.total;
+    trashNextCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
-    trashLoadingMore.value = false;
+    if (seq === trashLoadSeq) trashLoadingMore.value = false;
   }
 }
 
@@ -543,16 +649,29 @@ async function reloadTrashPreservingScroll(): Promise<void> {
   const position = trashDialogRef.value?.capturePosition() ?? null;
   const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
   const seq = ++trashLoadSeq;
-
   trashLoadingMore.value = false;
   trashLoading.value = true;
+
   try {
-    const result = await fetchTrashPages(depth);
-    if (seq !== trashLoadSeq) return;
-    trashItems.value = result.rows;
-    trashTotal.value = result.total;
-    trashPages = result.pages;
-    trashHasMore.value = result.rows.length < result.total;
+    const rows: TrashItem[] = [];
+    let cursor: string | null = null;
+    let latestTotal = trashTotal.value;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 20; page += 1) {
+      const result = await trashPage(cursor);
+      if (seq !== trashLoadSeq) return;
+      latestTotal = result.total;
+      rows.push(...result.items.map(mapTrashItem));
+      latestCursor = result.nextCursor;
+      if (rows.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    trashItems.value = rows;
+    trashTotal.value = latestTotal;
+    trashNextCursor.value = latestCursor;
+    trashHasMore.value = Boolean(latestCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
@@ -564,7 +683,7 @@ async function reloadTrashPreservingScroll(): Promise<void> {
 
 function openTrash(): void {
   trashOpen.value = true;
-  trashPages = 0;
+  trashNextCursor.value = null;
   trashHasMore.value = false;
   void loadTrash();
 }
@@ -572,8 +691,9 @@ function openTrash(): void {
 async function restoreTrash(ids: string[]): Promise<void> {
   try {
     const result = await wallpapersApi.restore(ids);
+    markSelfWrite();
     message.success(`已恢复 ${result.restored} 张壁纸`);
-    await Promise.all([load(), reloadTrashPreservingScroll()]);
+    await Promise.all([reloadLoaded(), reloadTrashPreservingScroll()]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -582,8 +702,9 @@ async function restoreTrash(ids: string[]): Promise<void> {
 async function purgeTrash(ids: string[]): Promise<void> {
   try {
     const result = await wallpapersApi.purge(ids);
+    markSelfWrite();
     message.success(`已彻底删除 ${result.purged} 张壁纸`);
-    await Promise.all([load(), reloadTrashPreservingScroll()]);
+    await reloadTrashPreservingScroll();
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -592,8 +713,12 @@ async function purgeTrash(ids: string[]): Promise<void> {
 async function emptyTrash(): Promise<void> {
   try {
     const result = await wallpapersApi.emptyTrash();
+    markSelfWrite();
     message.success(`已清空回收站，共 ${result.purged} 张壁纸`);
-    await Promise.all([load(), loadTrash()]);
+    trashItems.value = [];
+    trashTotal.value = 0;
+    trashNextCursor.value = null;
+    trashHasMore.value = false;
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -601,20 +726,21 @@ async function emptyTrash(): Promise<void> {
 
 onMounted(load);
 watch([scope, type], () => {
-  page.value = 1;
-  void load().then(scrollContentTop);
+  void load();
 });
 watch(
   () => realtime.lastEvent,
   (event) => {
-    if (event?.topic === 'wallpapers' && (event.data as { type?: string })?.type === 'library') {
-      // 批量导入可能连续触发多次 library，合并成一次列表刷新
-      if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
-      libraryReloadTimer = setTimeout(() => {
-        libraryReloadTimer = null;
-        void load();
-      }, 400);
+    if (event?.topic !== 'wallpapers' || (event.data as { type?: string })?.type !== 'library') {
+      return;
     }
+    if (Date.now() < suppressRealtimeUntil) return;
+    // 批量导入可能连续触发多次 library，合并成一次列表刷新
+    if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+    libraryReloadTimer = setTimeout(() => {
+      libraryReloadTimer = null;
+      void reloadLoaded();
+    }, 400);
   },
 );
 onBeforeUnmount(() => {
@@ -623,6 +749,22 @@ onBeforeUnmount(() => {
 watch(isSuperadmin, (admin) => {
   if (!admin && scope.value === 'all') scope.value = 'mine';
 });
+
+/** 上传成功后直接插入列表顶部，不重新拉整页，避免滚动位置被拉回顶部 */
+function insertUploadedWallpaper(result: Wallpaper & { duplicate?: boolean }): void {
+  markSelfWrite();
+  if (result.duplicate) return;
+  if (result.type !== type.value) return;
+  if (scope.value !== 'mine' && scope.value !== 'all') return;
+  if (items.value.some((item) => item.id === result.id)) return;
+
+  const anchor = gridRef.value?.capturePosition() ?? null;
+  items.value = [result, ...items.value];
+  total.value += 1;
+  if (anchor) {
+    void nextTick().then(() => gridRef.value?.restorePosition(anchor));
+  }
+}
 
 async function upload(files: File[]): Promise<void> {
   if (!files.length) return;
@@ -638,8 +780,8 @@ async function upload(files: File[]): Promise<void> {
           title: file.name.replace(/\.[^.]+$/, ''),
           visibility: uploadVisibility.value,
         },
-        onSuccess: () => {
-          void load();
+        onSuccess: (result) => {
+          insertUploadedWallpaper(result as Wallpaper & { duplicate?: boolean });
         },
       }),
     );
@@ -707,7 +849,7 @@ function apply(item: Wallpaper): void {
       try {
         const result = await wallpapersApi.copy(item.id);
         await applyWallpaper(result.wallpaper);
-        await load();
+        await reloadLoaded();
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -721,12 +863,13 @@ function apply(item: Wallpaper): void {
 async function toggleFavorite(item: Wallpaper): Promise<void> {
   try {
     const result = await wallpapersApi.favorite(item.id, !item.favorite);
+    markSelfWrite();
     if (result.copied) {
       message.success('已收藏并添加到你的壁纸库');
     } else {
       message.success(result.wallpaper.favorite ? '已收藏' : '已取消收藏');
     }
-    await load();
+    await reloadLoaded();
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -759,8 +902,9 @@ function remove(item: Wallpaper): void {
     onPositiveClick: async () => {
       try {
         await wallpapersApi.remove(item.id);
+        markSelfWrite();
         if (userId.value) wallpaperStore.clearItem(userId.value, item.id);
-        await load();
+        removeLocal([item.id]);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -778,12 +922,16 @@ async function batchVisibility(value: string | number): Promise<void> {
   const visibility = value === 'public' ? 'public' : 'private';
   try {
     const result = await wallpapersApi.batchVisibility(ids, visibility);
+    markSelfWrite();
     message.success(
       `已将 ${result.updated} 张壁纸设为${visibility === 'public' ? '公开' : '私密'}${
         result.skipped > 0 ? `，跳过 ${result.skipped} 张` : ''
       }`,
     );
-    await load();
+    const changed = new Set(ids);
+    items.value = items.value.map((item) =>
+      changed.has(item.id) ? { ...item, visibility } : item,
+    );
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -796,6 +944,7 @@ async function batchFavorite(favorite: boolean): Promise<void> {
   batchFavoriteBusy.value = true;
   try {
     const result = await wallpapersApi.batchFavorite(ids, favorite);
+    markSelfWrite();
     message.success(
       favorite
         ? result.copied > 0
@@ -803,7 +952,7 @@ async function batchFavorite(favorite: boolean): Promise<void> {
           : `已收藏 ${result.updated} 张`
         : `已取消收藏 ${result.updated} 张`,
     );
-    await load();
+    await reloadLoaded();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -826,11 +975,12 @@ function batchDelete(): void {
     onPositiveClick: async () => {
       try {
         const result = await wallpapersApi.batchRemove(ids);
+        markSelfWrite();
         if (userId.value) {
           for (const id of ids) wallpaperStore.clearItem(userId.value, id);
         }
         message.success(`已删除 ${result.removed} 张壁纸`);
-        await load();
+        removeLocal(ids);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -859,14 +1009,20 @@ async function saveEdit(): Promise<void> {
 
   savingEdit.value = true;
   try {
-    await wallpapersApi.update(item.id, {
+    const updated = await wallpapersApi.update(item.id, {
       title,
       type: editType.value,
       visibility: editVisibility.value,
     });
+    markSelfWrite();
     closeWallpaperNow();
     if (userId.value) await wallpaperStore.load(userId.value);
-    await load();
+    if (updated.type !== type.value) {
+      removeLocal([item.id]);
+    } else {
+      const index = items.value.findIndex((entry) => entry.id === item.id);
+      if (index >= 0) items.value.splice(index, 1, updated);
+    }
     message.success('壁纸信息已更新');
   } catch (error) {
     message.error((error as Error).message);
@@ -1056,100 +1212,128 @@ function onCoverLoad(id: string): void {
       </NButton>
     </SelectionBar>
 
-    <div v-if="scope !== 'history'" ref="contentRef" class="content">
+    <div v-if="scope !== 'history'" ref="contentHostRef" class="content">
       <ListSkeleton v-if="initialLoading" variant="grid" :count="8" />
 
-      <div v-else-if="items.length === 0" class="empty">
-        <CatEmpty :text="emptyText" hint="猫还没找到喜欢的壁纸">
-          <NButton v-if="scope === 'mine'" size="small" type="primary" @click="fileInput?.click()">
-            上传第一张
-          </NButton>
-        </CatEmpty>
-      </div>
-
-      <div v-else class="grid">
-        <figure
-          v-for="item in items"
-          :key="item.id"
-          class="card"
-          :class="{
-            applied: appliedId === item.id,
-            mobile: item.type === 'mobile',
-            selected: selectedIds.has(item.id),
-          }"
-          @click="onCardClick(item, $event)"
-        >
-          <SelectionCheck
-            v-if="selecting"
-            class="pick"
-            :checked="selectedIds.has(item.id)"
-            :label="`选择壁纸 ${item.title}`"
-            @pick="onPick(item, $event)"
-          />
-          <img
-            v-image-fallback="item.url"
-            :src="item.thumbUrl || item.url"
-            :alt="item.title"
-            :class="{ loaded: loadedCovers[item.id] }"
-            loading="lazy"
-            decoding="async"
-            @load="onCoverLoad(item.id)"
-          />
-          <span v-if="item.visibility === 'private'" class="visibility-badge">
-            <IconLock />
-            私密
-          </span>
-          <figcaption>
-            <span class="title" :title="item.title">{{ item.title }}</span>
-            <span class="meta">
-              {{ sizeText(item) }}
-              <template v-if="!isOwn(item)"> · {{ item.ownerName || '未知用户' }}</template>
-              <template v-if="item.favoriteCount > 0"> · ♥ {{ item.favoriteCount }}</template>
-            </span>
-          </figcaption>
-          <div class="card-actions" @click.stop>
-            <NButton
-              quaternary
-              size="tiny"
-              class="act h-icon-btn"
-              :class="{ 'is-active': appliedId === item.id }"
-              title="应用壁纸"
-              aria-label="应用壁纸"
-              :loading="applyingId === item.id"
-              :disabled="Boolean(applyingId)"
-              @click="apply(item)"
+      <VirtualList
+        v-else
+        ref="gridRef"
+        class="wallpaper-grid"
+        :items="gridRows"
+        :item-size="gridRowSize"
+        item-resizable
+        key-field="key"
+        :reset-key="gridResetKey"
+        :has-more="Boolean(nextCursor)"
+        :loading-more="loadingMore"
+        :load-error="listError"
+        :padding-bottom="gridGap"
+        @load-more="loadMore"
+      >
+        <template #default="{ item: row }">
+          <div
+            class="grid"
+            :style="{
+              gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
+              columnGap: `${gridGap}px`,
+              rowGap: '0px',
+              paddingBottom: `${gridGap}px`,
+            }"
+          >
+            <figure
+              v-for="item in row.items"
+              :key="item.id"
+              class="card"
+              :class="{
+                applied: appliedId === item.id,
+                mobile: item.type === 'mobile',
+                selected: selectedIds.has(item.id),
+              }"
+              @click="onCardClick(item, $event)"
             >
-              <template #icon>
-                <IconCheck v-if="appliedId === item.id" />
-                <IconImage v-else />
-              </template>
-            </NButton>
-            <NDropdown
-              trigger="click"
-              size="small"
-              placement="bottom-end"
-              :options="wallpaperMenuOptions(item)"
-              @select="(key) => onWallpaperMenu(item, key)"
-            >
-              <NButton quaternary size="tiny" class="act h-icon-btn" title="更多" aria-label="更多">
-                <template #icon><IconMoreHorizontal /></template>
-              </NButton>
-            </NDropdown>
+              <SelectionCheck
+                v-if="selecting"
+                class="pick"
+                :checked="selectedIds.has(item.id)"
+                :label="`选择壁纸 ${item.title}`"
+                @pick="onPick(item, $event)"
+              />
+              <img
+                v-image-fallback="item.url"
+                :src="item.thumbUrl || item.url"
+                :alt="item.title"
+                :class="{ loaded: loadedCovers[item.id] }"
+                loading="lazy"
+                decoding="async"
+                @load="onCoverLoad(item.id)"
+              />
+              <span v-if="item.visibility === 'private'" class="visibility-badge">
+                <IconLock />
+                私密
+              </span>
+              <figcaption>
+                <span class="title" :title="item.title">{{ item.title }}</span>
+                <span class="meta">
+                  {{ sizeText(item) }}
+                  <template v-if="!isOwn(item)"> · {{ item.ownerName || '未知用户' }}</template>
+                  <template v-if="item.favoriteCount > 0"> · ♥ {{ item.favoriteCount }}</template>
+                </span>
+              </figcaption>
+              <div class="card-actions" @click.stop>
+                <NButton
+                  quaternary
+                  size="tiny"
+                  class="act h-icon-btn"
+                  :class="{ 'is-active': appliedId === item.id }"
+                  title="应用壁纸"
+                  aria-label="应用壁纸"
+                  :loading="applyingId === item.id"
+                  :disabled="Boolean(applyingId)"
+                  @click="apply(item)"
+                >
+                  <template #icon>
+                    <IconCheck v-if="appliedId === item.id" />
+                    <IconImage v-else />
+                  </template>
+                </NButton>
+                <NDropdown
+                  trigger="click"
+                  size="small"
+                  placement="bottom-end"
+                  :options="wallpaperMenuOptions(item)"
+                  @select="(key) => onWallpaperMenu(item, key)"
+                >
+                  <NButton
+                    quaternary
+                    size="tiny"
+                    class="act h-icon-btn"
+                    title="更多"
+                    aria-label="更多"
+                  >
+                    <template #icon><IconMoreHorizontal /></template>
+                  </NButton>
+                </NDropdown>
+              </div>
+              <span v-if="appliedId === item.id" class="badge">当前壁纸</span>
+            </figure>
           </div>
-          <span v-if="appliedId === item.id" class="badge">当前壁纸</span>
-        </figure>
-      </div>
+        </template>
 
-      <Pager
-        v-if="!loading && total > 0"
-        :page="page"
-        :page-size="pageSize"
-        :total="total"
-        :sizes="[60, 120, 200]"
-        unit="张"
-        @update:page="changePage"
-        @update:page-size="changePageSize"
-      />
+        <template #empty>
+          <div class="empty">
+            <CatEmpty :text="emptyText" hint="猫还没找到喜欢的壁纸">
+              <NButton
+                v-if="scope === 'mine'"
+                size="small"
+                type="primary"
+                @click="fileInput?.click()"
+              >
+                上传第一张
+              </NButton>
+            </CatEmpty>
+          </div>
+        </template>
+      </VirtualList>
     </div>
 
     <footer class="status-foot">
@@ -1287,6 +1471,7 @@ function onCoverLoad(id: string): void {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+  overflow-y: auto;
 }
 
 .history-head {
@@ -1491,10 +1676,17 @@ function onCoverLoad(id: string): void {
 }
 
 .content {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0.75rem;
-  overflow-y: auto;
+  overflow: hidden;
+}
+
+.wallpaper-grid {
+  flex: 1;
+  min-height: 0;
 }
 
 .status-foot {
@@ -1541,11 +1733,13 @@ function onCoverLoad(id: string): void {
 
 .empty {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 0.5rem;
   align-items: center;
   justify-content: center;
-  height: 70%;
+  width: 100%;
+  height: 100%;
   color: var(--h-text-dim);
 }
 

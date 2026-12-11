@@ -37,6 +37,7 @@ function toFileShare(item: ShareItem): FileShare {
 export interface FileListOptions {
   page?: number;
   pageSize?: number;
+  cursor?: string;
   sort?: 'name' | 'size' | 'mtime' | 'ctime';
   dir?: 'asc' | 'desc';
   q?: string;
@@ -49,6 +50,7 @@ export const filesApi = {
       path,
       page: options.page,
       pageSize: options.pageSize,
+      cursor: options.cursor,
       sort: options.sort,
       dir: options.dir,
       q: options.q,
@@ -260,8 +262,8 @@ export const filesApi = {
     return rawClient<{ task: TaskView }>('/files', { method: 'DELETE', body: { paths } });
   },
 
-  trashList(page = 1, pageSize = 50): Promise<TrashListResult> {
-    return get<TrashListResult>('/files/trash', { page, pageSize });
+  trashList(page = 1, pageSize = 50, cursor?: string): Promise<TrashListResult> {
+    return get<TrashListResult>('/files/trash', { page, pageSize, cursor });
   },
 
   restore(id: string, conflict: FileConflict = 'error'): Promise<{ path: string }> {

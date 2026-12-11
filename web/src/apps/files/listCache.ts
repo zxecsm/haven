@@ -3,7 +3,7 @@ import type { FileEntry } from '@/types/api';
 export type DirSnapshot = {
   entries: FileEntry[];
   total: number;
-  page: number;
+  nextCursor: string | null;
   scrollTop: number;
 };
 

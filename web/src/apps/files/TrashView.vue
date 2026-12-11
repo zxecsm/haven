@@ -8,7 +8,6 @@ import { filesApi } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
-import Pager from '@/components/Pager.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -40,8 +39,9 @@ const loading = ref(false);
 const selected = ref<string[]>([]);
 const selectedSet = computed(() => new Set(selected.value));
 const selectionAnchor = ref<string | null>(null);
-const page = ref(1);
 const pageSize = useStorage('haven:trash:pageSize', 50);
+const nextCursor = ref<string | null>(null);
+const loadingMore = ref(false);
 const bodyRef = ref<HTMLElement | null>(null);
 const trashListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 /** 虚拟列表行高：和原来的 32px 行高一致，按界面缩放取整 */
@@ -76,15 +76,31 @@ function scrollElement(): HTMLElement | null {
   return trashListRef.value?.getScrollContainer() ?? bodyRef.value;
 }
 
-watch([page, pageSize], () => {
-  selected.value = [];
-  selectionAnchor.value = null;
-  void load();
-});
+function onListScroll(event: Event): void {
+  const element = event.target as HTMLElement | null;
+  if (!element || !nextCursor.value || loading.value || loadingMore.value) return;
+  if (element.scrollTop + element.clientHeight < element.scrollHeight - trashRowSize.value * 3) {
+    return;
+  }
+  void loadMore();
+}
 
-function changePageSize(size: number): void {
-  page.value = 1;
-  pageSize.value = size;
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value;
+  if (!cursor || loading.value || loadingMore.value) return;
+
+  loadingMore.value = true;
+  try {
+    const result = await filesApi.trashList(1, pageSize.value, cursor);
+    const known = new Set(items.value.map((item) => item.id));
+    items.value = [...items.value, ...result.items.filter((item) => !known.has(item.id))];
+    total.value = result.total;
+    nextCursor.value = result.nextCursor;
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loadingMore.value = false;
+  }
 }
 
 function toggleSelect(id: string): void {
@@ -171,26 +187,56 @@ watch(
             ? '已恢复选中的项目'
             : '已彻底删除选中的项目',
       );
-      void load({ keepScroll: true });
+      void reloadPreserving();
       emit('refresh-tree');
     }
   },
 );
 
-async function load(options: { keepScroll?: boolean } = {}): Promise<void> {
-  const top = options.keepScroll ? (scrollElement()?.scrollTop ?? 0) : 0;
+async function load(): Promise<void> {
   loading.value = true;
   selected.value = [];
   selectionAnchor.value = null;
   try {
-    const result = await filesApi.trashList(page.value, pageSize.value);
+    const result = await filesApi.trashList(1, pageSize.value);
     items.value = result.items;
     total.value = result.total;
-    if (result.page !== page.value) page.value = result.page;
+    nextCursor.value = result.nextCursor;
   } catch (error) {
     message.error((error as Error).message);
     items.value = [];
     total.value = 0;
+    nextCursor.value = null;
+  } finally {
+    loading.value = false;
+  }
+}
+
+/** 重载到当前已加载深度并保持滚动位置 */
+async function reloadPreserving(): Promise<void> {
+  const top = scrollElement()?.scrollTop ?? 0;
+  const depth = Math.max(pageSize.value, items.value.length);
+  loading.value = true;
+  try {
+    const collected: TrashItem[] = [];
+    let cursor: string | null = null;
+    let latestTotal = total.value;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 30; page += 1) {
+      const result = await filesApi.trashList(1, pageSize.value, cursor ?? undefined);
+      latestTotal = result.total;
+      collected.push(...result.items);
+      latestCursor = result.nextCursor;
+      if (collected.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    items.value = collected;
+    total.value = latestTotal;
+    nextCursor.value = latestCursor;
+  } catch (error) {
+    message.error((error as Error).message);
   } finally {
     loading.value = false;
     // 删除 / 恢复后列表会收缩，尽量回到原来的滚动位置而不是跳回顶部
@@ -300,7 +346,7 @@ onMounted(load);
             <SelectionCheck
               :checked="allSelected"
               :indeterminate="selected.length > 0 && !allSelected"
-              label="全选当前页"
+              label="全选已加载"
               @pick="toggleSelectAll"
             />
           </div>
@@ -319,6 +365,7 @@ onMounted(load);
           key-field="id"
           ignore-item-resize
           :padding-bottom="4"
+          @scroll="onListScroll"
         >
           <template #default="{ item }">
             <div class="list-row">
@@ -350,16 +397,6 @@ onMounted(load);
           </template>
         </NVirtualList>
       </div>
-
-      <Pager
-        v-if="total > pageSize"
-        :page="page"
-        :page-size="pageSize"
-        :total="total"
-        unit="项"
-        @update:page="page = $event"
-        @update:page-size="changePageSize"
-      />
     </div>
 
     <FormDialog v-model:show="propsOpen" title="回收站属性" width="sm">
