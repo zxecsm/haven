@@ -11,6 +11,7 @@
     "build:server": "npm --prefix server run build",
     "typecheck": "npm --prefix server run typecheck && npm --prefix web run typecheck",
     "test": "npm --prefix server test",
+    "seed:demo": "npm --prefix server run seed:demo",
     "format": "prettier --write server web"
   },
   "author": "ecan",

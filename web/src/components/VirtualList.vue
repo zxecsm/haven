@@ -132,6 +132,12 @@ defineExpose({
   scrollToTop: () => controller.scrollToTop(),
   scrollToKey: (key: string) => controller.scrollToKey(key),
   scrollToIndex: (index: number) => listRef.value?.scrollTo({ index, debounce: false }),
+  scrollToBottom: async (smooth = false) => {
+    await nextTick();
+    const el = controller.element();
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  },
 });
 </script>
 

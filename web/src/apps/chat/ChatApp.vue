@@ -46,6 +46,7 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import TopProgress from '@/components/TopProgress.vue';
+import VirtualList from '@/components/VirtualList.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -152,6 +153,34 @@ const newMessageCount = ref(0);
 const WINDOW_SIZE = 200;
 const hasNewer = ref(false);
 
+/** 消息行估算高度：不定高，真实高度交给 item-resizable 测量。估小一点可以避免底部少渲染几行 */
+const messageItemSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
+
+interface MessageListItem {
+  id: string;
+  kind: 'time' | 'message';
+  createdAt: number;
+  msg: ChatMessage;
+}
+
+/** 把时间分隔符和消息拍平成虚拟列表条目 */
+const messageListItems = computed<MessageListItem[]>(() => {
+  const items: MessageListItem[] = [];
+  messages.value.forEach((msg, index) => {
+    if (showTime(index)) {
+      items.push({ id: `time-${msg.id}`, kind: 'time', createdAt: msg.createdAt, msg });
+    }
+    items.push({ id: msg.id, kind: 'message', createdAt: msg.createdAt, msg });
+  });
+  return items;
+});
+
+const messagesListRef = ref<{
+  getScrollContainer: () => HTMLElement | null | undefined;
+  scrollToKey: (key: string) => boolean;
+  scrollToBottom: (smooth?: boolean) => Promise<void>;
+} | null>(null);
+
 /* 搜索 / 日期过滤 */
 const searchOpen = ref(false);
 const searchMode = ref(false);
@@ -230,7 +259,6 @@ const sending = ref(false);
 const imageInput = ref<HTMLInputElement>();
 const fileInput = ref<HTMLInputElement>();
 const composerInput = ref<HTMLTextAreaElement>();
-const listRef = ref<HTMLElement>();
 
 const recording = ref(false);
 const recordSeconds = ref(0);
@@ -1000,15 +1028,78 @@ async function selectContact(contact: ChatContact): Promise<void> {
   }
 }
 
+interface MessageAnchor {
+  id: string;
+  offset: number;
+}
+
+/** 记录视口顶部第一条消息的屏幕偏移，prepend/裁剪后用它把内容钉回原位 */
+function captureMessageAnchor(): MessageAnchor | null {
+  const el = messagesListRef.value?.getScrollContainer() ?? null;
+  if (!el) return null;
+  const top = el.getBoundingClientRect().top;
+  for (const row of el.querySelectorAll<HTMLElement>('[data-msg-id]')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= top + 1) continue;
+    return { id: row.dataset.msgId ?? '', offset: rect.top - top };
+  }
+  return null;
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== 'function') {
+      setTimeout(resolve, 0);
+      return;
+    }
+    requestAnimationFrame(() => resolve());
+  });
+}
+
+async function restoreMessageAnchor(anchor: MessageAnchor): Promise<void> {
+  if (!anchor.id) return;
+  await nextTick();
+
+  let el = messagesListRef.value?.getScrollContainer() ?? null;
+  if (!el) return;
+  let row = el.querySelector<HTMLElement>(`[data-vl-key="${anchor.id}"]`);
+
+  // 锚点还在渲染范围里时直接按像素修正；否则先滚到锚点再等它出现
+  if (!row) {
+    messagesListRef.value?.scrollToKey(anchor.id);
+    for (let attempt = 0; attempt < 5 && !row; attempt += 1) {
+      await nextFrame();
+      el = messagesListRef.value?.getScrollContainer() ?? null;
+      if (!el) return;
+      row = el.querySelector<HTMLElement>(`[data-vl-key="${anchor.id}"]`);
+    }
+  }
+  if (!row) return;
+
+  for (let pass = 0; pass < 6; pass += 1) {
+    const current = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    const delta = current - anchor.offset;
+    if (Math.abs(delta) <= 0.5) return;
+    el.scrollTop = Math.max(0, el.scrollTop + delta);
+    await nextFrame();
+    await nextFrame();
+    el = messagesListRef.value?.getScrollContainer() ?? null;
+    if (!el) return;
+    row = el.querySelector<HTMLElement>(`[data-vl-key="${anchor.id}"]`);
+    if (!row) return;
+  }
+}
+
 async function loadOlder(): Promise<void> {
   if (!peer.value || messages.value.length === 0 || loadingOlder.value) return;
   const before = messages.value[0]?.createdAt;
   if (!before) return;
 
   loadingOlder.value = true;
-  const list = listRef.value;
-  const previousHeight = list?.scrollHeight ?? 0;
-  const previousTop = list?.scrollTop ?? 0;
+  // 先等两帧让虚拟列表把视口同步到当前 scrollTop，再记录锚点
+  await nextFrame();
+  await nextFrame();
+  const anchor = captureMessageAnchor();
 
   try {
     const older = await chatApi.messages(peer.value.id, { before, limit: 50 });
@@ -1017,18 +1108,17 @@ async function loadOlder(): Promise<void> {
       return;
     }
 
-    messages.value = [...older, ...messages.value];
+    const next = [...older, ...messages.value];
+    if (next.length > WINDOW_SIZE) {
+      messages.value = next.slice(0, WINDOW_SIZE);
+      hasNewer.value = true;
+    } else {
+      messages.value = next;
+    }
     hasMore.value = older.length >= 50;
 
-    // 插入到顶部后保持用户当前看到的位置，不跳回顶部
-    await nextTick();
-    if (list) list.scrollTop = list.scrollHeight - previousHeight + previousTop;
-
-    // 窗口满了就从底部裁掉（用户正在看顶部，裁掉的内容不在视野里）
-    if (messages.value.length > WINDOW_SIZE) {
-      messages.value = messages.value.slice(0, WINDOW_SIZE);
-      hasNewer.value = true;
-    }
+    // 插入到顶部后把原来视口顶部的消息钉回原位，不跳回顶部
+    if (anchor) await restoreMessageAnchor(anchor);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1079,17 +1169,23 @@ async function loadNewer(): Promise<void> {
 function scrollToBottom(smooth = false): void {
   stickToBottom.value = true;
   newMessageCount.value = 0;
-  void nextTick(() => {
-    listRef.value?.scrollTo({
-      top: listRef.value.scrollHeight,
-      behavior: smooth ? 'smooth' : 'auto',
-    });
-  });
+
+  const settle = async (): Promise<void> => {
+    await messagesListRef.value?.scrollToBottom(smooth);
+    for (let pass = 0; pass < 2; pass += 1) {
+      await nextFrame();
+      if (!stickToBottom.value) return;
+      const el = messagesListRef.value?.getScrollContainer() ?? null;
+      if (el) el.scrollTop = el.scrollHeight;
+    }
+  };
+  void settle();
 }
 
 /** 接近顶部自动加载更早的，接近底部自动加载更新的 */
-function onMessagesScroll(): void {
-  const list = listRef.value;
+function onMessagesScroll(event?: Event): void {
+  const list =
+    (event?.target as HTMLElement | null) ?? messagesListRef.value?.getScrollContainer() ?? null;
   if (!list) return;
 
   const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
@@ -1098,7 +1194,7 @@ function onMessagesScroll(): void {
 
   if (searchMode.value) return;
   if (suppressAutoLoad) return;
-  if (list.scrollTop < 120 && hasMore.value) {
+  if (list.scrollTop < 120 && hasMore.value && !loadingOlder.value) {
     void loadOlder();
   }
   if (distance < 120 && hasNewer.value && !newerCooldown) {
@@ -1134,30 +1230,15 @@ function jumpToBottom(): void {
   scrollToBottom(true);
 }
 
-/** 从窗口顶部裁掉 count 条，并用第一条保留消息的屏幕位置做锚点 */
+/** 从窗口顶部裁掉 count 条，并把当前视口顶部的消息钉回原位 */
 async function trimTop(count: number): Promise<void> {
   if (count <= 0) return;
 
-  const list = listRef.value;
-  const anchorId = messages.value[count]?.id;
-  const beforeTop =
-    anchorId && list
-      ? (list.querySelector<HTMLElement>(`[data-msg-id="${anchorId}"]`)?.getBoundingClientRect()
-          .top ?? 0)
-      : 0;
-
+  const anchor = captureMessageAnchor();
   messages.value = messages.value.slice(count);
   hasMore.value = true;
 
-  if (!anchorId || !list) return;
-
-  await nextTick();
-  const nextList = listRef.value;
-  const anchor = nextList?.querySelector<HTMLElement>(`[data-msg-id="${anchorId}"]`);
-  if (!nextList || !anchor) return;
-
-  // 锚点相对视口移动了多少，就把 scrollTop 补回来
-  nextList.scrollTop += anchor.getBoundingClientRect().top - beforeTop;
+  if (anchor) await restoreMessageAnchor(anchor);
 }
 
 async function appendMessage(incoming: ChatMessage): Promise<void> {
@@ -1363,8 +1444,13 @@ async function jumpToMessage(target: ChatMessage): Promise<void> {
     newMessageCount.value = 0;
 
     await nextTick();
-    const container = listRef.value;
-    const el = container?.querySelector<HTMLElement>(`[data-msg-id="${target.id}"]`);
+    const list = messagesListRef.value;
+    if (!list) return;
+
+    list.scrollToKey(target.id);
+    await nextTick();
+    const container = list.getScrollContainer();
+    const el = container?.querySelector<HTMLElement>(`[data-vl-key="${target.id}"]`);
     if (container && el) {
       const delta = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
       container.scrollTop += delta - container.clientHeight / 2 + el.offsetHeight / 2;
@@ -2566,51 +2652,51 @@ onBeforeUnmount(() => {
           </NButton>
         </div>
 
-        <div v-if="!searchMode" ref="listRef" class="messages" @scroll.passive="onMessagesScroll">
-          <ListSkeleton v-if="messagesInitialLoading" variant="text" :count="6" />
-          <CatEmpty
-            v-else-if="messages.length === 0"
-            text="还没有消息"
-            hint="打个招呼吧，猫帮你把话带到"
-          />
+        <VirtualList
+          v-if="!searchMode"
+          ref="messagesListRef"
+          class="messages"
+          :items="messageListItems"
+          :item-size="messageItemSize"
+          item-resizable
+          key-field="id"
+          :padding-bottom="4"
+          @scroll="onMessagesScroll"
+        >
+          <template #empty>
+            <ListSkeleton v-if="messagesInitialLoading" variant="text" :count="6" />
+            <CatEmpty v-else text="还没有消息" hint="打个招呼吧，猫帮你把话带到" />
+          </template>
 
-          <template v-for="(msg, index) in messages" :key="msg.id">
-            <div v-if="showTime(index)" v-memo="[msg.id, showTime(index)]" class="time-sep">
-              {{ formatTime(msg.createdAt) }}
+          <template #default="{ item }">
+            <div v-if="item.kind === 'time'" class="time-sep">
+              {{ formatTime(item.createdAt) }}
             </div>
 
             <div
+              v-else
               class="msg-row"
               :class="{
-                self: msg.mine,
+                self: item.msg.mine,
                 selecting: selectionMode,
-                picked: selectedSet.has(msg.id),
+                picked: selectedSet.has(item.msg.id),
               }"
-              :data-msg-id="msg.id"
-              v-memo="[
-                msg.id,
-                playingVoice === msg.id,
-                peer.avatar,
-                peer.displayName,
-                auth.user?.avatar,
-                selectionMode,
-                selectedSet.has(msg.id),
-              ]"
-              @click="onMessageClick(msg, $event)"
+              :data-msg-id="item.msg.id"
+              @click="onMessageClick(item.msg, $event)"
             >
               <SelectionCheck
                 v-if="selectionMode"
                 class="msg-check"
-                :checked="selectedSet.has(msg.id)"
-                :label="`选择消息 ${chatPreview(msg)}`"
-                @pick="toggleMessageSelected(msg.id, $event.shiftKey)"
+                :checked="selectedSet.has(item.msg.id)"
+                :label="`选择消息 ${chatPreview(item.msg)}`"
+                @pick="toggleMessageSelected(item.msg.id, $event.shiftKey)"
               />
               <span
-                v-if="!msg.mine"
+                v-if="!item.msg.mine"
                 class="msg-avatar"
                 :class="{ 'h-avatar-transparent': showAvatar(peer.avatar) }"
                 :style="
-                  showAvatar(peer.avatar) ? undefined : { background: avatarColor(msg.fromId) }
+                  showAvatar(peer.avatar) ? undefined : { background: avatarColor(item.msg.fromId) }
                 "
               >
                 <img
@@ -2627,10 +2713,13 @@ onBeforeUnmount(() => {
               </span>
 
               <div class="msg-body">
-                <div class="bubble" :class="{ self: msg.mine, media: msg.type !== 'text' }">
-                  <p v-if="msg.type === 'text'" class="text">
+                <div
+                  class="bubble"
+                  :class="{ self: item.msg.mine, media: item.msg.type !== 'text' }"
+                >
+                  <p v-if="item.msg.type === 'text'" class="text">
                     <template
-                      v-for="(segment, segmentIndex) in linkifyText(msg.content)"
+                      v-for="(segment, segmentIndex) in linkifyText(item.msg.content)"
                       :key="segmentIndex"
                     >
                       <a
@@ -2654,43 +2743,47 @@ onBeforeUnmount(() => {
                     </template>
                   </p>
 
-                  <div v-else-if="msg.type === 'image'" class="image-wrap">
+                  <div v-else-if="item.msg.type === 'image'" class="image-wrap">
                     <img
-                      v-image-fallback="msg.fileUrl"
+                      v-image-fallback="item.msg.fileUrl"
                       class="image"
-                      :src="msg.thumbUrl || msg.fileUrl"
+                      :src="item.msg.thumbUrl || item.msg.fileUrl"
                       alt="图片"
                       loading="lazy"
                       decoding="async"
-                      @click="onMessageContentClick(msg, $event, () => openImage(msg))"
+                      @click="onMessageContentClick(item.msg, $event, () => openImage(item.msg))"
                     />
-                    <span v-if="msg.size" class="media-size">{{ formatSize(msg.size) }}</span>
+                    <span v-if="item.msg.size" class="media-size">{{
+                      formatSize(item.msg.size)
+                    }}</span>
                   </div>
 
                   <button
-                    v-else-if="msg.type === 'voice'"
+                    v-else-if="item.msg.type === 'voice'"
                     class="voice"
-                    @click="onMessageContentClick(msg, $event, () => playVoice(msg))"
+                    @click="onMessageContentClick(item.msg, $event, () => playVoice(item.msg))"
                   >
-                    <IconPlay v-if="playingVoice !== msg.id" class="voice-icon" />
+                    <IconPlay v-if="playingVoice !== item.msg.id" class="voice-icon" />
                     <IconSquare v-else class="voice-icon" />
                     <span class="bars"
                       ><i v-for="n in 12" :key="n" :style="{ height: `${30 + ((n * 37) % 70)}%` }"
                     /></span>
-                    <span class="voice-duration">{{ msg.duration || 1 }}″</span>
+                    <span class="voice-duration">{{ item.msg.duration || 1 }}″</span>
                   </button>
 
                   <a
                     v-else
                     class="file"
-                    :href="chatFileUrl(msg)"
-                    :download="msg.name"
-                    @click.stop="onFileMessageClick(msg, $event)"
+                    :href="chatFileUrl(item.msg)"
+                    :download="item.msg.name"
+                    @click.stop="onFileMessageClick(item.msg, $event)"
                   >
-                    <IconPlay v-if="isPlayableVideo(msg.name)" class="file-icon" />
+                    <IconPlay v-if="isPlayableVideo(item.msg.name)" class="file-icon" />
                     <IconFile v-else class="file-icon" />
-                    <span class="file-name">{{ msg.name || '文件' }}</span>
-                    <span v-if="msg.size" class="file-size">{{ formatSize(msg.size) }}</span>
+                    <span class="file-name">{{ item.msg.name || '文件' }}</span>
+                    <span v-if="item.msg.size" class="file-size">{{
+                      formatSize(item.msg.size)
+                    }}</span>
                     <IconDownload class="file-download" />
                   </a>
                 </div>
@@ -2700,8 +2793,8 @@ onBeforeUnmount(() => {
                 <NDropdown
                   trigger="click"
                   size="small"
-                  :options="messageOptions(msg)"
-                  @select="(key) => onMessageAction(msg, key)"
+                  :options="messageOptions(item.msg)"
+                  @select="(key) => onMessageAction(item.msg, key)"
                 >
                   <NButton
                     quaternary
@@ -2717,7 +2810,7 @@ onBeforeUnmount(() => {
               </span>
 
               <span
-                v-if="msg.mine && isGroupChat"
+                v-if="item.msg.mine && isGroupChat"
                 class="msg-avatar"
                 :class="{
                   'self-avatar': !showAvatar(auth.user?.avatar),
@@ -2738,7 +2831,7 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </template>
-        </div>
+        </VirtualList>
 
         <div v-if="searchMode" class="search-results">
           <div class="search-summary">

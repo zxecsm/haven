@@ -155,8 +155,11 @@ npm run build          # 构建前端，产物在 web/dist
 npm run build:server   # 构建后端，产物在 server/dist
 npm run typecheck      # 前后端类型检查
 npm run test           # 后端测试
+npm run seed:demo      # 生成虚拟列表 / 游标翻页演示数据（默认只执行一次）
 npm run format         # Prettier 格式化
 ```
+
+`seed:demo` 会在当前数据目录里创建 `demo_friend_*` / `demo_stranger_*` 用户、`virtual-list-demo` 文件目录，以及笔记、书签、图床、壁纸、音乐、聊天消息、通知、分享和会话等演示数据；重复执行需要 `-- --force`。演示用户密码为 `demo-pass-1234`。
 
 生产环境推荐直接使用 Docker 镜像，Docker 会同时构建前端和后端。
 
@@ -226,14 +229,14 @@ haven.example.com {
 
 完整接口文档见 **[docs/API.md](docs/API.md)**。
 
-| 接口                                    | 说明                                                                                   |
-| --------------------------------------- | -------------------------------------------------------------------------------------- |
+| 接口                                    | 说明                                                                                     |
+| --------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `GET /api/public/wallpapers/random`     | 随机公开壁纸，默认直接返回图片（`type=desktop\|mobile`、`format=image\|json\|redirect`） |
-| `GET /api/public/wallpapers/:id/file`   | 公开壁纸原图                                                                           |
-| `GET /api/public/favicon`               | 获取网站图标，默认直接返回图片（`url`、`format=image\|json`）                           |
-| `GET /api/s/:token`                     | 接收外部推送消息（`text`、`title?`、`silent?`）                 |
-| `POST /api/s/:token`                    | 接收外部推送消息，body：`{"text": "消息内容"}`                  |
-| `GET /addbmk#<encodeURIComponent(url)>` | 快速添加书签页面                                                |
+| `GET /api/public/wallpapers/:id/file`   | 公开壁纸原图                                                                             |
+| `GET /api/public/favicon`               | 获取网站图标，默认直接返回图片（`url`、`format=image\|json`）                            |
+| `GET /api/s/:token`                     | 接收外部推送消息（`text`、`title?`、`silent?`）                                          |
+| `POST /api/s/:token`                    | 接收外部推送消息，body：`{"text": "消息内容"}`                                           |
+| `GET /addbmk#<encodeURIComponent(url)>` | 快速添加书签页面                                                                         |
 
 公开 API 需要在管理后台开启，并配置 Token 与功能开关。支持三种传入方式：
 
