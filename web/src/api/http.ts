@@ -37,7 +37,7 @@ const client = ofetch.create({
 type Query = Record<string, string | number | boolean | undefined | null>;
 
 export interface TrackOptions {
-  /** 后台写入（草稿自动保存、已读回执、播放进度等）不点亮全局进度条 */
+  /** 后台写入（草稿自动保存、已读回执、播放进度等）不点亮窗口进度条 */
   silent?: boolean;
 }
 

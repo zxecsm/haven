@@ -1,14 +1,14 @@
-import { computed, reactive, ref } from 'vue';
+import { reactive } from 'vue';
 
 /**
- * 全局请求活动指示。
+ * 窗口级请求活动指示。
  *
- * 只统计「用户刚刚操作过」的写请求（POST / PUT / PATCH / DELETE）：
- * - 点击、按键之后 500ms 内发出的写请求，才会点亮顶部进度条；
- * - 输入停顿后的草稿自动保存、实时事件触发的后台写入等不会闪进度条；
- * - GET 请求不统计，列表加载继续用骨架屏 / TopProgress。
- *
- * 这样用户点任何会写数据的按钮，即使那个按钮忘了写 loading，也能看到顶部反馈。
+ * 每个窗口顶部的进度条只反映「这个窗口里刚操作过」的写请求：
+ * - 点击、按键之后 500ms 内发出的写请求，才算这次操作引起的；
+ * - 请求归属于操作发生的窗口；弹窗 / 下拉菜单被 Teleport 到 body 时，
+ *   回退到当前聚焦窗口；
+ * - 输入停顿后的草稿自动保存、实时事件触发的后台写入不会点亮进度条；
+ * - GET 请求不统计，列表加载继续用骨架屏 / 局部 TopProgress。
  */
 
 const SHOW_DELAY = 140;
@@ -16,27 +16,44 @@ const MIN_VISIBLE = 420;
 /** 用户操作后多久内发出的请求算作「这次操作引起的」 */
 const INTERACTION_WINDOW = 500;
 
-const pending = ref(0);
-const visible = ref(false);
+interface WindowActivity {
+  pending: number;
+  visible: boolean;
+  showTimer: ReturnType<typeof setTimeout> | null;
+  hideTimer: ReturnType<typeof setTimeout> | null;
+  visibleSince: number;
+}
 
-let showTimer: ReturnType<typeof setTimeout> | null = null;
-let hideTimer: ReturnType<typeof setTimeout> | null = null;
-let visibleSince = 0;
+/** 只放需要参与响应式渲染的 visible，timers/pending 放在普通 Map 里 */
+const visibleByWindow = reactive<Record<string, boolean>>({});
+const states = new Map<string, WindowActivity>();
+
 let lastInteractionAt = Number.NEGATIVE_INFINITY;
+let lastInteractionWindowId = '';
+let currentWindowId = '';
 let installed = false;
 
-export const requestActivity = reactive({
-  active: computed(() => visible.value),
-  pending: computed(() => pending.value),
-});
+/** 窗口聚焦 / 新建 / 关闭时同步，供弹窗等拿不到 DOM 祖先的请求归属使用 */
+export function setCurrentWindowId(id: string | null): void {
+  currentWindowId = id ?? '';
+}
 
-/** 在 main.ts 里调用一次，记录最近一次真实用户操作的时间点 */
+/** WindowFrame 用这个决定是否显示该窗口顶部的进度条 */
+export function windowRequestActive(id: string): boolean {
+  return visibleByWindow[id] === true;
+}
+
+/** 在 main.ts 里调用一次，记录最近一次真实用户操作的时间点和所属窗口 */
 export function installRequestActivityTracking(): void {
   if (installed || typeof window === 'undefined') return;
   installed = true;
 
-  const markInteraction = (): void => {
+  const markInteraction = (event: Event): void => {
     lastInteractionAt = performance.now();
+
+    const target = event.target;
+    const frame = target instanceof Element ? target.closest<HTMLElement>('[data-win-id]') : null;
+    lastInteractionWindowId = frame?.dataset.winId || currentWindowId;
   };
 
   // pointerup / click 覆盖「按住鼠标一会儿再松开」的情况；
@@ -58,60 +75,96 @@ function hasRecentInteraction(): boolean {
   return performance.now() - lastInteractionAt <= INTERACTION_WINDOW;
 }
 
-function clearShowTimer(): void {
-  if (showTimer) clearTimeout(showTimer);
-  showTimer = null;
+function stateFor(windowId: string): WindowActivity {
+  let state = states.get(windowId);
+  if (!state) {
+    state = {
+      pending: 0,
+      visible: false,
+      showTimer: null,
+      hideTimer: null,
+      visibleSince: 0,
+    };
+    states.set(windowId, state);
+  }
+  return state;
 }
 
-function scheduleShow(): void {
-  if (visible.value || showTimer) return;
+function setVisible(windowId: string, state: WindowActivity, visible: boolean): void {
+  state.visible = visible;
+  if (visible) visibleByWindow[windowId] = true;
+  else delete visibleByWindow[windowId];
+}
 
-  showTimer = setTimeout(() => {
-    showTimer = null;
-    if (pending.value === 0) return;
-    visible.value = true;
-    visibleSince = performance.now();
+function scheduleShow(windowId: string, state: WindowActivity): void {
+  if (state.visible || state.showTimer) return;
+
+  state.showTimer = setTimeout(() => {
+    state.showTimer = null;
+    if (state.pending === 0) return;
+    state.visibleSince = performance.now();
+    setVisible(windowId, state, true);
   }, SHOW_DELAY);
 }
 
-function scheduleHide(): void {
-  clearShowTimer();
+function scheduleHide(windowId: string, state: WindowActivity): void {
+  if (state.showTimer) {
+    clearTimeout(state.showTimer);
+    state.showTimer = null;
+  }
 
-  if (!visible.value) return;
+  if (!state.visible) {
+    if (state.hideTimer) {
+      clearTimeout(state.hideTimer);
+      state.hideTimer = null;
+    }
+    delete visibleByWindow[windowId];
+    if (state.pending === 0) states.delete(windowId);
+    return;
+  }
 
   // 至少显示一小段时间，避免快请求造成闪烁
-  const remaining = MIN_VISIBLE - (performance.now() - visibleSince);
-  if (hideTimer) clearTimeout(hideTimer);
-  hideTimer = setTimeout(
+  const remaining = MIN_VISIBLE - (performance.now() - state.visibleSince);
+  if (state.hideTimer) clearTimeout(state.hideTimer);
+  state.hideTimer = setTimeout(
     () => {
-      hideTimer = null;
-      if (pending.value === 0) visible.value = false;
+      state.hideTimer = null;
+      if (state.pending === 0) {
+        setVisible(windowId, state, false);
+        states.delete(windowId);
+      }
     },
     Math.max(0, remaining),
   );
 }
 
 /**
- * 把一个写请求登记为「进行中」，返回结束时必须调用的函数。
+ * 把一个写请求登记到它所属的窗口，返回结束时必须调用的函数。
  *
- * 如果当前没有近期用户操作，会直接返回空函数，不做任何 UI 更新。
+ * 如果当前没有近期用户操作，或者请求不属于任何窗口（登录 / 分享等独立页面），
+ * 会直接返回空函数，不做任何 UI 更新。
  */
 export function beginRequest(): () => void {
   if (!hasRecentInteraction()) return () => undefined;
 
-  if (hideTimer) {
-    clearTimeout(hideTimer);
-    hideTimer = null;
+  const windowId = lastInteractionWindowId || currentWindowId;
+  if (!windowId) return () => undefined;
+
+  const state = stateFor(windowId);
+
+  if (state.hideTimer) {
+    clearTimeout(state.hideTimer);
+    state.hideTimer = null;
   }
 
-  pending.value += 1;
-  if (!visible.value) scheduleShow();
+  state.pending += 1;
+  if (!state.visible) scheduleShow(windowId, state);
 
   let finished = false;
   return () => {
     if (finished) return;
     finished = true;
-    pending.value = Math.max(0, pending.value - 1);
-    if (pending.value === 0) scheduleHide();
+    state.pending = Math.max(0, state.pending - 1);
+    if (state.pending === 0) scheduleHide(windowId, state);
   };
 }

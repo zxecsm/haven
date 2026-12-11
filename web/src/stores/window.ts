@@ -5,6 +5,7 @@ import type { Component } from 'vue';
 
 import { appRegistry, type AppKey } from '@/desktop/registry';
 import { viewportRem } from '@/utils/rem';
+import { setCurrentWindowId } from '@/utils/requestActivity';
 
 /**
  * 任务栏高度（rem）。CSS 变量 --h-taskbar 与这里必须保持一致。
@@ -96,6 +97,7 @@ export const useWindowStore = defineStore('windows', () => {
     if (!win) return;
     win.minimized = false;
     win.z = ++zCounter;
+    setCurrentWindowId(id);
   }
 
   function open(app: AppKey, options: OpenOptions = {}): string {
@@ -146,11 +148,13 @@ export const useWindowStore = defineStore('windows', () => {
     };
 
     windows.value.push(win);
+    setCurrentWindowId(win.id);
     return win.id;
   }
 
   function close(id: string): void {
     windows.value = windows.value.filter((win) => win.id !== id);
+    setCurrentWindowId(topId.value);
   }
 
   function toggleAlwaysOnTop(id: string): void {
@@ -164,6 +168,7 @@ export const useWindowStore = defineStore('windows', () => {
     const win = find(id);
     if (!win) return;
     win.minimized = true;
+    setCurrentWindowId(topId.value);
   }
 
   function toggleMaximize(id: string): void {
@@ -221,11 +226,13 @@ export const useWindowStore = defineStore('windows', () => {
   /** 关闭所有窗口 */
   function closeAll(): void {
     windows.value = [];
+    setCurrentWindowId(null);
   }
 
   /** 最小化所有窗口，任务栏标签保留，可逐个恢复 */
   function minimizeAll(): void {
     for (const win of windows.value) win.minimized = true;
+    setCurrentWindowId(null);
   }
 
   return {
