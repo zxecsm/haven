@@ -2,7 +2,7 @@
 import { NButton, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
 import { onKeyStroke } from '@vueuse/core';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import IconBookmark from '~icons/lucide/bookmark';
 import IconCopy from '~icons/lucide/copy';
@@ -20,14 +20,17 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
-import Pager from '@/components/Pager.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
+import VirtualList from '@/components/VirtualList.vue';
+import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import type { ShareItem, ShareKind } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { writeClipboardText } from '@/utils/clipboard';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { scrollListToTop } from '@/utils/scroll';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useSettingsStore } from '@/stores/settings';
 
 import ShareEditDialog from './ShareEditDialog.vue';
 
@@ -36,6 +39,7 @@ const BATCH_LIMIT = 200;
 const message = useMessage();
 const dialog = useSafeDialog();
 const realtime = useRealtimeStore();
+const settings = useSettingsStore();
 const rootRef = ref<HTMLElement | null>(null);
 
 const items = ref<ShareItem[]>([]);
@@ -52,10 +56,21 @@ const SHARE_FILTER_KINDS: Record<Exclude<ShareFilter, 'all'>, ShareKind[]> = {
   playlists: ['playlist'],
   files: ['file', 'dir'],
 };
-const page = ref(1);
-const pageSize = ref(20);
+const PAGE_SIZE = 20;
 const total = ref(0);
+const nextCursor = ref<string | null>(null);
+const loadingMore = ref(false);
+const listError = ref('');
+const shareRowSize = computed(() => Math.round(3.6 * BASE_FONT_SIZE * settings.scale));
 const monthly = ref({ used: 0, limit: 0 });
+const listRef = ref<{
+  capturePosition: () => VirtualListAnchor;
+  restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
+  getScrollContainer: () => HTMLElement | null | undefined;
+  scrollToTop: () => void;
+} | null>(null);
+let loadSeq = 0;
+let suppressRealtimeUntil = 0;
 
 const selectedIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
@@ -138,50 +153,116 @@ function expiry(item: ShareItem): string {
   return item.expiresAt <= Date.now() ? '已过期' : `至 ${formatDate(item.expiresAt)}`;
 }
 
+function requestPage(cursor: string | null) {
+  return sharesApi.list({
+    kinds: filter.value === 'all' ? undefined : SHARE_FILTER_KINDS[filter.value],
+    page: 1,
+    pageSize: PAGE_SIZE,
+    cursor: cursor ?? undefined,
+  });
+}
+
 async function load(): Promise<void> {
+  const seq = ++loadSeq;
   loading.value = true;
   error.value = '';
+  listError.value = '';
   try {
-    const result = await sharesApi.list({
-      kinds: filter.value === 'all' ? undefined : SHARE_FILTER_KINDS[filter.value],
-      page: page.value,
-      pageSize: pageSize.value,
-    });
+    const result = await requestPage(null);
+    if (seq !== loadSeq) return;
     items.value = result.items;
     total.value = result.total;
     monthly.value = result.monthly;
+    nextCursor.value = result.nextCursor;
     selectedIds.value = new Set();
     selectionAnchor.value = null;
+    listRef.value?.scrollToTop();
+  } catch (err) {
+    if (seq === loadSeq) error.value = (err as Error).message;
+  } finally {
+    if (seq === loadSeq) loading.value = false;
+  }
+}
 
-    const pages = Math.max(1, Math.ceil(result.total / result.pageSize));
-    if (page.value > pages) {
-      page.value = pages;
-      await load();
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value;
+  if (!cursor || loading.value || loadingMore.value) return;
+
+  const seq = loadSeq;
+  loadingMore.value = true;
+  listError.value = '';
+  try {
+    const result = await requestPage(cursor);
+    if (seq !== loadSeq) return;
+    const known = new Set(items.value.map((item) => item.id));
+    items.value = [...items.value, ...result.items.filter((item) => !known.has(item.id))];
+    total.value = result.total;
+    nextCursor.value = result.nextCursor;
+    monthly.value = result.monthly;
+  } catch (err) {
+    if (seq === loadSeq) listError.value = (err as Error).message;
+  } finally {
+    if (seq === loadSeq) loadingMore.value = false;
+  }
+}
+
+function markSelfWrite(): void {
+  suppressRealtimeUntil = Date.now() + 1200;
+}
+
+function removeLocal(ids: string[]): void {
+  const removed = new Set(ids);
+  const before = items.value.length;
+  items.value = items.value.filter((item) => !removed.has(item.id));
+  total.value = Math.max(0, total.value - (before - items.value.length));
+  selectedIds.value = new Set([...selectedIds.value].filter((id) => !removed.has(id)));
+  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
+}
+
+/** 刷新到当前已加载深度，并按可见项锚点还原滚动位置 */
+async function reloadLoaded(): Promise<void> {
+  const depth = Math.max(PAGE_SIZE, items.value.length);
+  const anchor = listRef.value?.capturePosition() ?? null;
+  const seq = ++loadSeq;
+  loading.value = true;
+  listError.value = '';
+  try {
+    const collected: ShareItem[] = [];
+    let cursor: string | null = null;
+    let latestTotal = total.value;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 30; page += 1) {
+      const result = await requestPage(cursor);
+      if (seq !== loadSeq) return;
+      latestTotal = result.total;
+      collected.push(...result.items);
+      latestCursor = result.nextCursor;
+      monthly.value = result.monthly;
+      if (collected.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    items.value = collected;
+    total.value = latestTotal;
+    nextCursor.value = latestCursor;
+    if (anchor) {
+      await nextTick();
+      await listRef.value?.restorePosition(anchor);
     }
   } catch (err) {
-    error.value = (err as Error).message;
+    if (seq === loadSeq) {
+      listError.value = (err as Error).message;
+      message.error((err as Error).message);
+    }
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
 function chooseFilter(key: ShareFilter): void {
   if (filter.value === key) return;
   filter.value = key;
-  page.value = 1;
-  void load();
-  scrollListToTop(rootRef.value);
-}
-
-function changePage(next: number): void {
-  page.value = next;
-  void load();
-  scrollListToTop(rootRef.value);
-}
-
-function changePageSize(size: number): void {
-  pageSize.value = size;
-  page.value = 1;
   void load();
   scrollListToTop(rootRef.value);
 }
@@ -301,8 +382,9 @@ function revoke(item: ShareItem): void {
     onPositiveClick: async () => {
       try {
         await sharesApi.revoke(item.id);
+        markSelfWrite();
         message.success('分享已取消');
-        await load();
+        removeLocal([item.id]);
       } catch (err) {
         message.error((err as Error).message);
       }
@@ -321,8 +403,9 @@ function revokeSelected(): void {
     onPositiveClick: async () => {
       try {
         const result = await sharesApi.revokeMany(ids);
+        markSelfWrite();
         message.success(`已取消 ${result.revoked} 条分享`);
-        await load();
+        removeLocal(ids);
       } catch (err) {
         message.error((err as Error).message);
       }
@@ -331,13 +414,15 @@ function revokeSelected(): void {
 }
 
 function onSaved(): void {
-  void load();
+  void reloadLoaded();
 }
 
 watch(
   () => realtime.lastEvent,
   (event) => {
-    if (event?.topic === 'shares') void load();
+    if (event?.topic !== 'shares') return;
+    if (Date.now() < suppressRealtimeUntil) return;
+    void reloadLoaded();
   },
 );
 
@@ -388,17 +473,23 @@ onMounted(() => void load());
 
     <ListSkeleton v-if="initialLoading" variant="list" :count="8" />
     <p v-else-if="error" class="hint error">{{ error }}</p>
-    <CatEmpty
-      v-else-if="items.length === 0"
-      :text="filter === 'all' ? '还没有分享，猫帮你看着' : '这个分类还没有分享'"
-      hint="可以在笔记、书签、歌单或文件管理器里创建"
-    />
 
-    <template v-else>
-      <div class="list">
+    <VirtualList
+      v-else
+      ref="listRef"
+      class="share-list"
+      :items="items"
+      :item-size="shareRowSize"
+      item-resizable
+      key-field="id"
+      :has-more="Boolean(nextCursor)"
+      :loading-more="loadingMore"
+      :load-error="listError"
+      :padding-bottom="6"
+      @load-more="loadMore"
+    >
+      <template #default="{ item }">
         <article
-          v-for="item in items"
-          :key="item.id"
           class="row"
           :class="{ selected: selectedIds.has(item.id) }"
           @click="onRowClick(item, $event)"
@@ -461,18 +552,15 @@ onMounted(() => void load());
             </NDropdown>
           </div>
         </article>
-      </div>
+      </template>
 
-      <Pager
-        :page="page"
-        :page-size="pageSize"
-        :total="total"
-        :sizes="[20, 50, 100]"
-        unit="条"
-        @update:page="changePage"
-        @update:page-size="changePageSize"
-      />
-    </template>
+      <template #empty>
+        <CatEmpty
+          :text="filter === 'all' ? '还没有分享，猫帮你看着' : '这个分类还没有分享'"
+          hint="可以在笔记、书签、歌单或文件管理器里创建"
+        />
+      </template>
+    </VirtualList>
 
     <ShareEditDialog v-model:show="editOpen" :share="editTarget" @saved="onSaved" />
   </div>
@@ -484,7 +572,15 @@ onMounted(() => void load());
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  height: 100%;
+  min-height: 0;
   padding: 1rem 1.125rem 1.25rem;
+  overflow: hidden;
+}
+
+.share-list {
+  flex: 1;
+  min-height: 0;
 }
 
 .head {
@@ -570,6 +666,7 @@ onMounted(() => void load());
   gap: 0.625rem;
   align-items: center;
   padding: 0.625rem 0.75rem;
+  margin-bottom: 0.375rem;
   cursor: default;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);

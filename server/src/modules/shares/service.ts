@@ -5,8 +5,14 @@ import { bookmarkGroupRepo, bookmarkRepo, type BookmarkRow } from '../../db/repo
 import { musicRepo } from '../../db/repos/music.repo.js';
 import { noteRepo } from '../../db/repos/note.repo.js';
 import { notebookRepo } from '../../db/repos/notebook.repo.js';
-import { shareRepo, type ShareKind, type ShareRow } from '../../db/repos/share.repo.js';
+import {
+  shareRepo,
+  type ShareKind,
+  type ShareListCursor,
+  type ShareRow,
+} from '../../db/repos/share.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid, randomToken } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
@@ -538,13 +544,52 @@ export const shareService = {
     return view(row);
   },
 
-  list(userId: string, kinds: ShareKind[] | undefined, page: number, pageSize: number) {
-    const offset = (page - 1) * pageSize;
-    const items = shareRepo.listByUser(userId, kinds, pageSize, offset).map(view);
+  list(
+    userId: string,
+    kinds: ShareKind[] | undefined,
+    page: number,
+    pageSize: number,
+    rawCursor?: string,
+  ) {
     const total = shareRepo.countByUser(userId, kinds);
     const used = shareRepo.countCreatedSince(userId, monthStart());
     const limit = getConfig().shares.monthlyLimit;
-    return { items, total, page, pageSize, monthly: { used, limit } };
+    const monthly = { used, limit };
+    const scope = `shares:list:${kinds?.slice().sort().join(',') ?? 'all'}`;
+
+    if (rawCursor) {
+      const values = decodeCursor(rawCursor, scope);
+      if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+        throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+      }
+      const cursor: ShareListCursor = { createdAt: values[0], id: values[1] };
+      const pageData = toCursorPage(
+        shareRepo.listAfter(userId, kinds, cursor, pageSize + 1),
+        pageSize,
+        (row) => encodeCursor(scope, [row.created_at, row.id]),
+      );
+      return {
+        items: pageData.items.map(view),
+        total,
+        page: 1,
+        pageSize,
+        nextCursor: pageData.nextCursor,
+        monthly,
+      };
+    }
+
+    const offset = (page - 1) * pageSize;
+    const rows = shareRepo.listByUser(userId, kinds, pageSize, offset);
+    const last = rows[rows.length - 1];
+    return {
+      items: rows.map(view),
+      total,
+      page,
+      pageSize,
+      nextCursor:
+        page * pageSize < total && last ? encodeCursor(scope, [last.created_at, last.id]) : null,
+      monthly,
+    };
   },
 
   async update(userId: string, id: string, input: UpdateShareInput) {

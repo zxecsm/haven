@@ -584,6 +584,21 @@ describe('统一分享', () => {
     expect(second.body.items).toHaveLength(2);
     expect(second.body.page).toBe(2);
 
+    const cursorFirst = await admin.get('/api/shares').query({ limit: 2 }).expect(200);
+    expect(cursorFirst.body.nextCursor).toBeTruthy();
+    const cursorSecond = await admin
+      .get('/api/shares')
+      .query({ limit: 2, cursor: cursorFirst.body.nextCursor })
+      .expect(200);
+    expect(
+      new Set(
+        [...cursorFirst.body.items, ...cursorSecond.body.items].map(
+          (item: { id: string }) => item.id,
+        ),
+      ).size,
+    ).toBe(4);
+    await admin.get('/api/shares').query({ cursor: 'broken' }).expect(400);
+
     const filtered = await admin
       .get('/api/shares')
       .query({ kind: 'note', page: 1, pageSize: 100 })

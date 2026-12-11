@@ -130,8 +130,8 @@ const treeRef = ref<{
 let contentScrollTop = 0;
 /** 用户滚动序号：异步刷新回来时如果用户已经滚动过，就不再强行还原 */
 let contentScrollSeq = 0;
-/** 已加载的页数，刷新时保持同样的数据深度 */
-let loadedPages = 1;
+/** 已加载的游标，滚动到底部继续续页 */
+const nextCursor = ref<string | null>(null);
 const loadingMore = ref(false);
 
 const gridGap = computed(() => Math.round(GRID_GAP_REM * BASE_FONT_SIZE * settings.scale));
@@ -161,7 +161,7 @@ const cardRows = computed(() => {
   return rows;
 });
 
-const hasMore = computed(() => items.value.length < total.value);
+const hasMore = computed(() => Boolean(nextCursor.value));
 
 function contentScrollElement(): HTMLElement | null {
   return contentListRef.value?.getScrollContainer() ?? null;
@@ -343,7 +343,7 @@ let listSeq = 0;
 let loadedOnce = false;
 
 function requestListPage(
-  targetPage: number,
+  cursor: string | null,
 ): Promise<BookmarkListResult | BookmarkTrashListResult> {
   const searching = Boolean(query.value.trim());
   const scope = searching
@@ -354,7 +354,9 @@ function requestListPage(
         ? 'all'
         : 'group';
 
-  if (isTrash.value) return bookmarksApi.trashList(targetPage, PAGE_SIZE, query.value);
+  if (isTrash.value) {
+    return bookmarksApi.trashList(1, PAGE_SIZE, query.value, cursor ?? undefined);
+  }
 
   return bookmarksApi.list({
     scope,
@@ -363,8 +365,9 @@ function requestListPage(
         ? null
         : selected.value,
     q: query.value,
-    page: targetPage,
+    page: 1,
     pageSize: PAGE_SIZE,
+    cursor: cursor ?? undefined,
   });
 }
 
@@ -386,31 +389,38 @@ function pruneSelection(list: Bookmark[]): void {
 async function loadList(options: { reset?: boolean } = {}): Promise<void> {
   const seq = ++listSeq;
   const reset = options.reset ?? false;
-  const pages = reset ? 1 : Math.max(1, loadedPages);
+  const depth = reset ? PAGE_SIZE : Math.max(PAGE_SIZE, items.value.length);
 
   try {
     const merged: Bookmark[] = [];
     let totalCount = 0;
+    let cursor: string | null = null;
+    let latestCursor: string | null = null;
 
-    for (let target = 1; target <= pages; target += 1) {
-      const result = await requestListPage(target);
+    for (let page = 0; page < 30; page += 1) {
+      const result = await requestListPage(cursor);
       if (seq !== listSeq) return;
 
-      if (target === 1) {
+      if (page === 0) {
         totalCount = result.total;
         if ('counts' in result) counts.value = (result as BookmarkListResult).counts;
       }
 
-      if (result.items.length === 0) break;
+      if (result.items.length === 0) {
+        latestCursor = result.nextCursor;
+        break;
+      }
       merged.push(...result.items);
-      if (merged.length >= result.total) break;
+      latestCursor = result.nextCursor;
+      if (merged.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
     }
 
     if (seq !== listSeq) return;
 
     items.value = merged;
     total.value = totalCount;
-    loadedPages = Math.max(1, Math.ceil(merged.length / PAGE_SIZE));
+    nextCursor.value = latestCursor;
 
     if (merged.length === 0) {
       // 成功拿到空列表时重置滚动状态，避免下次有内容时还停在上一次的位置
@@ -423,31 +433,34 @@ async function loadList(options: { reset?: boolean } = {}): Promise<void> {
     message.error((error as Error).message);
     items.value = [];
     total.value = 0;
+    nextCursor.value = null;
   }
 }
 
 /** 滚动到底部时继续追加下一页 */
 async function loadMoreList(): Promise<void> {
-  if (loading.value || loadingMore.value || !hasMore.value) return;
+  const cursor = nextCursor.value;
+  if (loading.value || loadingMore.value || !cursor) return;
 
   const seq = listSeq;
   loadingMore.value = true;
   let appended = false;
   try {
-    const result = await requestListPage(loadedPages + 1);
+    const result = await requestListPage(cursor);
     if (seq !== listSeq) return;
 
     const known = new Set(items.value.map((item) => item.id));
     const next = result.items.filter((item) => !known.has(item.id));
     if (next.length === 0) {
       // 服务端返回空页时停止继续请求，避免滚动到底部反复触发
+      nextCursor.value = null;
       total.value = items.value.length;
       return;
     }
 
     items.value = [...items.value, ...next];
     total.value = result.total;
-    loadedPages += 1;
+    nextCursor.value = result.nextCursor;
     if ('counts' in result) counts.value = (result as BookmarkListResult).counts;
     appended = true;
   } catch (error) {

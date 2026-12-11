@@ -25,6 +25,7 @@ export interface BookmarkListOptions {
   q?: string;
   page?: number;
   pageSize?: number;
+  cursor?: string;
 }
 
 export const bookmarksApi = {
@@ -39,6 +40,7 @@ export const bookmarksApi = {
       q: options.q || undefined,
       page: options.page,
       pageSize: options.pageSize,
+      cursor: options.cursor,
     });
   },
 
@@ -99,11 +101,12 @@ export const bookmarksApi = {
     return post<{ trashed: number }>('/bookmarks/trash', { ids });
   },
 
-  trashList(page = 1, pageSize = 50, q = ''): Promise<BookmarkTrashListResult> {
+  trashList(page = 1, pageSize = 50, q = '', cursor?: string): Promise<BookmarkTrashListResult> {
     return get<BookmarkTrashListResult>('/bookmarks/trash', {
       page,
       pageSize,
       q: q || undefined,
+      cursor,
     });
   },
 

@@ -59,6 +59,8 @@ shareRoutes.get('/', (req, res) => {
       kinds: z.string().max(200).optional(),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(100).default(20),
+      limit: z.coerce.number().int().min(1).max(100).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
 
@@ -75,7 +77,9 @@ shareRoutes.get('/', (req, res) => {
     kinds = query.kind === 'file' ? ['file', 'dir'] : [query.kind];
   }
 
-  res.json(shareService.list(req.user!.id, kinds, query.page, query.pageSize));
+  res.json(
+    shareService.list(req.user!.id, kinds, query.page, query.limit ?? query.pageSize, query.cursor),
+  );
 });
 
 shareRoutes.post('/', async (req, res) => {

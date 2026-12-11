@@ -69,6 +69,8 @@ const TrashInput = z.object({
 const PageQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(60),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  cursor: z.string().max(4096).optional(),
   q: z.string().trim().max(100).optional(),
 });
 
@@ -123,7 +125,8 @@ bookmarkRoutes.get('/list', (req, res) => {
       groupId: query.groupId ?? null,
       q: query.q,
       page: query.page,
-      pageSize: query.pageSize,
+      pageSize: query.limit ?? query.pageSize,
+      cursor: query.cursor,
     }),
   );
 });
@@ -210,7 +213,8 @@ bookmarkRoutes.get('/trash', (req, res) => {
     bookmarkService.trashPage(req.user!.id, {
       q: query.q,
       page: query.page,
-      pageSize: query.pageSize,
+      pageSize: query.limit ?? query.pageSize,
+      cursor: query.cursor,
     }),
   );
 });

@@ -420,6 +420,34 @@ describe('书签与分组', () => {
     expect(second.body.items).toHaveLength(5);
     expect(second.body.items[0].title).toBe('Paging 60');
 
+    const cursorFirst = await agent.get('/api/bookmarks/list').query({
+      scope: 'group',
+      groupId: group.body.id,
+      limit: 30,
+    });
+    expect(cursorFirst.body.nextCursor).toBeTruthy();
+    const cursorSecond = await agent.get('/api/bookmarks/list').query({
+      scope: 'group',
+      groupId: group.body.id,
+      limit: 30,
+      cursor: cursorFirst.body.nextCursor,
+    });
+    expect(cursorSecond.body.nextCursor).toBeTruthy();
+    expect(cursorFirst.body.items[0].title).toBe('Paging 00');
+    expect(cursorSecond.body.items[0].title).toBe('Paging 30');
+    expect(
+      new Set(
+        [...cursorFirst.body.items, ...cursorSecond.body.items].map(
+          (item: { id: string }) => item.id,
+        ),
+      ).size,
+    ).toBe(60);
+
+    await agent
+      .get('/api/bookmarks/list')
+      .query({ scope: 'group', groupId: group.body.id, cursor: 'broken' })
+      .expect(400);
+
     const search = await agent.get('/api/bookmarks/list').query({
       scope: 'all',
       q: 'Paging 64',

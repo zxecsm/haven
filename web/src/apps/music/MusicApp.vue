@@ -32,7 +32,6 @@ import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import HighlightText from '@/components/HighlightText.vue';
-import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -102,9 +101,10 @@ const favoriteTracks = ref<MusicTrack[]>([]);
 const favoritesLoaded = ref(false);
 const playlists = ref<MusicPlaylist[]>([]);
 const publicPlaylists = ref<MusicPlaylist[]>([]);
-const publicPlaylistPage = ref(1);
 const publicPlaylistPageSize = ref(20);
 const publicPlaylistTotal = ref(0);
+const publicPlaylistNextCursor = ref<string | null>(null);
+const publicPlaylistLoadingMore = ref(false);
 const favoritesTab = useStorage<'tracks' | 'playlists'>(
   clientStorageKey('favoritesTab'),
   'tracks',
@@ -120,8 +120,8 @@ const trashHasMore = ref(false);
 const trashItems = ref<TrashItem[]>([]);
 const trashTotal = ref(0);
 const TRASH_PAGE_SIZE = 50;
-let trashPages = 0;
 let trashLoadSeq = 0;
+const trashNextCursor = ref<string | null>(null);
 const trashDialogRef = ref<{
   capturePosition: () => TrashScrollPosition;
   restorePosition: (position: TrashScrollPosition) => Promise<void>;
@@ -133,9 +133,10 @@ const view = useStorage<string>(clientStorageKey('view'), 'mine', sessionStorage
 const search = ref('');
 const searchText = ref('');
 const sortKey = ref<MusicTrackSort>('recent');
-const libraryPage = ref(1);
 const libraryPageSize = ref(100);
 const libraryTotal = ref(0);
+const libraryNextCursor = ref<string | null>(null);
+const libraryLoadingMore = ref(false);
 const mineTotal = ref(0);
 const allTotal = ref(0);
 const favoriteTotal = ref(0);
@@ -621,11 +622,15 @@ watch([() => view.value, sortKey, search], () => {
   resetTrackScroll();
 
   if (serverManagedView.value) {
-    libraryPage.value = 1;
-    void loadServerTracks().catch((error) => message.error((error as Error).message));
+    libraryNextCursor.value = null;
+    void loadServerTracks({ reset: true }).catch((error) =>
+      message.error((error as Error).message),
+    );
   } else if (view.value === 'public') {
-    publicPlaylistPage.value = 1;
-    void loadPublicPlaylists().catch((error) => message.error((error as Error).message));
+    publicPlaylistNextCursor.value = null;
+    void loadPublicPlaylists({ reset: true }).catch((error) =>
+      message.error((error as Error).message),
+    );
   }
 });
 
@@ -638,32 +643,69 @@ watch([() => view.value, favoritesTab], () => {
   }
 });
 
-function changeLibraryPage(next: number): void {
-  if (next === libraryPage.value) return;
-  libraryPage.value = next;
-  resetTrackScroll();
-  clearTrackSelection();
-  void loadServerTracks().catch((error) => message.error((error as Error).message));
+/** 音乐库滚动到底部时继续拉取 */
+function onTrackListScroll(event: Event): void {
+  if (!serverManagedView.value) return;
+  const el = event.target as HTMLElement | null;
+  if (!el || !libraryNextCursor.value || loading.value || libraryLoadingMore.value) return;
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - trackRowSize.value * 4) return;
+  void loadMoreServerTracks();
 }
 
-function changeLibraryPageSize(next: number): void {
-  libraryPageSize.value = next;
-  libraryPage.value = 1;
-  resetTrackScroll();
-  clearTrackSelection();
-  void loadServerTracks().catch((error) => message.error((error as Error).message));
+async function loadMoreServerTracks(): Promise<void> {
+  const cursor = libraryNextCursor.value;
+  if (!cursor || loading.value || libraryLoadingMore.value) return;
+
+  libraryLoadingMore.value = true;
+  try {
+    const page = await musicApi.list(view.value as 'mine' | 'all', {
+      q: search.value.trim() || undefined,
+      pageSize: libraryPageSize.value,
+      sort: sortKey.value,
+      cursor,
+    });
+    const known = new Set(tracks.value.map((track) => track.id));
+    tracks.value = [...tracks.value, ...page.items.filter((track) => !known.has(track.id))];
+    libraryTotal.value = page.total;
+    libraryNextCursor.value = page.nextCursor;
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    libraryLoadingMore.value = false;
+  }
 }
 
-function changePublicPlaylistPage(next: number): void {
-  if (next === publicPlaylistPage.value) return;
-  publicPlaylistPage.value = next;
-  void loadPublicPlaylists().catch((error) => message.error((error as Error).message));
+/** 公开歌单滚动到底部时继续拉取 */
+function onPublicPlaylistScroll(event: Event): void {
+  const el = event.target as HTMLElement | null;
+  if (!el || !publicPlaylistNextCursor.value || publicPlaylistLoadingMore.value) return;
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - publicPlaylistRowSize.value * 3) return;
+  void loadMorePublicPlaylists();
 }
 
-function changePublicPlaylistPageSize(next: number): void {
-  publicPlaylistPageSize.value = next;
-  publicPlaylistPage.value = 1;
-  void loadPublicPlaylists().catch((error) => message.error((error as Error).message));
+async function loadMorePublicPlaylists(): Promise<void> {
+  const cursor = publicPlaylistNextCursor.value;
+  if (!cursor || publicPlaylistLoadingMore.value) return;
+
+  publicPlaylistLoadingMore.value = true;
+  try {
+    const page = await musicApi.publicPlaylists({
+      q: search.value.trim() || undefined,
+      pageSize: publicPlaylistPageSize.value,
+      cursor,
+    });
+    const known = new Set(publicPlaylists.value.map((playlist) => playlist.id));
+    publicPlaylists.value = [
+      ...publicPlaylists.value,
+      ...page.items.filter((playlist) => !known.has(playlist.id)),
+    ];
+    publicPlaylistTotal.value = page.total;
+    publicPlaylistNextCursor.value = page.nextCursor;
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    publicPlaylistLoadingMore.value = false;
+  }
 }
 
 async function loadCounts(): Promise<void> {
@@ -674,24 +716,36 @@ async function loadCounts(): Promise<void> {
   favoritePlaylistTotal.value = counts.favoritePlaylists;
 }
 
-async function loadServerTracks(): Promise<void> {
+async function loadServerTracks(options: { reset?: boolean } = {}): Promise<void> {
   if (!serverManagedView.value) return;
 
+  const reset = options.reset ?? false;
+  const depth = reset
+    ? libraryPageSize.value
+    : Math.max(libraryPageSize.value, tracks.value.length);
   const scope = view.value as 'mine' | 'all';
-  const page = await musicApi.list(scope, {
-    q: search.value.trim() || undefined,
-    page: libraryPage.value,
-    pageSize: libraryPageSize.value,
-    sort: sortKey.value,
-  });
+  const collected: MusicTrack[] = [];
+  let total = 0;
+  let cursor: string | null = null;
+  let latestCursor: string | null = null;
 
-  if (page.items.length === 0 && libraryPage.value > 1 && page.total > 0) {
-    libraryPage.value = Math.max(1, Math.ceil(page.total / libraryPageSize.value));
-    await loadServerTracks();
-    return;
+  for (let page = 0; page < 30; page += 1) {
+    const result = await musicApi.list(scope, {
+      q: search.value.trim() || undefined,
+      pageSize: libraryPageSize.value,
+      sort: sortKey.value,
+      cursor: cursor ?? undefined,
+    });
+    total = result.total;
+    collected.push(...result.items);
+    latestCursor = result.nextCursor;
+    if (collected.length >= depth || !latestCursor) break;
+    cursor = latestCursor;
   }
-  tracks.value = page.items;
-  libraryTotal.value = page.total;
+
+  tracks.value = collected;
+  libraryTotal.value = total;
+  libraryNextCursor.value = latestCursor;
 }
 
 async function loadFavorites(): Promise<void> {
@@ -700,21 +754,39 @@ async function loadFavorites(): Promise<void> {
   favoritesLoaded.value = true;
 }
 
-async function loadPublicPlaylists(): Promise<void> {
+async function loadPublicPlaylists(options: { reset?: boolean } = {}): Promise<void> {
   const top = captureScrollTop(publicPlaylistListRef.value);
-  const page = await musicApi.publicPlaylists({
-    q: search.value.trim() || undefined,
-    page: publicPlaylistPage.value,
-    pageSize: publicPlaylistPageSize.value,
-  });
-  if (page.items.length === 0 && publicPlaylistPage.value > 1 && page.total > 0) {
-    publicPlaylistPage.value = Math.max(1, Math.ceil(page.total / publicPlaylistPageSize.value));
-    await loadPublicPlaylists();
-    return;
+  const reset = options.reset ?? false;
+  const depth = reset
+    ? publicPlaylistPageSize.value
+    : Math.max(publicPlaylistPageSize.value, publicPlaylists.value.length);
+
+  const collected: MusicPlaylist[] = [];
+  let total = 0;
+  let cursor: string | null = null;
+  let latestCursor: string | null = null;
+
+  for (let page = 0; page < 30; page += 1) {
+    const result = await musicApi.publicPlaylists({
+      q: search.value.trim() || undefined,
+      pageSize: publicPlaylistPageSize.value,
+      cursor: cursor ?? undefined,
+    });
+    total = result.total;
+    collected.push(...result.items);
+    latestCursor = result.nextCursor;
+    if (collected.length >= depth || !latestCursor) break;
+    cursor = latestCursor;
   }
-  publicPlaylists.value = page.items;
-  publicPlaylistTotal.value = page.total;
-  await restoreScrollTop(publicPlaylistListRef.value, top);
+
+  publicPlaylists.value = collected;
+  publicPlaylistTotal.value = total;
+  publicPlaylistNextCursor.value = latestCursor;
+  if (reset) {
+    publicPlaylistListRef.value?.scrollTo({ position: 'top' });
+  } else {
+    await restoreScrollTop(publicPlaylistListRef.value, top);
+  }
 }
 
 async function loadFavoritePlaylists(): Promise<void> {
@@ -744,46 +816,58 @@ function mapTrashPlaylist(playlist: MusicPlaylist): TrashItem {
   };
 }
 
-/** 从第 1 页开始连续拉取，直到达到 target 条或没有更多 */
+function musicTrashPage(cursor: string | null) {
+  return trashTab.value === 'tracks'
+    ? musicApi.trashTracks(1, TRASH_PAGE_SIZE, cursor ?? undefined)
+    : musicApi.trashPlaylists(1, TRASH_PAGE_SIZE, cursor ?? undefined);
+}
+
+function mapMusicTrashItems(
+  items: Array<MusicTrack | MusicPlaylist>,
+  isTracks: boolean,
+): TrashItem[] {
+  return items.map((item) =>
+    isTracks ? mapTrashTrack(item as MusicTrack) : mapTrashPlaylist(item as MusicPlaylist),
+  );
+}
+
+/** 从游标头开始连续拉取，直到达到 target 条或没有更多 */
 async function fetchTrashPages(
   target: number,
-): Promise<{ rows: TrashItem[]; total: number; pages: number }> {
+): Promise<{ rows: TrashItem[]; total: number; nextCursor: string | null }> {
   const isTracks = trashTab.value === 'tracks';
   const rows: TrashItem[] = [];
   const known = new Set<string>();
   let total = 0;
-  let pages = 0;
+  let cursor: string | null = null;
+  let nextCursor: string | null = null;
 
-  for (let page = 1; page <= 20; page += 1) {
-    const result = isTracks
-      ? await musicApi.trashTracks(page, TRASH_PAGE_SIZE)
-      : await musicApi.trashPlaylists(page, TRASH_PAGE_SIZE);
+  for (let page = 0; page < 30; page += 1) {
+    const result = await musicTrashPage(cursor);
     total = result.total;
-    pages = page;
-    for (const item of result.items) {
-      const mapped = isTracks
-        ? mapTrashTrack(item as MusicTrack)
-        : mapTrashPlaylist(item as MusicPlaylist);
-      if (known.has(mapped.id)) continue;
-      known.add(mapped.id);
-      rows.push(mapped);
+    nextCursor = result.nextCursor;
+    for (const item of mapMusicTrashItems(result.items, isTracks)) {
+      if (known.has(item.id)) continue;
+      known.add(item.id);
+      rows.push(item);
     }
-    if (rows.length >= target || result.items.length === 0 || rows.length >= total) break;
+    if (rows.length >= target || !nextCursor) break;
+    cursor = nextCursor;
   }
 
-  return { rows, total, pages };
+  return { rows, total, nextCursor };
 }
 
 async function loadMusicTrash(): Promise<void> {
   const seq = ++trashLoadSeq;
   trashLoading.value = true;
   try {
-    const result = await fetchTrashPages(TRASH_PAGE_SIZE);
+    const result = await musicTrashPage(null);
     if (seq !== trashLoadSeq) return;
-    trashItems.value = result.rows;
+    trashItems.value = mapMusicTrashItems(result.items, trashTab.value === 'tracks');
     trashTotal.value = result.total;
-    trashPages = result.pages;
-    trashHasMore.value = result.rows.length < result.total;
+    trashNextCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
@@ -792,28 +876,23 @@ async function loadMusicTrash(): Promise<void> {
 }
 
 async function loadMoreMusicTrash(): Promise<void> {
-  if (trashLoading.value || trashLoadingMore.value || !trashHasMore.value) return;
+  const cursor = trashNextCursor.value;
+  if (trashLoading.value || trashLoadingMore.value || !cursor) return;
 
   const seq = trashLoadSeq;
   trashLoadingMore.value = true;
   try {
-    const next = trashPages + 1;
-    const isTracks = trashTab.value === 'tracks';
-    const result = isTracks
-      ? await musicApi.trashTracks(next, TRASH_PAGE_SIZE)
-      : await musicApi.trashPlaylists(next, TRASH_PAGE_SIZE);
+    const result = await musicTrashPage(cursor);
     if (seq !== trashLoadSeq) return;
 
-    trashPages = next;
     const known = new Set(trashItems.value.map((item) => item.id));
-    const additions = result.items
-      .map((item) =>
-        isTracks ? mapTrashTrack(item as MusicTrack) : mapTrashPlaylist(item as MusicPlaylist),
-      )
-      .filter((item) => !known.has(item.id));
+    const additions = mapMusicTrashItems(result.items, trashTab.value === 'tracks').filter(
+      (item) => !known.has(item.id),
+    );
     trashItems.value = [...trashItems.value, ...additions];
     trashTotal.value = result.total;
-    trashHasMore.value = trashItems.value.length < result.total;
+    trashNextCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
@@ -821,7 +900,7 @@ async function loadMoreMusicTrash(): Promise<void> {
   }
 }
 
-/** 恢复 / 彻底删除后刷新：保持已加载的页数和当前滚动位置 */
+/** 恢复 / 彻底删除后刷新：保持已加载深度和当前滚动位置 */
 async function reloadMusicTrashPreservingScroll(): Promise<void> {
   const position = trashDialogRef.value?.capturePosition() ?? null;
   const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
@@ -834,8 +913,8 @@ async function reloadMusicTrashPreservingScroll(): Promise<void> {
     if (seq !== trashLoadSeq) return;
     trashItems.value = result.rows;
     trashTotal.value = result.total;
-    trashPages = result.pages;
-    trashHasMore.value = result.rows.length < result.total;
+    trashNextCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
     if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
@@ -848,7 +927,7 @@ async function reloadMusicTrashPreservingScroll(): Promise<void> {
 function openMusicTrash(tab: 'tracks' | 'playlists' = 'tracks'): void {
   trashTab.value = tab;
   trashOpen.value = true;
-  trashPages = 0;
+  trashNextCursor.value = null;
   trashHasMore.value = false;
   void loadMusicTrash();
 }
@@ -858,7 +937,7 @@ function selectMusicTrashTab(tab: 'tracks' | 'playlists'): void {
   trashTab.value = tab;
   trashItems.value = [];
   trashTotal.value = 0;
-  trashPages = 0;
+  trashNextCursor.value = null;
   trashHasMore.value = false;
   void loadMusicTrash();
 }
@@ -3020,6 +3099,7 @@ function onFileChange(event: Event): void {
             key-field="id"
             ignore-item-resize
             :padding-bottom="4"
+            @scroll="onPublicPlaylistScroll"
           >
             <template #default="{ item: playlist }">
               <div class="public-playlist" @click="openPublicPlaylist(playlist)">
@@ -3070,17 +3150,6 @@ function onFileChange(event: Event): void {
               </div>
             </template>
           </NVirtualList>
-
-          <Pager
-            v-if="publicPlaylistTotal > publicPlaylistPageSize"
-            :page="publicPlaylistPage"
-            :page-size="publicPlaylistPageSize"
-            :total="publicPlaylistTotal"
-            :sizes="[20, 50, 100]"
-            unit="个歌单"
-            @update:page="changePublicPlaylistPage"
-            @update:page-size="changePublicPlaylistPageSize"
-          />
         </section>
 
         <section v-else-if="view === 'favorites' && favoritesTab === 'playlists'" class="library">
@@ -3304,6 +3373,7 @@ function onFileChange(event: Event): void {
               key-field="id"
               ignore-item-resize
               :padding-bottom="8"
+              @scroll="onTrackListScroll"
             >
               <template #default="{ item: track }">
                 <div
@@ -3408,17 +3478,6 @@ function onFileChange(event: Event): void {
                 </div>
               </template>
             </NVirtualList>
-
-            <Pager
-              v-if="paginatedView && libraryTotal > libraryPageSize"
-              :page="libraryPage"
-              :page-size="libraryPageSize"
-              :total="libraryTotal"
-              :sizes="[50, 100, 200]"
-              unit="首"
-              @update:page="changeLibraryPage"
-              @update:page-size="changeLibraryPageSize"
-            />
           </div>
         </section>
       </div>

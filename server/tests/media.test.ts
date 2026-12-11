@@ -926,6 +926,42 @@ describe('音乐批量与排序', () => {
       .expect(200);
   });
 
+  it('曲库游标分页支持最近与标题排序', async () => {
+    const first = await agent.get('/api/music/tracks').query({
+      scope: 'mine',
+      limit: 2,
+      sort: 'recent',
+    });
+    expect(first.body.nextCursor).toBeTruthy();
+    const second = await agent.get('/api/music/tracks').query({
+      scope: 'mine',
+      limit: 2,
+      sort: 'recent',
+      cursor: first.body.nextCursor,
+    });
+    const recentIds = [...first.body.items, ...second.body.items].map(
+      (item: { id: string }) => item.id,
+    );
+    expect(new Set(recentIds).size).toBe(3);
+    expect(second.body.nextCursor).toBeNull();
+
+    for (const sort of ['title', 'artist', 'album']) {
+      const head = await agent
+        .get('/api/music/tracks')
+        .query({ scope: 'mine', limit: 2, sort })
+        .expect(200);
+      expect(head.body.nextCursor).toBeTruthy();
+      const tail = await agent
+        .get('/api/music/tracks')
+        .query({ scope: 'mine', limit: 2, sort, cursor: head.body.nextCursor })
+        .expect(200);
+      const ids = [...head.body.items, ...tail.body.items].map((item: { id: string }) => item.id);
+      expect(new Set(ids).size).toBe(3);
+    }
+
+    await agent.get('/api/music/tracks').query({ cursor: 'broken' }).expect(400);
+  });
+
   it('批量加入歌单并返回封面和数量', async () => {
     const playlist = await agent.post('/api/music/playlists').send({ name: '排序歌单' });
     expect(playlist.status).toBe(201);

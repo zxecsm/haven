@@ -1,8 +1,15 @@
 import { readFile } from 'node:fs/promises';
 
 import { transaction } from '../../db/client.js';
-import { bookmarkGroupRepo, bookmarkRepo, type BookmarkRow } from '../../db/repos/bookmark.repo.js';
+import {
+  bookmarkGroupRepo,
+  bookmarkRepo,
+  type BookmarkListCursor,
+  type BookmarkRow,
+  type BookmarkTrashCursor,
+} from '../../db/repos/bookmark.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
+import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { parseHttpUrl } from '../../utils/net/ssrf.js';
@@ -50,6 +57,7 @@ export interface BookmarkListInput {
   q?: string;
   page: number;
   pageSize: number;
+  cursor?: string;
 }
 
 export interface BookmarkListResult {
@@ -57,6 +65,7 @@ export interface BookmarkListResult {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
   counts: PublicBookmarkCounts;
 }
 
@@ -162,6 +171,40 @@ function likePattern(query: string | undefined): string | undefined {
   return value ? `%${escapeLike(value)}%` : undefined;
 }
 
+function bookmarkScope(input: Pick<BookmarkListInput, 'scope' | 'groupId' | 'q'>): string {
+  return `bookmarks:list:${input.scope}:${input.groupId ?? ''}:${input.q?.trim() ?? ''}`;
+}
+
+function readBookmarkCursor(raw: string, scope: string, manual: boolean): BookmarkListCursor {
+  const values = decodeCursor(raw, scope);
+  const sortOrder = values?.[0];
+  if (
+    !values ||
+    (manual ? typeof sortOrder !== 'number' : sortOrder !== null) ||
+    typeof values[1] !== 'number' ||
+    typeof values[2] !== 'string'
+  ) {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return {
+    sortOrder: manual ? (sortOrder as number) : null,
+    updatedAt: values[1] as number,
+    id: values[2] as string,
+  };
+}
+
+function bookmarkCursorValues(row: BookmarkRow, manual: boolean): Array<string | number | null> {
+  return [manual ? row.sort_order : null, row.updated_at, row.id];
+}
+
+function readBookmarkTrashCursor(raw: string): BookmarkTrashCursor {
+  const values = decodeCursor(raw, 'bookmarks:trash');
+  if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return { deletedAt: values[0], id: values[1] };
+}
+
 function assertGroup(userId: string, groupId: string | null | undefined): void {
   if (!groupId) return;
   if (!bookmarkGroupRepo.findOwned(userId, groupId)) {
@@ -215,57 +258,110 @@ export const bookmarkService = {
 
     const pageSize = Math.min(200, Math.max(1, Math.trunc(input.pageSize)));
     const pattern = likePattern(input.q);
-
-    const first = bookmarkRepo.listPage(userId, {
+    const manual = Boolean(groupId || input.scope === 'ungrouped');
+    const scope = bookmarkScope(input);
+    const filters = {
       ungrouped: input.scope === 'ungrouped',
       groupId,
       pattern,
-      limit: pageSize,
-      offset: 0,
-    });
+    };
+    const total = bookmarkRepo.countList(userId, filters);
+    const counts = countsFor(userId);
 
-    const totalPages = Math.max(1, Math.ceil(first.total / pageSize));
+    if (input.cursor) {
+      const cursor = readBookmarkCursor(input.cursor, scope, manual);
+      const page = toCursorPage(
+        bookmarkRepo.listAfter(userId, filters, cursor, pageSize + 1),
+        pageSize,
+        (row) => encodeCursor(scope, bookmarkCursorValues(row, manual)),
+      );
+      return {
+        items: page.items.map(toPublic),
+        total,
+        page: 1,
+        pageSize,
+        nextCursor: page.nextCursor,
+        counts,
+      };
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(totalPages, Math.max(1, Math.trunc(input.page)));
     const rows =
       page === 1
-        ? first.rows
+        ? bookmarkRepo.listPage(userId, { ...filters, limit: pageSize, offset: 0 }).rows
         : bookmarkRepo.listPage(userId, {
-            ungrouped: input.scope === 'ungrouped',
-            groupId,
-            pattern,
+            ...filters,
             limit: pageSize,
             offset: (page - 1) * pageSize,
           }).rows;
+    const last = rows[rows.length - 1];
 
     return {
       items: rows.map(toPublic),
-      total: first.total,
+      total,
       page,
       pageSize,
-      counts: countsFor(userId),
+      nextCursor:
+        page * pageSize < total && last
+          ? encodeCursor(scope, bookmarkCursorValues(last, manual))
+          : null,
+      counts,
     };
   },
 
   trashPage(
     userId: string,
-    input: { q?: string; page: number; pageSize: number },
-  ): { items: PublicBookmark[]; total: number; page: number; pageSize: number } {
+    input: { q?: string; page: number; pageSize: number; cursor?: string },
+  ): {
+    items: PublicBookmark[];
+    total: number;
+    page: number;
+    pageSize: number;
+    nextCursor: string | null;
+  } {
     const pageSize = Math.min(200, Math.max(1, Math.trunc(input.pageSize)));
     const pattern = likePattern(input.q);
+    const total = bookmarkRepo.trashCountFiltered(userId, pattern);
 
-    const first = bookmarkRepo.trashPage(userId, { pattern, limit: pageSize, offset: 0 });
-    const totalPages = Math.max(1, Math.ceil(first.total / pageSize));
+    if (input.cursor) {
+      const cursor = readBookmarkTrashCursor(input.cursor);
+      const page = toCursorPage(
+        bookmarkRepo.trashAfter(userId, { pattern }, cursor, pageSize + 1),
+        pageSize,
+        (row) => encodeCursor('bookmarks:trash', [row.deleted_at, row.id]),
+      );
+      return {
+        items: page.items.map(toPublic),
+        total,
+        page: 1,
+        pageSize,
+        nextCursor: page.nextCursor,
+      };
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(totalPages, Math.max(1, Math.trunc(input.page)));
     const rows =
       page === 1
-        ? first.rows
+        ? bookmarkRepo.trashPage(userId, { pattern, limit: pageSize, offset: 0 }).rows
         : bookmarkRepo.trashPage(userId, {
             pattern,
             limit: pageSize,
             offset: (page - 1) * pageSize,
           }).rows;
+    const last = rows[rows.length - 1];
 
-    return { items: rows.map(toPublic), total: first.total, page, pageSize };
+    return {
+      items: rows.map(toPublic),
+      total,
+      page,
+      pageSize,
+      nextCursor:
+        page * pageSize < total && last
+          ? encodeCursor('bookmarks:trash', [last.deleted_at, last.id])
+          : null,
+    };
   },
 
   search(userId: string, query: string): PublicBookmark[] {

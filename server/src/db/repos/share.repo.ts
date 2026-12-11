@@ -19,6 +19,11 @@ export interface ShareRow {
   downloads: number;
 }
 
+export interface ShareListCursor {
+  createdAt: number;
+  id: string;
+}
+
 export const shareRepo = {
   listByUser(
     userId: string,
@@ -41,6 +46,31 @@ export const shareRepo = {
        ORDER BY created_at DESC, id DESC
        LIMIT ? OFFSET ?`,
     ).all(userId, limit, offset);
+  },
+
+  listAfter(
+    userId: string,
+    kinds: ShareKind[] | undefined,
+    cursor: ShareListCursor,
+    limit: number,
+  ): ShareRow[] {
+    if (kinds && kinds.length > 0) {
+      const placeholders = kinds.map(() => '?').join(', ');
+      return stmt<unknown[], ShareRow>(
+        `SELECT * FROM share
+         WHERE user_id = ? AND revoked_at IS NULL AND kind IN (${placeholders})
+           AND (created_at < ? OR (created_at = ? AND id < ?))
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
+      ).all(userId, ...kinds, cursor.createdAt, cursor.createdAt, cursor.id, limit);
+    }
+    return stmt<unknown[], ShareRow>(
+      `SELECT * FROM share
+       WHERE user_id = ? AND revoked_at IS NULL
+         AND (created_at < ? OR (created_at = ? AND id < ?))
+       ORDER BY created_at DESC, id DESC
+       LIMIT ?`,
+    ).all(userId, cursor.createdAt, cursor.createdAt, cursor.id, limit);
   },
 
   countByUser(userId: string, kinds?: ShareKind[]): number {

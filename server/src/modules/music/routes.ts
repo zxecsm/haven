@@ -35,11 +35,21 @@ musicRoutes.get('/tracks', (req, res) => {
       scope: z.enum(['mine', 'all', 'favorites']).default('all'),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(100),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
       sort: z.enum(['recent', 'title', 'artist', 'album']).default('recent'),
     })
     .parse(req.query);
   res.json(
-    musicService.list(req.user!.id, query.q, query.scope, query.page, query.pageSize, query.sort),
+    musicService.list(
+      req.user!.id,
+      query.q,
+      query.scope,
+      query.page,
+      query.limit ?? query.pageSize,
+      query.sort,
+      query.cursor,
+    ),
   );
 });
 
@@ -69,9 +79,13 @@ musicRoutes.get('/tracks/trash', (req, res) => {
     .object({
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(100),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(musicService.trashTracks(req.user!.id, query.page, query.pageSize));
+  res.json(
+    musicService.trashTracks(req.user!.id, query.page, query.limit ?? query.pageSize, query.cursor),
+  );
 });
 
 musicRoutes.post('/tracks/trash/restore', (req, res) => {
@@ -307,9 +321,19 @@ musicRoutes.get('/playlists/public', (req, res) => {
       q: z.string().max(100).optional(),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(100).default(20),
+      limit: z.coerce.number().int().min(1).max(100).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(musicService.publicPlaylists(req.user!.id, query.q, query.page, query.pageSize));
+  res.json(
+    musicService.publicPlaylists(
+      req.user!.id,
+      query.q,
+      query.page,
+      query.limit ?? query.pageSize,
+      query.cursor,
+    ),
+  );
 });
 
 musicRoutes.post('/playlists', (req, res) => {
@@ -337,9 +361,18 @@ musicRoutes.get('/playlists/trash', (req, res) => {
     .object({
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(200).default(100),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      cursor: z.string().max(4096).optional(),
     })
     .parse(req.query);
-  res.json(musicService.trashPlaylists(req.user!.id, query.page, query.pageSize));
+  res.json(
+    musicService.trashPlaylists(
+      req.user!.id,
+      query.page,
+      query.limit ?? query.pageSize,
+      query.cursor,
+    ),
+  );
 });
 
 musicRoutes.post('/playlists/trash/restore', (req, res) => {

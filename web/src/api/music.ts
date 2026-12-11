@@ -41,6 +41,7 @@ export interface MusicTrackPage {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 export interface MusicPlaylistPage {
@@ -48,6 +49,7 @@ export interface MusicPlaylistPage {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 export type MusicTrackSort = 'recent' | 'title' | 'artist' | 'album';
@@ -55,7 +57,13 @@ export type MusicTrackSort = 'recent' | 'title' | 'artist' | 'album';
 export const musicApi = {
   list(
     scope: 'mine' | 'all' | 'favorites' = 'all',
-    options: { q?: string; page?: number; pageSize?: number; sort?: MusicTrackSort } = {},
+    options: {
+      q?: string;
+      page?: number;
+      pageSize?: number;
+      sort?: MusicTrackSort;
+      cursor?: string;
+    } = {},
   ): Promise<MusicTrackPage> {
     return get<MusicTrackPage>('/music/tracks', {
       scope,
@@ -63,6 +71,7 @@ export const musicApi = {
       page: options.page,
       pageSize: options.pageSize,
       sort: options.sort,
+      cursor: options.cursor,
     });
   },
 
@@ -145,12 +154,13 @@ export const musicApi = {
   },
 
   publicPlaylists(
-    options: { q?: string; page?: number; pageSize?: number } = {},
+    options: { q?: string; page?: number; pageSize?: number; cursor?: string } = {},
   ): Promise<MusicPlaylistPage> {
     return get<MusicPlaylistPage>('/music/playlists/public', {
       q: options.q,
       page: options.page,
       pageSize: options.pageSize,
+      cursor: options.cursor,
     });
   },
 
@@ -173,8 +183,8 @@ export const musicApi = {
     return del(`/music/playlists/${id}`);
   },
 
-  trashPlaylists(page = 1, pageSize = 100): Promise<MusicPlaylistPage> {
-    return get<MusicPlaylistPage>('/music/playlists/trash', { page, pageSize });
+  trashPlaylists(page = 1, pageSize = 100, cursor?: string): Promise<MusicPlaylistPage> {
+    return get<MusicPlaylistPage>('/music/playlists/trash', { page, pageSize, cursor });
   },
 
   restorePlaylists(ids: string[]): Promise<{ restored: number }> {
@@ -283,8 +293,8 @@ export const musicApi = {
     return post<{ removed: number }>('/music/tracks/batch/delete', { ids });
   },
 
-  trashTracks(page = 1, pageSize = 100): Promise<MusicTrackPage> {
-    return get<MusicTrackPage>('/music/tracks/trash', { page, pageSize });
+  trashTracks(page = 1, pageSize = 100, cursor?: string): Promise<MusicTrackPage> {
+    return get<MusicTrackPage>('/music/tracks/trash', { page, pageSize, cursor });
   },
 
   restoreTracks(ids: string[]): Promise<{ restored: number }> {

@@ -44,6 +44,18 @@ export interface BookmarkListFilters {
   offset: number;
 }
 
+export interface BookmarkListCursor {
+  /** 手动排序时为 sort_order，最近更新排序时为 null */
+  sortOrder: number | null;
+  updatedAt: number;
+  id: string;
+}
+
+export interface BookmarkTrashCursor {
+  deletedAt: number;
+  id: string;
+}
+
 function filterClause(
   userId: string,
   filters: Pick<BookmarkListFilters, 'ungrouped' | 'groupId' | 'pattern'>,
@@ -209,6 +221,58 @@ export const bookmarkRepo = {
     return { rows, total };
   },
 
+  countList(
+    userId: string,
+    filters: Pick<BookmarkListFilters, 'ungrouped' | 'groupId' | 'pattern'>,
+  ): number {
+    const { sql, values } = filterClause(userId, filters);
+    return (
+      stmt<unknown[], { count: number }>(`SELECT COUNT(*) AS count FROM bookmark WHERE ${sql}`).get(
+        ...values,
+      )?.count ?? 0
+    );
+  },
+
+  listAfter(
+    userId: string,
+    filters: Pick<BookmarkListFilters, 'ungrouped' | 'groupId' | 'pattern'>,
+    cursor: BookmarkListCursor,
+    limit: number,
+  ): BookmarkRow[] {
+    const { sql, values } = filterClause(userId, filters);
+    const manual = Boolean(filters.groupId || filters.ungrouped);
+
+    if (manual) {
+      if (cursor.sortOrder === null) throw new Error('手动排序游标缺少 sort_order');
+      return stmt<unknown[], BookmarkRow>(
+        `SELECT * FROM bookmark
+         WHERE ${sql}
+           AND (
+             sort_order > ?
+             OR (sort_order = ? AND (updated_at < ? OR (updated_at = ? AND id < ?)))
+           )
+         ORDER BY sort_order, updated_at DESC, id DESC
+         LIMIT ?`,
+      ).all(
+        ...values,
+        cursor.sortOrder,
+        cursor.sortOrder,
+        cursor.updatedAt,
+        cursor.updatedAt,
+        cursor.id,
+        limit,
+      );
+    }
+
+    return stmt<unknown[], BookmarkRow>(
+      `SELECT * FROM bookmark
+       WHERE ${sql}
+         AND (updated_at < ? OR (updated_at = ? AND id < ?))
+       ORDER BY updated_at DESC, id DESC
+       LIMIT ?`,
+    ).all(...values, cursor.updatedAt, cursor.updatedAt, cursor.id, limit);
+  },
+
   /** 分页读取多个分组（分享子树）内的活跃书签 */
   listPageByGroups(
     userId: string,
@@ -314,6 +378,49 @@ export const bookmarkRepo = {
     ).all(...values, options.limit, options.offset);
 
     return { rows, total };
+  },
+
+  trashAfter(
+    userId: string,
+    options: { pattern?: string },
+    cursor: BookmarkTrashCursor,
+    limit: number,
+  ): BookmarkRow[] {
+    const parts = ['user_id = ?', 'deleted_at IS NOT NULL'];
+    const values: unknown[] = [userId];
+
+    if (options.pattern) {
+      parts.push(
+        "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR tags_text LIKE ? ESCAPE '\\')",
+      );
+      values.push(options.pattern, options.pattern, options.pattern, options.pattern);
+    }
+
+    return stmt<unknown[], BookmarkRow>(
+      `SELECT * FROM bookmark
+       WHERE ${parts.join(' AND ')}
+         AND (deleted_at < ? OR (deleted_at = ? AND id < ?))
+       ORDER BY deleted_at DESC, id DESC
+       LIMIT ?`,
+    ).all(...values, cursor.deletedAt, cursor.deletedAt, cursor.id, limit);
+  },
+
+  trashCountFiltered(userId: string, pattern?: string): number {
+    const parts = ['user_id = ?', 'deleted_at IS NOT NULL'];
+    const values: unknown[] = [userId];
+
+    if (pattern) {
+      parts.push(
+        "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR tags_text LIKE ? ESCAPE '\\')",
+      );
+      values.push(pattern, pattern, pattern, pattern);
+    }
+
+    return (
+      stmt<unknown[], { count: number }>(
+        `SELECT COUNT(*) AS count FROM bookmark WHERE ${parts.join(' AND ')}`,
+      ).get(...values)?.count ?? 0
+    );
   },
 
   /** 缺失图标的活跃书签，用于后台补全 */

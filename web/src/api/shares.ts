@@ -23,6 +23,7 @@ export interface ListShareOptions {
   kinds?: ShareKind[];
   page?: number;
   pageSize?: number;
+  cursor?: string;
 }
 
 export interface UpdateShareOptions {
@@ -38,6 +39,7 @@ export const sharesApi = {
       kinds: options.kinds?.join(','),
       page: options.page,
       pageSize: options.pageSize,
+      cursor: options.cursor,
     });
   },
 

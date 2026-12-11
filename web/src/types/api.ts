@@ -228,6 +228,7 @@ export interface ShareListResponse {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
   monthly: { used: number; limit: number };
 }
 
@@ -421,6 +422,7 @@ export interface BookmarkListResult {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
   counts: BookmarkCounts;
 }
 
@@ -460,6 +462,7 @@ export interface BookmarkTrashListResult {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor: string | null;
 }
 
 export interface SiteMetadata {
