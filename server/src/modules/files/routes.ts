@@ -22,6 +22,10 @@ const pathQuery = z.object({
   path: z.string().max(1024).default('/'),
 });
 
+const treeQuery = pathQuery.extend({
+  includeFiles: z.coerce.number().int().min(0).max(1).default(0),
+});
+
 const listQuery = z.object({
   path: z.string().max(1024).default('/'),
   page: z.coerce.number().int().min(1).default(1),
@@ -95,8 +99,8 @@ fileRoutes.post('/exists', async (req, res) => {
 });
 
 fileRoutes.get('/tree', async (req, res) => {
-  const { path } = pathQuery.parse(req.query);
-  res.json(await filesService.tree(req.user!.id, path));
+  const { path, includeFiles } = treeQuery.parse(req.query);
+  res.json(await filesService.tree(req.user!.id, path, includeFiles === 1));
 });
 
 fileRoutes.get('/complete', async (req, res) => {

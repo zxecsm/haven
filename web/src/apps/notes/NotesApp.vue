@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onKeyStroke, useElementSize, useEventListener, useStorage } from '@vueuse/core';
-import { NButton, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { NButton, NForm, NInput, NSelect, NVirtualList, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
@@ -23,19 +23,21 @@ import DiffView from '@/components/DiffView.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import ShareDialog from '@/components/ShareDialog.vue';
 import TopProgress from '@/components/TopProgress.vue';
+import VirtualList from '@/components/VirtualList.vue';
+import { useCursorList } from '@/composables/useCursorList';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
-import { scrollListToTop } from '@/utils/scroll';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useSettingsStore } from '@/stores/settings';
 import type {
   NoteDetail,
   NoteRevision,
@@ -49,10 +51,13 @@ import type {
 import NoteSnippet from './HighlightText.vue';
 import NoteEditor from './NoteEditor.vue';
 import NoteTreeItem from './NoteTreeItem.vue';
+import TreeAutoLoad from './TreeAutoLoad.vue';
 import {
   buildNoteTree,
   findNoteNode,
   findTreeNode,
+  flattenVisibleNoteTree,
+  type FlatNoteNodeRow,
   type NoteTreeNode,
   type TreeNode,
 } from './tree';
@@ -60,6 +65,7 @@ import {
 const message = useMessage();
 const dialog = useSafeDialog();
 const realtime = useRealtimeStore();
+const settings = useSettingsStore();
 
 /* ============================== 状态 ============================== */
 
@@ -73,6 +79,25 @@ const treeLoaded = ref<Record<string, boolean>>({});
 /** 展开状态按节点 id 持久化 */
 const expanded = useStorage<Record<string, boolean>>('haven:notes:expanded', {});
 const lastNoteId = useStorage<string | null>('haven:notes:last', null);
+
+/** 虚拟列表只渲染可见行，行高按当前界面缩放取整，避免半像素抖动 */
+const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const treeRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
+let treeScrollTop = 0;
+
+/** 重命名状态放在这里，避免行被虚拟列表卸载后输入丢失 */
+const renamingId = ref<string | null>(null);
+const renameDraft = ref('');
+
+const visibleRows = computed(() =>
+  flattenVisibleNoteTree(
+    treeNodes.value,
+    expanded.value,
+    treeMore.value,
+    treeLoading.value,
+    ROOT_KEY,
+  ),
+);
 
 const selectedId = ref<string | null>(null);
 const selectedFolderId = ref<string | null>(null);
@@ -103,12 +128,22 @@ let openNoteSeq = 0;
 const editorRef = ref<{ focus: () => void } | null>(null);
 
 const searchQuery = ref('');
-const searchResults = ref<NoteSummary[]>([]);
 const searchActive = ref(false);
-const searching = ref(false);
-const searchCursor = ref<string | null>(null);
-const searchHasMore = ref(false);
-const searchLoadingMore = ref(false);
+const search = useCursorList<NoteSummary>({
+  fetch: (cursor) =>
+    notesApi.list({
+      q: searchQuery.value.trim(),
+      cursor: cursor ?? undefined,
+      limit: 50,
+    }),
+  key: (item) => item.id,
+});
+const searchResults = search.items;
+const searching = search.loading;
+const searchHasMore = search.hasMore;
+const searchLoadingMore = search.loadingMore;
+const searchError = search.error;
+const searchRowSize = computed(() => Math.round(3.75 * BASE_FONT_SIZE * settings.scale));
 const editorSession = ref(0);
 const imagePreviewOpen = ref(false);
 const imagePreviewImages = ref<ViewerImage[]>([]);
@@ -130,29 +165,33 @@ const moveTargetId = ref<string>(MOVE_ROOT);
 
 const trashOpen = ref(false);
 const trashLoading = ref(false);
-const trashBodyRef = ref<HTMLElement | null>(null);
 const trashItems = ref<NoteTrashItem[]>([]);
 const trashTotal = ref(0);
-const trashPage = ref(1);
-const trashPageSize = ref(50);
 const trashSelected = ref<string[]>([]);
 const trashSet = computed(() => new Set(trashSelected.value));
 const trashAnchor = ref<string | null>(null);
 const trashSelecting = ref(false);
-const trashTotalPages = computed(() =>
-  Math.max(1, Math.ceil(trashTotal.value / Math.max(1, trashPageSize.value))),
+const TRASH_PAGE_SIZE = 50;
+const TRASH_MAX_PAGE = 100;
+const trashListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const trashCursor = ref<string | null>(null);
+const trashHasMore = ref(false);
+const trashLoadingMore = ref(false);
+
+/** 回收站虚拟列表行高：两行文字 + 内边距，按界面缩放取整 */
+const trashRowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
+const trashListRows = computed(() =>
+  trashItems.value.map((item) => ({ ...item, key: `${item.kind}:${item.id}` })),
 );
-const pagedTrashItems = computed(() => {
-  const start = (trashPage.value - 1) * trashPageSize.value;
-  return trashItems.value.slice(start, start + trashPageSize.value);
-});
+const trashListHeight = computed(
+  () => `min(${trashListRows.value.length * trashRowSize.value}px, 52vh, 26rem)`,
+);
 
 const sidebarOpen = ref(false);
 /** 用窗口自身宽度决定紧凑布局：桌面端把窗口拉窄也应该切换 */
 const appRef = ref<HTMLElement>();
 const { width: appWidth } = useElementSize(appRef);
 const compact = computed(() => appWidth.value > 0 && appWidth.value < APP_COMPACT_WIDTH);
-const sideScrollRef = ref<HTMLElement | null>(null);
 
 const folderDialog = ref(false);
 const folderName = ref('');
@@ -334,13 +373,111 @@ async function loadTree(): Promise<void> {
   }
 }
 
+function treeScrollElement(): HTMLElement | null {
+  return treeListRef.value?.getScrollContainer() ?? null;
+}
+
+function captureTreeScroll(): number {
+  const element = treeScrollElement();
+  if (element) treeScrollTop = element.scrollTop;
+  return treeScrollTop;
+}
+
+function restoreTreeScroll(top: number): void {
+  treeScrollTop = top;
+  const element = treeScrollElement();
+  if (element) element.scrollTop = Math.min(top, element.scrollHeight);
+}
+
+function onTreeScroll(event: Event): void {
+  treeScrollTop = (event.target as HTMLElement).scrollTop;
+}
+
 /** 兜底刷新：只在确实无法本地推导时使用，刷新后恢复滚动位置 */
 async function reloadTreePreservingScroll(): Promise<void> {
-  const element = sideScrollRef.value;
-  const top = element?.scrollTop ?? 0;
+  const top = captureTreeScroll();
   await loadTree();
   await nextTick();
-  if (element) element.scrollTop = Math.min(top, element.scrollHeight);
+  restoreTreeScroll(top);
+}
+
+/** 让选中的笔记尽量留在视口内（搜索打开、恢复上次笔记时用） */
+async function scrollToTreeNote(id: string): Promise<void> {
+  await nextTick();
+  const element = treeScrollElement();
+  if (!element) return;
+
+  const index = visibleRows.value.findIndex(
+    (row) => row.type === 'node' && row.key === `n:note:${id}`,
+  );
+  if (index < 0) return;
+
+  const top = index * treeRowSize.value;
+  const bottom = top + treeRowSize.value;
+  const viewTop = element.scrollTop;
+  const viewBottom = viewTop + element.clientHeight;
+  if (top < viewTop) element.scrollTop = top;
+  else if (bottom > viewBottom) element.scrollTop = bottom - element.clientHeight;
+}
+
+/** 点击树/搜索列表之外的空间时取消选择 */
+function onSideClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null;
+  if (
+    target?.closest(
+      '.tree-node, .tree-auto-load, .tree-loading-row, .result, .n-scrollbar-rail, .n-scrollbar-thumb',
+    )
+  ) {
+    return;
+  }
+  clearSelection();
+}
+
+/* -------------------- 拖拽到边缘时自动滚动 -------------------- */
+
+let dragScrollFrame = 0;
+let dragScrollDirection = 0;
+
+function dragScrollStep(): void {
+  const element = treeScrollElement();
+  if (!element || dragScrollDirection === 0) {
+    dragScrollFrame = 0;
+    return;
+  }
+  element.scrollTop += dragScrollDirection;
+  dragScrollFrame = requestAnimationFrame(dragScrollStep);
+}
+
+function setDragScroll(direction: number): void {
+  dragScrollDirection = direction;
+  if (direction !== 0 && dragScrollFrame === 0) {
+    dragScrollFrame = requestAnimationFrame(dragScrollStep);
+  }
+}
+
+function stopDragScroll(): void {
+  dragScrollDirection = 0;
+  if (dragScrollFrame) {
+    cancelAnimationFrame(dragScrollFrame);
+    dragScrollFrame = 0;
+  }
+}
+
+function onTreeDragOver(event: DragEvent): void {
+  const element = treeScrollElement();
+  if (!element) return;
+
+  const rect = element.getBoundingClientRect();
+  const threshold = 28;
+  if (event.clientY < rect.top + threshold) setDragScroll(-10);
+  else if (event.clientY > rect.bottom - threshold) setDragScroll(10);
+  else setDragScroll(0);
+}
+
+function onTreeDragLeave(event: DragEvent): void {
+  const related = event.relatedTarget as Node | null;
+  if (related && (event.currentTarget as HTMLElement).contains(related)) return;
+  stopDragScroll();
 }
 
 onMounted(async () => {
@@ -387,6 +524,7 @@ async function openNote(id: string): Promise<void> {
     // 笔记在分页范围之外时补进当前树；已在树里则更新元信息
     upsertTreeNote(note);
 
+    await scrollToTreeNote(note.id);
     await nextTick();
     await checkNoteDraft(note);
 
@@ -699,7 +837,7 @@ function scheduleNotesRefresh(): void {
     refreshTimer = null;
     void reloadTreePreservingScroll();
     if (searchActive.value) void runSearch();
-    if (trashOpen.value) void loadTrash();
+    if (trashOpen.value) void reloadTrashPreservingScroll();
   }, 300);
 }
 
@@ -1022,6 +1160,7 @@ function onFoldersRemoved(ids: string[]): void {
   if (selectedFolderId.value && affected.has(selectedFolderId.value)) {
     selectedFolderId.value = null;
   }
+  if (renamingId.value && affected.has(renamingId.value)) cancelRename();
   if (current.value?.notebookId && affected.has(current.value.notebookId)) {
     closeCurrentNote('所在分类已在其他设备被删除');
   }
@@ -1119,7 +1258,7 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
     case 'note-purged':
       if (event.ids) {
         removeNotesFromTree(event.ids);
-        if (trashOpen.value) void loadTrash();
+        if (trashOpen.value) void reloadTrashPreservingScroll();
       }
       break;
     case 'note-restored':
@@ -1191,7 +1330,7 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
       break;
     case 'folder-deleted':
       if (event.ids) onFoldersRemoved(event.ids);
-      if (trashOpen.value) void loadTrash();
+      if (trashOpen.value) void reloadTrashPreservingScroll();
       if (searchActive.value) void runSearch();
       break;
     case 'folder-restored':
@@ -1276,6 +1415,7 @@ const updatedText = computed(() => {
 
 onBeforeUnmount(() => {
   if (draftTimer) clearTimeout(draftTimer);
+  stopDragScroll();
   // 关窗时只保存草稿，不自动写笔记历史
   if (dirty.value) void saveDraftOnly();
 });
@@ -1284,13 +1424,16 @@ onBeforeUnmount(() => {
 
 function clearSearch(): void {
   searchQuery.value = '';
-  searchResults.value = [];
+  search.reset();
   searchActive.value = false;
-  searching.value = false;
-  searchCursor.value = null;
-  searchHasMore.value = false;
-  searchLoadingMore.value = false;
 }
+
+// 搜索模式会把虚拟列表移出 DOM，切回笔记树时恢复原来的滚动位置
+watch(searchActive, async (active) => {
+  if (active) return;
+  await nextTick();
+  restoreTreeScroll(treeScrollTop);
+});
 
 /** 只有点搜索按钮或按 Enter 才执行，输入时不自动搜索 */
 async function runSearch(): Promise<void> {
@@ -1300,40 +1443,13 @@ async function runSearch(): Promise<void> {
     return;
   }
 
-  searching.value = true;
   searchActive.value = true;
-  try {
-    const result = await notesApi.list({ q: query, limit: 50 });
-    searchResults.value = result.items;
-    searchCursor.value = result.nextCursor;
-    searchHasMore.value = Boolean(result.nextCursor);
-  } catch (error) {
-    message.error((error as Error).message);
-  } finally {
-    searching.value = false;
-  }
+  const ok = await search.reload();
+  if (!ok && search.error.value) message.error(search.error.value);
 }
 
 async function loadMoreSearch(): Promise<void> {
-  const query = searchQuery.value.trim();
-  if (!query || !searchCursor.value || searchLoadingMore.value) return;
-
-  const cursor = searchCursor.value;
-  searchLoadingMore.value = true;
-  try {
-    const result = await notesApi.list({ q: query, cursor, limit: 50 });
-    const known = new Set(searchResults.value.map((item) => item.id));
-    searchResults.value = [
-      ...searchResults.value,
-      ...result.items.filter((item) => !known.has(item.id)),
-    ];
-    searchCursor.value = result.nextCursor;
-    searchHasMore.value = Boolean(result.nextCursor);
-  } catch (error) {
-    message.error((error as Error).message);
-  } finally {
-    searchLoadingMore.value = false;
-  }
+  await search.loadMore();
 }
 
 /* ============================== 树操作 ============================== */
@@ -1364,6 +1480,35 @@ async function renameFolder(id: string, name: string): Promise<void> {
   } catch (error) {
     message.error((error as Error).message);
   }
+}
+
+function startRename(id: string): void {
+  const node = findTreeNode(treeNodes.value, id);
+  if (!node || node.kind !== 'folder') return;
+  renamingId.value = id;
+  renameDraft.value = node.name;
+}
+
+function updateRenameDraft(value: string): void {
+  if (renamingId.value) renameDraft.value = value;
+}
+
+async function commitRename(id: string): Promise<void> {
+  // 回车和失焦可能同时触发，已经提交过就直接忽略
+  if (renamingId.value !== id) return;
+
+  const node = findTreeNode(treeNodes.value, id);
+  const name = renameDraft.value.trim();
+  renamingId.value = null;
+  renameDraft.value = '';
+
+  if (!node || node.kind !== 'folder' || !name || name === node.name) return;
+  await renameFolder(id, name);
+}
+
+function cancelRename(): void {
+  renamingId.value = null;
+  renameDraft.value = '';
 }
 
 /** 分类及其所有子分类的 id */
@@ -1479,18 +1624,11 @@ function collectSubtreeIds(id: string): string[] {
 }
 
 /** 当前树里实际渲染出来的笔记顺序（用于 Shift 连选） */
-const visibleNoteIds = computed(() => {
-  const out: string[] = [];
-  const walk = (nodes: TreeNode[]): void => {
-    for (const node of nodes) {
-      if (node.kind === 'note') out.push(node.id);
-      const open = expanded.value[node.id] ?? node.kind === 'folder';
-      if (open) walk(node.children);
-    }
-  };
-  walk(treeNodes.value);
-  return out;
-});
+const visibleNoteIds = computed(() =>
+  visibleRows.value
+    .filter((row): row is FlatNoteNodeRow => row.type === 'node' && row.node.kind === 'note')
+    .map((row) => row.node.id),
+);
 
 function toggleBatchSelect(id: string, shiftKey = false): void {
   if (shiftKey && batchAnchor.value) {
@@ -1548,6 +1686,7 @@ function toggleSelectMode(): void {
 
 onKeyStroke('Escape', () => {
   if (selecting.value) exitBatch();
+  if (renamingId.value) cancelRename();
 });
 
 function openBatchMove(): void {
@@ -1645,25 +1784,132 @@ async function batchDownload(): Promise<void> {
 
 /* ============================== 回收站 ============================== */
 
+let trashLoadSeq = 0;
+
+/** 从第一页开始连续拉取，直到达到 target 条或没有更多 */
+async function fetchTrash(target: number): Promise<{
+  items: NoteTrashItem[];
+  total: number;
+  cursor: string | null;
+}> {
+  const items: NoteTrashItem[] = [];
+  const known = new Set<string>();
+  let cursor: string | null = null;
+  let total = 0;
+
+  // 服务端单页最多 100 条；这里最多连续取 20 页，避免异常情况下死循环
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const limit = Math.min(TRASH_MAX_PAGE, Math.max(TRASH_PAGE_SIZE, target - items.length));
+    const result = await notesApi.trash({ cursor: cursor ?? undefined, limit });
+    total = result.total;
+
+    for (const item of result.items) {
+      const key = `${item.kind}:${item.id}`;
+      if (known.has(key)) continue;
+      known.add(key);
+      items.push(item);
+    }
+
+    cursor = result.nextCursor;
+    if (!cursor || items.length >= target) break;
+  }
+
+  return { items, total, cursor };
+}
+
 async function loadTrash(): Promise<void> {
+  const seq = ++trashLoadSeq;
   trashLoading.value = true;
   try {
-    const result = await notesApi.trash();
-    trashItems.value = result.items;
-    trashTotal.value = result.total;
-    if (trashPage.value > trashTotalPages.value) trashPage.value = trashTotalPages.value;
+    const page = await fetchTrash(TRASH_PAGE_SIZE);
+    if (seq !== trashLoadSeq) return;
+    trashItems.value = page.items;
+    trashTotal.value = page.total;
+    trashCursor.value = page.cursor;
+    trashHasMore.value = Boolean(page.cursor);
     trashSelected.value = [];
     trashAnchor.value = null;
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
-    trashLoading.value = false;
+    if (seq === trashLoadSeq) trashLoading.value = false;
+  }
+}
+
+/** 恢复 / 删除后刷新：保持已加载的页数和当前滚动位置 */
+async function reloadTrashPreservingScroll(): Promise<void> {
+  const element = trashListRef.value?.getScrollContainer() ?? null;
+  const rowSize = trashRowSize.value;
+  const top = element?.scrollTop ?? 0;
+  // 以当前第一条可见项为锚点，删除/恢复后仍停在同一条目附近
+  const anchorIndex = rowSize > 0 ? Math.floor(top / rowSize) : 0;
+  const anchorOffset = rowSize > 0 ? top - anchorIndex * rowSize : 0;
+  const anchorKey = trashListRows.value[anchorIndex]?.key ?? null;
+  const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
+  const seq = ++trashLoadSeq;
+
+  trashLoadingMore.value = false;
+  trashLoading.value = true;
+  try {
+    const page = await fetchTrash(depth);
+    if (seq !== trashLoadSeq) return;
+    trashItems.value = page.items;
+    trashTotal.value = page.total;
+    trashCursor.value = page.cursor;
+    trashHasMore.value = Boolean(page.cursor);
+    trashSelected.value = [];
+    trashAnchor.value = null;
+  } catch (error) {
+    if (seq === trashLoadSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === trashLoadSeq) trashLoading.value = false;
+  }
+
+  await nextTick();
+  const next = trashListRef.value?.getScrollContainer() ?? null;
+  if (!next) return;
+
+  const nextIndex = anchorKey ? trashListRows.value.findIndex((row) => row.key === anchorKey) : -1;
+  const target = nextIndex >= 0 ? nextIndex * rowSize + anchorOffset : top;
+  next.scrollTop = Math.min(target, next.scrollHeight);
+}
+
+/** 滚到回收站列表底部时自动续页 */
+async function loadMoreTrash(): Promise<void> {
+  const cursor = trashCursor.value;
+  if (!cursor || trashLoadingMore.value || trashLoading.value) return;
+
+  const seq = trashLoadSeq;
+  trashLoadingMore.value = true;
+  try {
+    const result = await notesApi.trash({ cursor, limit: TRASH_PAGE_SIZE });
+    if (seq !== trashLoadSeq) return;
+
+    const known = new Set(trashItems.value.map((item) => `${item.kind}:${item.id}`));
+    trashItems.value = [
+      ...trashItems.value,
+      ...result.items.filter((item) => !known.has(`${item.kind}:${item.id}`)),
+    ];
+    trashTotal.value = result.total;
+    trashCursor.value = result.nextCursor;
+    trashHasMore.value = Boolean(result.nextCursor);
+  } catch (error) {
+    if (seq === trashLoadSeq) message.error((error as Error).message);
+  } finally {
+    trashLoadingMore.value = false;
+  }
+}
+
+function onTrashScroll(event: Event): void {
+  const element = event.target as HTMLElement | null;
+  if (!element || !trashHasMore.value || trashLoadingMore.value || trashLoading.value) return;
+  if (element.scrollTop + element.clientHeight >= element.scrollHeight - trashRowSize.value * 4) {
+    void loadMoreTrash();
   }
 }
 
 async function openTrash(): Promise<void> {
   trashOpen.value = true;
-  trashPage.value = 1;
   exitTrashSelectMode();
   await loadTrash();
 }
@@ -1678,17 +1924,9 @@ function exitTrashSelectMode(): void {
   trashSelecting.value = false;
 }
 
-function goTrashPage(next: number): void {
-  // 回收站数据一次取回，分页在前端完成
-  trashPage.value = Math.min(trashTotalPages.value, Math.max(1, next));
-  trashSelected.value = [];
-  trashAnchor.value = null;
-  scrollListToTop(trashBodyRef.value);
-}
-
 function toggleTrashSelect(id: string, shiftKey = false): void {
   if (shiftKey && trashAnchor.value) {
-    const order = pagedTrashItems.value.map((item) => item.id);
+    const order = trashItems.value.map((item) => item.id);
     const from = order.indexOf(trashAnchor.value);
     const to = order.indexOf(id);
     if (from >= 0 && to >= 0) {
@@ -1716,9 +1954,9 @@ function toggleTrashSelect(id: string, shiftKey = false): void {
 }
 
 function selectAllTrash(): void {
-  trashSelected.value = pagedTrashItems.value.slice(0, BATCH_LIMIT).map((item) => item.id);
+  trashSelected.value = trashItems.value.slice(0, BATCH_LIMIT).map((item) => item.id);
   trashAnchor.value = null;
-  if (pagedTrashItems.value.length > BATCH_LIMIT) {
+  if (trashItems.value.length > BATCH_LIMIT) {
     message.warning(`一次最多选择 ${BATCH_LIMIT} 项`);
   }
 }
@@ -1744,7 +1982,7 @@ async function restoreTrashSelected(): Promise<void> {
     if (noteIds.length > 0) restored += (await notesApi.restoreMany(noteIds)).restored;
     if (folderIds.length > 0) restored += (await notesApi.restoreFolders(folderIds)).restored;
     message.success(`已恢复 ${restored} 项`);
-    await loadTrash();
+    await reloadTrashPreservingScroll();
     await reloadTreePreservingScroll();
   } catch (error) {
     message.error((error as Error).message);
@@ -1768,7 +2006,7 @@ function purgeTrashSelected(): void {
         if (noteIds.length > 0) await notesApi.purgeMany(noteIds);
         if (folderIds.length > 0) await notesApi.purgeFolders(folderIds);
         message.success('已彻底删除选中项');
-        await loadTrash();
+        await reloadTrashPreservingScroll();
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1784,7 +2022,7 @@ async function restoreTrashItem(item: NoteTrashItem): Promise<void> {
     if (item.kind === 'folder') await notesApi.restoreFolders([item.id]);
     else await notesApi.restore(item.id);
     message.success(item.kind === 'folder' ? '已恢复分类' : '已恢复笔记');
-    await loadTrash();
+    await reloadTrashPreservingScroll();
     await reloadTreePreservingScroll();
   } catch (error) {
     message.error((error as Error).message);
@@ -1807,7 +2045,7 @@ function purgeTrashItem(item: NoteTrashItem): void {
         if (item.kind === 'folder') await notesApi.purgeFolders([item.id]);
         else await notesApi.purge(item.id);
         message.success('已彻底删除');
-        await loadTrash();
+        await reloadTrashPreservingScroll();
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1837,7 +2075,6 @@ function emptyNotesTrash(): void {
         }
         const result = await notesApi.emptyTrash();
         message.success(`已彻底删除 ${result.removed} 篇笔记`);
-        trashPage.value = 1;
         await loadTrash();
       } catch (error) {
         message.error((error as Error).message);
@@ -1845,13 +2082,6 @@ function emptyNotesTrash(): void {
     },
   });
 }
-
-watch(trashPageSize, () => {
-  trashPage.value = 1;
-  trashSelected.value = [];
-  trashAnchor.value = null;
-  scrollListToTop(trashBodyRef.value);
-});
 
 /* ============================== 拖拽移动 ============================== */
 
@@ -1869,7 +2099,7 @@ async function moveNode(payload: MovePayload): Promise<void> {
   if (sourceKind === 'folder' && targetKind === 'note') return;
   if (sourceKind === 'note' && targetKind === 'note' && sourceId === targetId) return;
 
-  const sideTop = sideScrollRef.value?.scrollTop ?? 0;
+  const sideTop = captureTreeScroll();
   let movedSummary: {
     notebookId: string | null;
     parentNoteId: string | null;
@@ -1932,9 +2162,7 @@ async function moveNode(payload: MovePayload): Promise<void> {
     if (!moved) await reloadTreePreservingScroll();
 
     await nextTick();
-    if (sideScrollRef.value) {
-      sideScrollRef.value.scrollTop = Math.min(sideTop, sideScrollRef.value.scrollHeight);
-    }
+    restoreTreeScroll(sideTop);
 
     if (current.value?.id === sourceId && movedSummary) {
       current.value = {
@@ -1950,6 +2178,7 @@ async function moveNode(payload: MovePayload): Promise<void> {
 }
 
 function onRootDrop(event: DragEvent): void {
+  stopDragScroll();
   const raw = event.dataTransfer?.getData('application/x-haven-note');
   if (!raw) return;
   try {
@@ -2115,6 +2344,10 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
     void save();
   }
 });
+
+// 行被虚拟列表卸载时 dragend 可能不会冒泡回列表，兜底停止自动滚动
+useEventListener(window, 'dragend', stopDragScroll);
+useEventListener(window, 'drop', stopDragScroll);
 </script>
 
 <template>
@@ -2215,77 +2448,109 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         </SelectionBar>
 
         <div
-          ref="sideScrollRef"
           class="side-scroll"
-          @click.self="clearSelection"
-          @dragover.prevent
+          @click="onSideClick"
+          @dragover.prevent="onTreeDragOver"
+          @dragleave="onTreeDragLeave"
+          @dragend="stopDragScroll"
           @drop.prevent="onRootDrop"
         >
           <TopProgress :active="Boolean(treeLoading[ROOT_KEY]) && treeNodes.length > 0" />
           <template v-if="searchActive">
-            <p v-if="searching" class="side-empty">搜索中…</p>
-            <CatEmpty
-              v-else-if="searchResults.length === 0"
-              size="xs"
-              text="没有匹配的笔记"
-              hint="换个关键词，或检查是否在回收站"
-            />
-            <button
-              v-for="item in searchResults"
-              :key="item.id"
-              class="result"
-              @click="openNote(item.id)"
+            <VirtualList
+              class="search-list"
+              :items="searchResults"
+              :item-size="searchRowSize"
+              item-resizable
+              key-field="id"
+              :has-more="searchHasMore"
+              :loading-more="searchLoadingMore"
+              :load-error="searchError"
+              :padding-bottom="6"
+              @load-more="loadMoreSearch"
             >
-              <span class="result-title">
-                <HighlightText :text="item.title" :query="searchQuery" />
-              </span>
-              <span class="result-snippet">
-                <NoteSnippet :text="item.snippet || item.excerpt" />
-              </span>
-            </button>
-            <button
-              v-if="searchHasMore"
-              class="load-more"
-              :disabled="searchLoadingMore"
-              @click="loadMoreSearch"
-            >
-              {{ searchLoadingMore ? '加载中…' : '加载更多' }}
-            </button>
+              <template #default="{ item }">
+                <button class="result" @click="openNote(item.id)">
+                  <span class="result-title">
+                    <HighlightText :text="item.title" :query="searchQuery" />
+                  </span>
+                  <span class="result-snippet">
+                    <NoteSnippet :text="item.snippet || item.excerpt" />
+                  </span>
+                </button>
+              </template>
+
+              <template #empty>
+                <p v-if="searching" class="side-empty">搜索中…</p>
+                <CatEmpty
+                  v-else
+                  size="xs"
+                  text="没有匹配的笔记"
+                  hint="换个关键词，或检查是否在回收站"
+                />
+              </template>
+            </VirtualList>
           </template>
 
           <template v-else>
-            <NoteTreeItem
-              v-for="node in treeNodes"
-              :key="node.id"
-              :node="node"
-              :depth="0"
-              :selected-id="selectedId"
-              :selected-folder-id="selectedFolderId"
-              :expanded="expanded"
-              :batch-mode="batchMode"
-              :selected-ids="batchSelected"
-              :more-by-parent="treeMore"
-              :loading-more-by-parent="treeLoading"
-              @select-note="openNote"
-              @select-folder="selectFolder"
-              @toggle="toggleNode"
-              @load-more="loadMoreTree"
-              @create-note="createNote"
-              @create-folder="openFolderDialog"
-              @rename-folder="renameFolder"
-              @delete-folder="deleteFolder"
-              @share-folder="openFolderShare"
-              @toggle-select="toggleBatchSelect"
-              @move-node="moveNode"
-            />
+            <NVirtualList
+              v-if="visibleRows.length > 0"
+              ref="treeListRef"
+              class="tree-list"
+              :style="{ '--tree-row-height': `${treeRowSize}px` }"
+              :items="visibleRows"
+              :item-size="treeRowSize"
+              key-field="key"
+              ignore-item-resize
+              :padding-bottom="8"
+              @scroll="onTreeScroll"
+            >
+              <template #default="{ item: row }">
+                <NoteTreeItem
+                  v-if="row.type === 'node'"
+                  :node="row.node"
+                  :depth="row.depth"
+                  :selected-id="selectedId"
+                  :selected-folder-id="selectedFolderId"
+                  :expanded="expanded"
+                  :batch-mode="batchMode"
+                  :selected-ids="batchSelected"
+                  :renaming="renamingId === row.node.id"
+                  :rename-draft="renameDraft"
+                  @select-note="openNote"
+                  @select-folder="selectFolder"
+                  @toggle="toggleNode"
+                  @create-note="createNote"
+                  @create-folder="openFolderDialog"
+                  @start-rename="startRename"
+                  @update-rename-draft="updateRenameDraft"
+                  @commit-rename="commitRename"
+                  @cancel-rename="cancelRename"
+                  @delete-folder="deleteFolder"
+                  @share-folder="openFolderShare"
+                  @toggle-select="toggleBatchSelect"
+                  @move-node="moveNode"
+                />
+                <TreeAutoLoad
+                  v-else-if="row.type === 'more'"
+                  :loading="Boolean(treeLoading[row.parentKey])"
+                  :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
+                  @load="loadMoreTree(row.parentId)"
+                />
+                <p
+                  v-else
+                  class="tree-loading-row"
+                  :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
+                >
+                  加载中…
+                </p>
+              </template>
+            </NVirtualList>
             <ListSkeleton
               v-if="treeLoading[ROOT_KEY] && treeNodes.length === 0"
               variant="list"
               :count="6"
             />
-            <button v-else-if="treeMore[ROOT_KEY]" class="load-more" @click="loadMoreTree(null)">
-              加载更多
-            </button>
             <CatEmpty
               v-if="treeNodes.length === 0"
               size="sm"
@@ -2432,8 +2697,8 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         text="回收站空空的"
         hint="删除的笔记会先来这里待着"
       />
-      <div v-else ref="trashBodyRef" class="trash-body">
-        <TopProgress :active="trashLoading && trashItems.length > 0" />
+      <div v-else class="trash-body">
+        <TopProgress :active="(trashLoading || trashLoadingMore) && trashItems.length > 0" />
         <div class="trash-toolbar">
           <span>共 {{ trashTotal }} 项</span>
           <MultiSelectButton :active="trashSelecting" @toggle="toggleTrashSelectMode" />
@@ -2459,64 +2724,64 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
           </NButton>
         </SelectionBar>
 
-        <div class="trash-list">
-          <div
-            v-for="item in pagedTrashItems"
-            :key="item.kind + item.id"
-            class="trash-row"
-            :class="{ picked: trashSet.has(item.id) }"
-            @click="trashSelecting && toggleTrashSelect(item.id, $event.shiftKey)"
-          >
-            <SelectionCheck
-              v-if="trashSelecting"
-              class="trash-check"
-              :checked="trashSet.has(item.id)"
-              :label="`选择 ${item.title}`"
-              @pick="toggleTrashSelect(item.id, $event.shiftKey)"
-            />
-            <div class="trash-main">
-              <span class="trash-title">
-                <span v-if="item.kind === 'folder'" class="trash-kind">分类</span>
-                {{ item.title }}
-              </span>
-              <span class="trash-meta">
-                删除于 {{ formatDateTime(item.deletedAt ?? 0) }}
-                <template v-if="item.childCount > 0">
-                  · 含 {{ item.childCount }} 篇{{ item.kind === 'folder' ? '笔记' : '子笔记' }}
-                </template>
-              </span>
+        <NVirtualList
+          ref="trashListRef"
+          class="trash-list"
+          :style="{ height: trashListHeight, '--trash-row-height': `${trashRowSize}px` }"
+          :items="trashListRows"
+          :item-size="trashRowSize"
+          key-field="key"
+          ignore-item-resize
+          :padding-bottom="4"
+          @scroll="onTrashScroll"
+        >
+          <template #default="{ item }">
+            <div
+              class="trash-row"
+              :class="{ picked: trashSet.has(item.id) }"
+              @click="trashSelecting && toggleTrashSelect(item.id, $event.shiftKey)"
+            >
+              <SelectionCheck
+                v-if="trashSelecting"
+                class="trash-check"
+                :checked="trashSet.has(item.id)"
+                :label="`选择 ${item.title}`"
+                @pick="toggleTrashSelect(item.id, $event.shiftKey)"
+              />
+              <div class="trash-main">
+                <span class="trash-title">
+                  <span v-if="item.kind === 'folder'" class="trash-kind">分类</span>
+                  {{ item.title }}
+                </span>
+                <span class="trash-meta">
+                  删除于 {{ formatDateTime(item.deletedAt ?? 0) }}
+                  <template v-if="item.childCount > 0">
+                    · 含 {{ item.childCount }} 篇{{ item.kind === 'folder' ? '笔记' : '子笔记' }}
+                  </template>
+                </span>
+              </div>
+              <div class="trash-row-actions" @click.stop>
+                <NButton
+                  size="tiny"
+                  :loading="restoreBusyId === item.id"
+                  :disabled="Boolean(restoreBusyId)"
+                  @click="restoreTrashItem(item)"
+                >
+                  恢复
+                </NButton>
+                <NButton
+                  size="tiny"
+                  type="error"
+                  ghost
+                  :disabled="Boolean(restoreBusyId)"
+                  @click="purgeTrashItem(item)"
+                >
+                  彻底删除
+                </NButton>
+              </div>
             </div>
-            <div class="trash-row-actions" @click.stop>
-              <NButton
-                size="tiny"
-                :loading="restoreBusyId === item.id"
-                :disabled="Boolean(restoreBusyId)"
-                @click="restoreTrashItem(item)"
-              >
-                恢复
-              </NButton>
-              <NButton
-                size="tiny"
-                type="error"
-                ghost
-                :disabled="Boolean(restoreBusyId)"
-                @click="purgeTrashItem(item)"
-              >
-                彻底删除
-              </NButton>
-            </div>
-          </div>
-        </div>
-
-        <Pager
-          class="trash-pager"
-          :page="trashPage"
-          :page-size="trashPageSize"
-          :total="trashTotal"
-          unit="项"
-          @update:page="goTrashPage"
-          @update:page-size="trashPageSize = $event"
-        />
+          </template>
+        </NVirtualList>
       </div>
       <template #footer>
         <div class="dialog-actions">
@@ -2835,21 +3100,20 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 }
 
 .trash-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  max-height: min(52vh, 26rem);
-  overflow-y: auto;
+  flex: none;
+  min-height: 0;
 }
 
 .trash-row {
   display: flex;
   gap: 0.5rem;
   align-items: center;
-  padding: 0.4375rem 0.5rem;
+  height: var(--trash-row-height, 2.75rem);
+  padding: 0 0.5rem;
   cursor: pointer;
   border-bottom: 1px solid var(--h-border);
   border-radius: 0.375rem;
+  contain: layout style;
 }
 
 .trash-row:hover {
@@ -2947,10 +3211,42 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 
 .side-scroll {
   position: relative;
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0 0.375rem 0.5rem;
-  overflow-y: auto;
+  overflow: hidden;
+}
+
+.tree-list {
+  flex: 1;
+  min-height: 0;
+}
+
+.search-list {
+  flex: 1;
+  min-height: 0;
+}
+
+/* “加载中”行必须和树节点一样高，虚拟列表才不会错位 */
+.tree-loading-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--tree-row-height, 1.875rem);
+  padding: 0 0.375rem;
+  margin: 0;
+  overflow: hidden;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border: 0;
+  border-radius: 0.4375rem;
+  pointer-events: none;
 }
 
 .side-empty {
@@ -2993,30 +3289,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 }
 
 /* ------------------------------ 搜索结果 ------------------------------ */
-.load-more {
-  display: block;
-  width: calc(100% - 0.5rem);
-  padding: 0.4375rem;
-  margin: 0.5rem 0.25rem;
-  font-family: inherit;
-  font-size: 0.75rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.load-more:hover {
-  color: var(--h-text);
-  background: var(--h-hover);
-}
-
-.load-more:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
 .result {
   display: flex;
   flex-direction: column;

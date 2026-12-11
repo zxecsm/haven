@@ -3,13 +3,16 @@ import IconListMusic from '~icons/lucide/list-music';
 import IconPause from '~icons/lucide/pause';
 import IconPlay from '~icons/lucide/play';
 import IconX from '~icons/lucide/x';
-import { nextTick, onMounted, ref, watch } from 'vue';
+import { NVirtualList } from 'naive-ui';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import { formatDuration } from '@/api/music';
 import CatEmpty from '@/components/CatEmpty.vue';
+import { useSettingsStore } from '@/stores/settings';
 import type { MusicTrack } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { musicCoverThumb } from '@/utils/musicCover';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 
 const props = defineProps<{
   tracks: MusicTrack[];
@@ -24,36 +27,41 @@ const emit = defineEmits<{
   clear: [];
 }>();
 
-const list = ref<HTMLElement>();
+const settings = useSettingsStore();
+const list = ref<InstanceType<typeof NVirtualList> | null>(null);
+/** 虚拟列表行高：和原来的 2.75rem 行高一致，按界面缩放取整 */
+const rowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
+const currentIndex = computed(() =>
+  props.tracks.findIndex((track) => track.id === props.currentId),
+);
 
 function scrollToCurrent(behavior: ScrollBehavior = 'auto'): void {
-  const container = list.value;
-  const item = container?.querySelector<HTMLElement>('.queue-item.current');
-  if (!container || !item) return;
+  void nextTick(() => {
+    const container = list.value?.getScrollContainer();
+    const index = currentIndex.value;
+    if (!container || index < 0) return;
 
-  // offsetTop 参照的是最近的定位祖先（面板），不是滚动容器本身，
-  // 直接用 rect 差值才能得到相对列表顶部的真实偏移，避免滚动过量把当前项顶出可视区。
-  const offset =
-    item.getBoundingClientRect().top -
-    container.getBoundingClientRect().top +
-    container.scrollTop;
-  const center = Math.max(0, (container.clientHeight - item.clientHeight) / 2);
-  const max = Math.max(0, container.scrollHeight - container.clientHeight);
+    const size = rowSize.value;
+    const offset = index * size;
+    const center = Math.max(0, (container.clientHeight - size) / 2);
+    const max = Math.max(0, container.scrollHeight - container.clientHeight);
 
-  container.scrollTo({
-    top: Math.min(Math.max(0, offset - center), max),
-    behavior,
+    container.scrollTo({
+      top: Math.min(Math.max(0, offset - center), max),
+      behavior,
+    });
   });
 }
 
 onMounted(() => {
-  void nextTick(() => scrollToCurrent());
+  scrollToCurrent();
 });
 
+// 只在当前歌曲变化时定位；删除其他歌曲时保持原滚动位置
 watch(
-  () => [props.currentId, props.tracks.length],
+  () => props.currentId,
   () => {
-    void nextTick(() => scrollToCurrent('smooth'));
+    scrollToCurrent('smooth');
   },
 );
 </script>
@@ -73,7 +81,7 @@ watch(
       </button>
     </div>
 
-    <div ref="list" class="queue-list">
+    <div class="queue-list">
       <CatEmpty
         v-if="tracks.length === 0"
         size="xs"
@@ -81,44 +89,56 @@ watch(
         hint="也可以从音乐库继续添加歌曲"
       />
 
-      <div
-        v-for="track in tracks"
-        :key="track.id"
-        class="queue-item"
-        :class="{ current: track.id === currentId }"
-        role="button"
-        tabindex="0"
-        @click="emit('play', track)"
-        @keydown.enter.prevent="emit('play', track)"
+      <NVirtualList
+        v-else
+        ref="list"
+        class="queue-virtual"
+        :style="{ '--queue-row-height': `${rowSize}px` }"
+        :items="tracks"
+        :item-size="rowSize"
+        key-field="id"
+        ignore-item-resize
+        :padding-bottom="4"
       >
-        <span class="queue-cover" :class="{ current: track.id === currentId }">
-          <img
-            v-if="track.coverUrl && !imageFailed(track.coverUrl)"
-            :src="musicCoverThumb(track.coverUrl)"
-            :alt="track.title"
-            loading="lazy"
-            @error="markImageFailed(track.coverUrl)"
-          />
-          <IconListMusic v-else />
-          <span v-if="track.id === currentId" class="queue-state">
-            <IconPause v-if="playing" />
-            <IconPlay v-else />
-          </span>
-        </span>
-        <span class="queue-info">
-          <span class="queue-name">{{ track.title }}</span>
-          <span class="queue-artist">{{ track.artist || '未知歌手' }}</span>
-        </span>
-        <span class="queue-time">{{ formatDuration(track.duration) }}</span>
-        <button
-          v-if="editable"
-          class="queue-remove"
-          title="从播放列表移除"
-          @click.stop="emit('remove', track.id)"
-        >
-          <IconX />
-        </button>
-      </div>
+        <template #default="{ item: track }">
+          <div
+            class="queue-item"
+            :class="{ current: track.id === currentId }"
+            role="button"
+            tabindex="0"
+            @click="emit('play', track)"
+            @keydown.enter.prevent="emit('play', track)"
+          >
+            <span class="queue-cover" :class="{ current: track.id === currentId }">
+              <img
+                v-if="track.coverUrl && !imageFailed(track.coverUrl)"
+                :src="musicCoverThumb(track.coverUrl)"
+                :alt="track.title"
+                loading="lazy"
+                @error="markImageFailed(track.coverUrl)"
+              />
+              <IconListMusic v-else />
+              <span v-if="track.id === currentId" class="queue-state">
+                <IconPause v-if="playing" />
+                <IconPlay v-else />
+              </span>
+            </span>
+            <span class="queue-info">
+              <span class="queue-name">{{ track.title }}</span>
+              <span class="queue-artist">{{ track.artist || '未知歌手' }}</span>
+            </span>
+            <span class="queue-time">{{ formatDuration(track.duration) }}</span>
+            <button
+              v-if="editable"
+              class="queue-remove"
+              title="从播放列表移除"
+              @click.stop="emit('remove', track.id)"
+            >
+              <IconX />
+            </button>
+          </div>
+        </template>
+      </NVirtualList>
     </div>
   </div>
 </template>
@@ -176,10 +196,16 @@ watch(
 }
 
 .queue-list {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0.25rem;
-  overflow-y: auto;
+}
+
+.queue-virtual {
+  flex: 1;
+  min-height: 0;
 }
 
 .queue-empty {
@@ -191,10 +217,11 @@ watch(
 }
 
 .queue-item {
+  box-sizing: border-box;
   display: flex;
   gap: 0.5rem;
   align-items: center;
-  height: 2.75rem;
+  height: var(--queue-row-height, 2.75rem);
   padding: 0 0.375rem;
   cursor: pointer;
   border-radius: 0.4375rem;

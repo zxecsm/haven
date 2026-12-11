@@ -7,6 +7,7 @@ import {
   decodeReminderCursor,
   encodeReminderCursor,
   type DoneReminderCursor,
+  type PendingGroup,
   type PendingReminderCursor,
   type ReminderScope,
 } from './cursor.js';
@@ -52,18 +53,36 @@ function publishReminderChange(userId: string, payload: Record<string, unknown>)
 }
 
 export const reminderService = {
-  page(userId: string, scope: ReminderScope, limit: number, rawCursor?: string) {
+  page(
+    userId: string,
+    scope: ReminderScope,
+    limit: number,
+    options: { cursor?: string; group?: PendingGroup; page?: number } = {},
+  ) {
     const size = Math.min(100, Math.max(1, Math.trunc(limit) || 50));
-    const cursor = rawCursor ? decodeReminderCursor(rawCursor) : null;
+    const cursor = options.cursor ? decodeReminderCursor(options.cursor) : null;
+    const group = scope === 'pending' ? options.group : undefined;
 
     if (cursor && cursor.s !== scope) {
       throw AppError.badRequest('分页游标与列表不匹配', 'INVALID_CURSOR');
     }
+    if (cursor && cursor.s === 'pending' && group && cursor.g && cursor.g !== group) {
+      throw AppError.badRequest('分页游标与视图不匹配', 'INVALID_CURSOR');
+    }
+
+    // 两种翻页方式：游标用于向下追加，page 用于直接跳到某一页
+    const offset = !cursor && options.page ? (Math.max(1, Math.trunc(options.page)) - 1) * size : 0;
 
     const rows =
       scope === 'pending'
-        ? reminderRepo.listPendingPage(userId, cursor as PendingReminderCursor | null, size + 1)
-        : reminderRepo.listDonePage(userId, cursor as DoneReminderCursor | null, size + 1);
+        ? reminderRepo.listPendingPage(
+            userId,
+            cursor as PendingReminderCursor | null,
+            size + 1,
+            group,
+            offset,
+          )
+        : reminderRepo.listDonePage(userId, cursor as DoneReminderCursor | null, size + 1, offset);
 
     const hasMore = rows.length > size;
     const items = hasMore ? rows.slice(0, size) : rows;
@@ -76,6 +95,7 @@ export const reminderService = {
           ? encodeReminderCursor({
               v: 1,
               s: 'pending',
+              ...(group ? { g: group } : {}),
               p: last.pinned,
               t: sortTime(last),
               c: last.created_at,

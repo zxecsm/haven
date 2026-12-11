@@ -57,5 +57,13 @@ export const TreeChildrenQuery = z
   })
   .refine((value) => value.parentType === 'root' || Boolean(value.parentId), '缺少父节点 ID');
 export type TreeChildrenQuery = z.infer<typeof TreeChildrenQuery>;
+
+/** 回收站分页：前端滚到底部自动加载下一页 */
+export const TrashQuery = z.object({
+  cursor: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type TrashQuery = z.infer<typeof TrashQuery>;
+
 export type NoteCreateInput = z.infer<typeof NoteCreateInput>;
 export type NoteUpdateInput = z.infer<typeof NoteUpdateInput>;

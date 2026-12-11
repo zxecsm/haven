@@ -6,7 +6,7 @@ import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconPlus from '~icons/lucide/plus';
 import { NDropdown } from 'naive-ui';
 import type { DropdownOption } from 'naive-ui';
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import type { GroupNode } from './tree';
@@ -23,6 +23,9 @@ const props = defineProps<{
   dragType: 'bookmark' | 'group' | null;
   draggingId: string | null;
   selectMode?: boolean;
+  /** 重命名由侧栏统一管理，避免行被虚拟列表卸载后输入丢失 */
+  renaming?: boolean;
+  renameDraft?: string;
 }>();
 
 const emit = defineEmits<{
@@ -30,7 +33,10 @@ const emit = defineEmits<{
   pick: [id: string, event: MouseEvent];
   toggle: [id: string, open: boolean];
   'add-group': [parentId: string];
-  rename: [id: string, name: string];
+  'start-rename': [id: string];
+  'update-rename-draft': [value: string];
+  'commit-rename': [id: string];
+  'cancel-rename': [];
   delete: [id: string];
   'drag-start': [id: string];
   'drag-end': [];
@@ -41,6 +47,19 @@ const isOpen = computed(() => props.expanded[props.node.id] ?? true);
 const count = computed(() => props.counts.get(props.node.id) ?? 0);
 const isPicked = computed(() => props.selectedGroupIds.has(props.node.id));
 const dropHint = ref<'before' | 'inside' | 'after' | null>(null);
+const inputRef = ref<HTMLInputElement>();
+
+// 行被虚拟列表复用/重新挂载时，重命名输入框也能自动聚焦
+watch(
+  () => props.renaming,
+  async (value) => {
+    if (!value) return;
+    await nextTick();
+    inputRef.value?.focus();
+    inputRef.value?.select();
+  },
+  { immediate: true },
+);
 
 const moreOptions: DropdownOption[] = [
   { label: '重命名', key: 'rename' },
@@ -78,10 +97,6 @@ function onDragStart(event: DragEvent): void {
   emit('drag-start', props.node.id);
 }
 
-const editing = ref(false);
-const draft = ref('');
-const inputRef = ref<HTMLInputElement>();
-
 function toggle(event: MouseEvent): void {
   event.stopPropagation();
   emit('toggle', props.node.id, !isOpen.value);
@@ -89,21 +104,22 @@ function toggle(event: MouseEvent): void {
 
 function startRename(event?: MouseEvent): void {
   event?.stopPropagation();
-  draft.value = props.node.name;
-  editing.value = true;
-  void nextTick(() => {
-    inputRef.value?.focus();
-    inputRef.value?.select();
-  });
+  emit('start-rename', props.node.id);
 }
 
-function commitRename(): void {
-  if (!editing.value) return;
-  editing.value = false;
+function onRenameInput(event: Event): void {
+  emit('update-rename-draft', (event.target as HTMLInputElement).value);
+}
 
-  const name = draft.value.trim();
-  if (!name || name === props.node.name) return;
-  emit('rename', props.node.id, name);
+function onRenameKeydown(event: KeyboardEvent): void {
+  if (event.isComposing) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    emit('commit-rename', props.node.id);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    emit('cancel-rename');
+  }
 }
 
 function onMore(key: string | number): void {
@@ -125,7 +141,7 @@ function onMore(key: string | number): void {
         'drop-after': dropHint === 'after',
       }"
       :style="{ paddingLeft: `${0.375 + depth * 0.875}rem` }"
-      draggable="true"
+      :draggable="!renaming"
       @click="emit('select', node.id, $event)"
       @dblclick="startRename"
       @dragstart="onDragStart"
@@ -155,14 +171,14 @@ function onMore(key: string | number): void {
       <component :is="isOpen ? IconFolderOpen : IconFolder" class="icon" />
 
       <input
-        v-if="editing"
+        v-if="renaming"
         ref="inputRef"
-        v-model="draft"
+        :value="renameDraft ?? ''"
         class="rename"
         @click.stop
-        @keydown.enter.prevent="commitRename"
-        @keydown.esc.prevent="editing = false"
-        @blur="commitRename"
+        @input="onRenameInput"
+        @keydown="onRenameKeydown"
+        @blur="emit('commit-rename', node.id)"
       />
       <span v-else class="name">{{ node.name }}</span>
 
@@ -179,43 +195,26 @@ function onMore(key: string | number): void {
         </NDropdown>
       </span>
     </div>
-
-    <div v-if="isOpen && node.children.length > 0">
-      <BookmarkGroupItem
-        v-for="child in node.children"
-        :key="child.id"
-        :node="child"
-        :depth="depth + 1"
-        :selected-id="selectedId"
-        :selected-group-ids="selectedGroupIds"
-        :expanded="expanded"
-        :counts="counts"
-        :drag-type="dragType"
-        :dragging-id="draggingId"
-        :select-mode="selectMode"
-        @select="(id, event) => emit('select', id, event)"
-        @pick="(id, event) => emit('pick', id, event)"
-        @toggle="(id, open) => emit('toggle', id, open)"
-        @add-group="emit('add-group', $event)"
-        @rename="(id, name) => emit('rename', id, name)"
-        @delete="emit('delete', $event)"
-        @drag-start="emit('drag-start', $event)"
-        @drag-end="emit('drag-end')"
-        @drop-on-group="(id, position) => emit('drop-on-group', id, position)"
-      />
-    </div>
   </div>
 </template>
 
 <style scoped>
+/* 行高固定，避免 hover / 拖拽时的布局波动影响虚拟列表 */
+.group-node {
+  height: var(--tree-row-height, 1.875rem);
+  contain: layout style;
+}
+
 .row {
   display: flex;
   position: relative;
+  box-sizing: border-box;
   gap: 0.375rem;
   align-items: center;
-  height: 1.875rem;
+  height: var(--tree-row-height, 1.875rem);
   padding-right: 0.375rem;
   font-size: 0.8125rem;
+  line-height: 1.25rem;
   color: var(--h-text-dim);
   cursor: pointer;
   border-radius: 0.4375rem;

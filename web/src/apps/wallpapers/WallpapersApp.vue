@@ -37,7 +37,7 @@ import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
-import type { TrashItem } from '@/components/ui/trash';
+import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useWallpaperStore, type WallpaperHistoryEntry } from '@/stores/wallpaper';
@@ -69,9 +69,16 @@ const selecting = ref(false);
 const trashOpen = ref(false);
 const trashLoading = ref(false);
 const trashItems = ref<TrashItem[]>([]);
-const trashPage = ref(1);
-const trashPageSize = ref(60);
 const trashTotal = ref(0);
+const trashHasMore = ref(false);
+const trashLoadingMore = ref(false);
+const trashDialogRef = ref<{
+  capturePosition: () => TrashScrollPosition;
+  restorePosition: (position: TrashScrollPosition) => Promise<void>;
+} | null>(null);
+const TRASH_PAGE_SIZE = 50;
+let trashPages = 0;
+let trashLoadSeq = 0;
 const previewOpen = ref(false);
 const previewStart = ref(0);
 const loadedCovers = ref<Record<string, boolean>>({});
@@ -470,42 +477,95 @@ function mapTrashItem(item: Wallpaper): TrashItem {
   };
 }
 
+/** 从第 1 页开始连续拉取，直到达到 target 条或没有更多 */
+async function fetchTrashPages(
+  target: number,
+): Promise<{ rows: TrashItem[]; total: number; pages: number }> {
+  const rows: TrashItem[] = [];
+  let total = 0;
+  let pages = 0;
+
+  for (let page = 1; page <= 20; page += 1) {
+    const result = await wallpapersApi.trash(page, TRASH_PAGE_SIZE);
+    total = result.total;
+    pages = page;
+    for (const item of result.items) rows.push(mapTrashItem(item));
+    if (rows.length >= target || result.items.length === 0 || rows.length >= total) break;
+  }
+
+  return { rows, total, pages };
+}
+
 async function loadTrash(): Promise<void> {
+  const seq = ++trashLoadSeq;
   trashLoading.value = true;
   try {
-    const result = await wallpapersApi.trash(trashPage.value, trashPageSize.value);
-    if (result.items.length === 0 && trashTotal.value > 0 && trashPage.value > 1) {
-      trashPage.value = Math.max(1, Math.ceil(result.total / result.pageSize));
-      await loadTrash();
-      return;
-    }
-    trashItems.value = result.items.map(mapTrashItem);
+    const result = await fetchTrashPages(TRASH_PAGE_SIZE);
+    if (seq !== trashLoadSeq) return;
+    trashItems.value = result.rows;
     trashTotal.value = result.total;
-    trashPage.value = result.page;
-    trashPageSize.value = result.pageSize;
+    trashPages = result.pages;
+    trashHasMore.value = result.rows.length < result.total;
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
-    trashLoading.value = false;
+    if (seq === trashLoadSeq) trashLoading.value = false;
   }
+}
+
+async function loadMoreTrash(): Promise<void> {
+  if (trashLoading.value || trashLoadingMore.value || !trashHasMore.value) return;
+
+  const seq = trashLoadSeq;
+  trashLoadingMore.value = true;
+  try {
+    const next = trashPages + 1;
+    const result = await wallpapersApi.trash(next, TRASH_PAGE_SIZE);
+    if (seq !== trashLoadSeq) return;
+
+    trashPages = next;
+    const known = new Set(trashItems.value.map((item) => item.id));
+    trashItems.value = [
+      ...trashItems.value,
+      ...result.items.map(mapTrashItem).filter((item) => !known.has(item.id)),
+    ];
+    trashTotal.value = result.total;
+    trashHasMore.value = trashItems.value.length < result.total;
+  } catch (error) {
+    if (seq === trashLoadSeq) message.error((error as Error).message);
+  } finally {
+    trashLoadingMore.value = false;
+  }
+}
+
+/** 恢复/彻底删除后保持已加载深度和滚动位置 */
+async function reloadTrashPreservingScroll(): Promise<void> {
+  const position = trashDialogRef.value?.capturePosition() ?? null;
+  const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
+  const seq = ++trashLoadSeq;
+
+  trashLoadingMore.value = false;
+  trashLoading.value = true;
+  try {
+    const result = await fetchTrashPages(depth);
+    if (seq !== trashLoadSeq) return;
+    trashItems.value = result.rows;
+    trashTotal.value = result.total;
+    trashPages = result.pages;
+    trashHasMore.value = result.rows.length < result.total;
+  } catch (error) {
+    if (seq === trashLoadSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === trashLoadSeq) trashLoading.value = false;
+  }
+
+  if (position) await trashDialogRef.value?.restorePosition(position);
 }
 
 function openTrash(): void {
   trashOpen.value = true;
-  trashPage.value = 1;
-  void loadTrash();
-}
-
-function changeTrashPage(next: number): void {
-  if (next === trashPage.value) return;
-  trashPage.value = next;
-  void loadTrash();
-}
-
-function changeTrashPageSize(size: number): void {
-  if (size === trashPageSize.value) return;
-  trashPageSize.value = size;
-  trashPage.value = 1;
+  trashPages = 0;
+  trashHasMore.value = false;
   void loadTrash();
 }
 
@@ -513,7 +573,7 @@ async function restoreTrash(ids: string[]): Promise<void> {
   try {
     const result = await wallpapersApi.restore(ids);
     message.success(`已恢复 ${result.restored} 张壁纸`);
-    await Promise.all([load(), loadTrash()]);
+    await Promise.all([load(), reloadTrashPreservingScroll()]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -523,7 +583,7 @@ async function purgeTrash(ids: string[]): Promise<void> {
   try {
     const result = await wallpapersApi.purge(ids);
     message.success(`已彻底删除 ${result.purged} 张壁纸`);
-    await Promise.all([load(), loadTrash()]);
+    await Promise.all([load(), reloadTrashPreservingScroll()]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -1164,21 +1224,22 @@ function onCoverLoad(id: string): void {
     </FormDialog>
 
     <TrashDialog
+      ref="trashDialogRef"
       v-model:show="trashOpen"
       title="壁纸回收站"
+      virtual
       :items="trashItems"
       :loading="trashLoading"
+      :loading-more="trashLoadingMore"
+      :has-more="trashHasMore"
       :total="trashTotal"
-      :page="trashPage"
-      :page-size="trashPageSize"
       unit="张"
       empty-text="回收站是空的"
       empty-hint="删除的壁纸会先来到这里"
+      @load-more="loadMoreTrash"
       @restore="restoreTrash"
       @purge="purgeTrash"
       @empty="emptyTrash"
-      @update:page="changeTrashPage"
-      @update:page-size="changeTrashPageSize"
     />
   </div>
 </template>

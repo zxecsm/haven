@@ -6,7 +6,7 @@ import IconFolderOpen from '~icons/lucide/folder-open';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconPlus from '~icons/lucide/plus';
 import { NDropdown, type DropdownOption } from 'naive-ui';
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import type { TreeNode } from './tree';
@@ -21,18 +21,21 @@ const props = defineProps<{
   expanded: Record<string, boolean>;
   batchMode?: boolean;
   selectedIds?: string[];
-  moreByParent?: Record<string, string | null>;
-  loadingMoreByParent?: Record<string, boolean>;
+  /** 重命名由父组件统一管理，避免虚拟列表卸载行后丢失输入 */
+  renaming?: boolean;
+  renameDraft?: string;
 }>();
 
 const emit = defineEmits<{
   'select-note': [id: string];
   'select-folder': [id: string];
   toggle: [id: string, open: boolean];
-  'load-more': [id: string];
   'create-note': [context: { notebookId: string | null; parentNoteId: string | null }];
   'create-folder': [parentId: string | null];
-  'rename-folder': [id: string, name: string];
+  'start-rename': [id: string];
+  'update-rename-draft': [value: string];
+  'commit-rename': [id: string];
+  'cancel-rename': [];
   'delete-folder': [id: string];
   'share-folder': [id: string];
   'toggle-select': [id: string, shiftKey: boolean];
@@ -49,7 +52,6 @@ const emit = defineEmits<{
 
 const isFolder = computed(() => props.node.kind === 'folder');
 const hasChildren = computed(() => props.node.hasChildren || props.node.children.length > 0);
-const moreKey = computed(() => `${props.node.kind}:${props.node.id}`);
 
 // 懒加载：默认全部闭合，只有用户展开过或恢复路径时才打开
 const isOpen = computed(() => props.expanded[props.node.id] ?? false);
@@ -67,13 +69,23 @@ const icon = computed(() => {
 
 const title = computed(() => (props.node.kind === 'folder' ? props.node.name : props.node.title));
 
-const editing = ref(false);
-const draft = ref('');
 const inputRef = ref<HTMLInputElement>();
 const dropPosition = ref<'before' | 'inside' | 'after' | null>(null);
 
+// 行被虚拟列表复用/重新挂载时，重命名输入框也能自动聚焦
+watch(
+  () => props.renaming,
+  async (value) => {
+    if (!value) return;
+    await nextTick();
+    inputRef.value?.focus();
+    inputRef.value?.select();
+  },
+  { immediate: true },
+);
+
 function onDragStart(event: DragEvent): void {
-  if (editing.value) return;
+  if (props.renaming) return;
   event.stopPropagation();
   event.dataTransfer?.setData(
     'application/x-haven-note',
@@ -122,7 +134,7 @@ function toggle(): void {
 }
 
 function onClick(event: MouseEvent): void {
-  if (editing.value) return;
+  if (props.renaming) return;
 
   if (props.node.kind === 'note') {
     if (props.batchMode) {
@@ -137,27 +149,24 @@ function onClick(event: MouseEvent): void {
   toggle();
 }
 
-function startRename(): void {
-  if (props.node.kind !== 'folder') return;
-  draft.value = props.node.name;
-  editing.value = true;
-  void nextTick(() => {
-    inputRef.value?.focus();
-    inputRef.value?.select();
-  });
+function onDblClick(): void {
+  if (!isFolder.value) return;
+  emit('start-rename', props.node.id);
 }
 
-function commitRename(): void {
-  if (!editing.value) return;
-  editing.value = false;
-
-  const name = draft.value.trim();
-  if (!name || props.node.kind !== 'folder' || name === props.node.name) return;
-  emit('rename-folder', props.node.id, name);
+function onRenameInput(event: Event): void {
+  emit('update-rename-draft', (event.target as HTMLInputElement).value);
 }
 
-function cancelRename(): void {
-  editing.value = false;
+function onRenameKeydown(event: KeyboardEvent): void {
+  if (event.isComposing) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    emit('commit-rename', props.node.id);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    emit('cancel-rename');
+  }
 }
 
 function createChild(): void {
@@ -177,7 +186,7 @@ const folderMoreOptions: DropdownOption[] = [
 ];
 
 function onFolderMore(key: string | number): void {
-  if (key === 'rename') startRename();
+  if (key === 'rename') emit('start-rename', props.node.id);
   else if (key === 'share') emit('share-folder', props.node.id);
   else if (key === 'delete') emit('delete-folder', props.node.id);
 }
@@ -195,9 +204,9 @@ function onFolderMore(key: string | number): void {
         'drop-after': dropPosition === 'after',
       }"
       :style="{ paddingLeft: `${0.5 + depth * 0.875}rem` }"
-      :draggable="!editing && !batchMode"
+      :draggable="!renaming && !batchMode"
       @click="onClick($event)"
-      @dblclick="startRename"
+      @dblclick="onDblClick"
       @dragstart="onDragStart"
       @dragover.prevent="onDragOver"
       @dragleave="dropPosition = null"
@@ -225,14 +234,14 @@ function onFolderMore(key: string | number): void {
       <component :is="icon" class="node-icon" />
 
       <input
-        v-if="editing"
+        v-if="renaming"
         ref="inputRef"
-        v-model="draft"
+        :value="renameDraft ?? ''"
         class="rename-input"
         @click.stop
-        @keydown.enter.prevent="commitRename"
-        @keydown.esc.prevent="cancelRename"
-        @blur="commitRename"
+        @input="onRenameInput"
+        @keydown="onRenameKeydown"
+        @blur="emit('commit-rename', node.id)"
       />
       <span v-else class="node-title">{{ title }}</span>
 
@@ -253,59 +262,28 @@ function onFolderMore(key: string | number): void {
         </NDropdown>
       </span>
     </div>
-
-    <div v-if="isOpen" class="children">
-      <NoteTreeItem
-        v-for="child in node.children"
-        :key="child.id"
-        :node="child"
-        :depth="depth + 1"
-        :selected-id="selectedId"
-        :selected-folder-id="selectedFolderId"
-        :expanded="expanded"
-        :batch-mode="batchMode"
-        :selected-ids="selectedIds"
-        :more-by-parent="moreByParent"
-        :loading-more-by-parent="loadingMoreByParent"
-        @select-note="emit('select-note', $event)"
-        @select-folder="emit('select-folder', $event)"
-        @toggle="(id, open) => emit('toggle', id, open)"
-        @load-more="emit('load-more', $event)"
-        @create-note="emit('create-note', $event)"
-        @create-folder="emit('create-folder', $event)"
-        @rename-folder="(id, name) => emit('rename-folder', id, name)"
-        @delete-folder="emit('delete-folder', $event)"
-        @share-folder="emit('share-folder', $event)"
-        @toggle-select="(id, shiftKey) => emit('toggle-select', id, shiftKey)"
-        @move-node="emit('move-node', $event)"
-      />
-
-      <p v-if="loadingMoreByParent?.[moreKey]" class="tree-hint">加载中…</p>
-      <button
-        v-else-if="moreByParent?.[moreKey]"
-        class="tree-more"
-        :style="{ marginLeft: `${0.5 + (depth + 1) * 0.875}rem` }"
-        @click.stop="emit('load-more', node.id)"
-      >
-        加载更多
-      </button>
-    </div>
   </div>
 </template>
 
 <style scoped>
+/* 行高固定，避免 hover 时任何布局/绘制波动影响虚拟列表 */
+.tree-node {
+  height: var(--tree-row-height, 1.875rem);
+  contain: layout style;
+}
+
 .row {
   position: relative;
   display: flex;
   gap: 0.375rem;
   align-items: center;
-  height: 1.875rem;
+  height: var(--tree-row-height, 1.875rem);
   padding-right: 0.375rem;
   font-size: 0.8125rem;
+  line-height: 1.25rem;
   color: var(--h-text-dim);
   cursor: pointer;
   border-radius: 0.4375rem;
-  transition: background 0.12s ease;
 }
 
 .row:hover {
@@ -409,7 +387,6 @@ function onFolderMore(key: string | number): void {
   flex-shrink: 0;
   gap: 0.125rem;
   opacity: 0;
-  transition: opacity 0.12s ease;
 }
 
 .row:hover .actions,
@@ -439,32 +416,6 @@ function onFolderMore(key: string | number): void {
 .action.danger:hover {
   color: var(--h-danger);
   background: color-mix(in oklab, var(--h-danger) 16%, transparent);
-}
-
-.tree-hint,
-.tree-more {
-  display: block;
-  margin: 0.1875rem 0 0.25rem 0.5rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-}
-
-.tree-hint {
-  pointer-events: none;
-}
-
-.tree-more {
-  padding: 0.125rem 0.375rem;
-  font-family: inherit;
-  cursor: pointer;
-  background: transparent;
-  border: 1px dashed var(--h-border);
-  border-radius: 0.3125rem;
-}
-
-.tree-more:hover {
-  color: var(--h-text);
-  border-color: var(--h-primary-border);
 }
 
 @media (hover: none) {

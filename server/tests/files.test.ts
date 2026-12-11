@@ -755,7 +755,7 @@ describe('文件 CRUD', () => {
     expect(read.status).toBe(400);
   });
 
-  it('目录树只包含文件夹，地址栏补全可用', async () => {
+  it('目录树默认只含文件夹，可显式包含文件，地址栏补全可用', async () => {
     await api().post('/api/files/dir').send({ path: '/', name: 'tree-dir' }).expect(201);
     await api()
       .post('/api/files/file')
@@ -769,6 +769,18 @@ describe('文件 CRUD', () => {
       ),
     ).toBe(true);
     expect(tree.body.some((item: { name: string }) => item.name === 'tree-file.txt')).toBe(false);
+
+    const withFiles = await api().get('/api/files/tree').query({ path: '/', includeFiles: 1 });
+    const names = withFiles.body.map((item: { name: string; kind: string }) => item);
+    expect(
+      names.some(
+        (item: { name: string; kind: string }) =>
+          item.name === 'tree-file.txt' && item.kind === 'file',
+      ),
+    ).toBe(true);
+    expect(names.findIndex((item: { name: string }) => item.name === 'tree-dir')).toBeLessThan(
+      names.findIndex((item: { name: string }) => item.name === 'tree-file.txt'),
+    );
 
     const complete = await api().get('/api/files/complete').query({ path: '/tree-' });
     expect(complete.body.items.length).toBeGreaterThanOrEqual(2);

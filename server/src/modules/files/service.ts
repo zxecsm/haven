@@ -638,23 +638,29 @@ export const filesService = {
     return [...new Set(names)].filter((name) => existing.has(name));
   },
 
-  /** 目录树懒加载：只返回直接子目录，文件夹在前 */
+  /**
+   * 目录树懒加载：文件管理器侧栏需要同时显示文件夹和文件。
+   *
+   * 默认仍然只返回直接子目录，保持公开接口 / 旧客户端行为不变；
+   * 传 includeFiles 时把普通文件也带上，文件夹始终排在文件前面。
+   */
   async tree(
     userId: string,
     rel: string,
+    includeFiles = false,
   ): Promise<Array<{ name: string; path: string; kind: FileKind }>> {
     const parent = await resolveExistingDir(userId, rel);
     const dirents = await readdir(parent.abs, { withFileTypes: true });
 
-    // 普通文件不进入目录树；普通目录直接相信 Dirent，不再 stat。
-    // 符号链接 / junction 仍需完整校验，只有指向根内且确实是目录才显示。
-    const dirs = dirents.filter((dirent) => {
-      if (!dirent.isDirectory() && !dirent.isSymbolicLink()) return false;
+    // 普通目录直接相信 Dirent，不再 stat；普通文件不需要额外校验。
+    // 符号链接 / junction 仍需完整校验，只有指向根内的项才显示。
+    const candidates = dirents.filter((dirent) => {
+      if (!includeFiles && !dirent.isDirectory() && !dirent.isSymbolicLink()) return false;
       if (parent.rel === '/' && isReservedName(dirent.name)) return false;
       return safeChildRel(parent.rel, dirent.name) !== null;
     });
 
-    const children = await mapLimit(dirs, 32, async (dirent) => {
+    const children = await mapLimit(candidates, 32, async (dirent) => {
       const childRel = safeChildRel(parent.rel, dirent.name);
       if (!childRel) return null;
 
@@ -662,14 +668,25 @@ export const filesService = {
         return { name: dirent.name, path: childRel, kind: 'dir' as const };
       }
 
+      if (!dirent.isSymbolicLink()) {
+        return includeFiles ? { name: dirent.name, path: childRel, kind: 'file' as const } : null;
+      }
+
       const target = await describeChild(userId, parent, dirent.name).catch(() => null);
-      if (!target || target.external || !target.targetStat?.isDirectory()) return null;
-      return { name: dirent.name, path: childRel, kind: 'dir' as const };
+      if (!target || target.external || !target.targetStat) return null;
+      if (target.targetStat.isDirectory()) {
+        return { name: dirent.name, path: childRel, kind: 'dir' as const };
+      }
+      return includeFiles ? { name: dirent.name, path: childRel, kind: 'file' as const } : null;
     });
 
     return children
-      .filter((item): item is { name: string; path: string; kind: 'dir' } => item !== null)
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+      .filter((item): item is { name: string; path: string; kind: FileKind } => item !== null)
+      .sort((a, b) => {
+        // 文件夹永远排在文件前面，同类按名称排序
+        if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
+        return a.name.localeCompare(b.name, 'zh-CN');
+      });
   },
 
   /** 地址栏补全：根据 /a/b 的最后一段列出父目录下匹配项 */

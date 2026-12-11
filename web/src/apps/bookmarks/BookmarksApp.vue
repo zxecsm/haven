@@ -9,7 +9,7 @@ import IconPlus from '~icons/lucide/plus';
 import IconShare2 from '~icons/lucide/share-2';
 import IconUpload from '~icons/lucide/upload';
 import IconX from '~icons/lucide/x';
-import { NButton, NDropdown, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { NButton, NDropdown, NForm, NInput, NSelect, NVirtualList, useMessage } from 'naive-ui';
 import type { DropdownOption } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
@@ -21,7 +21,6 @@ import { searchApi } from '@/api/search';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import HighlightText from '@/components/HighlightText.vue';
-import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import ShareDialog from '@/components/ShareDialog.vue';
@@ -33,14 +32,23 @@ import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useRealtimeStore } from '@/stores/realtime';
-import type { Bookmark, BookmarkCounts, BookmarkGroup, BookmarkListResult } from '@/types/api';
+import { useSettingsStore } from '@/stores/settings';
+import type {
+  Bookmark,
+  BookmarkCounts,
+  BookmarkGroup,
+  BookmarkListResult,
+  BookmarkTrashListResult,
+} from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import BookmarkDialog from './BookmarkDialog.vue';
 import BookmarkGroupTree from './BookmarkGroupTree.vue';
 import Favicon from './Favicon.vue';
-import { buildGroupTree, flattenGroups, type GroupNode } from './tree';
+import { buildGroupTree, flattenGroups, flattenVisibleGroups } from './tree';
 
+const settings = useSettingsStore();
 const message = useMessage();
 const dialog = useSafeDialog();
 
@@ -95,31 +103,136 @@ const selecting = ref(false);
 const groupSelection = ref<Set<string>>(new Set());
 const groupAnchor = ref<string | null>(null);
 const batchGroupParent = ref('__root__');
-const page = ref(1);
-const pageSize = useStorage('haven:bmk:pageSize', 60);
 const batchGroupId = ref('__root__');
 /** 批量操作进行中的动作名，避免重复点击同一个按钮 */
 const batchBusy = ref('');
 const contentRef = ref<HTMLElement>();
+const { width: contentWidth } = useElementSize(contentRef);
 
 type DropPosition = 'before' | 'inside' | 'after';
+
+/* ------------------------------ 内容虚拟列表 ------------------------------ */
+
+/** 卡片网格按行虚拟化：行高由内容自适应，列数随窗口宽度变化 */
+const GRID_GAP_REM = 0.875;
+/** 仅用于虚拟列表的初始估算行高，实际行高由 ResizeObserver 测量 */
+const CARD_ESTIMATE_HEIGHT_REM = 7;
+const GRID_MIN_WIDTH_REM = 16;
+const GRID_MIN_WIDTH_COMPACT_REM = 13;
+/** 每次向服务端请求的条数，滚动到底部继续加载 */
+const PAGE_SIZE = 60;
+
+const contentListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const treeRef = ref<{
+  capturePosition: () => { top: number; seq: number };
+  restorePosition: (position: { top: number; seq: number }) => Promise<void>;
+} | null>(null);
+let contentScrollTop = 0;
+/** 用户滚动序号：异步刷新回来时如果用户已经滚动过，就不再强行还原 */
+let contentScrollSeq = 0;
+/** 已加载的页数，刷新时保持同样的数据深度 */
+let loadedPages = 1;
+const loadingMore = ref(false);
+
+const gridGap = computed(() => Math.round(GRID_GAP_REM * BASE_FONT_SIZE * settings.scale));
+const contentRowSize = computed(
+  () => Math.round(CARD_ESTIMATE_HEIGHT_REM * BASE_FONT_SIZE * settings.scale) + gridGap.value,
+);
+const gridMinWidth = computed(() =>
+  Math.round(
+    (compact.value ? GRID_MIN_WIDTH_COMPACT_REM : GRID_MIN_WIDTH_REM) *
+      BASE_FONT_SIZE *
+      settings.scale,
+  ),
+);
+const gridColumns = computed(() => {
+  const width = contentWidth.value;
+  if (width <= 0) return 1;
+  return Math.max(1, Math.floor((width + gridGap.value) / (gridMinWidth.value + gridGap.value)));
+});
+
+const cardRows = computed(() => {
+  const columns = gridColumns.value;
+  const rows: Array<{ key: string; items: Bookmark[] }> = [];
+  for (let index = 0; index < items.value.length; index += columns) {
+    const rowItems = items.value.slice(index, index + columns);
+    rows.push({ key: rowItems.map((item) => item.id).join('|'), items: rowItems });
+  }
+  return rows;
+});
+
+const hasMore = computed(() => items.value.length < total.value);
+
+function contentScrollElement(): HTMLElement | null {
+  return contentListRef.value?.getScrollContainer() ?? null;
+}
+
+function onContentScroll(event: Event): void {
+  const element = event.target as HTMLElement;
+  contentScrollTop = element.scrollTop;
+  contentScrollSeq += 1;
+  maybeLoadMore();
+}
+
+/** 接近底部时自动续页，不依赖分页器 */
+function maybeLoadMore(): void {
+  const element = contentScrollElement();
+  if (!element || loading.value || loadingMore.value || !hasMore.value) return;
+  if (element.scrollTop + element.clientHeight >= element.scrollHeight - contentRowSize.value * 3) {
+    void loadMoreList();
+  }
+}
+
+/** 记录当前滚动位置，刷新 / 删除 / 编辑后仍停在同一位置 */
+function captureContentPosition(): { top: number; seq: number } {
+  const element = contentScrollElement();
+  return { top: element?.scrollTop ?? contentScrollTop, seq: contentScrollSeq };
+}
+
+async function restoreContentPosition(position: { top: number; seq: number }): Promise<void> {
+  await nextTick();
+  const element = contentScrollElement();
+  if (!element) return;
+
+  // 请求期间用户自己滚过，就把控制权留给用户
+  if (contentScrollSeq !== position.seq) return;
+
+  element.scrollTop = Math.min(Math.max(0, position.top), element.scrollHeight);
+  contentScrollTop = element.scrollTop;
+}
+
+function resetContentScroll(): void {
+  contentScrollTop = 0;
+  contentScrollSeq += 1;
+  const element = contentScrollElement();
+  if (element) element.scrollTop = 0;
+  void nextTick(() => {
+    const next = contentScrollElement();
+    if (next) next.scrollTop = 0;
+  });
+}
+
+/** 列数变化时保持原来的滚动像素位置；行高本身由虚拟列表测量 */
+watch(gridColumns, async (columns, previous) => {
+  if (columns === previous) return;
+  const top = contentScrollTop;
+  await nextTick();
+  const element = contentScrollElement();
+  if (element) element.scrollTop = Math.min(top, element.scrollHeight);
+});
 
 const groupRoots = computed(() => buildGroupTree(groups.value));
 const flatGroups = computed(() => flattenGroups(groupRoots.value));
 const countsMap = computed(() => new Map(Object.entries(counts.value.byGroup)));
 
 /** 当前展开状态下树的可见顺序，Shift 连选用 */
-const flatVisibleGroups = computed(() => {
-  const result: Array<{ id: string; name: string; depth: number }> = [];
-  const walk = (nodes: GroupNode[], depth = 0): void => {
-    for (const node of nodes) {
-      result.push({ id: node.id, name: node.name, depth });
-      if (expanded.value[node.id] ?? true) walk(node.children, depth + 1);
-    }
-  };
-  walk(groupRoots.value);
-  return result;
-});
+const flatVisibleGroups = computed(() =>
+  flattenVisibleGroups(groupRoots.value, expanded.value).map((row) => ({
+    id: row.node.id,
+    name: row.node.name,
+    depth: row.depth,
+  })),
+);
 
 const selectedGroupCount = computed(() => groupSelection.value.size);
 const allGroupsSelected = computed(
@@ -203,8 +316,6 @@ const draggingIds = computed(() =>
 );
 const isMultiDrag = computed(() => draggingIds.value.length > 1);
 
-const pageCount = computed(() => Math.max(1, Math.ceil(total.value / Math.max(1, pageSize.value))));
-
 async function loadTree(): Promise<void> {
   const result = await bookmarksApi.tree();
   groups.value = result.groups;
@@ -231,8 +342,9 @@ async function loadTree(): Promise<void> {
 let listSeq = 0;
 let loadedOnce = false;
 
-async function loadList(): Promise<void> {
-  const seq = ++listSeq;
+function requestListPage(
+  targetPage: number,
+): Promise<BookmarkListResult | BookmarkTrashListResult> {
   const searching = Boolean(query.value.trim());
   const scope = searching
     ? 'all'
@@ -242,34 +354,70 @@ async function loadList(): Promise<void> {
         ? 'all'
         : 'group';
 
+  if (isTrash.value) return bookmarksApi.trashList(targetPage, PAGE_SIZE, query.value);
+
+  return bookmarksApi.list({
+    scope,
+    groupId:
+      searching || selected.value === 'all' || selected.value === 'ungrouped'
+        ? null
+        : selected.value,
+    q: query.value,
+    page: targetPage,
+    pageSize: PAGE_SIZE,
+  });
+}
+
+function pruneSelection(list: Bookmark[]): void {
+  if (selectedIds.value.size === 0) return;
+  const visible = new Set(list.map((item) => item.id));
+  selectedIds.value = new Set([...selectedIds.value].filter((id) => visible.has(id)));
+  if (selectionAnchor.value && !visible.has(selectionAnchor.value)) {
+    selectionAnchor.value = null;
+  }
+}
+
+/**
+ * 加载列表。
+ *
+ * - reset：从第一页重新开始（切换分组 / 搜索）。
+ * - 普通刷新：保持当前已经滚动加载出来的页数，删除 / 编辑后不会只剩第一页。
+ */
+async function loadList(options: { reset?: boolean } = {}): Promise<void> {
+  const seq = ++listSeq;
+  const reset = options.reset ?? false;
+  const pages = reset ? 1 : Math.max(1, loadedPages);
+
   try {
-    const result = isTrash.value
-      ? await bookmarksApi.trashList(page.value, pageSize.value, query.value)
-      : await bookmarksApi.list({
-          scope,
-          groupId:
-            searching || selected.value === 'all' || selected.value === 'ungrouped'
-              ? null
-              : selected.value,
-          q: query.value,
-          page: page.value,
-          pageSize: pageSize.value,
-        });
+    const merged: Bookmark[] = [];
+    let totalCount = 0;
+
+    for (let target = 1; target <= pages; target += 1) {
+      const result = await requestListPage(target);
+      if (seq !== listSeq) return;
+
+      if (target === 1) {
+        totalCount = result.total;
+        if ('counts' in result) counts.value = (result as BookmarkListResult).counts;
+      }
+
+      if (result.items.length === 0) break;
+      merged.push(...result.items);
+      if (merged.length >= result.total) break;
+    }
 
     if (seq !== listSeq) return;
 
-    items.value = result.items;
-    total.value = result.total;
-    if ('counts' in result) counts.value = (result as BookmarkListResult).counts;
-    if (result.page !== page.value) page.value = result.page;
+    items.value = merged;
+    total.value = totalCount;
+    loadedPages = Math.max(1, Math.ceil(merged.length / PAGE_SIZE));
 
-    if (selectedIds.value.size > 0) {
-      const visible = new Set(result.items.map((item) => item.id));
-      selectedIds.value = new Set([...selectedIds.value].filter((id) => visible.has(id)));
-      if (selectionAnchor.value && !visible.has(selectionAnchor.value)) {
-        selectionAnchor.value = null;
-      }
+    if (merged.length === 0) {
+      // 成功拿到空列表时重置滚动状态，避免下次有内容时还停在上一次的位置
+      contentScrollTop = 0;
+      contentScrollSeq += 1;
     }
+    pruneSelection(merged);
   } catch (error) {
     if (seq !== listSeq) return;
     message.error((error as Error).message);
@@ -278,12 +426,53 @@ async function loadList(): Promise<void> {
   }
 }
 
-async function load(options: { silent?: boolean } = {}): Promise<void> {
+/** 滚动到底部时继续追加下一页 */
+async function loadMoreList(): Promise<void> {
+  if (loading.value || loadingMore.value || !hasMore.value) return;
+
+  const seq = listSeq;
+  loadingMore.value = true;
+  let appended = false;
+  try {
+    const result = await requestListPage(loadedPages + 1);
+    if (seq !== listSeq) return;
+
+    const known = new Set(items.value.map((item) => item.id));
+    const next = result.items.filter((item) => !known.has(item.id));
+    if (next.length === 0) {
+      // 服务端返回空页时停止继续请求，避免滚动到底部反复触发
+      total.value = items.value.length;
+      return;
+    }
+
+    items.value = [...items.value, ...next];
+    total.value = result.total;
+    loadedPages += 1;
+    if ('counts' in result) counts.value = (result as BookmarkListResult).counts;
+    appended = true;
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    loadingMore.value = false;
+  }
+
+  // 视口和底部都还贴着，继续补下一页，避免用户每次都要再滚一下
+  if (appended) {
+    await nextTick();
+    maybeLoadMore();
+  }
+}
+
+async function load(options: { silent?: boolean; resetList?: boolean } = {}): Promise<void> {
   const silent = options.silent ?? false;
+  const resetList = options.resetList ?? false;
+  const treePosition = treeRef.value?.capturePosition() ?? null;
+  const contentPosition = resetList ? null : captureContentPosition();
+
   if (!silent) loading.value = true;
   try {
     await loadTree();
-    await loadList();
+    await loadList({ reset: resetList });
     loadedOnce = true;
   } catch (error) {
     message.error((error as Error).message);
@@ -292,48 +481,33 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
   } finally {
     if (!silent) loading.value = false;
   }
-}
 
-function goPage(next: number): void {
-  const value = Math.min(pageCount.value, Math.max(1, next));
-  if (value !== page.value) page.value = value;
-}
-
-function changePageSize(size: number): void {
-  page.value = 1;
-  pageSize.value = size;
-}
-
-function scrollToTop(): void {
-  void nextTick(() => contentRef.value?.scrollTo({ top: 0 }));
+  // 删除 / 编辑 / 实时刷新后留在原来的位置；切换分组或搜索时才回到顶部
+  await nextTick();
+  if (treePosition) await treeRef.value?.restorePosition(treePosition);
+  if (contentPosition) await restoreContentPosition(contentPosition);
+  else if (resetList) resetContentScroll();
 }
 
 onMounted(() => {
   void load();
 });
 
-watch([page, pageSize], () => {
-  clearSelection();
-  scrollToTop();
-  void loadList();
-});
-
 watch(selected, () => {
-  page.value = 1;
   searchText.value = '';
   query.value = '';
   clearSelection();
-  void load();
+  resetContentScroll();
+  void load({ resetList: true });
 });
 
 function submitSearch(): void {
   const value = searchText.value.trim();
-  const atFirstPage = page.value === 1;
-  page.value = 1;
   clearSelection();
+  resetContentScroll();
 
   if (value !== query.value) query.value = value;
-  if (atFirstPage) void loadList();
+  void loadList({ reset: true });
 }
 
 /* ------------------------------- 实时同步 ------------------------------- */
@@ -1074,7 +1248,7 @@ async function exportBookmarksFile(): Promise<void> {
 
 <template>
   <div ref="root" class="bookmarks-app" :class="{ compact }">
-    <TopProgress :active="refreshing" />
+    <TopProgress :active="refreshing || loadingMore" />
     <div v-if="treeOpen" class="backdrop" @click="treeOpen = false" />
 
     <aside class="sidebar" :class="{ open: treeOpen }">
@@ -1133,6 +1307,7 @@ async function exportBookmarksFile(): Promise<void> {
       </SelectionBar>
 
       <BookmarkGroupTree
+        ref="treeRef"
         :groups="groups"
         :selected-id="selected"
         :selected-group-ids="groupSelection"
@@ -1352,93 +1527,104 @@ async function exportBookmarksFile(): Promise<void> {
         </div>
 
         <template v-else>
-          <div class="grid" @dragover="onGridDragOver" @drop.prevent="onGridDrop">
-            <article
-              v-for="bookmark in items"
-              :key="bookmark.id"
-              class="card"
-              :class="{
-                dragging: dragging?.type === 'bookmark' && dragging.id === bookmark.id,
-                'drag-source': isMultiDrag && draggingIds.includes(bookmark.id),
-                'drop-target': cardDropId === bookmark.id,
-                selected: isSelected(bookmark.id),
-                'is-trash': isTrash,
-              }"
-              :title="bookmark.url"
-              :draggable="!isTrash"
-              @dragstart="startBookmarkDrag(bookmark, $event)"
-              @dragend="endDrag"
-              @dragover="onCardDragOver(bookmark, $event)"
-              @dragleave="onCardDragLeave(bookmark)"
-              @drop.stop.prevent="onCardDrop(bookmark)"
-              @click="onCardClick(bookmark, $event)"
-            >
-              <div class="card-top">
-                <SelectionCheck
-                  v-if="selecting"
-                  class="pick"
-                  :checked="isSelected(bookmark.id)"
-                  :label="`选择 ${bookmark.title}`"
-                  @pick="onPickClick(bookmark, $event)"
-                />
-
-                <Favicon
-                  :bookmark-id="bookmark.id"
-                  :icon="bookmark.icon"
-                  :title="bookmark.title"
-                  :url="bookmark.url"
-                />
-
-                <div class="card-meta">
-                  <span class="card-title">
-                    <HighlightText :text="bookmark.title" :query="query" />
-                  </span>
-                  <span class="card-host">
-                    <HighlightText :text="hostOf(bookmark.url)" :query="query" />
-                  </span>
-                </div>
-
-                <NDropdown
-                  trigger="click"
-                  :options="cardMenuOptions(bookmark)"
-                  @select="(key) => onCardMenu(bookmark, key)"
+          <NVirtualList
+            ref="contentListRef"
+            class="card-list"
+            :items="cardRows"
+            :item-size="contentRowSize"
+            item-resizable
+            key-field="key"
+            :padding-bottom="8"
+            @scroll="onContentScroll"
+            @dragover="onGridDragOver"
+            @drop.prevent="onGridDrop"
+          >
+            <template #default="{ item: row }">
+              <div
+                class="grid-row"
+                :style="{
+                  gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
+                  gap: `${gridGap}px`,
+                  paddingBottom: `${gridGap}px`,
+                }"
+              >
+                <article
+                  v-for="bookmark in row.items"
+                  :key="bookmark.id"
+                  class="card"
+                  :class="{
+                    dragging: dragging?.type === 'bookmark' && dragging.id === bookmark.id,
+                    'drag-source': isMultiDrag && draggingIds.includes(bookmark.id),
+                    'drop-target': cardDropId === bookmark.id,
+                    selected: isSelected(bookmark.id),
+                    'is-trash': isTrash,
+                  }"
+                  :title="bookmark.url"
+                  :draggable="!isTrash"
+                  @dragstart="startBookmarkDrag(bookmark, $event)"
+                  @dragend="endDrag"
+                  @dragover="onCardDragOver(bookmark, $event)"
+                  @dragleave="onCardDragLeave(bookmark)"
+                  @drop.stop.prevent="onCardDrop(bookmark)"
+                  @click="onCardClick(bookmark, $event)"
                 >
-                  <NButton
-                    quaternary
-                    size="tiny"
-                    class="act more h-icon-btn"
-                    title="更多"
-                    aria-label="更多"
-                    @click.stop
-                    @mousedown.stop
-                  >
-                    <template #icon><IconMoreHorizontal /></template>
-                  </NButton>
-                </NDropdown>
+                  <div class="card-top">
+                    <SelectionCheck
+                      v-if="selecting"
+                      class="pick"
+                      :checked="isSelected(bookmark.id)"
+                      :label="`选择 ${bookmark.title}`"
+                      @pick="onPickClick(bookmark, $event)"
+                    />
+
+                    <Favicon
+                      :bookmark-id="bookmark.id"
+                      :icon="bookmark.icon"
+                      :title="bookmark.title"
+                      :url="bookmark.url"
+                    />
+
+                    <div class="card-meta">
+                      <span class="card-title">
+                        <HighlightText :text="bookmark.title" :query="query" />
+                      </span>
+                      <span class="card-host">
+                        <HighlightText :text="hostOf(bookmark.url)" :query="query" />
+                      </span>
+                    </div>
+
+                    <NDropdown
+                      trigger="click"
+                      :options="cardMenuOptions(bookmark)"
+                      @select="(key) => onCardMenu(bookmark, key)"
+                    >
+                      <NButton
+                        quaternary
+                        size="tiny"
+                        class="act more h-icon-btn"
+                        title="更多"
+                        aria-label="更多"
+                        @click.stop
+                        @mousedown.stop
+                      >
+                        <template #icon><IconMoreHorizontal /></template>
+                      </NButton>
+                    </NDropdown>
+                  </div>
+
+                  <p v-if="bookmark.description" class="card-desc">
+                    <HighlightText :text="bookmark.description" :query="query" />
+                  </p>
+
+                  <div v-if="bookmark.tags.length > 0" class="tags">
+                    <span v-for="tag in bookmark.tags" :key="tag" class="tag"
+                      >#<HighlightText :text="tag" :query="query"
+                    /></span>
+                  </div>
+                </article>
               </div>
-
-              <p v-if="bookmark.description" class="card-desc">
-                <HighlightText :text="bookmark.description" :query="query" />
-              </p>
-
-              <div v-if="bookmark.tags.length > 0" class="tags">
-                <span v-for="tag in bookmark.tags" :key="tag" class="tag"
-                  >#<HighlightText :text="tag" :query="query"
-                /></span>
-              </div>
-            </article>
-          </div>
-
-          <Pager
-            v-if="total > pageSize"
-            :page="page"
-            :page-size="pageSize"
-            :total="total"
-            :sizes="[60, 120, 200]"
-            unit="个书签"
-            @update:page="goPage"
-            @update:page-size="changePageSize"
-          />
+            </template>
+          </NVirtualList>
         </template>
       </div>
     </main>
@@ -1839,10 +2025,22 @@ async function exportBookmarksFile(): Promise<void> {
 }
 
 .content {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0.625rem 1rem 1rem;
-  overflow-y: auto;
+  overflow: hidden;
+}
+
+.card-list {
+  flex: 1;
+  min-height: 0;
+}
+
+.grid-row {
+  display: grid;
+  box-sizing: border-box;
 }
 
 .hint {
@@ -1855,11 +2053,11 @@ async function exportBookmarksFile(): Promise<void> {
 
 .empty {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 0.5rem;
   align-items: center;
   justify-content: center;
-  height: 70%;
   color: var(--h-text-dim);
 }
 
@@ -1874,18 +2072,14 @@ async function exportBookmarksFile(): Promise<void> {
   font-size: 0.8125rem;
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: 0.875rem;
-}
-
 .card {
   position: relative;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
   gap: 0.625rem;
   padding: 0.875rem;
+  overflow: hidden;
   cursor: pointer;
   background: var(--h-surface);
   border: 1px solid var(--h-border);
@@ -2045,9 +2239,5 @@ async function exportBookmarksFile(): Promise<void> {
 
 .bookmarks-app.compact .only-wide {
   display: none;
-}
-
-.bookmarks-app.compact .grid {
-  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
 }
 </style>

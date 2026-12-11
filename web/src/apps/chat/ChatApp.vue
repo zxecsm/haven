@@ -26,7 +26,15 @@ import IconUserPlus from '~icons/lucide/user-plus';
 import IconUsers from '~icons/lucide/users';
 import IconVibrate from '~icons/lucide/vibrate';
 import IconX from '~icons/lucide/x';
-import { NButton, NDatePicker, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
+import {
+  NButton,
+  NDatePicker,
+  NDropdown,
+  NVirtualList,
+  useMessage,
+  type DropdownOption,
+  type VirtualListInst,
+} from 'naive-ui';
 import { usePendingSet } from '@/composables/usePendingSet';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
@@ -36,7 +44,6 @@ import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import Pager from '@/components/Pager.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -47,6 +54,7 @@ import { useWindowStore } from '@/stores/window';
 import { useChatIntentStore } from '@/stores/chatIntent';
 import { useNotificationStore } from '@/stores/notifications';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useSettingsStore } from '@/stores/settings';
 import type { ChatContact, ChatMessage, ChatUser } from '@/types/api';
 import { useUploadStore } from '@/uploads/queue';
 import { avatarOriginal, avatarThumb } from '@/utils/avatar';
@@ -54,6 +62,7 @@ import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { isPlayableVideo } from '@/utils/media';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import FriendsDialog from './FriendsDialog.vue';
 import RemarkDialog from './RemarkDialog.vue';
 
@@ -63,6 +72,7 @@ const auth = useAuthStore();
 const chatIntent = useChatIntentStore();
 const notifications = useNotificationStore();
 const realtime = useRealtimeStore();
+const settings = useSettingsStore();
 const uploads = useUploadStore();
 const windows = useWindowStore();
 
@@ -73,16 +83,22 @@ const isGroupChat = computed(() => false);
 
 const contacts = ref<ChatContact[]>([]);
 const contactsLoading = ref(false);
+const contactsLoadingMore = ref(false);
 const contactFilter = ref('');
 const contactQuery = ref('');
 const contactPage = ref(1);
 const contactsTotal = ref(0);
-const contactsRef = ref<HTMLElement | null>(null);
-const contactsScrollTop = ref(0);
+const contactsListRef = ref<VirtualListInst | null>(null);
+let contactsScrollTop = 0;
 const pendingContactReorder = ref(false);
+/** 虚拟列表 item-size 单位是 px，按当前界面缩放把 rem 行高换算成 px */
+const contactItemSize = computed(() => 3.25 * BASE_FONT_SIZE * settings.scale);
 const totalUnread = ref(0);
 
 const CONTACTS_PAGE_SIZE = 200;
+const contactPageCount = computed(() =>
+  Math.max(1, Math.ceil(contactsTotal.value / CONTACTS_PAGE_SIZE)),
+);
 let contactLoadSeq = 0;
 let contactReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -184,9 +200,15 @@ const forwardResults = shallowRef<ChatContact[]>([]);
 const forwardTotal = ref(0);
 const forwardPage = ref(1);
 const forwardLoading = ref(false);
-const forwardListRef = ref<HTMLElement | null>(null);
+const forwardLoadingMore = ref(false);
+const forwardListRef = ref<VirtualListInst | null>(null);
+/** 转发行高 2.625rem + 0.25rem 间距，同样按界面缩放换算 */
+const forwardItemSize = computed(() => 2.875 * BASE_FONT_SIZE * settings.scale);
 const forwardSearchInput = ref<{ focus: () => void }>();
-const FORWARD_PAGE_SIZE = 100;
+const FORWARD_PAGE_SIZE = 200;
+const forwardPageCount = computed(() =>
+  Math.max(1, Math.ceil(forwardTotal.value / FORWARD_PAGE_SIZE)),
+);
 let forwardLoadSeq = 0;
 const forwarding = ref(false);
 
@@ -453,41 +475,54 @@ watch(draft, () => {
   scheduleDraftSave();
 });
 
-async function loadContacts(autoSelect = true): Promise<void> {
-  if (contactReloadTimer) {
+async function loadContacts(autoSelect = true, append = false): Promise<void> {
+  if (!append && contactReloadTimer) {
     clearTimeout(contactReloadTimer);
     contactReloadTimer = null;
   }
   const seq = ++contactLoadSeq;
-  contactsLoading.value = true;
+  if (append) contactsLoadingMore.value = true;
+  else contactsLoading.value = true;
 
   try {
     const page = await chatApi.contacts({
-      page: contactPage.value,
+      // 非追加加载总是回到第一页，避免滚动加载多页后刷新只剩最后一页
+      page: append ? contactPage.value + 1 : 1,
       pageSize: CONTACTS_PAGE_SIZE,
       q: contactQuery.value,
     });
     // 只接受最后一次请求的结果，避免快速搜索或翻页时旧结果覆盖新结果
     if (seq !== contactLoadSeq) return;
 
-    contacts.value = page.items;
+    if (append) {
+      const known = new Set(contacts.value.map((contact) => contact.id));
+      contacts.value = [
+        ...contacts.value,
+        ...page.items.filter((contact) => !known.has(contact.id)),
+      ];
+    } else {
+      contacts.value = page.items;
+      pendingContactReorder.value = false;
+    }
     contactsTotal.value = page.total;
     contactPage.value = page.page;
-    pendingContactReorder.value = false;
 
     const current = peer.value
       ? contacts.value.find((contact) => contact.id === peer.value?.id)
       : undefined;
     if (current) {
       peer.value = current;
-    } else if (autoSelect && !peer.value && !contactQuery.value) {
+    } else if (!append && autoSelect && !peer.value && !contactQuery.value) {
       const preferred = contacts.value.find((contact) => contact.self) ?? contacts.value[0];
       if (preferred) await selectContact(preferred);
     }
   } catch (error) {
     if (seq === contactLoadSeq) message.error((error as Error).message);
   } finally {
-    if (seq === contactLoadSeq) contactsLoading.value = false;
+    if (seq === contactLoadSeq) {
+      contactsLoading.value = false;
+      contactsLoadingMore.value = false;
+    }
   }
 }
 
@@ -503,17 +538,8 @@ function applyContactSearch(): void {
   contactQuery.value = contactFilter.value.trim();
   contactPage.value = 1;
   clearContactSelection();
-  contactsScrollTop.value = 0;
-  contactsRef.value?.scrollTo({ top: 0 });
-  void loadContacts();
-}
-
-function changeContactPage(next: number): void {
-  if (next === contactPage.value) return;
-  contactPage.value = next;
-  clearContactSelection();
-  contactsScrollTop.value = 0;
-  contactsRef.value?.scrollTo({ top: 0 });
+  contactsScrollTop = 0;
+  contactsListRef.value?.scrollTo({ position: 'top' });
   void loadContacts();
 }
 
@@ -547,22 +573,36 @@ function highlightParts(text: string): HighlightPart[] {
 function onContactsScroll(event: Event): void {
   const element = event.target as HTMLElement | null;
   if (!element) return;
-  contactsScrollTop.value = element.scrollTop;
+  contactsScrollTop = element.scrollTop;
+
   if (
     pendingContactReorder.value &&
     !contactsLoading.value &&
-    contactPage.value === 1 &&
+    !contactsLoadingMore.value &&
     element.scrollTop <= 8
   ) {
+    contactPage.value = 1;
     void loadContacts();
+    return;
+  }
+
+  const distanceToBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+  if (
+    distanceToBottom <= 120 &&
+    !contactsLoading.value &&
+    !contactsLoadingMore.value &&
+    contacts.value.length < contactsTotal.value &&
+    contactPage.value < contactPageCount.value
+  ) {
+    void loadContacts(false, true);
   }
 }
 
 function jumpToLatestContacts(): void {
   contactPage.value = 1;
   clearContactSelection();
-  contactsScrollTop.value = 0;
-  contactsRef.value?.scrollTo({ top: 0 });
+  contactsScrollTop = 0;
+  contactsListRef.value?.scrollTo({ position: 'top' });
   void loadContacts();
 }
 
@@ -1553,41 +1593,64 @@ function openForward(): void {
   forwardTotal.value = 0;
   forwardPage.value = 1;
   forwardOpen.value = true;
-  void loadForwardContacts();
+  void loadForwardContacts(true);
   void nextTick(() => {
     forwardSearchInput.value?.focus();
-    if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
+    forwardListRef.value?.scrollTo({ position: 'top' });
   });
 }
 
-async function loadForwardContacts(): Promise<void> {
+async function loadForwardContacts(reset = false): Promise<void> {
   const seq = ++forwardLoadSeq;
-  forwardLoading.value = true;
+  if (reset) {
+    forwardLoading.value = true;
+    forwardLoadingMore.value = false;
+  } else {
+    forwardLoadingMore.value = true;
+  }
 
   try {
     const page = await chatApi.contacts({
-      page: forwardPage.value,
+      page: reset ? 1 : forwardPage.value + 1,
       pageSize: FORWARD_PAGE_SIZE,
       q: forwardQuery.value,
     });
     if (seq !== forwardLoadSeq) return;
 
-    forwardResults.value = page.items;
+    if (reset) {
+      forwardResults.value = page.items;
+    } else {
+      const known = new Set(forwardResults.value.map((contact) => contact.id));
+      forwardResults.value = [
+        ...forwardResults.value,
+        ...page.items.filter((contact) => !known.has(contact.id)),
+      ];
+    }
     forwardTotal.value = page.total;
     forwardPage.value = page.page;
   } catch (error) {
     if (seq === forwardLoadSeq) message.error((error as Error).message);
   } finally {
-    if (seq === forwardLoadSeq) forwardLoading.value = false;
+    if (seq === forwardLoadSeq) {
+      forwardLoading.value = false;
+      forwardLoadingMore.value = false;
+    }
   }
 }
 
-function changeForwardPage(next: number): void {
-  if (next === forwardPage.value) return;
-  forwardPage.value = next;
-  forwardResults.value = [];
-  if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
-  void loadForwardContacts();
+function onForwardScroll(event: Event): void {
+  const element = event.target as HTMLElement | null;
+  if (!element) return;
+  if (
+    forwardLoading.value ||
+    forwardLoadingMore.value ||
+    forwardResults.value.length >= forwardTotal.value ||
+    forwardPage.value >= forwardPageCount.value
+  ) {
+    return;
+  }
+  const distanceToBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+  if (distanceToBottom <= 120) void loadForwardContacts();
 }
 
 function applyForwardSearch(): void {
@@ -1596,8 +1659,8 @@ function applyForwardSearch(): void {
   forwardResults.value = [];
   forwardTotal.value = 0;
   forwardPage.value = 1;
-  if (forwardListRef.value) forwardListRef.value.scrollTop = 0;
-  void loadForwardContacts();
+  forwardListRef.value?.scrollTo({ position: 'top' });
+  void loadForwardContacts(true);
 }
 
 async function doForward(): Promise<void> {
@@ -1646,8 +1709,8 @@ function touchContact(incoming: ChatMessage): void {
 
   patchContact(otherId, { lastMessage: incoming, unread });
 
-  if (contactPage.value === 1 && contactsScrollTop.value <= 8) {
-    // 当前在第一页顶部时重新拉取，让最新会话回到正确位置
+  if (contactsScrollTop <= 8 && !contactsLoading.value) {
+    // 当前在列表顶部时重新拉取，让最新会话回到正确位置
     reloadContactsSoon();
   } else {
     pendingContactReorder.value = true;
@@ -2293,126 +2356,124 @@ onBeforeUnmount(() => {
         </NButton>
       </SelectionBar>
 
-      <div ref="contactsRef" class="contacts" @scroll.passive="onContactsScroll">
+      <div class="contacts">
         <button v-if="pendingContactReorder" class="reorder-hint" @click="jumpToLatestContacts">
           有新消息 ↑
         </button>
 
-        <button
-          v-for="contact in contacts"
-          :key="contact.id"
-          v-memo="[
-            contact.id,
-            contact.displayName,
-            contact.avatar,
-            contact.online,
-            contact.muted,
-            contact.unread,
-            contact.draft,
-            contact.lastMessage,
-            contactQuery,
-            peer?.id === contact.id,
-            selectMode,
-            checkedContacts.has(contact.id),
-          ]"
-          class="contact"
-          :class="{
-            active: peer?.id === contact.id,
-            selected: checkedContacts.has(contact.id),
-          }"
-          @click="onContactClick(contact, $event)"
-        >
-          <SelectionCheck
-            v-if="selectMode && !contact.self"
-            class="pick"
-            :checked="checkedContacts.has(contact.id)"
-            :label="`选择 ${contact.displayName}`"
-            @pick="onContactClick(contact, $event)"
+        <div class="contacts-viewport">
+          <ListSkeleton v-if="contactsInitialLoading" variant="list" :count="6" />
+          <CatEmpty
+            v-else-if="contacts.length === 0 && contactQuery"
+            size="xs"
+            text="没有找到朋友"
+            hint="试试用户名、昵称或备注"
+          />
+          <CatEmpty
+            v-else-if="contacts.length === 0"
+            size="xs"
+            text="还没有朋友"
+            hint="点上方按钮添加第一个朋友"
           />
 
-          <span
-            class="avatar"
-            :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
-            :style="
-              showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
-            "
-            :title="contact.self ? '' : '查看好友信息'"
-            @click.stop="openFriendProfile(contact)"
+          <NVirtualList
+            v-else
+            ref="contactsListRef"
+            :items="contacts"
+            :item-size="contactItemSize"
+            key-field="id"
+            ignore-item-resize
+            :padding-bottom="4"
+            @scroll="onContactsScroll"
           >
-            <img
-              v-if="showAvatar(contact.avatar)"
-              :src="avatarThumb(contact.avatar)"
-              alt=""
-              width="32"
-              height="32"
-              loading="lazy"
-              decoding="async"
-              @error="markImageFailed(contact.avatar)"
-            />
-            <template v-else>{{ contact.self ? '助' : initial(contact.displayName) }}</template>
-            <i
-              class="online"
-              :class="{
-                on: contact.self ? !selfStealth : contact.online,
-                stealth: contact.self && selfStealth,
-              }"
-            />
-          </span>
+            <template #default="{ item: contact }">
+              <button
+                :key="contact.id"
+                class="contact"
+                :class="{
+                  active: peer?.id === contact.id,
+                  selected: checkedContacts.has(contact.id),
+                }"
+                @click="onContactClick(contact, $event)"
+              >
+                <SelectionCheck
+                  v-if="selectMode && !contact.self"
+                  class="pick"
+                  :checked="checkedContacts.has(contact.id)"
+                  :label="`选择 ${contact.displayName}`"
+                  @pick="onContactClick(contact, $event)"
+                />
 
-          <span class="contact-main">
-            <span class="contact-top">
-              <span class="contact-name">
-                <template
-                  v-for="(part, partIndex) in highlightParts(contact.displayName)"
-                  :key="partIndex"
+                <span
+                  class="avatar"
+                  :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
+                  :style="
+                    showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
+                  "
+                  :title="contact.self ? '' : '查看好友信息'"
+                  @click.stop="openFriendProfile(contact)"
                 >
-                  <mark v-if="part.mark">{{ part.text }}</mark>
-                  <template v-else>{{ part.text }}</template>
-                </template>
-              </span>
-              <IconBellOff v-if="contact.muted && !contact.self" class="muted-mark" title="勿扰" />
-              <span v-if="contact.lastMessage" class="contact-time">
-                {{ formatTime(contact.lastMessage.createdAt) }}
-              </span>
-            </span>
-            <span class="contact-bottom">
-              <span v-if="contact.draft" class="contact-preview draft">
-                [草稿] {{ contact.draft }}
-              </span>
-              <span v-else class="contact-preview">
-                <template v-if="contact.lastMessage?.mine">您：</template
-                >{{ chatPreview(contact.lastMessage) }}
-              </span>
-              <span v-if="contact.unread > 0" class="unread">{{
-                contact.unread > 99 ? '99+' : contact.unread
-              }}</span>
-            </span>
-          </span>
-        </button>
+                  <img
+                    v-if="showAvatar(contact.avatar)"
+                    :src="avatarThumb(contact.avatar)"
+                    alt=""
+                    width="32"
+                    height="32"
+                    loading="lazy"
+                    decoding="async"
+                    @error="markImageFailed(contact.avatar)"
+                  />
+                  <template v-else>{{
+                    contact.self ? '助' : initial(contact.displayName)
+                  }}</template>
+                  <i
+                    class="online"
+                    :class="{
+                      on: contact.self ? !selfStealth : contact.online,
+                      stealth: contact.self && selfStealth,
+                    }"
+                  />
+                </span>
 
-        <ListSkeleton v-if="contactsInitialLoading" variant="list" :count="6" />
-        <CatEmpty
-          v-else-if="contacts.length === 0 && contactQuery"
-          size="xs"
-          text="没有找到朋友"
-          hint="试试用户名、昵称或备注"
-        />
-        <CatEmpty
-          v-else-if="contacts.length === 0"
-          size="xs"
-          text="还没有朋友"
-          hint="点上方按钮添加第一个朋友"
-        />
+                <span class="contact-main">
+                  <span class="contact-top">
+                    <span class="contact-name">
+                      <template
+                        v-for="(part, partIndex) in highlightParts(contact.displayName)"
+                        :key="partIndex"
+                      >
+                        <mark v-if="part.mark">{{ part.text }}</mark>
+                        <template v-else>{{ part.text }}</template>
+                      </template>
+                    </span>
+                    <IconBellOff
+                      v-if="contact.muted && !contact.self"
+                      class="muted-mark"
+                      title="勿扰"
+                    />
+                    <span v-if="contact.lastMessage" class="contact-time">
+                      {{ formatTime(contact.lastMessage.createdAt) }}
+                    </span>
+                  </span>
+                  <span class="contact-bottom">
+                    <span v-if="contact.draft" class="contact-preview draft">
+                      [草稿] {{ contact.draft }}
+                    </span>
+                    <span v-else class="contact-preview">
+                      <template v-if="contact.lastMessage?.mine">您：</template
+                      >{{ chatPreview(contact.lastMessage) }}
+                    </span>
+                    <span v-if="contact.unread > 0" class="unread">{{
+                      contact.unread > 99 ? '99+' : contact.unread
+                    }}</span>
+                  </span>
+                </span>
+              </button>
+            </template>
+          </NVirtualList>
+        </div>
 
-        <Pager
-          class="contacts-pager"
-          :page="contactPage"
-          :page-size="CONTACTS_PAGE_SIZE"
-          :total="contactsTotal"
-          :sizes="[CONTACTS_PAGE_SIZE]"
-          unit="位"
-          @update:page="changeContactPage"
-        />
+        <p v-if="contactsLoadingMore" class="contacts-loading">加载中…</p>
       </div>
     </aside>
 
@@ -2958,52 +3019,56 @@ onBeforeUnmount(() => {
           @search="applyForwardSearch"
         />
       </div>
-      <div ref="forwardListRef" class="forward-list">
+      <div class="forward-body">
+        <p v-if="forwardLoading && forwardResults.length === 0" class="forward-more">加载中…</p>
         <CatEmpty
-          v-if="!forwardLoading && forwardResults.length === 0"
+          v-else-if="forwardResults.length === 0"
           size="xs"
           text="没有匹配的联系人"
           hint="换个名字，或者先添加好友"
         />
-        <button
-          v-for="contact in forwardResults"
-          :key="contact.id"
-          class="forward-row"
-          :class="{ active: forwardTargetId === contact.id }"
-          @click="forwardTargetId = contact.id"
+        <NVirtualList
+          v-else
+          ref="forwardListRef"
+          :items="forwardResults"
+          :item-size="forwardItemSize"
+          key-field="id"
+          ignore-item-resize
+          :padding-bottom="4"
+          @scroll="onForwardScroll"
         >
-          <span
-            class="forward-avatar"
-            :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
-            :style="
-              showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
-            "
-          >
-            <img
-              v-if="showAvatar(contact.avatar)"
-              :src="avatarThumb(contact.avatar)"
-              alt=""
-              loading="lazy"
-              decoding="async"
-              @error="markImageFailed(contact.avatar)"
-            />
-            <template v-else>{{ contact.self ? '助' : initial(contact.displayName) }}</template>
-          </span>
-          <span class="forward-name">
-            <HighlightText :text="contact.displayName" :query="forwardQuery" />
-          </span>
-        </button>
-        <p v-if="forwardLoading" class="forward-more">加载中…</p>
-        <Pager
-          class="forward-pager"
-          :page="forwardPage"
-          :page-size="FORWARD_PAGE_SIZE"
-          :total="forwardTotal"
-          :sizes="[FORWARD_PAGE_SIZE]"
-          unit="位"
-          @update:page="changeForwardPage"
-        />
+          <template #default="{ item: contact }">
+            <button
+              :key="contact.id"
+              class="forward-row"
+              :class="{ active: forwardTargetId === contact.id }"
+              @click="forwardTargetId = contact.id"
+            >
+              <span
+                class="forward-avatar"
+                :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
+                :style="
+                  showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
+                "
+              >
+                <img
+                  v-if="showAvatar(contact.avatar)"
+                  :src="avatarThumb(contact.avatar)"
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  @error="markImageFailed(contact.avatar)"
+                />
+                <template v-else>{{ contact.self ? '助' : initial(contact.displayName) }}</template>
+              </span>
+              <span class="forward-name">
+                <HighlightText :text="contact.displayName" :query="forwardQuery" />
+              </span>
+            </button>
+          </template>
+        </NVirtualList>
       </div>
+      <p v-if="forwardLoadingMore" class="forward-more">加载中…</p>
       <template #footer>
         <div class="forward-actions">
           <NButton size="small" @click="forwardOpen = false">取消</NButton>
@@ -3133,20 +3198,30 @@ onBeforeUnmount(() => {
 }
 
 .contacts {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0 0.375rem 0.5rem;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
-.contacts-pager {
-  margin: 0.25rem 0 0.5rem;
+.contacts-viewport {
+  flex: 1;
+  min-height: 0;
+}
+
+.contacts-loading {
+  flex-shrink: 0;
+  padding: 0.25rem 0 0;
+  margin: 0;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  text-align: center;
 }
 
 .reorder-hint {
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  flex-shrink: 0;
   width: 100%;
   padding: 0.375rem;
   margin-bottom: 0.25rem;
@@ -3171,8 +3246,6 @@ onBeforeUnmount(() => {
   background: transparent;
   border: 0;
   border-radius: 0.5rem;
-  content-visibility: auto;
-  contain-intrinsic-size: 0 3.25rem;
 }
 
 .contact:hover {
@@ -3576,12 +3649,14 @@ onBeforeUnmount(() => {
   margin-bottom: 0.5rem;
 }
 
-.forward-list {
+.forward-body {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  max-height: 16rem;
-  overflow-y: auto;
+  height: 16rem;
+}
+
+.forward-body :deep(.cat-empty) {
+  flex: 1;
 }
 
 .forward-more {
@@ -3590,10 +3665,6 @@ onBeforeUnmount(() => {
   font-size: 0.625rem;
   color: var(--h-text-dim);
   text-align: center;
-}
-
-.forward-pager {
-  flex-shrink: 0;
 }
 
 .forward-row {

@@ -1,0 +1,236 @@
+<script setup lang="ts" generic="T extends Record<string, any>">
+import { useElementSize } from '@vueuse/core';
+import { NVirtualList } from 'naive-ui';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+
+import {
+  useVirtualListController,
+  type VirtualListAnchor,
+  type VirtualListHandle,
+} from '@/composables/useVirtualListController';
+
+const props = withDefaults(
+  defineProps<{
+    items: T[];
+    /** 行高（px）。不定高列表传估算值，实际高度交给 item-resizable 测量 */
+    itemSize: number;
+    itemResizable?: boolean;
+    keyField?: string;
+    hasMore?: boolean;
+    loadingMore?: boolean;
+    loadError?: string;
+    /** 距离底部多少行开始触发加载更多 */
+    scrollThresholdRows?: number;
+    /** 底部内边距（px） */
+    paddingBottom?: number;
+    /** 不传时由父级 flex 布局撑满 */
+    height?: number | string;
+    /** 变化时重建虚拟列表（用于列数/宽度变化后重新测量行高） */
+    resetKey?: string | number;
+  }>(),
+  {
+    itemResizable: false,
+    keyField: 'id',
+    hasMore: false,
+    loadingMore: false,
+    loadError: '',
+    scrollThresholdRows: 3,
+    paddingBottom: 0,
+    height: undefined,
+    resetKey: 0,
+  },
+);
+
+const emit = defineEmits<{
+  'load-more': [];
+  scroll: [event: Event];
+}>();
+
+defineSlots<{
+  default?: (props: { item: T; index: number }) => unknown;
+  empty?: () => unknown;
+}>();
+
+const rootRef = ref<HTMLElement | null>(null);
+const { height: rootHeight } = useElementSize(rootRef);
+const listRef = ref<VirtualListHandle | null>(null);
+const renderKey = ref(0);
+let lastLoadAt = 0;
+
+const controller = useVirtualListController(listRef, {
+  items: () => props.items as unknown as Record<string, unknown>[],
+  itemSize: () => props.itemSize,
+  keyField: () => props.keyField,
+  itemResizable: () => props.itemResizable,
+});
+
+const rootStyle = computed(() => {
+  if (props.height === undefined) return undefined;
+  return {
+    height: typeof props.height === 'number' ? `${props.height}px` : props.height,
+    // 有显式高度时不参与 flex 增长，但允许在窗口变小时收缩；basis auto 让父级能算出正确高度
+    flex: '0 1 auto',
+  };
+});
+
+const listStyle = computed(() => ({ height: `${Math.max(0, rootHeight.value)}px` }));
+
+function maybeLoadMore(): void {
+  if (!props.hasMore || props.loadingMore || props.loadError) return;
+  const el = controller.element();
+  if (!el) return;
+
+  const threshold = Math.max(1, props.itemSize) * Math.max(1, props.scrollThresholdRows);
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - threshold) return;
+
+  const now = Date.now();
+  if (now - lastLoadAt < 200) return;
+  lastLoadAt = now;
+  emit('load-more');
+}
+
+function onScroll(event: Event): void {
+  controller.notifyScroll();
+  maybeLoadMore();
+  emit('scroll', event);
+}
+
+function retry(): void {
+  void maybeLoadMore();
+  emit('load-more');
+}
+
+watch(
+  () => [props.items.length, props.loadingMore, props.hasMore, props.loadError] as const,
+  async () => {
+    await nextTick();
+    maybeLoadMore();
+  },
+);
+
+// 列数/宽度变化时重建列表，丢掉 item-resizable 的旧测量值，并尽量保持像素位置
+watch(
+  () => props.resetKey,
+  async () => {
+    const top = controller.element()?.scrollTop ?? 0;
+    renderKey.value += 1;
+    await nextTick();
+    const el = controller.element();
+    if (el) el.scrollTop = Math.min(top, Math.max(0, el.scrollHeight - el.clientHeight));
+  },
+);
+
+onMounted(async () => {
+  await nextTick();
+  maybeLoadMore();
+});
+
+defineExpose({
+  getScrollContainer: () => controller.element(),
+  capturePosition: () => controller.capture(),
+  restorePosition: (anchor: VirtualListAnchor) => controller.restore(anchor),
+  scrollToTop: () => controller.scrollToTop(),
+  scrollToKey: (key: string) => controller.scrollToKey(key),
+  scrollToIndex: (index: number) => listRef.value?.scrollTo({ index, debounce: false }),
+});
+</script>
+
+<template>
+  <div ref="rootRef" class="h-virtual-list" :style="rootStyle">
+    <div v-if="items.length === 0" class="h-virtual-list__empty">
+      <slot name="empty" />
+    </div>
+
+    <NVirtualList
+      v-else
+      :key="renderKey"
+      ref="listRef"
+      class="h-virtual-list__list"
+      :style="listStyle"
+      :items="items"
+      :item-size="itemSize"
+      :item-resizable="itemResizable"
+      :key-field="keyField"
+      :ignore-item-resize="!itemResizable"
+      :padding-bottom="paddingBottom"
+      @scroll="onScroll"
+    >
+      <template #default="{ item, index }">
+        <div v-if="itemResizable" class="h-virtual-list__row" :data-vl-key="String(item[keyField])">
+          <slot :item="item" :index="index" />
+        </div>
+        <slot v-else :item="item" :index="index" />
+      </template>
+    </NVirtualList>
+
+    <div
+      v-if="loadingMore || loadError"
+      class="h-virtual-list__status"
+      :class="{ error: Boolean(loadError) }"
+    >
+      <button v-if="loadError" type="button" @click="retry">加载失败，点击重试</button>
+      <span v-else>加载中…</span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.h-virtual-list {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.h-virtual-list__list {
+  flex: none;
+  min-height: 0;
+}
+
+.h-virtual-list__empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 6rem;
+}
+
+.h-virtual-list__row {
+  width: 100%;
+}
+
+.h-virtual-list__status {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  flex: none;
+  padding: 0.375rem 0 0.125rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  text-align: center;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--h-surface) 55%);
+}
+
+.h-virtual-list__status.error {
+  padding-bottom: 0.375rem;
+  pointer-events: auto;
+}
+
+.h-virtual-list__status button {
+  padding: 0.125rem 0.5rem;
+  font-family: inherit;
+  font-size: 0.625rem;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-primary-border);
+  border-radius: 0.3125rem;
+}
+
+.h-virtual-list__status button:hover {
+  background: var(--h-primary-soft);
+}
+</style>

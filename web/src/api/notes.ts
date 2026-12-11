@@ -129,9 +129,16 @@ export const notesApi = {
     return post<{ moved: number; notes: NoteSummary[] }>('/notes/batch/move', { ids, notebookId });
   },
 
-  /** 笔记回收站：笔记删除根 + 已删除的分类 */
-  trash(): Promise<{ items: NoteTrashItem[]; total: number }> {
-    return get<{ items: NoteTrashItem[]; total: number }>('/notes/trash');
+  /** 笔记回收站：笔记删除根 + 已删除的分类，按删除时间倒序分页 */
+  trash(params: { cursor?: string; limit?: number } = {}): Promise<{
+    items: NoteTrashItem[];
+    total: number;
+    nextCursor: string | null;
+  }> {
+    return get<{ items: NoteTrashItem[]; total: number; nextCursor: string | null }>(
+      '/notes/trash',
+      { cursor: params.cursor, limit: params.limit },
+    );
   },
 
   restore(id: string): Promise<{ restored: number }> {

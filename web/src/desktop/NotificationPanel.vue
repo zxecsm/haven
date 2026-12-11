@@ -13,8 +13,9 @@ import IconX from '~icons/lucide/x';
 import { useEventListener } from '@vueuse/core';
 import { NIcon } from 'naive-ui';
 import CatEmpty from '@/components/CatEmpty.vue';
+import VirtualList from '@/components/VirtualList.vue';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { playNotificationSound, unlockNotificationSound } from '@/composables/useNotificationSound';
 import { useChatIntentStore } from '@/stores/chatIntent';
@@ -22,8 +23,10 @@ import { useClipboardStore } from '@/stores/clipboard';
 import { useNotificationStore } from '@/stores/notifications';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useRemindersIntentStore } from '@/stores/remindersIntent';
+import { useSettingsStore } from '@/stores/settings';
 import { useWindowStore } from '@/stores/window';
 import type { AppNotification } from '@/types/api';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { appRegistry, type AppKey } from './registry';
 
 const notifications = useNotificationStore();
@@ -32,7 +35,17 @@ const windows = useWindowStore();
 const chatIntent = useChatIntentStore();
 const remindersIntent = useRemindersIntentStore();
 const clipboard = useClipboardStore();
+const settings = useSettingsStore();
 const dialog = useSafeDialog();
+
+/** 通知行高估算：不定高，实际高度由 item-resizable 测量 */
+const notifRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.scale));
+const notifListHeight = computed(() =>
+  Math.min(
+    Math.max(1, notifications.items.length) * notifRowSize.value,
+    Math.round(29 * BASE_FONT_SIZE * settings.scale),
+  ),
+);
 
 watch(
   () => realtime.lastEvent,
@@ -64,13 +77,6 @@ function iconFor(kind: string) {
   if (kind === 'reminder') return IconCalendarClock;
   if (kind === 'external') return IconInbox;
   return IconBell;
-}
-
-function onListScroll(event: Event): void {
-  const el = event.target as HTMLElement;
-  if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
-    void notifications.loadMore();
-  }
 }
 
 const expandedNotifications = ref<Set<string>>(new Set());
@@ -280,63 +286,65 @@ watch(
             </div>
           </header>
 
-          <div class="notif-list" @scroll.passive="onListScroll">
-            <p v-if="notifications.loading && notifications.items.length === 0" class="notif-empty">
-              加载中…
-            </p>
-            <CatEmpty
-              v-else-if="notifications.items.length === 0"
-              size="xs"
-              text="暂时没有通知"
-              hint="新消息和事件会先来找猫"
-            />
-
-            <div v-for="item in notifications.items" :key="item.id" class="notif-row">
-              <div
-                class="notif-item"
-                :class="{ unread: item.readAt === null }"
-                role="button"
-                tabindex="0"
-                @click="activate(item)"
-                @keydown.enter.prevent="activate(item)"
-              >
-                <span class="notif-icon" :data-kind="item.kind">
-                  <NIcon :component="iconFor(item.kind)" />
-                </span>
-
-                <span class="notif-main">
-                  <span class="notif-item-top">
-                    <span class="notif-item-title" :title="item.title">{{ item.title }}</span>
-                    <span class="notif-time">{{ formatTime(item.updatedAt) }}</span>
+          <VirtualList
+            class="notif-list"
+            :items="notifications.items"
+            :item-size="notifRowSize"
+            item-resizable
+            key-field="id"
+            :height="notifListHeight"
+            :has-more="notifications.hasMore"
+            :loading-more="notifications.loadingMore"
+            :padding-bottom="6"
+            @load-more="notifications.loadMore()"
+          >
+            <template #default="{ item }">
+              <div class="notif-row">
+                <div
+                  class="notif-item"
+                  :class="{ unread: item.readAt === null }"
+                  role="button"
+                  tabindex="0"
+                  @click="activate(item)"
+                  @keydown.enter.prevent="activate(item)"
+                >
+                  <span class="notif-icon" :data-kind="item.kind">
+                    <NIcon :component="iconFor(item.kind)" />
                   </span>
-                  <span
-                    v-if="item.body"
-                    class="notif-body"
-                    :class="{ expanded: expandedNotifications.has(item.id) }"
-                    :title="item.body"
-                  >
-                    {{ item.body }}
-                  </span>
-                </span>
 
-                <i v-if="item.readAt === null" class="notif-dot" />
+                  <span class="notif-main">
+                    <span class="notif-item-top">
+                      <span class="notif-item-title" :title="item.title">{{ item.title }}</span>
+                      <span class="notif-time">{{ formatTime(item.updatedAt) }}</span>
+                    </span>
+                    <span
+                      v-if="item.body"
+                      class="notif-body"
+                      :class="{ expanded: expandedNotifications.has(item.id) }"
+                      :title="item.body"
+                    >
+                      {{ item.body }}
+                    </span>
+                  </span>
+
+                  <i v-if="item.readAt === null" class="notif-dot" />
+                </div>
+
+                <button
+                  v-if="item.body && needsExpand(item.body)"
+                  class="notif-expand"
+                  @click.stop="toggleExpand(item.id)"
+                >
+                  {{ expandedNotifications.has(item.id) ? '收起' : '展开全文' }}
+                </button>
               </div>
+            </template>
 
-              <button
-                v-if="item.body && needsExpand(item.body)"
-                class="notif-expand"
-                @click.stop="toggleExpand(item.id)"
-              >
-                {{ expandedNotifications.has(item.id) ? '收起' : '展开全文' }}
-              </button>
-            </div>
-
-            <div v-if="notifications.hasMore" class="notif-more">
-              <button :disabled="notifications.loadingMore" @click="notifications.loadMore()">
-                {{ notifications.loadingMore ? '加载中…' : '加载更多' }}
-              </button>
-            </div>
-          </div>
+            <template #empty>
+              <p v-if="notifications.loading" class="notif-empty">加载中…</p>
+              <CatEmpty v-else size="xs" text="暂时没有通知" hint="新消息和事件会先来找猫" />
+            </template>
+          </VirtualList>
 
           <footer v-if="notifications.browserPermission !== 'granted'" class="notif-foot">
             <span v-if="notifications.browserPermission === 'denied'">
@@ -482,7 +490,6 @@ watch(
   flex: 1;
   min-height: 0;
   padding: 0.375rem;
-  overflow-y: auto;
 }
 
 .notif-row {
@@ -496,35 +503,6 @@ watch(
   font-size: 0.75rem;
   color: var(--h-text-dim);
   text-align: center;
-}
-
-.notif-more {
-  display: flex;
-  justify-content: center;
-  padding: 0.375rem 0 0.5rem;
-}
-
-.notif-more button {
-  padding: 0.25rem 0.75rem;
-  font-family: inherit;
-  font-size: 0.6875rem;
-  color: var(--h-primary);
-  cursor: pointer;
-  background: transparent;
-  border: 1px solid var(--h-primary-border);
-  border-radius: 0.375rem;
-  transition:
-    background-color 0.15s ease,
-    opacity 0.15s ease;
-}
-
-.notif-more button:hover:not(:disabled) {
-  background: var(--h-primary-soft);
-}
-
-.notif-more button:disabled {
-  cursor: default;
-  opacity: 0.6;
 }
 
 .notif-foot {

@@ -11,6 +11,9 @@ export interface ReminderInput {
 
 export type ReminderScope = 'pending' | 'done';
 
+/** 未完成待办的两个视图：有截止时间 / 没有截止时间 */
+export type PendingGroup = 'due' | 'plain';
+
 export type ReminderBatchAction = 'complete' | 'uncomplete' | 'pin' | 'unpin' | 'delete';
 
 export interface ReminderPage {
@@ -21,11 +24,17 @@ export interface ReminderPage {
 export interface ReminderCounts {
   pending: number;
   done: number;
+  pendingDue: number;
+  pendingPlain: number;
 }
 
 export interface ReminderPageOptions {
   limit?: number;
   cursor?: string | null;
+  /** 服务端视图过滤；仅 scope=pending 有效 */
+  group?: PendingGroup;
+  /** 直接跳到第几页（与 cursor 二选一） */
+  page?: number;
 }
 
 export const remindersApi = {
@@ -33,6 +42,8 @@ export const remindersApi = {
     const query = new URLSearchParams({ scope });
     if (options.limit !== undefined) query.set('limit', String(options.limit));
     if (options.cursor) query.set('cursor', options.cursor);
+    if (options.group) query.set('group', options.group);
+    if (options.page !== undefined) query.set('page', String(options.page));
     return get<ReminderPage>(`/reminders?${query.toString()}`);
   },
 

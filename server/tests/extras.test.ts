@@ -185,6 +185,72 @@ describe('待办', () => {
     }
   });
 
+  it('未完成支持按期限视图分页并返回各视图数量', async () => {
+    const base = Date.now() + 120_000;
+    const created: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const due = await agent
+        .post('/api/reminders')
+        .send({ title: `视图-有期限 ${i}`, dueAt: base + i });
+      const plain = await agent.post('/api/reminders').send({ title: `视图-无期限 ${i}` });
+      created.push(due.body.id as string, plain.body.id as string);
+    }
+
+    const dueFirst = await agent
+      .get('/api/reminders')
+      .query({ scope: 'pending', group: 'due', limit: 1 });
+    expect(dueFirst.status).toBe(200);
+    expect(dueFirst.body.items).toHaveLength(1);
+    expect(dueFirst.body.items[0].dueAt).toBeTypeOf('number');
+    expect(dueFirst.body.nextCursor).toBeTypeOf('string');
+
+    const dueSecond = await agent.get('/api/reminders').query({
+      scope: 'pending',
+      group: 'due',
+      limit: 1,
+      cursor: dueFirst.body.nextCursor,
+    });
+    expect(dueSecond.status).toBe(200);
+    expect(dueSecond.body.items[0].dueAt).toBeTypeOf('number');
+    expect(dueSecond.body.items[0].id).not.toBe(dueFirst.body.items[0].id);
+
+    const plain = await agent.get('/api/reminders').query({
+      scope: 'pending',
+      group: 'plain',
+      limit: 50,
+    });
+    expect(plain.status).toBe(200);
+    expect(
+      plain.body.items.every(
+        (item: { dueAt: number | null; remindAt: number | null }) =>
+          item.dueAt === null && item.remindAt === null,
+      ),
+    ).toBe(true);
+
+    const mismatched = await agent.get('/api/reminders').query({
+      scope: 'pending',
+      group: 'plain',
+      cursor: dueFirst.body.nextCursor,
+    });
+    expect(mismatched.status).toBe(400);
+
+    const pageOne = await agent
+      .get('/api/reminders')
+      .query({ scope: 'pending', group: 'due', limit: 1, page: 1 });
+    const pageTwo = await agent
+      .get('/api/reminders')
+      .query({ scope: 'pending', group: 'due', limit: 1, page: 2 });
+    expect(pageOne.body.items[0].id).toBe(dueFirst.body.items[0].id);
+    expect(pageTwo.body.items[0].id).not.toBe(pageOne.body.items[0].id);
+
+    const summary = await agent.get('/api/reminders/summary');
+    expect(summary.body.pendingDue + summary.body.pendingPlain).toBe(summary.body.pending);
+
+    for (const id of created) {
+      await agent.delete(`/api/reminders/${id}`).expect(204);
+    }
+  });
+
   it('批量完成、恢复和删除最多 200 条', async () => {
     const ids: string[] = [];
     for (let i = 0; i < 3; i += 1) {

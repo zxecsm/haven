@@ -2,19 +2,20 @@
 import IconCheck from '~icons/lucide/check';
 import IconUserPlus from '~icons/lucide/user-plus';
 import IconX from '~icons/lucide/x';
-import { useMessage } from 'naive-ui';
+import { NVirtualList, useMessage, type VirtualListInst } from 'naive-ui';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 import SearchInput from '@/components/SearchInput.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
-import Pager from '@/components/Pager.vue';
 
 import { chatApi } from '@/api/chat';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useSettingsStore } from '@/stores/settings';
 import type { FriendRequest, FriendRequests, FriendSearchUser } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 
 const props = defineProps<{
   open: boolean;
@@ -28,15 +29,21 @@ const emit = defineEmits<{
 
 const message = useMessage();
 const realtime = useRealtimeStore();
+const settings = useSettingsStore();
 const activeTab = ref<'add' | 'requests'>('add');
 const keyword = ref('');
 const results = ref<FriendSearchUser[]>([]);
 const total = ref(0);
 const page = ref(1);
-const pageSize = ref(20);
-const pageSizes = [10, 20, 50];
+const pageSize = ref(50);
 const searching = ref(false);
-const listRef = ref<HTMLElement>();
+const searchingMore = ref(false);
+const listRef = ref<VirtualListInst | null>(null);
+/** 虚拟列表 item-size 单位是 px，3rem 行高 + 0.25rem 间距，跟随界面缩放 */
+const userItemSize = computed(() => 3.25 * BASE_FONT_SIZE * settings.scale);
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(total.value / Math.max(1, pageSize.value))),
+);
 const requests = ref<FriendRequests>({ incoming: [], outgoing: [] });
 const loadingRequests = ref(false);
 const busyId = ref('');
@@ -48,45 +55,58 @@ const pendingTotal = computed(() => requests.value.incoming.length);
 
 let searchSeq = 0;
 
-/** 加载当前页：不填关键词时就是所有还不是好友的用户 */
-async function loadPage(): Promise<void> {
+/** 加载搜索结果：reset 时从第一页重新拉取，否则滚动加载下一页 */
+async function loadPage(reset = true): Promise<void> {
   const seq = ++searchSeq;
-  searching.value = true;
+  if (reset) {
+    searching.value = true;
+    searchingMore.value = false;
+  } else {
+    searchingMore.value = true;
+  }
   try {
-    const result = await chatApi.searchFriends(keyword.value.trim(), page.value, pageSize.value);
+    const targetPage = reset ? 1 : page.value + 1;
+    const result = await chatApi.searchFriends(keyword.value.trim(), targetPage, pageSize.value);
     // 只接受最后一次请求的结果，避免快速输入或翻页时旧结果覆盖新结果
     if (seq !== searchSeq) return;
-    results.value = result.items;
+    if (reset) {
+      results.value = result.items;
+    } else {
+      const known = new Set(results.value.map((user) => user.id));
+      results.value = [...results.value, ...result.items.filter((user) => !known.has(user.id))];
+    }
     total.value = result.total;
     page.value = result.page;
     pageSize.value = result.pageSize;
   } catch (error) {
     if (seq === searchSeq) message.error((error as Error).message);
   } finally {
-    if (seq === searchSeq) searching.value = false;
+    if (seq === searchSeq) {
+      searching.value = false;
+      searchingMore.value = false;
+    }
   }
+}
+
+function onResultsScroll(event: Event): void {
+  const element = event.target as HTMLElement | null;
+  if (!element) return;
+  if (
+    searching.value ||
+    searchingMore.value ||
+    results.value.length >= total.value ||
+    page.value >= totalPages.value
+  ) {
+    return;
+  }
+  const distanceToBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+  if (distanceToBottom <= 120) void loadPage(false);
 }
 
 function applySearch(): void {
   page.value = 1;
+  listRef.value?.scrollTo({ position: 'top' });
   void loadPage();
-}
-
-function changePage(next: number): void {
-  if (next === page.value) return;
-  page.value = next;
-  void loadPage().then(scrollListTop);
-}
-
-function changePageSize(size: number): void {
-  if (size === pageSize.value) return;
-  pageSize.value = size;
-  page.value = 1;
-  void loadPage().then(scrollListTop);
-}
-
-function scrollListTop(): void {
-  listRef.value?.scrollTo({ top: 0 });
 }
 
 async function loadRequests(): Promise<void> {
@@ -149,24 +169,36 @@ watch(
   },
 );
 
+function setUserRelation(user: FriendSearchUser, relation: FriendSearchUser['relation']): void {
+  results.value = results.value.map((item) =>
+    item.id === user.id ? { ...item, relation, requestId: null } : item,
+  );
+}
+
 async function addFriend(user: FriendSearchUser): Promise<void> {
   if (busyId.value) return;
   busyId.value = user.id;
   busyKind.value = 'add';
   try {
+    let relation: FriendSearchUser['relation'];
     if (user.relation === 'pending_in' && user.requestId) {
       await chatApi.acceptFriendRequest(user.requestId);
+      relation = 'friend';
       message.success(`你和 ${user.displayName} 已经是朋友了`);
     } else {
       const result = await chatApi.sendFriendRequest(user.id);
       if (result.accepted) {
+        relation = 'friend';
         message.success(`你和 ${user.displayName} 已经是朋友了`);
       } else {
+        relation = 'pending_out';
         message.success('好友申请已发送，等待对方确认');
       }
     }
+    // 原地更新关系，避免重新拉取第一页把滚动位置拉回顶部
+    setUserRelation(user, relation);
     emit('changed');
-    await Promise.all([loadPage(), loadRequests()]);
+    await loadRequests();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -282,80 +314,90 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div v-if="activeTab === 'add'" ref="listRef" class="panel-body">
-        <SearchInput
-          ref="searchInput"
-          v-model="keyword"
-          placeholder="搜索用户名或昵称"
-          :busy="searching"
-          :show-button="true"
-          @search="applySearch"
-        />
-
-        <p v-if="searching && results.length === 0" class="hint">加载中…</p>
-        <CatEmpty
-          v-else-if="results.length === 0"
-          size="xs"
-          :text="keyword.trim() ? '没有找到用户' : '暂时没有可以添加的用户'"
-          :hint="keyword.trim() ? '试试用户名或昵称' : '新用户注册后会出现在这里'"
-        />
-
-        <div v-else class="user-list">
-          <div v-for="user in results" :key="user.id" class="user-row">
-            <span
-              class="avatar"
-              :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }"
-              :style="showAvatar(user.avatar) ? undefined : { background: avatarColor(user.id) }"
-            >
-              <img
-                v-if="showAvatar(user.avatar)"
-                :src="avatarThumb(user.avatar)"
-                alt=""
-                loading="lazy"
-                decoding="async"
-                @error="markImageFailed(user.avatar)"
-              />
-              <template v-else>{{ initial(user.displayName) }}</template>
-              <i v-if="user.online" class="online" />
-            </span>
-
-            <span class="user-main">
-              <span class="user-name">
-                <HighlightText :text="user.displayName" :query="keyword" />
-              </span>
-              <span class="user-sub"
-                >@<HighlightText :text="user.username" :query="keyword"
-              /></span>
-            </span>
-
-            <button
-              class="action"
-              :class="{
-                done: user.relation === 'friend' || user.relation === 'pending_out',
-                'h-busy': busyId === user.id && busyKind === 'add',
-              }"
-              :aria-busy="busyId === user.id && busyKind === 'add'"
-              :disabled="
-                busyId === user.id || user.relation === 'friend' || user.relation === 'pending_out'
-              "
-              @click="addFriend(user)"
-            >
-              <IconCheck v-if="user.relation === 'friend'" />
-              {{ relationLabel(user) }}
-            </button>
-          </div>
+      <div v-if="activeTab === 'add'" class="panel-body add-body">
+        <div class="add-search">
+          <SearchInput
+            ref="searchInput"
+            v-model="keyword"
+            placeholder="搜索用户名或昵称"
+            :busy="searching"
+            :show-button="true"
+            @search="applySearch"
+          />
         </div>
 
-        <Pager
-          v-if="total > 0"
-          :page="page"
-          :page-size="pageSize"
-          :total="total"
-          :sizes="pageSizes"
-          unit="人"
-          @update:page="changePage"
-          @update:page-size="changePageSize"
-        />
+        <div class="add-viewport">
+          <p v-if="searching && results.length === 0" class="hint">加载中…</p>
+          <CatEmpty
+            v-else-if="results.length === 0"
+            size="xs"
+            :text="keyword.trim() ? '没有找到用户' : '暂时没有可以添加的用户'"
+            :hint="keyword.trim() ? '试试用户名或昵称' : '新用户注册后会出现在这里'"
+          />
+
+          <NVirtualList
+            v-else
+            ref="listRef"
+            :items="results"
+            :item-size="userItemSize"
+            key-field="id"
+            ignore-item-resize
+            :padding-bottom="4"
+            @scroll="onResultsScroll"
+          >
+            <template #default="{ item: user }">
+              <div :key="user.id" class="user-row">
+                <span
+                  class="avatar"
+                  :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }"
+                  :style="
+                    showAvatar(user.avatar) ? undefined : { background: avatarColor(user.id) }
+                  "
+                >
+                  <img
+                    v-if="showAvatar(user.avatar)"
+                    :src="avatarThumb(user.avatar)"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    @error="markImageFailed(user.avatar)"
+                  />
+                  <template v-else>{{ initial(user.displayName) }}</template>
+                  <i v-if="user.online" class="online" />
+                </span>
+
+                <span class="user-main">
+                  <span class="user-name">
+                    <HighlightText :text="user.displayName" :query="keyword" />
+                  </span>
+                  <span class="user-sub"
+                    >@<HighlightText :text="user.username" :query="keyword"
+                  /></span>
+                </span>
+
+                <button
+                  class="action"
+                  :class="{
+                    done: user.relation === 'friend' || user.relation === 'pending_out',
+                    'h-busy': busyId === user.id && busyKind === 'add',
+                  }"
+                  :aria-busy="busyId === user.id && busyKind === 'add'"
+                  :disabled="
+                    busyId === user.id ||
+                    user.relation === 'friend' ||
+                    user.relation === 'pending_out'
+                  "
+                  @click="addFriend(user)"
+                >
+                  <IconCheck v-if="user.relation === 'friend'" />
+                  {{ relationLabel(user) }}
+                </button>
+              </div>
+            </template>
+          </NVirtualList>
+        </div>
+
+        <p v-if="searchingMore" class="hint">加载中…</p>
       </div>
 
       <div v-else class="panel-body">
@@ -482,6 +524,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   width: min(28rem, 100%);
+  height: min(34rem, 100%);
   max-height: min(34rem, 100%);
   overflow: hidden;
   background: var(--h-surface);
@@ -568,9 +611,25 @@ onBeforeUnmount(() => {
 
 .panel-body {
   flex: 1;
-  min-height: 8rem;
+  min-height: 0;
   padding: 0.75rem;
   overflow-y: auto;
+}
+
+.panel-body.add-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.add-search {
+  flex-shrink: 0;
+}
+
+.add-viewport {
+  flex: 1;
+  min-height: 0;
+  margin-top: 0.5rem;
 }
 
 .user-list {
@@ -584,7 +643,9 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  height: 3rem;
   padding: 0.4375rem;
+  box-sizing: border-box;
   border-radius: 0.5rem;
 }
 
@@ -732,6 +793,7 @@ onBeforeUnmount(() => {
 
   .friend-panel {
     width: 100%;
+    height: 88%;
     max-height: 88%;
     border-radius: 0.75rem 0.75rem 0 0;
   }

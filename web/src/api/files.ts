@@ -62,9 +62,13 @@ export const filesApi = {
     );
   },
 
-  tree(path: string): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>> {
+  tree(
+    path: string,
+    includeFiles = false,
+  ): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>> {
     return get<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>('/files/tree', {
       path,
+      includeFiles: includeFiles ? 1 : undefined,
     });
   },
 

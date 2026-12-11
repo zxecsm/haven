@@ -30,6 +30,46 @@ export function buildGroupTree(groups: BookmarkGroup[]): GroupNode[] {
   return roots;
 }
 
+/** 虚拟列表里的一行分组节点 */
+export interface FlatGroupRow {
+  type: 'node';
+  key: string;
+  node: GroupNode;
+  depth: number;
+}
+
+/**
+ * 把分组树按展开状态拍平成可见行，供虚拟列表渲染。
+ *
+ * 和笔记树一样，收起的分支不遍历；行高固定，所以这里不返回分隔线之类的行，
+ * 特殊分组（全部 / 未分类）仍然固定显示在列表上方。
+ */
+export function flattenVisibleGroups(
+  nodes: GroupNode[],
+  expanded: Record<string, boolean>,
+): FlatGroupRow[] {
+  const rows: FlatGroupRow[] = [];
+
+  const walk = (list: GroupNode[], depth: number): void => {
+    for (const node of list) {
+      rows.push({ type: 'node', key: `n:${node.id}`, node, depth });
+      if (expanded[node.id] ?? true) walk(node.children, depth + 1);
+    }
+  };
+
+  walk(nodes, 0);
+  return rows;
+}
+
+export function findGroupNode(nodes: GroupNode[], id: string): GroupNode | null {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const found = findGroupNode(node.children, id);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** 扁平化分组，depth 用于下拉框缩进 */
 export function flattenGroups(
   nodes: GroupNode[],

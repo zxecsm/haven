@@ -18,6 +18,7 @@ import {
   NForm,
   NInput,
   NSelect,
+  NVirtualList,
   useMessage,
   type DropdownOption,
 } from 'naive-ui';
@@ -43,10 +44,11 @@ import FormField from '@/components/ui/FormField.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
-import type { TrashItem } from '@/components/ui/trash';
+import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { usePendingSet } from '@/composables/usePendingSet';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import type {
   MusicDevice,
   MusicPlaybackState,
@@ -57,6 +59,7 @@ import type {
 } from '@/types/api';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useSettingsStore } from '@/stores/settings';
 import { deviceLabel } from '@/utils/device';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { onMusicCommand, type MusicCommand } from '@/utils/musicCommands';
@@ -68,6 +71,7 @@ import TrackEditModal from './components/TrackEditModal.vue';
 
 const auth = useAuthStore();
 const realtime = useRealtimeStore();
+const settings = useSettingsStore();
 const uploads = useUploadStore();
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -111,10 +115,17 @@ const favoritePlaylistTotal = ref(0);
 const trashOpen = ref(false);
 const trashTab = ref<'tracks' | 'playlists'>('tracks');
 const trashLoading = ref(false);
+const trashLoadingMore = ref(false);
+const trashHasMore = ref(false);
 const trashItems = ref<TrashItem[]>([]);
-const trashPage = ref(1);
-const trashPageSize = ref(100);
 const trashTotal = ref(0);
+const TRASH_PAGE_SIZE = 50;
+let trashPages = 0;
+let trashLoadSeq = 0;
+const trashDialogRef = ref<{
+  capturePosition: () => TrashScrollPosition;
+  restorePosition: (position: TrashScrollPosition) => Promise<void>;
+} | null>(null);
 const playlistTracks = ref<MusicTrack[]>([]);
 const publicPlaylistDetail = ref<MusicPlaylist | null>(null);
 const publicPlaylistTracks = ref<MusicTrack[]>([]);
@@ -138,9 +149,7 @@ const dropPlaylistPosition = ref<'before' | 'after' | null>(null);
 const dropTrackId = ref<string | null>(null);
 const dropTrackPosition = ref<'before' | 'after' | null>(null);
 const failedCovers = ref<Record<string, boolean>>({});
-const trackListRef = ref<HTMLElement>();
-const { height: trackViewportHeight } = useElementSize(trackListRef);
-const trackScrollTop = ref(0);
+const trackListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const propertyOpen = ref(false);
 const propertyTrack = ref<MusicTrack | null>(null);
 const coverPreviewOpen = ref(false);
@@ -258,6 +267,30 @@ const { width } = useElementSize(root);
 const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
 const sidebarOpen = ref(false);
 
+/** 虚拟列表行高：与原有行高一致，按界面缩放取整，避免半像素抖动 */
+const playlistRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
+const publicPlaylistRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * settings.scale));
+const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
+const playlistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const publicPlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const favoritePlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+
+/** 刷新列表前记录滚动位置，写回时不会被新内容拉回顶部 */
+function captureScrollTop(instance: InstanceType<typeof NVirtualList> | null): number {
+  return instance?.getScrollContainer()?.scrollTop ?? 0;
+}
+
+async function restoreScrollTop(
+  instance: InstanceType<typeof NVirtualList> | null,
+  top: number,
+): Promise<void> {
+  if (top <= 0) return;
+  await nextTick();
+  const element = instance?.getScrollContainer();
+  if (!element) return;
+  element.scrollTop = Math.min(top, Math.max(0, element.scrollHeight - element.clientHeight));
+}
+
 const currentPlaylistId = computed(() =>
   view.value.startsWith('playlist:') ? view.value.slice('playlist:'.length) : '',
 );
@@ -344,22 +377,6 @@ const manualPlaylistOrder = computed(
   () => Boolean(currentPlaylistId.value) && sortKey.value === 'recent',
 );
 
-const TRACK_ROW_HEIGHT = 48;
-const TRACK_OVERSCAN = 8;
-const trackWindow = computed(() => {
-  const total = visibleTracks.value.length;
-  const viewport = trackViewportHeight.value || 640;
-  const visibleRows = Math.ceil(viewport / TRACK_ROW_HEIGHT) + TRACK_OVERSCAN * 2;
-  const start = Math.max(
-    0,
-    Math.min(total, Math.floor(trackScrollTop.value / TRACK_ROW_HEIGHT) - TRACK_OVERSCAN),
-  );
-  return {
-    start,
-    items: visibleTracks.value.slice(start, start + visibleRows),
-  };
-});
-
 const propertyRows = computed<Array<{ label: string; value: string }>>(() => {
   const track = propertyTrack.value;
   if (!track) return [];
@@ -405,8 +422,13 @@ function trackSubtitle(track: MusicTrack): string {
     .join(' · ');
 }
 
-function onTrackScroll(event: Event): void {
-  trackScrollTop.value = (event.currentTarget as HTMLElement).scrollTop;
+function resetTrackScroll(): void {
+  const reset = (): void => {
+    const element = trackListRef.value?.getScrollContainer();
+    if (element) element.scrollTop = 0;
+  };
+  reset();
+  void nextTick(reset);
 }
 
 function trackMenuOptions(track: MusicTrack): DropdownOption[] {
@@ -596,8 +618,7 @@ function toggleSelectAllTracks(): void {
 
 watch([() => view.value, sortKey, search], () => {
   clearTrackSelection();
-  trackScrollTop.value = 0;
-  if (trackListRef.value) trackListRef.value.scrollTop = 0;
+  resetTrackScroll();
 
   if (serverManagedView.value) {
     libraryPage.value = 1;
@@ -620,8 +641,7 @@ watch([() => view.value, favoritesTab], () => {
 function changeLibraryPage(next: number): void {
   if (next === libraryPage.value) return;
   libraryPage.value = next;
-  trackScrollTop.value = 0;
-  if (trackListRef.value) trackListRef.value.scrollTop = 0;
+  resetTrackScroll();
   clearTrackSelection();
   void loadServerTracks().catch((error) => message.error((error as Error).message));
 }
@@ -629,8 +649,7 @@ function changeLibraryPage(next: number): void {
 function changeLibraryPageSize(next: number): void {
   libraryPageSize.value = next;
   libraryPage.value = 1;
-  trackScrollTop.value = 0;
-  if (trackListRef.value) trackListRef.value.scrollTop = 0;
+  resetTrackScroll();
   clearTrackSelection();
   void loadServerTracks().catch((error) => message.error((error as Error).message));
 }
@@ -682,6 +701,7 @@ async function loadFavorites(): Promise<void> {
 }
 
 async function loadPublicPlaylists(): Promise<void> {
+  const top = captureScrollTop(publicPlaylistListRef.value);
   const page = await musicApi.publicPlaylists({
     q: search.value.trim() || undefined,
     page: publicPlaylistPage.value,
@@ -694,12 +714,15 @@ async function loadPublicPlaylists(): Promise<void> {
   }
   publicPlaylists.value = page.items;
   publicPlaylistTotal.value = page.total;
+  await restoreScrollTop(publicPlaylistListRef.value, top);
 }
 
 async function loadFavoritePlaylists(): Promise<void> {
+  const top = captureScrollTop(favoritePlaylistListRef.value);
   const result = await musicApi.favoritePlaylists();
   favoritePlaylists.value = result.items;
   favoritePlaylistTotal.value = result.total;
+  await restoreScrollTop(favoritePlaylistListRef.value, top);
 }
 
 function mapTrashTrack(track: MusicTrack): TrashItem {
@@ -721,64 +744,122 @@ function mapTrashPlaylist(playlist: MusicPlaylist): TrashItem {
   };
 }
 
+/** 从第 1 页开始连续拉取，直到达到 target 条或没有更多 */
+async function fetchTrashPages(
+  target: number,
+): Promise<{ rows: TrashItem[]; total: number; pages: number }> {
+  const isTracks = trashTab.value === 'tracks';
+  const rows: TrashItem[] = [];
+  const known = new Set<string>();
+  let total = 0;
+  let pages = 0;
+
+  for (let page = 1; page <= 20; page += 1) {
+    const result = isTracks
+      ? await musicApi.trashTracks(page, TRASH_PAGE_SIZE)
+      : await musicApi.trashPlaylists(page, TRASH_PAGE_SIZE);
+    total = result.total;
+    pages = page;
+    for (const item of result.items) {
+      const mapped = isTracks
+        ? mapTrashTrack(item as MusicTrack)
+        : mapTrashPlaylist(item as MusicPlaylist);
+      if (known.has(mapped.id)) continue;
+      known.add(mapped.id);
+      rows.push(mapped);
+    }
+    if (rows.length >= target || result.items.length === 0 || rows.length >= total) break;
+  }
+
+  return { rows, total, pages };
+}
+
 async function loadMusicTrash(): Promise<void> {
+  const seq = ++trashLoadSeq;
   trashLoading.value = true;
   try {
-    if (trashTab.value === 'tracks') {
-      const result = await musicApi.trashTracks(trashPage.value, trashPageSize.value);
-      if (result.items.length === 0 && trashTotal.value > 0 && trashPage.value > 1) {
-        trashPage.value = Math.max(1, Math.ceil(result.total / result.pageSize));
-        await loadMusicTrash();
-        return;
-      }
-      trashItems.value = result.items.map(mapTrashTrack);
-      trashTotal.value = result.total;
-      trashPage.value = result.page;
-      trashPageSize.value = result.pageSize;
-    } else {
-      const result = await musicApi.trashPlaylists(trashPage.value, trashPageSize.value);
-      if (result.items.length === 0 && trashTotal.value > 0 && trashPage.value > 1) {
-        trashPage.value = Math.max(1, Math.ceil(result.total / result.pageSize));
-        await loadMusicTrash();
-        return;
-      }
-      trashItems.value = result.items.map(mapTrashPlaylist);
-      trashTotal.value = result.total;
-      trashPage.value = result.page;
-      trashPageSize.value = result.pageSize;
-    }
+    const result = await fetchTrashPages(TRASH_PAGE_SIZE);
+    if (seq !== trashLoadSeq) return;
+    trashItems.value = result.rows;
+    trashTotal.value = result.total;
+    trashPages = result.pages;
+    trashHasMore.value = result.rows.length < result.total;
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === trashLoadSeq) message.error((error as Error).message);
   } finally {
-    trashLoading.value = false;
+    if (seq === trashLoadSeq) trashLoading.value = false;
   }
+}
+
+async function loadMoreMusicTrash(): Promise<void> {
+  if (trashLoading.value || trashLoadingMore.value || !trashHasMore.value) return;
+
+  const seq = trashLoadSeq;
+  trashLoadingMore.value = true;
+  try {
+    const next = trashPages + 1;
+    const isTracks = trashTab.value === 'tracks';
+    const result = isTracks
+      ? await musicApi.trashTracks(next, TRASH_PAGE_SIZE)
+      : await musicApi.trashPlaylists(next, TRASH_PAGE_SIZE);
+    if (seq !== trashLoadSeq) return;
+
+    trashPages = next;
+    const known = new Set(trashItems.value.map((item) => item.id));
+    const additions = result.items
+      .map((item) =>
+        isTracks ? mapTrashTrack(item as MusicTrack) : mapTrashPlaylist(item as MusicPlaylist),
+      )
+      .filter((item) => !known.has(item.id));
+    trashItems.value = [...trashItems.value, ...additions];
+    trashTotal.value = result.total;
+    trashHasMore.value = trashItems.value.length < result.total;
+  } catch (error) {
+    if (seq === trashLoadSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === trashLoadSeq) trashLoadingMore.value = false;
+  }
+}
+
+/** 恢复 / 彻底删除后刷新：保持已加载的页数和当前滚动位置 */
+async function reloadMusicTrashPreservingScroll(): Promise<void> {
+  const position = trashDialogRef.value?.capturePosition() ?? null;
+  const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
+  const seq = ++trashLoadSeq;
+
+  trashLoadingMore.value = false;
+  trashLoading.value = true;
+  try {
+    const result = await fetchTrashPages(depth);
+    if (seq !== trashLoadSeq) return;
+    trashItems.value = result.rows;
+    trashTotal.value = result.total;
+    trashPages = result.pages;
+    trashHasMore.value = result.rows.length < result.total;
+  } catch (error) {
+    if (seq === trashLoadSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === trashLoadSeq) trashLoading.value = false;
+  }
+
+  if (position) await trashDialogRef.value?.restorePosition(position);
 }
 
 function openMusicTrash(tab: 'tracks' | 'playlists' = 'tracks'): void {
   trashTab.value = tab;
   trashOpen.value = true;
-  trashPage.value = 1;
+  trashPages = 0;
+  trashHasMore.value = false;
   void loadMusicTrash();
 }
 
 function selectMusicTrashTab(tab: 'tracks' | 'playlists'): void {
   if (trashTab.value === tab) return;
   trashTab.value = tab;
-  trashPage.value = 1;
   trashItems.value = [];
-  void loadMusicTrash();
-}
-
-function changeMusicTrashPage(next: number): void {
-  if (next === trashPage.value) return;
-  trashPage.value = next;
-  void loadMusicTrash();
-}
-
-function changeMusicTrashPageSize(size: number): void {
-  if (size === trashPageSize.value) return;
-  trashPageSize.value = size;
-  trashPage.value = 1;
+  trashTotal.value = 0;
+  trashPages = 0;
+  trashHasMore.value = false;
   void loadMusicTrash();
 }
 
@@ -793,7 +874,7 @@ async function restoreMusicTrash(ids: string[]): Promise<void> {
         ? `已恢复 ${result.restored} 首歌曲`
         : `已恢复 ${result.restored} 个歌单`,
     );
-    await Promise.all([load(), loadMusicTrash(), loadFavoritePlaylists()]);
+    await Promise.all([load(), reloadMusicTrashPreservingScroll(), loadFavoritePlaylists()]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -810,7 +891,7 @@ async function purgeMusicTrash(ids: string[]): Promise<void> {
         ? `已彻底删除 ${result.purged} 首歌曲`
         : `已彻底删除 ${result.purged} 个歌单`,
     );
-    await Promise.all([load(), loadMusicTrash(), loadFavoritePlaylists()]);
+    await Promise.all([load(), reloadMusicTrashPreservingScroll(), loadFavoritePlaylists()]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -842,6 +923,9 @@ function selectFavoritesTab(tab: 'tracks' | 'playlists'): void {
 }
 
 async function load(): Promise<void> {
+  const startView = view.value;
+  const playlistTop = captureScrollTop(playlistListRef.value);
+  const trackTop = captureScrollTop(trackListRef.value);
   loading.value = true;
   try {
     await loadCounts();
@@ -896,10 +980,18 @@ async function load(): Promise<void> {
     message.error((error as Error).message);
   } finally {
     loading.value = false;
+    // 只在视图没变时还原滚动位置，避免删掉当前歌单后跳到其他视图的旧位置
+    if (view.value === startView) {
+      await restoreScrollTop(playlistListRef.value, playlistTop);
+      await restoreScrollTop(trackListRef.value, trackTop);
+    }
   }
 }
 
 async function refreshPlaylists(): Promise<void> {
+  const startView = view.value;
+  const playlistTop = captureScrollTop(playlistListRef.value);
+  const trackTop = captureScrollTop(trackListRef.value);
   try {
     playlists.value = await musicApi.playlists();
     await loadPublicPlaylists();
@@ -928,6 +1020,11 @@ async function refreshPlaylists(): Promise<void> {
     }
   } catch {
     // 歌单刷新失败时保留当前内容
+  } finally {
+    if (view.value === startView) {
+      await restoreScrollTop(playlistListRef.value, playlistTop);
+      await restoreScrollTop(trackListRef.value, trackTop);
+    }
   }
 }
 
@@ -2742,71 +2839,78 @@ function onFileChange(event: Event): void {
       </SelectionBar>
 
       <div class="playlists">
-        <div
-          v-for="playlist in playlists"
-          :key="playlist.id"
-          class="playlist"
-          :class="{
-            active: view === `playlist:${playlist.id}`,
-            selected: selectedPlaylistIds.has(playlist.id),
-            dragging: draggingPlaylistId === playlist.id,
-            'drop-target': dropPlaylistId === playlist.id && !dropPlaylistPosition,
-            'drop-before': dropPlaylistId === playlist.id && dropPlaylistPosition === 'before',
-            'drop-after': dropPlaylistId === playlist.id && dropPlaylistPosition === 'after',
-          }"
-          draggable="true"
-          @click="onPlaylistRowClick(playlist, $event)"
-          @dragstart="onPlaylistDragStart(playlist, $event)"
-          @dragend="resetDragState"
-          @dragover="onPlaylistDragOver(playlist, $event)"
-          @dragleave="onPlaylistDragLeave(playlist)"
-          @drop.stop.prevent="onPlaylistDrop(playlist)"
+        <NVirtualList
+          v-if="playlists.length > 0"
+          ref="playlistListRef"
+          class="playlist-virtual"
+          :style="{ '--playlist-row-height': `${playlistRowSize}px` }"
+          :items="playlists"
+          :item-size="playlistRowSize"
+          key-field="id"
+          ignore-item-resize
+          :padding-bottom="4"
         >
-          <SelectionCheck
-            v-if="playlistSelecting"
-            class="playlist-pick"
-            :checked="selectedPlaylistIds.has(playlist.id)"
-            :label="`选择歌单 ${playlist.name}`"
-            @pick="onPlaylistPick(playlist, $event)"
-          />
-          <span class="playlist-cover">
-            <img
-              v-if="playlist.coverUrl && !failedCovers[playlist.id]"
-              :src="musicCoverThumb(playlist.coverUrl)"
-              alt=""
-              loading="lazy"
-              @error="onCoverError(playlist.id)"
-            />
-            <IconMusic v-else class="playlist-icon" />
-          </span>
-          <span class="playlist-name">{{ playlist.name }}</span>
-          <span v-if="playlist.visibility === 'private'" class="playlist-visibility">私密</span>
-          <span class="count">{{ playlist.trackCount }}</span>
-          <NDropdown
-            trigger="click"
-            size="small"
-            placement="bottom-end"
-            :options="playlistMenuOptions()"
-            @select="(key) => onPlaylistMenu(playlist, key)"
-          >
-            <NButton
-              quaternary
-              size="tiny"
-              class="playlist-more h-icon-btn"
-              title="更多"
-              aria-label="更多"
-              @click.stop
+          <template #default="{ item: playlist }">
+            <div
+              class="playlist"
+              :class="{
+                active: view === `playlist:${playlist.id}`,
+                selected: selectedPlaylistIds.has(playlist.id),
+                dragging: draggingPlaylistId === playlist.id,
+                'drop-target': dropPlaylistId === playlist.id && !dropPlaylistPosition,
+                'drop-before': dropPlaylistId === playlist.id && dropPlaylistPosition === 'before',
+                'drop-after': dropPlaylistId === playlist.id && dropPlaylistPosition === 'after',
+              }"
+              draggable="true"
+              @click="onPlaylistRowClick(playlist, $event)"
+              @dragstart="onPlaylistDragStart(playlist, $event)"
+              @dragend="resetDragState"
+              @dragover="onPlaylistDragOver(playlist, $event)"
+              @dragleave="onPlaylistDragLeave(playlist)"
+              @drop.stop.prevent="onPlaylistDrop(playlist)"
             >
-              <template #icon><IconEllipsis /></template>
-            </NButton>
-          </NDropdown>
-        </div>
-        <CatEmpty
-          v-if="playlists.length === 0"
-          size="xs"
-          text="还没有歌单"
-          hint="建一个歌单，把喜欢的歌收进来"
-        />
+              <SelectionCheck
+                v-if="playlistSelecting"
+                class="playlist-pick"
+                :checked="selectedPlaylistIds.has(playlist.id)"
+                :label="`选择歌单 ${playlist.name}`"
+                @pick="onPlaylistPick(playlist, $event)"
+              />
+              <span class="playlist-cover">
+                <img
+                  v-if="playlist.coverUrl && !failedCovers[playlist.id]"
+                  :src="musicCoverThumb(playlist.coverUrl)"
+                  alt=""
+                  loading="lazy"
+                  @error="onCoverError(playlist.id)"
+                />
+                <IconMusic v-else class="playlist-icon" />
+              </span>
+              <span class="playlist-name">{{ playlist.name }}</span>
+              <span v-if="playlist.visibility === 'private'" class="playlist-visibility">私密</span>
+              <span class="count">{{ playlist.trackCount }}</span>
+              <NDropdown
+                trigger="click"
+                size="small"
+                placement="bottom-end"
+                :options="playlistMenuOptions()"
+                @select="(key) => onPlaylistMenu(playlist, key)"
+              >
+                <NButton
+                  quaternary
+                  size="tiny"
+                  class="playlist-more h-icon-btn"
+                  title="更多"
+                  aria-label="更多"
+                  @click.stop
+                >
+                  <template #icon><IconEllipsis /></template>
+                </NButton>
+              </NDropdown>
+            </div>
+          </template>
+        </NVirtualList>
+        <CatEmpty v-else size="xs" text="还没有歌单" hint="建一个歌单，把喜欢的歌收进来" />
       </div>
 
       <footer class="side-foot">
@@ -2907,59 +3011,65 @@ function onFileChange(event: Event): void {
             :hint="search ? '换个关键词试试' : '等朋友分享，或先看看全部音乐'"
           />
 
-          <div v-else class="public-playlist-list">
-            <div
-              v-for="playlist in visiblePublicPlaylists"
-              :key="playlist.id"
-              class="public-playlist"
-              @click="openPublicPlaylist(playlist)"
-            >
-              <span class="public-playlist-icon">
-                <img
-                  v-if="playlist.coverUrl && !failedCovers[playlist.id]"
-                  :src="musicCoverThumb(playlist.coverUrl)"
-                  alt=""
-                  loading="lazy"
-                  @error="onCoverError(playlist.id)"
-                />
-                <HavenLogo v-else class="public-playlist-face" />
-              </span>
-              <span class="public-playlist-info">
-                <span class="public-playlist-name">
-                  <HighlightText :text="playlist.name" :query="search" />
+          <NVirtualList
+            v-else
+            ref="publicPlaylistListRef"
+            class="public-playlist-list"
+            :items="visiblePublicPlaylists"
+            :item-size="publicPlaylistRowSize"
+            key-field="id"
+            ignore-item-resize
+            :padding-bottom="4"
+          >
+            <template #default="{ item: playlist }">
+              <div class="public-playlist" @click="openPublicPlaylist(playlist)">
+                <span class="public-playlist-icon">
+                  <img
+                    v-if="playlist.coverUrl && !failedCovers[playlist.id]"
+                    :src="musicCoverThumb(playlist.coverUrl)"
+                    alt=""
+                    loading="lazy"
+                    @error="onCoverError(playlist.id)"
+                  />
+                  <HavenLogo v-else class="public-playlist-face" />
                 </span>
-                <span class="public-playlist-meta">
-                  <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
-                  {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
+                <span class="public-playlist-info">
+                  <span class="public-playlist-name">
+                    <HighlightText :text="playlist.name" :query="search" />
+                  </span>
+                  <span class="public-playlist-meta">
+                    <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
+                    {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
+                  </span>
                 </span>
-              </span>
-              <NButton
-                quaternary
-                size="tiny"
-                class="playlist-fav"
-                :class="{ on: playlist.favorite }"
-                :type="playlist.favorite ? 'primary' : 'default'"
-                :title="playlist.favorite ? '取消收藏' : '收藏歌单'"
-                aria-label="切换收藏"
-                :loading="playlistPending.isPending(`${playlist.id}:favorite`)"
-                :disabled="playlistPending.isPending(`${playlist.id}:favorite`)"
-                @click.stop="togglePublicPlaylistFavorite(playlist)"
-              >
-                <IconHeart />
-                <span>{{ playlist.favoriteCount }}</span>
-              </NButton>
-              <NButton
-                text
-                size="tiny"
-                class="playlist-copy"
-                :loading="playlistPending.isPending(`${playlist.id}:copy`)"
-                :disabled="playlistPending.isPending(`${playlist.id}:copy`)"
-                @click.stop="copyPublicPlaylist(playlist)"
-              >
-                复制
-              </NButton>
-            </div>
-          </div>
+                <NButton
+                  quaternary
+                  size="tiny"
+                  class="playlist-fav"
+                  :class="{ on: playlist.favorite }"
+                  :type="playlist.favorite ? 'primary' : 'default'"
+                  :title="playlist.favorite ? '取消收藏' : '收藏歌单'"
+                  aria-label="切换收藏"
+                  :loading="playlistPending.isPending(`${playlist.id}:favorite`)"
+                  :disabled="playlistPending.isPending(`${playlist.id}:favorite`)"
+                  @click.stop="togglePublicPlaylistFavorite(playlist)"
+                >
+                  <IconHeart />
+                  <span>{{ playlist.favoriteCount }}</span>
+                </NButton>
+                <NButton
+                  text
+                  size="tiny"
+                  class="playlist-copy"
+                  :loading="playlistPending.isPending(`${playlist.id}:copy`)"
+                  :disabled="playlistPending.isPending(`${playlist.id}:copy`)"
+                  @click.stop="copyPublicPlaylist(playlist)"
+                >
+                  复制
+                </NButton>
+              </div>
+            </template>
+          </NVirtualList>
 
           <Pager
             v-if="publicPlaylistTotal > publicPlaylistPageSize"
@@ -2991,58 +3101,64 @@ function onFileChange(event: Event): void {
             :hint="search ? '换个关键词试试' : '在公开歌单里点收藏，会出现在这里'"
           />
 
-          <div v-else class="public-playlist-list">
-            <div
-              v-for="playlist in visibleFavoritePlaylists"
-              :key="playlist.id"
-              class="public-playlist"
-              @click="openPublicPlaylist(playlist)"
-            >
-              <span class="public-playlist-icon">
-                <img
-                  v-if="playlist.coverUrl && !failedCovers[playlist.id]"
-                  :src="musicCoverThumb(playlist.coverUrl)"
-                  alt=""
-                  loading="lazy"
-                  @error="onCoverError(playlist.id)"
-                />
-                <HavenLogo v-else class="public-playlist-face" />
-              </span>
-              <span class="public-playlist-info">
-                <span class="public-playlist-name">
-                  <HighlightText :text="playlist.name" :query="search" />
+          <NVirtualList
+            v-else
+            ref="favoritePlaylistListRef"
+            class="public-playlist-list"
+            :items="visibleFavoritePlaylists"
+            :item-size="publicPlaylistRowSize"
+            key-field="id"
+            ignore-item-resize
+            :padding-bottom="4"
+          >
+            <template #default="{ item: playlist }">
+              <div class="public-playlist" @click="openPublicPlaylist(playlist)">
+                <span class="public-playlist-icon">
+                  <img
+                    v-if="playlist.coverUrl && !failedCovers[playlist.id]"
+                    :src="musicCoverThumb(playlist.coverUrl)"
+                    alt=""
+                    loading="lazy"
+                    @error="onCoverError(playlist.id)"
+                  />
+                  <HavenLogo v-else class="public-playlist-face" />
                 </span>
-                <span class="public-playlist-meta">
-                  <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
-                  {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
+                <span class="public-playlist-info">
+                  <span class="public-playlist-name">
+                    <HighlightText :text="playlist.name" :query="search" />
+                  </span>
+                  <span class="public-playlist-meta">
+                    <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
+                    {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
+                  </span>
                 </span>
-              </span>
-              <NButton
-                quaternary
-                size="tiny"
-                class="playlist-fav on"
-                type="primary"
-                title="取消收藏"
-                aria-label="取消收藏"
-                :loading="playlistPending.isPending(`${playlist.id}:favorite`)"
-                :disabled="playlistPending.isPending(`${playlist.id}:favorite`)"
-                @click.stop="togglePublicPlaylistFavorite(playlist)"
-              >
-                <IconHeart />
-                <span>{{ playlist.favoriteCount }}</span>
-              </NButton>
-              <NButton
-                text
-                size="tiny"
-                class="playlist-copy"
-                :loading="playlistPending.isPending(`${playlist.id}:copy`)"
-                :disabled="playlistPending.isPending(`${playlist.id}:copy`)"
-                @click.stop="copyPublicPlaylist(playlist)"
-              >
-                复制
-              </NButton>
-            </div>
-          </div>
+                <NButton
+                  quaternary
+                  size="tiny"
+                  class="playlist-fav on"
+                  type="primary"
+                  title="取消收藏"
+                  aria-label="取消收藏"
+                  :loading="playlistPending.isPending(`${playlist.id}:favorite`)"
+                  :disabled="playlistPending.isPending(`${playlist.id}:favorite`)"
+                  @click.stop="togglePublicPlaylistFavorite(playlist)"
+                >
+                  <IconHeart />
+                  <span>{{ playlist.favoriteCount }}</span>
+                </NButton>
+                <NButton
+                  text
+                  size="tiny"
+                  class="playlist-copy"
+                  :loading="playlistPending.isPending(`${playlist.id}:copy`)"
+                  :disabled="playlistPending.isPending(`${playlist.id}:copy`)"
+                  @click.stop="copyPublicPlaylist(playlist)"
+                >
+                  复制
+                </NButton>
+              </div>
+            </template>
+          </NVirtualList>
         </section>
 
         <section v-else class="library">
@@ -3178,18 +3294,19 @@ function onFileChange(event: Event): void {
             "
           />
 
-          <div v-else ref="trackListRef" class="track-list" @scroll.passive="onTrackScroll">
-            <div
-              class="track-spacer"
-              :style="{ height: `${visibleTracks.length * TRACK_ROW_HEIGHT}px` }"
+          <div v-else class="track-list">
+            <NVirtualList
+              ref="trackListRef"
+              class="track-virtual"
+              :style="{ '--track-row-height': `${trackRowSize}px` }"
+              :items="visibleTracks"
+              :item-size="trackRowSize"
+              key-field="id"
+              ignore-item-resize
+              :padding-bottom="8"
             >
-              <div
-                class="track-window"
-                :style="{ transform: `translateY(${trackWindow.start * TRACK_ROW_HEIGHT}px)` }"
-              >
+              <template #default="{ item: track }">
                 <div
-                  v-for="track in trackWindow.items"
-                  :key="track.id"
                   class="track"
                   :class="{
                     playing: current?.id === track.id,
@@ -3289,8 +3406,8 @@ function onFileChange(event: Event): void {
                     </NDropdown>
                   </div>
                 </div>
-              </div>
-            </div>
+              </template>
+            </NVirtualList>
 
             <Pager
               v-if="paginatedView && libraryTotal > libraryPageSize"
@@ -3514,21 +3631,22 @@ function onFileChange(event: Event): void {
     />
 
     <TrashDialog
+      ref="trashDialogRef"
       v-model:show="trashOpen"
       :title="trashTab === 'tracks' ? '音乐回收站 · 歌曲' : '音乐回收站 · 歌单'"
+      virtual
       :items="trashItems"
       :loading="trashLoading"
+      :loading-more="trashLoadingMore"
+      :has-more="trashHasMore"
       :total="trashTotal"
-      :page="trashPage"
-      :page-size="trashPageSize"
       :unit="trashTab === 'tracks' ? '首' : '个'"
       empty-text="回收站是空的"
       empty-hint="删除的歌曲或歌单会先来到这里"
+      @load-more="loadMoreMusicTrash"
       @restore="restoreMusicTrash"
       @purge="purgeMusicTrash"
       @empty="emptyMusicTrash"
-      @update:page="changeMusicTrashPage"
-      @update:page-size="changeMusicTrashPageSize"
     >
       <template #tabs>
         <div class="trash-tabs">
@@ -3687,10 +3805,16 @@ function onFileChange(event: Event): void {
 }
 
 .playlists {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0 0.375rem 0.5rem;
-  overflow-y: auto;
+}
+
+.playlist-virtual {
+  flex: 1;
+  min-height: 0;
 }
 
 .side-foot {
@@ -3733,7 +3857,7 @@ function onFileChange(event: Event): void {
   display: flex;
   gap: 0.3125rem;
   align-items: center;
-  height: 2rem;
+  height: var(--playlist-row-height, 2.25rem);
   padding: 0 0.375rem;
   font-size: 0.75rem;
   color: var(--h-text-dim);
@@ -4122,19 +4246,16 @@ function onFileChange(event: Event): void {
 }
 
 .public-playlist-list {
-  display: flex;
   flex: 1;
-  flex-direction: column;
-  gap: 0.25rem;
   min-height: 0;
-  overflow-y: auto;
 }
 
 .public-playlist {
+  box-sizing: border-box;
   display: flex;
   gap: 0.625rem;
   align-items: center;
-  min-height: 3rem;
+  height: 3rem;
   padding: 0.375rem 0.5rem;
   cursor: pointer;
   border-radius: 0.5rem;
@@ -4228,30 +4349,22 @@ function onFileChange(event: Event): void {
 }
 
 .track-list {
-  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.track-virtual {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-}
-
-.track-spacer {
-  position: relative;
-  width: 100%;
-}
-
-.track-window {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  will-change: transform;
 }
 
 .track {
   display: flex;
   gap: 0.5rem;
   align-items: center;
-  height: 3rem;
+  height: var(--track-row-height, 3rem);
   padding: 0 0.5rem;
   font-size: 0.75rem;
   cursor: pointer;
@@ -4645,7 +4758,7 @@ function onFileChange(event: Event): void {
 
 .playlist {
   position: relative;
-  height: 2.25rem;
+  height: var(--playlist-row-height, 2.25rem);
 }
 
 .playlist-cover {

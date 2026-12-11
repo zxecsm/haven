@@ -3,15 +3,18 @@ import IconClock from '~icons/lucide/clock';
 import IconFolderTree from '~icons/lucide/folder-tree';
 import IconSettings from '~icons/lucide/settings';
 import IconStar from '~icons/lucide/star';
-import { NButton } from 'naive-ui';
-import { computed, onMounted, ref, watch } from 'vue';
+import { NButton, NVirtualList } from 'naive-ui';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import { filesApi } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useAuthStore } from '@/stores/auth';
+import { useSettingsStore } from '@/stores/settings';
 import type { FileFavorite, FileHistoryEntry } from '@/types/api';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import DirTreeItem from './DirTreeItem.vue';
+import { flattenVisibleDirTree, type DirTreeNode } from './dirTree';
 
 const props = defineProps<{
   activePath: string | null;
@@ -25,8 +28,9 @@ const emit = defineEmits<{
   'open-config': [];
 }>();
 
-const root = { path: '/', name: '根目录', kind: 'dir' as const };
+const root: DirTreeNode = { path: '/', name: '根目录', kind: 'dir' };
 const auth = useAuthStore();
+const settings = useSettingsStore();
 const isAdmin = computed(() => auth.user?.role === 'superadmin');
 
 type SideTab = 'tree' | 'favorites' | 'history';
@@ -34,6 +38,69 @@ const tab = ref<SideTab>('tree');
 const favorites = ref<FileFavorite[]>([]);
 const history = ref<FileHistoryEntry[]>([]);
 const loadingExtras = ref(false);
+
+/** 目录树数据集中保存在这里：虚拟列表的行会被回收，不能把加载状态放在行组件里 */
+const childrenByPath = ref<Record<string, DirTreeNode[] | undefined>>({});
+const loadingByPath = ref<Record<string, boolean>>({});
+const expanded = ref<Record<string, boolean>>({ '/': true });
+
+/** 虚拟列表行高与当前界面缩放保持一致，避免半像素导致错位 */
+const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const treeRowSize = computed(() => Math.round(1.75 * BASE_FONT_SIZE * settings.scale));
+let treeScrollTop = 0;
+
+const visibleRows = computed(() =>
+  flattenVisibleDirTree(root, childrenByPath.value, expanded.value, loadingByPath.value),
+);
+
+function treeScrollElement(): HTMLElement | null {
+  return treeListRef.value?.getScrollContainer() ?? null;
+}
+
+function onTreeScroll(event: Event): void {
+  treeScrollTop = (event.target as HTMLElement).scrollTop;
+}
+
+function restoreTreeScroll(top: number): void {
+  treeScrollTop = top;
+  const element = treeScrollElement();
+  if (element) element.scrollTop = Math.min(top, element.scrollHeight);
+}
+
+async function loadChildren(path: string, force = false): Promise<void> {
+  if (loadingByPath.value[path]) return;
+  if (!force && childrenByPath.value[path] !== undefined) return;
+
+  loadingByPath.value = { ...loadingByPath.value, [path]: true };
+  try {
+    const children = await filesApi.tree(path, true);
+    childrenByPath.value = { ...childrenByPath.value, [path]: children };
+  } catch {
+    // 刷新失败时保留旧数据；首次加载失败则显示空目录，不打断文件管理
+    if (childrenByPath.value[path] === undefined) {
+      childrenByPath.value = { ...childrenByPath.value, [path]: [] };
+    }
+  } finally {
+    loadingByPath.value = { ...loadingByPath.value, [path]: false };
+  }
+}
+
+function toggleNode(path: string): void {
+  const open = !(expanded.value[path] ?? false);
+  expanded.value = { ...expanded.value, [path]: open };
+  if (open) void loadChildren(path);
+}
+
+/** 文件操作后刷新已展开的分支，保持当前滚动位置 */
+async function refreshLoaded(): Promise<void> {
+  const paths = Object.keys(childrenByPath.value);
+  if (paths.length === 0) paths.push(root.path);
+
+  const top = treeScrollTop;
+  await Promise.all(paths.map((path) => loadChildren(path, true)));
+  await nextTick();
+  restoreTreeScroll(top);
+}
 
 async function loadExtras(): Promise<void> {
   if (tab.value === 'tree') return;
@@ -50,7 +117,8 @@ async function loadExtras(): Promise<void> {
 
 function switchTab(next: SideTab): void {
   tab.value = next;
-  void loadExtras();
+  if (next === 'tree') void refreshLoaded();
+  else void loadExtras();
 }
 
 async function clearHistory(): Promise<void> {
@@ -63,12 +131,16 @@ function openEntry(path: string, kind: 'file' | 'dir'): void {
   else emit('open-file', path);
 }
 
-onMounted(() => void loadExtras());
+onMounted(() => {
+  void loadChildren(root.path);
+  void loadExtras();
+});
 
 watch(
   () => props.refreshToken,
   () => {
-    if (tab.value !== 'tree') void loadExtras();
+    if (tab.value === 'tree') void refreshLoaded();
+    else void loadExtras();
   },
 );
 </script>
@@ -95,14 +167,45 @@ watch(
     </div>
 
     <div v-if="tab === 'tree'" class="tree-scroll">
-      <DirTreeItem
-        :node="root"
-        :depth="0"
-        :active-path="activePath"
-        :refresh-token="refreshToken"
-        @open="emit('open', $event)"
-        @open-file="emit('open-file', $event)"
-      />
+      <NVirtualList
+        ref="treeListRef"
+        class="tree-list"
+        :style="{ '--tree-row-height': `${treeRowSize}px` }"
+        :items="visibleRows"
+        :item-size="treeRowSize"
+        key-field="key"
+        ignore-item-resize
+        :padding-bottom="8"
+        @scroll="onTreeScroll"
+      >
+        <template #default="{ item: row }">
+          <DirTreeItem
+            v-if="row.type === 'node'"
+            :node="row.node"
+            :depth="row.depth"
+            :active-path="activePath"
+            :expanded="Boolean(expanded[row.node.path])"
+            :loading="Boolean(loadingByPath[row.node.path])"
+            @open="emit('open', $event)"
+            @open-file="emit('open-file', $event)"
+            @toggle="toggleNode"
+          />
+          <p
+            v-else-if="row.type === 'loading'"
+            class="tree-placeholder"
+            :style="{ paddingLeft: `${1.25 + row.depth * 0.875}rem` }"
+          >
+            加载中…
+          </p>
+          <p
+            v-else
+            class="tree-placeholder"
+            :style="{ paddingLeft: `${1.25 + row.depth * 0.875}rem` }"
+          >
+            空目录
+          </p>
+        </template>
+      </NVirtualList>
     </div>
 
     <div v-else class="extra-scroll">
@@ -225,10 +328,33 @@ watch(
 }
 
 .tree-scroll {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0 0.375rem 0.5rem;
-  overflow-y: auto;
+  overflow: hidden;
+}
+
+.tree-list {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 加载中 / 空目录行必须和树节点一样高，虚拟列表才不会错位 */
+.tree-placeholder {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  height: var(--tree-row-height, 1.75rem);
+  padding-right: 0.5rem;
+  margin: 0;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.75;
 }
 
 .extra-scroll {

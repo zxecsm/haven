@@ -10,6 +10,7 @@ import {
   NoteListQuery,
   NotePositionInput,
   NoteUpdateInput,
+  TrashQuery,
   TreeChildrenQuery,
 } from './schema.js';
 import { noteService } from './service.js';
@@ -135,7 +136,8 @@ noteRoutes.delete('/:id/revisions', (req, res) => {
 /* ------------------------------- 回收站 ------------------------------- */
 
 noteRoutes.get('/trash', (req, res) => {
-  res.json(noteService.trash(req.user!.id));
+  const query = TrashQuery.parse(req.query);
+  res.json(noteService.trash(req.user!.id, query));
 });
 
 noteRoutes.post('/trash/restore', (req, res) => {

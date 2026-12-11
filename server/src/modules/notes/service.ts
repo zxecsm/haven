@@ -87,6 +87,24 @@ function decodeSearchCursor(raw: string | undefined): number {
   }
 }
 
+/** 回收站用 offset 游标：笔记和分类两个来源合并后才分页 */
+function encodeTrashCursor(offset: number): string {
+  return Buffer.from(`trash:${offset}`).toString('base64url');
+}
+
+function decodeTrashCursor(raw: string | undefined): number {
+  if (!raw) return 0;
+  try {
+    const text = Buffer.from(raw, 'base64url').toString('utf8');
+    if (!text.startsWith('trash:')) throw new Error('bad cursor');
+    const value = Number(text.slice('trash:'.length));
+    if (!Number.isInteger(value) || value < 0) throw new Error('bad cursor');
+    return value;
+  } catch {
+    throw AppError.badRequest('回收站游标无效');
+  }
+}
+
 function assertNotebook(userId: string, notebookId: string | null | undefined): void {
   if (!notebookId) return;
   if (!notebookRepo.findOwned(userId, notebookId)) {
@@ -902,8 +920,11 @@ export const noteService = {
     return { moved, notes };
   },
 
-  /** 回收站列表：笔记删除根 + 已删除的分类，按删除时间倒序 */
-  trash(userId: string): {
+  /** 回收站列表：笔记删除根 + 已删除的分类，按删除时间倒序，每页 50 条 */
+  trash(
+    userId: string,
+    input: { cursor?: string; limit?: number } = {},
+  ): {
     items: Array<{
       kind: 'note' | 'folder';
       id: string;
@@ -913,13 +934,18 @@ export const noteService = {
       childCount: number;
     }>;
     total: number;
+    nextCursor: string | null;
   } {
-    const noteRows = noteRepo.listTrashedRootsAll(userId);
+    const limit = input.limit ?? 50;
+    const offset = decodeTrashCursor(input.cursor);
+    // 两个来源分别取前 offset+limit 条，合并排序后再切出当前页
+    const fetchLimit = offset + limit;
+    const noteRows = noteRepo.listTrashedRoots(userId, fetchLimit, 0);
+    const folderRows = notebookRepo.listDeletedRootsPage(userId, fetchLimit);
     const noteSizes = noteRepo.trashedSubtreeSizes(userId);
-    const folderRows = notebookRepo.listDeletedRoots(userId);
     const folderCounts = notebookRepo.deletedRootNoteCounts(userId);
 
-    const items = [
+    const merged = [
       ...noteRows.map((row) => ({
         kind: 'note' as const,
         id: row.id,
@@ -938,7 +964,14 @@ export const noteService = {
       })),
     ].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
 
-    return { items, total: items.length };
+    const items = merged.slice(offset, offset + limit);
+    const total = noteRepo.countTrashedRoots(userId) + notebookRepo.countDeletedRoots(userId);
+
+    return {
+      items,
+      total,
+      nextCursor: offset + limit < total ? encodeTrashCursor(offset + limit) : null,
+    };
   },
 
   /** 从回收站恢复整棵子树 */

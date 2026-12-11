@@ -1,5 +1,9 @@
 import { stmt } from '../client.js';
-import type { DoneReminderCursor, PendingReminderCursor } from '../../modules/reminders/cursor.js';
+import type {
+  DoneReminderCursor,
+  PendingGroup,
+  PendingReminderCursor,
+} from '../../modules/reminders/cursor.js';
 
 export interface ReminderRow {
   id: string;
@@ -21,12 +25,22 @@ export const reminderRepo = {
     userId: string,
     cursor: PendingReminderCursor | null,
     limit: number,
+    group?: PendingGroup,
+    offset = 0,
   ): ReminderRow[] {
     const params: Record<string, unknown> = {
       userId,
       limit,
+      offset,
       maxTime: Number.MAX_SAFE_INTEGER,
     };
+
+    const groupWhere =
+      group === 'due'
+        ? 'AND (due_at IS NOT NULL OR remind_at IS NOT NULL)'
+        : group === 'plain'
+          ? 'AND due_at IS NULL AND remind_at IS NULL'
+          : '';
 
     let cursorWhere = '';
     if (cursor) {
@@ -45,17 +59,23 @@ export const reminderRepo = {
          SELECT *, COALESCE(due_at, remind_at, @maxTime) AS sort_at
          FROM reminder
          WHERE user_id = @userId AND done_at IS NULL
+         ${groupWhere}
        )
        SELECT * FROM pending
        ${cursorWhere}
        ORDER BY pinned DESC, sort_at ASC, created_at DESC, id ASC
-       LIMIT @limit`,
+       LIMIT @limit OFFSET @offset`,
     ).all(params);
   },
 
   /** 已完成分页：完成时间倒序 → id */
-  listDonePage(userId: string, cursor: DoneReminderCursor | null, limit: number): ReminderRow[] {
-    const params: Record<string, unknown> = { userId, limit };
+  listDonePage(
+    userId: string,
+    cursor: DoneReminderCursor | null,
+    limit: number,
+    offset = 0,
+  ): ReminderRow[] {
+    const params: Record<string, unknown> = { userId, limit, offset };
     let cursorWhere = '';
     if (cursor) {
       params.d = cursor.d;
@@ -68,21 +88,42 @@ export const reminderRepo = {
        WHERE user_id = @userId AND done_at IS NOT NULL
        ${cursorWhere}
        ORDER BY done_at DESC, id ASC
-       LIMIT @limit`,
+       LIMIT @limit OFFSET @offset`,
     ).all(params);
   },
 
-  counts(userId: string): { pending: number; done: number } {
-    const rows = stmt<[string], { done: number; total: number }>(
-      `SELECT (done_at IS NOT NULL) AS done, COUNT(*) AS total
+  counts(userId: string): {
+    pending: number;
+    done: number;
+    pendingDue: number;
+    pendingPlain: number;
+  } {
+    const row = stmt<
+      [string],
+      {
+        pending: number;
+        done: number;
+        pendingDue: number;
+        pendingPlain: number;
+      }
+    >(
+      `SELECT
+         COALESCE(SUM(CASE WHEN done_at IS NULL THEN 1 ELSE 0 END), 0) AS pending,
+         COALESCE(SUM(CASE WHEN done_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS done,
+         COALESCE(SUM(CASE WHEN done_at IS NULL
+           AND (due_at IS NOT NULL OR remind_at IS NOT NULL) THEN 1 ELSE 0 END), 0) AS pendingDue,
+         COALESCE(SUM(CASE WHEN done_at IS NULL
+           AND due_at IS NULL AND remind_at IS NULL THEN 1 ELSE 0 END), 0) AS pendingPlain
        FROM reminder
-       WHERE user_id = ?
-       GROUP BY done`,
-    ).all(userId);
+       WHERE user_id = ?`,
+    ).get(userId);
 
-    const pending = rows.find((row) => row.done === 0)?.total ?? 0;
-    const done = rows.find((row) => row.done === 1)?.total ?? 0;
-    return { pending, done };
+    return {
+      pending: row?.pending ?? 0,
+      done: row?.done ?? 0,
+      pendingDue: row?.pendingDue ?? 0,
+      pendingPlain: row?.pendingPlain ?? 0,
+    };
   },
 
   /** 清空全部已完成待办 */

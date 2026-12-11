@@ -2,79 +2,42 @@
 import IconChevronRight from '~icons/lucide/chevron-right';
 import IconFolder from '~icons/lucide/folder';
 import IconFolderOpen from '~icons/lucide/folder-open';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed } from 'vue';
 
-import { filesApi } from '@/api/files';
 import { fileIcon } from './icons';
+import type { DirTreeNode } from './dirTree';
 
 defineOptions({ name: 'DirTreeItem' });
 
-/** 单个节点一次最多渲染多少个子目录，避免超大目录把整棵树撑爆 */
-const PAGE_SIZE = 200;
-
 const props = defineProps<{
-  node: { path: string; name: string; kind: 'dir' | 'file' };
+  node: DirTreeNode;
   depth: number;
   activePath: string | null;
-  refreshToken: number;
+  expanded: boolean;
+  loading: boolean;
 }>();
 
-const emit = defineEmits<{ open: [path: string]; 'open-file': [path: string] }>();
+const emit = defineEmits<{
+  open: [path: string];
+  'open-file': [path: string];
+  toggle: [path: string];
+}>();
 
-const open = ref(props.depth === 0 && props.node.kind === 'dir');
-const loaded = ref(false);
-const loading = ref(false);
-const children = ref<Array<{ path: string; name: string; kind: 'dir' | 'file' }>>([]);
-const limit = ref(PAGE_SIZE);
-
-const shownChildren = computed(() => children.value.slice(0, limit.value));
-const remaining = computed(() => Math.max(0, children.value.length - shownChildren.value.length));
-
-async function load(): Promise<void> {
-  if (props.node.kind !== 'dir' || loading.value) return;
-  loading.value = true;
-  try {
-    children.value = await filesApi.tree(props.node.path);
-    limit.value = PAGE_SIZE;
-    loaded.value = true;
-  } catch {
-    children.value = [];
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function toggle(): Promise<void> {
-  if (props.node.kind !== 'dir') return;
-  open.value = !open.value;
-  if (open.value && !loaded.value) await load();
-}
+const isDir = computed(() => props.node.kind === 'dir');
 
 function select(): void {
-  if (props.node.kind === 'file') {
+  if (!isDir.value) {
     emit('open-file', props.node.path);
     return;
   }
   emit('open', props.node.path);
-  if (!open.value) void toggle();
+  if (!props.expanded) emit('toggle', props.node.path);
 }
 
 function handleChevron(event: MouseEvent): void {
   event.stopPropagation();
-  void toggle();
+  emit('toggle', props.node.path);
 }
-
-onMounted(() => {
-  if (open.value) void load();
-});
-
-// 文件操作后刷新已展开的节点
-watch(
-  () => props.refreshToken,
-  () => {
-    if (loaded.value) void load();
-  },
-);
 </script>
 
 <template>
@@ -85,58 +48,34 @@ watch(
       :style="{ paddingLeft: `${0.375 + depth * 0.875}rem` }"
       @click="select"
     >
-      <button v-if="node.kind === 'dir'" class="chevron" :class="{ open }" @click="handleChevron">
+      <button v-if="isDir" class="chevron" :class="{ open: expanded }" @click="handleChevron">
         <IconChevronRight />
       </button>
       <span v-else class="chevron-spacer" />
 
       <component
-        :is="
-          node.kind === 'dir' ? (open ? IconFolderOpen : IconFolder) : fileIcon(node.name, 'file')
-        "
+        :is="isDir ? (expanded ? IconFolderOpen : IconFolder) : fileIcon(node.name, 'file')"
         class="icon"
-        :class="{ 'file-icon': node.kind === 'file' }"
+        :class="{ 'file-icon': !isDir }"
       />
       <span class="name">{{ node.name }}</span>
       <span v-if="loading" class="loading" />
-    </div>
-
-    <div v-if="open && node.kind === 'dir'" class="children">
-      <DirTreeItem
-        v-for="child in shownChildren"
-        :key="child.path"
-        :node="child"
-        :depth="depth + 1"
-        :active-path="activePath"
-        :refresh-token="refreshToken"
-        @open="emit('open', $event)"
-        @open-file="emit('open-file', $event)"
-      />
-      <button
-        v-if="remaining > 0"
-        class="more"
-        :style="{ paddingLeft: `${1.75 + depth * 0.875}rem` }"
-        @click="limit += PAGE_SIZE"
-      >
-        还有 {{ remaining }} 个目录…
-      </button>
-      <p
-        v-else-if="loaded && children.length === 0"
-        class="empty"
-        :style="{ paddingLeft: `${1.75 + depth * 0.875}rem` }"
-      >
-        空目录
-      </p>
     </div>
   </div>
 </template>
 
 <style scoped>
+.tree-node {
+  box-sizing: border-box;
+  height: var(--tree-row-height, 1.75rem);
+}
+
 .row {
+  box-sizing: border-box;
   display: flex;
   gap: 0.375rem;
   align-items: center;
-  height: 1.75rem;
+  height: var(--tree-row-height, 1.75rem);
   padding-right: 0.5rem;
   font-size: 0.8125rem;
   color: var(--h-text-dim);
@@ -201,31 +140,5 @@ watch(
   height: 0.375rem;
   background: var(--h-primary);
   border-radius: 50%;
-}
-
-.empty {
-  margin: 0.125rem 0;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  opacity: 0.7;
-}
-
-.more {
-  display: block;
-  width: 100%;
-  padding-top: 0.1875rem;
-  padding-bottom: 0.1875rem;
-  padding-right: 0.5rem;
-  font-size: 0.6875rem;
-  color: var(--h-primary);
-  text-align: left;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.4375rem;
-}
-
-.more:hover {
-  background: var(--h-hover);
 }
 </style>

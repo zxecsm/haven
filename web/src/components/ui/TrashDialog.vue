@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { NButton } from 'naive-ui';
-import { computed, ref, watch } from 'vue';
+import { NButton, NVirtualList } from 'naive-ui';
+import { computed, nextTick, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
@@ -8,11 +8,11 @@ import Pager from '@/components/Pager.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
-import SelectionCheck from '@/components/ui/SelectionCheck.vue';
-import TrashIcon from '@/components/ui/TrashIcon.vue';
-import type { TrashItem } from '@/components/ui/trash';
+import TrashRow from '@/components/ui/TrashRow.vue';
+import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { useSettingsStore } from '@/stores/settings';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { scrollListToTop } from '@/utils/scroll';
 
 const props = withDefaults(
@@ -28,6 +28,10 @@ const props = withDefaults(
     emptyText?: string;
     emptyHint?: string;
     sizes?: number[];
+    /** 使用虚拟列表 + 滚动到底部自动加载；不开启时保持原来的分页模式 */
+    virtual?: boolean;
+    hasMore?: boolean;
+    loadingMore?: boolean;
   }>(),
   {
     loading: false,
@@ -38,6 +42,9 @@ const props = withDefaults(
     emptyText: '回收站是空的',
     emptyHint: '删除的内容会先来到这里',
     sizes: () => [60, 100, 200],
+    virtual: false,
+    hasMore: false,
+    loadingMore: false,
   },
 );
 
@@ -48,11 +55,20 @@ const emit = defineEmits<{
   empty: [];
   'update:page': [page: number];
   'update:pageSize': [size: number];
+  'load-more': [];
 }>();
 
 const dialog = useSafeDialog();
+const settings = useSettingsStore();
 const selectedIds = ref<Set<string>>(new Set());
 const rootRef = ref<HTMLElement | null>(null);
+const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+
+/** 回收站行高：缩略图 2.25rem + 内边距，按界面缩放取整 */
+const virtualRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
+const virtualListHeight = computed(
+  () => `min(${Math.max(1, props.items.length) * virtualRowSize.value}px, 58vh, 30rem)`,
+);
 const selectedCount = computed(() => selectedIds.value.size);
 const allSelected = computed(
   () => props.items.length > 0 && props.items.every((item) => selectedIds.value.has(item.id)),
@@ -135,6 +151,50 @@ function changePageSize(size: number): void {
   emit('update:pageSize', size);
   scrollListToTop(rootRef.value);
 }
+
+function scrollElement(): HTMLElement | null {
+  return props.virtual ? (listRef.value?.getScrollContainer() ?? null) : rootRef.value;
+}
+
+/** 记录当前第一条可见项，供恢复/删除后还原滚动位置 */
+function capturePosition(): TrashScrollPosition {
+  const element = scrollElement();
+  const top = element?.scrollTop ?? 0;
+  if (!props.virtual) return { key: null, offset: 0, top };
+
+  const rowSize = virtualRowSize.value;
+  const index = rowSize > 0 ? Math.floor(top / rowSize) : 0;
+  return {
+    key: props.items[index]?.id ?? null,
+    offset: rowSize > 0 ? top - index * rowSize : 0,
+    top,
+  };
+}
+
+async function restorePosition(position: TrashScrollPosition): Promise<void> {
+  await nextTick();
+  const element = scrollElement();
+  if (!element) return;
+
+  if (!props.virtual) {
+    element.scrollTop = position.top;
+    return;
+  }
+
+  const index = position.key ? props.items.findIndex((item) => item.id === position.key) : -1;
+  const target = index >= 0 ? index * virtualRowSize.value + position.offset : position.top;
+  element.scrollTop = Math.min(target, element.scrollHeight);
+}
+
+function onVirtualScroll(event: Event): void {
+  const element = event.target as HTMLElement | null;
+  if (!element || !props.hasMore || props.loadingMore || props.loading) return;
+  if (element.scrollTop + element.clientHeight >= element.scrollHeight - virtualRowSize.value * 4) {
+    emit('load-more');
+  }
+}
+
+defineExpose({ capturePosition, restorePosition });
 </script>
 
 <template>
@@ -147,7 +207,7 @@ function changePageSize(size: number): void {
     @update:show="emit('update:show', $event)"
   >
     <div ref="rootRef" class="trash-dialog">
-      <TopProgress :active="loading && items.length > 0" />
+      <TopProgress :active="(loading || loadingMore) && items.length > 0" />
       <slot name="tabs" />
       <p class="trash-hint">回收站中的内容仍占用数量上限，且不会自动清理，彻底删除后释放。</p>
 
@@ -167,38 +227,41 @@ function changePageSize(size: number): void {
       <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="6" />
       <CatEmpty v-else-if="items.length === 0" size="sm" :text="emptyText" :hint="emptyHint" />
 
-      <div v-else class="trash-list">
-        <div
-          v-for="item in items"
-          :key="item.id"
-          class="trash-row"
-          :class="{ picked: selectedIds.has(item.id) }"
-          @click="toggle(item.id)"
-        >
-          <SelectionCheck
-            :checked="selectedIds.has(item.id)"
-            :label="`选择 ${item.title}`"
+      <NVirtualList
+        v-else-if="virtual"
+        ref="listRef"
+        class="trash-list trash-virtual"
+        :style="{ height: virtualListHeight, '--trash-row-height': `${virtualRowSize}px` }"
+        :items="items"
+        :item-size="virtualRowSize"
+        key-field="id"
+        ignore-item-resize
+        :padding-bottom="4"
+        @scroll="onVirtualScroll"
+      >
+        <template #default="{ item }">
+          <TrashRow
+            :item="item"
+            :selected="selectedIds.has(item.id)"
+            @toggle="toggle(item.id)"
             @pick="toggle(item.id)"
           />
-          <span class="trash-thumb">
-            <img
-              v-if="item.thumbUrl && !imageFailed(item.thumbUrl)"
-              :src="item.thumbUrl"
-              alt=""
-              loading="lazy"
-              @error="markImageFailed(item.thumbUrl)"
-            />
-            <TrashIcon v-else />
-          </span>
-          <span class="trash-main">
-            <span class="trash-title">{{ item.title }}</span>
-            <span v-if="item.subtitle" class="trash-subtitle">{{ item.subtitle }}</span>
-          </span>
-        </div>
+        </template>
+      </NVirtualList>
+
+      <div v-else class="trash-list">
+        <TrashRow
+          v-for="item in items"
+          :key="item.id"
+          :item="item"
+          :selected="selectedIds.has(item.id)"
+          @toggle="toggle(item.id)"
+          @pick="toggle(item.id)"
+        />
       </div>
 
       <Pager
-        v-if="total > pageSize"
+        v-if="!virtual && total > pageSize"
         :page="page"
         :page-size="pageSize"
         :total="total"
@@ -247,66 +310,13 @@ function changePageSize(size: number): void {
   overflow-y: auto;
 }
 
-.trash-row {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  padding: 0.375rem 0.5rem;
-  cursor: pointer;
-  border-radius: 0.5rem;
-}
-
-.trash-row:hover {
-  background: var(--h-hover);
-}
-
-.trash-row.picked {
-  background: var(--h-primary-soft);
-}
-
-.trash-thumb {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  overflow: hidden;
-  color: var(--h-text-dim);
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.trash-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.trash-main {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 0.125rem;
-  min-width: 0;
-}
-
-.trash-title {
-  overflow: hidden;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.trash-subtitle {
-  overflow: hidden;
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.trash-virtual {
+  display: block;
+  flex: none;
+  gap: 0;
+  max-height: none;
+  min-height: 0;
+  overflow: visible;
 }
 
 .trash-empty {

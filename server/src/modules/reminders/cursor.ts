@@ -1,10 +1,13 @@
 import { AppError } from '../../utils/errors.js';
 
 export type ReminderScope = 'pending' | 'done';
+export type PendingGroup = 'due' | 'plain';
 
 export interface PendingReminderCursor {
   v: 1;
   s: 'pending';
+  /** 未完成视图：有期限 / 无期限；旧游标可能没有 */
+  g?: PendingGroup;
   /** 置顶标记 */
   p: number;
   /** COALESCE(due_at, remind_at, MAX_SAFE_INTEGER) */
@@ -52,6 +55,7 @@ export function decodeReminderCursor(raw: string): ReminderCursor {
     const p = value.p;
     const t = value.t;
     const c = value.c;
+    const g = value.g;
     if (
       typeof p !== 'number' ||
       (p !== 0 && p !== 1) ||
@@ -60,11 +64,12 @@ export function decodeReminderCursor(raw: string): ReminderCursor {
       t < 0 ||
       typeof c !== 'number' ||
       !Number.isSafeInteger(c) ||
-      c < 0
+      c < 0 ||
+      (g !== undefined && g !== 'due' && g !== 'plain')
     ) {
       throw invalidCursor();
     }
-    return { v: 1, s: 'pending', p, t, c, id };
+    return { v: 1, s: 'pending', ...(g !== undefined ? { g } : {}), p, t, c, id };
   }
 
   if (value.s === 'done') {

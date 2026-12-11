@@ -245,6 +245,29 @@ export const notebookRepo = {
     ).all(userId);
   },
 
+  /** 回收站根分类分页：按删除时间倒序取前 N 条，用于和笔记合并后分页 */
+  listDeletedRootsPage(userId: string, limit: number): NotebookRow[] {
+    return stmt<[string, number], NotebookRow>(
+      `SELECT n.* FROM notebook n
+       LEFT JOIN notebook p ON p.id = n.parent_id
+       WHERE n.user_id = ? AND n.deleted_at IS NOT NULL
+         AND (n.parent_id IS NULL OR p.id IS NULL OR p.deleted_at IS NULL)
+       ORDER BY n.deleted_at DESC, n.updated_at DESC, n.id DESC
+       LIMIT ?`,
+    ).all(userId, limit);
+  },
+
+  countDeletedRoots(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        `SELECT COUNT(*) AS total FROM notebook n
+         LEFT JOIN notebook p ON p.id = n.parent_id
+         WHERE n.user_id = ? AND n.deleted_at IS NOT NULL
+           AND (n.parent_id IS NULL OR p.id IS NULL OR p.deleted_at IS NULL)`,
+      ).get(userId)?.total ?? 0
+    );
+  },
+
   /** 每个已删除分类作为删除根时，子树里还有多少篇活跃笔记 */
   deletedRootNoteCounts(userId: string): Map<string, number> {
     const rows = stmt<[string], { root_id: string; total: number }>(

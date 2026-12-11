@@ -22,8 +22,12 @@ const UpdateInput = CreateInput.partial();
 
 const PageQuery = z.object({
   scope: z.enum(['pending', 'done']).default('pending'),
+  /** 未完成视图：有期限 / 无期限 */
+  group: z.enum(['due', 'plain']).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   cursor: z.string().max(2048).optional(),
+  /** 直接跳到第几页（与 cursor 二选一） */
+  page: z.coerce.number().int().min(1).optional(),
 });
 
 const BatchInput = z.object({
@@ -33,7 +37,13 @@ const BatchInput = z.object({
 
 reminderRoutes.get('/', (req, res) => {
   const query = PageQuery.parse(req.query);
-  res.json(reminderService.page(req.user!.id, query.scope, query.limit, query.cursor));
+  res.json(
+    reminderService.page(req.user!.id, query.scope, query.limit, {
+      cursor: query.cursor,
+      group: query.group,
+      page: query.page,
+    }),
+  );
 });
 
 reminderRoutes.get('/summary', (req, res) => {

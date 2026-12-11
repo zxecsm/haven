@@ -1,0 +1,103 @@
+<script setup lang="ts">
+import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import TrashIcon from '@/components/ui/TrashIcon.vue';
+import type { TrashItem } from '@/components/ui/trash';
+import { imageFailed, markImageFailed } from '@/utils/imageError';
+
+defineProps<{
+  item: TrashItem;
+  selected: boolean;
+}>();
+
+const emit = defineEmits<{
+  toggle: [];
+  pick: [];
+}>();
+</script>
+
+<template>
+  <div class="trash-row" :class="{ picked: selected }" @click="emit('toggle')">
+    <SelectionCheck :checked="selected" :label="`选择 ${item.title}`" @pick="emit('pick')" />
+    <span class="trash-thumb">
+      <img
+        v-if="item.thumbUrl && !imageFailed(item.thumbUrl)"
+        :src="item.thumbUrl"
+        alt=""
+        loading="lazy"
+        @error="markImageFailed(item.thumbUrl)"
+      />
+      <TrashIcon v-else />
+    </span>
+    <span class="trash-main">
+      <span class="trash-title">{{ item.title }}</span>
+      <span v-if="item.subtitle" class="trash-subtitle">{{ item.subtitle }}</span>
+    </span>
+  </div>
+</template>
+
+<style scoped>
+.trash-row {
+  box-sizing: border-box;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  height: var(--trash-row-height, 3rem);
+  padding: 0 0.5rem;
+  cursor: pointer;
+  border-radius: 0.5rem;
+  contain: layout style;
+}
+
+.trash-row:hover {
+  background: var(--h-hover);
+}
+
+.trash-row.picked {
+  background: var(--h-primary-soft);
+}
+
+.trash-thumb {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  overflow: hidden;
+  color: var(--h-text-dim);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.trash-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.trash-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.trash-title {
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.trash-subtitle {
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+</style>

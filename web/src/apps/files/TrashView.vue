@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { NButton, useMessage } from 'naive-ui';
+import { NButton, NVirtualList, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
 import { filesApi } from '@/api/files';
@@ -12,10 +12,11 @@ import Pager from '@/components/Pager.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { TrashItem } from '@/types/api';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
-import { scrollListToTop } from '@/utils/scroll';
 import { fileIcon, formatSize } from './icons';
 
 const emit = defineEmits<{ 'refresh-tree': [] }>();
@@ -23,6 +24,7 @@ const emit = defineEmits<{ 'refresh-tree': [] }>();
 const message = useMessage();
 const dialog = useSafeDialog();
 const tasks = useTaskStore();
+const settings = useSettingsStore();
 const mountedAt = Date.now();
 
 function relativeTime(ms: number): string {
@@ -41,6 +43,9 @@ const selectionAnchor = ref<string | null>(null);
 const page = ref(1);
 const pageSize = useStorage('haven:trash:pageSize', 50);
 const bodyRef = ref<HTMLElement | null>(null);
+const trashListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+/** 虚拟列表行高：和原来的 32px 行高一致，按界面缩放取整 */
+const trashRowSize = computed(() => Math.round(2 * BASE_FONT_SIZE * settings.scale));
 const propsItem = ref<TrashItem | null>(null);
 const propsOpen = ref(false);
 
@@ -67,10 +72,13 @@ const allSelected = computed(
   () => items.value.length > 0 && items.value.every((item) => selectedSet.value.has(item.id)),
 );
 
+function scrollElement(): HTMLElement | null {
+  return trashListRef.value?.getScrollContainer() ?? bodyRef.value;
+}
+
 watch([page, pageSize], () => {
   selected.value = [];
   selectionAnchor.value = null;
-  scrollListToTop(bodyRef.value);
   void load();
 });
 
@@ -163,13 +171,14 @@ watch(
             ? '已恢复选中的项目'
             : '已彻底删除选中的项目',
       );
-      void load();
+      void load({ keepScroll: true });
       emit('refresh-tree');
     }
   },
 );
 
-async function load(): Promise<void> {
+async function load(options: { keepScroll?: boolean } = {}): Promise<void> {
+  const top = options.keepScroll ? (scrollElement()?.scrollTop ?? 0) : 0;
   loading.value = true;
   selected.value = [];
   selectionAnchor.value = null;
@@ -184,6 +193,10 @@ async function load(): Promise<void> {
     total.value = 0;
   } finally {
     loading.value = false;
+    // 删除 / 恢复后列表会收缩，尽量回到原来的滚动位置而不是跳回顶部
+    await nextTick();
+    const element = scrollElement();
+    if (element) element.scrollTop = Math.min(top, element.scrollHeight);
   }
 }
 
@@ -281,52 +294,62 @@ onMounted(load);
         hint="删除的文件会先来这里待着"
       />
 
-      <table v-else class="list">
-        <thead>
-          <tr>
-            <th class="check-col">
-              <SelectionCheck
-                :checked="allSelected"
-                :indeterminate="selected.length > 0 && !allSelected"
-                label="全选当前页"
-                @pick="toggleSelectAll"
-              />
-            </th>
-            <th class="name-col">名称</th>
-            <th class="original-col">原位置</th>
-            <th class="size-col">大小</th>
-            <th class="time-col">删除时间</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="item in items" :key="item.id">
-            <td class="check-col">
-              <SelectionCheck
-                :checked="selectedSet.has(item.id)"
-                :label="`选择 ${item.name}`"
-                @pick="onCheckboxClick(item.id, $event)"
-              />
-            </td>
-            <td class="name">
-              <div class="name-inner">
-                <component :is="fileIcon(item.name, item.kind)" class="icon" />
-                <span :title="item.name">{{ item.name }}</span>
+      <div v-else class="list">
+        <div class="list-head">
+          <div class="check-col">
+            <SelectionCheck
+              :checked="allSelected"
+              :indeterminate="selected.length > 0 && !allSelected"
+              label="全选当前页"
+              @pick="toggleSelectAll"
+            />
+          </div>
+          <div class="name-col">名称</div>
+          <div class="original-col">原位置</div>
+          <div class="size-col">大小</div>
+          <div class="time-col">删除时间</div>
+        </div>
+
+        <NVirtualList
+          ref="trashListRef"
+          class="list-virtual"
+          :style="{ '--trash-row-height': `${trashRowSize}px` }"
+          :items="items"
+          :item-size="trashRowSize"
+          key-field="id"
+          ignore-item-resize
+          :padding-bottom="4"
+        >
+          <template #default="{ item }">
+            <div class="list-row">
+              <div class="check-col">
+                <SelectionCheck
+                  :checked="selectedSet.has(item.id)"
+                  :label="`选择 ${item.name}`"
+                  @pick="onCheckboxClick(item.id, $event)"
+                />
               </div>
-            </td>
-            <td class="original" :title="item.originalPath">{{ item.originalPath }}</td>
-            <td class="size clickable" title="查看属性" @click="openProperties(item)">
-              {{ item.kind === 'dir' ? '—' : formatSize(item.size) }}
-            </td>
-            <td
-              class="time clickable"
-              :title="`${formatFullTime(item.deletedAt)}（点击查看属性）`"
-              @click="openProperties(item)"
-            >
-              {{ relativeTime(item.deletedAt) }}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              <div class="name-col">
+                <div class="name-inner">
+                  <component :is="fileIcon(item.name, item.kind)" class="icon" />
+                  <span :title="item.name">{{ item.name }}</span>
+                </div>
+              </div>
+              <div class="original-col" :title="item.originalPath">{{ item.originalPath }}</div>
+              <div class="size-col clickable" title="查看属性" @click="openProperties(item)">
+                {{ item.kind === 'dir' ? '—' : formatSize(item.size) }}
+              </div>
+              <div
+                class="time-col clickable"
+                :title="`${formatFullTime(item.deletedAt)}（点击查看属性）`"
+                @click="openProperties(item)"
+              >
+                {{ relativeTime(item.deletedAt) }}
+              </div>
+            </div>
+          </template>
+        </NVirtualList>
+      </div>
 
       <Pager
         v-if="total > pageSize"
@@ -491,10 +514,12 @@ onMounted(load);
 }
 
 .body {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   padding: 0.5rem 0.75rem;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .hint {
@@ -506,13 +531,28 @@ onMounted(load);
 }
 
 .list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   width: 100%;
-  table-layout: fixed;
-  border-collapse: collapse;
+  min-height: 0;
   font-size: 0.75rem;
 }
 
-.list th {
+.list-head,
+.list-row {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 30%) minmax(0, 1fr) 4rem 4.25rem;
+  align-items: center;
+}
+
+.list-head {
+  flex: none;
+  border-bottom: 1px solid var(--h-border);
+}
+
+.list-head > div {
+  box-sizing: border-box;
   padding: 0.4375rem 0.5rem;
   overflow: hidden;
   font-weight: 500;
@@ -520,42 +560,43 @@ onMounted(load);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border-bottom: 1px solid var(--h-border);
 }
 
-.list th:nth-child(2) {
-  width: 30%;
+.list-head > div.check-col,
+.list-row > div.check-col {
+  padding: 0 0.25rem;
+  line-height: 0;
+  text-align: center;
 }
 
-.list th:nth-child(4),
-.list th:nth-child(5) {
+.list-head .size-col,
+.list-head .time-col {
   font-size: 0.625rem;
 }
 
-.list th:nth-child(4) {
-  width: 4rem;
+.list-virtual {
+  flex: 1;
+  min-height: 0;
 }
 
-.list th:nth-child(5) {
-  width: 4.25rem;
+.list-row {
+  box-sizing: border-box;
+  height: var(--trash-row-height, 2rem);
+  border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
 }
 
-.list td {
-  padding: 0.5rem;
+.list-row > div {
+  box-sizing: border-box;
+  padding: 0 0.5rem;
   overflow: hidden;
   color: var(--h-text-dim);
   text-overflow: ellipsis;
   white-space: nowrap;
-  border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
 }
 
 /* 只有文件名用正文颜色，大小 / 删除时间等次要列更淡 */
-.list td.name {
+.list-row > div.name-col {
   color: var(--h-text);
-}
-
-.name {
-  min-width: 0;
 }
 
 .name-inner {
@@ -577,12 +618,12 @@ onMounted(load);
   color: var(--h-text-dim);
 }
 
-.original {
+.original-col {
   color: var(--h-text-dim);
 }
 
-.size,
-.time {
+.size-col,
+.time-col {
   font-size: 0.5625rem;
   color: var(--h-text-dim);
   white-space: nowrap;
@@ -628,8 +669,8 @@ onMounted(load);
   word-break: break-all;
 }
 
-.list th,
-.list td {
+.list-head > div,
+.list-row > div {
   vertical-align: middle;
 }
 </style>
