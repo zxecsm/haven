@@ -12,8 +12,9 @@ export const MUSIC_LIMITS = {
   get playlistTracks() {
     return getConfig().limits.music.playlistTracks;
   },
+  /** 播放队列上限跟随单歌单上限：从歌单播放时队列最多就是整个歌单 */
   get queue() {
-    return getConfig().limits.music.queue;
+    return getConfig().limits.music.playlistTracks;
   },
   get favorites() {
     return getConfig().limits.music.favorites;

@@ -111,11 +111,15 @@ export const chatApi = {
   },
 
   read(peerId: string): Promise<{ read: number }> {
-    return post<{ read: number }>('/chat/read', { peerId });
+    return post<{ read: number }>('/chat/read', { peerId }, { silent: true });
   },
 
   markReadBatch(peerIds: string[]): Promise<{ read: number; conversations: number }> {
-    return post<{ read: number; conversations: number }>('/chat/read/batch', { peerIds });
+    return post<{ read: number; conversations: number }>(
+      '/chat/read/batch',
+      { peerIds },
+      { silent: true },
+    );
   },
 
   nudge(peerId: string): Promise<{ online: boolean; limited?: boolean; retryAfterMs?: number }> {
@@ -125,7 +129,7 @@ export const chatApi = {
   },
 
   markAllRead(): Promise<{ read: number }> {
-    return post<{ read: number }>('/chat/read/all', {});
+    return post<{ read: number }>('/chat/read/all', {}, { silent: true });
   },
 
   setFriendMuted(peerId: string, muted: boolean): Promise<{ friendId: string; muted: boolean }> {
@@ -140,7 +144,7 @@ export const chatApi = {
     peerId: string,
     content: string,
   ): Promise<{ content: string; updatedAt: number | null }> {
-    return patch(`/chat/drafts/${peerId}`, { content });
+    return patch(`/chat/drafts/${peerId}`, { content }, { silent: true });
   },
 
   searchFriends(query: string, page = 1, limit = 20): Promise<FriendSearchPage> {

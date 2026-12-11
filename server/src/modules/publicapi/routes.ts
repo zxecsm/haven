@@ -108,29 +108,50 @@ publicApiRoutes.use((req, res, next) => {
   next();
 });
 
+/** 把一张公开壁纸作为图片文件直接返回 */
+function sendWallpaperFile(
+  id: string,
+  res: Response,
+  cacheControl = 'public, max-age=31536000, immutable',
+): void {
+  const file = wallpaperService.publicFile(id);
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.type(file.mime ?? 'image/jpeg');
+  res.sendFile(file.path, { dotfiles: 'allow' });
+}
+
 publicApiRoutes.get('/wallpapers/random', requirePublicApi('randomWallpaper'), (req, res) => {
   const query = z
-    .object({ type: wallType.optional(), format: z.enum(['json', 'redirect']).default('json') })
+    .object({
+      type: wallType.optional(),
+      format: z.enum(['image', 'json', 'redirect']).default('image'),
+    })
     .parse(req.query);
   const item = wallpaperService.publicRandom(query.type);
   if (!item) throw AppError.notFound('还没有公开壁纸');
 
+  if (query.format === 'image') {
+    // 默认直接给图片文件：`<img src=".../wallpapers/random?key=...">` 拿来就能用。
+    // 随机结果不能进缓存，否则每次刷新都是同一张。
+    sendWallpaperFile(item.id, res, 'no-store');
+    return;
+  }
+
   if (query.format === 'redirect') {
     const key = typeof req.query.key === 'string' ? req.query.key : '';
+    res.setHeader('Cache-Control', 'no-store');
     res.redirect(302, key ? `${item.url}?key=${encodeURIComponent(key)}` : item.url);
     return;
   }
+
   res.setHeader('Cache-Control', 'no-store');
   res.json(item);
 });
 
 publicApiRoutes.get('/wallpapers/:id/file', requirePublicApi('randomWallpaper'), (req, res) => {
   const id = z.string().refine(isUlid, '壁纸 ID 不正确').parse(req.params.id);
-  const file = wallpaperService.publicFile(id);
-  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.type(file.mime ?? 'image/jpeg');
-  res.sendFile(file.path, { dotfiles: 'allow' });
+  sendWallpaperFile(id, res);
 });
 
 /* ------------------------------- 网站图标 ------------------------------- */

@@ -31,8 +31,17 @@ function scrollToCurrent(behavior: ScrollBehavior = 'auto'): void {
   const item = container?.querySelector<HTMLElement>('.queue-item.current');
   if (!container || !item) return;
 
+  // offsetTop 参照的是最近的定位祖先（面板），不是滚动容器本身，
+  // 直接用 rect 差值才能得到相对列表顶部的真实偏移，避免滚动过量把当前项顶出可视区。
+  const offset =
+    item.getBoundingClientRect().top -
+    container.getBoundingClientRect().top +
+    container.scrollTop;
+  const center = Math.max(0, (container.clientHeight - item.clientHeight) / 2);
+  const max = Math.max(0, container.scrollHeight - container.clientHeight);
+
   container.scrollTo({
-    top: item.offsetTop - container.clientHeight / 2 + item.clientHeight / 2,
+    top: Math.min(Math.max(0, offset - center), max),
     behavior,
   });
 }

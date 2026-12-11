@@ -98,6 +98,8 @@ const batchGroupParent = ref('__root__');
 const page = ref(1);
 const pageSize = useStorage('haven:bmk:pageSize', 60);
 const batchGroupId = ref('__root__');
+/** 批量操作进行中的动作名，避免重复点击同一个按钮 */
+const batchBusy = ref('');
 const contentRef = ref<HTMLElement>();
 
 type DropPosition = 'before' | 'inside' | 'after';
@@ -624,8 +626,10 @@ function toggleSelectAll(): void {
 
 async function batchMove(): Promise<void> {
   const ids = [...selectedIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
   const groupId = batchGroupId.value === '__root__' ? null : batchGroupId.value;
+
+  batchBusy.value = 'move';
   try {
     await bookmarksApi.move(ids, groupId);
     clearSelection();
@@ -633,6 +637,8 @@ async function batchMove(): Promise<void> {
     message.success(`已移动 ${ids.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    batchBusy.value = '';
   }
 }
 
@@ -658,7 +664,9 @@ function batchTrash(): void {
 }
 
 async function restoreBookmarks(ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
+
+  batchBusy.value = 'restore';
   try {
     await bookmarksApi.restore(ids);
     clearSelection();
@@ -666,6 +674,8 @@ async function restoreBookmarks(ids: string[]): Promise<void> {
     message.success(`已恢复 ${ids.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    batchBusy.value = '';
   }
 }
 
@@ -800,9 +810,10 @@ function deleteGroup(id: string): void {
 
 async function batchMoveGroups(): Promise<void> {
   const ids = [...groupSelection.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
   const parentId = batchGroupParent.value === '__root__' ? null : batchGroupParent.value;
 
+  batchBusy.value = 'moveGroups';
   try {
     await bookmarksApi.reorderGroups(ids, parentId);
     message.success(`已移动 ${ids.length} 个分组`);
@@ -811,6 +822,8 @@ async function batchMoveGroups(): Promise<void> {
     await load();
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    batchBusy.value = '';
   }
 }
 
@@ -1100,8 +1113,23 @@ async function exportBookmarksFile(): Promise<void> {
           placeholder="移动到"
           class="group-move-select"
         />
-        <NButton size="tiny" @click="batchMoveGroups">移动</NButton>
-        <NButton size="tiny" type="error" ghost @click="confirmBatchDeleteGroups">删除</NButton>
+        <NButton
+          size="tiny"
+          :loading="batchBusy === 'moveGroups'"
+          :disabled="Boolean(batchBusy)"
+          @click="batchMoveGroups"
+        >
+          移动
+        </NButton>
+        <NButton
+          size="tiny"
+          type="error"
+          ghost
+          :disabled="Boolean(batchBusy)"
+          @click="confirmBatchDeleteGroups"
+        >
+          删除
+        </NButton>
       </SelectionBar>
 
       <BookmarkGroupTree
@@ -1263,12 +1291,42 @@ async function exportBookmarksFile(): Promise<void> {
               :virtual-scroll="false"
               class="batch-select"
             />
-            <NButton size="tiny" @click="batchMove">移动</NButton>
-            <NButton size="tiny" type="error" ghost @click="batchTrash">删除</NButton>
+            <NButton
+              size="tiny"
+              :loading="batchBusy === 'move'"
+              :disabled="Boolean(batchBusy)"
+              @click="batchMove"
+            >
+              移动
+            </NButton>
+            <NButton
+              size="tiny"
+              type="error"
+              ghost
+              :disabled="Boolean(batchBusy)"
+              @click="batchTrash"
+            >
+              删除
+            </NButton>
           </template>
           <template v-else>
-            <NButton size="tiny" @click="batchRestore">恢复</NButton>
-            <NButton size="tiny" type="error" ghost @click="confirmBatchPurge">彻底删除</NButton>
+            <NButton
+              size="tiny"
+              :loading="batchBusy === 'restore'"
+              :disabled="Boolean(batchBusy)"
+              @click="batchRestore"
+            >
+              恢复
+            </NButton>
+            <NButton
+              size="tiny"
+              type="error"
+              ghost
+              :disabled="Boolean(batchBusy)"
+              @click="confirmBatchPurge"
+            >
+              彻底删除
+            </NButton>
           </template>
         </SelectionBar>
 

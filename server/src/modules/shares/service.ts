@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto';
-
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { getConfig } from '../../config/index.js';
 import { CONFIG_DIR_NAME } from '../../config/paths.js';
@@ -10,7 +8,7 @@ import { notebookRepo } from '../../db/repos/notebook.repo.js';
 import { shareRepo, type ShareKind, type ShareRow } from '../../db/repos/share.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
-import { ulid } from '../../utils/id.js';
+import { ulid, randomToken } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { bookmarkIconPath, bookmarkService } from '../bookmarks/service.js';
 import { baseName, normalizeRelRead, resolveExisting } from '../files/paths.js';
@@ -527,7 +525,7 @@ export const shareService = {
       userId,
       kind,
       targetId: target,
-      token: randomBytes(TOKEN_BYTES).toString('base64url'),
+      token: randomToken(TOKEN_BYTES),
       title,
       passwordHash: password ? await hashPassword(password) : '',
       allowPrivateTracks: Boolean(input.allowPrivateTracks),

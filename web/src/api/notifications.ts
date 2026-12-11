@@ -16,19 +16,19 @@ export const notificationsApi = {
   },
 
   read(id: string): Promise<{ updated: number }> {
-    return post(`/notifications/${id}/read`);
+    return post(`/notifications/${id}/read`, undefined, { silent: true });
   },
 
   readAll(): Promise<{ updated: number }> {
-    return post('/notifications/read-all');
+    return post('/notifications/read-all', undefined, { silent: true });
   },
 
   readKind(kind: string): Promise<{ updated: number }> {
-    return post('/notifications/read-kind', { kind });
+    return post('/notifications/read-kind', { kind }, { silent: true });
   },
 
   readRef(kind: string, refId: string): Promise<{ updated: number }> {
-    return post('/notifications/read-ref', { kind, refId });
+    return post('/notifications/read-ref', { kind, refId }, { silent: true });
   },
 
   remove(id: string): Promise<void> {

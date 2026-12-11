@@ -700,7 +700,6 @@ export interface LimitsConfig {
     tracks: number;
     playlists: number;
     playlistTracks: number;
-    queue: number;
     favorites: number;
     favoritePlaylists: number;
   };

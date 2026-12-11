@@ -40,6 +40,8 @@ const listRef = ref<HTMLElement>();
 const requests = ref<FriendRequests>({ incoming: [], outgoing: [] });
 const loadingRequests = ref(false);
 const busyId = ref('');
+/** 同一条申请 / 用户上具体正在执行的操作，用于只给被点击的按钮显示转圈 */
+const busyKind = ref<'' | 'add' | 'accept' | 'reject' | 'cancel'>('');
 const searchInput = ref<{ focus: () => void }>();
 
 const pendingTotal = computed(() => requests.value.incoming.length);
@@ -154,6 +156,7 @@ watch(
 async function addFriend(user: FriendSearchUser): Promise<void> {
   if (busyId.value) return;
   busyId.value = user.id;
+  busyKind.value = 'add';
   try {
     if (user.relation === 'pending_in' && user.requestId) {
       await chatApi.acceptFriendRequest(user.requestId);
@@ -172,12 +175,14 @@ async function addFriend(user: FriendSearchUser): Promise<void> {
     message.error((error as Error).message);
   } finally {
     busyId.value = '';
+    busyKind.value = '';
   }
 }
 
 async function acceptRequest(request: FriendRequest): Promise<void> {
   if (busyId.value) return;
   busyId.value = request.id;
+  busyKind.value = 'accept';
   try {
     await chatApi.acceptFriendRequest(request.id);
     message.success(`你和 ${request.user.displayName} 已经是朋友了`);
@@ -188,12 +193,14 @@ async function acceptRequest(request: FriendRequest): Promise<void> {
     message.error((error as Error).message);
   } finally {
     busyId.value = '';
+    busyKind.value = '';
   }
 }
 
 async function rejectRequest(request: FriendRequest): Promise<void> {
   if (busyId.value) return;
   busyId.value = request.id;
+  busyKind.value = 'reject';
   try {
     await chatApi.rejectFriendRequest(request.id);
     message.info('已拒绝好友申请');
@@ -203,12 +210,14 @@ async function rejectRequest(request: FriendRequest): Promise<void> {
     message.error((error as Error).message);
   } finally {
     busyId.value = '';
+    busyKind.value = '';
   }
 }
 
 async function cancelRequest(request: FriendRequest): Promise<void> {
   if (busyId.value) return;
   busyId.value = request.id;
+  busyKind.value = 'cancel';
   try {
     await chatApi.cancelFriendRequest(request.id);
     message.info('已撤回好友申请');
@@ -218,6 +227,7 @@ async function cancelRequest(request: FriendRequest): Promise<void> {
     message.error((error as Error).message);
   } finally {
     busyId.value = '';
+    busyKind.value = '';
   }
 }
 
@@ -323,7 +333,11 @@ onBeforeUnmount(() => {
 
             <button
               class="action"
-              :class="{ done: user.relation === 'friend' || user.relation === 'pending_out' }"
+              :class="{
+                done: user.relation === 'friend' || user.relation === 'pending_out',
+                'h-busy': busyId === user.id && busyKind === 'add',
+              }"
+              :aria-busy="busyId === user.id && busyKind === 'add'"
               :disabled="
                 busyId === user.id || user.relation === 'friend' || user.relation === 'pending_out'
               "
@@ -386,6 +400,8 @@ onBeforeUnmount(() => {
               <span class="row-actions">
                 <button
                   class="action accept"
+                  :class="{ 'h-busy': busyId === request.id && busyKind === 'accept' }"
+                  :aria-busy="busyId === request.id && busyKind === 'accept'"
                   :disabled="busyId === request.id"
                   @click="acceptRequest(request)"
                 >
@@ -393,6 +409,8 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   class="action ghost"
+                  :class="{ 'h-busy': busyId === request.id && busyKind === 'reject' }"
+                  :aria-busy="busyId === request.id && busyKind === 'reject'"
                   :disabled="busyId === request.id"
                   @click="rejectRequest(request)"
                 >
@@ -436,6 +454,8 @@ onBeforeUnmount(() => {
               </span>
               <button
                 class="action ghost"
+                :class="{ 'h-busy': busyId === request.id && busyKind === 'cancel' }"
+                :aria-busy="busyId === request.id && busyKind === 'cancel'"
                 :disabled="busyId === request.id"
                 @click="cancelRequest(request)"
               >

@@ -44,6 +44,7 @@ import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem } from '@/components/ui/trash';
+import { usePendingSet } from '@/composables/usePendingSet';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import type {
@@ -146,11 +147,20 @@ const coverPreviewOpen = ref(false);
 const coverPreviewImages = ref<ViewerImage[]>([]);
 const loading = ref(false);
 const uploadBusy = ref(false);
+/** 行内收藏 / 歌单操作按 id 记录进行中状态 */
+const trackPending = usePendingSet<string>();
+const removeTrackPending = usePendingSet<string>();
+const playlistPending = usePendingSet<string>();
+const batchFavoriteBusy = ref(false);
+const addPlaylistBusy = ref('');
+const playlistVisibilityBusy = ref(false);
 
 const current = ref<MusicTrack | null>(null);
 const queue = ref<MusicTrack[]>([]);
 const audio = ref<HTMLAudioElement>();
 const playing = ref(false);
+/** 正在缓冲：已经发出播放指令，但浏览器还没攒够可以出声的数据 */
+const buffering = ref(false);
 const currentTime = ref(0);
 const duration = ref(0);
 const volume = useStorage(clientStorageKey('volume'), 0.8, sessionStorage);
@@ -1506,19 +1516,10 @@ async function setCurrent(track: MusicTrack, autoplay: boolean, sync = true): Pr
   lastTrackId.value = track.id;
   currentTime.value = 0;
   duration.value = track.duration;
-
-  try {
-    const detail = await musicApi.get(track.id);
-    if (seq !== currentSeq) return;
-    current.value = detail;
-    setLyrics(detail);
-  } catch {
-    if (seq !== currentSeq) return;
-    setLyrics(null);
-  }
-
   updateMediaSession();
 
+  // 先出声再补详情：音频只依赖 streamUrl，换歌后浏览器会立刻按 Range 请求音频。
+  // 详情接口（歌词等）放在后面，不再挡在“点击 → 出声”的关键路径上。
   if (autoplay) {
     await nextTick();
     if (seq !== currentSeq) return;
@@ -1526,6 +1527,16 @@ async function setCurrent(track: MusicTrack, autoplay: boolean, sync = true): Pr
   }
 
   if (sync) schedulePushState(120);
+
+  try {
+    const detail = await musicApi.get(track.id);
+    if (seq !== currentSeq) return;
+    current.value = { ...current.value, ...detail };
+    setLyrics(detail);
+  } catch {
+    if (seq !== currentSeq) return;
+    setLyrics(null);
+  }
 }
 
 async function playTrack(track: MusicTrack): Promise<void> {
@@ -1595,6 +1606,7 @@ function step(offset: number): void {
 }
 
 function onEnded(): void {
+  buffering.value = false;
   if (repeat.value === 'one') {
     if (audio.value) {
       audio.value.currentTime = 0;
@@ -1695,8 +1707,23 @@ function onPlay(): void {
   if (isActiveDevice.value && !suppressPush) schedulePushState(80);
 }
 
+/** 缓冲中：网络还没把要播的那一段送过来，按钮上转圈提示，避免看起来像卡死 */
+function onAudioWaiting(): void {
+  buffering.value = true;
+}
+
+function onAudioCanPlay(): void {
+  buffering.value = false;
+}
+
+function onAudioPlaying(): void {
+  buffering.value = false;
+  playing.value = true;
+}
+
 function onPause(): void {
   playing.value = false;
+  buffering.value = false;
   syncMediaSessionState();
   syncMediaSessionPosition();
   if (suppressPush) {
@@ -1920,6 +1947,8 @@ function applyTrackPatch(ids: string[], patch: Partial<MusicTrack>): void {
 }
 
 async function toggleFavorite(track: MusicTrack): Promise<void> {
+  if (!trackPending.start(track.id)) return;
+
   try {
     const updated = await musicApi.setFavorite(track.id, !track.favorite);
     applyTrack(updated, false);
@@ -1929,6 +1958,8 @@ async function toggleFavorite(track: MusicTrack): Promise<void> {
     void loadCounts();
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    trackPending.finish(track.id);
   }
 }
 
@@ -2229,8 +2260,9 @@ function addTracksToQueue(ids: string[]): void {
 
 async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
   const ids = addTrackIds.value;
-  if (ids.length === 0) return;
+  if (ids.length === 0 || addPlaylistBusy.value) return;
 
+  addPlaylistBusy.value = playlist.id;
   try {
     let added = 0;
     let skipped = 0;
@@ -2255,12 +2287,14 @@ async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
     clearTrackSelection();
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    addPlaylistBusy.value = '';
   }
 }
 
 async function removeFromCurrentPlaylist(track: MusicTrack): Promise<void> {
   const playlistId = currentPlaylistId.value;
-  if (!playlistId) return;
+  if (!playlistId || !removeTrackPending.start(track.id)) return;
 
   try {
     await musicApi.removeFromPlaylist(playlistId, track.id);
@@ -2269,6 +2303,8 @@ async function removeFromCurrentPlaylist(track: MusicTrack): Promise<void> {
     message.success('已从歌单移除');
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    removeTrackPending.finish(track.id);
   }
 }
 
@@ -2314,7 +2350,9 @@ async function batchSetVisibility(value: string | number): Promise<void> {
 
 async function batchSetFavorite(favorite: boolean): Promise<void> {
   const ids = [...selectedTrackIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchFavoriteBusy.value) return;
+
+  batchFavoriteBusy.value = true;
   try {
     const result = await musicApi.setTracksFavorite(ids, favorite);
     applyTrackPatch(ids, { favorite });
@@ -2327,6 +2365,8 @@ async function batchSetFavorite(favorite: boolean): Promise<void> {
     message.success(favorite ? `已收藏 ${result.updated} 首` : `已取消收藏 ${result.updated} 首`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    batchFavoriteBusy.value = false;
   }
 }
 
@@ -2506,6 +2546,9 @@ function applyPlaylistUpdate(updated: MusicPlaylist): void {
 }
 
 async function togglePublicPlaylistFavorite(playlist: MusicPlaylist): Promise<void> {
+  const key = `${playlist.id}:favorite`;
+  if (!playlistPending.start(key)) return;
+
   try {
     const updated = await musicApi.favoritePlaylist(playlist.id, !playlist.favorite);
     applyPlaylistUpdate(updated);
@@ -2513,10 +2556,15 @@ async function togglePublicPlaylistFavorite(playlist: MusicPlaylist): Promise<vo
     message.success(updated.favorite ? '已收藏歌单' : '已取消收藏');
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    playlistPending.finish(key);
   }
 }
 
 async function copyPublicPlaylist(playlist: MusicPlaylist): Promise<void> {
+  const key = `${playlist.id}:copy`;
+  if (!playlistPending.start(key)) return;
+
   try {
     const created = await musicApi.copyPlaylist(playlist.id);
     playlists.value = await musicApi.playlists();
@@ -2524,6 +2572,8 @@ async function copyPublicPlaylist(playlist: MusicPlaylist): Promise<void> {
     await selectView(`playlist:${created.id}`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    playlistPending.finish(key);
   }
 }
 
@@ -2533,7 +2583,9 @@ async function openPublicPlaylist(playlist: MusicPlaylist): Promise<void> {
 
 async function toggleCurrentPlaylistVisibility(): Promise<void> {
   const playlist = currentPlaylist.value;
-  if (!playlist) return;
+  if (!playlist || playlistVisibilityBusy.value) return;
+
+  playlistVisibilityBusy.value = true;
   try {
     const updated = await musicApi.updatePlaylist(playlist.id, {
       visibility: playlist.visibility === 'public' ? 'private' : 'public',
@@ -2543,6 +2595,8 @@ async function toggleCurrentPlaylistVisibility(): Promise<void> {
     message.success(updated.visibility === 'public' ? '歌单已公开' : '歌单已设为私密');
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    playlistVisibilityBusy.value = false;
   }
 }
 
@@ -2887,6 +2941,8 @@ function onFileChange(event: Event): void {
                 :type="playlist.favorite ? 'primary' : 'default'"
                 :title="playlist.favorite ? '取消收藏' : '收藏歌单'"
                 aria-label="切换收藏"
+                :loading="playlistPending.isPending(`${playlist.id}:favorite`)"
+                :disabled="playlistPending.isPending(`${playlist.id}:favorite`)"
                 @click.stop="togglePublicPlaylistFavorite(playlist)"
               >
                 <IconHeart />
@@ -2896,6 +2952,8 @@ function onFileChange(event: Event): void {
                 text
                 size="tiny"
                 class="playlist-copy"
+                :loading="playlistPending.isPending(`${playlist.id}:copy`)"
+                :disabled="playlistPending.isPending(`${playlist.id}:copy`)"
                 @click.stop="copyPublicPlaylist(playlist)"
               >
                 复制
@@ -2966,6 +3024,8 @@ function onFileChange(event: Event): void {
                 type="primary"
                 title="取消收藏"
                 aria-label="取消收藏"
+                :loading="playlistPending.isPending(`${playlist.id}:favorite`)"
+                :disabled="playlistPending.isPending(`${playlist.id}:favorite`)"
                 @click.stop="togglePublicPlaylistFavorite(playlist)"
               >
                 <IconHeart />
@@ -2975,6 +3035,8 @@ function onFileChange(event: Event): void {
                 text
                 size="tiny"
                 class="playlist-copy"
+                :loading="playlistPending.isPending(`${playlist.id}:copy`)"
+                :disabled="playlistPending.isPending(`${playlist.id}:copy`)"
                 @click.stop="copyPublicPlaylist(playlist)"
               >
                 复制
@@ -2993,6 +3055,8 @@ function onFileChange(event: Event): void {
                 class="visibility-btn"
                 :type="currentPlaylist.visibility === 'public' ? 'primary' : 'default'"
                 :title="currentPlaylist.visibility === 'public' ? '设为私密' : '设为公开'"
+                :loading="playlistVisibilityBusy"
+                :disabled="playlistVisibilityBusy"
                 @click.stop="toggleCurrentPlaylistVisibility"
               >
                 {{ currentPlaylist.visibility === 'public' ? '公开' : '私密' }}
@@ -3007,6 +3071,8 @@ function onFileChange(event: Event): void {
                 class="visibility-btn"
                 :class="{ on: publicPlaylistDetail.favorite }"
                 :type="publicPlaylistDetail.favorite ? 'primary' : 'default'"
+                :loading="playlistPending.isPending(`${publicPlaylistDetail.id}:favorite`)"
+                :disabled="playlistPending.isPending(`${publicPlaylistDetail.id}:favorite`)"
                 @click.stop="togglePublicPlaylistFavorite(publicPlaylistDetail)"
               >
                 <IconHeart />
@@ -3017,6 +3083,8 @@ function onFileChange(event: Event): void {
                 text
                 size="tiny"
                 class="visibility-btn"
+                :loading="playlistPending.isPending(`${publicPlaylistDetail.id}:copy`)"
+                :disabled="playlistPending.isPending(`${publicPlaylistDetail.id}:copy`)"
                 @click.stop="copyPublicPlaylist(publicPlaylistDetail)"
               >
                 复制到我的歌单
@@ -3047,7 +3115,12 @@ function onFileChange(event: Event): void {
             @toggle-all="toggleSelectAllTracks"
             @clear="exitTrackSelectMode"
           >
-            <NButton size="tiny" @click="batchSetFavorite(!allSelectedFavorite)">
+            <NButton
+              size="tiny"
+              :loading="batchFavoriteBusy"
+              :disabled="batchFavoriteBusy"
+              @click="batchSetFavorite(!allSelectedFavorite)"
+            >
               {{ allSelectedFavorite ? '取消收藏' : '收藏' }}
             </NButton>
             <NDropdown
@@ -3176,6 +3249,8 @@ function onFileChange(event: Event): void {
                       :type="track.favorite ? 'primary' : 'default'"
                       :title="track.favorite ? '取消收藏' : '收藏'"
                       aria-label="切换收藏"
+                      :loading="trackPending.isPending(track.id)"
+                      :disabled="trackPending.isPending(track.id)"
                       @click="toggleFavorite(track)"
                     >
                       <template #icon><IconHeart /></template>
@@ -3234,6 +3309,7 @@ function onFileChange(event: Event): void {
       <PlayerBar
         :track="current"
         :playing="displayPlaying"
+        :buffering="buffering && hasLocalPlayback"
         :current-time="currentTime"
         :duration="duration"
         :expanded="panelOpen"
@@ -3252,6 +3328,7 @@ function onFileChange(event: Event): void {
         v-if="panelOpen"
         :track="current"
         :playing="displayPlaying"
+        :buffering="buffering && hasLocalPlayback"
         :client-id="deviceId"
         :current-time="currentTime"
         :duration="duration"
@@ -3262,6 +3339,8 @@ function onFileChange(event: Event): void {
         :can-edit="current ? canEditTrack(current) : false"
         :can-delete="current ? canDeleteTrack(current) : false"
         :in-playlist="inPlaylist"
+        :favorite-busy="current ? trackPending.isPending(current.id) : false"
+        :remove-busy="current ? removeTrackPending.isPending(current.id) : false"
         :is-active-device="hasLocalPlayback"
         :remote-device="activeDeviceName"
         :remote-playing="remotePlaying"
@@ -3295,10 +3374,14 @@ function onFileChange(event: Event): void {
     <audio
       ref="audio"
       :src="current?.streamUrl || undefined"
-      preload="metadata"
+      preload="auto"
       @timeupdate="onTimeUpdate"
       @loadedmetadata="onLoadedMetadata"
       @play="onPlay"
+      @playing="onAudioPlaying"
+      @waiting="onAudioWaiting"
+      @stalled="onAudioWaiting"
+      @canplay="onAudioCanPlay"
       @pause="onPause"
       @ended="onEnded"
     />
@@ -3392,6 +3475,8 @@ function onFileChange(event: Event): void {
           v-for="playlist in playlists"
           :key="playlist.id"
           class="playlist-option"
+          :class="{ 'h-busy': addPlaylistBusy === playlist.id }"
+          :disabled="Boolean(addPlaylistBusy)"
           @click="addToPlaylist(playlist)"
         >
           <IconListMusic />

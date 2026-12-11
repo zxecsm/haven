@@ -15,9 +15,11 @@ import AppearanceControl from '@/components/AppearanceControl.vue';
 import AppUpdateDialog from '@/components/AppUpdateDialog.vue';
 import CatWalkLoader from '@/components/CatWalkLoader.vue';
 import ClickHearts from '@/components/ClickHearts.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import { installTouchDrag } from '@/composables/useTouchDrag';
 import { useSettingsStore } from '@/stores/settings';
 import { buildPalette } from '@/theme/palette';
+import { requestActivity } from '@/utils/requestActivity';
 
 const settings = useSettingsStore();
 const route = useRoute();
@@ -166,6 +168,7 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
         />
       </NDialogProvider>
     </NMessageProvider>
+    <TopProgress fixed :active="requestActivity.active" label="正在处理请求" />
   </NConfigProvider>
 </template>
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import IconChevronUp from '~icons/lucide/chevron-up';
+import IconLoaderCircle from '~icons/lucide/loader-circle';
 import IconMusic from '~icons/lucide/music';
 import IconPause from '~icons/lucide/pause';
 import IconPlay from '~icons/lucide/play';
@@ -13,6 +14,7 @@ import { musicCoverThumb } from '@/utils/musicCover';
 const props = defineProps<{
   track: MusicTrack | null;
   playing: boolean;
+  buffering: boolean;
   currentTime: number;
   duration: number;
   expanded: boolean;
@@ -42,6 +44,12 @@ const subtitle = computed(() => {
     return `同步自 ${props.remoteDevice || '其他设备'} · ${props.remotePlaying ? '正在播放' : '已暂停'}`;
   }
   return [props.track.artist, props.track.album].filter(Boolean).join(' · ') || '未知歌手';
+});
+
+const toggleTitle = computed(() => {
+  if (!props.isActiveDevice) return '在此设备播放';
+  if (props.buffering) return '缓冲中…';
+  return props.playing ? '暂停' : '播放';
 });
 </script>
 
@@ -78,10 +86,11 @@ const subtitle = computed(() => {
       <button
         class="bar-btn"
         :disabled="!track"
-        :title="!isActiveDevice ? '在此设备播放' : playing ? '暂停' : '播放'"
+        :title="toggleTitle"
         @click.stop="emit('toggle')"
       >
-        <IconPause v-if="playing" />
+        <IconLoaderCircle v-if="buffering && isActiveDevice" class="spin" />
+        <IconPause v-else-if="playing" />
         <IconPlay v-else />
       </button>
       <button class="bar-btn" :disabled="!track" title="下一首" @click.stop="emit('next')">
@@ -214,6 +223,16 @@ const subtitle = computed(() => {
 .bar-btn:disabled {
   cursor: not-allowed;
   opacity: 0.35;
+}
+
+.spin {
+  animation: bar-spin 0.9s linear infinite;
+}
+
+@keyframes bar-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .chevron svg {

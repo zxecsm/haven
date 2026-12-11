@@ -367,6 +367,8 @@ onMounted(() => void load());
         class="refresh h-icon-btn"
         title="刷新"
         aria-label="刷新"
+        :loading="loading"
+        :disabled="loading"
         @click="load"
       >
         <template #icon><IconRefresh /></template>

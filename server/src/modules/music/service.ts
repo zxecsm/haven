@@ -281,13 +281,14 @@ function publishFavorite(userId: string, ids: string[], favorite: boolean): void
   publishToUser(userId, 'music', { type: 'favorite', ids, favorite });
 }
 
+/** 队列上限跟随「播放队列」设置，读写两端保持一致，避免只同步前 500 首 */
 function parseQueue(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
     return [...new Set(parsed.filter((value): value is string => typeof value === 'string'))].slice(
       0,
-      500,
+      MUSIC_LIMITS.queue,
     );
   } catch {
     return [];
@@ -647,7 +648,7 @@ export const musicService = {
               const track = musicRepo.findTrackForViewer(userId, id);
               return track ? canViewTrack(track, userId) : false;
             })
-            .slice(0, 500),
+            .slice(0, MUSIC_LIMITS.queue),
         };
       }
     }

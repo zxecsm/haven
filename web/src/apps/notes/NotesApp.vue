@@ -95,6 +95,11 @@ const savedAt = ref<number | null>(null);
 const baseUpdatedAt = ref<number | null>(null);
 const draftSaving = ref(false);
 const draftSavedAt = ref<number | null>(null);
+const creating = ref(false);
+/** 正在打开的笔记 id，用于顶部进度条和避免重复点击 */
+const openingNoteId = ref('');
+const restoreBusyId = ref('');
+let openNoteSeq = 0;
 const editorRef = ref<{ focus: () => void } | null>(null);
 
 const searchQuery = ref('');
@@ -355,13 +360,20 @@ async function openNote(id: string): Promise<void> {
     return;
   }
 
-  await flushDraft();
-
-  // 树里还没加载到这篇笔记时，先展开它的祖先路径
-  await revealNote(id);
+  const seq = ++openNoteSeq;
+  openingNoteId.value = id;
 
   try {
+    await flushDraft();
+    if (seq !== openNoteSeq) return;
+
+    // 树里还没加载到这篇笔记时，先展开它的祖先路径
+    await revealNote(id);
+    if (seq !== openNoteSeq) return;
+
     const note = await notesApi.get(id);
+    if (seq !== openNoteSeq) return;
+
     current.value = note;
     selectedId.value = note.id;
     selectedFolderId.value = note.notebookId;
@@ -380,7 +392,9 @@ async function openNote(id: string): Promise<void> {
 
     if (compact.value) sidebarOpen.value = false;
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === openNoteSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === openNoteSeq) openingNoteId.value = '';
   }
 }
 
@@ -398,9 +412,11 @@ function defaultContext(): { notebookId: string | null; parentNoteId: string | n
 async function createNote(
   context: { notebookId: string | null; parentNoteId: string | null } = defaultContext(),
 ): Promise<void> {
-  await flushDraft();
+  if (creating.value) return;
 
+  creating.value = true;
   try {
+    await flushDraft();
     const note = await notesApi.create({
       title: '无标题笔记',
       content: '',
@@ -417,6 +433,8 @@ async function createNote(
     editorRef.value?.focus();
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    creating.value = false;
   }
 }
 
@@ -1759,6 +1777,9 @@ function purgeTrashSelected(): void {
 }
 
 async function restoreTrashItem(item: NoteTrashItem): Promise<void> {
+  if (restoreBusyId.value) return;
+
+  restoreBusyId.value = item.id;
   try {
     if (item.kind === 'folder') await notesApi.restoreFolders([item.id]);
     else await notesApi.restore(item.id);
@@ -1767,6 +1788,8 @@ async function restoreTrashItem(item: NoteTrashItem): Promise<void> {
     await reloadTreePreservingScroll();
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    restoreBusyId.value = '';
   }
 }
 
@@ -2123,6 +2146,8 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         class="new-btn"
         title="新建笔记"
         aria-label="新建笔记"
+        :loading="creating"
+        :disabled="creating"
         @click="createNote()"
       >
         <template #icon><IconPlus /></template>
@@ -2282,6 +2307,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       </aside>
 
       <main class="workspace">
+        <TopProgress :active="Boolean(openingNoteId)" label="正在打开笔记" />
         <template v-if="current">
           <div class="doc-head">
             <input
@@ -2299,6 +2325,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
                 type="primary"
                 title="保存 (Ctrl+S)"
                 aria-label="保存"
+                :loading="saving"
                 :disabled="!dirty || saving"
                 @click="save()"
               >
@@ -2353,7 +2380,9 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 
         <div v-else class="placeholder">
           <CatEmpty text="还没有选择笔记" hint="从左侧选一篇，或新建一篇；猫在稿纸上等你">
-            <NButton size="small" @click="createNote()">新建笔记</NButton>
+            <NButton size="small" :loading="creating" :disabled="creating" @click="createNote()">
+              新建笔记
+            </NButton>
           </CatEmpty>
         </div>
       </main>
@@ -2458,8 +2487,21 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
               </span>
             </div>
             <div class="trash-row-actions" @click.stop>
-              <NButton size="tiny" @click="restoreTrashItem(item)">恢复</NButton>
-              <NButton size="tiny" type="error" ghost @click="purgeTrashItem(item)">
+              <NButton
+                size="tiny"
+                :loading="restoreBusyId === item.id"
+                :disabled="Boolean(restoreBusyId)"
+                @click="restoreTrashItem(item)"
+              >
+                恢复
+              </NButton>
+              <NButton
+                size="tiny"
+                type="error"
+                ghost
+                :disabled="Boolean(restoreBusyId)"
+                @click="purgeTrashItem(item)"
+              >
                 彻底删除
               </NButton>
             </div>
@@ -3012,6 +3054,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 
 /* ------------------------------ 工作区 ------------------------------ */
 .workspace {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

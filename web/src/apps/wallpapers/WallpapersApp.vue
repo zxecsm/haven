@@ -128,6 +128,10 @@ const historyRemoveWallpaper = ref(false);
 const historyRemoving = ref(false);
 
 const historyFavoriteBusy = ref<Set<string>>(new Set());
+/** 正在应用 / 随机应用中的壁纸 id，避免重复点击 */
+const applyingId = ref('');
+const batchFavoriteBusy = ref(false);
+const randomBusy = ref(false);
 
 /** 收藏 / 取消收藏历史记录里的壁纸，并把最新状态同步回本地历史快照 */
 async function toggleHistoryFavorite(entry: WallpaperHistoryEntry): Promise<void> {
@@ -615,12 +619,16 @@ function onFileChange(event: Event): void {
 }
 
 async function applyWallpaper(item: Wallpaper): Promise<void> {
-  if (!userId.value) return;
+  if (!userId.value || applyingId.value) return;
+
+  applyingId.value = item.id;
   try {
     await wallpaperStore.apply(userId.value, item);
     message.success('已应用壁纸');
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    applyingId.value = '';
   }
 }
 
@@ -665,6 +673,9 @@ async function toggleFavorite(item: Wallpaper): Promise<void> {
 }
 
 async function random(): Promise<void> {
+  if (randomBusy.value) return;
+
+  randomBusy.value = true;
   try {
     const item = await wallpapersApi.random(type.value);
     if (!item) {
@@ -674,6 +685,8 @@ async function random(): Promise<void> {
     await applyWallpaper(item);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    randomBusy.value = false;
   }
 }
 
@@ -718,7 +731,9 @@ async function batchVisibility(value: string | number): Promise<void> {
 
 async function batchFavorite(favorite: boolean): Promise<void> {
   const ids = [...selectedIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchFavoriteBusy.value) return;
+
+  batchFavoriteBusy.value = true;
   try {
     const result = await wallpapersApi.batchFavorite(ids, favorite);
     message.success(
@@ -731,6 +746,8 @@ async function batchFavorite(favorite: boolean): Promise<void> {
     await load();
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    batchFavoriteBusy.value = false;
   }
 }
 
@@ -840,6 +857,8 @@ function onCoverLoad(id: string): void {
           class="tool h-icon-btn"
           title="随机应用一张"
           aria-label="随机应用一张"
+          :loading="randomBusy"
+          :disabled="randomBusy"
           @click="random"
         >
           <template #icon><IconRefresh /></template>
@@ -912,7 +931,14 @@ function onCoverLoad(id: string): void {
             </span>
           </div>
           <span v-if="appliedId === entry.wallpaper.id" class="history-current">当前</span>
-          <NButton size="tiny" @click="apply(entry.wallpaper)">使用</NButton>
+          <NButton
+            size="tiny"
+            :loading="applyingId === entry.wallpaper.id"
+            :disabled="Boolean(applyingId)"
+            @click="apply(entry.wallpaper)"
+          >
+            使用
+          </NButton>
           <NButton
             quaternary
             size="tiny"
@@ -948,7 +974,12 @@ function onCoverLoad(id: string): void {
       @toggle-all="toggleSelectAll"
       @clear="exitSelectMode"
     >
-      <NButton size="tiny" @click="batchFavorite(!allSelectedFavorite)">
+      <NButton
+        size="tiny"
+        :loading="batchFavoriteBusy"
+        :disabled="batchFavoriteBusy"
+        @click="batchFavorite(!allSelectedFavorite)"
+      >
         {{ allSelectedFavorite ? '取消收藏' : '收藏' }}
       </NButton>
       <NDropdown
@@ -1024,6 +1055,8 @@ function onCoverLoad(id: string): void {
               :class="{ 'is-active': appliedId === item.id }"
               title="应用壁纸"
               aria-label="应用壁纸"
+              :loading="applyingId === item.id"
+              :disabled="Boolean(applyingId)"
               @click="apply(item)"
             >
               <template #icon>

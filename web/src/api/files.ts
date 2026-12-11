@@ -165,7 +165,7 @@ export const filesApi = {
   },
 
   recordHistory(path: string): Promise<{ ok: boolean }> {
-    return post<{ ok: boolean }>('/files/history', { path });
+    return post<{ ok: boolean }>('/files/history', { path }, { silent: true });
   },
 
   clearHistory(): Promise<void> {
@@ -179,14 +179,18 @@ export const filesApi = {
   },
 
   saveDraft(path: string, content: string): Promise<{ savedAt: number }> {
-    return rawClient<{ savedAt: number }>('/files/draft', {
-      method: 'PUT',
-      body: { path, content },
-    });
+    return rawClient<{ savedAt: number }>(
+      '/files/draft',
+      {
+        method: 'PUT',
+        body: { path, content },
+      },
+      { silent: true },
+    );
   },
 
   removeDraft(path: string): Promise<void> {
-    return rawClient<void>('/files/draft', { method: 'DELETE', query: { path } });
+    return rawClient<void>('/files/draft', { method: 'DELETE', query: { path } }, { silent: true });
   },
 
   revisions(path: string): Promise<FileRevision[]> {

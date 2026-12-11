@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isUlid, ulid, ulidTime } from '../src/utils/id.js';
+import { isUlid, randomToken, timedToken, tokenStamp, ulid, ulidTime } from '../src/utils/id.js';
 
 const BASE = 1_700_000_000_000;
 
@@ -54,5 +54,32 @@ describe('isUlid 校验', () => {
 
   it('非法 ID 无法还原时间', () => {
     expect(ulidTime('not-a-ulid')).toBeNull();
+  });
+});
+
+describe('带时间戳的 Token', () => {
+  it('时间戳是 10 位 Crockford Base32，且随时间递增', () => {
+    const early = tokenStamp(BASE);
+    const late = tokenStamp(BASE + 1);
+    expect(early).toHaveLength(10);
+    expect(early).toMatch(/^[0-9A-HJKMNP-TV-Z]{10}$/);
+    expect(late > early).toBe(true);
+  });
+
+  it('timedToken 生成「前缀 + 时间戳 + 随机串」', () => {
+    const { token, hint } = timedToken('hapi', 24);
+    expect(token).toMatch(/^hapi_[0-9A-HJKMNP-TV-Z]{10}_[A-Za-z0-9_-]{32}$/);
+    expect(hint).toMatch(/^hapi_[A-Za-z0-9_-]{6}$/);
+    // 展示用前缀 = 前缀 + 随机段开头，不含 10 位时间戳
+    const bodyStart = 'hapi_'.length + 10 + 1;
+    expect(token.slice(bodyStart, bodyStart + 6)).toBe(hint.slice('hapi_'.length));
+  });
+
+  it('同一毫秒内随机段仍然不同', () => {
+    expect(timedToken('hapi', 24).token).not.toBe(timedToken('hapi', 24).token);
+  });
+
+  it('randomToken 同样带时间戳前缀', () => {
+    expect(randomToken(24)).toMatch(/^[0-9A-HJKMNP-TV-Z]{10}_[A-Za-z0-9_-]{32}$/);
   });
 });

@@ -1,6 +1,7 @@
-import { ofetch } from 'ofetch';
+import { ofetch, type FetchOptions, type ResponseType } from 'ofetch';
 
 import type { ProblemDetails } from '@/types/api';
+import { beginRequest } from '@/utils/requestActivity';
 
 /**
  * 统一错误类型。
@@ -35,25 +36,79 @@ const client = ofetch.create({
 
 type Query = Record<string, string | number | boolean | undefined | null>;
 
+export interface TrackOptions {
+  /** 后台写入（草稿自动保存、已读回执、播放进度等）不点亮全局进度条 */
+  silent?: boolean;
+}
+
+/**
+ * 写请求统一登记到全局活动指示器。
+ *
+ * 只在用户刚操作过（点击 / 按键）时显示顶部进度条，后台自动保存和轮询不会闪。
+ */
+function trackedRequest<T>(request: () => Promise<T>, options: TrackOptions = {}): Promise<T> {
+  if (options.silent) return request();
+
+  const finish = beginRequest();
+  let task: Promise<T>;
+
+  try {
+    task = request();
+  } catch (error) {
+    finish();
+    throw error;
+  }
+
+  return task.finally(finish);
+}
+
 /** GET：成功响应就是业务数据本身，没有信封 */
 export function get<T>(path: string, query?: Query): Promise<T> {
   return client<T>(path, { method: 'GET', query });
 }
 
-export function post<T>(path: string, body?: Record<string, unknown>): Promise<T> {
-  return client<T>(path, { method: 'POST', body });
+export function post<T>(
+  path: string,
+  body?: Record<string, unknown>,
+  options?: TrackOptions,
+): Promise<T> {
+  return trackedRequest(() => client<T>(path, { method: 'POST', body }), options);
 }
 
-export function patch<T>(path: string, body?: Record<string, unknown>): Promise<T> {
-  return client<T>(path, { method: 'PATCH', body });
+export function patch<T>(
+  path: string,
+  body?: Record<string, unknown>,
+  options?: TrackOptions,
+): Promise<T> {
+  return trackedRequest(() => client<T>(path, { method: 'PATCH', body }), options);
 }
 
-export function put<T>(path: string, body?: Record<string, unknown>): Promise<T> {
-  return client<T>(path, { method: 'PUT', body });
+export function put<T>(
+  path: string,
+  body?: Record<string, unknown>,
+  options?: TrackOptions,
+): Promise<T> {
+  return trackedRequest(() => client<T>(path, { method: 'PUT', body }), options);
 }
 
-export async function del<T = void>(path: string, body?: Record<string, unknown>): Promise<T> {
-  return client<T>(path, { method: 'DELETE', body });
+export async function del<T = void>(
+  path: string,
+  body?: Record<string, unknown>,
+  options?: TrackOptions,
+): Promise<T> {
+  return trackedRequest(() => client<T>(path, { method: 'DELETE', body }), options);
 }
 
-export { client as rawClient };
+/**
+ * 需要自定义 method / query 的调用（上传、草稿、批量删除等）。
+ * 这里也统一跟踪，保证绕过 post/patch/del 的写请求同样有反馈。
+ */
+export function rawClient<T, R extends ResponseType = 'json'>(
+  path: string,
+  options: FetchOptions<R> = {},
+  track: TrackOptions = {},
+): Promise<T> {
+  const method = String(options.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return client<T, R>(path, options) as Promise<T>;
+  return trackedRequest(() => client<T, R>(path, options) as Promise<T>, track);
+}

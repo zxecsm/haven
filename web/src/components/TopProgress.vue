@@ -1,11 +1,26 @@
 <script setup lang="ts">
-defineProps<{
-  active: boolean;
-}>();
+withDefaults(
+  defineProps<{
+    active: boolean;
+    /** 固定到视口顶部（桌面端会自动让出任务栏），用于全局请求提示 */
+    fixed?: boolean;
+    label?: string;
+  }>(),
+  {
+    fixed: false,
+    label: '加载中',
+  },
+);
 </script>
 
 <template>
-  <div v-if="active" class="top-progress" role="progressbar" aria-label="加载中">
+  <div
+    v-if="active"
+    class="top-progress"
+    :class="{ 'is-fixed': fixed }"
+    role="progressbar"
+    :aria-label="label"
+  >
     <span class="top-progress-bar" />
   </div>
 </template>
@@ -21,6 +36,20 @@ defineProps<{
   overflow: hidden;
   pointer-events: none;
   background: color-mix(in oklab, var(--h-primary) 12%, transparent);
+}
+
+/* 全局写请求提示：桌面端贴在任务栏下沿，其余页面贴在视口顶部 */
+.top-progress.is-fixed {
+  position: fixed;
+  z-index: 8990;
+}
+
+body:not(.has-desktop-taskbar) .top-progress.is-fixed {
+  top: 0;
+}
+
+body.has-desktop-taskbar .top-progress.is-fixed {
+  top: var(--h-taskbar);
 }
 
 .top-progress-bar {

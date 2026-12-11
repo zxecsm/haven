@@ -25,6 +25,17 @@ function charAt(index: number): string {
   return ALPHABET[index] ?? '0';
 }
 
+/** 把整数定长编码成 Crockford Base32（高位在左，不足补 0） */
+function encodeBase32(value: bigint, chars: number): string {
+  const out = new Array<string>(chars);
+  let rest = value;
+  for (let i = chars - 1; i >= 0; i -= 1) {
+    out[i] = charAt(Number(rest & 31n));
+    rest >>= 5n;
+  }
+  return out.join('');
+}
+
 function random80(): bigint {
   return BigInt(`0x${randomBytes(10).toString('hex')}`);
 }
@@ -53,21 +64,7 @@ export function ulid(now = Date.now()): string {
     lastRandom = random80();
   }
 
-  const chars = new Array<string>(TIME_CHARS + RANDOM_CHARS);
-
-  let timePart = BigInt(time);
-  for (let i = TIME_CHARS - 1; i >= 0; i -= 1) {
-    chars[i] = charAt(Number(timePart & 31n));
-    timePart >>= 5n;
-  }
-
-  let randomPart = lastRandom;
-  for (let i = TIME_CHARS + RANDOM_CHARS - 1; i >= TIME_CHARS; i -= 1) {
-    chars[i] = charAt(Number(randomPart & 31n));
-    randomPart >>= 5n;
-  }
-
-  return chars.join('');
+  return encodeBase32(BigInt(time), TIME_CHARS) + encodeBase32(lastRandom, RANDOM_CHARS);
 }
 
 /**
@@ -80,9 +77,36 @@ export function isUlid(value: string): boolean {
   return /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(value);
 }
 
-/** 随机 URL-safe token，用于外部收信接口等不可猜测的凭据 */
+/** 10 位 Crockford Base32 毫秒时间戳，格式与 ULID 的时间部分一致 */
+export function tokenStamp(now = Date.now()): string {
+  return encodeBase32(BigInt(now), TIME_CHARS);
+}
+
+export interface TimedToken {
+  /** 完整 Token：`<前缀>_<时间戳>_<随机串>`，没有前缀时是 `<时间戳>_<随机串>` */
+  token: string;
+  /** 展示用短标识：`<前缀>_<随机串前 6 位>`，刻意不含时间戳 */
+  hint: string;
+}
+
+/**
+ * 生成带时间戳前缀的随机 Token / Key。
+ *
+ * 时间戳负责「能排序、能看出生成时间」，唯一性仍然只靠随机段：
+ * 随机段位数不变，所以加了时间戳既不会更不容易重复，也不会更安全。
+ */
+export function timedToken(prefix = '', bytes = 24): TimedToken {
+  const body = randomBytes(bytes).toString('base64url').toUpperCase();
+  const head = prefix ? `${prefix}_` : '';
+  return {
+    token: `${head}${tokenStamp()}_${body}`,
+    hint: `${head}${body.slice(0, 6)}`,
+  };
+}
+
+/** 随机 URL-safe token（带时间戳前缀），用于外部收信接口等不可猜测的凭据 */
 export function randomToken(bytes = 24): string {
-  return randomBytes(bytes).toString('base64url').toUpperCase();
+  return timedToken('', bytes).token;
 }
 
 /**

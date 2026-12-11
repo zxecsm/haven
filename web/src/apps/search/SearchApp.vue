@@ -1260,8 +1260,19 @@ h1 {
 }
 
 .hero-search {
+  /* 图标尺寸与四周留白成对出现：40px 框高 - 上下边框 2px - 2 × 5px 留白 = 28px */
+  --engine-chip-size: 1.75rem;
+  --engine-chip-inset: 0.3125rem;
+
   flex: 1;
   min-width: 0;
+}
+
+/* 搜索引擎图标紧贴左侧一点点，且和上、下、右（图标与输入文字的间距）用同一份留白 */
+.hero-search.h-search :deep(.h-search__shell) {
+  gap: var(--engine-chip-inset);
+  padding-right: var(--engine-chip-inset);
+  padding-left: var(--engine-chip-inset);
 }
 
 .engine-badge {
@@ -1760,9 +1771,9 @@ h1 {
 
 .engine-select-btn .engine-select-icon,
 .engine-select-btn .engine-badge {
-  width: 2rem;
-  height: 2rem;
-  border-radius: 0.5rem;
+  width: var(--engine-chip-size);
+  height: var(--engine-chip-size);
+  border-radius: 0.4375rem;
 }
 
 .engine-select-btn .engine-badge {

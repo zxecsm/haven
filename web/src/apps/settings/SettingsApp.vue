@@ -301,7 +301,6 @@ const DEFAULT_LIMITS: LimitsConfig = {
     tracks: 10_000,
     playlists: 500,
     playlistTracks: 2_000,
-    queue: 2_000,
     favorites: 2_000,
     favoritePlaylists: 2_000,
   },
@@ -1883,16 +1882,9 @@ function showAvatar(url: string | null | undefined): boolean {
                   :max="100000"
               /></label>
               <label class="field"
-                ><span>单歌单歌曲</span
+                ><span>单歌单歌曲 / 播放队列</span
                 ><NInputNumber
                   v-model:value="configForm.limits.music.playlistTracks"
-                  :min="1"
-                  :max="100000"
-              /></label>
-              <label class="field"
-                ><span>播放队列</span
-                ><NInputNumber
-                  v-model:value="configForm.limits.music.queue"
                   :min="1"
                   :max="100000"
               /></label>

@@ -32,6 +32,7 @@ type LyricAlign = 'left' | 'center' | 'right';
 const props = defineProps<{
   track: MusicTrack | null;
   playing: boolean;
+  buffering: boolean;
   clientId: string;
   currentTime: number;
   duration: number;
@@ -42,6 +43,8 @@ const props = defineProps<{
   canEdit: boolean;
   canDelete: boolean;
   inPlaylist: boolean;
+  favoriteBusy: boolean;
+  removeBusy: boolean;
   isActiveDevice: boolean;
   remoteDevice: string;
   remotePlaying: boolean;
@@ -165,7 +168,13 @@ function coverStyle(): Record<string, string> {
           </div>
 
           <div class="track-tools">
-            <button class="tool" :class="{ on: track.favorite }" @click="emit('favorite')">
+            <button
+              class="tool"
+              :class="{ on: track.favorite, 'h-busy': favoriteBusy }"
+              :aria-busy="favoriteBusy"
+              :disabled="favoriteBusy"
+              @click="emit('favorite')"
+            >
               <IconHeart />
               <span>{{ track.favorite ? '已收藏' : '收藏' }}</span>
             </button>
@@ -177,7 +186,14 @@ function coverStyle(): Record<string, string> {
               <IconPencil />
               <span>编辑</span>
             </button>
-            <button v-if="inPlaylist" class="tool" @click="emit('removeFromPlaylist')">
+            <button
+              v-if="inPlaylist"
+              class="tool"
+              :class="{ 'h-busy': removeBusy }"
+              :aria-busy="removeBusy"
+              :disabled="removeBusy"
+              @click="emit('removeFromPlaylist')"
+            >
               <IconListMinus />
               <span>移出歌单</span>
             </button>
@@ -288,6 +304,7 @@ function coverStyle(): Record<string, string> {
           <span class="footer-spacer" />
           <PlayerControls
             :playing="playing"
+            :buffering="buffering"
             :can-play="true"
             @toggle="emit('toggle')"
             @previous="emit('previous')"
@@ -794,6 +811,8 @@ function coverStyle(): Record<string, string> {
   .big-cover {
     grid-area: cover;
     width: 4rem;
+    /* 图标按 1.2em 渲染：封面缩到 4rem 后要一起收小，否则音符会比方块还大、被裁成撑满的样子 */
+    font-size: 2rem;
     border-radius: 0.5rem;
   }
 

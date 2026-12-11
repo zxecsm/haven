@@ -20,6 +20,13 @@ musicRoutes.use(requireAuth);
 
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
 const visibility = z.enum(['public', 'private']);
+/** 播放队列长度与单歌单一致（默认 2000 首）：从歌单播放时不会丢歌 */
+const queueIds = z
+  .array(idString)
+  .max(100_000)
+  .refine((ids) => ids.length <= getConfig().limits.music.playlistTracks, {
+    message: '播放队列数量超出上限',
+  });
 
 musicRoutes.get('/tracks', (req, res) => {
   const query = z
@@ -125,7 +132,14 @@ musicRoutes.get('/stream/:id', async (req, res) => {
   const file = musicService.audio(req.user!.id, id);
   const ext = file.filename.split('.').pop() ?? 'mp3';
   res.type(file.mime ?? (ext === 'mp3' ? 'mpeg' : ext));
-  res.sendFile(file.path, { dotfiles: 'allow' });
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // 声明支持 Range：浏览器会分段请求，边下边播，拖动进度条时只取缺失的片段。
+  // sendFile 已经会按 Range 返回 206，这里显式声明避免被反代/中间层剥掉。
+  res.setHeader('Accept-Ranges', 'bytes');
+  // 音频在文件库里按内容哈希寻址，同一 URL 的内容永远不会变：
+  // 允许浏览器长期缓存已下载的片段，重播、回拖都直接命中本地缓存，不用整首重新下载。
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.sendFile(file.path, { dotfiles: 'allow', acceptRanges: true });
 });
 
 musicRoutes.get('/cover/:id', async (req, res) => {
@@ -167,7 +181,7 @@ const remoteCommand = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('playTrack'),
     trackId: idString,
-    queue: z.array(idString).max(2000).optional(),
+    queue: queueIds.optional(),
   }),
   z.object({ type: z.literal('seek'), position: z.number().min(0).max(86_400) }),
   z.object({ type: z.literal('volume'), volume: z.number().min(0).max(1) }),
@@ -196,7 +210,7 @@ musicRoutes.put('/playback', (req, res) => {
   const input = z
     .object({
       trackId: idString.nullable().optional(),
-      queue: z.array(idString).max(2000).optional(),
+      queue: queueIds.optional(),
       position: z.number().min(0).max(86_400).optional(),
       playing: z.boolean().optional(),
       repeat: z.enum(['off', 'all', 'one']).optional(),

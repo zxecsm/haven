@@ -221,14 +221,18 @@ export const notesApi = {
     noteId: string,
     input: { title: string; content: string; tags: string[] },
   ): Promise<{ savedAt: number }> {
-    return rawClient<{ savedAt: number }>(`/notes/${noteId}/draft`, {
-      method: 'PUT',
-      body: input,
-    });
+    return rawClient<{ savedAt: number }>(
+      `/notes/${noteId}/draft`,
+      {
+        method: 'PUT',
+        body: input,
+      },
+      { silent: true },
+    );
   },
 
   removeDraft(noteId: string): Promise<void> {
-    return rawClient<void>(`/notes/${noteId}/draft`, { method: 'DELETE' });
+    return rawClient<void>(`/notes/${noteId}/draft`, { method: 'DELETE' }, { silent: true });
   },
 
   notebooks(): Promise<Notebook[]> {

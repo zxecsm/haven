@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import IconLoaderCircle from '~icons/lucide/loader-circle';
 import IconPause from '~icons/lucide/pause';
 import IconPlay from '~icons/lucide/play';
 import IconSkipBack from '~icons/lucide/skip-back';
@@ -6,6 +7,8 @@ import IconSkipForward from '~icons/lucide/skip-forward';
 
 defineProps<{
   playing: boolean;
+  /** 缓冲中：网络还没攒够可播放的数据 */
+  buffering?: boolean;
   canPlay: boolean;
 }>();
 
@@ -21,8 +24,14 @@ const emit = defineEmits<{
     <button class="ctrl" title="上一首" @click="emit('previous')">
       <IconSkipBack />
     </button>
-    <button class="play-btn" :disabled="!canPlay" title="播放 / 暂停" @click="emit('toggle')">
-      <IconPause v-if="playing" />
+    <button
+      class="play-btn"
+      :disabled="!canPlay"
+      :title="buffering ? '缓冲中…' : '播放 / 暂停'"
+      @click="emit('toggle')"
+    >
+      <IconLoaderCircle v-if="buffering" class="spin" />
+      <IconPause v-else-if="playing" />
       <IconPlay v-else />
     </button>
     <button class="ctrl" title="下一首" @click="emit('next')">
@@ -86,5 +95,15 @@ const emit = defineEmits<{
   cursor: not-allowed;
   opacity: 0.4;
   box-shadow: none;
+}
+
+.spin {
+  animation: play-spin 0.9s linear infinite;
+}
+
+@keyframes play-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

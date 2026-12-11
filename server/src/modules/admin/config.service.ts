@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { getConfig, updateConfig, type AppConfig, type DeepPartial } from '../../config/index.js';
 import { db } from '../../db/client.js';
 import { AppError } from '../../utils/errors.js';
+import { timedToken, tokenStamp } from '../../utils/id.js';
 import { logger } from '../../utils/logger.js';
 import { decryptSecret, encryptSecretWithKey } from '../../utils/security/secret.js';
 
@@ -152,8 +153,8 @@ export const adminConfigService = {
 
   /** 生成新的公开接口 Key；明文只在此处返回一次 */
   rotatePublicToken(actorId: string): { token: string; prefix: string } {
-    const token = `hapi_${randomBytes(24).toString('base64url')}`;
-    const prefix = token.slice(0, 12);
+    // 形如 `hapi_<10 位时间戳>_<随机串>`；展示前缀只取随机段，避免不同 Key 前缀撞成一样
+    const { token, hint: prefix } = timedToken('hapi', 24);
     const current = getConfig();
     updateConfig({
       publicApi: {
@@ -169,7 +170,7 @@ export const adminConfigService = {
   rotateSecretKey(actorId: string): { keyId: string; reencrypted: number } {
     const current = getConfig();
     const oldKeys = current.secretKeys;
-    const keyId = `key-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+    const keyId = `key_${tokenStamp()}_${randomBytes(4).toString('hex')}`;
     const secret = randomBytes(32).toString('base64url');
 
     // 先把新 key 放进密钥环，旧数据仍能解密；即使后面失败，也能回滚/重试

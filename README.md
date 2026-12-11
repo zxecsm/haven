@@ -226,11 +226,11 @@ haven.example.com {
 
 完整接口文档见 **[docs/API.md](docs/API.md)**。
 
-| 接口                                    | 说明                                                            |
-| --------------------------------------- | --------------------------------------------------------------- |
-| `GET /api/public/wallpapers/random`     | 随机公开壁纸（`type=desktop\|mobile`、`format=json\|redirect`） |
-| `GET /api/public/wallpapers/:id/file`   | 公开壁纸文件                                                    |
-| `GET /api/public/favicon`               | 获取网站图标（`url`、`format=image\|json`）                     |
+| 接口                                    | 说明                                                                                   |
+| --------------------------------------- | -------------------------------------------------------------------------------------- |
+| `GET /api/public/wallpapers/random`     | 随机公开壁纸，默认直接返回图片（`type=desktop\|mobile`、`format=image\|json\|redirect`） |
+| `GET /api/public/wallpapers/:id/file`   | 公开壁纸原图                                                                           |
+| `GET /api/public/favicon`               | 获取网站图标，默认直接返回图片（`url`、`format=image\|json`）                           |
 | `GET /api/s/:token`                     | 接收外部推送消息（`text`、`title?`、`silent?`）                 |
 | `POST /api/s/:token`                    | 接收外部推送消息，body：`{"text": "消息内容"}`                  |
 | `GET /addbmk#<encodeURIComponent(url)>` | 快速添加书签页面                                                |

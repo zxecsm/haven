@@ -41,6 +41,8 @@ const emit = defineEmits<{
 const audio = ref<HTMLAudioElement | null>(null);
 const currentIndex = ref(0);
 const playing = ref(false);
+/** 缓冲中：已经发出播放指令，浏览器还没攒够可播放的数据 */
+const buffering = ref(false);
 const currentTime = ref(0);
 const duration = ref(0);
 const volume = ref(0.8);
@@ -253,10 +255,17 @@ function onTimeUpdate(): void {
 }
 
 function onEnded(): void {
+  buffering.value = false;
   void next(true);
 }
 
+function onAudioPause(): void {
+  playing.value = false;
+  buffering.value = false;
+}
+
 function onAudioError(): void {
+  buffering.value = false;
   error.value = '音频加载失败，请稍后重试';
 }
 
@@ -299,6 +308,7 @@ onBeforeUnmount(() => {
         <div class="now-controls">
           <PlayerControls
             :playing="playing"
+            :buffering="buffering"
             :can-play="Boolean(currentTrack)"
             @toggle="toggle"
             @previous="previous"
@@ -406,11 +416,15 @@ onBeforeUnmount(() => {
       ref="audio"
       class="audio"
       :src="currentTrack?.streamUrl"
-      preload="metadata"
+      preload="auto"
       @loadedmetadata="onLoadedMetadata"
       @timeupdate="onTimeUpdate"
       @play="playing = true"
-      @pause="playing = false"
+      @playing="buffering = false"
+      @waiting="buffering = true"
+      @stalled="buffering = true"
+      @canplay="buffering = false"
+      @pause="onAudioPause"
       @ended="onEnded"
       @error="onAudioError"
     />

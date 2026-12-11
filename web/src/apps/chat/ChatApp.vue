@@ -27,6 +27,7 @@ import IconUsers from '~icons/lucide/users';
 import IconVibrate from '~icons/lucide/vibrate';
 import IconX from '~icons/lucide/x';
 import { NButton, NDatePicker, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
+import { usePendingSet } from '@/composables/usePendingSet';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 
@@ -120,6 +121,8 @@ const imageViewerImages = computed(() =>
 const avatarViewerOpen = ref(false);
 const avatarViewerImages = ref<ViewerImage[]>([]);
 const loading = ref(false);
+/** 正在切换勿扰模式的联系人 id */
+const mutePending = usePendingSet<string>();
 const messagesInitialLoading = computed(() => loading.value && messages.value.length === 0);
 const messagesRefreshing = computed(() => loading.value && messages.value.length > 0);
 const contactsInitialLoading = computed(() => contactsLoading.value && contacts.value.length === 0);
@@ -764,7 +767,7 @@ function openRemark(contact: ChatContact | null = peer.value): void {
 
 async function toggleMuted(contact: ChatContact | null = peer.value): Promise<void> {
   const target = contact;
-  if (!target || target.self) return;
+  if (!target || target.self || !mutePending.start(target.id)) return;
 
   const muted = !target.muted;
   const apply = (item: ChatContact, value: boolean): ChatContact => ({
@@ -792,6 +795,8 @@ async function toggleMuted(contact: ChatContact | null = peer.value): Promise<vo
       profileContact.value = apply(profileContact.value, target.muted);
     }
     message.error((error as Error).message);
+  } finally {
+    mutePending.finish(target.id);
   }
 }
 
@@ -2449,6 +2454,8 @@ onBeforeUnmount(() => {
             :type="peer.muted ? 'warning' : 'default'"
             :title="peer.muted ? '关闭勿扰模式' : '开启勿扰模式'"
             aria-label="切换勿扰模式"
+            :loading="mutePending.isPending(peer.id)"
+            :disabled="mutePending.isPending(peer.id)"
             @click="toggleMuted()"
           >
             <template #icon>
@@ -2938,7 +2945,12 @@ onBeforeUnmount(() => {
         <div class="profile-actions">
           <NButton size="small" @click="chatFromProfile">发消息</NButton>
           <NButton size="small" @click="remarkFromProfile">设置备注</NButton>
-          <NButton size="small" @click="toggleMuted(profileContact)">
+          <NButton
+            size="small"
+            :loading="mutePending.isPending(profileContact.id)"
+            :disabled="mutePending.isPending(profileContact.id)"
+            @click="toggleMuted(profileContact)"
+          >
             {{ profileContact.muted ? '关闭勿扰' : '开启勿扰' }}
           </NButton>
           <NButton size="small" type="error" ghost @click="removeFromProfile">删除好友</NButton>

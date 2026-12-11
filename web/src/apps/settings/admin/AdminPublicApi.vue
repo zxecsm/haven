@@ -104,14 +104,14 @@ onMounted(() => void load());
           <label class="row">
             <span>
               <b>随机壁纸</b>
-              <small>GET /api/public/wallpapers/random?type=desktop</small>
+              <small>GET /api/public/wallpapers/random · 默认直接返回图片</small>
             </span>
             <NSwitch v-model:value="form.randomWallpaper" :disabled="!form.enabled" />
           </label>
           <label class="row">
             <span>
               <b>网站图标</b>
-              <small>GET /api/public/favicon?url=https://example.com</small>
+              <small>GET /api/public/favicon?url=https://example.com · 默认直接返回图片</small>
             </span>
             <NSwitch v-model:value="form.favicon" :disabled="!form.enabled" />
           </label>
@@ -170,19 +170,197 @@ onMounted(() => void load());
           </NButton>
         </div>
         <p class="tip">Key 只在生成时显示一次，服务端只保存哈希。重新生成会立即让旧 Key 失效。</p>
+      </section>
 
-        <div class="examples">
-          <p>调用示例：</p>
-          <code
-            >curl -H "Authorization: Bearer &lt;key&gt;"
-            {{ origin }}/api/public/wallpapers/random</code
-          >
-          <code>{{ origin }}/api/public/favicon?url=https://example.com&key=&lt;key&gt;</code>
-          <p class="tip">
-            图片嵌入场景可以用 <code>?key=</code>；跨域 GET 已开放，不需要
-            Cookie。服务端日志和错误响应会对 Key 脱敏。
+      <section class="block docs">
+        <div class="block-head">
+          <div>
+            <h2>接口参数</h2>
+            <p>
+              三个接口都是 <b>GET</b>，不依赖登录 Cookie。图片默认直接返回文件，可直接用于
+              <code>&lt;img&gt;</code>、CSS <code>background-image</code> 或下载。
+            </p>
+          </div>
+        </div>
+
+        <div class="auth">
+          <p>
+            认证方式（任选其一）：
+            <code>Authorization: Bearer &lt;key&gt;</code>
+            <code>X-API-Key: &lt;key&gt;</code>
+            <code>?key=&lt;key&gt;</code>
+          </p>
+          <p>
+            限流：每分钟 {{ form.rateLimitPerMinute }} 次，按 Key 或来源 IP 计算。
+            <template v-if="form.allowAnonymous">当前已允许匿名访问，不传 Key 也能调用。</template>
+            <template v-else>当前未允许匿名访问，必须携带 Key。</template>
           </p>
         </div>
+
+        <article class="endpoint">
+          <header class="endpoint-head">
+            <code>GET /api/public/wallpapers/random</code>
+            <span class="badge">默认返回图片</span>
+          </header>
+          <p class="endpoint-desc">从公开壁纸中随机取一张。默认直接输出图片文件，适合每次刷新换一张图。</p>
+          <table class="params">
+            <thead>
+              <tr>
+                <th>参数</th>
+                <th>必填</th>
+                <th>取值</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>type</code></td>
+                <td>否</td>
+                <td><code>desktop</code> / <code>mobile</code></td>
+                <td>壁纸类型，不传则从全部公开壁纸中随机</td>
+              </tr>
+              <tr>
+                <td><code>format</code></td>
+                <td>否</td>
+                <td><code>image</code> / <code>json</code> / <code>redirect</code></td>
+                <td>
+                  默认 <code>image</code>：直接返回图片文件；<code>json</code>：返回元数据；
+                  <code>redirect</code>：302 跳转到图片地址（兼容旧用法）
+                </td>
+              </tr>
+              <tr>
+                <td><code>key</code></td>
+                <td>否*</td>
+                <td>API Key</td>
+                <td>* 关闭匿名访问时必填，也可改用上面的 Header</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="responses">
+            <p>
+              <b>图片响应</b>：<code>Content-Type: image/*</code>，<code>Cache-Control: no-store</code>（保证每次随机）。
+            </p>
+            <p>
+              <b>JSON 响应</b>：<code>{ id, title, type, width, height, size, url }</code>，其中
+              <code>url</code> 可直接访问图片。
+            </p>
+          </div>
+          <div class="examples">
+            <code>{{ origin }}/api/public/wallpapers/random?key=&lt;key&gt;</code>
+            <code
+              >{{ origin }}/api/public/wallpapers/random?type=desktop&amp;format=json&amp;key=&lt;key&gt;</code
+            >
+          </div>
+        </article>
+
+        <article class="endpoint">
+          <header class="endpoint-head">
+            <code>GET /api/public/wallpapers/:id/file</code>
+            <span class="badge">返回图片</span>
+          </header>
+          <p class="endpoint-desc">按 ID 读取某张公开壁纸的原图，适合已经拿到固定 ID 的场景。</p>
+          <table class="params">
+            <thead>
+              <tr>
+                <th>参数</th>
+                <th>必填</th>
+                <th>取值</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>id</code></td>
+                <td>是（路径）</td>
+                <td>壁纸 ID（ULID）</td>
+                <td>只允许读取 <b>公开</b> 壁纸，私有壁纸返回 404</td>
+              </tr>
+              <tr>
+                <td><code>key</code></td>
+                <td>否*</td>
+                <td>API Key</td>
+                <td>* 关闭匿名访问时必填</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="responses">
+            <p>
+              直接返回图片文件，<code>Cache-Control: public, max-age=31536000, immutable</code>，可放心交给 CDN
+              或浏览器长期缓存。
+            </p>
+          </div>
+          <div class="examples">
+            <code>{{ origin }}/api/public/wallpapers/&lt;id&gt;/file?key=&lt;key&gt;</code>
+          </div>
+        </article>
+
+        <article class="endpoint">
+          <header class="endpoint-head">
+            <code>GET /api/public/favicon</code>
+            <span class="badge">默认返回图片</span>
+          </header>
+          <p class="endpoint-desc">抓取目标网站的图标并返回。默认直接输出图片文件，适合做网站书签图标或外链占位。</p>
+          <table class="params">
+            <thead>
+              <tr>
+                <th>参数</th>
+                <th>必填</th>
+                <th>取值</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>url</code></td>
+                <td>是</td>
+                <td>网址或域名</td>
+                <td>
+                  例如 <code>https://example.com</code> 或 <code>example.com</code>；最长 2048 字符，只接受
+                  http / https
+                </td>
+              </tr>
+              <tr>
+                <td><code>format</code></td>
+                <td>否</td>
+                <td><code>image</code> / <code>json</code></td>
+                <td>
+                  默认 <code>image</code>：直接返回图片文件；<code>json</code>：返回
+                  <code>{ mime, dataUrl }</code>
+                </td>
+              </tr>
+              <tr>
+                <td><code>key</code></td>
+                <td>否*</td>
+                <td>API Key</td>
+                <td>* 关闭匿名访问时必填</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="responses">
+            <p>
+              <b>图片响应</b>：<code>Cache-Control: public, max-age=604800</code>（7 天）。
+              <b>JSON 响应</b>：<code>{ mime, dataUrl }</code>，<code>Cache-Control: public, max-age=3600</code>。
+            </p>
+            <p>
+              抓取限制：页面最大 1MB、图标最大 512KB；图标必须是 png / jpg / gif / webp / avif / ico / bmp /
+              svg。找不到图标时返回 404。
+            </p>
+          </div>
+          <div class="examples">
+            <code>{{ origin }}/api/public/favicon?url=https://example.com&amp;key=&lt;key&gt;</code>
+            <code>{{ origin }}/api/public/favicon?url=example.com&amp;format=json&amp;key=&lt;key&gt;</code>
+          </div>
+        </article>
+
+        <p class="tip">
+          公开接口响应带 <code>Access-Control-Allow-Origin: *</code> 与
+          <code>Cross-Origin-Resource-Policy: cross-origin</code>，可以被其他站点直接引用。服务端日志和错误响应会对
+          Key 脱敏。
+        </p>
+        <p class="tip">
+          状态码：<code>401</code> 未提供或 Key 不正确（关闭匿名时）；<code>404</code> 功能已关闭、没有公开壁纸或找不到图标；<code>429</code>
+          超过限流；<code>400</code> 参数不正确。
+        </p>
       </section>
     </template>
   </div>
@@ -299,6 +477,135 @@ onMounted(() => void load());
   background: var(--h-surface);
   border: 1px solid var(--h-border);
   border-radius: 0.375rem;
+}
+
+.docs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.auth {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.auth p {
+  margin: 0;
+  font-size: 0.6875rem;
+  line-height: 1.7;
+  color: var(--h-text-dim);
+}
+
+.auth code {
+  margin: 0 0.25rem 0 0;
+  padding: 0.125rem 0.3rem;
+  font-size: 0.625rem;
+  color: var(--h-text);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.25rem;
+}
+
+.endpoint {
+  padding: 0.75rem;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.endpoint-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.endpoint-head > code {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.badge {
+  padding: 0.125rem 0.4rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 999px;
+}
+
+.endpoint-desc {
+  margin: 0.375rem 0 0.5rem;
+  font-size: 0.6875rem;
+  line-height: 1.6;
+  color: var(--h-text-dim);
+}
+
+.params {
+  width: 100%;
+  font-size: 0.625rem;
+  border-collapse: collapse;
+}
+
+.params th,
+.params td {
+  padding: 0.375rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+  border-top: 1px solid var(--h-border);
+}
+
+.params th {
+  font-weight: 600;
+  color: var(--h-text-dim);
+}
+
+.params td {
+  line-height: 1.6;
+  color: var(--h-text);
+}
+
+.params code {
+  padding: 0.0625rem 0.25rem;
+  font-size: 0.625rem;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.25rem;
+}
+
+.responses {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin-top: 0.5rem;
+}
+
+.responses p {
+  margin: 0;
+  font-size: 0.625rem;
+  line-height: 1.7;
+  color: var(--h-text-dim);
+}
+
+.responses code {
+  padding: 0.0625rem 0.25rem;
+  font-size: 0.625rem;
+  color: var(--h-text);
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.25rem;
+}
+
+.docs .examples {
+  padding-top: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 .hint {

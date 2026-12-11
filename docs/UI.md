@@ -100,6 +100,59 @@
 | 文字操作   | `NButton text`                                   |
 | 工具栏图标 | `ToolButton`，或 `NButton quaternary h-icon-btn` |
 
+## 请求反馈
+
+点击后要发请求的地方，必须让用户看到「正在处理」，并阻止重复点击。分两层处理：
+
+### 1. 按钮级：loading + disabled
+
+- `NButton`：绑定 `:loading`，需要时同时绑定 `:disabled`。请求返回前按钮自带转圈且不可再次点击。
+- 自定义 `<button>`：绑定 `:class="{ 'h-busy': busy }"`、`:disabled="busy"` 和 `:aria-busy="busy"`。`.h-busy` 会隐藏按钮内容并在中心显示转圈。
+- 多个行内操作：使用 `usePendingSet` 按 id 记录进行中状态，避免整页共用一个大 loading：
+
+```ts
+import { usePendingSet } from '@/composables/usePendingSet';
+
+const pending = usePendingSet<string>();
+
+async function toggle(item: Item): Promise<void> {
+  if (!pending.start(item.id)) return;
+  try {
+    await api.toggle(item.id);
+  } finally {
+    pending.finish(item.id);
+  }
+}
+```
+
+```vue
+<NButton
+  size="tiny"
+  :loading="pending.isPending(item.id)"
+  :disabled="pending.isPending(item.id)"
+  @click="toggle(item)"
+>
+  切换
+</NButton>
+```
+
+### 2. 全局级：顶部请求进度条
+
+`utils/requestActivity.ts` 会统计「用户刚操作过」的写请求（POST / PUT / PATCH / DELETE）。
+点击或按键后 500ms 内发出的写请求，会在任务栏下方显示一条顶部进度条；超过 140ms 才出现，
+并至少显示 420ms，避免快请求闪烁。输入停顿后的草稿自动保存、实时事件触发的后台写入不会触发。
+
+因此，新增写接口时不需要手动接进度条，只要保证按钮自身有 loading / disabled 即可。
+列表 GET 刷新仍使用局部 `TopProgress`、`ListSkeleton` 或刷新按钮的 `:loading`。
+
+后台类写入（草稿自动保存、已读回执、播放进度、历史记录等）在 API 层传
+`{ silent: true }`，例如 `post('/chat/read', body, { silent: true })`，避免顶部进度条随输入或播放闪动。
+
+### 3. 确认弹窗
+
+`dialog.warning({ onPositiveClick })` 直接返回 Promise（不要写 `() => { void doSomething() }`），
+Naive UI 会自动给确认按钮加 loading 并阻止重复提交。
+
 ## 预览
 
 开发环境登录后访问 `/ui`，可以查看弹窗、表单字段、搜索框、按钮、批量栏和分页组件的实际效果。

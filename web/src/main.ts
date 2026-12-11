@@ -13,6 +13,7 @@ import { router } from './router';
 import { useSettingsStore } from './stores/settings';
 import { injectCustomCode } from './utils/customCode';
 import { initPageIcon, registerServiceWorker } from './utils/pageIcon';
+import { installRequestActivityTracking } from './utils/requestActivity';
 
 const app = createApp(App);
 const pinia = createPinia();
@@ -32,6 +33,7 @@ initPageIcon();
 registerServiceWorker();
 initPwaInstall();
 installShiftSelectionGuard();
+installRequestActivityTracking();
 
 // 在首屏渲染前应用主题 / 缩放，避免闪烁
 useSettingsStore();

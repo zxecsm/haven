@@ -91,6 +91,7 @@ const lists = reactive<Record<ReminderScope, ListState>>({
 const activeTab = ref<ReminderScope>('pending');
 const activeList = computed(() => lists[activeTab.value]);
 const counts = reactive({ pending: 0, done: 0 });
+const batchBusy = ref<ReminderBatchAction | ''>('');
 let countsVersion = 0;
 
 const quickText = ref('');
@@ -595,9 +596,8 @@ async function runBatch(action: ReminderBatchAction): Promise<void> {
       content: `选中的 ${count} 项待办将被删除。`,
       positiveText: '删除',
       negativeText: '取消',
-      onPositiveClick: () => {
-        void performBatch('delete');
-      },
+      // 返回 Promise，Naive UI 会让确认按钮自动进入 loading，避免重复提交
+      onPositiveClick: () => performBatch('delete'),
     });
     return;
   }
@@ -608,10 +608,11 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
   const scope = activeTab.value;
   const state = lists[scope];
   const ids = [...state.selected];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
 
   const idSet = new Set(ids);
   const countsAtStart = countsVersion;
+  batchBusy.value = action;
   try {
     const result = await remindersApi.batch(action, ids);
     clearSelection();
@@ -648,6 +649,8 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
     }
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    batchBusy.value = '';
   }
 }
 
@@ -1039,6 +1042,8 @@ onBeforeUnmount(() => {
         size="tiny"
         :type="action.danger ? 'error' : 'default'"
         :ghost="action.danger"
+        :loading="batchBusy === action.key"
+        :disabled="batchBusy !== ''"
         @click="runBatch(action.key)"
       >
         {{ action.label }}

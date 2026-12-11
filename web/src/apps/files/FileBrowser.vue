@@ -132,6 +132,9 @@ const dialog = useSafeDialog();
 const entries = ref<FileEntry[]>([]);
 const totalEntries = ref(0);
 const loading = ref(false);
+/** 手动刷新当前目录（silent 加载不会动 loading，单独用一个状态给按钮转圈） */
+const refreshBusy = ref(false);
+const favoriteBusy = ref(false);
 const error = ref('');
 const selected = ref<string[]>([]);
 /** 选中路径的 Set，避免全选上万项时每行 includes 扫描整个数组 */
@@ -868,6 +871,18 @@ async function load(
     if (!options.silent) loading.value = false;
     await nextTick();
     restoreScroll(savedTop);
+  }
+}
+
+/** 工具栏刷新：保留当前列表和滚动位置，只在按钮上显示进行中 */
+async function refresh(): Promise<void> {
+  if (refreshBusy.value) return;
+
+  refreshBusy.value = true;
+  try {
+    await load({ silent: true, keepScroll: true, keepSelection: true });
+  } finally {
+    refreshBusy.value = false;
   }
 }
 
@@ -1695,12 +1710,17 @@ async function startOffline(): Promise<void> {
 /* ------------------------------- 分享 / 收藏 ------------------------------- */
 
 async function toggleFavorite(path = props.path): Promise<void> {
+  if (favoriteBusy.value) return;
+
+  favoriteBusy.value = true;
   try {
     const result = await filesApi.toggleFavorite(path);
     message.success(result.favorited ? '已收藏' : '已取消收藏');
     emit('refresh-tree');
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    favoriteBusy.value = false;
   }
 }
 
@@ -1922,7 +1942,7 @@ onBeforeUnmount(() => {
     @dragleave.self="dragging = false"
     @drop.prevent="onDrop"
   >
-    <TopProgress :active="refreshing" />
+    <TopProgress :active="refreshing || refreshBusy" />
     <!-- 路径 + 操作 -->
     <header class="bar">
       <div class="path-area">
@@ -2027,7 +2047,9 @@ onBeforeUnmount(() => {
           size="small"
           title="刷新当前目录"
           aria-label="刷新"
-          @click="load({ silent: true, keepScroll: true, keepSelection: true })"
+          :loading="refreshBusy"
+          :disabled="refreshBusy"
+          @click="refresh"
         >
           <template #icon><IconRefresh /></template>
         </NButton>
@@ -2091,6 +2113,8 @@ onBeforeUnmount(() => {
           size="small"
           title="收藏当前目录"
           aria-label="收藏当前目录"
+          :loading="favoriteBusy"
+          :disabled="favoriteBusy"
           @click="toggleFavorite()"
         >
           <template #icon><IconStar /></template>
@@ -3378,9 +3402,14 @@ onBeforeUnmount(() => {
 
 .list td {
   padding: 0.375rem 0.5rem;
-  color: var(--h-text);
+  color: var(--h-text-dim);
   vertical-align: middle;
   border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
+}
+
+/* 只有文件名用正文颜色，其余次要列（大小 / 权限 / 所属 / 时间）更淡 */
+.list td.name-col {
+  color: var(--h-text);
 }
 
 .list tbody tr {
@@ -3491,10 +3520,13 @@ onBeforeUnmount(() => {
 }
 
 .size-col {
-  width: 5rem;
-  font-size: 0.6875rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  width: 4rem;
   white-space: nowrap;
+}
+
+/* 文件夹未计算大小前是按钮，字号和其余大小文字保持一致 */
+.size-col :deep(.n-button) {
+  font-size: 0.5625rem;
 }
 
 .size-btn {
@@ -3513,9 +3545,7 @@ onBeforeUnmount(() => {
 }
 
 .perm-col {
-  width: 5.25rem;
-  font-size: 0.6875rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  width: 4.25rem;
   white-space: nowrap;
 }
 
@@ -3527,16 +3557,16 @@ onBeforeUnmount(() => {
 }
 
 .perm-mode {
-  font-size: 0.625rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
   font-variant-numeric: tabular-nums;
 }
 
 .perm-owner {
-  font-size: 0.5625rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  font-size: 0.5rem;
+  color: var(--h-text-dim);
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+  opacity: 0.8;
 }
 
 .perm-row {
@@ -3668,10 +3698,21 @@ onBeforeUnmount(() => {
 }
 
 .time-col {
-  width: 7rem;
-  font-size: 0.6875rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  width: 4.25rem;
   white-space: nowrap;
+}
+
+/* 次要列字号比文件名小一档：表头 10px、内容 9px */
+.list th.size-col,
+.list th.perm-col,
+.list th.time-col {
+  font-size: 0.625rem;
+}
+
+.list td.size-col,
+.list td.perm-col,
+.list td.time-col {
+  font-size: 0.5625rem;
 }
 
 .row-actions {

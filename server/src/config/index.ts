@@ -116,7 +116,6 @@ const LIMIT_DEFAULTS = {
     tracks: 10_000,
     playlists: 500,
     playlistTracks: 2_000,
-    queue: 2_000,
     favorites: 2_000,
     favoritePlaylists: 2_000,
   },
@@ -232,7 +231,6 @@ export const ConfigFileSchema = z.object({
           tracks: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.music.tracks),
           playlists: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.playlists),
           playlistTracks: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.playlistTracks),
-          queue: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.queue),
           favorites: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.favorites),
           favoritePlaylists: limitedInt(1, 100_000, LIMIT_DEFAULTS.music.favoritePlaylists),
         })

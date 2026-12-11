@@ -679,6 +679,8 @@ async function copyPath(): Promise<void> {
               size="small"
               title="刷新"
               aria-label="刷新"
+              :loading="loading"
+              :disabled="loading"
               @click="load()"
             >
               <template #icon><IconRefreshCw /></template>
@@ -1224,9 +1226,14 @@ async function copyPath(): Promise<void> {
 
 .list td {
   padding: 0.375rem 0.5rem;
-  color: var(--h-text);
+  color: var(--h-text-dim);
   vertical-align: middle;
   border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
+}
+
+/* 只有文件名用正文颜色，其余次要列（大小 / 权限 / 所属 / 时间）更淡 */
+.list td.name-col {
+  color: var(--h-text);
 }
 
 .list tbody tr {
@@ -1321,16 +1328,12 @@ async function copyPath(): Promise<void> {
 }
 
 .size-col {
-  width: 5rem;
-  font-size: 0.6875rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  width: 4rem;
   white-space: nowrap;
 }
 
 .perm-col {
-  width: 5.25rem;
-  font-size: 0.6875rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  width: 4.25rem;
   white-space: nowrap;
 }
 
@@ -1342,23 +1345,34 @@ async function copyPath(): Promise<void> {
 }
 
 .perm-mode {
-  font-size: 0.625rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
   font-variant-numeric: tabular-nums;
 }
 
 .perm-owner {
-  font-size: 0.5625rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  font-size: 0.5rem;
+  color: var(--h-text-dim);
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+  opacity: 0.8;
 }
 
 .time-col {
-  width: 7rem;
-  font-size: 0.6875rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  width: 4.25rem;
   white-space: nowrap;
+}
+
+/* 次要列字号比文件名小一档：表头 10px、内容 9px */
+.list th.size-col,
+.list th.perm-col,
+.list th.time-col {
+  font-size: 0.625rem;
+}
+
+.list td.size-col,
+.list td.perm-col,
+.list td.time-col {
+  font-size: 0.5625rem;
 }
 
 .more-col {

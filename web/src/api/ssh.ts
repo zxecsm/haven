@@ -209,7 +209,7 @@ export const sshApi = {
   },
 
   closeSftpSession(id: string): Promise<void> {
-    return del(`/ssh/sftp/sessions/${id}`);
+    return del(`/ssh/sftp/sessions/${id}`, undefined, { silent: true });
   },
 
   sftpList(sessionId: string, path: string): Promise<{ path: string; items: SshRemoteItem[] }> {

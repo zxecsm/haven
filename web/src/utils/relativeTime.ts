@@ -16,6 +16,12 @@ export function formatFullTime(ms: number): string {
   )}:${pad(date.getMinutes())}`;
 }
 
+/** 只到年月日：YYYY-MM-DD，列表里的时间列用它保持紧凑 */
+export function formatDateOnly(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 /** 自然月差：不足一个整月时不计入 */
 function monthsBetween(from: Date, to: Date): number {
   let months = (to.getFullYear() - from.getFullYear()) * 12 + (to.getMonth() - from.getMonth());
@@ -25,7 +31,8 @@ function monthsBetween(from: Date, to: Date): number {
 
 /**
  * 文件列表使用的人性化时间：
- * 刚刚 / N 分钟以前 / N 个小时以前 / N 天以前 / N 个月以前 / 完整时间
+ * 刚刚 / N 分钟以前 / N 个小时以前 / N 天以前 / N 个月以前 / 年月日
+ * 超过一年时只显示年月日，避免时分秒把时间列撑宽。
  */
 export function formatRelativeTime(ms: number, now = Date.now()): string {
   if (!ms) return '—';
@@ -33,7 +40,7 @@ export function formatRelativeTime(ms: number, now = Date.now()): string {
   const diff = now - ms;
   // 时钟轻微不同步时，刚创建的文件可能比浏览器时间晚一点，仍按「刚刚」显示
   if (diff < 0) {
-    return -diff < CLOCK_SKEW_TOLERANCE ? '刚刚' : formatFullTime(ms);
+    return -diff < CLOCK_SKEW_TOLERANCE ? '刚刚' : formatDateOnly(ms);
   }
   if (diff < MINUTE) return '刚刚';
   if (diff < HOUR) return `${Math.floor(diff / MINUTE)} 分钟以前`;
@@ -42,5 +49,5 @@ export function formatRelativeTime(ms: number, now = Date.now()): string {
   const months = monthsBetween(new Date(ms), new Date(now));
   if (months < 1) return `${Math.floor(diff / DAY)} 天以前`;
   if (months < 12) return `${months} 个月以前`;
-  return formatFullTime(ms);
+  return formatDateOnly(ms);
 }

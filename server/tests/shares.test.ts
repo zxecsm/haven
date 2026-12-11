@@ -513,8 +513,20 @@ describe('统一分享', () => {
     const denied = await request(app).get('/api/public/wallpapers/random');
     expect(denied.status).toBe(401);
 
+    // 默认直接返回图片文件，`<img src>` 拿来就能用
+    const direct = await request(app)
+      .get('/api/public/wallpapers/random')
+      .query({ key: token })
+      .expect(200);
+    expect(direct.headers['content-type']).toContain('image/');
+    expect(direct.headers['cache-control']).toBe('no-store');
+    // 公开接口常被外部站点直接引用，不能被 CORP: same-origin 拦掉
+    expect(direct.headers['access-control-allow-origin']).toBe('*');
+    expect(direct.headers['cross-origin-resource-policy']).toBe('cross-origin');
+
     const random = await request(app)
       .get('/api/public/wallpapers/random')
+      .query({ format: 'json' })
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(random.body.title).toBe('公开壁纸');
@@ -526,6 +538,15 @@ describe('统一分享', () => {
     const image = await request(app).get(random.body.url).query({ key: token }).expect(200);
     expect(image.headers['content-type']).toContain('image/');
     expect(image.headers['cross-origin-resource-policy']).toBe('cross-origin');
+
+    // 兼容老的 format=redirect：302 到图片地址并带上 Key，方便 `<img>` 直接引用
+    const redirect = await request(app)
+      .get('/api/public/wallpapers/random')
+      .query({ format: 'redirect', key: token })
+      .expect(302);
+    expect(redirect.headers.location).toMatch(
+      new RegExp(`^/api/public/wallpapers/[0-9A-Z]+/file\\?key=${token}$`),
+    );
 
     // 关闭接口后匿名也不会暴露
     await admin

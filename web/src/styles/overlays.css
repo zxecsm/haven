@@ -213,3 +213,46 @@ html[data-window-style='macos'] .fm-titlebar .fm-close {
   order: -1 !important;
   margin: 0 !important;
 }
+
+/*
+ * ================= 按钮请求中状态 =================
+ * 自定义 <button> 没有 Naive UI 的 :loading，用 .h-busy 统一显示转圈：
+ * 文字和图标隐藏，中心叠一个旋转指示器。
+ * Naive UI 的 NButton 请优先使用 :loading 属性。
+ */
+.h-busy {
+  position: relative !important;
+  color: transparent !important;
+  cursor: progress !important;
+  pointer-events: none !important;
+}
+
+.h-busy > * {
+  visibility: hidden !important;
+}
+
+.h-busy::after {
+  position: absolute !important;
+  top: 50% !important;
+  left: 50% !important;
+  width: 0.8125rem !important;
+  height: 0.8125rem !important;
+  margin: -0.40625rem 0 0 -0.40625rem !important;
+  content: '' !important;
+  border: 2px solid color-mix(in oklab, var(--h-primary) 28%, transparent) !important;
+  border-top-color: var(--h-primary) !important;
+  border-radius: 50% !important;
+  animation: h-busy-spin 0.7s linear infinite !important;
+}
+
+@keyframes h-busy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .h-busy::after {
+    animation-duration: 1.6s !important;
+  }
+}

@@ -106,10 +106,14 @@ export const musicApi = {
   },
 
   setPlayback(input: MusicPlaybackInput): Promise<MusicPlaybackState> {
-    return rawClient<MusicPlaybackState>('/music/playback', {
-      method: 'PUT',
-      body: input,
-    });
+    return rawClient<MusicPlaybackState>(
+      '/music/playback',
+      {
+        method: 'PUT',
+        body: input,
+      },
+      { silent: true },
+    );
   },
 
   devices(): Promise<MusicDevice[]> {
@@ -122,10 +126,14 @@ export const musicApi = {
     fromDeviceName: string;
     command: MusicRemoteCommand;
   }): Promise<{ ok: boolean }> {
-    return rawClient<{ ok: boolean }>('/music/remote', {
-      method: 'POST',
-      body: input,
-    });
+    return rawClient<{ ok: boolean }>(
+      '/music/remote',
+      {
+        method: 'POST',
+        body: input,
+      },
+      { silent: true },
+    );
   },
 
   remove(id: string): Promise<void> {

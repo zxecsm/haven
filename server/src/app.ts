@@ -46,6 +46,14 @@ import { mountWeb } from './web/static.js';
 /** 参数校验默认消息启用 zod 官方简体中文语言包；schema 里手写的中文 message 不受影响 */
 z.config(zhCN());
 
+/** 需要按 Range 原样返回的媒体流路径：音乐音频、分享音频、聊天语音/附件 */
+function isMediaStreamPath(path: string): boolean {
+  if (path.startsWith('/api/music/stream/')) return true;
+  if (path.startsWith('/api/public/shares/') && path.includes('/stream/')) return true;
+  if (path.startsWith('/api/chat/file/')) return true;
+  return false;
+}
+
 /**
  * 组装应用。
  * 因为初始管理员要做 Argon2 哈希，初始化是异步的，所以 createApp 也返回 Promise。
@@ -104,6 +112,9 @@ export async function createApp(): Promise<Express> {
     compression({
       filter(req, res) {
         if (req.headers.upgrade) return false;
+        // 音频流按 Range 分段返回原始字节：一旦被压缩就没有 Content-Length/Content-Range，
+        // 浏览器只能整首下完再播，所以这里强制跳过压缩。
+        if (isMediaStreamPath(req.path)) return false;
         return compression.filter(req, res);
       },
     }),

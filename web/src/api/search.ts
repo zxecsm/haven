@@ -32,7 +32,7 @@ export const searchApi = {
   },
 
   setCurrentEngine(engineId: string): Promise<{ engineId: string }> {
-    return put<{ engineId: string }>('/search/current-engine', { engineId });
+    return put<{ engineId: string }>('/search/current-engine', { engineId }, { silent: true });
   },
 
   async uploadIcon(file: File): Promise<string> {
@@ -78,7 +78,7 @@ export const searchApi = {
   },
 
   recordHistory(query: string, engineId: string): Promise<void> {
-    return post('/search/history', { query, engineId });
+    return post('/search/history', { query, engineId }, { silent: true });
   },
 
   clearHistory(): Promise<void> {
@@ -90,7 +90,7 @@ export const searchApi = {
   },
 
   recordBookmarkOpen(bookmarkId: string): Promise<void> {
-    return post('/search/bookmark-history', { bookmarkId });
+    return post('/search/bookmark-history', { bookmarkId }, { silent: true });
   },
 
   clearBookmarkHistory(): Promise<void> {

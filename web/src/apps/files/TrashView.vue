@@ -527,21 +527,31 @@ onMounted(load);
   width: 30%;
 }
 
+.list th:nth-child(4),
+.list th:nth-child(5) {
+  font-size: 0.625rem;
+}
+
 .list th:nth-child(4) {
-  width: 5rem;
+  width: 4rem;
 }
 
 .list th:nth-child(5) {
-  width: 7rem;
+  width: 4.25rem;
 }
 
 .list td {
   padding: 0.5rem;
   overflow: hidden;
-  color: var(--h-text);
+  color: var(--h-text-dim);
   text-overflow: ellipsis;
   white-space: nowrap;
   border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
+}
+
+/* 只有文件名用正文颜色，大小 / 删除时间等次要列更淡 */
+.list td.name {
+  color: var(--h-text);
 }
 
 .name {
@@ -573,8 +583,8 @@ onMounted(load);
 
 .size,
 .time {
-  font-size: 0.6875rem;
-  color: color-mix(in oklab, var(--h-text) 72%, var(--h-text-dim));
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
   white-space: nowrap;
 }
 

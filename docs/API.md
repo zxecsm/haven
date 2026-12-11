@@ -536,6 +536,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | POST | `/remote`   | 控制其他设备         |
 
 - `PUT /playback`：`{ trackId?, queue?, position?, playing?, repeat?, shuffle?, deviceId, deviceName?, claim? }`
+- 播放队列上限与「单歌单歌曲」一致（默认 2000 首），从歌单播放时同步整个歌单；`GET /playback` 与实时推送返回完整队列
 - `POST /remote`：`{ targetDeviceId, fromDeviceId, fromDeviceName?, command }`
 - `command` 支持：`play`、`pause`、`toggle`、`next`、`previous`、`sync`、`playTrack`（`trackId`、`queue?`）、`seek`（`position`）、`volume`（`volume`）、`repeat`、`shuffle`
 
@@ -970,16 +971,27 @@ GET /api/public/...?key=<token>
 - `?key=` 主要用于图片嵌入（`<img src>` 无法设置 Header）；服务端日志和错误响应会对 `key` 做脱敏。
 - 如果开启匿名访问，则可以不传 Token。
 
-| 方法 | 路径                   | 说明         |
-| ---- | ---------------------- | ------------ |
-| GET  | `/wallpapers/random`   | 随机公开壁纸 |
-| GET  | `/wallpapers/:id/file` | 壁纸文件     |
-| GET  | `/favicon`             | 网站 favicon |
+| 方法 | 路径                   | 说明                                    |
+| ---- | ---------------------- | --------------------------------------- |
+| GET  | `/wallpapers/random`   | 随机公开壁纸；默认直接返回图片文件      |
+| GET  | `/wallpapers/:id/file` | 公开壁纸原图                            |
+| GET  | `/favicon`             | 网站图标；默认直接返回图片文件          |
 
 查询参数：
 
-- `GET /wallpapers/random`：`type=desktop|mobile`、`format=json|redirect`
-- `GET /favicon`：`url`、`format=image|json`
+- `GET /wallpapers/random`：
+  - `type=desktop|mobile`：壁纸类型，不传则不限。
+  - `format=image|json|redirect`，默认 `image`。
+    - `image`：直接返回图片文件（`Content-Type: image/*`，`Cache-Control: no-store`）。
+    - `json`：返回 `{ id, title, type, width, height, size, url }`，`url` 指向图片地址。
+    - `redirect`：返回 302 跳转到图片地址，并透传 `?key=`（兼容旧用法）。
+- `GET /wallpapers/:id/file`：路径参数 `id` 为公开壁纸 ID（ULID），只允许读取公开壁纸；
+  图片长缓存（`max-age=31536000, immutable`）。
+- `GET /favicon`：
+  - `url`（必填）：网址或域名，例如 `https://example.com` 或 `example.com`，最长 2048 字符，仅接受 http / https。
+  - `format=image|json`，默认 `image`。
+    - `image`：直接返回图片文件（`Cache-Control: public, max-age=604800`）。
+    - `json`：返回 `{ mime, dataUrl }`（`Cache-Control: public, max-age=3600`）。
 
 `/favicon` 的抓取限制：只接受 HTML 页面（`Content-Type` + 正文判断），页面最大 1MB、图标最大 512KB；
 图标必须能按文件头识别为 png / jpg / gif / webp / avif / ico / bmp / svg，否则按“没有找到网站图标”返回 404。
@@ -987,6 +999,9 @@ GET /api/public/...?key=<token>
 公开 API 响应带 `Access-Control-Allow-Origin: *` 与 `Cross-Origin-Resource-Policy: cross-origin`，
 可以被其他站点直接以 `<img>`、`<audio>` 或 `fetch` 引用（helmet 默认的 `same-origin` 会被浏览器以
 `ERR_BLOCKED_BY_RESPONSE.NotSameOrigin` 拦掉），并按配置限流。
+
+常见状态码：`401` 未提供 / Key 不正确（关闭匿名访问时）、`404` 功能未开启或没有可返回的图片、
+`429` 超过限流、`400` 参数不正确。
 
 ---
 

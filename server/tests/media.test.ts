@@ -505,6 +505,30 @@ describe('音乐', () => {
     await agent.get(`/api/music/stream/${trackId}`).expect(200);
   });
 
+  it('音频流支持 Range 分段请求，浏览器可以边下边播', async () => {
+    const full = await agent.get(`/api/music/stream/${trackId}`).expect(200);
+    expect(full.headers['accept-ranges']).toBe('bytes');
+    // 音频内容按哈希寻址、永不变化，允许浏览器长期缓存已下载片段
+    expect(full.headers['cache-control']).toContain('immutable');
+    expect(full.headers['x-content-type-options']).toBe('nosniff');
+
+    const partial = await agent
+      .get(`/api/music/stream/${trackId}`)
+      .set('Range', 'bytes=0-99')
+      .expect(206);
+    expect(partial.headers['content-range']).toMatch(/^bytes 0-99\/\d+$/);
+    expect(partial.headers['content-length']).toBe('100');
+    expect(partial.body.length).toBe(100);
+
+    // 从中间取一段：拖动进度条时只请求缺失的部分
+    const middle = await agent
+      .get(`/api/music/stream/${trackId}`)
+      .set('Range', 'bytes=100-199')
+      .expect(206);
+    expect(middle.headers['content-range']).toMatch(/^bytes 100-199\/\d+$/);
+    expect(middle.body.length).toBe(100);
+  });
+
   it('每个用户拥有独立的歌曲信息', async () => {
     const mine = await agent.get('/api/music/tracks').query({ scope: 'mine' });
     expect(mine.body.items).toHaveLength(1);
@@ -1040,7 +1064,7 @@ describe('音乐批量与排序', () => {
     expect(res.body.detail).toContain('200');
   });
 
-  it('播放队列最多保存 2000 首', async () => {
+  it('播放队列上限跟随单歌单上限（默认 2000 首）', async () => {
     const { ulid } = await import('../src/utils/id.js');
     const over = Array.from({ length: 2001 }, () => ulid());
     const rejected = await agent
@@ -1053,6 +1077,51 @@ describe('音乐批量与排序', () => {
       .send({ queue: [thirdId], deviceId: 'test-device', claim: true });
     expect(accepted.status).toBe(200);
     expect(accepted.body.queue).toHaveLength(1);
+  });
+
+  it('播放队列读取不会截断到 500 首', async () => {
+    const { ulid } = await import('../src/utils/id.js');
+    const { musicRepo } = await import('../src/db/repos/music.repo.js');
+    const now = Date.now();
+    const ids = Array.from({ length: 520 }, (_, index) => {
+      const id = ulid();
+      musicRepo.createTrack({
+        id,
+        userId: adminId,
+        title: `队列歌曲 ${index + 1}`,
+        artist: '',
+        album: '',
+        duration: 1,
+        path: `tests/queue-${index + 1}.mp3`,
+        cover: '',
+        lyrics: '',
+        visibility: 'private',
+        size: 1,
+        titleSort: `队列歌曲 ${index + 1}`,
+        artistSort: '',
+        albumSort: '',
+        now,
+      });
+      return id;
+    });
+
+    try {
+      const saved = await agent
+        .put('/api/music/playback')
+        .send({ queue: ids, deviceId: 'queue-device', claim: true })
+        .expect(200);
+      expect(saved.body.queue).toHaveLength(ids.length);
+
+      const loaded = await agent.get('/api/music/playback').expect(200);
+      expect(loaded.body.queue).toHaveLength(ids.length);
+      expect(loaded.body.queue[ids.length - 1].id).toBe(ids[ids.length - 1]);
+    } finally {
+      for (const id of ids) musicRepo.removeTrack(id);
+      await agent
+        .put('/api/music/playback')
+        .send({ queue: [], deviceId: 'queue-device', claim: true })
+        .expect(200);
+    }
   });
 
   it('音乐回收站：歌曲和歌单独立恢复', async () => {
