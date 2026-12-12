@@ -7,6 +7,8 @@ import IconCast from '~icons/lucide/cast';
 import IconChevronDown from '~icons/lucide/chevron-down';
 import IconHeart from '~icons/lucide/heart';
 import IconListPlus from '~icons/lucide/list-plus';
+import IconMaximize2 from '~icons/lucide/maximize-2';
+import IconMinimize2 from '~icons/lucide/minimize-2';
 import IconMusic from '~icons/lucide/music';
 import IconPencil from '~icons/lucide/pencil';
 import IconRepeat from '~icons/lucide/repeat';
@@ -14,7 +16,7 @@ import IconRepeat1 from '~icons/lucide/repeat-1';
 import IconShuffle from '~icons/lucide/shuffle';
 import IconTrash2 from '~icons/lucide/trash-2';
 import { NDropdown, type DropdownOption } from 'naive-ui';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
 import type { MusicDevice, MusicTrack } from '@/types/api';
@@ -89,6 +91,20 @@ const lyricsAlign = useStorage<LyricAlign>(
   sessionStorage,
 );
 
+/** 全屏歌词：隐藏左侧封面区和底部控制区，只保留歌词面板 */
+const lyricsFullscreen = ref(false);
+
+watch(rightTab, (tab) => {
+  if (tab !== 'lyrics') lyricsFullscreen.value = false;
+});
+
+watch(
+  () => props.track,
+  (track) => {
+    if (!track) lyricsFullscreen.value = false;
+  },
+);
+
 const alignLabel = computed(
   () => ({ left: '靠左', center: '居中', right: '靠右' })[lyricsAlign.value],
 );
@@ -111,17 +127,19 @@ function coverStyle(): Record<string, string> {
 </script>
 
 <template>
-  <section class="player-panel" aria-label="音乐播放器">
+  <section
+    class="player-panel"
+    :class="{ 'lyrics-fullscreen': lyricsFullscreen }"
+    aria-label="音乐播放器"
+  >
     <div class="panel-bg" :style="coverStyle()" />
 
-    <header class="panel-head">
+    <button type="button" class="panel-head" title="收起播放器" @click="emit('close')">
       <span class="panel-kicker">正在播放</span>
-      <div class="head-actions">
-        <button class="head-btn" title="收起播放器" @click="emit('close')">
-          <IconChevronDown />
-        </button>
-      </div>
-    </header>
+      <span class="head-btn" aria-hidden="true">
+        <IconChevronDown />
+      </span>
+    </button>
 
     <div v-if="!track" class="panel-empty">
       <CatEmpty text="还没有播放歌曲" hint="去音乐库挑一首，猫把舞台准备好">
@@ -237,6 +255,17 @@ function coverStyle(): Record<string, string> {
                   <IconAlignRight v-else />
                 </button>
               </NDropdown>
+              <button
+                class="translation-toggle"
+                :class="{ on: lyricsFullscreen }"
+                :title="lyricsFullscreen ? '退出全屏歌词' : '全屏歌词'"
+                :aria-label="lyricsFullscreen ? '退出全屏歌词' : '全屏歌词'"
+                :aria-pressed="lyricsFullscreen"
+                @click="lyricsFullscreen = !lyricsFullscreen"
+              >
+                <IconMinimize2 v-if="lyricsFullscreen" />
+                <IconMaximize2 v-else />
+              </button>
             </div>
           </div>
 
@@ -348,9 +377,21 @@ function coverStyle(): Record<string, string> {
   flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
   height: 2.75rem;
   padding: 0 0.75rem 0 1rem;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
   border-bottom: 1px solid var(--h-border);
+  transition: background-color 0.15s ease;
+}
+
+.panel-head:hover {
+  background: var(--h-hover);
 }
 
 .panel-kicker {
@@ -358,6 +399,11 @@ function coverStyle(): Record<string, string> {
   font-weight: 600;
   color: var(--h-text-dim);
   letter-spacing: 0.12em;
+  transition: color 0.15s ease;
+}
+
+.panel-head:hover .panel-kicker {
+  color: var(--h-text-strong);
 }
 
 .head-btn {
@@ -373,15 +419,13 @@ function coverStyle(): Record<string, string> {
   border-radius: 50%;
 }
 
+.panel-head:hover .head-btn {
+  color: var(--h-text-strong);
+}
+
 .head-btn:hover {
   color: var(--h-text-strong);
   background: var(--h-hover);
-}
-
-.head-actions {
-  display: flex;
-  gap: 0.25rem;
-  align-items: center;
 }
 
 .panel-body {
@@ -392,6 +436,23 @@ function coverStyle(): Record<string, string> {
   gap: clamp(0.75rem, 2vw, 1.75rem);
   min-height: 0;
   padding: clamp(0.75rem, 2vw, 1.5rem);
+}
+
+/* 全屏歌词：隐藏左侧封面信息和底部控制区，只保留歌词面板 */
+.player-panel.lyrics-fullscreen .panel-left,
+.player-panel.lyrics-fullscreen .panel-footer {
+  display: none;
+}
+
+.player-panel.lyrics-fullscreen .panel-body {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+}
+
+.player-panel.lyrics-fullscreen .panel-right {
+  border: 0;
+  border-radius: 0;
 }
 
 .panel-left {
