@@ -54,7 +54,12 @@ import type { HostedImage } from '@/types/api';
 import { applySearchQuery, countSearchMatches, selectSearchMatch } from '@/utils/editorSearch';
 import { editorAutocomplete } from '@/utils/editorCompletion';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
-import { configureMarkdownImages, sanitizeNoteHtml } from '@/utils/markdown';
+import {
+  addTokenLines,
+  configureMarkdownImages,
+  sanitizeNoteHtml,
+  wrapCodeLines,
+} from '@/utils/markdown';
 import { useUploadStore } from '@/uploads/queue';
 
 const props = defineProps<{ modelValue: string }>();
@@ -135,7 +140,10 @@ for (const [type, label] of Object.entries(containers)) {
       if (!token) return '';
       if (token.nesting === 1) {
         const title = token.info.trim().slice(type.length).trim() || label;
-        return `<div class="md-container md-container-${type}"><p class="md-container-title">${md.utils.escapeHtml(
+        const startLine = token.map ? token.map[0] + 1 : 0;
+        return `<div${
+          startLine ? ` data-line="${startLine}"` : ''
+        } class="md-container md-container-${type}"><p class="md-container-title">${md.utils.escapeHtml(
           title,
         )}</p>\n`;
       }
@@ -151,7 +159,10 @@ md.use(markdownItContainer, 'details', {
     if (!token) return '';
     if (token.nesting === 1) {
       const title = token.info.trim().slice('details'.length).trim() || '展开查看';
-      return `<details class="md-details"><summary>${md.utils.escapeHtml(title)}</summary>\n`;
+      const startLine = token.map ? token.map[0] + 1 : 0;
+      return `<details${
+        startLine ? ` data-line="${startLine}"` : ''
+      } class="md-details"><summary>${md.utils.escapeHtml(title)}</summary>\n`;
     }
     return '</details>\n';
   },
@@ -180,7 +191,11 @@ md.renderer.rules.fence = (tokens, idx) => {
     ? hljs.highlight(token.content, { language }).value
     : md.utils.escapeHtml(token.content);
   const cls = language ? ` class="language-${md.utils.escapeHtml(language)}"` : '';
-  return `<pre class="hljs"><code${cls}>${code}</code></pre>\n`;
+  const fenceLine = token.map ? token.map[0] + 1 : 0;
+  // 代码内容从围栏下一行开始，逐行加锚点后长代码块也能精细同步
+  const body = fenceLine ? wrapCodeLines(code, fenceLine + 1) : code;
+  const lineAttr = fenceLine ? ` data-line="${fenceLine}"` : '';
+  return `<pre${lineAttr} class="hljs"><code${cls}>${body}</code></pre>\n`;
 };
 
 interface PreviewBlock {
@@ -194,6 +209,7 @@ const blocks = ref<PreviewBlock[]>([]);
 function renderPreview(source: string): void {
   const env: Record<string, unknown> = {};
   const tokens = md.parse(source, env);
+  addTokenLines(tokens);
   const output: PreviewBlock[] = [];
   let index = 0;
 
@@ -218,6 +234,7 @@ function renderPreview(source: string): void {
   }
 
   blocks.value = output;
+  invalidateAnchors();
 }
 
 /* =============================== 编辑器 =============================== */
@@ -427,8 +444,20 @@ function imageFiles(list: FileList | undefined | null): File[] {
 
 type SyncSource = 'editor' | 'preview' | null;
 
+interface PreviewAnchor {
+  /** 源码行号（1 起） */
+  line: number;
+  /** 相对预览滚动内容顶部的坐标 */
+  top: number;
+}
+
 let syncSource: SyncSource = null;
 let syncTimer: number | null = null;
+let anchors: PreviewAnchor[] = [];
+let anchorsDirty = true;
+let previewObserver: ResizeObserver | null = null;
+let editorScrollFrame: number | null = null;
+let previewScrollFrame: number | null = null;
 
 function lockSync(source: SyncSource): void {
   syncSource = source;
@@ -439,9 +468,92 @@ function lockSync(source: SyncSource): void {
   }, 140);
 }
 
-function previewBlockElements(): HTMLElement[] {
-  if (!previewBody.value) return [];
-  return Array.from(previewBody.value.querySelectorAll<HTMLElement>('[data-line]'));
+function invalidateAnchors(): void {
+  anchorsDirty = true;
+}
+
+/** 收集预览里所有带 data-line 的元素，转成“源码行 → 内容坐标”的锚点 */
+function ensureAnchors(): PreviewAnchor[] {
+  if (!anchorsDirty) return anchors;
+  anchorsDirty = false;
+  anchors = [];
+
+  const pane = previewScroll.value;
+  const body = previewBody.value;
+  if (!pane || !body) return anchors;
+
+  const paneTop = pane.getBoundingClientRect().top;
+  const scrollTop = pane.scrollTop;
+  const maxLine = view ? view.state.doc.lines : Number.MAX_SAFE_INTEGER;
+  const list: PreviewAnchor[] = [];
+  let lastLine = 0;
+
+  for (const element of body.querySelectorAll<HTMLElement>('[data-line]')) {
+    const line = Number(element.dataset.line) || 0;
+    // 同一行保留 DOM 中最靠前的元素（外层块优先）；超过文档行号的来源不可信
+    if (line <= lastLine || line > maxLine) continue;
+    const rect = element.getBoundingClientRect();
+    // details 收起、v-show 隐藏等情况元素不可见，跳过避免污染锚点
+    const hidden =
+      typeof element.checkVisibility === 'function'
+        ? !element.checkVisibility()
+        : rect.width === 0 && rect.height === 0;
+    if (hidden) continue;
+    const previous = list[list.length - 1];
+    // 位置随行号单调递增，异常时钳制到上一个锚点
+    const top = Math.max(previous ? previous.top : 0, rect.top - paneTop + scrollTop);
+    list.push({ line, top });
+    lastLine = line;
+  }
+
+  anchors = list;
+  return anchors;
+}
+
+/** 源码行 → 预览内容坐标，落在两个锚点之间时按行数插值 */
+function topForLine(line: number): number {
+  const list = ensureAnchors();
+  const first = list[0];
+  const last = list[list.length - 1];
+  if (!first || !last) return 0;
+  if (line <= first.line) return first.top;
+  if (line >= last.line) return last.top;
+
+  let low = 0;
+  let high = list.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (list[mid]!.line <= line) low = mid;
+    else high = mid - 1;
+  }
+  const current = list[low]!;
+  const next = list[low + 1];
+  if (!next || next.line === current.line) return current.top;
+  const ratio = (line - current.line) / (next.line - current.line);
+  return current.top + (next.top - current.top) * ratio;
+}
+
+/** 预览内容坐标 → 源码行，落在两个锚点之间时按位置插值 */
+function lineForTop(top: number): number {
+  const list = ensureAnchors();
+  const first = list[0];
+  const last = list[list.length - 1];
+  if (!first || !last) return 1;
+  if (top <= first.top) return first.line;
+  if (top >= last.top) return last.line;
+
+  let low = 0;
+  let high = list.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (list[mid]!.top <= top) low = mid;
+    else high = mid - 1;
+  }
+  const current = list[low]!;
+  const next = list[low + 1];
+  if (!next || next.top <= current.top) return current.line;
+  const ratio = (top - current.top) / (next.top - current.top);
+  return current.line + (next.line - current.line) * ratio;
 }
 
 function editorTopLine(): number {
@@ -454,20 +566,7 @@ function scrollPreviewToLine(line: number): void {
   const pane = previewScroll.value;
   if (!pane || mode.value === 'edit') return;
 
-  let target: HTMLElement | null = null;
-  let targetLine = 0;
-  const paneTop = pane.getBoundingClientRect().top;
-  for (const element of previewBlockElements()) {
-    const value = Number(element.dataset.line) || 0;
-    if (value <= line && value >= targetLine) {
-      target = element;
-      targetLine = value;
-    }
-  }
-  if (!target) return;
-
-  const offset = target.getBoundingClientRect().top - paneTop + pane.scrollTop;
-  const top = Math.max(0, offset - 6);
+  const top = Math.max(0, topForLine(line) - 6);
   if (Math.abs(pane.scrollTop - top) < 2) return;
   lockSync('editor');
   pane.scrollTop = top;
@@ -480,27 +579,64 @@ function syncFromEditor(): void {
 
 function onEditorScroll(): void {
   if (syncSource === 'preview' || mode.value === 'edit' || !view) return;
-  scrollPreviewToLine(editorTopLine());
+  if (editorScrollFrame !== null) return;
+  editorScrollFrame = window.requestAnimationFrame(() => {
+    editorScrollFrame = null;
+    syncFromEditor();
+  });
+}
+
+function syncPreviewToEditor(): void {
+  const pane = previewScroll.value;
+  if (!pane || !view) return;
+
+  const line = Math.round(lineForTop(pane.scrollTop + 10));
+  const target = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines));
+  lockSync('preview');
+  view.dispatch({ effects: EditorView.scrollIntoView(target.from, { y: 'start' }) });
 }
 
 function onPreviewScroll(): void {
   if (syncSource === 'editor' || mode.value !== 'split' || !view) return;
-  const pane = previewScroll.value;
-  if (!pane) return;
+  if (previewScrollFrame !== null) return;
+  previewScrollFrame = window.requestAnimationFrame(() => {
+    previewScrollFrame = null;
+    if (syncSource === 'editor' || mode.value !== 'split' || !view) return;
+    syncPreviewToEditor();
+  });
+}
 
-  const top = pane.scrollTop + 10;
-  let line = 1;
-  const paneTop = pane.getBoundingClientRect().top;
-  for (const element of previewBlockElements()) {
-    const value = Number(element.dataset.line) || line;
-    const offset = element.getBoundingClientRect().top - paneTop + pane.scrollTop;
-    if (offset <= top) line = value;
-    else break;
-  }
+/** 图片加载、details 展开或容器尺寸变化后锚点失效，重新采样并同步 */
+function onPreviewLayoutChange(): void {
+  invalidateAnchors();
+  if (mode.value === 'edit') return;
+  void nextTick(syncFromEditor);
+}
 
-  const target = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines));
+/** 分屏时点击预览块，把编辑器光标跳到对应的源码行 */
+function onPreviewBlockClick(event: MouseEvent): void {
+  if (mode.value !== 'split' || !view) return;
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  // 链接、图片、复选框、details 等交互元素保持原行为
+  if (target.closest('a, img, input, button, label, summary')) return;
+
+  // 正在选中文字时不跳转，避免打断复制
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+
+  // 取最近一层带行号的元素：列表项、表格行、代码行都能精确跳转
+  const lineElement = target.closest<HTMLElement>('[data-line]');
+  const line = Number(lineElement?.dataset.line) || 0;
+  if (line <= 0) return;
+
+  const targetLine = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines));
   lockSync('preview');
-  view.dispatch({ effects: EditorView.scrollIntoView(target.from, { y: 'start' }) });
+  view.dispatch({
+    selection: { anchor: targetLine.from },
+    effects: EditorView.scrollIntoView(targetLine.from, { y: 'center' }),
+  });
+  view.focus();
 }
 
 /* =============================== 渲染调度 =============================== */
@@ -757,6 +893,17 @@ onMounted(async () => {
   await nextTick();
   view?.requestMeasure();
   syncFromEditor();
+
+  const body = previewBody.value;
+  if (body) {
+    // 图片懒加载会改变高度，details 展开同理，都要重新采样锚点
+    body.addEventListener('load', onPreviewLayoutChange, true);
+    body.addEventListener('toggle', onPreviewLayoutChange, true);
+    if (typeof ResizeObserver !== 'undefined') {
+      previewObserver = new ResizeObserver(onPreviewLayoutChange);
+      previewObserver.observe(body);
+    }
+  }
 });
 
 watch(
@@ -777,6 +924,7 @@ watch(
 );
 
 watch(mode, async () => {
+  invalidateAnchors();
   await nextTick();
   view?.requestMeasure();
   syncFromEditor();
@@ -786,11 +934,19 @@ watch([wrap, tabSize], () => {
   view?.dispatch({ effects: settingsCompartment.reconfigure(editorSettings()) });
 });
 
+watch(fontSize, async () => {
+  invalidateAnchors();
+  await nextTick();
+  view?.requestMeasure();
+  syncFromEditor();
+});
+
 watch([searchQuery, searchCaseSensitive], () => {
   if (searchOpen.value && !suppressSearchWatch) runSearch(true);
 });
 
 watch([stacked, splitRatio], async () => {
+  invalidateAnchors();
   await nextTick();
   view?.requestMeasure();
   syncFromEditor();
@@ -799,6 +955,13 @@ watch([stacked, splitRatio], async () => {
 onBeforeUnmount(() => {
   if (renderTimer !== null) window.clearTimeout(renderTimer);
   if (syncTimer !== null) window.clearTimeout(syncTimer);
+  if (editorScrollFrame !== null) window.cancelAnimationFrame(editorScrollFrame);
+  if (previewScrollFrame !== null) window.cancelAnimationFrame(previewScrollFrame);
+  previewObserver?.disconnect();
+  previewObserver = null;
+  const body = previewBody.value;
+  body?.removeEventListener('load', onPreviewLayoutChange, true);
+  body?.removeEventListener('toggle', onPreviewLayoutChange, true);
   window.removeEventListener('pointermove', onDrag);
   view?.scrollDOM.removeEventListener('scroll', onEditorScroll);
   view?.destroy();
@@ -930,8 +1093,8 @@ defineExpose({ focus });
             :key="`${block.line}-${index}`"
             class="md-block"
             :data-line="block.line"
+            @click="onPreviewBlockClick"
           >
-            <span class="md-line-no" aria-hidden="true">{{ block.line }}</span>
             <div class="md-block-body" v-html="block.html" />
           </div>
           <CatEmpty
@@ -1221,7 +1384,7 @@ defineExpose({ focus });
 
 .preview-body {
   min-height: 100%;
-  padding: 0.875rem 1rem 4rem 0;
+  padding: 0.875rem 1rem 4rem;
   color: var(--h-text);
   line-height: 1.75;
 }
@@ -1230,25 +1393,6 @@ defineExpose({ focus });
   padding: 1rem 0 0 3rem;
   margin: 0;
   color: var(--h-text-dim);
-}
-
-/* 每个顶层块左侧的源码行号 */
-.md-block {
-  display: grid;
-  grid-template-columns: 2.5rem minmax(0, 1fr);
-  align-items: start;
-}
-
-.md-line-no {
-  padding-top: 0.125rem;
-  padding-right: 0.625rem;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.6875rem;
-  line-height: 1.75;
-  color: var(--h-text-dim);
-  text-align: right;
-  user-select: none;
-  opacity: 0.75;
 }
 
 .md-block-body {
@@ -1694,11 +1838,7 @@ defineExpose({ focus });
   }
 
   .preview-body {
-    padding: 0.75rem 0.75rem 3rem 0;
-  }
-
-  .md-block {
-    grid-template-columns: 2rem minmax(0, 1fr);
+    padding: 0.75rem 0.75rem 3rem;
   }
 }
 </style>
