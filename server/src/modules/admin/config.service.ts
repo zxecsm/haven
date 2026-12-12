@@ -195,11 +195,24 @@ export const adminConfigService = {
       reencrypted += 1;
     }
 
+    const subsonicRows = db
+      .prepare('SELECT user_id, password_enc FROM music_subsonic_account')
+      .all() as Array<{ user_id: string; password_enc: string }>;
+    const updateSubsonic = db.prepare(
+      'UPDATE music_subsonic_account SET password_enc = ?, updated_at = ? WHERE user_id = ?',
+    );
+    for (const row of subsonicRows) {
+      if (!row.password_enc) continue;
+      const value = decryptSecret<unknown>(row.password_enc);
+      updateSubsonic.run(encryptSecretWithKey(value, keyId, secret), Date.now(), row.user_id);
+      reencrypted += 1;
+    }
+
     // 全部迁移成功后才切换 current，并清理旧 key
     const saved = updateConfig({
       secretKeys: { current: keyId, keys: { [keyId]: secret } },
     });
-    logger.warn({ adminId: actorId, keyId, reencrypted }, '管理员轮换 SSH 加密密钥');
+    logger.warn({ adminId: actorId, keyId, reencrypted }, '管理员轮换敏感字段加密密钥');
     if (saved.secretKeys.current !== keyId) {
       throw new AppError('SECRET_ROTATE_FAILED', '密钥轮换失败', 500);
     }

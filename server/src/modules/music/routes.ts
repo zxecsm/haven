@@ -13,10 +13,30 @@ import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { uploadTempDir } from '../uploads/service.js';
 import { sendFileResponse } from '../files/serve.js';
+import { subsonicAccountService } from '../subsonic/account.js';
 import { musicService } from './service.js';
 
 export const musicRoutes = Router();
 musicRoutes.use(requireAuth);
+
+/* ---------------------------- Subsonic 客户端 ---------------------------- */
+
+musicRoutes.get('/subsonic', (req, res) => {
+  res.json(subsonicAccountService.status(req.user!.id));
+});
+
+musicRoutes.post('/subsonic', (req, res) => {
+  res.json(subsonicAccountService.rotate(req.user!.id));
+});
+
+musicRoutes.patch('/subsonic', (req, res) => {
+  const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body ?? {});
+  res.json(subsonicAccountService.setEnabled(req.user!.id, enabled));
+});
+
+musicRoutes.delete('/subsonic', (req, res) => {
+  res.json(subsonicAccountService.remove(req.user!.id));
+});
 
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
 const visibility = z.enum(['public', 'private']);

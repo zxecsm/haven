@@ -27,6 +27,7 @@
 - **文件**：上传下载、在线预览、回收站、文件分享、后台任务
 - **图片 / 图床**：图片管理、缩略图、公开直链、回收站
 - **音乐**：歌曲、歌单、歌词、收藏、公开音乐搜索、歌单分享、回收站
+- **Subsonic**：把音乐库以 Subsonic 1.16.1 接口开放给 Symfonium、Ultrasonic、Feishin 等客户端
 - **终端**：SSH 主机管理、在线终端、SFTP 传输、快捷命令
 - **聊天 / 通知**：站内聊天、外部推送、剪贴板同步
 - **壁纸**：桌面 / 移动端壁纸、随机公开壁纸、回收站
@@ -210,7 +211,7 @@ Caddy 会自动申请和续期 HTTPS 证书，并默认透传 `X-Forwarded-For`�
 haven.example.com {
     # 不需要压缩时删掉 @compressible 和 encode 两段
     @compressible {
-        not path /api/files* /api/music* /api/uploads* /api/ssh*
+        not path /api/files* /api/music* /api/uploads* /api/ssh* /rest/stream* /rest/download*
     }
     encode @compressible zstd gzip
 

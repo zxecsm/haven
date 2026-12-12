@@ -816,4 +816,28 @@ DROP TABLE IF EXISTS library_item;
 DELETE FROM library_ref WHERE owner_type = 'library';
 `,
   },
+  {
+    version: 3,
+    name: 'subsonic-account',
+    sql: `
+-- Subsonic 客户端不能使用 Argon2 登录密码做 token 认证（t=md5(password+salt)），
+-- 因此每个用户单独保存一份可解密的 Subsonic 密码，用 secretKeys 加密。
+CREATE TABLE music_subsonic_account (
+  user_id      TEXT    PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+  password_enc TEXT    NOT NULL,
+  enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+) STRICT;
+`,
+  },
+  {
+    version: 4,
+    name: 'subsonic-indexes',
+    sql: `
+-- Subsonic 的艺人/专辑是按文本聚合出来的，补两个覆盖分组条件的索引。
+CREATE INDEX idx_music_track_subsonic_album ON music_track (artist, album);
+CREATE INDEX idx_music_track_subsonic_artist ON music_track (artist);
+`,
+  },
 ];

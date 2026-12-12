@@ -574,6 +574,29 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 更新：`{ name?, visibility? }`
 - 排序：`{ beforeId?, afterId? }`，二者不能同时传
 
+### 10.4 Subsonic 客户端 `/rest`
+
+服务器地址一般填写基础地址 `https://<host>`（多数客户端会自动追加 `/rest`）；如果客户端要求完整接口地址，则填 `https://<host>/rest`。用户名是 Haven 用户名，密码在「设置 → 安全 → Subsonic 音乐服务」生成（只显示一次，忘记后重新生成）。
+
+支持三种认证：
+
+- `p=<明文密码>`
+- `p=enc:<密码的 UTF-8 十六进制>`
+- `t=md5(<密码> + <salt>)` + `s=<salt>`
+
+响应默认 XML，带 `f=json` 时返回 JSON；错误按 Subsonic 约定返回 HTTP 200 + `subsonic-response.status=failed`。
+
+已实现：`ping`、`getLicense`、`getMusicFolders`、`getArtists` / `getArtist`、`getIndexes`、`getAlbumList` / `getAlbumList2` / `getAlbum`、`getMusicDirectory`、`getSong`、`search` / `search2` / `search3`、`getRandomSongs`、`getStarred` / `getStarred2`、`star` / `unstar`、`setRating`、`scrobble`、`getPlaylists` / `getPlaylist` / `createPlaylist` / `updatePlaylist` / `deletePlaylist`、`getLyrics` / `getLyricsBySongId`（声明 OpenSubsonic `songLyrics` 扩展，LRC 时间标签会解析成同步歌词）、`stream`、`download`、`getCoverArt`、`getScanStatus` / `startScan`、`getGenres`、`getSongsByGenre`、`getUser` / `getUsers`。未实现的客户端可选接口返回空结构。
+
+凭据管理（需要登录）：
+
+| 方法   | 路径                 | 说明                                       |
+| ------ | -------------------- | ------------------------------------------ |
+| GET    | `/api/music/subsonic` | 当前状态                                   |
+| POST   | `/api/music/subsonic` | 生成 / 重置密码，明文只在该响应里返回一次  |
+| PATCH  | `/api/music/subsonic` | `{ enabled: boolean }`                     |
+| DELETE | `/api/music/subsonic` | 删除凭据，已配置的客户端立即失效           |
+
 ---
 
 ## 11. 聊天 `/api/chat`

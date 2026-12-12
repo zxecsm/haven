@@ -36,6 +36,15 @@ export interface MusicPlaybackInput {
   claim?: boolean;
 }
 
+export interface SubsonicAccountStatus {
+  enabled: boolean;
+  hasPassword: boolean;
+  username: string;
+  serverPath: string;
+  /** 只有生成/重新生成时返回一次，之后服务端不再保存明文 */
+  password?: string;
+}
+
 export interface MusicTrackPage {
   items: MusicTrack[];
   total: number;
@@ -344,6 +353,23 @@ export const musicApi = {
 
   emptyTrackTrash(): Promise<{ purged: number }> {
     return del<{ purged: number }>('/music/tracks/trash');
+  },
+
+  subsonicStatus(): Promise<SubsonicAccountStatus> {
+    return get<SubsonicAccountStatus>('/music/subsonic');
+  },
+
+  /** 生成或重新生成 Subsonic 密码；明文只在这次响应里返回 */
+  createSubsonicPassword(): Promise<SubsonicAccountStatus> {
+    return post<SubsonicAccountStatus>('/music/subsonic');
+  },
+
+  setSubsonicEnabled(enabled: boolean): Promise<SubsonicAccountStatus> {
+    return httpPatch<SubsonicAccountStatus>('/music/subsonic', { enabled });
+  },
+
+  removeSubsonicPassword(): Promise<SubsonicAccountStatus> {
+    return del<SubsonicAccountStatus>('/music/subsonic');
   },
 
   /** 上传单个音频；返回上传成功的曲目 */

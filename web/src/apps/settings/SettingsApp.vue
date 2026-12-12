@@ -19,6 +19,7 @@ import IconBell from '~icons/lucide/bell';
 import IconCheck from '~icons/lucide/check';
 import IconCopy from '~icons/lucide/copy';
 import IconMonitor from '~icons/lucide/monitor';
+import IconMusic from '~icons/lucide/music';
 import IconSettings from '~icons/lucide/settings';
 import IconShieldCheck from '~icons/lucide/shield-check';
 import IconSmartphone from '~icons/lucide/smartphone';
@@ -27,6 +28,7 @@ import IconUpload from '~icons/lucide/upload';
 import IconUser from '~icons/lucide/user-round';
 
 import { adminApi } from '@/api/admin';
+import { musicApi, type SubsonicAccountStatus } from '@/api/music';
 import { notificationsApi } from '@/api/notifications';
 import { userApi, type TwoFactorSetup } from '@/api/user';
 import { tasksApi, type ThumbnailScope } from '@/api/tasks';
@@ -205,6 +207,13 @@ const twofa = reactive<{ setup: TwoFactorSetup | null; code: string; busy: boole
   code: '',
   busy: false,
 });
+
+const subsonic = ref<SubsonicAccountStatus | null>(null);
+const subsonicLoading = ref(false);
+const subsonicBusy = ref(false);
+const subsonicPassword = ref('');
+const subsonicBase = computed(() => window.location.origin);
+const subsonicRest = computed(() => `${subsonicBase.value}/rest`);
 
 const otherSessions = computed(() => sessions.value.filter((item) => !item.current));
 const pagedSessions = computed(() => sessions.value);
@@ -397,6 +406,7 @@ watch(
 onMounted(async () => {
   void loadNotifySettings();
   void loadSessions();
+  void loadSubsonic();
   if (auth.user?.role === 'admin' || auth.user?.role === 'superadmin') {
     void loadAdminConfig();
     try {
@@ -687,6 +697,105 @@ async function toggleRemoteLogin(value: boolean): Promise<void> {
     message.success(value ? '已开启免密登录' : '已关闭免密登录');
   } catch (error) {
     message.error(errorText(error));
+  }
+}
+
+/* ---------------------------- Subsonic 音乐服务 ---------------------------- */
+
+async function loadSubsonic(): Promise<void> {
+  subsonicLoading.value = true;
+  try {
+    subsonic.value = await musicApi.subsonicStatus();
+  } catch {
+    // 加载失败时保留“未启用”的默认展示
+  } finally {
+    subsonicLoading.value = false;
+  }
+}
+
+async function rotateSubsonicPassword(force = false): Promise<void> {
+  if (!force && subsonic.value?.hasPassword) {
+    dialog.warning({
+      title: '重新生成 Subsonic 密码',
+      content: '旧密码会立即失效，已经配置过的 Subsonic 客户端需要重新填写新密码。',
+      positiveText: '重新生成',
+      negativeText: '取消',
+      onPositiveClick: () => rotateSubsonicPassword(true),
+    });
+    return;
+  }
+
+  subsonicBusy.value = true;
+  try {
+    const result = await musicApi.createSubsonicPassword();
+    subsonic.value = result;
+    subsonicPassword.value = result.password ?? '';
+    message.success('已生成 Subsonic 密码，请立即复制');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    subsonicBusy.value = false;
+  }
+}
+
+async function toggleSubsonic(value: boolean): Promise<void> {
+  subsonicBusy.value = true;
+  try {
+    subsonic.value = await musicApi.setSubsonicEnabled(value);
+    message.success(value ? 'Subsonic 接口已启用' : 'Subsonic 接口已停用');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    subsonicBusy.value = false;
+  }
+}
+
+async function removeSubsonic(): Promise<void> {
+  dialog.warning({
+    title: '删除 Subsonic 凭据',
+    content: '删除后所有 Subsonic 客户端都会立即断开，需要重新生成密码才能继续使用。',
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      subsonicBusy.value = true;
+      try {
+        subsonic.value = await musicApi.removeSubsonicPassword();
+        subsonicPassword.value = '';
+        message.success('Subsonic 凭据已删除');
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        subsonicBusy.value = false;
+      }
+    },
+  });
+}
+
+async function copySubsonicPassword(): Promise<void> {
+  if (!subsonicPassword.value) return;
+  try {
+    await navigator.clipboard.writeText(subsonicPassword.value);
+    message.success('密码已复制');
+  } catch {
+    message.error('复制失败，请手动选择');
+  }
+}
+
+async function copySubsonicServer(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(subsonicBase.value);
+    message.success('服务器地址已复制');
+  } catch {
+    message.error('复制失败，请手动选择');
+  }
+}
+
+async function copySubsonicRest(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(subsonicRest.value);
+    message.success('完整接口地址已复制');
+  } catch {
+    message.error('复制失败，请手动选择');
   }
 }
 
@@ -1344,6 +1453,72 @@ function showAvatar(url: string | null | undefined): boolean {
           <p class="block-tip">
             开启后，未登录设备可以输入用户名获取 6 位登录码，已登录设备批准后即可登录。
           </p>
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3><IconMusic class="block-icon" />Subsonic 音乐服务</h3>
+            <NSwitch
+              v-if="subsonic?.hasPassword"
+              :value="subsonic.enabled"
+              :loading="subsonicBusy"
+              @update:value="toggleSubsonic"
+            />
+            <span v-else class="badge">未启用</span>
+          </div>
+          <p class="block-tip">
+            让 Symfonium、Ultrasonic、Feishin 等 Subsonic 客户端连接 Haven 音乐库。
+            密码只在生成时显示一次，忘记后需要重新生成。
+          </p>
+
+          <p v-if="subsonicLoading" class="block-tip">加载中…</p>
+          <template v-else-if="!subsonic?.hasPassword">
+            <NButton
+              size="small"
+              type="primary"
+              :loading="subsonicBusy"
+              @click="rotateSubsonicPassword()"
+            >
+              生成 Subsonic 密码
+            </NButton>
+          </template>
+          <template v-else>
+            <div class="grid">
+              <FormField label="服务器地址（基础）">
+                <code class="secret" @click="copySubsonicServer">{{ subsonicBase }}</code>
+              </FormField>
+              <FormField label="完整接口地址">
+                <code class="secret" @click="copySubsonicRest">{{ subsonicRest }}</code>
+              </FormField>
+              <FormField label="用户名">
+                <code class="secret">{{ subsonic.username }}</code>
+              </FormField>
+            </div>
+            <p class="block-tip">
+              大多数客户端填「基础地址」会自动追加
+              /rest；如果客户端要求完整地址，填「完整接口地址」。
+            </p>
+
+            <div v-if="subsonicPassword" class="inline">
+              <NInput :value="subsonicPassword" readonly style="max-width: 22rem" />
+              <NButton size="small" @click="copySubsonicPassword">复制密码</NButton>
+            </div>
+
+            <div class="actions">
+              <NButton size="small" :loading="subsonicBusy" @click="rotateSubsonicPassword()">
+                重新生成密码
+              </NButton>
+              <NButton
+                size="small"
+                type="error"
+                quaternary
+                :loading="subsonicBusy"
+                @click="removeSubsonic"
+              >
+                删除凭据
+              </NButton>
+            </div>
+          </template>
         </article>
 
         <article class="block">
@@ -2648,6 +2823,18 @@ function showAvatar(url: string | null | undefined): boolean {
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--h-text-strong);
+}
+
+.block h3 {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+.block-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--h-text-dim);
 }
 
 .block-head {

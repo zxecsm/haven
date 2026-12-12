@@ -98,6 +98,10 @@ export interface MusicTrackQuery {
   includeAll?: boolean;
   favoritesOnly?: boolean;
   q?: string;
+  /** 精确匹配歌手名，用于 Subsonic 的专辑/艺人目录 */
+  artist?: string;
+  /** 精确匹配专辑名，通常与 artist 一起使用 */
+  album?: string;
   sort?: MusicTrackSort;
   limit?: number;
   offset?: number;
@@ -135,6 +139,14 @@ function trackConditions(
       'EXISTS(SELECT 1 FROM music_favorite mf WHERE mf.track_id = t.id AND mf.user_id = ?)',
     );
     params.push(viewerId);
+  }
+  if (options.artist !== undefined) {
+    clauses.push('t.artist = ?');
+    params.push(options.artist);
+  }
+  if (options.album !== undefined) {
+    clauses.push('t.album = ?');
+    params.push(options.album);
   }
   if (options.q?.trim()) {
     const pattern = searchPattern(options.q);
@@ -296,6 +308,27 @@ export const musicRepo = {
     return stmt<unknown[], MusicTrackRow>(
       `${TRACK_SELECT} ${clause} ${trackOrder(sort)} LIMIT ?`,
     ).all(viewerId, ...params, ...cursorParams, limit);
+  },
+
+  /**
+   * 专辑内的歌曲没有可靠的 track number（上传时没有保存），
+   * 用创建时间近似上传/专辑顺序，比按标题字母序更接近用户预期。
+   */
+  listAlbumTracks(viewerId: string, options: MusicTrackQuery): MusicTrackRow[] {
+    const { where, params } = trackConditions(viewerId, options);
+    return stmt<unknown[], MusicTrackRow>(
+      `${TRACK_SELECT} ${where} ORDER BY t.created_at ASC, t.id ASC`,
+    ).all(viewerId, ...params);
+  },
+
+  randomTracks(viewerId: string, options: MusicTrackQuery, limit: number): MusicTrackRow[] {
+    const { where, params } = trackConditions(viewerId, options);
+    const safeLimit = Math.max(0, Math.trunc(limit));
+    return stmt<unknown[], MusicTrackRow>(`${TRACK_SELECT} ${where} ORDER BY RANDOM() LIMIT ?`).all(
+      viewerId,
+      ...params,
+      safeLimit,
+    );
   },
 
   countTracks(viewerId: string, options: MusicTrackQuery = {}): number {

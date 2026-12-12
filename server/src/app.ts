@@ -33,6 +33,7 @@ import { searchRoutes } from './modules/search/routes.js';
 import { publicShareRoutes, shareRoutes } from './modules/shares/routes.js';
 import { publicApiRoutes } from './modules/publicapi/routes.js';
 import { sshRoutes } from './modules/ssh/routes.js';
+import { subsonicRoutes } from './modules/subsonic/routes.js';
 import { systemRoutes } from './modules/system/routes.js';
 import { markInterruptedTasks } from './modules/tasks/service.js';
 import { taskRoutes } from './modules/tasks/routes.js';
@@ -49,6 +50,7 @@ z.config(zhCN());
 /** 需要按 Range 原样返回的媒体流路径：音乐音频、分享音频、聊天语音/附件 */
 function isMediaStreamPath(path: string): boolean {
   if (path.startsWith('/api/music/stream/')) return true;
+  if (path === '/rest/stream' || path === '/rest/download') return true;
   if (path.startsWith('/api/public/shares/') && path.includes('/stream/')) return true;
   if (path.startsWith('/api/chat/file/')) return true;
   return false;
@@ -121,6 +123,9 @@ export async function createApp(): Promise<Express> {
   );
 
   app.use(attachUser);
+
+  // Subsonic 客户端走 /rest 的查询参数认证，不使用 Cookie / Origin 校验
+  app.use('/rest', subsonicRoutes);
 
   // /api 统一限流 + 写操作 Origin 校验
   app.use('/api', apiLimiter);

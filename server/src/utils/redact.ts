@@ -1,4 +1,5 @@
-const SENSITIVE_QUERY = /^(key|token|password|passcode|code|secret|api[_-]?key|access_token)$/i;
+const SENSITIVE_QUERY =
+  /^(key|token|password|passcode|code|secret|api[_-]?key|access_token|p|t|s|salt)$/i;
 const SENSITIVE_HEADER = /^(cookie|set-cookie|authorization|x-api-key|x-share-password)$/i;
 
 /** 分享 / 收信 token 会出现在路径里，也必须从日志中脱敏 */
