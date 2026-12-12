@@ -3186,6 +3186,7 @@ onBeforeUnmount(() => {
             v-model:value="mediaPlaylistId"
             clearable
             filterable
+            :virtual-scroll="false"
             placeholder="不加入歌单"
             :options="mediaPlaylistOptions"
           />
