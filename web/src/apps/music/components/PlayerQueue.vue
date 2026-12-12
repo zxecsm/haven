@@ -4,7 +4,7 @@ import IconPause from '~icons/lucide/pause';
 import IconPlay from '~icons/lucide/play';
 import IconX from '~icons/lucide/x';
 import { NVirtualList } from 'naive-ui';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 
 import { formatDuration } from '@/api/music';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -35,7 +35,7 @@ const currentIndex = computed(() =>
   props.tracks.findIndex((track) => track.id === props.currentId),
 );
 
-function scrollToCurrent(behavior: ScrollBehavior = 'auto'): void {
+function scrollToCurrent(): void {
   void nextTick(() => {
     const container = list.value?.getScrollContainer();
     const index = currentIndex.value;
@@ -48,22 +48,15 @@ function scrollToCurrent(behavior: ScrollBehavior = 'auto'): void {
 
     container.scrollTo({
       top: Math.min(Math.max(0, offset - center), max),
-      behavior,
+      behavior: 'auto',
     });
   });
 }
 
+// 只在切换到「播放列表」时定位正在播放的歌曲；切歌或删除其他歌曲时保持原滚动位置
 onMounted(() => {
   scrollToCurrent();
 });
-
-// 只在当前歌曲变化时定位；删除其他歌曲时保持原滚动位置
-watch(
-  () => props.currentId,
-  () => {
-    scrollToCurrent('smooth');
-  },
-);
 </script>
 
 <template>

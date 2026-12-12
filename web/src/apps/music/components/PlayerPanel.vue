@@ -6,7 +6,6 @@ import IconAlignRight from '~icons/lucide/align-right';
 import IconCast from '~icons/lucide/cast';
 import IconChevronDown from '~icons/lucide/chevron-down';
 import IconHeart from '~icons/lucide/heart';
-import IconListMinus from '~icons/lucide/list-minus';
 import IconListPlus from '~icons/lucide/list-plus';
 import IconMusic from '~icons/lucide/music';
 import IconPencil from '~icons/lucide/pencil';
@@ -42,9 +41,7 @@ const props = defineProps<{
   queue: MusicTrack[];
   canEdit: boolean;
   canDelete: boolean;
-  inPlaylist: boolean;
   favoriteBusy: boolean;
-  removeBusy: boolean;
   isActiveDevice: boolean;
   remoteDevice: string;
   remotePlaying: boolean;
@@ -67,7 +64,6 @@ const emit = defineEmits<{
   favorite: [];
   addPlaylist: [];
   edit: [];
-  removeFromPlaylist: [];
   delete: [];
   takeover: [];
   playQueue: [track: MusicTrack];
@@ -185,17 +181,6 @@ function coverStyle(): Record<string, string> {
             <button v-if="canEdit" class="tool" @click="emit('edit')">
               <IconPencil />
               <span>编辑</span>
-            </button>
-            <button
-              v-if="inPlaylist"
-              class="tool"
-              :class="{ 'h-busy': removeBusy }"
-              :aria-busy="removeBusy"
-              :disabled="removeBusy"
-              @click="emit('removeFromPlaylist')"
-            >
-              <IconListMinus />
-              <span>移出歌单</span>
             </button>
             <button v-if="canDelete" class="tool danger" @click="emit('delete')">
               <IconTrash2 />

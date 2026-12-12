@@ -318,7 +318,6 @@ const currentPlaylistId = computed(() =>
 const currentPublicPlaylistId = computed(() =>
   view.value.startsWith('public-playlist:') ? view.value.slice('public-playlist:'.length) : '',
 );
-const inPlaylist = computed(() => Boolean(currentPlaylistId.value));
 const serverManagedView = computed(() => view.value === 'mine' || view.value === 'all');
 const paginatedView = computed(() => view.value === 'mine' || view.value === 'all');
 const canEditTrack = (track: MusicTrack): boolean => track.ownerId === auth.user?.id;
@@ -3947,9 +3946,7 @@ function onFileChange(event: Event): void {
         :queue="queue"
         :can-edit="current ? canEditTrack(current) : false"
         :can-delete="current ? canDeleteTrack(current) : false"
-        :in-playlist="inPlaylist"
         :favorite-busy="current ? trackPending.isPending(current.id) : false"
-        :remove-busy="current ? removeTrackPending.isPending(current.id) : false"
         :is-active-device="hasLocalPlayback"
         :remote-device="activeDeviceName"
         :remote-playing="remotePlaying"
@@ -3969,7 +3966,6 @@ function onFileChange(event: Event): void {
         @favorite="current && toggleFavorite(current)"
         @add-playlist="current && openAddToPlaylist(current)"
         @edit="openEdit"
-        @remove-from-playlist="current && removeFromCurrentPlaylist(current)"
         @delete="current && deleteTrack(current)"
         @takeover="takeOver"
         @play-queue="playQueueTrack"
