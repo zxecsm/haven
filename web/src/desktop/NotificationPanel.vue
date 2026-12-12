@@ -46,12 +46,19 @@ const notifRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.s
  * 否则滚动时底部会少渲染一段空白。
  */
 const notifItemSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
-const notifListHeight = computed(() =>
-  Math.min(
-    Math.max(1, notifications.items.length) * notifRowSize.value,
+const notifListHeight = computed(() => {
+  // 空列表给一个能放下空状态提示的高度：固定成单行高度会把提示挤到页脚上
+  if (notifications.items.length === 0) {
+    return Math.round(7 * BASE_FONT_SIZE * settings.scale);
+  }
+
+  // 单行实际约 3.3rem（图标 / 一行正文 + 上下 padding），再算上列表底部 padding
+  // 和 item-resizable 的测量误差，正好卡在名义行高上时会出现 1px 滚动条，多留几像素
+  return Math.min(
+    notifications.items.length * notifRowSize.value + 8,
     Math.round(29 * BASE_FONT_SIZE * settings.scale),
-  ),
-);
+  );
+});
 
 watch(
   () => realtime.lastEvent,
