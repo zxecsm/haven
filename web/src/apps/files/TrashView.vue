@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NButton, NVirtualList, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
 import { filesApi } from '@/api/files';
@@ -13,7 +13,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
-import type { TrashItem } from '@/types/api';
+import type { TaskView, TrashItem } from '@/types/api';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { fileIcon, formatSize } from './icons';
@@ -30,6 +30,8 @@ function relativeTime(ms: number): string {
   return formatRelativeTime(ms);
 }
 const handledTasks = new Set<string>();
+/** 批量恢复 / 彻底删除时记下选中的 id，任务完成后直接从本地列表移除 */
+const pendingTaskIds = new Map<string, string[]>();
 
 const items = ref<TrashItem[]>([]);
 const initialLoading = computed(() => loading.value && items.value.length === 0);
@@ -71,10 +73,6 @@ function fullDate(ms: number): string {
 const allSelected = computed(
   () => items.value.length > 0 && items.value.every((item) => selectedSet.value.has(item.id)),
 );
-
-function scrollElement(): HTMLElement | null {
-  return trashListRef.value?.getScrollContainer() ?? bodyRef.value;
-}
 
 function onListScroll(event: Event): void {
   const element = event.target as HTMLElement | null;
@@ -170,15 +168,60 @@ function toggleSelectAll(): void {
   selected.value = merged;
 }
 
+async function applyFinishedTask(task: TaskView): Promise<void> {
+  const ids = pendingTaskIds.get(task.id) ?? [];
+  pendingTaskIds.delete(task.id);
+
+  if (task.type === 'trash-empty') {
+    items.value = [];
+    total.value = 0;
+    nextCursor.value = null;
+    selected.value = [];
+    selectionAnchor.value = null;
+    propsItem.value = null;
+    propsOpen.value = false;
+    return;
+  }
+
+  const detail = task.hasResult ? await tasks.loadDetail(task.id) : null;
+  const result = detail?.result as
+    { restored?: string[]; purged?: string[]; failed?: Array<{ id: string }> } | undefined;
+  const failed = new Set(result?.failed?.map((item) => item.id) ?? []);
+  const removedIds =
+    task.type === 'trash-restore'
+      ? ids.filter((id) => !failed.has(id))
+      : (result?.purged ?? ids.filter((id) => !failed.has(id)));
+
+  if (removedIds.length === 0) return;
+
+  const removed = new Set(removedIds);
+  items.value = items.value.filter((item) => !removed.has(item.id));
+  total.value = Math.max(0, total.value - removed.size);
+  selected.value = selected.value.filter((id) => !removed.has(id));
+  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
+  if (propsItem.value && removed.has(propsItem.value.id)) {
+    propsItem.value = null;
+    propsOpen.value = false;
+  }
+}
+
 watch(
   () => tasks.items.map((task) => `${task.id}:${task.status}`).join('|'),
   () => {
     for (const task of tasks.items) {
       if (!['trash-empty', 'trash-restore', 'trash-purge'].includes(task.type)) continue;
-      if (task.status !== 'done') continue;
+      if (task.status !== 'done') {
+        if (['error', 'cancelled', 'interrupted'].includes(task.status)) {
+          pendingTaskIds.delete(task.id);
+        }
+        continue;
+      }
       if (handledTasks.has(task.id)) continue;
       handledTasks.add(task.id);
-      if (!task.finishedAt || task.finishedAt < mountedAt) continue;
+      if (!task.finishedAt || task.finishedAt < mountedAt) {
+        pendingTaskIds.delete(task.id);
+        continue;
+      }
 
       message.success(
         task.type === 'trash-empty'
@@ -187,8 +230,10 @@ watch(
             ? '已恢复选中的项目'
             : '已彻底删除选中的项目',
       );
-      void reloadPreserving();
-      emit('refresh-tree');
+      // 只从本地列表移除受影响项，保留已加载分页与滚动位置
+      void applyFinishedTask(task);
+      // 清空 / 彻底删除不影响可见目录树，恢复会新增条目
+      if (task.type === 'trash-restore') emit('refresh-tree');
     }
   },
 );
@@ -212,40 +257,6 @@ async function load(): Promise<void> {
   }
 }
 
-/** 重载到当前已加载深度并保持滚动位置 */
-async function reloadPreserving(): Promise<void> {
-  const top = scrollElement()?.scrollTop ?? 0;
-  const depth = Math.max(pageSize.value, items.value.length);
-  loading.value = true;
-  try {
-    const collected: TrashItem[] = [];
-    let cursor: string | null = null;
-    let latestTotal = total.value;
-    let latestCursor: string | null = null;
-
-    for (let page = 0; page < 30; page += 1) {
-      const result = await filesApi.trashList(1, pageSize.value, cursor ?? undefined);
-      latestTotal = result.total;
-      collected.push(...result.items);
-      latestCursor = result.nextCursor;
-      if (collected.length >= depth || !latestCursor) break;
-      cursor = latestCursor;
-    }
-
-    items.value = collected;
-    total.value = latestTotal;
-    nextCursor.value = latestCursor;
-  } catch (error) {
-    message.error((error as Error).message);
-  } finally {
-    loading.value = false;
-    // 删除 / 恢复后列表会收缩，尽量回到原来的滚动位置而不是跳回顶部
-    await nextTick();
-    const element = scrollElement();
-    if (element) element.scrollTop = Math.min(top, element.scrollHeight);
-  }
-}
-
 function restoreSelected(): void {
   const ids = selected.value.slice(0, SELECT_LIMIT);
   if (ids.length === 0) return;
@@ -258,6 +269,7 @@ function restoreSelected(): void {
     onPositiveClick: async () => {
       try {
         const { task } = await filesApi.restoreMany(ids, 'rename');
+        pendingTaskIds.set(task.id, ids);
         tasks.receive(task);
         message.success('已开始恢复');
       } catch (error) {
@@ -279,6 +291,7 @@ function purgeSelected(): void {
     onPositiveClick: async () => {
       try {
         const { task } = await filesApi.purgeMany(ids);
+        pendingTaskIds.set(task.id, ids);
         tasks.receive(task);
         message.success('已开始彻底删除');
       } catch (error) {

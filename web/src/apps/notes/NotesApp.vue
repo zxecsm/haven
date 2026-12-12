@@ -835,10 +835,17 @@ function scheduleNotesRefresh(): void {
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
+    // 只做树的最小兜底：事件大多只带 ids / 数量，无法本地落位；
+    // 搜索分页和回收站列表由各事件/操作本地维护，不在这里整体重置
     void reloadTreePreservingScroll();
-    if (searchActive.value) void runSearch();
-    if (trashOpen.value) void reloadTrashPreservingScroll();
   }, 300);
+}
+
+/** 实时事件的数据不足以判断是否命中搜索条件：只更新已在结果里的笔记，避免重置分页 */
+function patchSearchNote(note: NoteSummary): void {
+  if (!searchActive.value) return;
+  const hit = searchResults.value.find((item) => item.id === note.id);
+  if (hit) Object.assign(hit, note);
 }
 
 /** 父节点已在树里才插入，避免新笔记被挂到根节点上 */
@@ -1153,7 +1160,9 @@ function onFoldersRemoved(ids: string[]): void {
   treeLoaded.value = loaded;
   treeMore.value = more;
 
-  searchResults.value = searchResults.value.filter((item) => !removedNoteIds.has(item.id));
+  searchResults.value = searchResults.value.filter(
+    (item) => !removedNoteIds.has(item.id) && !(item.notebookId && affected.has(item.notebookId)),
+  );
   if (batchSelected.value.some((id) => removedNoteIds.has(id))) {
     batchSelected.value = batchSelected.value.filter((id) => !removedNoteIds.has(id));
   }
@@ -1248,23 +1257,33 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
     case 'note-created':
       if (event.note) {
         upsertTreeNote(event.note);
-        if (searchActive.value) void runSearch();
+        // 新笔记是否命中当前搜索条件无法本地判断：只更新已有结果，不重置分页
+        patchSearchNote(event.note);
       }
       break;
     case 'note-updated':
       if (event.note) void onRemoteNoteUpdated(event.note, event.changed ?? []);
       break;
     case 'note-deleted':
-    case 'note-purged':
       if (event.ids) {
         removeNotesFromTree(event.ids);
+        // 删除事件不带回收站行数据（时间、子项数），回收站打开时保留按滚动位置的刷新
         if (trashOpen.value) void reloadTrashPreservingScroll();
       }
       break;
+    case 'note-purged':
+      if (event.ids) {
+        removeNotesFromTree(event.ids);
+        removeTrashItemsLocally(event.ids);
+      }
+      break;
     case 'note-restored':
+      // 事件只带 ids，没有笔记数据，无法本地插入树；树做最小兜底，回收站本地移除
+      if (event.ids) removeTrashItemsLocally(event.ids);
       scheduleNotesRefresh();
       break;
     case 'notes-imported':
+      // 事件只带数量，无法本地插入；树做最小兜底（不再重置搜索和回收站）
       scheduleNotesRefresh();
       break;
     case 'note-moved': {
@@ -1279,13 +1298,14 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
             void syncCurrentMeta();
           }
         }
+        // 事件带每篇笔记的完整摘要：直接更新命中的搜索结果，不重置分页
+        for (const note of notes) patchSearchNote(note);
       } else {
         scheduleNotesRefresh();
         if (current.value && event.ids?.includes(current.value.id)) {
           void syncCurrentMeta();
         }
       }
-      if (searchActive.value) void runSearch();
       break;
     }
     case 'notes-reordered': {
@@ -1318,24 +1338,30 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
       break;
     }
     case 'trash-emptied':
-      if (trashOpen.value) void loadTrash();
+      // 后台清空事件：本地清空即可，不重新拉取第一页
+      if (trashOpen.value) clearTrashLocally();
       break;
     case 'folder-created':
       if (event.folder) onFolderCreated(event.folder);
-      if (searchActive.value) void runSearch();
       break;
     case 'folder-updated':
       if (event.folder) onFolderUpdated(event.folder, event.previousParentId ?? null);
-      if (searchActive.value) void runSearch();
       break;
     case 'folder-deleted':
       if (event.ids) onFoldersRemoved(event.ids);
+      // 删除事件不带回收站行数据，回收站打开时保留按滚动位置的刷新
       if (trashOpen.value) void reloadTrashPreservingScroll();
-      if (searchActive.value) void runSearch();
       break;
     case 'folder-restored':
-    case 'folder-purged':
+      // 事件只带 ids，没有分类数据，无法本地插入树；树做最小兜底，回收站本地移除
+      if (event.ids) removeTrashItemsLocally(event.ids);
       scheduleNotesRefresh();
+      break;
+    case 'folder-purged':
+      if (event.ids) {
+        onFoldersRemoved(event.ids);
+        removeTrashItemsLocally(event.ids);
+      }
       break;
     default:
       break;
@@ -1874,6 +1900,55 @@ async function reloadTrashPreservingScroll(): Promise<void> {
   next.scrollTop = Math.min(target, next.scrollHeight);
 }
 
+/** 回收站游标是服务端编码的 offset；本地删条目后同步回退，避免续页跳过条目 */
+function shiftTrashCursor(delta: number): void {
+  const raw = trashCursor.value;
+  if (!raw || delta === 0) return;
+  try {
+    const base64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const text = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
+    if (!text.startsWith('trash:')) return;
+    const offset = Number(text.slice('trash:'.length));
+    if (!Number.isInteger(offset)) return;
+    const next = Math.max(0, offset + delta);
+    trashCursor.value = btoa(`trash:${next}`)
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+  } catch {
+    // 游标格式变化时保持原值，只影响续页起点
+  }
+}
+
+/** 恢复 / 彻底删除后本地移除条目，保留已加载的页和滚动位置 */
+function removeTrashItemsLocally(ids: string[]): void {
+  if (ids.length === 0) return;
+  const affected = new Set(ids);
+  const removed = trashItems.value.filter((item) => affected.has(item.id)).length;
+
+  trashSelected.value = trashSelected.value.filter((id) => !affected.has(id));
+  if (trashAnchor.value && affected.has(trashAnchor.value)) trashAnchor.value = null;
+  if (removed === 0) return;
+
+  trashItems.value = trashItems.value.filter((item) => !affected.has(item.id));
+  trashTotal.value = Math.max(0, trashTotal.value - removed);
+  shiftTrashCursor(-removed);
+}
+
+/** 清空回收站后本地清空，不重新拉取第一页 */
+function clearTrashLocally(): void {
+  // 让在途的翻页请求作废，避免清空后又追加旧数据
+  trashLoadSeq += 1;
+  trashItems.value = [];
+  trashTotal.value = 0;
+  trashCursor.value = null;
+  trashHasMore.value = false;
+  trashLoading.value = false;
+  trashLoadingMore.value = false;
+  trashSelected.value = [];
+  trashAnchor.value = null;
+}
+
 /** 滚到回收站列表底部时自动续页 */
 async function loadMoreTrash(): Promise<void> {
   const cursor = trashCursor.value;
@@ -1982,8 +2057,8 @@ async function restoreTrashSelected(): Promise<void> {
     if (noteIds.length > 0) restored += (await notesApi.restoreMany(noteIds)).restored;
     if (folderIds.length > 0) restored += (await notesApi.restoreFolders(folderIds)).restored;
     message.success(`已恢复 ${restored} 项`);
-    await reloadTrashPreservingScroll();
-    await reloadTreePreservingScroll();
+    // 恢复接口只返回数量，没有笔记/分类数据可落位；回收站本地移除，树等实时事件兜底
+    removeTrashItemsLocally(items.map((item) => item.id));
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -2006,7 +2081,8 @@ function purgeTrashSelected(): void {
         if (noteIds.length > 0) await notesApi.purgeMany(noteIds);
         if (folderIds.length > 0) await notesApi.purgeFolders(folderIds);
         message.success('已彻底删除选中项');
-        await reloadTrashPreservingScroll();
+        // 已彻底删除的条目本地移除，不重新拉取回收站列表
+        removeTrashItemsLocally(items.map((item) => item.id));
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -2022,8 +2098,8 @@ async function restoreTrashItem(item: NoteTrashItem): Promise<void> {
     if (item.kind === 'folder') await notesApi.restoreFolders([item.id]);
     else await notesApi.restore(item.id);
     message.success(item.kind === 'folder' ? '已恢复分类' : '已恢复笔记');
-    await reloadTrashPreservingScroll();
-    await reloadTreePreservingScroll();
+    // 接口只返回数量，没有节点数据可插入树；回收站本地移除，树等实时事件兜底
+    removeTrashItemsLocally([item.id]);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -2045,7 +2121,8 @@ function purgeTrashItem(item: NoteTrashItem): void {
         if (item.kind === 'folder') await notesApi.purgeFolders([item.id]);
         else await notesApi.purge(item.id);
         message.success('已彻底删除');
-        await reloadTrashPreservingScroll();
+        // 已彻底删除的条目本地移除，不重新拉取回收站列表
+        removeTrashItemsLocally([item.id]);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -2075,7 +2152,8 @@ function emptyNotesTrash(): void {
         }
         const result = await notesApi.emptyTrash();
         message.success(`已彻底删除 ${result.removed} 篇笔记`);
-        await loadTrash();
+        // 已全部清空：本地清空列表并重置游标/选择，不重新拉取第一页
+        clearTrashLocally();
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -2222,6 +2300,7 @@ async function onImportFiles(event: Event): Promise<void> {
     if (result.failed.length > 0) {
       message.error(`${result.failed.length} 个文件导入失败：${result.failed[0]?.error ?? ''}`);
     }
+    // 导入接口只返回成功数量，没有新笔记数据，无法本地插入；保留整树兜底
     await reloadTreePreservingScroll();
   } catch (error) {
     message.error((error as Error).message);

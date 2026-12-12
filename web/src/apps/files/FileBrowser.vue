@@ -253,15 +253,34 @@ const handledTasks = new Set<string>();
 const sizeTaskPaths = new Map<string, string>();
 const searchTaskId = ref<string | null>(null);
 
+/** 任务详情只带结果路径，提交时先记下来源 / 目标目录，完成后直接改本地列表 */
+interface PendingTaskMutation {
+  /** 受影响的原路径（移动 / 回收站 / 删除 / 权限） */
+  paths?: string[];
+  /** 目标目录（移动 / 复制 / 压缩 / 离线下载） */
+  to?: string;
+  mode?: string;
+  uid?: number;
+  gid?: number;
+  /** 权限 / 所属用户是否递归应用到子项（搜索视图里可能有子项） */
+  recursive?: boolean;
+}
+
+const pendingTaskMutations = new Map<string, PendingTaskMutation>();
+
 function isFinishedTask(status: TaskStatus): boolean {
   return (
     status === 'done' || status === 'error' || status === 'cancelled' || status === 'interrupted'
   );
 }
 
-async function submitTask(request: Promise<{ task: TaskView }>): Promise<void> {
+async function submitTask(
+  request: Promise<{ task: TaskView }>,
+  mutation?: PendingTaskMutation,
+): Promise<void> {
   try {
     const { task } = await request;
+    if (mutation) pendingTaskMutations.set(task.id, mutation);
     tasks.receive(task);
   } catch (error) {
     message.error((error as Error).message);
@@ -269,6 +288,9 @@ async function submitTask(request: Promise<{ task: TaskView }>): Promise<void> {
 }
 
 async function handleFinishedTask(task: TaskView): Promise<void> {
+  const mutation = pendingTaskMutations.get(task.id);
+  if (isFinishedTask(task.status)) pendingTaskMutations.delete(task.id);
+
   if (task.type === 'size') {
     const path = sizeTaskPaths.get(task.id);
     if (path) {
@@ -309,26 +331,78 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
   if (task.type === 'trash' || task.type === 'delete') {
     selected.value = [];
     selectionAnchor.value = null;
-    void reloadPreserving();
+    const paths = mutation?.paths ?? [];
+    if (paths.length > 0) {
+      removeEntriesLocally(paths);
+    } else {
+      // 没有提交上下文（例如任务来自其它页面）时只能兜底刷新当前目录
+      void reloadPreserving();
+    }
     emit('refresh-tree');
     return;
   }
 
-  if (
-    [
-      'copy',
-      'move',
-      'zip',
-      'unzip',
-      'offline',
-      'trash-empty',
-      'trash-restore',
-      'trash-purge',
-      'mode',
-      'chown',
-    ].includes(task.type)
-  ) {
-    void reloadPreserving(true);
+  // 回收站操作不影响当前目录列表，只有恢复可能把条目放回某个目录
+  if (task.type === 'trash-empty' || task.type === 'trash-purge') {
+    return;
+  }
+
+  if (task.type === 'trash-restore') {
+    const detail = task.hasResult ? await tasks.loadDetail(task.id) : null;
+    const restored = (detail?.result as { restored?: string[] } | undefined)?.restored;
+    if (restored?.length) await insertPathsLocally(restored);
+    else void reloadPreserving(true);
+    emit('refresh-tree');
+    return;
+  }
+
+  if (task.type === 'mode' || task.type === 'chown') {
+    const paths = mutation?.paths ?? [];
+    const { mode, uid, gid, recursive } = mutation ?? {};
+    if (paths.length > 0 && (mode || uid !== undefined)) {
+      updateEntriesLocally(
+        paths,
+        (entry) => {
+          const next: FileEntry = { ...entry };
+          if (mode) {
+            next.mode = mode;
+            next.modeText = permissionText(mode);
+          }
+          if (uid !== undefined && gid !== undefined) {
+            next.uid = uid;
+            next.gid = gid;
+          }
+          return next;
+        },
+        recursive,
+      );
+    } else {
+      void reloadPreserving(true);
+    }
+    // 目录树不展示权限 / 所属用户，无需刷新
+    return;
+  }
+
+  if (task.type === 'copy' || task.type === 'move') {
+    const detail = task.hasResult ? await tasks.loadDetail(task.id) : null;
+    const result = detail?.result as { copied?: string[]; moved?: string[] } | undefined;
+    const targets = (task.type === 'copy' ? result?.copied : result?.moved) ?? [];
+    if (task.type === 'move') removeEntriesLocally(mutation?.paths ?? []);
+    if (targets.length) {
+      await insertPathsLocally(targets);
+    } else if (mutation?.to && mutation.to === props.path) {
+      // 结果里没有目标路径时，只刷新受影响的目标目录
+      void reloadPreserving(true);
+    }
+    emit('refresh-tree');
+    return;
+  }
+
+  if (task.type === 'zip' || task.type === 'unzip' || task.type === 'offline') {
+    const detail = task.hasResult ? await tasks.loadDetail(task.id) : null;
+    const created = (detail?.result as { path?: string } | undefined)?.path;
+    if (created) await insertPathsLocally([created]);
+    else if (!mutation?.to || mutation.to === props.path) void reloadPreserving(true);
     emit('refresh-tree');
   }
 }
@@ -892,7 +966,120 @@ async function loadMoreEntries(): Promise<void> {
 
 let scrollLoadSeq = 0;
 
-/** 重载到当前已加载深度，并按滚动位置还原（删除/重命名/上传后使用） */
+/* ------------------------- 本地增删改（不重载列表） ------------------------- */
+
+function parentOf(path: string): string {
+  const index = path.lastIndexOf('/');
+  return index <= 0 ? '/' : path.slice(0, index);
+}
+
+/** 与 visibleEntries 的排序规则保持一致，插入后不用重新请求列表 */
+function compareEntries(a: FileEntry, b: FileEntry): number {
+  if (a.kind !== b.kind) {
+    return (a.kind === 'dir' ? -1 : 1) * sortDir.value;
+  }
+
+  let result = 0;
+  if (sortKey.value === 'name') result = a.name.localeCompare(b.name, 'zh-CN');
+  if (sortKey.value === 'size') result = a.size - b.size;
+  if (sortKey.value === 'ctime') result = a.ctime - b.ctime;
+  if (sortKey.value === 'mtime') result = a.mtime - b.mtime;
+  return result * sortDir.value;
+}
+
+/** 返回 true 表示新增了一行（用于同步 total） */
+function insertInto(list: FileEntry[], entry: FileEntry): boolean {
+  const index = list.findIndex((item) => item.path === entry.path);
+  if (index >= 0) {
+    list.splice(index, 1, entry);
+    return false;
+  }
+
+  const at = list.findIndex((item) => compareEntries(item, entry) > 0);
+  if (at < 0) list.push(entry);
+  else list.splice(at, 0, entry);
+  return true;
+}
+
+function permissionText(mode: string): string {
+  const bits = [
+    [0o400, 'r'],
+    [0o200, 'w'],
+    [0o100, 'x'],
+    [0o040, 'r'],
+    [0o020, 'w'],
+    [0o010, 'x'],
+    [0o004, 'r'],
+    [0o002, 'w'],
+    [0o001, 'x'],
+  ] as const;
+  const value = Number.parseInt(mode, 8);
+  return bits.map(([bit, char]) => (value & bit ? char : '-')).join('');
+}
+
+/** 新增条目只改本地数组；搜索状态下同步插入匹配的结果 */
+function addEntryLocally(entry: FileEntry): void {
+  if (parentOf(entry.path) !== props.path) return;
+
+  const needle = query.value.trim().toLowerCase();
+  if (needle && entry.name.toLowerCase().includes(needle)) {
+    insertInto(searchResults.value, entry);
+  }
+
+  if (!showHidden.value && entry.name.startsWith('.')) return;
+  if (insertInto(entries.value, entry)) totalEntries.value += 1;
+  saveDirSnapshot(props.path);
+}
+
+/** 任务结果只返回路径时，补一次单条 stat（不是列表重载）再插入 */
+async function insertPathsLocally(paths: string[]): Promise<void> {
+  const targets = paths.filter((path) => parentOf(path) === props.path);
+  if (targets.length === 0) return;
+
+  const resolved = await Promise.all(targets.map((path) => filesApi.stat(path).catch(() => null)));
+  for (const entry of resolved) if (entry) addEntryLocally(entry);
+}
+
+function removeEntriesLocally(paths: string[]): void {
+  const removed = new Set(paths);
+  let removedFromEntries = 0;
+  for (const list of [entries.value, searchResults.value]) {
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      if (!removed.has(list[index]!.path)) continue;
+      list.splice(index, 1);
+      if (list === entries.value) removedFromEntries += 1;
+    }
+  }
+
+  totalEntries.value = Math.max(0, totalEntries.value - removedFromEntries);
+  if (selected.value.some((path) => removed.has(path))) {
+    selected.value = selected.value.filter((path) => !removed.has(path));
+  }
+  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
+  saveDirSnapshot(props.path);
+}
+
+function updateEntriesLocally(
+  paths: string[],
+  patch: (entry: FileEntry) => FileEntry,
+  recursive = false,
+): void {
+  const targets = new Set(paths);
+  const matches = (path: string): boolean =>
+    targets.has(path) || (recursive && paths.some((target) => path.startsWith(`${target}/`)));
+  for (const list of [entries.value, searchResults.value]) {
+    for (let index = 0; index < list.length; index += 1) {
+      const entry = list[index];
+      if (entry && matches(entry.path)) list.splice(index, 1, patch(entry));
+    }
+  }
+  if (propsEntry.value && matches(propsEntry.value.path)) {
+    propsEntry.value = patch(propsEntry.value);
+  }
+  saveDirSnapshot(props.path);
+}
+
+/** 重载到当前已加载深度，并按滚动位置还原（手动刷新/本地数据不足时使用） */
 async function reloadPreserving(keepSelection = false): Promise<void> {
   const top = scrollElement()?.scrollTop ?? 0;
   const anchor = viewMode.value === 'grid' ? (gridRef.value?.capturePosition() ?? null) : null;
@@ -930,7 +1117,7 @@ async function reloadPreserving(keepSelection = false): Promise<void> {
       selectionAnchor.value = null;
     }
     saveDirSnapshot(props.path, top);
-    if (query.value.trim()) void runSearch();
+    // 搜索结果是独立视图：CRUD 已按路径在本地更新，这里不再重跑搜索以免清空结果
     await nextTick();
     if (anchor && viewMode.value === 'grid') {
       await gridRef.value?.restorePosition(anchor);
@@ -1255,7 +1442,11 @@ async function applyMode(): Promise<void> {
   }
   const paths = permTargets.value.map((entry) => entry.path);
   closePermNow();
-  await submitTask(filesApi.setMode(paths, permMode.value, permRecursive.value));
+  await submitTask(filesApi.setMode(paths, permMode.value, permRecursive.value), {
+    paths,
+    mode: permMode.value,
+    recursive: permRecursive.value,
+  });
 }
 
 async function applyOwner(): Promise<void> {
@@ -1265,7 +1456,12 @@ async function applyOwner(): Promise<void> {
   }
   const paths = permTargets.value.map((entry) => entry.path);
   closePermNow();
-  await submitTask(filesApi.setOwner(paths, permUid.value, permGid.value, permRecursive.value));
+  await submitTask(filesApi.setOwner(paths, permUid.value, permGid.value, permRecursive.value), {
+    paths,
+    uid: permUid.value,
+    gid: permGid.value,
+    recursive: permRecursive.value,
+  });
 }
 
 /* ------------------------------- 上传 ------------------------------- */
@@ -1304,7 +1500,7 @@ function resetUploadInputs(): void {
   if (folderInput.value) folderInput.value.value = '';
 }
 
-async function ensureDirectories(base: string, dirs: string[][]): Promise<void> {
+async function ensureDirectories(base: string, dirs: string[][]): Promise<FileEntry[]> {
   const created = new Set<string>();
   for (const parts of dirs) {
     let current = base;
@@ -1314,33 +1510,50 @@ async function ensureDirectories(base: string, dirs: string[][]): Promise<void> 
     }
   }
 
+  const createdEntries: FileEntry[] = [];
   const ordered = [...created].sort((a, b) => a.split('/').length - b.split('/').length);
   for (const dir of ordered) {
     const index = dir.lastIndexOf('/');
     const parent = index <= 0 ? '/' : dir.slice(0, index);
     const name = dir.slice(index + 1);
     try {
-      await filesApi.createDir(parent, name);
+      createdEntries.push(await filesApi.createDir(parent, name));
     } catch (error) {
       // 目录已存在是正常情况（多个文件共用同一层目录）
       if ((error as { status?: number }).status !== 409) throw error;
     }
   }
+  return createdEntries;
 }
 
 let uploadRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+/** 上传成功后拿到的是完整 FileEntry，攒一拍统一插到本地列表 */
+const pendingUploadEntries = new Map<string, FileEntry>();
 
 /** 秒传大文件在后台复制时，服务端先返回一个 pending 占位结果 */
 function isPendingCopy(result: unknown): result is { pending: true; name: string; path: string } {
   return Boolean(result && (result as { pending?: unknown }).pending === true);
 }
 
-/** 上传任务成功（包括从上传面板重试成功）后刷新当前目录 */
-function scheduleUploadRefresh(): void {
+function isFileEntryResult(result: unknown): result is FileEntry {
+  return Boolean(result && typeof (result as FileEntry).path === 'string');
+}
+
+/** 上传任务成功（包括从上传面板重试成功）后合并到当前目录，不重载列表 */
+function scheduleUploadRefresh(entry?: FileEntry): void {
+  if (entry) pendingUploadEntries.set(entry.path, entry);
   if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
   uploadRefreshTimer = setTimeout(() => {
     uploadRefreshTimer = null;
-    void reloadPreserving(true);
+    const created = [...pendingUploadEntries.values()];
+    pendingUploadEntries.clear();
+    if (created.length === 0) {
+      // 拿不到上传结果时兜底刷新一次当前目录
+      void reloadPreserving(true);
+    } else {
+      // 同名被跳过的文件本来就在服务端目录里，不能重复增加 total
+      for (const item of created) if (!item.wasSkipped) addEntryLocally(item);
+    }
     emit('refresh-tree');
   }, 500);
 }
@@ -1406,10 +1619,11 @@ async function uploadPending(inputItems: PendingUpload[]): Promise<void> {
   }
 
   try {
-    await ensureDirectories(
+    const createdDirs = await ensureDirectories(
       props.path,
       items.map((item) => item.parts),
     );
+    for (const dir of createdDirs) addEntryLocally(dir);
 
     const targets = items.map((item) => {
       let dir = props.path;
@@ -1425,7 +1639,9 @@ async function uploadPending(inputItems: PendingUpload[]): Promise<void> {
         meta: { path: target.path, name: target.name, conflict: uploadConflict.value },
         onSuccess: (result) => {
           // 大文件秒传在后台复制，复制完成后服务端会推 WS 通知再刷新
-          if (!isPendingCopy(result)) scheduleUploadRefresh();
+          if (!isPendingCopy(result)) {
+            scheduleUploadRefresh(isFileEntryResult(result) ? result : undefined);
+          }
         },
       }),
     );
@@ -1594,6 +1810,7 @@ function onDirDrop(entry: FileEntry, event: DragEvent): void {
     onPositiveClick: async () => {
       try {
         const { task } = await filesApi.move(targets, entry.path, 'error');
+        pendingTaskMutations.set(task.id, { paths: targets, to: entry.path });
         tasks.receive(task);
         message.success('已开始移动');
         selected.value = [];
@@ -1664,14 +1881,15 @@ async function submitDialog(): Promise<void> {
       return;
     }
 
+    let created: FileEntry | null = null;
     if (dialogMode.value === 'dir') {
-      await filesApi.createDir(props.path, name);
+      created = await filesApi.createDir(props.path, name);
     } else if (dialogMode.value === 'file') {
-      await filesApi.createFile(props.path, name);
+      created = await filesApi.createFile(props.path, name);
     }
 
     closeDialogNow();
-    await reloadPreserving(true);
+    if (created) addEntryLocally(created);
     emit('refresh-tree');
   } catch (err) {
     message.error((err as Error).message);
@@ -1775,9 +1993,12 @@ async function paste(): Promise<void> {
   }
 
   if (clip.mode === 'copy') {
-    await submitTask(filesApi.copy(clip.paths, props.path, conflict));
+    await submitTask(filesApi.copy(clip.paths, props.path, conflict), { to: props.path });
   } else {
-    await submitTask(filesApi.move(clip.paths, props.path, conflict));
+    await submitTask(filesApi.move(clip.paths, props.path, conflict), {
+      paths: clip.paths,
+      to: props.path,
+    });
     emit('set-clipboard', null);
   }
 }
@@ -1806,7 +2027,7 @@ async function createZip(): Promise<void> {
   const paths = zipEntries.value.map((entry) => entry.path);
   closeZipNow();
   try {
-    await submitTask(filesApi.zip(paths, props.path, zipName.value.trim()));
+    await submitTask(filesApi.zip(paths, props.path, zipName.value.trim()), { to: props.path });
   } finally {
     zipBusy.value = false;
   }
@@ -1835,6 +2056,7 @@ async function startOffline(): Promise<void> {
   closeOfflineNow();
   await submitTask(
     filesApi.offline(offlineUrl.value.trim(), props.path, offlineName.value.trim() || undefined),
+    { to: props.path },
   );
 }
 
@@ -1847,7 +2069,7 @@ async function toggleFavorite(path = props.path): Promise<void> {
   try {
     const result = await filesApi.toggleFavorite(path);
     message.success(result.favorited ? '已收藏' : '已取消收藏');
-    emit('refresh-tree');
+    // 目录树不展示收藏状态；收藏页在切换标签时会自行加载
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1977,10 +2199,11 @@ async function startDelete(entriesToDelete: FileEntry[], mode: 'trash' | 'delete
 
   try {
     const { task } = mode === 'trash' ? await filesApi.trash(paths) : await filesApi.remove(paths);
+    pendingTaskMutations.set(task.id, { paths });
     tasks.receive(task);
     message.success(mode === 'trash' ? '已开始移入回收站' : '已开始删除');
 
-    // 相关标签页先关掉，任务完成后再刷新当前目录
+    // 相关标签页先关掉，任务完成后按记录的路径从本地列表移除
     emit('trashed', paths);
   } catch (err) {
     message.error((err as Error).message);

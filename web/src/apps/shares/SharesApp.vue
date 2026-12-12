@@ -413,8 +413,18 @@ function revokeSelected(): void {
   });
 }
 
-function onSaved(): void {
-  void reloadLoaded();
+function onSaved(item: ShareItem): void {
+  markSelfWrite();
+  const index = items.value.findIndex((entry) => entry.id === item.id);
+  if (index >= 0) {
+    // 原地替换，不重拉列表
+    items.value = items.value.map((entry) => (entry.id === item.id ? item : entry));
+    return;
+  }
+  if (filter.value === 'all' || SHARE_FILTER_KINDS[filter.value].includes(item.kind)) {
+    items.value = [item, ...items.value];
+    total.value += 1;
+  }
 }
 
 watch(

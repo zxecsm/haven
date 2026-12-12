@@ -380,6 +380,231 @@ function pruneSelection(list: Bookmark[]): void {
   }
 }
 
+/* --------------------------- 本地增量更新（CRUD） --------------------------- */
+
+/**
+ * CRUD 只改本地数组：初次加载、分页、搜索和显式切换分组才允许重新请求。
+ * 下面这些工具负责在本地维护计数 / 列表顺序，避免刷新虚拟列表导致滚动位置丢失。
+ */
+
+/** 本地调整分组 / 回收站计数 */
+function adjustCounts(delta: {
+  all?: number;
+  ungrouped?: number;
+  trash?: number;
+  missingIcons?: number;
+  byGroup?: Record<string, number>;
+}): void {
+  const next: BookmarkCounts = { ...counts.value, byGroup: { ...counts.value.byGroup } };
+  next.all = Math.max(0, next.all + (delta.all ?? 0));
+  next.ungrouped = Math.max(0, next.ungrouped + (delta.ungrouped ?? 0));
+  next.trash = Math.max(0, next.trash + (delta.trash ?? 0));
+  next.missingIcons = Math.max(0, next.missingIcons + (delta.missingIcons ?? 0));
+  for (const [id, diff] of Object.entries(delta.byGroup ?? {})) {
+    const count = Math.max(0, (next.byGroup[id] ?? 0) + diff);
+    if (count > 0) next.byGroup[id] = count;
+    else delete next.byGroup[id];
+  }
+  counts.value = next;
+}
+
+/** 某个分组的书签整体迁移（from / to 为 null 表示未分类） */
+function shiftGroupCounts(from: string | null, to: string | null, count: number): void {
+  if (count === 0 || from === to) return;
+  const byGroup: Record<string, number> = {};
+  let ungrouped = 0;
+  if (from) byGroup[from] = (byGroup[from] ?? 0) - count;
+  else ungrouped -= count;
+  if (to) byGroup[to] = (byGroup[to] ?? 0) + count;
+  else ungrouped += count;
+  adjustCounts({ byGroup, ungrouped });
+}
+
+/** 从当前列表移除书签（不重置滚动位置），返回被移除的条目 */
+function removeLocalItems(ids: Iterable<string>): Bookmark[] {
+  const wanted = new Set(ids);
+  const removed = items.value.filter((item) => wanted.has(item.id));
+  if (removed.length === 0) return [];
+  items.value = items.value.filter((item) => !wanted.has(item.id));
+  total.value = Math.max(0, total.value - removed.length);
+  pruneSelection(items.value);
+  return removed;
+}
+
+/** 移入回收站后的本地计数 */
+function applyTrashedCounts(removed: Bookmark[]): void {
+  if (removed.length === 0) return;
+  const byGroup: Record<string, number> = {};
+  let ungrouped = 0;
+  let missing = 0;
+  for (const item of removed) {
+    if (item.groupId) byGroup[item.groupId] = (byGroup[item.groupId] ?? 0) - 1;
+    else ungrouped -= 1;
+    if (!item.icon) missing -= 1;
+  }
+  adjustCounts({
+    all: -removed.length,
+    ungrouped,
+    trash: removed.length,
+    missingIcons: missing,
+    byGroup,
+  });
+}
+
+/** 从回收站恢复后的本地计数 */
+function applyRestoredCounts(restored: Bookmark[]): void {
+  if (restored.length === 0) return;
+  const byGroup: Record<string, number> = {};
+  let ungrouped = 0;
+  let missing = 0;
+  for (const item of restored) {
+    if (item.groupId) byGroup[item.groupId] = (byGroup[item.groupId] ?? 0) + 1;
+    else ungrouped += 1;
+    if (!item.icon) missing += 1;
+  }
+  adjustCounts({
+    all: restored.length,
+    ungrouped,
+    trash: -restored.length,
+    missingIcons: missing,
+    byGroup,
+  });
+}
+
+/** 当前视图是否应该展示这条书签（搜索视图交给用户主动搜索刷新） */
+function bookmarkBelongsHere(bookmark: Bookmark): boolean {
+  if (isTrash.value) return false;
+  if (query.value.trim()) return true;
+  const key = currentGroupKey.value;
+  if (key === 'all') return true;
+  if (key === null) return bookmark.groupId === null;
+  return bookmark.groupId === key;
+}
+
+/** 在已加载的列表内把书签挪到目标位置（before / after / end） */
+function reorderLocally(
+  id: string,
+  targetId: string | null,
+  position: 'before' | 'after' | 'end',
+): void {
+  const from = items.value.findIndex((item) => item.id === id);
+  const moved = items.value[from];
+  if (from < 0 || !moved) return;
+  const next = items.value.filter((item) => item.id !== id);
+  let index = next.length;
+  if (position !== 'end' && targetId) {
+    const target = next.findIndex((item) => item.id === targetId);
+    if (target >= 0) index = position === 'before' ? target : target + 1;
+  }
+  next.splice(index, 0, moved);
+  items.value = next;
+}
+
+/** 批量移动成功后本地更新分组计数，并调整当前视图里的条目 */
+function applyMoveLocally(ids: string[], targetGroupId: string | null): void {
+  const idSet = new Set(ids);
+  for (const item of items.value) {
+    if (idSet.has(item.id) && item.groupId !== targetGroupId) {
+      shiftGroupCounts(item.groupId, targetGroupId, 1);
+    }
+  }
+  if (isTrash.value) return;
+
+  const key = currentGroupKey.value;
+  if (query.value.trim() || key === 'all') {
+    items.value = items.value.map((item) =>
+      idSet.has(item.id) ? { ...item, groupId: targetGroupId } : item,
+    );
+    return;
+  }
+
+  const stays = key === null ? targetGroupId === null : targetGroupId === key;
+  if (!stays) {
+    removeLocalItems(ids);
+    return;
+  }
+  items.value = items.value.map((item) =>
+    idSet.has(item.id) ? { ...item, groupId: targetGroupId } : item,
+  );
+}
+
+/** 单条移动（拖到分组 / 分组内排序）：更新计数，必要时从当前视图移除或挪到末尾 */
+function applySingleMoveLocally(id: string, targetGroupId: string | null): void {
+  const item = items.value.find((entry) => entry.id === id);
+  if (!item) return;
+  if (item.groupId !== targetGroupId) shiftGroupCounts(item.groupId, targetGroupId, 1);
+  if (isTrash.value) return;
+
+  const key = currentGroupKey.value;
+  if (query.value.trim() || key === 'all') {
+    items.value = items.value.map((entry) =>
+      entry.id === id ? { ...entry, groupId: targetGroupId } : entry,
+    );
+    return;
+  }
+
+  const stays = key === null ? targetGroupId === null : targetGroupId === key;
+  if (!stays) {
+    removeLocalItems([id]);
+    return;
+  }
+  reorderLocally(id, null, 'end');
+}
+
+/** 收集分组及其全部后代 id */
+function collectGroupIds(ids: Iterable<string>): Set<string> {
+  const result = new Set<string>();
+  const walk = (id: string): void => {
+    if (result.has(id)) return;
+    result.add(id);
+    for (const group of groups.value) if (group.parentId === id) walk(group.id);
+  };
+  for (const id of ids) walk(id);
+  return result;
+}
+
+/** 删除分组后的本地更新：移除节点，其书签计数并入未分类 */
+function removeLocalGroups(ids: Set<string>): void {
+  if (ids.size === 0) return;
+  let moved = 0;
+  for (const id of ids) {
+    const count = counts.value.byGroup[id] ?? 0;
+    if (count > 0) {
+      moved += count;
+      shiftGroupCounts(id, null, count);
+    }
+  }
+  groups.value = groups.value.filter((group) => !ids.has(group.id));
+
+  // 已加载的卡片如果属于被删分组，服务端会把它移到未分类
+  items.value = items.value.map((item) =>
+    item.groupId && ids.has(item.groupId) ? { ...item, groupId: null } : item,
+  );
+  // 未分类视图：这些书签归入未分类，但条目还没加载，先只对齐数量
+  if (!query.value.trim() && selected.value === 'ungrouped') total.value += moved;
+
+  if (groupSelection.value.size > 0) {
+    groupSelection.value = new Set([...groupSelection.value].filter((id) => !ids.has(id)));
+    if (groupAnchor.value && ids.has(groupAnchor.value)) groupAnchor.value = null;
+  }
+  if (batchGroupParent.value !== '__root__' && ids.has(batchGroupParent.value)) {
+    batchGroupParent.value = '__root__';
+  }
+
+  // 正在查看的分组不存在了，回到全部（属于显式视图变化的重新加载）
+  if (ids.has(selected.value)) selected.value = 'all';
+}
+
+/** 分组拖拽 / 批量移动后的本地顺序（与服务端一致：按传入顺序 0..n-1） */
+function applyGroupOrder(ids: string[], parentId: string | null): void {
+  const order = new Map(ids.map((id, index) => [id, index]));
+  groups.value = groups.value.map((group) =>
+    order.has(group.id)
+      ? { ...group, parentId, sortOrder: order.get(group.id) ?? group.sortOrder }
+      : group,
+  );
+}
+
 /**
  * 加载列表。
  *
@@ -527,6 +752,16 @@ function submitSearch(): void {
 
 const realtime = useRealtimeStore();
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+/** 本地增删改后短暂忽略自己触发的实时刷新，避免整表重拉 */
+let suppressRealtimeUntil = 0;
+
+function markSelfWrite(): void {
+  suppressRealtimeUntil = Date.now() + 1500;
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+}
 
 function scheduleRealtimeRefresh(): void {
   if (refreshTimer) return;
@@ -540,6 +775,7 @@ watch(
   () => realtime.lastEvent,
   (event) => {
     if (!event || event.topic !== 'bookmarks') return;
+    if (Date.now() < suppressRealtimeUntil) return;
     scheduleRealtimeRefresh();
   },
 );
@@ -653,12 +889,70 @@ function openBookmark(bookmark: Bookmark): void {
   window.open(bookmark.url, '_blank', 'noopener,noreferrer');
 }
 
+/** 新建书签后对话框只发 saved、不带数据：取全库最新一条合并进当前视图 */
+async function mergeCreatedBookmark(): Promise<void> {
+  markSelfWrite();
+  try {
+    // 只请求 1 条（updated_at 倒序的最新记录），不替换已加载的分页和分组树
+    const result = await bookmarksApi.list({ scope: 'all', page: 1, pageSize: 1 });
+    counts.value = result.counts;
+    const fresh = result.items[0];
+    if (!fresh || isTrash.value) return;
+    if (items.value.some((item) => item.id === fresh.id)) return;
+    // 搜索结果只在用户主动搜索时刷新，避免把不匹配的条目插进来
+    if (query.value.trim()) return;
+
+    const key = currentGroupKey.value;
+    const belongs =
+      key === 'all' ? true : key === null ? fresh.groupId === null : fresh.groupId === key;
+    if (!belongs) return;
+
+    items.value = key === 'all' ? [fresh, ...items.value] : [...items.value, fresh];
+    total.value += 1;
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+/** 书签保存后的本地更新：编辑只回取这一条，新建合并最新一条，不重载列表 */
+async function onBookmarkSaved(): Promise<void> {
+  const edited = editing.value;
+  if (!edited) {
+    await mergeCreatedBookmark();
+    return;
+  }
+  markSelfWrite();
+
+  try {
+    const updated = await bookmarksApi.get(edited.id);
+    const index = items.value.findIndex((item) => item.id === updated.id);
+    if (updated.groupId !== edited.groupId) {
+      shiftGroupCounts(edited.groupId, updated.groupId, 1);
+    }
+    if ((edited.icon === '') !== (updated.icon === '')) {
+      adjustCounts({ missingIcons: edited.icon === '' ? -1 : 1 });
+    }
+    if (index < 0) return;
+
+    if (!bookmarkBelongsHere(updated)) {
+      removeLocalItems([updated.id]);
+      return;
+    }
+    items.value[index] = updated;
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
 async function fetchIcon(bookmark: Bookmark): Promise<void> {
+  markSelfWrite();
   try {
     const updated = await bookmarksApi.fetchIcon(bookmark.id);
     const index = items.value.findIndex((item) => item.id === bookmark.id);
     if (index >= 0) items.value[index] = updated;
-    await loadTree();
+    // 分组树只展示分组本身，没有书签图标；只同步缺少图标计数
+    if (bookmark.icon === '' && updated.icon !== '') adjustCounts({ missingIcons: -1 });
+    else if (bookmark.icon !== '' && updated.icon === '') adjustCounts({ missingIcons: 1 });
     message.success('图标已更新');
   } catch (error) {
     message.error((error as Error).message);
@@ -673,9 +967,11 @@ function deleteBookmark(bookmark: Bookmark): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         await bookmarksApi.remove(bookmark.id);
+        const removed = removeLocalItems([bookmark.id]);
+        applyTrashedCounts(removed);
         message.success('已移入回收站');
-        await load();
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -817,10 +1113,11 @@ async function batchMove(): Promise<void> {
   const groupId = batchGroupId.value === '__root__' ? null : batchGroupId.value;
 
   batchBusy.value = 'move';
+  markSelfWrite();
   try {
     await bookmarksApi.move(ids, groupId);
     clearSelection();
-    await load();
+    applyMoveLocally(ids, groupId);
     message.success(`已移动 ${ids.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
@@ -839,9 +1136,11 @@ function batchTrash(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         await bookmarksApi.trash(ids);
         clearSelection();
-        await load();
+        const removed = removeLocalItems(ids);
+        applyTrashedCounts(removed);
         message.success(`已移入回收站 ${ids.length} 个书签`);
       } catch (error) {
         message.error((error as Error).message);
@@ -854,10 +1153,13 @@ async function restoreBookmarks(ids: string[]): Promise<void> {
   if (ids.length === 0 || batchBusy.value) return;
 
   batchBusy.value = 'restore';
+  markSelfWrite();
   try {
     await bookmarksApi.restore(ids);
     clearSelection();
-    await load();
+    // 恢复后书签回到原来的分组，不再出现在回收站列表中
+    const removed = removeLocalItems(ids);
+    applyRestoredCounts(removed);
     message.success(`已恢复 ${ids.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
@@ -876,10 +1178,13 @@ function restoreOne(bookmark: Bookmark): void {
 
 async function purgeBookmarks(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
+  markSelfWrite();
   try {
     await bookmarksApi.purge(ids);
     clearSelection();
-    await load();
+    const removed = removeLocalItems(ids);
+    // 回收站里的书签本来就不计入未分类 / 分组 / 缺图标，只需减少回收站计数
+    if (removed.length > 0) adjustCounts({ trash: -removed.length });
     message.success(`已彻底删除 ${ids.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
@@ -920,9 +1225,13 @@ function confirmEmptyTrash(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         const result = await bookmarksApi.emptyTrash();
         clearSelection();
-        await load();
+        items.value = [];
+        total.value = 0;
+        nextCursor.value = null;
+        adjustCounts({ trash: -counts.value.trash });
         message.success(`已清空 ${result.purged} 个书签`);
       } catch (error) {
         message.error((error as Error).message);
@@ -949,12 +1258,13 @@ async function submitGroup(): Promise<void> {
   }
 
   groupSaving.value = true;
+  markSelfWrite();
   try {
     const group = await bookmarksApi.createGroup(name, groupParentId.value);
     groupName.value = '';
     closeGroupNow();
     if (groupParentId.value) expanded.value[groupParentId.value] = true;
-    await load();
+    groups.value = [...groups.value, group];
     selectGroup(group.id);
   } catch (error) {
     message.error((error as Error).message);
@@ -964,9 +1274,10 @@ async function submitGroup(): Promise<void> {
 }
 
 async function renameGroup(id: string, name: string): Promise<void> {
+  markSelfWrite();
   try {
-    await bookmarksApi.updateGroup(id, { name });
-    await load();
+    const updated = await bookmarksApi.updateGroup(id, { name });
+    groups.value = groups.value.map((group) => (group.id === id ? updated : group));
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -983,9 +1294,9 @@ function deleteGroup(id: string): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         await bookmarksApi.removeGroup(id);
-        await load();
-        if (selected.value === id) selected.value = 'all';
+        removeLocalGroups(collectGroupIds([id]));
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1001,12 +1312,13 @@ async function batchMoveGroups(): Promise<void> {
   const parentId = batchGroupParent.value === '__root__' ? null : batchGroupParent.value;
 
   batchBusy.value = 'moveGroups';
+  markSelfWrite();
   try {
     await bookmarksApi.reorderGroups(ids, parentId);
     message.success(`已移动 ${ids.length} 个分组`);
     if (parentId) expanded.value[parentId] = true;
+    applyGroupOrder(ids, parentId);
     clearGroupSelection();
-    await load();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1025,10 +1337,11 @@ function confirmBatchDeleteGroups(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         const result = await bookmarksApi.removeGroups(ids);
         message.success(`已删除 ${result.removed} 个分组`);
+        removeLocalGroups(collectGroupIds(ids));
         clearGroupSelection();
-        await load();
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1089,6 +1402,7 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
 
   const ids = drag.ids ?? [drag.id];
 
+  markSelfWrite();
   try {
     if (ids.length > 1) {
       const targetGroup = bookmark.groupId ?? null;
@@ -1097,7 +1411,7 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
 
       await bookmarksApi.move(ids, targetGroup);
       clearSelection();
-      await load();
+      applyMoveLocally(ids, targetGroup);
       message.success(`已移动 ${ids.length} 个书签`);
       return;
     }
@@ -1108,7 +1422,7 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
       groupId: group === null ? null : group,
       beforeId: bookmark.id,
     });
-    await loadList();
+    reorderLocally(drag.id, bookmark.id, 'before');
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -1129,12 +1443,13 @@ async function onGridDrop(): Promise<void> {
 
   const ids = drag.ids ?? [drag.id];
 
+  markSelfWrite();
   try {
     if (ids.length > 1) {
       if (group === 'all' || group === 'trash') return;
       await bookmarksApi.move(ids, group === null ? null : group);
       clearSelection();
-      await load();
+      applyMoveLocally(ids, group === null ? null : group);
       message.success(`已移动 ${ids.length} 个书签`);
       return;
     }
@@ -1146,7 +1461,7 @@ async function onGridDrop(): Promise<void> {
       groupId: group === null ? null : group,
       afterId: last?.id ?? null,
     });
-    await loadList();
+    reorderLocally(drag.id, null, 'end');
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -1158,19 +1473,20 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
   cardDropId.value = null;
   if (!drag) return;
 
+  markSelfWrite();
   try {
     if (drag.type === 'bookmark') {
       const ids = drag.ids ?? [drag.id];
       if (ids.length > 1) {
         await bookmarksApi.move(ids, targetId);
         clearSelection();
-        await load();
+        applyMoveLocally(ids, targetId);
         message.success(`已移动 ${ids.length} 个书签到${targetId ? '目标分组' : '未分类'}`);
         return;
       }
 
       await bookmarksApi.position(drag.id, { groupId: targetId });
-      await load();
+      applySingleMoveLocally(drag.id, targetId);
       return;
     }
 
@@ -1196,7 +1512,7 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
     }
 
     await bookmarksApi.reorderGroups(ids, parentId);
-    await load();
+    applyGroupOrder(ids, parentId);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -1218,6 +1534,7 @@ async function onImportChange(event: Event): Promise<void> {
   try {
     const text = await file.text();
     const result = await bookmarksApi.importHtml(text);
+    // 导入接口只返回数量、不回传条目，无法本地补数据，这里保留一次刷新（静默刷新也会保留树/列表滚动位置）
     await load();
     if (result.bookmarks === 0 && result.groups === 0) {
       message.warning(
@@ -1670,7 +1987,7 @@ async function exportBookmarksFile(): Promise<void> {
       :bookmark="editing"
       :groups="flatGroups"
       :default-group-id="defaultGroupId"
-      @saved="load"
+      @saved="onBookmarkSaved"
     />
 
     <ShareDialog

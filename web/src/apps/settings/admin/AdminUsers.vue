@@ -4,7 +4,7 @@ import IconRefresh from '~icons/lucide/refresh-cw';
 import { NButton, NCheckbox, NForm, NInput, NSelect, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useElementSize } from '@vueuse/core';
 
 import { adminApi } from '@/api/admin';
@@ -188,34 +188,87 @@ async function loadMore(): Promise<void> {
   }
 }
 
-/** 刷新到当前已加载深度，并按可见项锚点还原滚动位置 */
-async function reloadLoaded(): Promise<void> {
-  const depth = Math.max(query.pageSize, data.value?.items.length ?? 0);
-  const anchor = listRef.value?.capturePosition() ?? null;
-  try {
-    const collected: AdminUser[] = [];
-    let cursor: string | null = null;
-    let latest: AdminUserList | null = null;
-    let latestCursor: string | null = null;
-
-    for (let page = 0; page < 30; page += 1) {
-      const result = await userQuery(cursor ?? undefined);
-      latest = result;
-      collected.push(...result.items);
-      latestCursor = result.nextCursor;
-      if (collected.length >= depth || !latestCursor) break;
-      cursor = latestCursor;
-    }
-
-    if (latest) data.value = { ...latest, items: collected };
-    nextCursor.value = latestCursor;
-    if (anchor) {
-      await nextTick();
-      await listRef.value?.restorePosition(anchor);
-    }
-  } catch (error) {
-    message.error(errorText(error));
+/** 当前筛选条件是否接纳该用户，用于本地插入/更新时与筛选保持一致 */
+function matchesQuery(user: AdminUser): boolean {
+  const q = query.q.trim().toLowerCase();
+  if (
+    q &&
+    !user.username.toLowerCase().includes(q) &&
+    !(user.displayName ?? '').toLowerCase().includes(q)
+  ) {
+    return false;
   }
+  if (query.status && user.status !== query.status) return false;
+  if (query.role && user.role !== query.role) return false;
+  return true;
+}
+
+/** 本地替换一条用户记录；不重新请求列表，滚动位置保持不变 */
+function patchUser(id: string, patch: Partial<AdminUser>): void {
+  if (!data.value) return;
+  if (!data.value.items.some((user) => user.id === id)) return;
+  const items = data.value.items.map((user) => (user.id === id ? { ...user, ...patch } : user));
+  data.value = { ...data.value, items };
+}
+
+/** 本地插入新建用户（服务端按创建时间倒序，新用户位于最前） */
+function insertUser(user: AdminUser): void {
+  if (!data.value || !matchesQuery(user)) return;
+  data.value = { ...data.value, items: [user, ...data.value.items], total: data.value.total + 1 };
+  adjustSummary({
+    total: 1,
+    active: user.status === 'active' ? 1 : 0,
+    disabled: user.status === 'disabled' ? 1 : 0,
+    admins: user.role === 'admin' || user.role === 'superadmin' ? 1 : 0,
+    online: user.online ? 1 : 0,
+  });
+}
+
+/** 从当前视图移除行（用户本身仍存在），仅同步筛选后的总数 */
+function dropFromView(ids: string[]): AdminUser[] {
+  if (!data.value || ids.length === 0) return [];
+  const dropped = new Set(ids);
+  const gone = data.value.items.filter((user) => dropped.has(user.id));
+  if (gone.length === 0) return [];
+  data.value = {
+    ...data.value,
+    items: data.value.items.filter((user) => !dropped.has(user.id)),
+    total: Math.max(0, data.value.total - gone.length),
+  };
+  const next = new Set(selected.value);
+  for (const id of dropped) next.delete(id);
+  selected.value = next;
+  if (selectionAnchor.value && dropped.has(selectionAnchor.value)) selectionAnchor.value = null;
+  return gone;
+}
+
+/** 删除成功后从本地列表移除用户，并同步概览计数与相关弹窗引用 */
+function removeUsers(ids: string[]): void {
+  const gone = dropFromView(ids);
+  if (gone.length === 0) return;
+  adjustSummary({
+    total: -gone.length,
+    active: -gone.filter((user) => user.status === 'active').length,
+    disabled: -gone.filter((user) => user.status === 'disabled').length,
+    admins: -gone.filter((user) => user.role === 'admin' || user.role === 'superadmin').length,
+    online: -gone.filter((user) => user.online).length,
+  });
+  const removed = new Set(ids);
+  if (sessionTarget.value && removed.has(sessionTarget.value.id)) sessionTarget.value = null;
+  if (passwordTarget.value && removed.has(passwordTarget.value.id)) passwordTarget.value = null;
+  if (transferTarget.value && removed.has(transferTarget.value.id)) transferTarget.value = null;
+}
+
+/** 局部调整顶部概览计数，避免 CRUD 后统计失真 */
+function adjustSummary(delta: Partial<AdminUserList['summary']>): void {
+  if (!data.value) return;
+  const summary = { ...data.value.summary };
+  summary.total = Math.max(0, summary.total + (delta.total ?? 0));
+  summary.active = Math.max(0, summary.active + (delta.active ?? 0));
+  summary.disabled = Math.max(0, summary.disabled + (delta.disabled ?? 0));
+  summary.admins = Math.max(0, summary.admins + (delta.admins ?? 0));
+  summary.online = Math.max(0, summary.online + (delta.online ?? 0));
+  data.value = { ...data.value, summary };
 }
 
 onMounted(load);
@@ -309,7 +362,16 @@ async function changeRole(user: AdminUser): Promise<void> {
   try {
     await adminApi.setUserRole(user.id, role);
     message.success(role === 'admin' ? '已设为管理员' : '已降为成员');
-    await reloadLoaded();
+    // 降为成员会清空会话，服务端已同步退出所有设备
+    patchUser(user.id, {
+      role,
+      ...(role === 'member' ? { sessionCount: 0, online: false, lastSeenAt: null } : {}),
+    });
+    adjustSummary({
+      admins: role === 'admin' ? 1 : -1,
+      online: role === 'member' && user.online ? -1 : 0,
+    });
+    if (!matchesQuery({ ...user, role })) dropFromView([user.id]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -336,7 +398,8 @@ async function submitTransfer(): Promise<void> {
     closeTransferNow();
     message.success('超级管理员身份已转移，请重新登录');
     await auth.fetchUser();
-    await reloadLoaded();
+    patchUser(target.id, { role: 'superadmin' });
+    if (auth.user) patchUser(auth.user.id, { role: auth.user.role });
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -388,7 +451,7 @@ async function submitAdd(): Promise<void> {
   }
   busy.value = true;
   try {
-    await adminApi.createUser({
+    const created = await adminApi.createUser({
       username,
       displayName: addForm.displayName.trim() || undefined,
       password: addForm.password,
@@ -396,7 +459,7 @@ async function submitAdd(): Promise<void> {
     });
     closeAddNow();
     message.success('用户已创建');
-    await reloadLoaded();
+    insertUser(created);
   } catch (error) {
     message.error(errorText(error));
   } finally {
@@ -419,7 +482,17 @@ async function setStatus(user: AdminUser, status: 'active' | 'disabled'): Promis
   try {
     await adminApi.setUserStatus(user.id, status);
     message.success(status === 'disabled' ? '用户已停用' : '用户已启用');
-    await reloadLoaded();
+    // 停用会清空会话，服务端已同步退出所有设备
+    patchUser(user.id, {
+      status,
+      ...(status === 'disabled' ? { sessionCount: 0, online: false, lastSeenAt: null } : {}),
+    });
+    adjustSummary({
+      active: status === 'active' ? 1 : -1,
+      disabled: status === 'disabled' ? 1 : -1,
+      online: status === 'disabled' && user.online ? -1 : 0,
+    });
+    if (!matchesQuery({ ...user, status })) dropFromView([user.id]);
   } catch (error) {
     message.error(errorText(error));
   }
@@ -479,7 +552,14 @@ function confirmReset2fa(user: AdminUser): void {
       try {
         await adminApi.resetUserTwoFactor(user.id);
         message.success('两步验证已重置');
-        await reloadLoaded();
+        // 重置 2FA 会清空会话，服务端已同步退出所有设备
+        patchUser(user.id, {
+          twoFactorEnabled: false,
+          sessionCount: 0,
+          online: false,
+          lastSeenAt: null,
+        });
+        if (user.online) adjustSummary({ online: -1 });
       } catch (error) {
         message.error(errorText(error));
       }
@@ -497,7 +577,7 @@ function confirmDelete(user: AdminUser): void {
       try {
         await adminApi.removeUser(user.id);
         message.success('用户已删除');
-        await reloadLoaded();
+        removeUsers([user.id]);
       } catch (error) {
         message.error(errorText(error));
       }
@@ -615,7 +695,40 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
               .join('；'),
           );
         }
-        await reloadLoaded();
+        const skippedIds = new Set(result.skipped.map((item) => item.id));
+        const affected = ids.filter((id) => !skippedIds.has(id));
+        if (action === 'delete') {
+          removeUsers(affected);
+        } else {
+          const status = action === 'disable' ? 'disabled' : 'active';
+          for (const id of affected) {
+            const current = data.value?.items.find((user) => user.id === id);
+            if (!current) continue;
+            if (action === 'reset2fa') {
+              patchUser(id, {
+                twoFactorEnabled: false,
+                sessionCount: 0,
+                online: false,
+                lastSeenAt: null,
+              });
+              if (current.online) adjustSummary({ online: -1 });
+              continue;
+            }
+            // 停用会清空会话，服务端已同步退出所有设备
+            patchUser(id, {
+              status,
+              ...(status === 'disabled'
+                ? { sessionCount: 0, online: false, lastSeenAt: null }
+                : {}),
+            });
+            adjustSummary({
+              active: status === 'active' ? 1 : -1,
+              disabled: status === 'disabled' ? 1 : -1,
+              online: status === 'disabled' && current.online ? -1 : 0,
+            });
+            if (!matchesQuery({ ...current, status })) dropFromView([id]);
+          }
+        }
       } catch (error) {
         message.error(errorText(error));
       } finally {

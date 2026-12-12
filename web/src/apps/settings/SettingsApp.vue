@@ -534,7 +534,9 @@ function revokeSelectedSessions(): void {
       try {
         const result = await userApi.revokeSessions(ids);
         message.success(`已退出 ${result.revoked} 台设备`);
-        await loadSessions();
+        const revoked = new Set(ids);
+        sessions.value = sessions.value.filter((item) => !revoked.has(item.id));
+        clearSessionSelection();
       } catch (error) {
         message.error(errorText(error));
       } finally {
@@ -568,7 +570,10 @@ function revokeSession(item: UserSession): void {
       try {
         await userApi.revokeSession(item.id);
         message.success('该设备已退出');
-        await loadSessions();
+        sessions.value = sessions.value.filter((session) => session.id !== item.id);
+        selectedSessionIds.value = new Set(
+          [...selectedSessionIds.value].filter((id) => id !== item.id),
+        );
       } catch (error) {
         message.error(errorText(error));
       } finally {
@@ -590,7 +595,8 @@ function revokeOtherSessions(): void {
       try {
         const result = await userApi.revokeOtherSessions();
         message.success(`已退出 ${result.revoked} 台设备`);
-        await loadSessions();
+        sessions.value = sessions.value.filter((session) => session.current);
+        clearSessionSelection();
       } catch (error) {
         message.error(errorText(error));
       } finally {

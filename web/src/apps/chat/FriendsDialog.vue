@@ -12,7 +12,7 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import { chatApi } from '@/api/chat';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
-import type { FriendRequest, FriendRequests, FriendSearchUser } from '@/types/api';
+import type { FriendRequest, FriendRequests, FriendSearchUser, ChatUser } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -24,7 +24,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [value: boolean];
-  changed: [];
+  changed: [friend?: ChatUser];
 }>();
 
 const message = useMessage();
@@ -150,22 +150,100 @@ watch(
   },
 );
 
-// 对话框打开时，好友相关推送到达后立即刷新列表
+// 对话框打开时，好友相关推送到达后只更新本地数据，不重新拉取列表
 watch(
   () => realtime.lastEvent,
   (event) => {
     if (!props.open || !event || event.topic !== 'chat') return;
-    const kind = (event.data as { kind?: string } | null)?.kind ?? '';
+    const data = event.data as {
+      kind?: string;
+      request?: FriendRequest;
+      friend?: ChatUser;
+      friendId?: string;
+      friendIds?: string[];
+      requestId?: string;
+    } | null;
+    const kind = data?.kind ?? '';
     if (!kind.startsWith('friend-')) return;
-    void loadRequests();
-    if (activeTab.value === 'add') void loadPage();
+
+    switch (kind) {
+      case 'friend-request': {
+        const request = data?.request;
+        if (!request) break;
+        addIncomingRequest(request);
+        updateSearchRelation(request.user.id, 'pending_in', request.id);
+        break;
+      }
+      case 'friend-accepted': {
+        const friend = data?.friend;
+        if (!friend) break;
+        updateSearchRelation(friend.id, 'friend');
+        const accepted = requests.value.outgoing.find((item) => item.user.id === friend.id);
+        if (accepted) removeOutgoingRequest(accepted.id);
+        break;
+      }
+      case 'friend-request-rejected':
+      case 'friend-request-cancelled': {
+        const requestId = data?.requestId;
+        if (!requestId) break;
+        const target = removeOutgoingRequest(requestId);
+        if (target) updateSearchRelation(target.user.id, 'none');
+        break;
+      }
+      case 'friend-removed': {
+        const ids = new Set(
+          data?.friendIds?.length ? data.friendIds : data?.friendId ? [data.friendId] : [],
+        );
+        if (ids.size === 0) break;
+        results.value = results.value.map((item) =>
+          ids.has(item.id) ? { ...item, relation: 'none', requestId: null } : item,
+        );
+        break;
+      }
+      default:
+        break;
+    }
   },
 );
 
-function setUserRelation(user: FriendSearchUser, relation: FriendSearchUser['relation']): void {
+function updateSearchRelation(
+  id: string,
+  relation: FriendSearchUser['relation'],
+  requestId: string | null = null,
+): void {
   results.value = results.value.map((item) =>
-    item.id === user.id ? { ...item, relation, requestId: null } : item,
+    item.id === id ? { ...item, relation, requestId } : item,
   );
+}
+
+function setUserRelation(user: FriendSearchUser, relation: FriendSearchUser['relation']): void {
+  updateSearchRelation(user.id, relation);
+}
+
+function addIncomingRequest(request: FriendRequest): void {
+  if (requests.value.incoming.some((item) => item.id === request.id)) return;
+  requests.value = { ...requests.value, incoming: [request, ...requests.value.incoming] };
+}
+
+function removeIncomingRequest(id: string): void {
+  requests.value = {
+    ...requests.value,
+    incoming: requests.value.incoming.filter((item) => item.id !== id),
+  };
+}
+
+function addOutgoingRequest(request: FriendRequest): void {
+  if (requests.value.outgoing.some((item) => item.id === request.id)) return;
+  requests.value = { ...requests.value, outgoing: [request, ...requests.value.outgoing] };
+}
+
+function removeOutgoingRequest(id: string): FriendRequest | undefined {
+  const target = requests.value.outgoing.find((item) => item.id === id);
+  requests.value = {
+    ...requests.value,
+    outgoing: requests.value.outgoing.filter((item) => item.id !== id),
+  };
+  return target;
 }
 
 async function addFriend(user: FriendSearchUser): Promise<void> {
@@ -174,24 +252,28 @@ async function addFriend(user: FriendSearchUser): Promise<void> {
   busyKind.value = 'add';
   try {
     let relation: FriendSearchUser['relation'];
+    let friend: ChatUser | null = null;
     if (user.relation === 'pending_in' && user.requestId) {
-      await chatApi.acceptFriendRequest(user.requestId);
+      const result = await chatApi.acceptFriendRequest(user.requestId);
+      friend = result.friend;
+      removeIncomingRequest(user.requestId);
       relation = 'friend';
       message.success(`你和 ${user.displayName} 已经是朋友了`);
     } else {
       const result = await chatApi.sendFriendRequest(user.id);
       if (result.accepted) {
+        friend = result.friend;
         relation = 'friend';
         message.success(`你和 ${user.displayName} 已经是朋友了`);
       } else {
         relation = 'pending_out';
+        if (result.request) addOutgoingRequest(result.request);
         message.success('好友申请已发送，等待对方确认');
       }
     }
     // 原地更新关系，避免重新拉取第一页把滚动位置拉回顶部
     setUserRelation(user, relation);
-    emit('changed');
-    await loadRequests();
+    if (friend) emit('changed', friend);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -205,11 +287,11 @@ async function acceptRequest(request: FriendRequest): Promise<void> {
   busyId.value = request.id;
   busyKind.value = 'accept';
   try {
-    await chatApi.acceptFriendRequest(request.id);
+    const result = await chatApi.acceptFriendRequest(request.id);
     message.success(`你和 ${request.user.displayName} 已经是朋友了`);
-    emit('changed');
-    await loadRequests();
-    await loadPage();
+    removeIncomingRequest(request.id);
+    updateSearchRelation(request.user.id, 'friend');
+    emit('changed', result.friend);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -225,7 +307,8 @@ async function rejectRequest(request: FriendRequest): Promise<void> {
   try {
     await chatApi.rejectFriendRequest(request.id);
     message.info('已拒绝好友申请');
-    await loadRequests();
+    removeIncomingRequest(request.id);
+    updateSearchRelation(request.user.id, 'none');
     emit('changed');
   } catch (error) {
     message.error((error as Error).message);
@@ -242,8 +325,8 @@ async function cancelRequest(request: FriendRequest): Promise<void> {
   try {
     await chatApi.cancelFriendRequest(request.id);
     message.info('已撤回好友申请');
-    await loadRequests();
-    await loadPage();
+    removeOutgoingRequest(request.id);
+    updateSearchRelation(request.user.id, 'none');
   } catch (error) {
     message.error((error as Error).message);
   } finally {

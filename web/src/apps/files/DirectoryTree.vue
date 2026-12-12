@@ -91,13 +91,39 @@ function toggleNode(path: string): void {
   if (open) void loadChildren(path);
 }
 
-/** 文件操作后刷新已展开的分支，保持当前滚动位置 */
-async function refreshLoaded(): Promise<void> {
-  const paths = Object.keys(childrenByPath.value);
-  if (paths.length === 0) paths.push(root.path);
+/** 文件操作后只刷新当前目录对应的一支，保持其它已加载分支和滚动位置 */
+async function refreshBranch(path: string): Promise<void> {
+  const before = childrenByPath.value[path];
+  if (before === undefined) return;
+  await loadChildren(path, true);
+
+  const after = childrenByPath.value[path] ?? [];
+  const present = new Set(after.map((node) => node.path));
+  for (const child of before) {
+    // 被删除 / 改名的子目录连同它已加载的整棵子树一起丢掉
+    if (!present.has(child.path)) dropLoadedState(child.path);
+  }
+}
+
+function dropLoadedState(path: string): void {
+  const prefix = `${path}/`;
+  const keep = (key: string): boolean => key !== path && !key.startsWith(prefix);
+  childrenByPath.value = Object.fromEntries(
+    Object.entries(childrenByPath.value).filter(([key]) => keep(key)),
+  );
+  loadingByPath.value = Object.fromEntries(
+    Object.entries(loadingByPath.value).filter(([key]) => keep(key)),
+  );
+  expanded.value = Object.fromEntries(Object.entries(expanded.value).filter(([key]) => keep(key)));
+}
+
+async function refreshAffectedBranches(): Promise<void> {
+  // 文件操作都发生在当前浏览目录里；回收站等场景没有 activePath，退回刷新根目录
+  const target = props.activePath ?? root.path;
+  if (childrenByPath.value[target] === undefined) return;
 
   const top = treeScrollTop;
-  await Promise.all(paths.map((path) => loadChildren(path, true)));
+  await refreshBranch(target);
   await nextTick();
   restoreTreeScroll(top);
 }
@@ -117,8 +143,13 @@ async function loadExtras(): Promise<void> {
 
 function switchTab(next: SideTab): void {
   tab.value = next;
-  if (next === 'tree') void refreshLoaded();
-  else void loadExtras();
+  if (next === 'tree') {
+    // 已加载过就直接复用，只把切回来时的滚动位置还原
+    if (childrenByPath.value[root.path] === undefined) void loadChildren(root.path);
+    void nextTick(() => restoreTreeScroll(treeScrollTop));
+  } else {
+    void loadExtras();
+  }
 }
 
 async function clearHistory(): Promise<void> {
@@ -139,7 +170,7 @@ onMounted(() => {
 watch(
   () => props.refreshToken,
   () => {
-    if (tab.value === 'tree') void refreshLoaded();
+    if (tab.value === 'tree') void refreshAffectedBranches();
     else void loadExtras();
   },
 );

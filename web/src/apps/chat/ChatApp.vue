@@ -98,7 +98,7 @@ const totalUnread = ref(0);
 
 const CONTACTS_PAGE_SIZE = 200;
 let contactLoadSeq = 0;
-let contactReloadTimer: ReturnType<typeof setTimeout> | null = null;
+let contactReorderTimer: ReturnType<typeof setTimeout> | null = null;
 
 const BATCH_LIMIT = 200;
 const selectMode = ref(false);
@@ -498,9 +498,9 @@ watch(draft, () => {
 });
 
 async function loadContacts(autoSelect = true, append = false): Promise<void> {
-  if (!append && contactReloadTimer) {
-    clearTimeout(contactReloadTimer);
-    contactReloadTimer = null;
+  if (!append && contactReorderTimer) {
+    clearTimeout(contactReorderTimer);
+    contactReorderTimer = null;
   }
   const seq = ++contactLoadSeq;
   if (append) contactsLoadingMore.value = true;
@@ -547,11 +547,72 @@ async function loadContacts(autoSelect = true, append = false): Promise<void> {
   }
 }
 
-function reloadContactsSoon(delay = 200): void {
-  if (contactReloadTimer) clearTimeout(contactReloadTimer);
-  contactReloadTimer = setTimeout(() => {
-    contactReloadTimer = null;
-    void loadContacts();
+/**
+ * 断线重连后同步第一页数据：只更新已有联系人和补上新的会话，
+ * 不丢弃已加载的分页，也不改变当前滚动位置。
+ */
+async function refreshContactsInPlace(): Promise<void> {
+  if (contacts.value.length === 0) {
+    await loadContacts();
+    return;
+  }
+  // 有正在进行的加载时以它为准，避免两套结果互相覆盖
+  if (contactsLoading.value || contactsLoadingMore.value) return;
+
+  const seq = contactLoadSeq;
+  try {
+    const page = await chatApi.contacts({ pageSize: CONTACTS_PAGE_SIZE, q: contactQuery.value });
+    if (seq !== contactLoadSeq) return;
+
+    contactsTotal.value = page.total;
+    const freshById = new Map(page.items.map((contact) => [contact.id, contact]));
+    contacts.value = contacts.value.map((contact) => {
+      const fresh = freshById.get(contact.id);
+      if (!fresh) return contact;
+      // 本地尚未保存的草稿优先保留
+      return { ...fresh, draft: contact.draft || fresh.draft };
+    });
+
+    const known = new Set(contacts.value.map((contact) => contact.id));
+    const missing = page.items.filter((contact) => !known.has(contact.id));
+    if (missing.length > 0) {
+      // 新出现的会话追加在末尾，不把正在阅读的内容顶下去
+      contacts.value = [...contacts.value, ...missing];
+      if (contactsScrollTop <= 8) reorderContacts();
+      else pendingContactReorder.value = true;
+    }
+
+    const current = peer.value
+      ? contacts.value.find((contact) => contact.id === peer.value?.id)
+      : undefined;
+    if (current) peer.value = current;
+  } catch {
+    // 后台刷新失败不打扰
+  }
+}
+
+/**
+ * 本地按最后一条消息时间重排好友列表（文件传输助手固定在最前）。
+ * 只调整已加载的数据，不重新请求，也不改变滚动位置。
+ */
+function reorderContacts(): void {
+  const self = contacts.value.find((contact) => contact.self);
+  const others = contacts.value
+    .filter((contact) => !contact.self)
+    .sort(
+      (a, b) =>
+        (b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0) ||
+        a.id.localeCompare(b.id),
+    );
+  contacts.value = self ? [self, ...others] : others;
+  pendingContactReorder.value = false;
+}
+
+function reorderContactsSoon(delay = 200): void {
+  if (contactReorderTimer) clearTimeout(contactReorderTimer);
+  contactReorderTimer = setTimeout(() => {
+    contactReorderTimer = null;
+    reorderContacts();
   }, delay);
 }
 
@@ -602,8 +663,8 @@ function onContactsScroll(event: Event): void {
     !contactsLoadingMore.value &&
     element.scrollTop <= 8
   ) {
-    contactsNextCursor.value = null;
-    void loadContacts();
+    // 已经在顶部，直接按本地数据重排，无需重拉
+    reorderContacts();
     return;
   }
 
@@ -619,11 +680,10 @@ function onContactsScroll(event: Event): void {
 }
 
 function jumpToLatestContacts(): void {
-  contactsNextCursor.value = null;
   clearContactSelection();
   contactsScrollTop = 0;
   contactsListRef.value?.scrollTo({ position: 'top' });
-  void loadContacts();
+  reorderContacts();
 }
 
 async function refreshTotalUnread(): Promise<void> {
@@ -773,7 +833,8 @@ function removeSelectedContacts(): void {
         }
         clearContactSelection();
         selectMode.value = false;
-        await Promise.all([loadContacts(false), loadRequestCount(), refreshTotalUnread()]);
+        // 本地已移除选中的好友，重拉整表会让分页退回首屏并丢失滚动位置
+        await Promise.all([loadRequestCount(), refreshTotalUnread()]);
         message.success(`已删除 ${result.removed} 位好友`);
       } catch (error) {
         message.error((error as Error).message);
@@ -900,8 +961,76 @@ function saveRemark(remark: string): void {
   }
 }
 
-async function onFriendsChanged(): Promise<void> {
-  await loadContacts();
+/** 本地构造撤回 / 清空后的会话预览，和服务端列表里的占位消息保持一致 */
+function threadPreviewMessage(
+  kind: 'recalled' | 'cleared',
+  content: string,
+  fromId: string,
+  createdAt: number,
+): ChatMessage {
+  return {
+    id: `thread:${kind}`,
+    fromId,
+    toId: me.value,
+    type: 'text',
+    content,
+    fileUrl: '',
+    thumbUrl: '',
+    size: 0,
+    name: '',
+    duration: 0,
+    createdAt,
+    mine: fromId === me.value,
+  };
+}
+
+/** 新好友的本地联系人数据：还没聊过天，按创建顺序排在已加载列表末尾 */
+function contactFromUser(user: ChatUser): ChatContact {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    nickname: user.displayName,
+    remark: '',
+    avatar: user.avatar,
+    online: user.online,
+    self: user.id === me.value,
+    muted: false,
+    unread: 0,
+    draft: '',
+    lastMessage: null,
+  };
+}
+
+/** 添加好友 / 对方同意申请时只改本地列表，不重新拉取联系人 */
+function upsertContact(user: ChatUser): void {
+  const existing = contacts.value.find((contact) => contact.id === user.id);
+  if (existing) {
+    patchContact(user.id, {
+      username: user.username,
+      nickname: user.displayName,
+      displayName: existing.remark || user.displayName,
+      avatar: user.avatar,
+      online: user.online,
+    });
+    return;
+  }
+
+  const keyword = contactQuery.value.trim().toLowerCase();
+  if (
+    keyword &&
+    !user.username.toLowerCase().includes(keyword) &&
+    !user.displayName.toLowerCase().includes(keyword)
+  ) {
+    return;
+  }
+
+  contacts.value = [...contacts.value, contactFromUser(user)];
+  contactsTotal.value += 1;
+}
+
+async function onFriendsChanged(friend?: ChatUser): Promise<void> {
+  if (friend) upsertContact(friend);
   await loadRequestCount();
 }
 
@@ -956,7 +1085,8 @@ function removeFriend(contact: ChatContact | null = peer.value): void {
           hasMore.value = false;
         }
         message.success('已删除朋友，聊天记录已清空');
-        await Promise.all([loadContacts(false), loadRequestCount(), refreshTotalUnread()]);
+        // 只做本地移除，不要整表重拉：重拉会退回到第一页，滚动位置会突然上跳
+        await Promise.all([loadRequestCount(), refreshTotalUnread()]);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1622,7 +1752,9 @@ function recallSelected(): void {
         selectedIds.value = [];
         selectionMode.value = false;
         message.success(`已撤回 ${result.recalled.length} 条消息`);
-        void loadContacts();
+        // 只更新本地会话预览，不重拉联系人列表
+        applyRecallPreview(target.id, removed);
+        void refreshTotalUnread();
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1650,7 +1782,8 @@ function clearConversation(): void {
         searchMode.value = false;
         selectionMode.value = false;
         selectedIds.value = [];
-        await Promise.all([loadContacts(), refreshTotalUnread()]);
+        applyClearPreview(target.id, me.value, true);
+        void refreshTotalUnread();
         message.success('聊天记录已清空');
       } catch (error) {
         message.error((error as Error).message);
@@ -1747,7 +1880,14 @@ async function doForward(): Promise<void> {
     forwardOpen.value = false;
     selectionMode.value = false;
     selectedIds.value = [];
-    void loadContacts();
+    // 本地更新被转发联系人的预览，不重拉联系人列表
+    const forwarded = result.messages.at(-1);
+    if (forwarded) {
+      const targetId = forwardTargetId.value;
+      patchContact(targetId, { lastMessage: forwarded });
+      if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
+      else pendingContactReorder.value = true;
+    }
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1774,17 +1914,70 @@ function patchContact(id: string, patch: Partial<ChatContact>): boolean {
   return found;
 }
 
+/** 撤回消息后，只有被撤回的是最后一条时才需要改会话预览 */
+function applyRecallPreview(peerId: string, recalled: Set<string>): void {
+  const contact =
+    peer.value?.id === peerId ? peer.value : contacts.value.find((item) => item.id === peerId);
+  const last = contact?.lastMessage;
+  if (!last || !recalled.has(last.id)) return;
+  patchContact(peerId, {
+    lastMessage: threadPreviewMessage(
+      'recalled',
+      '消息已撤回',
+      last.mine ? me.value : peerId,
+      last.createdAt,
+    ),
+  });
+}
+
+/** 清空会话后本地更新预览；selfAction 为 true 时强制覆盖，处理推送先到的情况 */
+function applyClearPreview(peerId: string, fromId: string, selfAction = false): void {
+  const contact =
+    peer.value?.id === peerId ? peer.value : contacts.value.find((item) => item.id === peerId);
+  const last = contact?.lastMessage;
+  if (!selfAction && last?.id === 'thread:cleared') return;
+  patchContact(peerId, {
+    lastMessage: threadPreviewMessage(
+      'cleared',
+      '聊天记录已清空',
+      fromId,
+      last?.createdAt ?? Date.now(),
+    ),
+  });
+}
+
+/** 新会话不在已加载范围内时按 id 补一条，而不是整表重拉 */
+async function ensureContactLoaded(
+  id: string,
+  incoming: ChatMessage,
+  unread: number,
+): Promise<void> {
+  try {
+    const contact = await chatApi.contact(id);
+    if (contacts.value.some((item) => item.id === id)) return;
+    // 这个好友本来就在总数里，只是没加载到当前分页
+    // 先追加到末尾不会影响正在阅读的位置；回到顶部时再本地重排
+    contacts.value = [...contacts.value, { ...contact, lastMessage: incoming, unread }];
+    if (contactsScrollTop <= 8) reorderContacts();
+    else pendingContactReorder.value = true;
+  } catch {
+    // 拿不到就等下一次同步
+  }
+}
+
 function touchContact(incoming: ChatMessage): void {
   const otherId = incoming.fromId === me.value ? incoming.toId : incoming.fromId;
   const contact = contacts.value.find((item) => item.id === otherId);
   const unread =
     otherId === peer.value?.id || incoming.fromId === me.value ? 0 : (contact?.unread ?? 0) + 1;
 
-  patchContact(otherId, { lastMessage: incoming, unread });
+  const found = patchContact(otherId, { lastMessage: incoming, unread });
 
-  if (contactsScrollTop <= 8 && !contactsLoading.value) {
-    // 当前在列表顶部时重新拉取，让最新会话回到正确位置
-    reloadContactsSoon();
+  if (!found) {
+    void ensureContactLoaded(otherId, incoming, unread);
+  } else if (contactsScrollTop <= 8 && !contactsLoading.value) {
+    // 在顶部时直接按本地数据重排，不重新请求
+    reorderContactsSoon();
   } else {
     pendingContactReorder.value = true;
   }
@@ -1836,7 +2029,8 @@ async function handleFriendEvent(data: {
       await loadRequestCount();
       break;
     case 'friend-accepted':
-      await loadContacts();
+      // 服务端已经推送了完整好友信息，本地插入即可，不重拉分页列表
+      if (data.friend) upsertContact(data.friend);
       await loadRequestCount();
       break;
     case 'friend-request-rejected':
@@ -1847,6 +2041,7 @@ async function handleFriendEvent(data: {
       const ids = data.friendIds?.length ? data.friendIds : data.friendId ? [data.friendId] : [];
       if (ids.length === 0) break;
       const removed = new Set(ids);
+      const before = contacts.value.length;
       contacts.value = contacts.value.filter((contact) => !removed.has(contact.id));
       if (selectedContactIds.value.some((id) => removed.has(id))) {
         selectedContactIds.value = selectedContactIds.value.filter((id) => !removed.has(id));
@@ -1856,7 +2051,9 @@ async function handleFriendEvent(data: {
         messages.value = [];
         hasMore.value = false;
       }
-      await loadContacts(false);
+      // 自己删除时本地已经移除过，这里只统计远端删除带来的数量变化
+      contactsTotal.value = Math.max(0, contactsTotal.value - (before - contacts.value.length));
+      // 本地已经移除，重拉整表会让已加载的分页退回首屏，列表滚动位置随之上跳
       await loadRequestCount();
       void refreshTotalUnread();
       break;
@@ -1962,7 +2159,7 @@ watch(
       messages.value = messages.value.filter((msg) => !removed.has(msg.id));
       searchResults.value = searchResults.value.filter((msg) => !removed.has(msg.id));
       selectedIds.value = selectedIds.value.filter((id) => !removed.has(id));
-      void loadContacts();
+      if (data.peerId) applyRecallPreview(data.peerId, removed);
       void refreshTotalUnread();
       return;
     }
@@ -1978,7 +2175,7 @@ watch(
         selectionMode.value = false;
         selectedIds.value = [];
       }
-      void loadContacts();
+      if (data.peerId) applyClearPreview(data.peerId, data.peerId);
       void refreshTotalUnread();
       return;
     }
@@ -2318,7 +2515,8 @@ function onVisibilityChange(): void {
   }
   if (Date.now() - hiddenAt < 10_000) return;
   if (selectMode.value) return;
-  void Promise.all([loadContacts(), loadRequestCount(), refreshTotalUnread()]);
+  // 回到页面只同步计数；消息由实时连接推送，不打乱好友列表和滚动位置
+  void Promise.all([loadRequestCount(), refreshTotalUnread()]);
 }
 
 watch(
@@ -2330,7 +2528,8 @@ watch(
     }
     if (status === 'open' && disconnected) {
       disconnected = false;
-      void Promise.all([loadContacts(), loadRequestCount(), refreshTotalUnread()]);
+      // 断线期间可能漏掉消息：增量合并第一页，保留已加载分页和滚动位置
+      void Promise.all([refreshContactsInPlace(), loadRequestCount(), refreshTotalUnread()]);
     }
   },
 );
@@ -2353,7 +2552,7 @@ onBeforeUnmount(() => {
   recorder?.stream.getTracks().forEach((track) => track.stop());
   voiceAudio?.pause();
   if (draftTimer) clearTimeout(draftTimer);
-  if (contactReloadTimer) clearTimeout(contactReloadTimer);
+  if (contactReorderTimer) clearTimeout(contactReorderTimer);
   void persistDraft();
 });
 </script>

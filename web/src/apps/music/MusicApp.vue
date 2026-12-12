@@ -118,6 +118,9 @@ const trashLoading = ref(false);
 const trashLoadingMore = ref(false);
 const trashHasMore = ref(false);
 const trashItems = ref<TrashItem[]>([]);
+/** 回收站接口返回的完整数据，用于恢复时在本地重建，无需重新拉取列表 */
+const trashTrackCache = new Map<string, MusicTrack>();
+const trashPlaylistCache = new Map<string, MusicPlaylist>();
 const trashTotal = ref(0);
 const TRASH_PAGE_SIZE = 50;
 let trashLoadSeq = 0;
@@ -196,6 +199,16 @@ let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null;
 let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let musicCommandOff: (() => void) | null = null;
 let suppressPush = false;
+/** 本地增删改后短暂忽略自己触发的实时刷新，避免整表重拉覆盖本地结果 */
+let suppressRealtimeUntil = 0;
+
+function markSelfWrite(): void {
+  suppressRealtimeUntil = Date.now() + 2000;
+  if (libraryReloadTimer) {
+    clearTimeout(libraryReloadTimer);
+    libraryReloadTimer = null;
+  }
+}
 
 const devices = ref<MusicDevice[]>([]);
 const remoteTargetId = ref('');
@@ -831,40 +844,19 @@ function mapMusicTrashItems(
   );
 }
 
-/** 从游标头开始连续拉取，直到达到 target 条或没有更多 */
-async function fetchTrashPages(
-  target: number,
-): Promise<{ rows: TrashItem[]; total: number; nextCursor: string | null }> {
-  const isTracks = trashTab.value === 'tracks';
-  const rows: TrashItem[] = [];
-  const known = new Set<string>();
-  let total = 0;
-  let cursor: string | null = null;
-  let nextCursor: string | null = null;
-
-  for (let page = 0; page < 30; page += 1) {
-    const result = await musicTrashPage(cursor);
-    total = result.total;
-    nextCursor = result.nextCursor;
-    for (const item of mapMusicTrashItems(result.items, isTracks)) {
-      if (known.has(item.id)) continue;
-      known.add(item.id);
-      rows.push(item);
-    }
-    if (rows.length >= target || !nextCursor) break;
-    cursor = nextCursor;
-  }
-
-  return { rows, total, nextCursor };
-}
-
 async function loadMusicTrash(): Promise<void> {
   const seq = ++trashLoadSeq;
   trashLoading.value = true;
   try {
     const result = await musicTrashPage(null);
     if (seq !== trashLoadSeq) return;
-    trashItems.value = mapMusicTrashItems(result.items, trashTab.value === 'tracks');
+    const isTracks = trashTab.value === 'tracks';
+    if (isTracks) {
+      for (const item of result.items) trashTrackCache.set(item.id, item as MusicTrack);
+    } else {
+      for (const item of result.items) trashPlaylistCache.set(item.id, item as MusicPlaylist);
+    }
+    trashItems.value = mapMusicTrashItems(result.items, isTracks);
     trashTotal.value = result.total;
     trashNextCursor.value = result.nextCursor;
     trashHasMore.value = Boolean(result.nextCursor);
@@ -885,8 +877,14 @@ async function loadMoreMusicTrash(): Promise<void> {
     const result = await musicTrashPage(cursor);
     if (seq !== trashLoadSeq) return;
 
+    const isTracks = trashTab.value === 'tracks';
+    if (isTracks) {
+      for (const item of result.items) trashTrackCache.set(item.id, item as MusicTrack);
+    } else {
+      for (const item of result.items) trashPlaylistCache.set(item.id, item as MusicPlaylist);
+    }
     const known = new Set(trashItems.value.map((item) => item.id));
-    const additions = mapMusicTrashItems(result.items, trashTab.value === 'tracks').filter(
+    const additions = mapMusicTrashItems(result.items, isTracks).filter(
       (item) => !known.has(item.id),
     );
     trashItems.value = [...trashItems.value, ...additions];
@@ -898,30 +896,6 @@ async function loadMoreMusicTrash(): Promise<void> {
   } finally {
     if (seq === trashLoadSeq) trashLoadingMore.value = false;
   }
-}
-
-/** 恢复 / 彻底删除后刷新：保持已加载深度和当前滚动位置 */
-async function reloadMusicTrashPreservingScroll(): Promise<void> {
-  const position = trashDialogRef.value?.capturePosition() ?? null;
-  const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
-  const seq = ++trashLoadSeq;
-
-  trashLoadingMore.value = false;
-  trashLoading.value = true;
-  try {
-    const result = await fetchTrashPages(depth);
-    if (seq !== trashLoadSeq) return;
-    trashItems.value = result.rows;
-    trashTotal.value = result.total;
-    trashNextCursor.value = result.nextCursor;
-    trashHasMore.value = Boolean(result.nextCursor);
-  } catch (error) {
-    if (seq === trashLoadSeq) message.error((error as Error).message);
-  } finally {
-    if (seq === trashLoadSeq) trashLoading.value = false;
-  }
-
-  if (position) await trashDialogRef.value?.restorePosition(position);
 }
 
 function openMusicTrash(tab: 'tracks' | 'playlists' = 'tracks'): void {
@@ -943,23 +917,41 @@ function selectMusicTrashTab(tab: 'tracks' | 'playlists'): void {
 }
 
 async function restoreMusicTrash(ids: string[]): Promise<void> {
+  markSelfWrite();
   try {
-    const result =
+    const restored =
       trashTab.value === 'tracks'
         ? await musicApi.restoreTracks(ids)
         : await musicApi.restorePlaylists(ids);
     message.success(
       trashTab.value === 'tracks'
-        ? `已恢复 ${result.restored} 首歌曲`
-        : `已恢复 ${result.restored} 个歌单`,
+        ? `已恢复 ${restored.restored} 首歌曲`
+        : `已恢复 ${restored.restored} 个歌单`,
     );
-    await Promise.all([load(), reloadMusicTrashPreservingScroll(), loadFavoritePlaylists()]);
+    if (trashTab.value === 'tracks') {
+      for (const id of ids) {
+        const track = trashTrackCache.get(id);
+        trashTrackCache.delete(id);
+        if (!track) continue;
+        insertRestoredTrack(track);
+      }
+    } else {
+      for (const id of ids) {
+        const playlist = trashPlaylistCache.get(id);
+        trashPlaylistCache.delete(id);
+        if (playlist) restorePlaylistLocally(playlist);
+      }
+    }
+    const restoredIds = new Set(ids);
+    trashItems.value = trashItems.value.filter((item) => !restoredIds.has(item.id));
+    trashTotal.value = Math.max(0, trashTotal.value - restored.restored);
   } catch (error) {
     message.error((error as Error).message);
   }
 }
 
 async function purgeMusicTrash(ids: string[]): Promise<void> {
+  markSelfWrite();
   try {
     const result =
       trashTab.value === 'tracks'
@@ -970,13 +962,23 @@ async function purgeMusicTrash(ids: string[]): Promise<void> {
         ? `已彻底删除 ${result.purged} 首歌曲`
         : `已彻底删除 ${result.purged} 个歌单`,
     );
-    await Promise.all([load(), reloadMusicTrashPreservingScroll(), loadFavoritePlaylists()]);
+    if (trashTab.value === 'tracks') {
+      for (const id of ids) trashTrackCache.delete(id);
+      removeTracksLocally(ids);
+    } else {
+      for (const id of ids) trashPlaylistCache.delete(id);
+      removePlaylistsLocally(ids);
+    }
+    const purged = new Set(ids);
+    trashItems.value = trashItems.value.filter((item) => !purged.has(item.id));
+    trashTotal.value = Math.max(0, trashTotal.value - result.purged);
   } catch (error) {
     message.error((error as Error).message);
   }
 }
 
 async function emptyMusicTrash(): Promise<void> {
+  markSelfWrite();
   try {
     const result =
       trashTab.value === 'tracks'
@@ -987,7 +989,18 @@ async function emptyMusicTrash(): Promise<void> {
         ? `已清空歌曲回收站，共 ${result.purged} 首`
         : `已清空歌单回收站，共 ${result.purged} 个`,
     );
-    await Promise.all([load(), loadMusicTrash(), loadFavoritePlaylists()]);
+    const ids = trashItems.value.map((item) => item.id);
+    if (trashTab.value === 'tracks') {
+      trashTrackCache.clear();
+      removeTracksLocally(ids);
+    } else {
+      trashPlaylistCache.clear();
+      removePlaylistsLocally(ids);
+    }
+    trashItems.value = [];
+    trashTotal.value = 0;
+    trashNextCursor.value = null;
+    trashHasMore.value = false;
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -1428,10 +1441,12 @@ watch(
       return;
     }
     if (data?.type === 'playlists') {
+      if (uploadBusy.value || Date.now() < suppressRealtimeUntil) return;
       void refreshPlaylists();
       return;
     }
     if (data?.type === 'library') {
+      if (uploadBusy.value || Date.now() < suppressRealtimeUntil) return;
       // 导入/批量操作可能连续触发多次 library，合并成一次列表刷新
       if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
       libraryReloadTimer = setTimeout(() => {
@@ -1445,6 +1460,7 @@ watch(
       Array.isArray(data.ids) &&
       typeof data.favorite === 'boolean'
     ) {
+      if (Date.now() < suppressRealtimeUntil) return;
       applyTrackPatch(data.ids, { favorite: data.favorite });
       if (view.value === 'favorites') {
         if (data.favorite) {
@@ -2122,8 +2138,232 @@ function applyTrackPatch(ids: string[], patch: Partial<MusicTrack>): void {
   }
 }
 
+/** 本地调整歌单歌曲数，避免一次增删后重新拉取整个歌单列表 */
+function adjustPlaylistTrackCount(id: string, delta: number): void {
+  if (!id || delta === 0) return;
+  const patch = (playlist: MusicPlaylist): MusicPlaylist =>
+    playlist.id === id
+      ? { ...playlist, trackCount: Math.max(0, playlist.trackCount + delta) }
+      : playlist;
+  playlists.value = playlists.value.map(patch);
+  publicPlaylists.value = publicPlaylists.value.map(patch);
+  favoritePlaylists.value = favoritePlaylists.value.map(patch);
+  if (publicPlaylistDetail.value?.id === id) {
+    publicPlaylistDetail.value = {
+      ...publicPlaylistDetail.value,
+      trackCount: Math.max(0, publicPlaylistDetail.value.trackCount + delta),
+    };
+  }
+}
+
+/** 删除歌曲后按本地数据调整侧栏计数，替代整表重新加载 */
+function applyRemovedTrackTotals(removed: MusicTrack[]): void {
+  if (removed.length === 0) return;
+  const userId = auth.user?.id;
+  mineTotal.value = Math.max(
+    0,
+    mineTotal.value - removed.filter((track) => track.ownerId === userId).length,
+  );
+  allTotal.value = Math.max(0, allTotal.value - removed.length);
+  favoriteTotal.value = Math.max(
+    0,
+    favoriteTotal.value - removed.filter((track) => track.favorite).length,
+  );
+}
+
+/** 从本地各歌曲列表移除歌曲，并同步曲库 / 当前歌单计数 */
+function removeTracksLocally(ids: string[]): void {
+  const removed = new Set(ids);
+  if (removed.size === 0) return;
+
+  const libraryRemoved = tracks.value.filter((track) => removed.has(track.id)).length;
+  const playlistRemoved = playlistTracks.value.filter((track) => removed.has(track.id)).length;
+  const publicRemoved = publicPlaylistTracks.value.filter((track) => removed.has(track.id)).length;
+  const currentDeleted = Boolean(current.value && removed.has(current.value.id));
+
+  tracks.value = tracks.value.filter((track) => !removed.has(track.id));
+  favoriteTracks.value = favoriteTracks.value.filter((track) => !removed.has(track.id));
+  playlistTracks.value = playlistTracks.value.filter((track) => !removed.has(track.id));
+  publicPlaylistTracks.value = publicPlaylistTracks.value.filter((track) => !removed.has(track.id));
+  queue.value = queue.value.filter((track) => !removed.has(track.id));
+
+  if (libraryRemoved > 0) libraryTotal.value = Math.max(0, libraryTotal.value - libraryRemoved);
+  if (playlistRemoved > 0 && currentPlaylistId.value) {
+    adjustPlaylistTrackCount(currentPlaylistId.value, -playlistRemoved);
+  }
+  if (publicRemoved > 0 && currentPublicPlaylistId.value) {
+    adjustPlaylistTrackCount(currentPublicPlaylistId.value, -publicRemoved);
+  }
+
+  if (currentDeleted) {
+    audio.value?.pause();
+    current.value = null;
+    queue.value = [];
+    panelOpen.value = false;
+    setLyrics(null);
+  }
+}
+
+/** 从本地歌单列表移除歌单，替代重新拉取歌单列表 */
+function removePlaylistsLocally(ids: string[]): void {
+  const removed = new Set(ids);
+  if (removed.size === 0) return;
+
+  playlists.value = playlists.value.filter((playlist) => !removed.has(playlist.id));
+  publicPlaylists.value = publicPlaylists.value.filter((playlist) => !removed.has(playlist.id));
+  favoritePlaylists.value = favoritePlaylists.value.filter((playlist) => !removed.has(playlist.id));
+
+  if (currentPlaylistId.value && removed.has(currentPlaylistId.value)) {
+    view.value = 'mine';
+    playlistTracks.value = [];
+  }
+  if (publicPlaylistDetail.value && removed.has(publicPlaylistDetail.value.id)) {
+    publicPlaylistDetail.value = null;
+    publicPlaylistTracks.value = [];
+    if (currentPublicPlaylistId.value) view.value = 'public';
+  }
+}
+
+/** 从本地已加载的歌曲里按 id 取曲目，用于把新增歌曲追加进当前歌单 */
+function lookupLocalTracks(ids: string[]): MusicTrack[] {
+  const pool = [
+    ...visibleTracks.value,
+    ...favoriteTracks.value,
+    ...tracks.value,
+    ...playlistTracks.value,
+    ...publicPlaylistTracks.value,
+    ...queue.value,
+  ];
+  const byId = new Map(pool.map((track) => [track.id, track]));
+  return ids.map((id) => byId.get(id)).filter((track): track is MusicTrack => Boolean(track));
+}
+
+/** 上传成功后按当前排序插入本地曲库，避免整表刷新 */
+function insertLibraryTrack(track: MusicTrack): void {
+  if (!serverManagedView.value) return;
+  if (!track.id || tracks.value.some((item) => item.id === track.id)) return;
+  if (view.value === 'mine' && track.ownerId !== auth.user?.id) return;
+  if (
+    view.value === 'all' &&
+    !isSuperadmin.value &&
+    track.visibility !== 'public' &&
+    track.ownerId !== auth.user?.id
+  ) {
+    return;
+  }
+
+  // 搜索视图是服务端过滤的，只有匹配当前关键词时才插入
+  const needle = search.value.trim().toLowerCase();
+  if (
+    needle &&
+    ![track.title, track.artist, track.album, track.ownerName].some((value) =>
+      value.toLowerCase().includes(needle),
+    )
+  ) {
+    return;
+  }
+
+  let index: number;
+  if (sortKey.value === 'recent') {
+    index = track.favorite ? 0 : tracks.value.findIndex((item) => !item.favorite);
+  } else {
+    const compare = (a: MusicTrack, b: MusicTrack): number => {
+      if (sortKey.value === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+      if (sortKey.value === 'artist') {
+        return a.artist.localeCompare(b.artist, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN');
+      }
+      return a.album.localeCompare(b.album, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN');
+    };
+    index = tracks.value.findIndex((item) => compare(item, track) > 0);
+  }
+  tracks.value =
+    index < 0
+      ? [...tracks.value, track]
+      : [...tracks.value.slice(0, index), track, ...tracks.value.slice(index)];
+  libraryTotal.value += 1;
+}
+
+/** 恢复歌曲：回收站接口已返回完整曲目，可直接放回本地曲库 */
+function insertRestoredTrack(track: MusicTrack): void {
+  // 回收站接口为了安全不带 streamUrl，恢复时补上后端固定路径，避免再拉一次详情
+  const restored = track.streamUrl
+    ? track
+    : { ...track, streamUrl: `/api/music/stream/${track.id}` };
+  const userId = auth.user?.id;
+  const visible =
+    isSuperadmin.value || restored.visibility === 'public' || restored.ownerId === userId;
+  if (restored.ownerId === userId) mineTotal.value += 1;
+  if (visible) allTotal.value += 1;
+  if (visible && restored.favorite) favoriteTotal.value += 1;
+
+  insertLibraryTrack(restored);
+  if (
+    restored.favorite &&
+    favoritesLoaded.value &&
+    !favoriteTracks.value.some((item) => item.id === restored.id)
+  ) {
+    const index = favoriteTracks.value.findIndex(
+      (item) =>
+        item.createdAt < restored.createdAt ||
+        (item.createdAt === restored.createdAt && item.id < restored.id),
+    );
+    favoriteTracks.value =
+      index < 0
+        ? [...favoriteTracks.value, restored]
+        : [...favoriteTracks.value.slice(0, index), restored, ...favoriteTracks.value.slice(index)];
+  }
+}
+
+/** 恢复歌单：回收站接口已返回完整歌单，可直接放回本地列表 */
+function restorePlaylistLocally(playlist: MusicPlaylist): void {
+  const userId = auth.user?.id;
+  if (playlist.ownerId === userId && !playlists.value.some((item) => item.id === playlist.id)) {
+    playlists.value = [...playlists.value, playlist];
+  }
+}
+
+/** 歌单拖拽排序：直接移动本地数组，不重新拉取歌单 */
+function reorderPlaylistLocally(
+  movedId: string,
+  targetId: string,
+  position: 'before' | 'after' | null,
+): void {
+  const list = [...playlists.value];
+  const from = list.findIndex((playlist) => playlist.id === movedId);
+  if (from < 0) return;
+  const [moved] = list.splice(from, 1);
+  if (!moved) return;
+
+  if (!position) {
+    list.push(moved);
+  } else {
+    const target = list.findIndex((playlist) => playlist.id === targetId);
+    if (target < 0) return;
+    list.splice(position === 'after' ? target + 1 : target, 0, moved);
+  }
+  playlists.value = list;
+}
+
+/** 歌单内歌曲拖拽排序：直接移动本地数组，不重新拉取歌单歌曲 */
+function reorderPlaylistTracksLocally(
+  movedIds: string[],
+  targetId: string,
+  position: 'before' | 'after',
+): void {
+  const moving = new Set(movedIds);
+  if (moving.size === 0) return;
+  const ordered = playlistTracks.value.filter((track) => moving.has(track.id));
+  if (ordered.length === 0) return;
+  const rest = playlistTracks.value.filter((track) => !moving.has(track.id));
+  const target = rest.findIndex((track) => track.id === targetId);
+  if (target < 0) return;
+  const index = position === 'after' ? target + 1 : target;
+  playlistTracks.value = [...rest.slice(0, index), ...ordered, ...rest.slice(index)];
+}
+
 async function toggleFavorite(track: MusicTrack): Promise<void> {
   if (!trackPending.start(track.id)) return;
+  markSelfWrite();
 
   try {
     const updated = await musicApi.setFavorite(track.id, !track.favorite);
@@ -2147,6 +2387,7 @@ function openEdit(track?: MusicTrack): void {
 }
 
 function onEditSaved(track: MusicTrack): void {
+  markSelfWrite();
   applyTrack(track);
   message.success('歌曲信息已更新');
 }
@@ -2162,21 +2403,10 @@ function deleteTrack(track: MusicTrack): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         await musicApi.remove(track.id);
-        tracks.value = tracks.value.filter((item) => item.id !== track.id);
-        favoriteTracks.value = favoriteTracks.value.filter((item) => item.id !== track.id);
-        playlistTracks.value = playlistTracks.value.filter((item) => item.id !== track.id);
-        publicPlaylistTracks.value = publicPlaylistTracks.value.filter(
-          (item) => item.id !== track.id,
-        );
-        if (current.value?.id === track.id) {
-          audio.value?.pause();
-          current.value = null;
-          queue.value = [];
-          panelOpen.value = false;
-          setLyrics(null);
-        }
-        await load();
+        applyRemovedTrackTotals([track]);
+        removeTracksLocally([track.id]);
         schedulePushState(120);
       } catch (error) {
         message.error((error as Error).message);
@@ -2284,6 +2514,7 @@ async function batchPlaylistVisibility(value: string | number): Promise<void> {
   const ids = [...selectedPlaylistIds.value];
   if (ids.length === 0) return;
   const visibility = value === 'public' ? 'public' : 'private';
+  markSelfWrite();
   try {
     const result = await musicApi.batchPlaylistVisibility(ids, visibility);
     message.success(
@@ -2291,7 +2522,15 @@ async function batchPlaylistVisibility(value: string | number): Promise<void> {
         result.skipped > 0 ? `，跳过 ${result.skipped} 个` : ''
       }`,
     );
-    await refreshPlaylists();
+    const ownerId = auth.user?.id;
+    for (const id of ids) {
+      const existing =
+        playlists.value.find((playlist) => playlist.id === id) ??
+        favoritePlaylists.value.find((playlist) => playlist.id === id) ??
+        publicPlaylists.value.find((playlist) => playlist.id === id);
+      if (!existing || existing.ownerId !== ownerId) continue;
+      applyPlaylistUpdate({ ...existing, visibility });
+    }
     clearPlaylistSelection();
   } catch (error) {
     message.error((error as Error).message);
@@ -2308,13 +2547,10 @@ function batchDeletePlaylists(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         const result = await musicApi.batchRemovePlaylists(ids);
-        if (ids.includes(currentPlaylistId.value)) {
-          view.value = 'mine';
-          playlistTracks.value = [];
-        }
         message.success(`已删除 ${result.removed} 个歌单`);
-        await refreshPlaylists();
+        removePlaylistsLocally(ids);
         clearPlaylistSelection();
       } catch (error) {
         message.error((error as Error).message);
@@ -2337,6 +2573,7 @@ async function savePlaylist(): Promise<void> {
   if (!name) return;
 
   playlistSaving.value = true;
+  markSelfWrite();
   try {
     if (editingPlaylist.value) {
       const updated = await musicApi.updatePlaylist(editingPlaylist.value.id, {
@@ -2344,13 +2581,13 @@ async function savePlaylist(): Promise<void> {
         visibility: playlistVisibility.value,
       });
       applyPlaylistUpdate(updated);
-      await loadPublicPlaylists();
       closePlaylistNow();
       message.success('歌单已更新');
     } else {
       const playlist = await musicApi.createPlaylist(name, playlistVisibility.value);
-      playlists.value = [...playlists.value, playlist];
-      await loadPublicPlaylists();
+      if (!playlists.value.some((item) => item.id === playlist.id)) {
+        playlists.value = [...playlists.value, playlist];
+      }
       closePlaylistNow();
       await selectView(`playlist:${playlist.id}`);
     }
@@ -2369,6 +2606,7 @@ function deletePlaylist(playlist: MusicPlaylist): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         await musicApi.removePlaylist(playlist.id);
         playlists.value = playlists.value.filter((item) => item.id !== playlist.id);
         publicPlaylists.value = publicPlaylists.value.filter((item) => item.id !== playlist.id);
@@ -2439,6 +2677,7 @@ async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
   if (ids.length === 0 || addPlaylistBusy.value) return;
 
   addPlaylistBusy.value = playlist.id;
+  markSelfWrite();
   try {
     let added = 0;
     let skipped = 0;
@@ -2456,9 +2695,11 @@ async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
         : `已添加 ${added} 首到「${playlist.name}」`,
     );
     addDialog.value = false;
-    await refreshPlaylists();
+    if (added > 0) adjustPlaylistTrackCount(playlist.id, added);
     if (view.value === `playlist:${playlist.id}`) {
-      playlistTracks.value = await musicApi.playlistTracks(playlist.id);
+      const existing = new Set(playlistTracks.value.map((track) => track.id));
+      const additions = lookupLocalTracks(ids).filter((track) => !existing.has(track.id));
+      if (additions.length > 0) playlistTracks.value = [...playlistTracks.value, ...additions];
     }
     clearTrackSelection();
   } catch (error) {
@@ -2472,10 +2713,11 @@ async function removeFromCurrentPlaylist(track: MusicTrack): Promise<void> {
   const playlistId = currentPlaylistId.value;
   if (!playlistId || !removeTrackPending.start(track.id)) return;
 
+  markSelfWrite();
   try {
     await musicApi.removeFromPlaylist(playlistId, track.id);
     playlistTracks.value = playlistTracks.value.filter((item) => item.id !== track.id);
-    playlists.value = await musicApi.playlists();
+    adjustPlaylistTrackCount(playlistId, -1);
     message.success('已从歌单移除');
   } catch (error) {
     message.error((error as Error).message);
@@ -2488,13 +2730,13 @@ async function batchRemoveFromCurrentPlaylist(): Promise<void> {
   const playlistId = currentPlaylistId.value;
   const ids = [...selectedTrackIds.value];
   if (!playlistId || ids.length === 0) return;
+  markSelfWrite();
   try {
     const result = await musicApi.removeFromPlaylistBatch(playlistId, ids);
     clearTrackSelection();
-    await refreshPlaylists();
-    if (view.value === `playlist:${playlistId}`) {
-      playlistTracks.value = await musicApi.playlistTracks(playlistId);
-    }
+    const removedIds = new Set(ids);
+    playlistTracks.value = playlistTracks.value.filter((track) => !removedIds.has(track.id));
+    if (result.removed > 0) adjustPlaylistTrackCount(playlistId, -result.removed);
     message.success(`已从歌单移除 ${result.removed} 首`);
   } catch (error) {
     message.error((error as Error).message);
@@ -2505,6 +2747,7 @@ async function batchSetVisibility(value: string | number): Promise<void> {
   const ids = [...selectedTrackIds.value];
   if (ids.length === 0) return;
   const visibility: MusicVisibility = value === 'public' ? 'public' : 'private';
+  markSelfWrite();
   try {
     const result = await musicApi.batchTrackVisibility(ids, visibility);
     const localIds = selectedTracks.value.filter(canEditTrack).map((track) => track.id);
@@ -2529,6 +2772,7 @@ async function batchSetFavorite(favorite: boolean): Promise<void> {
   if (ids.length === 0 || batchFavoriteBusy.value) return;
 
   batchFavoriteBusy.value = true;
+  markSelfWrite();
   try {
     const result = await musicApi.setTracksFavorite(ids, favorite);
     applyTrackPatch(ids, { favorite });
@@ -2568,9 +2812,11 @@ function batchDeleteTracks(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        markSelfWrite();
         const result = await musicApi.removeTracks(ids);
+        applyRemovedTrackTotals(lookupLocalTracks(ids));
+        removeTracksLocally(ids);
         clearTrackSelection();
-        await load();
         message.success(`已删除 ${result.removed} 首歌曲`);
       } catch (error) {
         message.error((error as Error).message);
@@ -2635,6 +2881,7 @@ async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
   resetDragState();
   if (!trackIds.length && !playlistId) return;
 
+  markSelfWrite();
   try {
     if (trackIds.length > 0) {
       const result = await musicApi.addToPlaylistBatch(playlist.id, trackIds);
@@ -2644,19 +2891,22 @@ async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
           : `已添加 ${result.added} 首到「${playlist.name}」`,
       );
       clearTrackSelection();
-      await refreshPlaylists();
+      if (result.added > 0) adjustPlaylistTrackCount(playlist.id, result.added);
       if (currentPlaylistId.value === playlist.id) {
-        playlistTracks.value = await musicApi.playlistTracks(playlist.id);
+        const existing = new Set(playlistTracks.value.map((track) => track.id));
+        const additions = lookupLocalTracks(trackIds).filter((track) => !existing.has(track.id));
+        if (additions.length > 0) playlistTracks.value = [...playlistTracks.value, ...additions];
       }
       return;
     }
 
     if (playlistId && playlistId !== playlist.id) {
-      await musicApi.positionPlaylist(playlistId, {
+      const updated = await musicApi.positionPlaylist(playlistId, {
         beforeId: position === 'before' ? playlist.id : null,
         afterId: position === 'after' ? playlist.id : null,
       });
-      await refreshPlaylists();
+      applyPlaylistUpdate(updated);
+      reorderPlaylistLocally(playlistId, playlist.id, position);
     }
   } catch (error) {
     message.error((error as Error).message);
@@ -2687,6 +2937,7 @@ async function onTrackDrop(track: MusicTrack): Promise<void> {
   resetDragState();
   if (!playlistId || ids.length === 0) return;
 
+  markSelfWrite();
   try {
     for (let index = 0; index < ids.length; index += 1) {
       const id = ids[index]!;
@@ -2696,9 +2947,8 @@ async function onTrackDrop(track: MusicTrack): Promise<void> {
         afterId: index === 0 ? (position === 'after' ? anchor : null) : anchor,
       });
     }
-    playlistTracks.value = await musicApi.playlistTracks(playlistId);
+    reorderPlaylistTracksLocally(ids, track.id, position);
     clearTrackSelection();
-    await refreshPlaylists();
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -2724,6 +2974,7 @@ function applyPlaylistUpdate(updated: MusicPlaylist): void {
 async function togglePublicPlaylistFavorite(playlist: MusicPlaylist): Promise<void> {
   const key = `${playlist.id}:favorite`;
   if (!playlistPending.start(key)) return;
+  markSelfWrite();
 
   try {
     const updated = await musicApi.favoritePlaylist(playlist.id, !playlist.favorite);
@@ -2740,10 +2991,13 @@ async function togglePublicPlaylistFavorite(playlist: MusicPlaylist): Promise<vo
 async function copyPublicPlaylist(playlist: MusicPlaylist): Promise<void> {
   const key = `${playlist.id}:copy`;
   if (!playlistPending.start(key)) return;
+  markSelfWrite();
 
   try {
     const created = await musicApi.copyPlaylist(playlist.id);
-    playlists.value = await musicApi.playlists();
+    if (!playlists.value.some((item) => item.id === created.id)) {
+      playlists.value = [...playlists.value, created];
+    }
     message.success(`已复制到「${created.name}」`);
     await selectView(`playlist:${created.id}`);
   } catch (error) {
@@ -2762,12 +3016,12 @@ async function toggleCurrentPlaylistVisibility(): Promise<void> {
   if (!playlist || playlistVisibilityBusy.value) return;
 
   playlistVisibilityBusy.value = true;
+  markSelfWrite();
   try {
     const updated = await musicApi.updatePlaylist(playlist.id, {
       visibility: playlist.visibility === 'public' ? 'private' : 'public',
     });
     applyPlaylistUpdate(updated);
-    await loadPublicPlaylists();
     message.success(updated.visibility === 'public' ? '歌单已公开' : '歌单已设为私密');
   } catch (error) {
     message.error((error as Error).message);
@@ -2786,14 +3040,17 @@ async function upload(files: File[]): Promise<void> {
   if (!files.length) return;
 
   uploadBusy.value = true;
+  markSelfWrite();
   try {
     const started = files.map((file) =>
       uploads.enqueue({
         target: 'music',
         file,
         meta: { visibility: uploadVisibility.value },
-        onSuccess: () => {
-          void load();
+        onSuccess: (result) => {
+          const track = result as MusicTrack & { duplicate?: boolean };
+          if (!track?.id || track.duplicate) return;
+          insertLibraryTrack(track);
         },
       }),
     );
@@ -2809,8 +3066,13 @@ async function upload(files: File[]): Promise<void> {
         continue;
       }
       const track = outcome.result as MusicTrack & { duplicate?: boolean };
-      if (track.duplicate) skipped += 1;
-      else added += 1;
+      if (track.duplicate) {
+        skipped += 1;
+      } else {
+        added += 1;
+        mineTotal.value += 1;
+        allTotal.value += 1;
+      }
     }
 
     if (added > 0 || skipped > 0) {
@@ -2821,6 +3083,7 @@ async function upload(files: File[]): Promise<void> {
     if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
   } finally {
     uploadBusy.value = false;
+    markSelfWrite();
     if (fileInput.value) fileInput.value.value = '';
   }
 }

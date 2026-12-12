@@ -67,6 +67,8 @@ const selecting = ref(false);
 const trashOpen = ref(false);
 const trashLoading = ref(false);
 const trashItems = ref<TrashItem[]>([]);
+/** 回收站里的完整图片数据，恢复时直接插回列表 */
+const trashRecords = new Map<string, HostedImage>();
 const trashTotal = ref(0);
 const trashHasMore = ref(false);
 const trashLoadingMore = ref(false);
@@ -352,6 +354,8 @@ async function loadTrash(): Promise<void> {
   try {
     const result = await trashPage(null);
     if (seq !== trashLoadSeq) return;
+    trashRecords.clear();
+    for (const item of result.items) trashRecords.set(item.id, item);
     trashItems.value = result.items.map(mapTrashItem);
     trashTotal.value = result.total;
     trashNextCursor.value = result.nextCursor;
@@ -373,6 +377,7 @@ async function loadMoreTrash(): Promise<void> {
     const result = await trashPage(cursor);
     if (seq !== trashLoadSeq) return;
 
+    for (const item of result.items) trashRecords.set(item.id, item);
     const known = new Set(trashItems.value.map((item) => item.id));
     trashItems.value = [
       ...trashItems.value,
@@ -388,41 +393,25 @@ async function loadMoreTrash(): Promise<void> {
   }
 }
 
-/** 恢复/彻底删除后保持已加载深度和滚动位置 */
-async function reloadTrashPreservingScroll(): Promise<void> {
-  const position = trashDialogRef.value?.capturePosition() ?? null;
-  const depth = Math.max(TRASH_PAGE_SIZE, trashItems.value.length);
-  const seq = ++trashLoadSeq;
-  trashLoadingMore.value = false;
-  trashLoading.value = true;
+/** 恢复/彻底删除后只改本地回收站数据，不改变滚动位置 */
+function removeTrashLocal(ids: string[]): void {
+  const removed = new Set(ids);
+  const before = trashItems.value.length;
+  trashItems.value = trashItems.value.filter((item) => !removed.has(item.id));
+  trashTotal.value = Math.max(0, trashTotal.value - (before - trashItems.value.length));
+  for (const id of ids) trashRecords.delete(id);
+}
 
-  try {
-    const rows: TrashItem[] = [];
-    let cursor: string | null = null;
-    let latestTotal = trashTotal.value;
-    let latestCursor: string | null = null;
+/** 恢复的图片直接插回列表顶部，不重拉 */
+function insertRestoredImages(records: HostedImage[]): void {
+  const known = new Set(items.value.map((item) => item.id));
+  const candidates = records.filter((record) => !known.has(record.id));
+  if (candidates.length === 0) return;
 
-    for (let page = 0; page < 20; page += 1) {
-      const result = await trashPage(cursor);
-      if (seq !== trashLoadSeq) return;
-      latestTotal = result.total;
-      rows.push(...result.items.map(mapTrashItem));
-      latestCursor = result.nextCursor;
-      if (rows.length >= depth || !latestCursor) break;
-      cursor = latestCursor;
-    }
-
-    trashItems.value = rows;
-    trashTotal.value = latestTotal;
-    trashNextCursor.value = latestCursor;
-    trashHasMore.value = Boolean(latestCursor);
-  } catch (error) {
-    if (seq === trashLoadSeq) message.error((error as Error).message);
-  } finally {
-    if (seq === trashLoadSeq) trashLoading.value = false;
-  }
-
-  if (position) await trashDialogRef.value?.restorePosition(position);
+  const anchor = gridRef.value?.capturePosition() ?? null;
+  items.value = [...candidates, ...items.value];
+  total.value += candidates.length;
+  if (anchor) void nextTick().then(() => gridRef.value?.restorePosition(anchor));
 }
 
 function openTrash(): void {
@@ -434,10 +423,14 @@ function openTrash(): void {
 
 async function restoreTrash(ids: string[]): Promise<void> {
   try {
+    const records = ids
+      .map((id) => trashRecords.get(id))
+      .filter((record): record is HostedImage => Boolean(record));
     const result = await imagesApi.restore(ids);
     markSelfWrite();
     message.success(`已恢复 ${result.restored} 张图片`);
-    await Promise.all([reloadLoaded(), reloadTrashPreservingScroll()]);
+    removeTrashLocal(ids);
+    insertRestoredImages(records);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -448,7 +441,7 @@ async function purgeTrash(ids: string[]): Promise<void> {
     const result = await imagesApi.purge(ids);
     markSelfWrite();
     message.success(`已彻底删除 ${result.purged} 张图片`);
-    await reloadTrashPreservingScroll();
+    removeTrashLocal(ids);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -460,6 +453,7 @@ async function emptyTrash(): Promise<void> {
     markSelfWrite();
     message.success(`已清空回收站，共 ${result.purged} 张图片`);
     trashItems.value = [];
+    trashRecords.clear();
     trashTotal.value = 0;
     trashNextCursor.value = null;
     trashHasMore.value = false;
