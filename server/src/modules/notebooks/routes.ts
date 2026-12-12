@@ -41,6 +41,12 @@ function toPublic(row: NotebookRow) {
   };
 }
 
+function compareNotebookRows(a: NotebookRow, b: NotebookRow): number {
+  return (
+    a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id)
+  );
+}
+
 /** 文件夹不能移到自己或自己的后代下面 */
 function assertFolderParent(userId: string, id: string, parentId: string): void {
   if (parentId === id) throw AppError.badRequest('不能把文件夹移动到自身');
@@ -58,8 +64,47 @@ function assertFolderParent(userId: string, id: string, parentId: string): void 
   }
 }
 
+notebookRoutes.get('/count', (req, res) => {
+  res.json({ total: notebookRepo.countActive(req.user!.id) });
+});
+
 notebookRoutes.get('/', (req, res) => {
-  res.json(notebookRepo.listByUser(req.user!.id).map(toPublic));
+  const query = z
+    .object({
+      q: z.string().trim().max(64).optional(),
+      limit: z.coerce.number().int().min(1).max(500).optional(),
+    })
+    .parse(req.query);
+  const userId = req.user!.id;
+  const keyword = query.q?.trim();
+
+  if (!keyword) {
+    res.json(notebookRepo.listByUser(userId).map(toPublic));
+    return;
+  }
+
+  // 搜索时把命中节点的祖先一起带回来，前端才能拼出「A / B / C」路径
+  const rows = new Map<string, NotebookRow>();
+  const matched = notebookRepo.searchByUser(userId, keyword, query.limit ?? 200);
+  for (const row of matched) rows.set(row.id, row);
+
+  let pending = new Set(
+    matched
+      .map((row) => row.parent_id)
+      .filter((id): id is string => typeof id === 'string' && !rows.has(id)),
+  );
+  for (let depth = 0; depth < 32 && pending.size > 0; depth += 1) {
+    const parents = notebookRepo.listByIds(userId, [...pending]);
+    const next = new Set<string>();
+    for (const row of parents) {
+      if (rows.has(row.id)) continue;
+      rows.set(row.id, row);
+      if (row.parent_id && !rows.has(row.parent_id)) next.add(row.parent_id);
+    }
+    pending = next;
+  }
+
+  res.json([...rows.values()].sort(compareNotebookRows).map(toPublic));
 });
 
 notebookRoutes.post('/', (req, res) => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import IconSparkles from '~icons/lucide/sparkles';
-import { NButton, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { NButton, NForm, NInput, useMessage } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 
 import { bookmarksApi } from '@/api/bookmarks';
@@ -11,12 +11,13 @@ import { useUploadStore } from '@/uploads/queue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import FolderSelect from '@/components/FolderSelect.vue';
 import Favicon from './Favicon.vue';
 
 const props = defineProps<{
   show: boolean;
   bookmark: Bookmark | null;
-  groups: Array<{ id: string; name: string; depth: number }>;
+  groups: Array<{ id: string; name: string; parentId: string | null; sortOrder?: number }>;
   defaultGroupId: string | null;
   /** 通过外部链接（例如浏览器扩展）添加时预填的网址 */
   initialUrl?: string;
@@ -53,18 +54,6 @@ const { markClean, closeNow, confirmMaskClose } = useDirtyForm(
   () => emit('update:show', false),
   '书签内容已经修改，关闭后不会保留。',
 );
-
-function groupLabel(name: string, depth: number): string {
-  return `${'　'.repeat(depth)}${name}`;
-}
-
-const groupOptions = computed(() => [
-  { label: '未分类', value: UNGROUPED },
-  ...props.groups.map((group) => ({
-    label: groupLabel(group.name, group.depth),
-    value: group.id,
-  })),
-]);
 
 function reset(): void {
   const bookmark = props.bookmark;
@@ -264,11 +253,12 @@ async function save(): Promise<void> {
         </FormField>
 
         <FormField label="分组">
-          <NSelect
-            v-model:value="groupId"
+          <FolderSelect
+            v-model="groupId"
             size="small"
-            :options="groupOptions"
-            :virtual-scroll="false"
+            :nodes="groups"
+            root-label="未分类"
+            :root-value="UNGROUPED"
           />
         </FormField>
       </div>

@@ -3183,9 +3183,9 @@ onBeforeUnmount(() => {
         </FormField>
         <FormField v-if="mediaKind === 'music' && mediaPlaylists.length > 0" label="同时加入歌单">
           <NSelect
-            :virtual-scroll="false"
             v-model:value="mediaPlaylistId"
             clearable
+            filterable
             placeholder="不加入歌单"
             :options="mediaPlaylistOptions"
           />

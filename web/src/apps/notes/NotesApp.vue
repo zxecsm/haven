@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onKeyStroke, useElementSize, useEventListener, useStorage } from '@vueuse/core';
-import { NButton, NForm, NInput, NSelect, NVirtualList, useMessage } from 'naive-ui';
+import { NButton, NForm, NInput, NVirtualList, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
@@ -22,6 +22,7 @@ import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import DiffView from '@/components/DiffView.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import FolderSelect from '@/components/FolderSelect.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
@@ -47,6 +48,7 @@ import type {
   NoteTreeFolder,
   NoteTreeNote,
   NoteTreeResponse,
+  Notebook,
 } from '@/types/api';
 import NoteSnippet from './HighlightText.vue';
 import NoteEditor from './NoteEditor.vue';
@@ -162,6 +164,14 @@ const batchBusy = ref(false);
 const moveOpen = ref(false);
 const MOVE_ROOT = '__root__';
 const moveTargetId = ref<string>(MOVE_ROOT);
+/** 分组下拉：小账号一次性取全量本地过滤，大账号改为服务端搜索 */
+const MOVE_FOLDER_REMOTE_THRESHOLD = 2000;
+const moveFolderNodes = ref<Notebook[]>([]);
+const moveFolderLoading = ref(false);
+const moveFolderRemote = ref(false);
+const moveFoldersLoaded = ref(false);
+let moveFolderSeq = 0;
+let moveFolderSearchTimer: ReturnType<typeof setTimeout> | null = null;
 
 const trashOpen = ref(false);
 const trashLoading = ref(false);
@@ -1253,6 +1263,9 @@ async function syncCurrentMeta(): Promise<void> {
 }
 
 function handleNotesEvent(event: NotesRealtimeEvent): void {
+  // 分类结构变化后，批量移动下拉框的缓存需要失效
+  if (event.kind.startsWith('folder-')) invalidateMoveFolders();
+
   switch (event.kind) {
     case 'note-created':
       if (event.note) {
@@ -1371,6 +1384,7 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
 /** 断线重连后补齐当前笔记和可见的树分支 */
 async function resyncAfterReconnect(): Promise<void> {
   scheduleNotesRefresh();
+  invalidateMoveFolders();
 
   const note = current.value;
   if (!note || dirty.value || saving.value) return;
@@ -1441,6 +1455,7 @@ const updatedText = computed(() => {
 
 onBeforeUnmount(() => {
   if (draftTimer) clearTimeout(draftTimer);
+  if (moveFolderSearchTimer) clearTimeout(moveFolderSearchTimer);
   stopDragScroll();
   // 关窗时只保存草稿，不自动写笔记历史
   if (dirty.value) void saveDraftOnly();
@@ -1719,12 +1734,76 @@ function openBatchMove(): void {
   if (batchSelected.value.length === 0) return;
   moveTargetId.value = MOVE_ROOT;
   moveOpen.value = true;
+  void ensureMoveFolders();
 }
 
-const moveTargetOptions = computed(() => [
-  { label: '未分类（根目录）', value: MOVE_ROOT },
-  ...treeData.value.folders.map((folder) => ({ label: folder.name, value: folder.id })),
-]);
+/** 分类结构变化后让下拉缓存失效，下次打开重新探测 */
+function invalidateMoveFolders(): void {
+  moveFoldersLoaded.value = false;
+  moveFolderNodes.value = [];
+  moveFolderRemote.value = false;
+  moveFolderLoading.value = false;
+  moveFolderSeq += 1;
+  if (moveFolderSearchTimer) {
+    clearTimeout(moveFolderSearchTimer);
+    moveFolderSearchTimer = null;
+  }
+}
+
+async function ensureMoveFolders(): Promise<void> {
+  if (moveFoldersLoaded.value) return;
+
+  const seq = ++moveFolderSeq;
+  moveFolderLoading.value = true;
+  try {
+    const { total } = await notesApi.notebooksCount();
+    if (seq !== moveFolderSeq) return;
+
+    if (total > MOVE_FOLDER_REMOTE_THRESHOLD) {
+      // 分类特别多时不拉全量，改成输入关键字交给服务端搜索
+      moveFolderRemote.value = true;
+      moveFolderNodes.value = [];
+    } else {
+      moveFolderRemote.value = false;
+      const items = await notesApi.notebooks();
+      if (seq !== moveFolderSeq) return;
+      moveFolderNodes.value = items;
+    }
+    moveFoldersLoaded.value = true;
+  } catch (error) {
+    if (seq === moveFolderSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === moveFolderSeq) moveFolderLoading.value = false;
+  }
+}
+
+function onMoveFolderSearch(query: string): void {
+  if (!moveFolderRemote.value) return;
+
+  if (moveFolderSearchTimer) clearTimeout(moveFolderSearchTimer);
+  const keyword = query.trim();
+  if (!keyword) {
+    moveFolderNodes.value = [];
+    return;
+  }
+
+  moveFolderSearchTimer = setTimeout(() => {
+    moveFolderSearchTimer = null;
+    const seq = ++moveFolderSeq;
+    moveFolderLoading.value = true;
+    void notesApi
+      .searchNotebooks(keyword)
+      .then((items) => {
+        if (seq === moveFolderSeq) moveFolderNodes.value = items;
+      })
+      .catch((error) => {
+        if (seq === moveFolderSeq) message.error((error as Error).message);
+      })
+      .finally(() => {
+        if (seq === moveFolderSeq) moveFolderLoading.value = false;
+      });
+  }, 200);
+}
 
 async function submitBatchMove(): Promise<void> {
   const ids = [...batchSelected.value];
@@ -2751,10 +2830,15 @@ useEventListener(window, 'drop', stopDragScroll);
     <FormDialog v-model:show="moveOpen" title="批量移动" width="sm" mask-closable close-on-esc>
       <NForm label-placement="top" size="small">
         <FormField :label="`移动 ${batchSelected.length} 篇笔记到`">
-          <NSelect
-            v-model:value="moveTargetId"
-            :options="moveTargetOptions"
-            :virtual-scroll="false"
+          <FolderSelect
+            v-model="moveTargetId"
+            :nodes="moveFolderNodes"
+            root-label="未分类（根目录）"
+            root-value="__root__"
+            :loading="moveFolderLoading"
+            :remote="moveFolderRemote"
+            :placeholder="moveFolderRemote ? '输入名称搜索分类…' : '选择目标分组'"
+            @search="onMoveFolderSearch"
           />
         </FormField>
       </NForm>

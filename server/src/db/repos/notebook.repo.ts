@@ -1,5 +1,6 @@
 import { stmt, transaction } from '../client.js';
 import { nowMs } from '../../utils/time.js';
+import { escapeLike } from '../../utils/text.js';
 
 export interface NotebookRow {
   id: string;
@@ -19,6 +20,37 @@ export const notebookRepo = {
        WHERE user_id = ? AND deleted_at IS NULL
        ORDER BY sort_order, name COLLATE NOCASE, id`,
     ).all(userId);
+  },
+
+  /** 未删除分类数量：分页下拉先探测规模，避免超大账号直接拉全量 */
+  countActive(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        'SELECT COUNT(*) AS total FROM notebook WHERE user_id = ? AND deleted_at IS NULL',
+      ).get(userId)?.total ?? 0
+    );
+  },
+
+  /** 按名称搜索分类（远程下拉用），只返回匹配项，祖先由调用方补齐 */
+  searchByUser(userId: string, q: string, limit = 200): NotebookRow[] {
+    const pattern = `%${escapeLike(q)}%`;
+    return stmt<[string, string, number], NotebookRow>(
+      `SELECT * FROM notebook
+       WHERE user_id = ? AND deleted_at IS NULL
+         AND name LIKE ? ESCAPE '\\'
+       ORDER BY sort_order, name COLLATE NOCASE, id
+       LIMIT ?`,
+    ).all(userId, pattern, Math.max(1, Math.min(500, Math.trunc(limit))));
+  },
+
+  /** 按 id 批量取分类，用于给搜索结果补齐祖先路径 */
+  listByIds(userId: string, ids: string[]): NotebookRow[] {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(', ');
+    return stmt<unknown[], NotebookRow>(
+      `SELECT * FROM notebook
+       WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+    ).all(userId, ...ids);
   },
 
   /** 懒加载树：只取某个分类的直接子分类，并带上是否还有子节点 */

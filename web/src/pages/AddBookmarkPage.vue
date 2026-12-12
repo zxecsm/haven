@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { useMessage } from 'naive-ui';
-import { computed, onMounted, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { bookmarksApi } from '@/api/bookmarks';
 import BookmarkDialog from '@/apps/bookmarks/BookmarkDialog.vue';
-import { buildGroupTree, flattenGroups } from '@/apps/bookmarks/tree';
 import type { BookmarkGroup } from '@/types/api';
 
 /**
@@ -19,8 +18,6 @@ const message = useMessage();
 const groups = ref<BookmarkGroup[]>([]);
 const show = ref(false);
 let finished = false;
-
-const flatGroups = computed(() => flattenGroups(buildGroupTree(groups.value)));
 
 function firstQuery(value: unknown): string {
   if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0] : '';
@@ -80,7 +77,7 @@ onMounted(() => {
       v-if="targetUrl"
       :show="show"
       :bookmark="null"
-      :groups="flatGroups"
+      :groups="groups"
       :default-group-id="null"
       :initial-url="targetUrl"
       @update:show="(value) => !value && closePage()"

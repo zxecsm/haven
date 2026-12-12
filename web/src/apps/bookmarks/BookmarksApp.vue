@@ -9,7 +9,7 @@ import IconPlus from '~icons/lucide/plus';
 import IconShare2 from '~icons/lucide/share-2';
 import IconUpload from '~icons/lucide/upload';
 import IconX from '~icons/lucide/x';
-import { NButton, NDropdown, NForm, NInput, NSelect, NVirtualList, useMessage } from 'naive-ui';
+import { NButton, NDropdown, NForm, NInput, NVirtualList, useMessage } from 'naive-ui';
 import type { DropdownOption } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
@@ -19,6 +19,7 @@ import { useStorage } from '@vueuse/core';
 import { bookmarksApi, hostOf } from '@/api/bookmarks';
 import { searchApi } from '@/api/search';
 import CatEmpty from '@/components/CatEmpty.vue';
+import FolderSelect from '@/components/FolderSelect.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import SearchInput from '@/components/SearchInput.vue';
@@ -46,7 +47,7 @@ import { BASE_FONT_SIZE } from '@/utils/rem';
 import BookmarkDialog from './BookmarkDialog.vue';
 import BookmarkGroupTree from './BookmarkGroupTree.vue';
 import Favicon from './Favicon.vue';
-import { buildGroupTree, flattenGroups, flattenVisibleGroups } from './tree';
+import { buildGroupTree, flattenVisibleGroups } from './tree';
 
 const settings = useSettingsStore();
 const message = useMessage();
@@ -222,7 +223,6 @@ watch(gridColumns, async (columns, previous) => {
 });
 
 const groupRoots = computed(() => buildGroupTree(groups.value));
-const flatGroups = computed(() => flattenGroups(groupRoots.value));
 const countsMap = computed(() => new Map(Object.entries(counts.value.byGroup)));
 
 /** 当前展开状态下树的可见顺序，Shift 连选用 */
@@ -254,25 +254,6 @@ const blockedGroupIds = computed(() => {
   for (const id of groupSelection.value) walk(id);
   return ids;
 });
-
-const groupMoveOptions = computed(() => [
-  { label: '根目录（未分类）', value: '__root__' },
-  ...flatGroups.value
-    .filter((group) => !blockedGroupIds.value.has(group.id))
-    .map((group) => ({
-      label: `${'　'.repeat(group.depth)}${group.name}`,
-      value: group.id,
-    })),
-]);
-
-/** 书签批量移动：任何分组都可以作为目标 */
-const bookmarkMoveOptions = computed(() => [
-  { label: '未分类', value: '__root__' },
-  ...flatGroups.value.map((group) => ({
-    label: `${'　'.repeat(group.depth)}${group.name}`,
-    value: group.id,
-  })),
-]);
 
 const isTrash = computed(() => selected.value === 'trash');
 
@@ -1609,11 +1590,13 @@ async function exportBookmarksFile(): Promise<void> {
         @toggle-all="toggleAllGroups"
         @clear="exitSelectMode"
       >
-        <NSelect
-          v-model:value="batchGroupParent"
+        <FolderSelect
+          v-model="batchGroupParent"
           size="tiny"
-          :options="groupMoveOptions"
-          :virtual-scroll="false"
+          :nodes="groups"
+          root-label="根目录（未分类）"
+          root-value="__root__"
+          :exclude-ids="blockedGroupIds"
           placeholder="移动到"
           class="group-move-select"
         />
@@ -1789,11 +1772,12 @@ async function exportBookmarksFile(): Promise<void> {
           @clear="exitSelectMode"
         >
           <template v-if="!isTrash">
-            <NSelect
-              v-model:value="batchGroupId"
+            <FolderSelect
+              v-model="batchGroupId"
               size="tiny"
-              :options="bookmarkMoveOptions"
-              :virtual-scroll="false"
+              :nodes="groups"
+              root-label="未分类"
+              root-value="__root__"
               class="batch-select"
             />
             <NButton
@@ -1985,7 +1969,7 @@ async function exportBookmarksFile(): Promise<void> {
     <BookmarkDialog
       v-model:show="bookmarkDialog"
       :bookmark="editing"
-      :groups="flatGroups"
+      :groups="groups"
       :default-group-id="defaultGroupId"
       @saved="onBookmarkSaved"
     />

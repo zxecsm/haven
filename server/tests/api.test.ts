@@ -685,6 +685,43 @@ describe('笔记树', () => {
     expect(exported.status).toBe(200);
     expect(exported.headers['content-type']).toContain('zip');
   });
+
+  it('分类搜索返回命中项及祖先，count 可探测规模且 LIKE 已转义', async () => {
+    const root = await request(app)
+      .post('/api/notebooks')
+      .set('Cookie', cookie)
+      .send({ name: '搜索祖先根' });
+    const middle = await request(app)
+      .post('/api/notebooks')
+      .set('Cookie', cookie)
+      .send({ name: '搜索中间层', parentId: root.body.id });
+    const leaf = await request(app)
+      .post('/api/notebooks')
+      .set('Cookie', cookie)
+      .send({ name: '唯一叶子词', parentId: middle.body.id });
+
+    const found = await request(app)
+      .get('/api/notebooks')
+      .query({ q: '唯一叶子词' })
+      .set('Cookie', cookie);
+    expect(found.status).toBe(200);
+    const foundIds = found.body.map((item: { id: string }) => item.id);
+    expect(foundIds).toEqual(expect.arrayContaining([root.body.id, middle.body.id, leaf.body.id]));
+
+    const count = await request(app).get('/api/notebooks/count').set('Cookie', cookie);
+    expect(count.status).toBe(200);
+    expect(count.body.total).toBeGreaterThanOrEqual(3);
+
+    const percent = await request(app)
+      .post('/api/notebooks')
+      .set('Cookie', cookie)
+      .send({ name: '百分%号' });
+    const escaped = await request(app)
+      .get('/api/notebooks')
+      .query({ q: '%' })
+      .set('Cookie', cookie);
+    expect(escaped.body.map((item: { id: string }) => item.id)).toEqual([percent.body.id]);
+  });
 });
 
 describe('笔记回收站与批量操作', () => {

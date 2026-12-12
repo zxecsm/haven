@@ -935,11 +935,7 @@ onMounted(() => {
     >
       <label class="music-save-field">
         <span>{{ musicSaveTrackId ? '保存到' : '目标歌单' }}</span>
-        <NSelect
-          :virtual-scroll="false"
-          v-model:value="musicTargetPlaylistId"
-          :options="musicTargetOptions"
-        />
+        <NSelect v-model:value="musicTargetPlaylistId" :options="musicTargetOptions" filterable />
       </label>
       <template #footer>
         <FormActions

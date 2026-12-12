@@ -246,6 +246,16 @@ export const notesApi = {
     return get<Notebook[]>('/notebooks');
   },
 
+  /** 分类数量：下拉选择器据此决定本地全量过滤还是远程搜索 */
+  notebooksCount(): Promise<{ total: number }> {
+    return get<{ total: number }>('/notebooks/count');
+  },
+
+  /** 搜索分类，服务端会同时返回命中节点的祖先，方便前端拼路径 */
+  searchNotebooks(q: string, limit = 200): Promise<Notebook[]> {
+    return get<Notebook[]>('/notebooks', { q, limit });
+  },
+
   createNotebook(name: string, parentId?: string | null): Promise<Notebook> {
     return post<Notebook>('/notebooks', { name, parentId: parentId ?? null });
   },
