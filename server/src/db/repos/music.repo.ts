@@ -75,6 +75,19 @@ export interface PublicPlaylistCursor {
   id: string;
 }
 
+/** 我的歌单按 sort_order, created_at, id 排序 */
+export interface OwnPlaylistCursor {
+  sortOrder: number;
+  createdAt: number;
+  id: string;
+}
+
+/** 收藏歌单按 updated_at desc, id desc 排序 */
+export interface FavoritePlaylistCursor {
+  updatedAt: number;
+  id: string;
+}
+
 const FAVORITE_EXPR = `(CASE WHEN EXISTS(
   SELECT 1 FROM music_favorite f
   WHERE f.track_id = t.id AND f.user_id = ?
@@ -527,12 +540,52 @@ export const musicRepo = {
       .map((row) => row.track_id);
   },
 
-  listPlaylists(userId: string): MusicPlaylistRow[] {
+  listPlaylists(userId: string, limit?: number, offset = 0): MusicPlaylistRow[] {
+    const limitSql =
+      limit !== undefined
+        ? ` LIMIT ${Math.max(0, Math.trunc(limit))} OFFSET ${Math.max(0, Math.trunc(offset))}`
+        : '';
+
     return stmt<[string, string, string, string, string], MusicPlaylistRow>(
       `${PLAYLIST_SELECT}
        WHERE p.user_id = ? AND p.deleted_at IS NULL
-       ORDER BY p.sort_order, p.created_at, p.id`,
+       ORDER BY p.sort_order, p.created_at, p.id${limitSql}`,
     ).all(userId, userId, userId, userId, userId);
+  },
+
+  listPlaylistsAfter(userId: string, cursor: OwnPlaylistCursor, limit: number): MusicPlaylistRow[] {
+    return stmt<unknown[], MusicPlaylistRow>(
+      `${PLAYLIST_SELECT}
+       WHERE p.user_id = ? AND p.deleted_at IS NULL
+         AND (
+           p.sort_order > ?
+           OR (p.sort_order = ? AND p.created_at > ?)
+           OR (p.sort_order = ? AND p.created_at = ? AND p.id > ?)
+         )
+       ORDER BY p.sort_order, p.created_at, p.id
+       LIMIT ?`,
+    ).all(
+      userId,
+      userId,
+      userId,
+      userId,
+      userId,
+      cursor.sortOrder,
+      cursor.sortOrder,
+      cursor.createdAt,
+      cursor.sortOrder,
+      cursor.createdAt,
+      cursor.id,
+      limit,
+    );
+  },
+
+  countActivePlaylists(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        'SELECT COUNT(*) AS total FROM music_playlist WHERE user_id = ? AND deleted_at IS NULL',
+      ).get(userId)?.total ?? 0
+    );
   },
 
   findPlaylist(userId: string, id: string): MusicPlaylistRow | null {
@@ -644,6 +697,33 @@ export const musicRepo = {
        WHERE ${where}
        ORDER BY p.updated_at DESC, p.id DESC${limitSql}`,
     ).all(viewerId, viewerId, viewerId, viewerId, ...params);
+  },
+
+  listFavoritePlaylistsAfter(
+    viewerId: string,
+    q: string | undefined,
+    cursor: FavoritePlaylistCursor,
+    limit: number,
+  ): MusicPlaylistRow[] {
+    const { where, params } = favoritePlaylistConditions(viewerId, q);
+
+    return stmt<unknown[], MusicPlaylistRow>(
+      `${PLAYLIST_SELECT}
+       WHERE ${where}
+         AND (p.updated_at < ? OR (p.updated_at = ? AND p.id < ?))
+       ORDER BY p.updated_at DESC, p.id DESC
+       LIMIT ?`,
+    ).all(
+      viewerId,
+      viewerId,
+      viewerId,
+      viewerId,
+      ...params,
+      cursor.updatedAt,
+      cursor.updatedAt,
+      cursor.id,
+      limit,
+    );
   },
 
   countFavoritePlaylists(viewerId: string, q?: string): number {

@@ -56,7 +56,7 @@ const SHARE_FILTER_KINDS: Record<Exclude<ShareFilter, 'all'>, ShareKind[]> = {
   playlists: ['playlist'],
   files: ['file', 'dir'],
 };
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 60;
 const total = ref(0);
 const nextCursor = ref<string | null>(null);
 const loadingMore = ref(false);

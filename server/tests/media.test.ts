@@ -793,6 +793,54 @@ describe('音乐', () => {
     ).toBe(false);
   });
 
+  it('歌单列表和收藏歌单支持游标分页', async () => {
+    const created: string[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const res = await agent
+        .post('/api/music/playlists')
+        .send({ name: `分页歌单 ${index}`, visibility: 'public' });
+      created.push(res.body.id as string);
+    }
+
+    const walked: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 40; page += 1) {
+      const res: request.Response = await agent
+        .get('/api/music/playlists')
+        .query({ limit: 2, ...(cursor ? { cursor } : {}) })
+        .expect(200);
+      walked.push(...res.body.items.map((item: { id: string }) => item.id));
+      cursor = res.body.nextCursor;
+      if (!cursor) break;
+    }
+    expect(new Set(walked).size).toBe(walked.length);
+    expect(created.every((id) => walked.includes(id))).toBe(true);
+
+    for (const id of created) {
+      await peerAgent
+        .post(`/api/music/playlists/${id}/favorite`)
+        .send({ favorite: true })
+        .expect(200);
+    }
+
+    const favoriteIds: string[] = [];
+    cursor = null;
+    for (let page = 0; page < 10; page += 1) {
+      const res: request.Response = await peerAgent
+        .get('/api/music/playlists/favorites')
+        .query({ limit: 2, ...(cursor ? { cursor } : {}) })
+        .expect(200);
+      favoriteIds.push(...res.body.items.map((item: { id: string }) => item.id));
+      cursor = res.body.nextCursor;
+      if (!cursor) break;
+    }
+    expect(favoriteIds).toHaveLength(5);
+    expect(new Set(favoriteIds)).toEqual(new Set(created));
+
+    await agent.get('/api/music/playlists').query({ cursor: 'broken' }).expect(400);
+    await peerAgent.get('/api/music/playlists/favorites').query({ cursor: 'broken' }).expect(400);
+  });
+
   it('批量修改歌单可见性并删除', async () => {
     const first = await agent.post('/api/music/playlists').send({ name: '批量歌单一' });
     const second = await agent.post('/api/music/playlists').send({ name: '批量歌单二' });

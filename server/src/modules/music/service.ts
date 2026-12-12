@@ -2,6 +2,7 @@ import { parseFile } from 'music-metadata';
 
 import {
   musicRepo,
+  type FavoritePlaylistCursor,
   type MusicPlaybackRow,
   type MusicPlaylistRow,
   type MusicRepeat,
@@ -9,6 +10,7 @@ import {
   type MusicTrackRow,
   type MusicTrackSort,
   type MusicVisibility,
+  type OwnPlaylistCursor,
   type PublicPlaylistCursor,
 } from '../../db/repos/music.repo.js';
 import { libraryBlobRepo } from '../../db/repos/library.repo.js';
@@ -250,6 +252,50 @@ function readPublicPlaylistCursor(raw: string, scope: string): PublicPlaylistCur
 function playlistCursorValues(row: MusicPlaylistRow): Array<string | number | null> {
   return [row.favorite ?? 0, row.favorite_count ?? 0, row.updated_at, row.id];
 }
+
+function ownPlaylistScope(): string {
+  return 'music:playlists';
+}
+
+function readOwnPlaylistCursor(raw: string): OwnPlaylistCursor {
+  const values = decodeCursor(raw, ownPlaylistScope());
+  if (
+    !values ||
+    values.length !== 3 ||
+    typeof values[0] !== 'number' ||
+    typeof values[1] !== 'number' ||
+    typeof values[2] !== 'string'
+  ) {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return { sortOrder: values[0], createdAt: values[1], id: values[2] };
+}
+
+function ownPlaylistCursorValues(row: MusicPlaylistRow): Array<string | number | null> {
+  return [row.sort_order, row.created_at, row.id];
+}
+
+function favoritePlaylistScope(q?: string): string {
+  return `music:favorite-playlists:${q?.trim() ?? ''}`;
+}
+
+function readFavoritePlaylistCursor(raw: string, scope: string): FavoritePlaylistCursor {
+  const values = decodeCursor(raw, scope);
+  if (
+    !values ||
+    values.length !== 2 ||
+    typeof values[0] !== 'number' ||
+    typeof values[1] !== 'string'
+  ) {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  return { updatedAt: values[0], id: values[1] };
+}
+
+function favoritePlaylistCursorValues(row: MusicPlaylistRow): Array<string | number | null> {
+  return [row.updated_at, row.id];
+}
+
 function requireTrackAccess(userId: string, id: string): MusicTrackRow {
   const row = musicRepo.findTrackForViewer(userId, id);
   if (!row || !canViewTrack(row, userId)) throw AppError.notFound('音乐不存在');
@@ -952,13 +998,46 @@ export const musicService = {
     return musicCoverThumbnail(row.cover);
   },
 
-  playlists(userId: string) {
-    return musicRepo.listPlaylists(userId).map((row) =>
+  playlists(userId: string, page = 1, pageSize = 100, rawCursor?: string) {
+    const safePageSize = Math.max(1, Math.min(500, Math.trunc(pageSize) || 100));
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const total = musicRepo.countActivePlaylists(userId);
+    const scope = ownPlaylistScope();
+    const view = (row: MusicPlaylistRow) =>
       toPublicPlaylist(row, row.track_count ?? 0, {
         favorite: row.favorite === 1,
         favoriteCount: row.favorite_count ?? 0,
-      }),
-    );
+      });
+
+    if (rawCursor) {
+      const cursor = readOwnPlaylistCursor(rawCursor);
+      const pageData = toCursorPage(
+        musicRepo.listPlaylistsAfter(userId, cursor, safePageSize + 1),
+        safePageSize,
+        (row) => encodeCursor(scope, ownPlaylistCursorValues(row)),
+      );
+      return {
+        items: pageData.items.map(view),
+        total,
+        page: 1,
+        pageSize: safePageSize,
+        nextCursor: pageData.nextCursor,
+      };
+    }
+
+    const rows = musicRepo.listPlaylists(userId, safePageSize, (safePage - 1) * safePageSize);
+    const last = rows[rows.length - 1];
+
+    return {
+      items: rows.map(view),
+      total,
+      page: safePage,
+      pageSize: safePageSize,
+      nextCursor:
+        safePage * safePageSize < total && last
+          ? encodeCursor(scope, ownPlaylistCursorValues(last))
+          : null,
+    };
   },
 
   createPlaylist(userId: string, name: string, visibility: MusicVisibility = 'private') {
@@ -1555,20 +1634,54 @@ export const musicService = {
     };
   },
 
-  favoritePlaylists(userId: string) {
-    const rows = musicRepo.listFavoritePlaylists(userId);
+  favoritePlaylists(userId: string, q?: string, page = 1, pageSize = 50, rawCursor?: string) {
+    const safePageSize = Math.max(1, Math.min(500, Math.trunc(pageSize) || 50));
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const total = musicRepo.countFavoritePlaylists(userId, q);
+    const scope = favoritePlaylistScope(q);
+    const view = (row: MusicPlaylistRow) =>
+      toPublicPlaylist(row, row.track_count ?? 0, {
+        favorite: row.favorite === 1,
+        favoriteCount: row.favorite_count,
+        ownerName: row.owner_name,
+        ownerUsername: row.owner_username,
+        cover: row.cover,
+        firstTrackId: row.first_track_id,
+      });
+
+    if (rawCursor) {
+      const cursor = readFavoritePlaylistCursor(rawCursor, scope);
+      const pageData = toCursorPage(
+        musicRepo.listFavoritePlaylistsAfter(userId, q, cursor, safePageSize + 1),
+        safePageSize,
+        (row) => encodeCursor(scope, favoritePlaylistCursorValues(row)),
+      );
+      return {
+        items: pageData.items.map(view),
+        total,
+        page: 1,
+        pageSize: safePageSize,
+        nextCursor: pageData.nextCursor,
+      };
+    }
+
+    const rows = musicRepo.listFavoritePlaylists(
+      userId,
+      q,
+      safePageSize,
+      (safePage - 1) * safePageSize,
+    );
+    const last = rows[rows.length - 1];
+
     return {
-      items: rows.map((row) =>
-        toPublicPlaylist(row, row.track_count ?? 0, {
-          favorite: row.favorite === 1,
-          favoriteCount: row.favorite_count,
-          ownerName: row.owner_name,
-          ownerUsername: row.owner_username,
-          cover: row.cover,
-          firstTrackId: row.first_track_id,
-        }),
-      ),
-      total: rows.length,
+      items: rows.map(view),
+      total,
+      page: safePage,
+      pageSize: safePageSize,
+      nextCursor:
+        safePage * safePageSize < total && last
+          ? encodeCursor(scope, favoritePlaylistCursorValues(last))
+          : null,
     };
   },
 

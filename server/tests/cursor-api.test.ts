@@ -127,6 +127,46 @@ describe('文件列表游标', () => {
   });
 });
 
+describe('目录树游标', () => {
+  it('按目录优先 + 名称分页，可遍历完整子项', async () => {
+    const dir = join(dataDir, 'tree-cursor');
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(dir, 'b-dir'), { recursive: true });
+    mkdirSync(join(dir, 'a-dir'), { recursive: true });
+    writeFileSync(join(dir, 'd.txt'), 'x');
+    writeFileSync(join(dir, 'c.txt'), 'x');
+
+    const walked: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 10; page += 1) {
+      const res: request.Response = await agent
+        .get('/api/files/tree')
+        .query({
+          path: '/tree-cursor',
+          includeFiles: 1,
+          limit: 2,
+          ...(cursor ? { cursor } : {}),
+        })
+        .expect(200);
+      expect(res.body.items.length).toBeLessThanOrEqual(2);
+      walked.push(
+        ...res.body.items.map(
+          (item: { kind: string; name: string }) => `${item.kind}:${item.name}`,
+        ),
+      );
+      cursor = res.body.nextCursor;
+      if (!cursor) break;
+    }
+
+    expect(walked).toEqual(['dir:a-dir', 'dir:b-dir', 'file:c.txt', 'file:d.txt']);
+
+    await agent
+      .get('/api/files/tree')
+      .query({ path: '/tree-cursor', limit: 2, cursor: 'not-a-cursor' })
+      .expect(400);
+  });
+});
+
 describe('图床游标', () => {
   it('上传多张图片后可以按游标遍历全量', async () => {
     const ids: string[] = [];

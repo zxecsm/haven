@@ -67,7 +67,7 @@ const query = reactive({
   status: '' as '' | 'active' | 'disabled',
   role: '' as '' | 'superadmin' | 'admin' | 'member',
   page: 1,
-  pageSize: 20,
+  pageSize: 50,
 });
 
 const statusOptions = [

@@ -44,6 +44,17 @@ export interface FileListOptions {
   showHidden?: boolean;
 }
 
+export interface FileTreeEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file';
+}
+
+export interface FileTreePage {
+  items: FileTreeEntry[];
+  nextCursor: string | null;
+}
+
 export const filesApi = {
   list(path: string, options: FileListOptions = {}): Promise<FileListResult> {
     return get<FileListResult>('/files/list', {
@@ -71,6 +82,19 @@ export const filesApi = {
     return get<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>('/files/tree', {
       path,
       includeFiles: includeFiles ? 1 : undefined,
+    });
+  },
+
+  /** 目录树分页：传 limit 时服务端返回游标页，供大目录按节点续页 */
+  treePage(
+    path: string,
+    options: { includeFiles?: boolean; limit?: number; cursor?: string } = {},
+  ): Promise<FileTreePage> {
+    return get<FileTreePage>('/files/tree', {
+      path,
+      includeFiles: options.includeFiles ? 1 : undefined,
+      limit: options.limit,
+      cursor: options.cursor,
     });
   },
 

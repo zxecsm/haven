@@ -54,6 +54,25 @@ export interface MusicPlaylistPage {
 
 export type MusicTrackSort = 'recent' | 'title' | 'artist' | 'album';
 
+/**
+ * 拉取全部歌单：列表本身分页，但选择器（加入歌单、公开分享）需要完整候选。
+ * 歌单数量有服务端上限，正常最多几页。
+ */
+async function fetchAllPlaylists(): Promise<MusicPlaylist[]> {
+  const items: MusicPlaylist[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 200; page += 1) {
+    const result = await get<MusicPlaylistPage>('/music/playlists', {
+      pageSize: 500,
+      cursor,
+    });
+    items.push(...result.items);
+    if (!result.nextCursor) break;
+    cursor = result.nextCursor;
+  }
+  return items;
+}
+
 export const musicApi = {
   list(
     scope: 'mine' | 'all' | 'favorites' = 'all',
@@ -149,8 +168,19 @@ export const musicApi = {
     return del(`/music/tracks/${id}`);
   },
 
+  playlistPage(
+    options: { page?: number; pageSize?: number; cursor?: string } = {},
+  ): Promise<MusicPlaylistPage> {
+    return get<MusicPlaylistPage>('/music/playlists', {
+      page: options.page,
+      pageSize: options.pageSize,
+      cursor: options.cursor,
+    });
+  },
+
+  /** 全量歌单，供「加入歌单」等选择器使用；列表浏览请用 playlistPage 分页 */
   playlists(): Promise<MusicPlaylist[]> {
-    return get<{ items: MusicPlaylist[] }>('/music/playlists').then((result) => result.items);
+    return fetchAllPlaylists();
   },
 
   publicPlaylists(
@@ -164,8 +194,15 @@ export const musicApi = {
     });
   },
 
-  favoritePlaylists(): Promise<{ items: MusicPlaylist[]; total: number }> {
-    return get<{ items: MusicPlaylist[]; total: number }>('/music/playlists/favorites');
+  favoritePlaylistPage(
+    options: { q?: string; page?: number; pageSize?: number; cursor?: string } = {},
+  ): Promise<MusicPlaylistPage> {
+    return get<MusicPlaylistPage>('/music/playlists/favorites', {
+      q: options.q,
+      page: options.page,
+      pageSize: options.pageSize,
+      cursor: options.cursor,
+    });
   },
 
   createPlaylist(name: string, visibility: MusicVisibility = 'private'): Promise<MusicPlaylist> {

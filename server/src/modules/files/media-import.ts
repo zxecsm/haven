@@ -69,9 +69,17 @@ export const mediaImportService = {
 
     const extensions = extensionSet(input.kind);
     if (input.playlistId) {
-      const owned = musicService
-        .playlists(userId)
-        .some((playlist) => playlist.id === input.playlistId);
+      let owned = false;
+      let cursor: string | null = null;
+      for (let page = 0; page < 200; page += 1) {
+        const result = musicService.playlists(userId, 1, 500, cursor ?? undefined);
+        if (result.items.some((playlist) => playlist.id === input.playlistId)) {
+          owned = true;
+          break;
+        }
+        if (!result.nextCursor) break;
+        cursor = result.nextCursor;
+      }
       if (!owned) throw AppError.badRequest('歌单不存在');
     }
     const candidates = await collect(userId, root, input, extensions, context);

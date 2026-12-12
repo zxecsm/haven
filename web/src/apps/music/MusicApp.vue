@@ -100,8 +100,12 @@ const tracks = ref<MusicTrack[]>([]);
 const favoriteTracks = ref<MusicTrack[]>([]);
 const favoritesLoaded = ref(false);
 const playlists = ref<MusicPlaylist[]>([]);
+const playlistPageSize = ref(100);
+const playlistNextCursor = ref<string | null>(null);
+const playlistLoadingMore = ref(false);
+const currentPlaylistMeta = ref<MusicPlaylist | null>(null);
 const publicPlaylists = ref<MusicPlaylist[]>([]);
-const publicPlaylistPageSize = ref(20);
+const publicPlaylistPageSize = ref(50);
 const publicPlaylistTotal = ref(0);
 const publicPlaylistNextCursor = ref<string | null>(null);
 const publicPlaylistLoadingMore = ref(false);
@@ -111,7 +115,10 @@ const favoritesTab = useStorage<'tracks' | 'playlists'>(
   sessionStorage,
 );
 const favoritePlaylists = ref<MusicPlaylist[]>([]);
+const favoritePlaylistPageSize = ref(50);
 const favoritePlaylistTotal = ref(0);
+const favoritePlaylistNextCursor = ref<string | null>(null);
+const favoritePlaylistLoadingMore = ref(false);
 const trashOpen = ref(false);
 const trashTab = ref<'tracks' | 'playlists'>('tracks');
 const trashLoading = ref(false);
@@ -508,15 +515,7 @@ const favoriteCount = computed(() => favoriteTotal.value + favoritePlaylistTotal
 const mineCount = computed(() => mineTotal.value);
 const allCount = computed(() => allTotal.value);
 const visiblePublicPlaylists = computed(() => publicPlaylists.value);
-const visibleFavoritePlaylists = computed(() => {
-  const needle = search.value.trim().toLowerCase();
-  if (!needle) return favoritePlaylists.value;
-  return favoritePlaylists.value.filter((playlist) =>
-    [playlist.name, playlist.ownerName, playlist.ownerUsername].some((value) =>
-      value.toLowerCase().includes(needle),
-    ),
-  );
-});
+const visibleFavoritePlaylists = computed(() => favoritePlaylists.value);
 
 const searchPlaceholder = computed(() => {
   if (view.value === 'public') return '搜索公开歌单、用户…';
@@ -630,7 +629,7 @@ function toggleSelectAllTracks(): void {
   }
 }
 
-watch([() => view.value, sortKey, search], () => {
+watch([() => view.value, () => favoritesTab.value, sortKey, search], () => {
   clearTrackSelection();
   resetTrackScroll();
 
@@ -644,14 +643,12 @@ watch([() => view.value, sortKey, search], () => {
     void loadPublicPlaylists({ reset: true }).catch((error) =>
       message.error((error as Error).message),
     );
-  }
-});
-
-watch([() => view.value, favoritesTab], () => {
-  if (view.value !== 'favorites') return;
-  if (favoritesTab.value === 'playlists') {
-    void loadFavoritePlaylists().catch((error) => message.error((error as Error).message));
-  } else if (!favoritesLoaded.value) {
+  } else if (view.value === 'favorites' && favoritesTab.value === 'playlists') {
+    favoritePlaylistNextCursor.value = null;
+    void loadFavoritePlaylists({ reset: true }).catch((error) =>
+      message.error((error as Error).message),
+    );
+  } else if (view.value === 'favorites' && !favoritesLoaded.value) {
     void loadFavorites().catch((error) => message.error((error as Error).message));
   }
 });
@@ -686,6 +683,96 @@ async function loadMoreServerTracks(): Promise<void> {
   } finally {
     libraryLoadingMore.value = false;
   }
+}
+
+/** 合并歌单页，按 id 去重，避免续页时因排序变化重复插入 */
+function mergePlaylists(existing: MusicPlaylist[], incoming: MusicPlaylist[]): MusicPlaylist[] {
+  if (incoming.length === 0) return existing;
+  const known = new Set(existing.map((playlist) => playlist.id));
+  return [...existing, ...incoming.filter((playlist) => !known.has(playlist.id))];
+}
+
+/**
+ * 载入我的歌单。
+ * - reset=true：重新从第一页开始
+ * - reset=false：按当前已加载深度重载（排序/拖拽后保持滚动位置与游标一致）
+ */
+let playlistLoadSeq = 0;
+
+async function loadPlaylists(options: { reset?: boolean } = {}): Promise<void> {
+  const reset = options.reset ?? true;
+  const seq = ++playlistLoadSeq;
+  if (reset) playlistLoadingMore.value = false;
+  const top = captureScrollTop(playlistListRef.value);
+  const depth = reset
+    ? playlistPageSize.value
+    : Math.max(playlistPageSize.value, playlists.value.length);
+
+  const collected: MusicPlaylist[] = [];
+  let cursor: string | null = null;
+  let latestCursor: string | null = null;
+
+  for (let page = 0; page < 40; page += 1) {
+    const result = await musicApi.playlistPage({
+      pageSize: playlistPageSize.value,
+      cursor: cursor ?? undefined,
+    });
+    collected.push(...result.items);
+    latestCursor = result.nextCursor;
+    if (collected.length >= depth || !latestCursor) break;
+    cursor = latestCursor;
+  }
+
+  if (seq !== playlistLoadSeq) return;
+
+  playlists.value = mergePlaylists([], collected);
+  playlistNextCursor.value = latestCursor;
+  if (reset) {
+    playlistListRef.value?.scrollTo({ position: 'top' });
+  } else {
+    await restoreScrollTop(playlistListRef.value, top);
+  }
+}
+
+async function loadMorePlaylists(): Promise<void> {
+  const cursor = playlistNextCursor.value;
+  if (!cursor || loading.value || playlistLoadingMore.value) return;
+
+  const seq = playlistLoadSeq;
+  playlistLoadingMore.value = true;
+  try {
+    const page = await musicApi.playlistPage({
+      pageSize: playlistPageSize.value,
+      cursor,
+    });
+    if (seq !== playlistLoadSeq) return;
+    playlists.value = mergePlaylists(playlists.value, page.items);
+    playlistNextCursor.value = page.nextCursor;
+  } catch (error) {
+    if (seq === playlistLoadSeq) message.error((error as Error).message);
+  } finally {
+    playlistLoadingMore.value = false;
+  }
+}
+
+function onPlaylistListScroll(event: Event): void {
+  const el = event.target as HTMLElement | null;
+  if (!el || !playlistNextCursor.value || playlistLoadingMore.value) return;
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - playlistRowSize.value * 4) return;
+  void loadMorePlaylists();
+}
+
+/** 「加入歌单」等选择器需要完整歌单列表；已全部加载时直接复用 */
+async function ensureAllPlaylists(): Promise<void> {
+  if (!playlistNextCursor.value) return;
+  const seq = ++playlistLoadSeq;
+  playlistLoadingMore.value = false;
+  const top = captureScrollTop(playlistListRef.value);
+  const all = await musicApi.playlists();
+  if (seq !== playlistLoadSeq) return;
+  playlists.value = mergePlaylists(playlists.value, all);
+  playlistNextCursor.value = null;
+  await restoreScrollTop(playlistListRef.value, top);
 }
 
 /** 公开歌单滚动到底部时继续拉取 */
@@ -802,12 +889,61 @@ async function loadPublicPlaylists(options: { reset?: boolean } = {}): Promise<v
   }
 }
 
-async function loadFavoritePlaylists(): Promise<void> {
+let favoritePlaylistLoadSeq = 0;
+
+async function loadFavoritePlaylists(options: { reset?: boolean } = {}): Promise<void> {
+  const reset = options.reset ?? true;
+  const seq = ++favoritePlaylistLoadSeq;
+  if (reset) favoritePlaylistLoadingMore.value = false;
   const top = captureScrollTop(favoritePlaylistListRef.value);
-  const result = await musicApi.favoritePlaylists();
-  favoritePlaylists.value = result.items;
-  favoritePlaylistTotal.value = result.total;
-  await restoreScrollTop(favoritePlaylistListRef.value, top);
+  const page = await musicApi.favoritePlaylistPage({
+    q: search.value.trim() || undefined,
+    pageSize: favoritePlaylistPageSize.value,
+    cursor: reset ? undefined : (favoritePlaylistNextCursor.value ?? undefined),
+  });
+  if (seq !== favoritePlaylistLoadSeq) return;
+
+  favoritePlaylists.value = reset
+    ? page.items
+    : mergePlaylists(favoritePlaylists.value, page.items);
+  favoritePlaylistTotal.value = page.total;
+  favoritePlaylistNextCursor.value = page.nextCursor;
+
+  if (reset) {
+    favoritePlaylistListRef.value?.scrollTo({ position: 'top' });
+  } else {
+    await restoreScrollTop(favoritePlaylistListRef.value, top);
+  }
+}
+
+async function loadMoreFavoritePlaylists(): Promise<void> {
+  const cursor = favoritePlaylistNextCursor.value;
+  if (!cursor || favoritePlaylistLoadingMore.value) return;
+
+  const seq = favoritePlaylistLoadSeq;
+  favoritePlaylistLoadingMore.value = true;
+  try {
+    const page = await musicApi.favoritePlaylistPage({
+      q: search.value.trim() || undefined,
+      pageSize: favoritePlaylistPageSize.value,
+      cursor,
+    });
+    if (seq !== favoritePlaylistLoadSeq) return;
+    favoritePlaylists.value = mergePlaylists(favoritePlaylists.value, page.items);
+    favoritePlaylistTotal.value = page.total;
+    favoritePlaylistNextCursor.value = page.nextCursor;
+  } catch (error) {
+    if (seq === favoritePlaylistLoadSeq) message.error((error as Error).message);
+  } finally {
+    favoritePlaylistLoadingMore.value = false;
+  }
+}
+
+function onFavoritePlaylistScroll(event: Event): void {
+  const el = event.target as HTMLElement | null;
+  if (!el || !favoritePlaylistNextCursor.value || favoritePlaylistLoadingMore.value) return;
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - publicPlaylistRowSize.value * 4) return;
+  void loadMoreFavoritePlaylists();
 }
 
 function mapTrashTrack(track: MusicTrack): TrashItem {
@@ -1021,23 +1157,26 @@ async function load(): Promise<void> {
   loading.value = true;
   try {
     await loadCounts();
-    playlists.value = await musicApi.playlists();
+    await loadPlaylists({ reset: true });
     await loadPublicPlaylists();
 
     if (serverManagedView.value) {
       await loadServerTracks();
     } else if (view.value === 'favorites') {
-      if (favoritesTab.value === 'playlists') await loadFavoritePlaylists();
+      if (favoritesTab.value === 'playlists') await loadFavoritePlaylists({ reset: true });
       else await loadFavorites();
     }
 
     if (view.value.startsWith('playlist:')) {
       const id = view.value.slice('playlist:'.length);
-      if (!playlists.value.some((playlist) => playlist.id === id)) {
+      const detail = await musicApi.playlist(id).catch(() => null);
+      if (!detail) {
         view.value = 'mine';
+        currentPlaylistMeta.value = null;
         playlistTracks.value = [];
       } else {
-        playlistTracks.value = (await musicApi.playlist(id)).tracks;
+        currentPlaylistMeta.value = detail.playlist;
+        playlistTracks.value = detail.tracks;
       }
     }
 
@@ -1085,17 +1224,20 @@ async function refreshPlaylists(): Promise<void> {
   const playlistTop = captureScrollTop(playlistListRef.value);
   const trackTop = captureScrollTop(trackListRef.value);
   try {
-    playlists.value = await musicApi.playlists();
+    await loadPlaylists({ reset: true });
     await loadPublicPlaylists();
 
     const playlistId = currentPlaylistId.value;
     if (playlistId) {
-      if (!playlists.value.some((playlist) => playlist.id === playlistId)) {
+      const detail = await musicApi.playlist(playlistId).catch(() => null);
+      if (!detail) {
         view.value = 'mine';
+        currentPlaylistMeta.value = null;
         playlistTracks.value = [];
         return;
       }
-      playlistTracks.value = (await musicApi.playlist(playlistId)).tracks;
+      currentPlaylistMeta.value = detail.playlist;
+      playlistTracks.value = detail.tracks;
     }
 
     const publicId = currentPublicPlaylistId.value;
@@ -1502,7 +1644,9 @@ async function selectView(next: string): Promise<void> {
   if (next.startsWith('playlist:')) {
     const id = next.slice('playlist:'.length);
     try {
-      playlistTracks.value = (await musicApi.playlist(id)).tracks;
+      const detail = await musicApi.playlist(id);
+      currentPlaylistMeta.value = detail.playlist;
+      playlistTracks.value = detail.tracks;
     } catch (error) {
       message.error((error as Error).message);
     }
@@ -2621,8 +2765,13 @@ function deletePlaylist(playlist: MusicPlaylist): void {
   });
 }
 
-function openAddToPlaylist(track: MusicTrack): void {
+async function openAddToPlaylist(track: MusicTrack): Promise<void> {
   addTrackIds.value = [track.id];
+  try {
+    await ensureAllPlaylists();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
   addDialog.value = true;
 }
 
@@ -2631,10 +2780,15 @@ const addMenuOptions: DropdownOption[] = [
   { label: '加入播放列表', key: 'queue' },
 ];
 
-function onAddMenuSelect(ids: string[], key: string | number): void {
+async function onAddMenuSelect(ids: string[], key: string | number): Promise<void> {
   if (ids.length === 0) return;
   if (String(key) === 'playlist') {
     addTrackIds.value = ids;
+    try {
+      await ensureAllPlaylists();
+    } catch (error) {
+      message.error((error as Error).message);
+    }
     addDialog.value = true;
   } else if (String(key) === 'queue') {
     addTracksToQueue(ids);
@@ -2907,6 +3061,10 @@ async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
       });
       applyPlaylistUpdate(updated);
       reorderPlaylistLocally(playlistId, playlist.id, position);
+      // 重排后排序键会变，按已加载深度重载一次，保证游标与顺序一致
+      void loadPlaylists({ reset: false }).catch((error) =>
+        message.error((error as Error).message),
+      );
     }
   } catch (error) {
     message.error((error as Error).message);
@@ -2954,14 +3112,20 @@ async function onTrackDrop(track: MusicTrack): Promise<void> {
   }
 }
 
-const currentPlaylist = computed(
-  () => playlists.value.find((playlist) => playlist.id === currentPlaylistId.value) ?? null,
-);
+const currentPlaylist = computed(() => {
+  const id = currentPlaylistId.value;
+  if (!id) return null;
+  return (
+    playlists.value.find((playlist) => playlist.id === id) ??
+    (currentPlaylistMeta.value?.id === id ? currentPlaylistMeta.value : null)
+  );
+});
 
 function applyPlaylistUpdate(updated: MusicPlaylist): void {
   playlists.value = playlists.value.some((playlist) => playlist.id === updated.id)
     ? playlists.value.map((playlist) => (playlist.id === updated.id ? updated : playlist))
     : playlists.value;
+  if (currentPlaylistMeta.value?.id === updated.id) currentPlaylistMeta.value = updated;
   publicPlaylists.value = publicPlaylists.value.map((playlist) =>
     playlist.id === updated.id ? updated : playlist,
   );
@@ -2980,6 +3144,10 @@ async function togglePublicPlaylistFavorite(playlist: MusicPlaylist): Promise<vo
     const updated = await musicApi.favoritePlaylist(playlist.id, !playlist.favorite);
     applyPlaylistUpdate(updated);
     void loadCounts();
+    // 收藏歌单分页后，新收藏项不在已加载页里；正在浏览时重新拉第一页
+    if (view.value === 'favorites' && favoritesTab.value === 'playlists') {
+      void loadFavoritePlaylists({ reset: true }).catch(() => undefined);
+    }
     message.success(updated.favorite ? '已收藏歌单' : '已取消收藏');
   } catch (error) {
     message.error((error as Error).message);
@@ -3191,6 +3359,7 @@ function onFileChange(event: Event): void {
           key-field="id"
           ignore-item-resize
           :padding-bottom="4"
+          @scroll="onPlaylistListScroll"
         >
           <template #default="{ item: playlist }">
             <div
@@ -3442,6 +3611,7 @@ function onFileChange(event: Event): void {
             key-field="id"
             ignore-item-resize
             :padding-bottom="4"
+            @scroll="onFavoritePlaylistScroll"
           >
             <template #default="{ item: playlist }">
               <div class="public-playlist" @click="openPublicPlaylist(playlist)">

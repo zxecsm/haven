@@ -308,11 +308,38 @@ musicRoutes.post('/tracks/:id/edit', (req, res, next) => {
 /* --------------------------------- 歌单 --------------------------------- */
 
 musicRoutes.get('/playlists', (req, res) => {
-  res.json({ items: musicService.playlists(req.user!.id) });
+  const query = z
+    .object({
+      page: z.coerce.number().int().min(1).default(1),
+      pageSize: z.coerce.number().int().min(1).max(500).default(100),
+      limit: z.coerce.number().int().min(1).max(500).optional(),
+      cursor: z.string().max(4096).optional(),
+    })
+    .parse(req.query);
+  res.json(
+    musicService.playlists(req.user!.id, query.page, query.limit ?? query.pageSize, query.cursor),
+  );
 });
 
 musicRoutes.get('/playlists/favorites', (req, res) => {
-  res.json(musicService.favoritePlaylists(req.user!.id));
+  const query = z
+    .object({
+      q: z.string().max(100).optional(),
+      page: z.coerce.number().int().min(1).default(1),
+      pageSize: z.coerce.number().int().min(1).max(500).default(50),
+      limit: z.coerce.number().int().min(1).max(500).optional(),
+      cursor: z.string().max(4096).optional(),
+    })
+    .parse(req.query);
+  res.json(
+    musicService.favoritePlaylists(
+      req.user!.id,
+      query.q,
+      query.page,
+      query.limit ?? query.pageSize,
+      query.cursor,
+    ),
+  );
 });
 
 musicRoutes.get('/playlists/public', (req, res) => {

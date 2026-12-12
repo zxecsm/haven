@@ -41,8 +41,13 @@ const loadingExtras = ref(false);
 
 /** 目录树数据集中保存在这里：虚拟列表的行会被回收，不能把加载状态放在行组件里 */
 const childrenByPath = ref<Record<string, DirTreeNode[] | undefined>>({});
+const moreByPath = ref<Record<string, string | null>>({});
 const loadingByPath = ref<Record<string, boolean>>({});
+const loadingMoreByPath = ref<Record<string, boolean>>({});
 const expanded = ref<Record<string, boolean>>({ '/': true });
+
+/** 每个目录一次加载多少项；加载更多沿用同一页大小 */
+const TREE_PAGE_SIZE = 100;
 
 /** 虚拟列表行高与当前界面缩放保持一致，避免半像素导致错位 */
 const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
@@ -50,7 +55,13 @@ const treeRowSize = computed(() => Math.round(1.75 * BASE_FONT_SIZE * settings.s
 let treeScrollTop = 0;
 
 const visibleRows = computed(() =>
-  flattenVisibleDirTree(root, childrenByPath.value, expanded.value, loadingByPath.value),
+  flattenVisibleDirTree(
+    root,
+    childrenByPath.value,
+    expanded.value,
+    loadingByPath.value,
+    moreByPath.value,
+  ),
 );
 
 function treeScrollElement(): HTMLElement | null {
@@ -67,21 +78,73 @@ function restoreTreeScroll(top: number): void {
   if (element) element.scrollTop = Math.min(top, element.scrollHeight);
 }
 
+/** 合并目录分页结果，按路径去重，避免文件增删时同一项重复出现 */
+function mergeChildren(existing: DirTreeNode[], incoming: DirTreeNode[]): DirTreeNode[] {
+  if (incoming.length === 0) return existing;
+  const known = new Set(existing.map((node) => node.path));
+  return [...existing, ...incoming.filter((node) => !known.has(node.path))];
+}
+
 async function loadChildren(path: string, force = false): Promise<void> {
   if (loadingByPath.value[path]) return;
   if (!force && childrenByPath.value[path] !== undefined) return;
 
   loadingByPath.value = { ...loadingByPath.value, [path]: true };
   try {
-    const children = await filesApi.tree(path, true);
-    childrenByPath.value = { ...childrenByPath.value, [path]: children };
+    // 手动刷新时重载到当前已加载深度，避免侧栏整支缩回第一页
+    const depth = force
+      ? Math.max(TREE_PAGE_SIZE, childrenByPath.value[path]?.length ?? 0)
+      : TREE_PAGE_SIZE;
+    const collected: DirTreeNode[] = [];
+    let cursor: string | null = null;
+    let latestCursor: string | null = null;
+
+    for (let page = 0; page < 50; page += 1) {
+      const result = await filesApi.treePage(path, {
+        includeFiles: true,
+        limit: TREE_PAGE_SIZE,
+        cursor: cursor ?? undefined,
+      });
+      collected.push(...result.items);
+      latestCursor = result.nextCursor;
+      if (collected.length >= depth || !latestCursor) break;
+      cursor = latestCursor;
+    }
+
+    childrenByPath.value = { ...childrenByPath.value, [path]: mergeChildren([], collected) };
+    moreByPath.value = { ...moreByPath.value, [path]: latestCursor };
   } catch {
     // 刷新失败时保留旧数据；首次加载失败则显示空目录，不打断文件管理
     if (childrenByPath.value[path] === undefined) {
       childrenByPath.value = { ...childrenByPath.value, [path]: [] };
+      moreByPath.value = { ...moreByPath.value, [path]: null };
     }
   } finally {
     loadingByPath.value = { ...loadingByPath.value, [path]: false };
+  }
+}
+
+async function loadMoreChildren(path: string): Promise<void> {
+  const cursor = moreByPath.value[path];
+  if (!cursor || loadingMoreByPath.value[path]) return;
+
+  loadingMoreByPath.value = { ...loadingMoreByPath.value, [path]: true };
+  try {
+    const result = await filesApi.treePage(path, {
+      includeFiles: true,
+      limit: TREE_PAGE_SIZE,
+      cursor,
+    });
+    const existing = childrenByPath.value[path] ?? [];
+    childrenByPath.value = {
+      ...childrenByPath.value,
+      [path]: mergeChildren(existing, result.items),
+    };
+    moreByPath.value = { ...moreByPath.value, [path]: result.nextCursor };
+  } catch {
+    // 续页失败保留已加载内容，用户可以再次点击
+  } finally {
+    loadingMoreByPath.value = { ...loadingMoreByPath.value, [path]: false };
   }
 }
 
@@ -111,8 +174,14 @@ function dropLoadedState(path: string): void {
   childrenByPath.value = Object.fromEntries(
     Object.entries(childrenByPath.value).filter(([key]) => keep(key)),
   );
+  moreByPath.value = Object.fromEntries(
+    Object.entries(moreByPath.value).filter(([key]) => keep(key)),
+  );
   loadingByPath.value = Object.fromEntries(
     Object.entries(loadingByPath.value).filter(([key]) => keep(key)),
+  );
+  loadingMoreByPath.value = Object.fromEntries(
+    Object.entries(loadingMoreByPath.value).filter(([key]) => keep(key)),
   );
   expanded.value = Object.fromEntries(Object.entries(expanded.value).filter(([key]) => keep(key)));
 }
@@ -221,6 +290,16 @@ watch(
             @open-file="emit('open-file', $event)"
             @toggle="toggleNode"
           />
+          <button
+            v-else-if="row.type === 'more'"
+            type="button"
+            class="tree-more"
+            :disabled="Boolean(loadingMoreByPath[row.path])"
+            :style="{ paddingLeft: `${1.25 + row.depth * 0.875}rem` }"
+            @click="loadMoreChildren(row.path)"
+          >
+            {{ loadingMoreByPath[row.path] ? '加载中…' : '加载更多…' }}
+          </button>
           <p
             v-else-if="row.type === 'loading'"
             class="tree-placeholder"
@@ -386,6 +465,35 @@ watch(
   white-space: nowrap;
   text-overflow: ellipsis;
   opacity: 0.75;
+}
+
+.tree-more {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--tree-row-height, 1.75rem);
+  padding-right: 0.5rem;
+  overflow: hidden;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-primary);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  opacity: 0.85;
+}
+
+.tree-more:hover:not(:disabled) {
+  background: var(--h-hover);
+}
+
+.tree-more:disabled {
+  color: var(--h-text-dim);
+  cursor: default;
+  opacity: 0.6;
 }
 
 .extra-scroll {

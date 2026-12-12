@@ -55,6 +55,17 @@ import { throwIfAborted, type TaskContext } from '../tasks/service.js';
 
 export type FileKind = 'file' | 'dir';
 
+export interface FileTreeEntry {
+  name: string;
+  path: string;
+  kind: FileKind;
+}
+
+export interface FileTreePage {
+  items: FileTreeEntry[];
+  nextCursor: string | null;
+}
+
 export interface FileEntry {
   name: string;
   path: string;
@@ -565,6 +576,17 @@ function runBlobCopy(
   })();
 }
 
+function treeEntryRank(entry: FileTreeEntry): number {
+  return entry.kind === 'dir' ? 0 : 1;
+}
+
+/** 目录树排序：文件夹在前，同类按名称；游标也复用同一比较规则 */
+function compareTreeEntries(a: FileTreeEntry, b: FileTreeEntry): number {
+  const rank = treeEntryRank(a) - treeEntryRank(b);
+  if (rank !== 0) return rank;
+  return a.name.localeCompare(b.name, 'zh-CN');
+}
+
 export const filesService = {
   async list(
     userId: string,
@@ -723,12 +745,14 @@ export const filesService = {
    *
    * 默认仍然只返回直接子目录，保持公开接口 / 旧客户端行为不变；
    * 传 includeFiles 时把普通文件也带上，文件夹始终排在文件前面。
+   * 传 limit 时返回游标分页结果，供大目录按节点续页。
    */
   async tree(
     userId: string,
     rel: string,
     includeFiles = false,
-  ): Promise<Array<{ name: string; path: string; kind: FileKind }>> {
+    options: { limit?: number; cursor?: string } = {},
+  ): Promise<FileTreeEntry[] | FileTreePage> {
     const parent = await resolveExistingDir(userId, rel);
     const dirents = await readdir(parent.abs, { withFileTypes: true });
 
@@ -740,33 +764,63 @@ export const filesService = {
       return safeChildRel(parent.rel, dirent.name) !== null;
     });
 
-    const children = await mapLimit(candidates, 32, async (dirent) => {
-      const childRel = safeChildRel(parent.rel, dirent.name);
-      if (!childRel) return null;
+    const children = (
+      await mapLimit(candidates, 32, async (dirent) => {
+        const childRel = safeChildRel(parent.rel, dirent.name);
+        if (!childRel) return null;
 
-      if (dirent.isDirectory()) {
-        return { name: dirent.name, path: childRel, kind: 'dir' as const };
-      }
+        if (dirent.isDirectory()) {
+          return { name: dirent.name, path: childRel, kind: 'dir' as const };
+        }
 
-      if (!dirent.isSymbolicLink()) {
+        if (!dirent.isSymbolicLink()) {
+          return includeFiles ? { name: dirent.name, path: childRel, kind: 'file' as const } : null;
+        }
+
+        const target = await describeChild(userId, parent, dirent.name).catch(() => null);
+        if (!target || target.external || !target.targetStat) return null;
+        if (target.targetStat.isDirectory()) {
+          return { name: dirent.name, path: childRel, kind: 'dir' as const };
+        }
         return includeFiles ? { name: dirent.name, path: childRel, kind: 'file' as const } : null;
-      }
+      })
+    )
+      .filter((item): item is FileTreeEntry => item !== null)
+      .sort(compareTreeEntries);
 
-      const target = await describeChild(userId, parent, dirent.name).catch(() => null);
-      if (!target || target.external || !target.targetStat) return null;
-      if (target.targetStat.isDirectory()) {
-        return { name: dirent.name, path: childRel, kind: 'dir' as const };
-      }
-      return includeFiles ? { name: dirent.name, path: childRel, kind: 'file' as const } : null;
-    });
+    if (options.limit === undefined) return children;
 
-    return children
-      .filter((item): item is { name: string; path: string; kind: FileKind } => item !== null)
-      .sort((a, b) => {
-        // 文件夹永远排在文件前面，同类按名称排序
-        if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
-        return a.name.localeCompare(b.name, 'zh-CN');
-      });
+    const limit = Math.max(1, Math.min(500, Math.trunc(options.limit) || 100));
+    const scope = `files:tree:${includeFiles ? 'all' : 'dirs'}`;
+    let start = 0;
+
+    if (options.cursor) {
+      const values = decodeCursor(options.cursor, scope);
+      if (
+        !values ||
+        values.length !== 2 ||
+        (values[0] !== 0 && values[0] !== 1) ||
+        typeof values[1] !== 'string'
+      ) {
+        throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+      }
+      const rank = values[0];
+      const name = values[1];
+      start = children.findIndex(
+        (entry) =>
+          compareTreeEntries(entry, { name, path: '', kind: rank === 0 ? 'dir' : 'file' }) > 0,
+      );
+      if (start < 0) start = children.length;
+    }
+
+    const items = children.slice(start, start + limit);
+    const last = items[items.length - 1];
+    const hasMore = start + items.length < children.length;
+
+    return {
+      items,
+      nextCursor: hasMore && last ? encodeCursor(scope, [treeEntryRank(last), last.name]) : null,
+    };
   },
 
   /** 地址栏补全：根据 /a/b 的最后一段列出父目录下匹配项 */
