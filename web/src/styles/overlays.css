@@ -40,6 +40,36 @@ body.has-desktop-taskbar .n-color-picker-panel {
 }
 
 /*
+ * 下拉菜单限高：选项多或屏幕矮时在菜单内部滚动，避免菜单顶出屏幕点不到。
+ * 取任务栏以下可用高度的一半再留 2rem 余量（触发器高度 + 浮层间距）：
+ * Naive 只在“下方空间更小”时翻转到上方，若菜单高于上下两侧空间，
+ * 翻转与否都会溢出。限到半屏后，触发器上下必有一侧能完整容纳菜单。
+ */
+body.has-desktop-taskbar .n-dropdown-menu {
+  max-height: calc((100dvh - var(--h-taskbar)) / 2 - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/*
+ * 菜单滚动条收进圆角内：轨道上下留白、滑块两侧留白，避免贴着菜单边缘
+ * 露在圆角外面，看起来像一条独立的白条。
+ */
+body.has-desktop-taskbar .n-dropdown-menu::-webkit-scrollbar {
+  width: 0.625rem;
+}
+
+body.has-desktop-taskbar .n-dropdown-menu::-webkit-scrollbar-track {
+  margin: 0.375rem 0;
+}
+
+body.has-desktop-taskbar .n-dropdown-menu::-webkit-scrollbar-thumb {
+  border: 0.1875rem solid transparent;
+  background-clip: content-box;
+  border-radius: 999rem;
+}
+
+/*
  * ================= macOS 弹窗主题 =================
  * 设置 → 外观 → 窗口按钮选 macOS 时，所有弹窗的关闭按钮从 Windows 风格的
  * 右上角 × 换成左上角红色圆点，视觉参数与桌面窗口标题栏的红绿灯

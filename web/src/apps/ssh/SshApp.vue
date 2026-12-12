@@ -1503,7 +1503,10 @@ function spawn(source: TerminalTab): void {
     cursorBlink: true,
     fontSize: terminalFontSize(),
     lineHeight: 1.2,
-    fontFamily: "'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace",
+    fontFamily: readVar(
+      '--h-font-mono',
+      "'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace",
+    ),
     scrollback: 5000,
     theme: terminalTheme(),
   });
@@ -3202,7 +3205,7 @@ watch(
 
 .prompt {
   flex-shrink: 0;
-  font-family: var(--code-font-family, monospace);
+  font-family: var(--h-font-mono, monospace);
   font-size: 0.8125rem;
   color: var(--h-primary);
 }
@@ -3210,7 +3213,7 @@ watch(
 .command-input input {
   flex: 1;
   min-width: 0;
-  font-family: var(--code-font-family, monospace);
+  font-family: var(--h-font-mono, monospace);
   font-size: 0.8125rem;
   color: var(--h-text);
   background: transparent;
@@ -3425,6 +3428,7 @@ watch(
   width: min(96%, 60rem);
   height: min(88%, 44rem);
   overflow: hidden;
+  font-family: var(--h-font-mono, monospace);
   background: var(--h-surface);
   border: 1px solid var(--h-border);
   border-radius: 0.75rem;
@@ -3478,7 +3482,7 @@ watch(
   padding: 0.75rem;
   margin: 0;
   overflow: auto;
-  font-family: var(--h-font);
+  font-family: inherit;
   font-size: 0.6875rem;
   line-height: 1.55;
   color: var(--h-text);

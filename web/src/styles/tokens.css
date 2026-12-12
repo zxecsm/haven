@@ -7,6 +7,8 @@
 
 :root {
   --h-font: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
+  /* 等宽字体：终端、终端日志弹窗、命令行输入等共用 */
+  --h-font-mono: 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
 
   --h-radius-sm: 0.5rem;
   --h-radius: 0.875rem;
