@@ -18,7 +18,13 @@ import { useRoute, useRouter } from 'vue-router';
 import { ApiError } from '@/api/http';
 import { musicApi } from '@/api/music';
 import { publicShareApi } from '@/api/shares';
-import { buildNoteTree, findTreeNode, type TreeNode } from '@/apps/notes/tree';
+import {
+  buildNoteTree,
+  findTreeNode,
+  flattenVisibleNoteTree,
+  type FlatNoteRow,
+  type TreeNode,
+} from '@/apps/notes/tree';
 import SharePlaylistPlayer from '@/apps/shares/SharePlaylistPlayer.vue';
 import PublicNoteTreeItem from '@/apps/shares/PublicNoteTreeItem.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -51,8 +57,10 @@ const message = useMessage();
 const auth = useAuthStore();
 const settings = useSettingsStore();
 const token = computed(() => String(route.params.token ?? ''));
-const fileRowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
-const bookmarkRowSize = computed(() => Math.round(3.75 * BASE_FONT_SIZE * settings.scale));
+/** .entry 固定 2.5rem 高，item-size 不能大于它，否则滚动时底部会少渲染出空白 */
+const fileRowSize = computed(() => Math.round(2.5 * BASE_FONT_SIZE * settings.scale));
+/** 书签行最小约 3.5rem（标题 + 链接），item-size 取 3.25rem 留余量避免底部少渲染 */
+const bookmarkRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * settings.scale));
 
 const pageRoot = ref<HTMLElement | null>(null);
 const info = ref<PublicShareInfo | null>(null);
@@ -115,6 +123,21 @@ const notebookSidebarOpen = ref(false);
 const notebookMore = ref<Record<string, string | null>>({});
 const notebookLoading = ref<Record<string, boolean>>({});
 const notebookLoaded = ref<Record<string, boolean>>({});
+const notebookRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
+/** 与 PublicNoteTreeItem 的行高保持一致，把展开后的树拍平成固定高度行 */
+const notebookRows = computed<FlatNoteRow[]>(() =>
+  flattenVisibleNoteTree(
+    notebookTree.value,
+    notebookExpanded.value,
+    notebookMore.value,
+    notebookLoading.value,
+    'root',
+  ),
+);
+const notebookListHeight = computed(() => {
+  const rows = Math.max(1, notebookRows.value.length);
+  return `min(68vh, ${rows * notebookRowSize.value + 4}px)`;
+});
 const selectedNotebookNote = ref<PublicNoteShare['note'] | null>(null);
 const notebookNoteLoading = ref(false);
 const notebookNoteHtml = computed(() =>
@@ -724,29 +747,55 @@ onMounted(() => {
               @click="notebookSidebarOpen = false"
             />
             <aside id="notebook-tree" class="nb-side" :class="{ open: notebookSidebarOpen }">
-              <PublicNoteTreeItem
-                v-for="node in notebookTree"
-                :key="node.id"
-                :node="node"
-                :depth="0"
-                :expanded="notebookExpanded"
-                :more-by-parent="notebookMore"
-                :loading-by-parent="notebookLoading"
-                :selected-id="selectedNotebookNote?.id ?? null"
-                @toggle="toggleNotebookNode"
-                @select="selectNotebookNote"
-                @load-more="loadMoreNotebook"
-              />
-              <p v-if="notebookLoading.root" class="hint">加载中…</p>
-              <button v-else-if="notebookMore.root" class="nb-more" @click="loadMoreNotebook(null)">
-                加载更多
-              </button>
+              <VirtualList
+                v-if="notebookRows.length > 0"
+                class="nb-tree-list"
+                :style="{ '--nb-row-height': `${notebookRowSize}px` }"
+                :items="notebookRows"
+                :item-size="notebookRowSize"
+                key-field="key"
+                :height="notebookListHeight"
+                :padding-bottom="4"
+              >
+                <template #default="{ item: row }">
+                  <PublicNoteTreeItem
+                    v-if="row.type === 'node'"
+                    :node="row.node"
+                    :depth="row.depth"
+                    :expanded="notebookExpanded"
+                    :selected-id="selectedNotebookNote?.id ?? null"
+                    @toggle="toggleNotebookNode"
+                    @select="selectNotebookNote"
+                  />
+                  <div
+                    v-else-if="row.type === 'more'"
+                    class="nb-more-row"
+                    :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
+                  >
+                    <button
+                      class="nb-more"
+                      :disabled="Boolean(notebookLoading[row.parentKey])"
+                      @click="loadMoreNotebook(row.parentId)"
+                    >
+                      {{ notebookLoading[row.parentKey] ? '加载中…' : '加载更多' }}
+                    </button>
+                  </div>
+                  <p
+                    v-else
+                    class="nb-loading-row"
+                    :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
+                  >
+                    加载中…
+                  </p>
+                </template>
+              </VirtualList>
               <CatEmpty
-                v-if="notebookTree.length === 0 && !notebookLoading.root"
+                v-else-if="!notebookLoading.root"
                 size="xs"
                 text="这个分类里还没有笔记"
                 hint="这个分类还在等第一篇笔记"
               />
+              <p v-else class="hint">加载中…</p>
             </aside>
 
             <div class="nb-main">
@@ -1597,8 +1646,29 @@ onMounted(() => {
 .nb-side {
   max-height: 68vh;
   padding-right: 0.5rem;
-  overflow-y: auto;
+  overflow: hidden;
   border-right: 1px solid var(--h-border);
+}
+
+.nb-tree-list {
+  flex: none;
+  min-height: 0;
+}
+
+.nb-more-row {
+  display: flex;
+  align-items: center;
+  height: var(--nb-row-height, 1.875rem);
+  padding-right: 0.375rem;
+}
+
+.nb-loading-row {
+  display: flex;
+  align-items: center;
+  height: var(--nb-row-height, 1.875rem);
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
 }
 
 .nb-main {
@@ -1628,9 +1698,20 @@ onMounted(() => {
   border-radius: 0.375rem;
 }
 
-.nb-more:hover {
+.nb-more:hover:not(:disabled) {
   color: var(--h-text);
   background: var(--h-hover);
+}
+
+.nb-more:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.nb-more-row .nb-more {
+  height: 1.625rem;
+  padding: 0 0.375rem;
+  margin-top: 0;
 }
 
 @media (max-width: 767px) {
@@ -1666,7 +1747,7 @@ onMounted(() => {
     width: min(86%, 18rem);
     max-height: none;
     padding: 0.25rem 0.5rem 0.5rem;
-    overflow-y: auto;
+    overflow: hidden;
     overscroll-behavior: contain;
     background: var(--h-surface);
     border-right: 1px solid var(--h-border);
@@ -1679,6 +1760,11 @@ onMounted(() => {
 
   .nb-side.open {
     transform: none;
+  }
+
+  /* 抽屉里的列表撑满可用高度，不再按内容高度收缩 */
+  .nb-tree-list {
+    height: 100% !important;
   }
 
   .nb-backdrop {

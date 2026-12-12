@@ -12,7 +12,11 @@ import {
 const props = withDefaults(
   defineProps<{
     items: T[];
-    /** 行高（px）。不定高列表传估算值，实际高度交给 item-resizable 测量 */
+    /**
+     * 行高（px）。固定行高时必须等于真实行高；
+     * item-resizable 时传「最小行高」而不是平均值——vueuc 按 `ceil(视口高 / itemSize) + 1`
+     * 决定渲染行数，估大了滚动时底部会有一段空白。
+     */
     itemSize: number;
     itemResizable?: boolean;
     keyField?: string;

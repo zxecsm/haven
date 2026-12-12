@@ -184,6 +184,7 @@ const buffering = ref(false);
 const currentTime = ref(0);
 const duration = ref(0);
 const volume = useStorage(clientStorageKey('volume'), 0.8, sessionStorage);
+const playbackRate = useStorage(clientStorageKey('rate'), 1, sessionStorage);
 const repeat = useStorage<'off' | 'all' | 'one'>(clientStorageKey('repeat'), 'all', sessionStorage);
 const shuffle = useStorage(clientStorageKey('shuffle'), false, sessionStorage);
 const uploadVisibility = useStorage<MusicVisibility>('haven:music:uploadVisibility', 'private');
@@ -290,7 +291,8 @@ const sidebarOpen = ref(false);
 
 /** 虚拟列表行高：与原有行高一致，按界面缩放取整，避免半像素抖动 */
 const playlistRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
-const publicPlaylistRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * settings.scale));
+/** 与 .public-playlist 的 3rem 行高保持一致，估大滚动时底部会少渲染一段空白 */
+const publicPlaylistRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 const playlistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const publicPlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
@@ -458,6 +460,9 @@ function trackMenuOptions(track: MusicTrack): DropdownOption[] {
     options.push({ label: '保存到我的音乐', key: 'save' });
   }
   if (currentPlaylistId.value) options.push({ label: '从歌单移除', key: 'remove' });
+  if (view.value === 'favorites' && track.favorite) {
+    options.push({ label: '取消收藏', key: 'unfavorite' });
+  }
   options.push({ label: '添加到歌单', key: 'add-playlist' });
   options.push({ label: '查看属性', key: 'properties' });
   if (canDeleteTrack(track)) {
@@ -474,6 +479,8 @@ function onTrackMenuSelect(track: MusicTrack, key: string): void {
     void savePublicTrack(track);
   } else if (key === 'remove') {
     void removeFromCurrentPlaylist(track);
+  } else if (key === 'unfavorite') {
+    void toggleFavorite(track);
   } else if (key === 'add-playlist') {
     openAddToPlaylist(track);
   } else if (key === 'properties') {
@@ -647,7 +654,12 @@ watch([() => view.value, () => favoritesTab.value, sortKey, search], () => {
     void loadFavoritePlaylists({ reset: true }).catch((error) =>
       message.error((error as Error).message),
     );
-  } else if (view.value === 'favorites' && !favoritesLoaded.value) {
+  } else if (
+    view.value === 'favorites' &&
+    favoritesTab.value === 'tracks' &&
+    (!favoritesLoaded.value || (favoriteTracks.value.length === 0 && favoriteTotal.value > 0))
+  ) {
+    // 在歌单里收藏过歌曲后，已加载过的收藏缓存可能仍是空的；进入收藏页时兜底拉取一次
     void loadFavorites().catch((error) => message.error((error as Error).message));
   }
 });
@@ -1366,6 +1378,19 @@ function onVolumeChange(value: number): void {
   volume.value = value;
 }
 
+/** 倍速只在当前客户端生效，不属于远程控制命令 */
+function onRateChange(value: number): void {
+  playbackRate.value = Math.round(Math.min(4, Math.max(0.25, value)) * 100) / 100;
+}
+
+watch(
+  playbackRate,
+  (value) => {
+    if (audio.value) audio.value.playbackRate = value;
+  },
+  { immediate: true },
+);
+
 function changeVolumeBy(delta: number): void {
   const base = isRemoteControlling.value ? remoteTargetVolume.value : volume.value;
   const next = Math.round((base + delta) * 100) / 100;
@@ -1453,6 +1478,7 @@ async function remoteSeekTo(position: number): Promise<void> {
   await nextTick();
   const player = audio.value;
   if (player) {
+    player.playbackRate = playbackRate.value;
     if (player.readyState >= 1) {
       player.currentTime = Math.min(position, Math.max(0, player.duration || position));
       pendingSeek.value = null;
@@ -1537,6 +1563,7 @@ onMounted(async () => {
   registerOwnDevice();
   void loadDevices();
   if (audio.value) audio.value.volume = volume.value;
+  if (audio.value) audio.value.playbackRate = playbackRate.value;
 
   syncTimer = setInterval(() => {
     if (isActiveDevice.value && current.value && playing.value) {
@@ -1610,6 +1637,12 @@ watch(
           const removed = new Set(data.ids);
           favoriteTracks.value = favoriteTracks.value.filter((track) => !removed.has(track.id));
         }
+      } else if (data.favorite) {
+        // 其他设备新增收藏时拿不到完整歌曲信息，标记收藏缓存过期，下次进入收藏页重新拉取
+        favoritesLoaded.value = false;
+      } else {
+        const removed = new Set(data.ids);
+        favoriteTracks.value = favoriteTracks.value.filter((track) => !removed.has(track.id));
       }
       void loadCounts();
       return;
@@ -1821,6 +1854,7 @@ async function takeOver(play = true): Promise<void> {
   await nextTick();
   const player = audio.value;
   if (player) {
+    player.playbackRate = playbackRate.value;
     if (player.readyState >= 1) {
       player.currentTime = Math.min(position, Math.max(0, player.duration || position));
       pendingSeek.value = null;
@@ -1858,6 +1892,7 @@ async function setCurrent(track: MusicTrack, autoplay: boolean, sync = true): Pr
   if (autoplay) {
     await nextTick();
     if (seq !== currentSeq) return;
+    if (audio.value) audio.value.playbackRate = playbackRate.value;
     void audio.value?.play().catch(() => undefined);
   }
 
@@ -2023,6 +2058,7 @@ function onTimeUpdate(): void {
 function onLoadedMetadata(): void {
   if (!audio.value) return;
   duration.value = audio.value.duration;
+  audio.value.playbackRate = playbackRate.value;
   if (pendingSeek.value === null) {
     syncMediaSessionPosition();
     return;
@@ -2511,8 +2547,15 @@ async function toggleFavorite(track: MusicTrack): Promise<void> {
   try {
     const updated = await musicApi.setFavorite(track.id, !track.favorite);
     applyTrack(updated, false);
-    if (view.value === 'favorites' && !updated.favorite) {
-      favoriteTracks.value = favoriteTracks.value.filter((item) => item.id !== updated.id);
+    if (view.value === 'favorites') {
+      if (!updated.favorite) {
+        favoriteTracks.value = favoriteTracks.value.filter((item) => item.id !== updated.id);
+      }
+    } else if (favoritesLoaded.value) {
+      // 在歌单等其他页面收藏/取消收藏时，同步维护已加载的收藏列表，避免进入收藏页显示旧数据
+      favoriteTracks.value = updated.favorite
+        ? [updated, ...favoriteTracks.value.filter((item) => item.id !== updated.id)]
+        : favoriteTracks.value.filter((item) => item.id !== updated.id);
     }
     void loadCounts();
   } catch (error) {
@@ -2929,9 +2972,20 @@ async function batchSetFavorite(favorite: boolean): Promise<void> {
   try {
     const result = await musicApi.setTracksFavorite(ids, favorite);
     applyTrackPatch(ids, { favorite });
+    const changed = new Set(ids);
     if (!favorite && view.value === 'favorites') {
-      const removed = new Set(ids);
-      favoriteTracks.value = favoriteTracks.value.filter((track) => !removed.has(track.id));
+      favoriteTracks.value = favoriteTracks.value.filter((track) => !changed.has(track.id));
+    } else if (view.value !== 'favorites' && favoritesLoaded.value) {
+      // 与单曲收藏保持一致：批量收藏后立即补齐已加载的收藏缓存
+      if (favorite) {
+        const additions = selectedTracks.value.filter((track) => changed.has(track.id));
+        favoriteTracks.value = [
+          ...additions,
+          ...favoriteTracks.value.filter((track) => !changed.has(track.id)),
+        ];
+      } else {
+        favoriteTracks.value = favoriteTracks.value.filter((track) => !changed.has(track.id));
+      }
     }
     clearTrackSelection();
     void loadCounts();
@@ -3941,6 +3995,7 @@ function onFileChange(event: Event): void {
         :current-time="currentTime"
         :duration="duration"
         :volume="remoteVolume"
+        :rate="playbackRate"
         :mode="playMode"
         :lyrics="lyricsLines"
         :queue="queue"
@@ -3962,6 +4017,7 @@ function onFileChange(event: Event): void {
         @next="step(1)"
         @seek="seek"
         @update:volume="onVolumeChange"
+        @update:rate="onRateChange"
         @cycle-mode="cyclePlayMode"
         @favorite="current && toggleFavorite(current)"
         @add-playlist="current && openAddToPlaylist(current)"

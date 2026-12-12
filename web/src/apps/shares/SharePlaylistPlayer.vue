@@ -12,10 +12,14 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { formatDuration, parseLyrics } from '@/api/music';
 import PlayerControls from '@/apps/music/components/PlayerControls.vue';
 import PlayerProgress from '@/apps/music/components/PlayerProgress.vue';
+import PlayerRate from '@/apps/music/components/PlayerRate.vue';
 import PlayerVolume from '@/apps/music/components/PlayerVolume.vue';
 import LyricsView from '@/apps/music/components/LyricsView.vue';
+import VirtualList from '@/components/VirtualList.vue';
+import { useSettingsStore } from '@/stores/settings';
 import type { PublicPlaylistShare } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 
 type ShareTrack = PublicPlaylistShare['tracks'][number];
 type PlayMode = 'all' | 'one' | 'shuffle';
@@ -46,6 +50,7 @@ const buffering = ref(false);
 const currentTime = ref(0);
 const duration = ref(0);
 const volume = ref(0.8);
+const rate = ref(1);
 const mode = ref<PlayMode>('all');
 const error = ref('');
 const showLyrics = ref(true);
@@ -55,7 +60,13 @@ const lyricsLines = ref<Array<{ time: number; text: string; translation: string 
 const lyricsCache = new Map<string, Array<{ time: number; text: string; translation: string }>>();
 let lyricsSeq = 0;
 
+const settings = useSettingsStore();
 const currentTrack = computed(() => props.tracks[currentIndex.value] ?? null);
+const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
+const trackListHeight = computed(() => {
+  const rows = Math.max(1, props.tracks.length);
+  return `min(50vh, ${rows * trackRowSize.value + 4}px)`;
+});
 const hasTranslation = computed(() => lyricsLines.value.some((line) => line.translation));
 const modeLabel = computed(
   () => ({ all: '列表循环', one: '单曲循环', shuffle: '随机播放' })[mode.value],
@@ -72,6 +83,10 @@ const currentSubtitle = computed(() => {
 
 watch(volume, (value) => {
   if (audio.value) audio.value.volume = value;
+});
+
+watch(rate, (value) => {
+  if (audio.value) audio.value.playbackRate = value;
 });
 
 async function loadCurrentLyrics(): Promise<void> {
@@ -248,6 +263,7 @@ function onLoadedMetadata(): void {
   if (!element) return;
   duration.value = Number.isFinite(element.duration) ? element.duration : 0;
   element.volume = volume.value;
+  element.playbackRate = rate.value;
 }
 
 function onTimeUpdate(): void {
@@ -325,6 +341,7 @@ onBeforeUnmount(() => {
             >
               歌词
             </button>
+            <PlayerRate :rate="rate" @update:rate="rate = $event" />
             <button
               class="mode-btn"
               :class="{ on: mode !== 'all' }"
@@ -371,45 +388,52 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="track-list">
-      <div
-        v-for="(track, index) in tracks"
-        :key="track.id"
-        class="track"
-        :class="{ active: currentTrack?.id === track.id }"
+      <VirtualList
+        class="track-virtual"
+        :style="{ '--track-row-height': `${trackRowSize}px` }"
+        :items="tracks"
+        :item-size="trackRowSize"
+        key-field="id"
+        :height="trackListHeight"
+        :padding-bottom="4"
       >
-        <button class="track-main" :title="track.title" @click="selectTrack(index)">
-          <span class="track-index">
-            <IconPause v-if="currentTrack?.id === track.id && playing" />
-            <IconPlay v-else-if="currentTrack?.id === track.id" />
-            <template v-else>{{ index + 1 }}</template>
-          </span>
-          <img
-            v-if="track.coverUrl && !imageFailed(track.coverUrl)"
-            class="track-cover"
-            :src="track.coverUrl"
-            alt=""
-            @error="markImageFailed(track.coverUrl)"
-          />
-          <span v-else class="track-cover blank"><IconMusic /></span>
-          <span class="track-title">
-            <b>{{ track.title }}</b>
-            <small>{{
-              [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手'
-            }}</small>
-          </span>
-          <span class="track-time">{{ formatDuration(track.duration) }}</span>
-        </button>
-        <button
-          v-if="canSave"
-          class="track-save"
-          :disabled="savingTrackId === track.id"
-          title="保存单曲到我的音乐"
-          aria-label="保存单曲到我的音乐"
-          @click="emit('save-track', track.id)"
-        >
-          <IconSave />
-        </button>
-      </div>
+        <template #default="{ item: track, index }">
+          <div class="track" :class="{ active: currentTrack?.id === track.id }">
+            <button class="track-main" :title="track.title" @click="selectTrack(index)">
+              <span class="track-index">
+                <IconPause v-if="currentTrack?.id === track.id && playing" />
+                <IconPlay v-else-if="currentTrack?.id === track.id" />
+                <template v-else>{{ index + 1 }}</template>
+              </span>
+              <img
+                v-if="track.coverUrl && !imageFailed(track.coverUrl)"
+                class="track-cover"
+                :src="track.coverUrl"
+                alt=""
+                @error="markImageFailed(track.coverUrl)"
+              />
+              <span v-else class="track-cover blank"><IconMusic /></span>
+              <span class="track-title">
+                <b>{{ track.title }}</b>
+                <small>{{
+                  [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手'
+                }}</small>
+              </span>
+              <span class="track-time">{{ formatDuration(track.duration) }}</span>
+            </button>
+            <button
+              v-if="canSave"
+              class="track-save"
+              :disabled="savingTrackId === track.id"
+              title="保存单曲到我的音乐"
+              aria-label="保存单曲到我的音乐"
+              @click="emit('save-track', track.id)"
+            >
+              <IconSave />
+            </button>
+          </div>
+        </template>
+      </VirtualList>
     </div>
 
     <audio
@@ -670,17 +694,20 @@ onBeforeUnmount(() => {
 
 .track-list {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.125rem;
   padding-top: 0.75rem;
 }
 
+.track-virtual {
+  width: 100%;
+}
+
 .track {
+  box-sizing: border-box;
   display: flex;
   gap: 0.125rem;
   align-items: center;
   width: 100%;
+  height: var(--track-row-height, 3rem);
   padding: 0 0.125rem 0 0;
   border-radius: 0.5rem;
 }

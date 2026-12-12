@@ -27,7 +27,12 @@ const listRef = ref<{
   restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
   scrollToTop: () => void;
 } | null>(null);
-const logRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.scale));
+/**
+ * 不定高列表的 item-size 是「最小行高」而不是平均行高：
+ * vueuc 按 `ceil(视口高 / item-size) + 1` 决定渲染多少行，
+ * 估大了滚动时底部就会少渲染一段空白。日志行最小约 1.75rem，这里取 1.5rem 留余量。
+ */
+const logRowSize = computed(() => Math.round(1.5 * BASE_FONT_SIZE * settings.scale));
 const stats = ref<AdminLogStats | null>(null);
 const loading = ref(false);
 const loadingOlder = ref(false);
@@ -391,6 +396,7 @@ onBeforeUnmount(() => {
 
 .log-list {
   flex: none;
+  overflow: hidden;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.5rem;

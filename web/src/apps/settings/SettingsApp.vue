@@ -209,9 +209,11 @@ const twofa = reactive<{ setup: TwoFactorSetup | null; code: string; busy: boole
 const otherSessions = computed(() => sessions.value.filter((item) => !item.current));
 const pagedSessions = computed(() => sessions.value);
 const sessionRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * uiSettings.scale));
+/** 与 VirtualList 的 padding-bottom 保持一致，否则最后一行下方的留白会把内容撑出列表高度 */
+const SESSION_LIST_PADDING = 6;
 const sessionListHeight = computed(() =>
   Math.min(
-    Math.max(1, sessions.value.length) * sessionRowSize.value,
+    Math.max(1, sessions.value.length) * sessionRowSize.value + SESSION_LIST_PADDING,
     Math.round(22 * BASE_FONT_SIZE * uiSettings.scale),
   ),
 );
@@ -1375,7 +1377,7 @@ function showAvatar(url: string | null | undefined): boolean {
               :item-size="sessionRowSize"
               :height="sessionListHeight"
               key-field="id"
-              :padding-bottom="6"
+              :padding-bottom="SESSION_LIST_PADDING"
             >
               <template #default="{ item }">
                 <div

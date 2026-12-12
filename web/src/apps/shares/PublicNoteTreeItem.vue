@@ -13,21 +13,17 @@ const props = defineProps<{
   node: TreeNode;
   depth: number;
   expanded: Record<string, boolean>;
-  moreByParent: Record<string, string | null>;
-  loadingByParent: Record<string, boolean>;
   selectedId: string | null;
 }>();
 
 const emit = defineEmits<{
   toggle: [id: string, open: boolean];
   select: [id: string];
-  'load-more': [id: string];
 }>();
 
 const isFolder = computed(() => props.node.kind === 'folder');
 const hasChildren = computed(() => props.node.hasChildren || props.node.children.length > 0);
 const isOpen = computed(() => props.expanded[props.node.id] ?? false);
-const moreKey = computed(() => `${props.node.kind}:${props.node.id}`);
 const title = computed(() => (props.node.kind === 'folder' ? props.node.name : props.node.title));
 const icon = computed(() => {
   if (!isFolder.value) return IconFileText;
@@ -63,31 +59,6 @@ function onClick(): void {
       <span v-else class="chevron-placeholder" />
       <component :is="icon" class="node-icon" :class="{ folder: isFolder }" />
       <span class="node-title">{{ title }}</span>
-    </div>
-
-    <div v-if="isOpen" class="children">
-      <PublicNoteTreeItem
-        v-for="child in node.children"
-        :key="child.id"
-        :node="child"
-        :depth="depth + 1"
-        :expanded="expanded"
-        :more-by-parent="moreByParent"
-        :loading-by-parent="loadingByParent"
-        :selected-id="selectedId"
-        @toggle="(id, open) => emit('toggle', id, open)"
-        @select="emit('select', $event)"
-        @load-more="emit('load-more', $event)"
-      />
-      <p v-if="loadingByParent[moreKey]" class="tree-hint">加载中…</p>
-      <button
-        v-else-if="moreByParent[moreKey]"
-        class="tree-more"
-        :style="{ marginLeft: `${0.5 + (depth + 1) * 0.875}rem` }"
-        @click.stop="emit('load-more', node.id)"
-      >
-        加载更多
-      </button>
     </div>
   </div>
 </template>
@@ -157,27 +128,5 @@ function onClick(): void {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.tree-hint,
-.tree-more {
-  display: block;
-  margin: 0.125rem 0 0.25rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-}
-
-.tree-more {
-  padding: 0.125rem 0.375rem;
-  font-family: inherit;
-  cursor: pointer;
-  background: transparent;
-  border: 1px dashed var(--h-border);
-  border-radius: 0.3125rem;
-}
-
-.tree-more:hover {
-  color: var(--h-text);
-  border-color: var(--h-primary-border);
 }
 </style>

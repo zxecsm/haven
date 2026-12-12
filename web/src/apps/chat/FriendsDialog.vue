@@ -39,8 +39,8 @@ const pageSize = 50;
 const searching = ref(false);
 const searchingMore = ref(false);
 const listRef = ref<VirtualListInst | null>(null);
-/** 虚拟列表 item-size 单位是 px，3rem 行高 + 0.25rem 间距，跟随界面缩放 */
-const userItemSize = computed(() => 3.25 * BASE_FONT_SIZE * settings.scale);
+/** 虚拟列表 item-size 单位是 px，必须等于 .user-row 的 3rem 行高（虚拟列表里没有行间距） */
+const userItemSize = computed(() => 3 * BASE_FONT_SIZE * settings.scale);
 const requests = ref<FriendRequests>({ incoming: [], outgoing: [] });
 const loadingRequests = ref(false);
 const busyId = ref('');

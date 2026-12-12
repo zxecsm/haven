@@ -227,10 +227,14 @@ html[data-window-style='macos'] .clip-dialog-close {
 }
 
 /* ---- 免密登录审批卡：关闭按钮移到左上角（圆点样式走上面的通用规则） ---- */
+/* 通用规则把按钮改成了 position: relative（红点居中需要），会覆盖卡片自己的
+   absolute 定位，导致按钮掉回文档流、跑到卡片顶部正中。这里显式恢复绝对定位。 */
 html[data-window-style='macos'] .approval-card .close {
-  top: 0.5rem;
-  right: auto;
-  left: 0.5rem;
+  position: absolute !important;
+  top: 0.5rem !important;
+  right: auto !important;
+  left: 0.5rem !important;
+  margin: 0 !important;
 }
 
 /* ---- 终端日志面板：关闭按钮移到标题左侧（圆点样式走上面的通用规则） ---- */

@@ -45,7 +45,13 @@ const listRef = ref<{
   restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
   scrollToTop: () => void;
 } | null>(null);
-const userRowSize = computed(() => Math.round(3.75 * BASE_FONT_SIZE * settings.scale));
+/** 名义行高，只用于计算列表容器高度，约等于真实渲染高度（3.125rem ≈ 50px） */
+const userRowSize = computed(() => Math.round(3.125 * BASE_FONT_SIZE * settings.scale));
+/**
+ * 虚拟列表的 item-size 必须是「最小行高」：vueuc 按 `ceil(视口高 / item-size) + 1`
+ * 决定渲染多少行，估大了滚动时底部会少渲染一段空白。用户行最矮约 2.8rem。
+ */
+const userItemSize = computed(() => Math.round(2.5 * BASE_FONT_SIZE * settings.scale));
 const listHeight = computed(() =>
   Math.min(
     Math.max(1, data.value?.items.length ?? 0) * userRowSize.value,
@@ -785,149 +791,152 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
     </p>
 
     <div class="table-wrap">
-      <div class="user-table">
-        <div class="table-head">
-          <NCheckbox
-            :checked="allChecked"
-            :indeterminate="!allChecked && selected.size > 0"
-            @update:checked="toggleAll"
-          />
-          <span>用户</span>
-          <span>角色</span>
-          <span>状态</span>
-          <span>2FA</span>
-          <span>会话 / 活跃</span>
-          <span>操作</span>
-        </div>
+      <div class="table-scroll">
+        <div class="user-table">
+          <div class="table-head">
+            <NCheckbox
+              :checked="allChecked"
+              :indeterminate="!allChecked && selected.size > 0"
+              @update:checked="toggleAll"
+            />
+            <span>用户</span>
+            <span>角色</span>
+            <span>状态</span>
+            <span>2FA</span>
+            <span>会话 / 活跃</span>
+            <span>操作</span>
+          </div>
 
-        <VirtualList
-          ref="listRef"
-          class="user-list"
-          :items="items"
-          :item-size="userRowSize"
-          :height="listHeight"
-          key-field="id"
-          :has-more="Boolean(nextCursor)"
-          :loading-more="loadingMore"
-          :load-error="listError"
-          @load-more="loadMore"
-        >
-          <template #default="{ item: user }">
-            <div
-              class="user-row"
-              :class="{ disabled: user.status === 'disabled' }"
-              @click="onRowClick(user, $event)"
-            >
-              <span class="select-cell" @click.capture="onSelectClick(user, $event)">
-                <NCheckbox
-                  :checked="selected.has(user.id)"
-                  :disabled="!canManage(user)"
-                  @update:checked="toggle(user.id)"
-                />
-              </span>
-
-              <div class="user-main">
-                <div class="avatar" :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }">
-                  <img
-                    v-if="showAvatar(user.avatar)"
-                    :src="avatarThumb(user.avatar)"
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    @error="markImageFailed(user.avatar)"
-                  />
-                  <span v-else>{{ initial(user.displayName || user.username) }}</span>
-                </div>
-                <div class="user-name">
-                  <strong>
-                    <HighlightText :text="user.displayName || user.username" :query="query.q" />
-                  </strong>
-                  <span
-                    >@<HighlightText :text="user.username" :query="query.q" /> · 创建于
-                    {{ formatTime(user.createdAt) }}</span
-                  >
-                </div>
-                <i v-if="user.online" class="online-dot" title="在线" />
-              </div>
-
-              <span class="badge" :class="user.role">{{ roleLabel(user.role) }}</span>
-              <span class="badge" :class="user.status">{{
-                user.status === 'active' ? '启用' : '停用'
-              }}</span>
-              <span class="badge" :class="{ on: user.twoFactorEnabled }">
-                {{ user.twoFactorEnabled ? '已开' : '未开' }}
-              </span>
-              <span class="session"
-                >{{ user.sessionCount }} 个 / {{ formatTime(user.lastSeenAt) }}</span
+          <VirtualList
+            ref="listRef"
+            class="user-list"
+            :items="items"
+            :item-size="userItemSize"
+            item-resizable
+            :height="listHeight"
+            key-field="id"
+            :has-more="Boolean(nextCursor)"
+            :loading-more="loadingMore"
+            :load-error="listError"
+            @load-more="loadMore"
+          >
+            <template #default="{ item: user }">
+              <div
+                class="user-row"
+                :class="{ disabled: user.status === 'disabled' }"
+                @click="onRowClick(user, $event)"
               >
+                <span class="select-cell" @click.capture="onSelectClick(user, $event)">
+                  <NCheckbox
+                    :checked="selected.has(user.id)"
+                    :disabled="!canManage(user)"
+                    @update:checked="toggle(user.id)"
+                  />
+                </span>
 
-              <div class="row-actions">
-                <NButton
-                  text
-                  size="tiny"
-                  :disabled="isSelf(user) || !canManage(user)"
-                  @click="confirmStatus(user)"
+                <div class="user-main">
+                  <div class="avatar" :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }">
+                    <img
+                      v-if="showAvatar(user.avatar)"
+                      :src="avatarThumb(user.avatar)"
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      @error="markImageFailed(user.avatar)"
+                    />
+                    <span v-else>{{ initial(user.displayName || user.username) }}</span>
+                  </div>
+                  <div class="user-name">
+                    <strong>
+                      <HighlightText :text="user.displayName || user.username" :query="query.q" />
+                    </strong>
+                    <span
+                      >@<HighlightText :text="user.username" :query="query.q" /> · 创建于
+                      {{ formatTime(user.createdAt) }}</span
+                    >
+                  </div>
+                  <i v-if="user.online" class="online-dot" title="在线" />
+                </div>
+
+                <span class="badge" :class="user.role">{{ roleLabel(user.role) }}</span>
+                <span class="badge" :class="user.status">{{
+                  user.status === 'active' ? '启用' : '停用'
+                }}</span>
+                <span class="badge" :class="{ on: user.twoFactorEnabled }">
+                  {{ user.twoFactorEnabled ? '已开' : '未开' }}
+                </span>
+                <span class="session"
+                  >{{ user.sessionCount }} 个 / {{ formatTime(user.lastSeenAt) }}</span
                 >
-                  {{ user.status === 'active' ? '停用' : '启用' }}
-                </NButton>
-                <NButton
-                  text
-                  size="tiny"
-                  :disabled="isSelf(user) || !canManage(user)"
-                  @click="openPassword(user)"
-                >
-                  重置密码
-                </NButton>
-                <NButton
-                  text
-                  size="tiny"
-                  :disabled="isSelf(user) || !canManage(user)"
-                  @click="confirmReset2fa(user)"
-                >
-                  重置 2FA
-                </NButton>
-                <NButton
-                  text
-                  size="tiny"
-                  :disabled="isSelf(user) || !canManage(user)"
-                  @click="openSessions(user)"
-                >
-                  登录设备
-                </NButton>
-                <NButton
-                  v-if="isSuper && user.role !== 'superadmin'"
-                  text
-                  size="tiny"
-                  @click="changeRole(user)"
-                >
-                  {{ user.role === 'admin' ? '降为成员' : '设为管理员' }}
-                </NButton>
-                <NButton
-                  v-if="isSuper && user.role === 'admin' && !isSelf(user)"
-                  text
-                  size="tiny"
-                  @click="openTransfer(user)"
-                >
-                  移交
-                </NButton>
-                <NButton
-                  text
-                  size="tiny"
-                  type="error"
-                  :disabled="isSelf(user) || !canManage(user)"
-                  @click="confirmDelete(user)"
-                >
-                  删除
-                </NButton>
+
+                <div class="row-actions">
+                  <NButton
+                    text
+                    size="tiny"
+                    :disabled="isSelf(user) || !canManage(user)"
+                    @click="confirmStatus(user)"
+                  >
+                    {{ user.status === 'active' ? '停用' : '启用' }}
+                  </NButton>
+                  <NButton
+                    text
+                    size="tiny"
+                    :disabled="isSelf(user) || !canManage(user)"
+                    @click="openPassword(user)"
+                  >
+                    重置密码
+                  </NButton>
+                  <NButton
+                    text
+                    size="tiny"
+                    :disabled="isSelf(user) || !canManage(user)"
+                    @click="confirmReset2fa(user)"
+                  >
+                    重置 2FA
+                  </NButton>
+                  <NButton
+                    text
+                    size="tiny"
+                    :disabled="isSelf(user) || !canManage(user)"
+                    @click="openSessions(user)"
+                  >
+                    登录设备
+                  </NButton>
+                  <NButton
+                    v-if="isSuper && user.role !== 'superadmin'"
+                    text
+                    size="tiny"
+                    @click="changeRole(user)"
+                  >
+                    {{ user.role === 'admin' ? '降为成员' : '设为管理员' }}
+                  </NButton>
+                  <NButton
+                    v-if="isSuper && user.role === 'admin' && !isSelf(user)"
+                    text
+                    size="tiny"
+                    @click="openTransfer(user)"
+                  >
+                    移交
+                  </NButton>
+                  <NButton
+                    text
+                    size="tiny"
+                    type="error"
+                    :disabled="isSelf(user) || !canManage(user)"
+                    @click="confirmDelete(user)"
+                  >
+                    删除
+                  </NButton>
+                </div>
               </div>
-            </div>
-          </template>
+            </template>
 
-          <template #empty>
-            <ListSkeleton v-if="loading" variant="list" :count="8" />
-            <CatEmpty v-else size="sm" text="没有匹配的用户" hint="试试用户名、昵称或角色筛选" />
-          </template>
-        </VirtualList>
+            <template #empty>
+              <ListSkeleton v-if="loading" variant="list" :count="8" />
+              <CatEmpty v-else size="sm" text="没有匹配的用户" hint="试试用户名、昵称或角色筛选" />
+            </template>
+          </VirtualList>
+        </div>
       </div>
     </div>
 
@@ -1154,9 +1163,13 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
 }
 
 .table-wrap {
-  overflow-x: auto;
+  overflow: hidden;
   border: 1px solid var(--h-border);
   border-radius: 0.625rem;
+}
+
+.table-scroll {
+  overflow-x: auto;
 }
 
 .user-table {

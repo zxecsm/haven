@@ -153,8 +153,11 @@ const newMessageCount = ref(0);
 const WINDOW_SIZE = 200;
 const hasNewer = ref(false);
 
-/** 消息行估算高度：不定高，真实高度交给 item-resizable 测量。估小一点可以避免底部少渲染几行 */
-const messageItemSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
+/**
+ * 消息行的最小高度：不定高列表的 item-size 必须是「最小行高」，
+ * 真实高度交给 item-resizable 测量；估大了滚动时底部会少渲染一段空白。
+ */
+const messageItemSize = computed(() => Math.round(2 * BASE_FONT_SIZE * settings.scale));
 
 interface MessageListItem {
   id: string;
@@ -229,7 +232,8 @@ const forwardLoading = ref(false);
 const forwardLoadingMore = ref(false);
 const forwardListRef = ref<VirtualListInst | null>(null);
 /** 转发行高 2.625rem + 0.25rem 间距，同样按界面缩放换算 */
-const forwardItemSize = computed(() => 2.875 * BASE_FONT_SIZE * settings.scale);
+/** .forward-row 固定约 2.625rem 高（1.75rem 头像 + 上下 padding + 边框） */
+const forwardItemSize = computed(() => Math.round(2.625 * BASE_FONT_SIZE * settings.scale));
 const forwardSearchInput = ref<{ focus: () => void }>();
 const FORWARD_PAGE_SIZE = 200;
 let forwardLoadSeq = 0;

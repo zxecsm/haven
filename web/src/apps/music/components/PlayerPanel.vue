@@ -25,6 +25,7 @@ import LyricsView from './LyricsView.vue';
 import PlayerControls from './PlayerControls.vue';
 import PlayerProgress from './PlayerProgress.vue';
 import PlayerQueue from './PlayerQueue.vue';
+import PlayerRate from './PlayerRate.vue';
 import PlayerVolume from './PlayerVolume.vue';
 import RemoteDevices from './RemoteDevices.vue';
 
@@ -38,6 +39,7 @@ const props = defineProps<{
   currentTime: number;
   duration: number;
   volume: number;
+  rate: number;
   mode: 'all' | 'one' | 'shuffle';
   lyrics: Array<{ time: number; text: string; translation: string }>;
   queue: MusicTrack[];
@@ -62,6 +64,7 @@ const emit = defineEmits<{
   next: [];
   seek: [value: number];
   'update:volume': [value: number];
+  'update:rate': [value: number];
   cycleMode: [];
   favorite: [];
   addPlaylist: [];
@@ -316,15 +319,16 @@ function coverStyle(): Record<string, string> {
 
         <div class="footer-row">
           <span class="footer-spacer" />
-          <PlayerControls
-            :playing="playing"
-            :buffering="buffering"
-            :can-play="true"
-            @toggle="emit('toggle')"
-            @previous="emit('previous')"
-            @next="emit('next')"
-          />
-          <div class="footer-tools">
+          <div class="footer-controls">
+            <PlayerRate :rate="rate" @update:rate="emit('update:rate', $event)" />
+            <PlayerControls
+              :playing="playing"
+              :buffering="buffering"
+              :can-play="true"
+              @toggle="emit('toggle')"
+              @previous="emit('previous')"
+              @next="emit('next')"
+            />
             <button
               class="mode-btn"
               :class="{ on: mode !== 'all' }"
@@ -336,9 +340,9 @@ function coverStyle(): Record<string, string> {
               <IconRepeat1 v-else-if="mode === 'one'" />
               <IconRepeat v-else />
             </button>
-            <div class="footer-volume">
-              <PlayerVolume :volume="volume" @update:volume="emit('update:volume', $event)" />
-            </div>
+          </div>
+          <div class="footer-volume">
+            <PlayerVolume :volume="volume" @update:volume="emit('update:volume', $event)" />
           </div>
         </div>
       </footer>
@@ -706,14 +710,22 @@ function coverStyle(): Record<string, string> {
 }
 
 .footer-volume {
+  width: 10.75rem;
+  max-width: 100%;
   min-width: 0;
+  justify-self: end;
 }
 
-.footer-tools {
+.footer-controls {
   display: flex;
   gap: 0.5rem;
   align-items: center;
-  justify-self: end;
+  justify-content: center;
+}
+
+.footer-controls .mode-btn {
+  width: 2.125rem;
+  height: 2.125rem;
 }
 
 .mode-btn {
@@ -823,15 +835,17 @@ function coverStyle(): Record<string, string> {
     display: none;
   }
 
-  .footer-tools {
+  .footer-controls {
+    flex-wrap: wrap;
     width: 100%;
     max-width: 22rem;
     margin: 0 auto;
-    justify-content: center;
   }
 
   .footer-volume {
-    flex: 1;
+    width: 100%;
+    max-width: 22rem;
+    margin: 0 auto;
   }
 }
 

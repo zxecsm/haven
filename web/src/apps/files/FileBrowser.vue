@@ -4319,6 +4319,12 @@ onBeforeUnmount(() => {
     row-gap: 0.25rem;
   }
 
+  /* 隐藏“权限 / 所属”列时同步去掉它占的网格轨道，否则最后会多出一条空列 */
+  .list-head,
+  .list-row {
+    grid-template-columns: 2rem minmax(0, 1fr) 4rem 4.25rem 2.75rem;
+  }
+
   .perm-col {
     display: none;
   }

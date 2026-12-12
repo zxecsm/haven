@@ -145,7 +145,11 @@ const searching = search.loading;
 const searchHasMore = search.hasMore;
 const searchLoadingMore = search.loadingMore;
 const searchError = search.error;
-const searchRowSize = computed(() => Math.round(3.75 * BASE_FONT_SIZE * settings.scale));
+/**
+ * 搜索结果是不定高列表，item-size 取最小行高（标题 + 单行摘要约 3.3rem），
+ * 估大了滚动时底部会少渲染一段空白，真实高度交给 item-resizable 测量。
+ */
+const searchRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 const editorSession = ref(0);
 const imagePreviewOpen = ref(false);
 const imagePreviewImages = ref<ViewerImage[]>([]);

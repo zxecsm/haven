@@ -38,8 +38,14 @@ const clipboard = useClipboardStore();
 const settings = useSettingsStore();
 const dialog = useSafeDialog();
 
-/** 通知行高估算：不定高，实际高度由 item-resizable 测量 */
+/** 名义行高，只用于计算列表容器高度 */
 const notifRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.scale));
+/**
+ * 不定高列表的 item-size 必须是「最小行高」，实际高度由 item-resizable 测量。
+ * 通知项最矮约 3.125rem（图标 2rem + 上下 padding），取 3rem 留余量，
+ * 否则滚动时底部会少渲染一段空白。
+ */
+const notifItemSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 const notifListHeight = computed(() =>
   Math.min(
     Math.max(1, notifications.items.length) * notifRowSize.value,
@@ -289,7 +295,7 @@ watch(
           <VirtualList
             class="notif-list"
             :items="notifications.items"
-            :item-size="notifRowSize"
+            :item-size="notifItemSize"
             item-resizable
             key-field="id"
             :height="notifListHeight"
