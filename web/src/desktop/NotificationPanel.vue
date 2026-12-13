@@ -293,7 +293,7 @@ watch(
               >
                 <IconTrash2 />
               </button>
-              <button class="notif-action" title="关闭" @click="notifications.closePanel()">
+              <button class="notif-action close" title="关闭" @click="notifications.closePanel()">
                 <IconX />
               </button>
             </div>

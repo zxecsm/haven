@@ -156,7 +156,7 @@ async function sendLocal(): Promise<void> {
               >
                 <IconRefresh />
               </button>
-              <button class="clip-action" title="关闭" @click="clipboard.closePanel()">
+              <button class="clip-action close" title="关闭" @click="clipboard.closePanel()">
                 <IconX />
               </button>
             </div>
