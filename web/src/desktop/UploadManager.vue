@@ -82,7 +82,7 @@ function runningLabel(): string {
               <span>上传</span>
               <span class="upload-count">{{ runningLabel() }}</span>
             </div>
-            <button class="upload-head-button close" title="收起" @click="uploads.setOpen(false)">
+            <button class="upload-head-button" title="收起" @click="uploads.setOpen(false)">
               <IconChevronDown />
             </button>
           </header>

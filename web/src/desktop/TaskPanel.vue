@@ -230,7 +230,7 @@ watch(showDock, (visible) => {
                 {{ activeCount > 0 ? `${activeCount} 个进行中` : `${visibleItems.length} 条记录` }}
               </span>
             </div>
-            <button class="task-head-button close" title="收起" @click="open = false">
+            <button class="task-head-button" title="收起" @click="open = false">
               <IconChevronDown />
             </button>
           </header>

@@ -110,9 +110,7 @@ html:not([data-window-style='macos']) .friend-panel .icon-btn,
 html:not([data-window-style='macos']) .log-head .h-icon-btn,
 html:not([data-window-style='macos']) .fm-titlebar .fm-close,
 html:not([data-window-style='macos']) .notif-panel .close,
-html:not([data-window-style='macos']) .clip-panel .close,
-html:not([data-window-style='macos']) .task-panel .close,
-html:not([data-window-style='macos']) .upload-panel .close {
+html:not([data-window-style='macos']) .clip-panel .close {
   position: relative !important;
   display: flex !important;
   align-items: center !important;
@@ -146,9 +144,7 @@ html:not([data-window-style='macos']) .friend-panel .icon-btn:hover,
 html:not([data-window-style='macos']) .log-head .h-icon-btn:hover,
 html:not([data-window-style='macos']) .fm-titlebar .fm-close:hover,
 html:not([data-window-style='macos']) .notif-panel .close:hover,
-html:not([data-window-style='macos']) .clip-panel .close:hover,
-html:not([data-window-style='macos']) .task-panel .close:hover,
-html:not([data-window-style='macos']) .upload-panel .close:hover {
+html:not([data-window-style='macos']) .clip-panel .close:hover {
   color: #fff !important;
   background: var(--h-danger) !important;
 }
@@ -162,9 +158,7 @@ html:not([data-window-style='macos']) .friend-panel .icon-btn:focus-visible,
 html:not([data-window-style='macos']) .log-head .h-icon-btn:focus-visible,
 html:not([data-window-style='macos']) .fm-titlebar .fm-close:focus-visible,
 html:not([data-window-style='macos']) .notif-panel .close:focus-visible,
-html:not([data-window-style='macos']) .clip-panel .close:focus-visible,
-html:not([data-window-style='macos']) .task-panel .close:focus-visible,
-html:not([data-window-style='macos']) .upload-panel .close:focus-visible {
+html:not([data-window-style='macos']) .clip-panel .close:focus-visible {
   outline: 2px solid var(--h-primary);
   outline-offset: 1px;
 }
@@ -178,9 +172,7 @@ html:not([data-window-style='macos']) .friend-panel .icon-btn svg,
 html:not([data-window-style='macos']) .log-head .h-icon-btn svg,
 html:not([data-window-style='macos']) .fm-titlebar .fm-close svg,
 html:not([data-window-style='macos']) .notif-panel .close svg,
-html:not([data-window-style='macos']) .clip-panel .close svg,
-html:not([data-window-style='macos']) .task-panel .close svg,
-html:not([data-window-style='macos']) .upload-panel .close svg {
+html:not([data-window-style='macos']) .clip-panel .close svg {
   width: 1rem !important;
   height: 1rem !important;
 }
@@ -251,9 +243,7 @@ html:not([data-window-style='macos']) .friend-panel .icon-btn {
 html:not([data-window-style='macos']) .log-head .h-icon-btn,
 html:not([data-window-style='macos']) .fm-titlebar .fm-close,
 html:not([data-window-style='macos']) .notif-panel .close,
-html:not([data-window-style='macos']) .clip-panel .close,
-html:not([data-window-style='macos']) .task-panel .close,
-html:not([data-window-style='macos']) .upload-panel .close {
+html:not([data-window-style='macos']) .clip-panel .close {
   margin-right: -0.25rem !important;
 }
 
@@ -279,9 +269,7 @@ html[data-window-style='macos'] .friend-panel .icon-btn,
 html[data-window-style='macos'] .log-head .h-icon-btn,
 html[data-window-style='macos'] .fm-titlebar .fm-close,
 html[data-window-style='macos'] .notif-panel .close,
-html[data-window-style='macos'] .clip-panel .close,
-html[data-window-style='macos'] .task-panel .close,
-html[data-window-style='macos'] .upload-panel .close {
+html[data-window-style='macos'] .clip-panel .close {
   position: relative !important;
   display: flex !important;
   align-items: center !important;
@@ -306,9 +294,7 @@ html[data-window-style='macos'] .friend-panel .icon-btn:hover,
 html[data-window-style='macos'] .log-head .h-icon-btn:hover,
 html[data-window-style='macos'] .fm-titlebar .fm-close:hover,
 html[data-window-style='macos'] .notif-panel .close:hover,
-html[data-window-style='macos'] .clip-panel .close:hover,
-html[data-window-style='macos'] .task-panel .close:hover,
-html[data-window-style='macos'] .upload-panel .close:hover {
+html[data-window-style='macos'] .clip-panel .close:hover {
   background: color-mix(in oklab, var(--h-text) 12%, transparent) !important;
 }
 
@@ -321,9 +307,7 @@ html[data-window-style='macos'] .friend-panel .icon-btn::before,
 html[data-window-style='macos'] .log-head .h-icon-btn::before,
 html[data-window-style='macos'] .fm-titlebar .fm-close::before,
 html[data-window-style='macos'] .notif-panel .close::before,
-html[data-window-style='macos'] .clip-panel .close::before,
-html[data-window-style='macos'] .task-panel .close::before,
-html[data-window-style='macos'] .upload-panel .close::before {
+html[data-window-style='macos'] .clip-panel .close::before {
   content: '' !important;
   position: absolute !important;
   left: 50% !important;
@@ -355,11 +339,7 @@ html[data-window-style='macos'] .fm-titlebar .fm-close:focus-visible::before,
 html[data-window-style='macos'] .notif-panel .close:hover::before,
 html[data-window-style='macos'] .notif-panel .close:focus-visible::before,
 html[data-window-style='macos'] .clip-panel .close:hover::before,
-html[data-window-style='macos'] .clip-panel .close:focus-visible::before,
-html[data-window-style='macos'] .task-panel .close:hover::before,
-html[data-window-style='macos'] .task-panel .close:focus-visible::before,
-html[data-window-style='macos'] .upload-panel .close:hover::before,
-html[data-window-style='macos'] .upload-panel .close:focus-visible::before {
+html[data-window-style='macos'] .clip-panel .close:focus-visible::before {
   filter: brightness(0.95) !important;
 }
 
@@ -372,9 +352,7 @@ html[data-window-style='macos'] .friend-panel .icon-btn:focus-visible::before,
 html[data-window-style='macos'] .log-head .h-icon-btn:focus-visible::before,
 html[data-window-style='macos'] .fm-titlebar .fm-close:focus-visible::before,
 html[data-window-style='macos'] .notif-panel .close:focus-visible::before,
-html[data-window-style='macos'] .clip-panel .close:focus-visible::before,
-html[data-window-style='macos'] .task-panel .close:focus-visible::before,
-html[data-window-style='macos'] .upload-panel .close:focus-visible::before {
+html[data-window-style='macos'] .clip-panel .close:focus-visible::before {
   outline: 2px solid var(--h-primary);
   outline-offset: 2px;
 }
@@ -387,9 +365,7 @@ html[data-window-style='macos'] .friend-panel .icon-btn:active::before,
 html[data-window-style='macos'] .log-head .h-icon-btn:active::before,
 html[data-window-style='macos'] .fm-titlebar .fm-close:active::before,
 html[data-window-style='macos'] .notif-panel .close:active::before,
-html[data-window-style='macos'] .clip-panel .close:active::before,
-html[data-window-style='macos'] .task-panel .close:active::before,
-html[data-window-style='macos'] .upload-panel .close:active::before {
+html[data-window-style='macos'] .clip-panel .close:active::before {
   filter: brightness(0.85) !important;
 }
 
@@ -415,9 +391,7 @@ html[data-window-style='macos'] .friend-panel .icon-btn svg,
 html[data-window-style='macos'] .log-head .h-icon-btn svg,
 html[data-window-style='macos'] .fm-titlebar .fm-close svg,
 html[data-window-style='macos'] .notif-panel .close svg,
-html[data-window-style='macos'] .clip-panel .close svg,
-html[data-window-style='macos'] .task-panel .close svg,
-html[data-window-style='macos'] .upload-panel .close svg {
+html[data-window-style='macos'] .clip-panel .close svg {
   position: relative !important;
   z-index: 1 !important;
   display: block !important;
@@ -444,11 +418,7 @@ html[data-window-style='macos'] .fm-titlebar .fm-close:focus-visible svg,
 html[data-window-style='macos'] .notif-panel .close:hover svg,
 html[data-window-style='macos'] .notif-panel .close:focus-visible svg,
 html[data-window-style='macos'] .clip-panel .close:hover svg,
-html[data-window-style='macos'] .clip-panel .close:focus-visible svg,
-html[data-window-style='macos'] .task-panel .close:hover svg,
-html[data-window-style='macos'] .task-panel .close:focus-visible svg,
-html[data-window-style='macos'] .upload-panel .close:hover svg,
-html[data-window-style='macos'] .upload-panel .close:focus-visible svg {
+html[data-window-style='macos'] .clip-panel .close:focus-visible svg {
   opacity: 1;
 }
 
@@ -545,26 +515,16 @@ html[data-window-style='macos'] .fm-titlebar .fm-close {
   margin: 0 0 0 -0.25rem !important;
 }
 
-/* ---- 任务栏面板（通知 / 剪贴板 / 任务 / 上传）：圆点贴面板左上角 ---- */
-html[data-window-style='macos'] .notif-panel,
-html[data-window-style='macos'] .clip-panel,
-html[data-window-style='macos'] .task-panel,
-html[data-window-style='macos'] .upload-panel {
-  position: relative;
-}
-
-/* 面板标题比弹窗更长，留 2.5rem 让圆点（右缘 26.5px）和标题之间有呼吸感 */
+/* ---- 任务栏面板（通知 / 剪贴板）：圆点贴面板左上角 ---- */
+/* 这类面板本身是 absolute（靠 top/right 定位），不要再改成 relative，
+   否则会掉到所在 layer 的左上角；圆点直接以面板为定位基准即可 */
 html[data-window-style='macos'] .notif-head,
-html[data-window-style='macos'] .clip-head,
-html[data-window-style='macos'] .task-head,
-html[data-window-style='macos'] .upload-head {
+html[data-window-style='macos'] .clip-head {
   padding-left: 2.5rem;
 }
 
 html[data-window-style='macos'] .notif-panel .close,
-html[data-window-style='macos'] .clip-panel .close,
-html[data-window-style='macos'] .task-panel .close,
-html[data-window-style='macos'] .upload-panel .close {
+html[data-window-style='macos'] .clip-panel .close {
   position: absolute !important;
   top: var(--h-mac-dot-inset) !important;
   left: var(--h-mac-dot-inset) !important;
@@ -581,9 +541,7 @@ html[data-window-style='macos'] .upload-panel .close {
   html[data-window-style='macos'] .log-head .h-icon-btn svg,
   html[data-window-style='macos'] .fm-titlebar .fm-close svg,
   html[data-window-style='macos'] .notif-panel .close svg,
-  html[data-window-style='macos'] .clip-panel .close svg,
-  html[data-window-style='macos'] .task-panel .close svg,
-  html[data-window-style='macos'] .upload-panel .close svg {
+  html[data-window-style='macos'] .clip-panel .close svg {
     opacity: 0.5;
   }
 }
