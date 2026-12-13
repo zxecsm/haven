@@ -1,9 +1,13 @@
+import iconHidden from '@/assets/images/icon-hidden.svg';
+import iconNotify from '@/assets/images/icon-notify.svg';
+import iconVisible from '@/assets/images/icon-visible.svg';
+
 export type PageIconType = 'visible' | 'hidden' | 'notify';
 
 const ICONS: Record<PageIconType, string> = {
-  visible: '/assets/images/icon-visible.svg',
-  hidden: '/assets/images/icon-hidden.svg',
-  notify: '/assets/images/icon-notify.svg',
+  visible: iconVisible,
+  hidden: iconHidden,
+  notify: iconNotify,
 };
 
 function pageIconLink(): HTMLLinkElement | null {

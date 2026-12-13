@@ -3,6 +3,10 @@ import { useWindowSize } from '@vueuse/core';
 import { useMessage } from 'naive-ui';
 import { computed } from 'vue';
 
+import windmillPng from '@/assets/images/bgqh.png';
+import dandelionGif from '@/assets/images/dandelion.gif';
+import dandelionPng from '@/assets/images/dandelion.png';
+import grassGif from '@/assets/images/grass.gif';
 import { useAuthStore } from '@/stores/auth';
 import { useWallpaperStore } from '@/stores/wallpaper';
 import RunningCat from './RunningCat.vue';
@@ -43,21 +47,21 @@ async function randomWallpaper(): Promise<void> {
     <img
       v-image-fallback.hide
       class="scenery-dandelion"
-      src="/assets/images/dandelion.png"
+      :src="dandelionPng"
       alt=""
       aria-hidden="true"
     />
     <img
       v-image-fallback.hide
       class="scenery-dandelion-loading"
-      src="/assets/images/dandelion.gif"
+      :src="dandelionGif"
       alt=""
       aria-hidden="true"
     />
     <img
       v-image-fallback.hide
       class="scenery-grass-tuft"
-      src="/assets/images/grass.gif"
+      :src="grassGif"
       alt=""
       aria-hidden="true"
     />
@@ -71,7 +75,7 @@ async function randomWallpaper(): Promise<void> {
       @click="randomWallpaper"
     >
       <i class="windmill-stick" aria-hidden="true" />
-      <img v-image-fallback.hide src="/assets/images/bgqh.png" alt="" />
+      <img v-image-fallback.hide :src="windmillPng" alt="" />
     </button>
   </div>
 </template>
@@ -94,7 +98,7 @@ async function randomWallpaper(): Promise<void> {
   width: 100%;
   height: 1.6rem;
   pointer-events: none;
-  background-image: url('/assets/images/grass.png');
+  background-image: url('../assets/images/grass.png');
   background-size: 16rem 1.6rem;
   opacity: 0.6;
 }

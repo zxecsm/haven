@@ -9,6 +9,10 @@ import IconShieldCheck from '~icons/lucide/shield-check';
 import IconUser from '~icons/lucide/user-round';
 
 import { authApi } from '@/api/auth';
+import leftClosed from '@/assets/images/left_close.png';
+import leftOpen from '@/assets/images/left_open.png';
+import rightClosed from '@/assets/images/right_close.png';
+import rightOpen from '@/assets/images/right_open.png';
 import CodeRain from '@/components/CodeRain.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import { useAuthStore } from '@/stores/auth';
@@ -213,7 +217,7 @@ function switchMode(next: 'login' | 'register'): void {
           v-image-fallback.hide
           class="login-mascot login-mascot--left"
           :class="{ 'is-visible': !passwordFocused }"
-          src="/assets/images/left_open.png"
+          :src="leftOpen"
           alt=""
           draggable="false"
         />
@@ -221,7 +225,7 @@ function switchMode(next: 'login' | 'register'): void {
           v-image-fallback.hide
           class="login-mascot login-mascot--left"
           :class="{ 'is-visible': passwordFocused }"
-          src="/assets/images/left_close.png"
+          :src="leftClosed"
           alt=""
           draggable="false"
         />
@@ -229,7 +233,7 @@ function switchMode(next: 'login' | 'register'): void {
           v-image-fallback.hide
           class="login-mascot login-mascot--right"
           :class="{ 'is-visible': !passwordFocused }"
-          src="/assets/images/right_open.png"
+          :src="rightOpen"
           alt=""
           draggable="false"
         />
@@ -237,7 +241,7 @@ function switchMode(next: 'login' | 'register'): void {
           v-image-fallback.hide
           class="login-mascot login-mascot--right"
           :class="{ 'is-visible': passwordFocused }"
-          src="/assets/images/right_close.png"
+          :src="rightClosed"
           alt=""
           draggable="false"
         />

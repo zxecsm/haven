@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./web/public/assets/images/logo-haven.png" width="220" alt="Haven">
+  <img src="./web/src/assets/images/logo-haven.png" width="220" alt="Haven">
 </p>
 
 <h1 align="center">Haven</h1>

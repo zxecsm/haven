@@ -63,20 +63,22 @@ export function mountWeb(app: Express): void {
     sendIndex(res);
   });
 
+  // Vite 构建产物形如 /assets/index-DiwrgTda.js，文件名带内容哈希，可以永久缓存。
+  // 其它固定文件名的资源（favicon、PWA 图标、manifest）必须每次校验：
+  // 长期缓存 + 不变 URL = 升级后浏览器和 Service Worker 拿到的还是旧图。
+  const HASHED_ASSET = /\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i;
+
   app.use(
     express.static(env.publicDir, {
       index: false,
       etag: true,
-      maxAge: env.isProd ? '7d' : 0,
+      maxAge: 0,
       setHeaders(res, path) {
-        if (
-          path.endsWith('index.html') ||
-          path.endsWith('sw.js') ||
-          path.endsWith('manifest.json') ||
-          path.endsWith('manifest.webmanifest')
-        ) {
-          res.setHeader('Cache-Control', 'no-cache');
+        if (HASHED_ASSET.test(path.replaceAll('\\', '/'))) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          return;
         }
+        res.setHeader('Cache-Control', 'no-cache');
       },
     }),
   );

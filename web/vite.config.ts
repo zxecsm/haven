@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 
 import vue from '@vitejs/plugin-vue';
@@ -25,8 +27,37 @@ function havenStartup(): Plugin {
   };
 }
 
+function havenServiceWorkerVersion(): Plugin {
+  let outDir = '';
+
+  return {
+    name: 'haven-service-worker-version',
+    apply: 'build',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      const swFile = join(outDir, 'sw.js');
+      if (!existsSync(swFile)) return;
+
+      // 用构建产物 index.html 的内容做版本种子，内容和本次构建一一对应
+      const indexFile = join(outDir, 'index.html');
+      const seed = existsSync(indexFile) ? readFileSync(indexFile) : String(Date.now());
+      const version = createHash('sha256').update(seed).digest('hex').slice(0, 12);
+      const source = readFileSync(swFile, 'utf8');
+      writeFileSync(swFile, source.replaceAll('__HAVEN_SW_VERSION__', version));
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
-  plugins: [vue(), UnoCSS(), Icons({ compiler: 'vue3' }), havenStartup()],
+  plugins: [
+    vue(),
+    UnoCSS(),
+    Icons({ compiler: 'vue3' }),
+    havenStartup(),
+    havenServiceWorkerVersion(),
+  ],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
@@ -50,5 +81,8 @@ export default defineConfig(({ mode }) => ({
     sourcemap: mode !== 'production',
     cssMinify: 'esbuild',
     chunkSizeWarningLimit: 1200,
+    // SVG 一律输出成独立文件：作为 favicon 时 data URI 兼容性一般，
+    // 独立文件也才能拿到内容哈希
+    assetsInlineLimit: (filePath) => (filePath.endsWith('.svg') ? false : undefined),
   },
 }));

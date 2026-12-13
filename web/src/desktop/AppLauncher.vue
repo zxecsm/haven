@@ -7,6 +7,7 @@ import { useMessage } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
+import logoPaw from '@/assets/images/logo-paw.png';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import HighlightText from '@/components/HighlightText.vue';
@@ -96,12 +97,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       <section class="launcher-panel" role="dialog" aria-label="应用启动器">
         <header class="launcher-head">
           <div class="launcher-brand">
-            <HavenLogo
-              class="launcher-logo"
-              src="/assets/images/logo-paw.png"
-              aspect="286 / 101"
-              label="Haven"
-            />
+            <HavenLogo class="launcher-logo" :src="logoPaw" aspect="286 / 101" label="Haven" />
             <p class="launcher-user">
               {{ auth.user?.displayName ?? auth.user?.username ?? '朋友' }}
             </p>

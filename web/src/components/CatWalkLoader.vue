@@ -67,8 +67,8 @@ withDefaults(
   width: var(--paw-width);
   aspect-ratio: 121 / 101;
   background-color: var(--cat-paw);
-  -webkit-mask-image: url('/assets/images/icon-visible.svg');
-  mask-image: url('/assets/images/icon-visible.svg');
+  -webkit-mask-image: url('../assets/images/icon-visible.svg');
+  mask-image: url('../assets/images/icon-visible.svg');
   -webkit-mask-position: center;
   mask-position: center;
   -webkit-mask-size: contain;

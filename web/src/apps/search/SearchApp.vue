@@ -8,6 +8,7 @@ import IconSettings2 from '~icons/lucide/settings-2';
 import IconSparkles from '~icons/lucide/sparkles';
 import IconUpload from '~icons/lucide/upload';
 import { NButton, NColorPicker, NForm, NInput, useMessage } from 'naive-ui';
+import logoHaven from '@/assets/images/logo-haven.png';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import SearchInput from '@/components/SearchInput.vue';
@@ -834,12 +835,7 @@ function openManager(): void {
 <template>
   <div class="search-app">
     <div class="hero">
-      <HavenLogo
-        class="hero-logo"
-        src="/assets/images/logo-haven.png"
-        aspect="266 / 139"
-        label="Haven"
-      />
+      <HavenLogo class="hero-logo" :src="logoHaven" aspect="266 / 139" label="Haven" />
 
       <div class="search-box">
         <SearchInput

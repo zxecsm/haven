@@ -63,7 +63,7 @@ onBeforeUnmount(() => {
   width: var(--cat-width);
   height: var(--cat-height);
   pointer-events: none;
-  background-image: url('/assets/images/cat.png');
+  background-image: url('../assets/images/cat.png');
   background-repeat: repeat-x;
   background-size: calc(var(--cat-width) * 5) var(--cat-height);
 }

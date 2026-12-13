@@ -1,4 +1,4 @@
-const CACHE_NAME = 'haven-static-v3';
+const CACHE_NAME = 'haven-static-__HAVEN_SW_VERSION__';
 // 缓存条目上限。构建产物和首页导航会被保留，优先淘汰运行时图片等资源。
 const MAX_CACHE_ENTRIES = 240;
 const TRIM_DELAY = 1500;
@@ -7,7 +7,8 @@ let trimTimer = null;
 
 function isProtectedRequest(request) {
   const url = new URL(request.url);
-  // 首页导航和大屏 / 图标等构建产物不参与淘汰，避免离线时缺资源
+  // 首页导航和带哈希的构建产物不参与淘汰，避免离线时缺资源。
+  // 构建产物每次发版都换名字，缓存名也跟着换，不会无限增长。
   return url.pathname === '/' || url.pathname.startsWith('/assets/');
 }
 
@@ -59,6 +60,19 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
+
+  // 固定文件名的资源不交给 SW：图标 / manifest / favicon 换了之后必须能立即生效，
+  // 由服务端的 Cache-Control: no-cache + ETag 负责校验。构建产物带内容哈希，
+  // 可以放心继续走下面的 cache-first。
+  if (
+    url.pathname.startsWith('/icons/') ||
+    url.pathname === '/favicon.ico' ||
+    url.pathname === '/manifest.json' ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname === '/sw.js'
+  ) {
+    return;
+  }
 
   // Vite 开发服务器模块不能走缓存，否则改完代码刷新还是旧页面
   if (

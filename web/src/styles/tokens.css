@@ -68,7 +68,7 @@
   color-scheme: dark;
 
   --h-bg: #070b14;
-  --h-wallpaper: url('/assets/images/bg.svg') center / cover no-repeat, var(--h-bg);
+  --h-wallpaper: url('../assets/images/bg.svg') center / cover no-repeat, var(--h-bg);
 
   --h-surface: #0a101c;
   --h-surface-2: rgba(148, 163, 184, 0.07);
@@ -116,7 +116,7 @@
   color-scheme: light;
 
   --h-bg: #eef2f8;
-  --h-wallpaper: url('/assets/images/bg.svg') center / cover no-repeat, var(--h-bg);
+  --h-wallpaper: url('../assets/images/bg.svg') center / cover no-repeat, var(--h-bg);
 
   --h-surface: #ffffff;
   --h-surface-2: rgba(15, 23, 42, 0.04);

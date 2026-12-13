@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
+import catFace from '@/assets/images/haven-cat-face.png';
+
 const props = withDefaults(
   defineProps<{
     /** 传入可访问名称时作为图片暴露；留空则按装饰图处理 */
@@ -12,7 +14,7 @@ const props = withDefaults(
   }>(),
   {
     label: '',
-    src: '/assets/images/haven-cat-face.png',
+    src: catFace,
     aspect: '273 / 162',
   },
 );

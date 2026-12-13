@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -62,6 +62,32 @@ describe('前端构建版本', () => {
     expect(secondId).toBeTruthy();
     expect(secondId).not.toBe(firstId);
     expect(second.text).toContain('v2-a-longer-body-to-bust-the-cache');
+  });
+
+  it('带内容哈希的构建产物长缓存，固定文件名资源强制校验', async () => {
+    const { mountWeb } = await import('../src/web/static.js');
+
+    mkdirSync(join(publicDir, 'assets'), { recursive: true });
+    mkdirSync(join(publicDir, 'icons'), { recursive: true });
+    writeFileSync(join(publicDir, 'assets', 'index-DiwrgTda.js'), 'console.log(1)');
+    writeFileSync(join(publicDir, 'icons', 'icon-192.png'), 'png');
+    writeFileSync(join(publicDir, 'favicon.ico'), 'ico');
+    writeFileSync(join(publicDir, 'manifest.json'), '{}');
+    writeFileSync(join(publicDir, 'sw.js'), '// sw');
+
+    const app = express();
+    mountWeb(app);
+
+    const hashed = await request(app).get('/assets/index-DiwrgTda.js');
+    expect(hashed.status).toBe(200);
+    expect(hashed.headers['cache-control']).toContain('immutable');
+    expect(hashed.headers['cache-control']).toContain('max-age=31536000');
+
+    for (const url of ['/icons/icon-192.png', '/favicon.ico', '/manifest.json', '/sw.js']) {
+      const res = await request(app).get(url);
+      expect(res.status, url).toBe(200);
+      expect(res.headers['cache-control'], url).toBe('no-cache');
+    }
   });
 
   it('watchWebBuild 在文件变化时触发回调', async () => {

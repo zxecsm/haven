@@ -27,6 +27,7 @@ import {
 } from '@/apps/notes/tree';
 import SharePlaylistPlayer from '@/apps/shares/SharePlaylistPlayer.vue';
 import PublicNoteTreeItem from '@/apps/shares/PublicNoteTreeItem.vue';
+import logoPaw from '@/assets/images/logo-paw.png';
 import CatEmpty from '@/components/CatEmpty.vue';
 import FolderSelect from '@/components/FolderSelect.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
@@ -590,12 +591,7 @@ onMounted(() => {
     <main class="card" :class="{ wide: noteShare || notebookShare }">
       <header class="brand">
         <RouterLink to="/" class="brand-home" title="返回桌面" aria-label="返回桌面">
-          <HavenLogo
-            class="brand-logo"
-            src="/assets/images/logo-paw.png"
-            aspect="286 / 101"
-            label="Haven"
-          />
+          <HavenLogo class="brand-logo" :src="logoPaw" aspect="286 / 101" label="Haven" />
         </RouterLink>
         <p>通过链接访问的内容</p>
         <div v-if="owner" class="owner">
