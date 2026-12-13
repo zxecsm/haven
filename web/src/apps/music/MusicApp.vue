@@ -349,11 +349,6 @@ const mvRows = computed<MvRow[]>(() => {
   }
   return rows;
 });
-const mvFrameFailed = ref<Record<string, boolean>>({});
-
-function markMvFrameFailed(id: string): void {
-  mvFrameFailed.value = { ...mvFrameFailed.value, [id]: true };
-}
 const playlistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const publicPlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const favoritePlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
@@ -4042,14 +4037,12 @@ function onFileChange(event: Event): void {
                     @click="openVideoWindow(track)"
                   >
                     <div class="mv-cover">
-                      <video
-                        v-if="track.videoUrl && !mvFrameFailed[track.id]"
-                        :src="`${track.videoUrl}#t=0.1`"
-                        :poster="track.coverUrl ? musicCoverThumb(track.coverUrl) : undefined"
-                        preload="metadata"
-                        muted
-                        playsinline
-                        @error="markMvFrameFailed(track.id)"
+                      <img
+                        v-if="track.coverUrl"
+                        :src="musicCoverThumb(track.coverUrl)"
+                        :alt="track.title"
+                        loading="lazy"
+                        decoding="async"
                       />
                       <div v-else class="mv-cover-fallback"><IconFilm /></div>
                       <span class="mv-play"><IconPlay /></span>
@@ -5228,7 +5221,7 @@ function onFileChange(event: Event): void {
   border-radius: 0.5rem;
 }
 
-.mv-cover video {
+.mv-cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
