@@ -7,6 +7,7 @@ import IconPlay from '~icons/lucide/play';
 import IconSkipForward from '~icons/lucide/skip-forward';
 import { computed } from 'vue';
 
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import type { MusicTrack } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { musicCoverThumb } from '@/utils/musicCover';
@@ -78,17 +79,12 @@ const toggleTitle = computed(() => {
     </div>
 
     <div class="bar-info">
-      <span class="bar-title">{{ track?.title ?? '音乐' }}</span>
-      <span class="bar-sub">{{ subtitle }}</span>
+      <MarqueeText class="bar-title" mode="always" :speed="30" :text="track?.title ?? '音乐'" />
+      <MarqueeText class="bar-sub" mode="always" :speed="30" :text="subtitle" />
     </div>
 
     <div class="bar-actions">
-      <button
-        class="bar-btn"
-        :disabled="!track"
-        :title="toggleTitle"
-        @click.stop="emit('toggle')"
-      >
+      <button class="bar-btn" :disabled="!track" :title="toggleTitle" @click.stop="emit('toggle')">
         <IconLoaderCircle v-if="buffering && isActiveDevice" class="spin" />
         <IconPause v-else-if="playing" />
         <IconPlay v-else />

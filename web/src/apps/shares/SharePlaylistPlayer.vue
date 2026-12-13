@@ -18,6 +18,7 @@ import PlayerRate from '@/apps/music/components/PlayerRate.vue';
 import PlayerVolume from '@/apps/music/components/PlayerVolume.vue';
 import LyricsView from '@/apps/music/components/LyricsView.vue';
 import VirtualList from '@/components/VirtualList.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { useSettingsStore } from '@/stores/settings';
 import type { PublicPlaylistShare } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
@@ -348,8 +349,14 @@ onBeforeUnmount(() => {
 
       <div class="now-info">
         <span class="now-kicker">正在播放</span>
-        <h3 class="now-title">{{ currentTrack.title }}</h3>
-        <p class="now-sub">{{ currentSubtitle }}</p>
+        <MarqueeText
+          as="h3"
+          class="now-title"
+          mode="always"
+          :speed="30"
+          :text="currentTrack.title"
+        />
+        <MarqueeText as="p" class="now-sub" mode="always" :speed="30" :text="currentSubtitle" />
 
         <PlayerProgress :current-time="currentTime" :duration="duration" @seek="seek" />
 

@@ -7,6 +7,7 @@ import { ref } from 'vue';
 
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -89,6 +90,29 @@ function submit(): void {
         <ToolButton title="新建" @click="message.info('新建')"><IconPlus /></ToolButton>
         <ToolButton title="刷新" active @click="message.info('刷新')"><IconRefreshCw /></ToolButton>
         <ToolButton title="删除" danger @click="message.info('删除')"><IconTrash2 /></ToolButton>
+      </div>
+    </NCard>
+
+    <NCard title="滚动文本" :bordered="false" class="ui-card">
+      <p class="ui-note">
+        文本超出容器时不再显示省略号：<code>mode="always"</code> 常驻缓慢滚动（悬停暂停），
+        <code>mode="hover"</code> 悬停时才滚动。
+      </p>
+      <div class="ui-marquee-demo">
+        <div class="ui-marquee-line">
+          <MarqueeText
+            mode="always"
+            :speed="30"
+            text="这是一段很长很长的歌曲名称，用来演示常驻滚动，鼠标移上来会暂停"
+          />
+        </div>
+        <div class="ui-marquee-line">
+          <MarqueeText
+            mode="hover"
+            :speed="30"
+            text="这是一段很长很长的窗口标题，用来演示悬停滚动，鼠标移开就停下"
+          />
+        </div>
       </div>
     </NCard>
 
@@ -185,5 +209,20 @@ function submit(): void {
 
 .ui-pager {
   margin-top: 0.75rem;
+}
+
+.ui-marquee-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.ui-marquee-line {
+  width: 18rem;
+  max-width: 100%;
+  padding: 0.375rem 0.5rem;
+  font-size: 0.8125rem;
+  background: var(--h-surface-2);
+  border-radius: 0.375rem;
 }
 </style>

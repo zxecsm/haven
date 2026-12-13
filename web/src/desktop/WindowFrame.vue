@@ -10,6 +10,7 @@ import IconSquare from '~icons/lucide/square';
 import IconX from '~icons/lucide/x';
 
 import CatWalkLoader from '@/components/CatWalkLoader.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import { useSettingsStore } from '@/stores/settings';
 import {
@@ -365,7 +366,7 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
         </div>
 
         <component :is="definition.icon" class="title-icon" />
-        <span class="title">{{ win.title }}</span>
+        <MarqueeText class="title" mode="hover" :speed="40" :text="win.title" />
         <div class="actions" data-no-drag>
           <button
             class="win-action"

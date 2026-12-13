@@ -20,6 +20,7 @@ import { NDropdown, type DropdownOption } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import type { MusicDevice, MusicTrack } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import LyricsView from './LyricsView.vue';
@@ -180,10 +181,14 @@ function coverStyle(): Record<string, string> {
           </div>
 
           <div class="track-meta">
-            <h2 class="track-name">{{ track.title }}</h2>
-            <p class="track-sub">
-              {{ [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手' }}
-            </p>
+            <MarqueeText as="h2" class="track-name" mode="always" :speed="30" :text="track.title" />
+            <MarqueeText
+              as="p"
+              class="track-sub"
+              mode="always"
+              :speed="30"
+              :text="[track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手'"
+            />
           </div>
 
           <div class="track-tools">

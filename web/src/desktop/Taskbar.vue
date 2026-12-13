@@ -8,6 +8,7 @@ import IconClipboard from '~icons/lucide/clipboard';
 import IconEllipsis from '~icons/lucide/ellipsis';
 
 import AppearanceControl from '@/components/AppearanceControl.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useClipboardStore } from '@/stores/clipboard';
 import { useLauncherStore } from '@/stores/launcher';
@@ -430,7 +431,7 @@ function onTaskClick(id: string): void {
           @dragend="clearDrag"
         >
           <component :is="win.icon" />
-          <span class="label">{{ win.title }}</span>
+          <MarqueeText class="label" mode="hover" :speed="40" :text="win.title" />
         </button>
       </div>
     </div>

@@ -49,6 +49,7 @@ import {
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import TopProgress from '@/components/TopProgress.vue';
@@ -2795,7 +2796,7 @@ onBeforeUnmount(() => {
             <template #icon><IconUsers /></template>
           </NButton>
           <div class="head-main">
-            <span class="head-name">{{ peer.displayName }}</span>
+            <MarqueeText class="head-name" mode="hover" :speed="30" :text="peer.displayName" />
             <span class="head-status">
               {{ peer.self ? (selfStealth ? '隐身' : '在线') : peer.online ? '在线' : '离线'
               }}<template v-if="peer.muted && !peer.self"> · 勿扰</template>

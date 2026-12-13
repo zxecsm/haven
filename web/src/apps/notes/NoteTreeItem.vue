@@ -9,6 +9,7 @@ import { NDropdown, type DropdownOption } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import type { TreeNode } from './tree';
 
 defineOptions({ name: 'NoteTreeItem' });
@@ -243,7 +244,7 @@ function onFolderMore(key: string | number): void {
         @keydown="onRenameKeydown"
         @blur="emit('commit-rename', node.id)"
       />
-      <span v-else class="node-title">{{ title }}</span>
+      <MarqueeText v-else class="node-title" mode="hover" :speed="30" :text="title" />
 
       <span class="actions">
         <button class="action" title="新建子笔记" @click.stop="createChild">
