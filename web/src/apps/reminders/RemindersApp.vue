@@ -1030,7 +1030,9 @@ onBeforeUnmount(() => {
     </SelectionBar>
 
     <div class="content">
-      <TopProgress :active="activeList.loading && activeList.items.length > 0" />
+      <TopProgress
+        :active="(activeList.loading || activeList.loadingMore) && activeList.items.length > 0"
+      />
       <ListSkeleton
         v-if="activeList.loading && !activeList.items.length"
         variant="list"

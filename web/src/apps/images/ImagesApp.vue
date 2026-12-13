@@ -629,7 +629,7 @@ function sizeText(item: HostedImage): string {
 
 <template>
   <div ref="root" class="images-app" :class="{ compact }">
-    <TopProgress :active="refreshing" />
+    <TopProgress :active="refreshing || loadingMore" />
     <header class="topbar">
       <span class="count">{{ total }} 张</span>
 

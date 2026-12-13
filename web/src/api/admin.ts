@@ -1,4 +1,4 @@
-import { del, get, post, patch, put, rawClient } from './http';
+import { del, get, post, patch, put, rawClient, type TrackOptions } from './http';
 import type {
   AdminConfig,
   AdminLogResult,
@@ -100,14 +100,18 @@ export const adminApi = {
     return post('/admin/users/batch', { action, ids });
   },
 
-  logs(query: AdminLogQuery = {}): Promise<AdminLogResult> {
-    return get<AdminLogResult>('/admin/logs', {
-      after: query.after,
-      before: query.before,
-      levels: query.levels?.join(','),
-      q: query.q,
-      limit: query.limit ?? 100,
-    });
+  logs(query: AdminLogQuery = {}, options?: TrackOptions): Promise<AdminLogResult> {
+    return get<AdminLogResult>(
+      '/admin/logs',
+      {
+        after: query.after,
+        before: query.before,
+        levels: query.levels?.join(','),
+        q: query.q,
+        limit: query.limit ?? 100,
+      },
+      options,
+    );
   },
 
   logStats(): Promise<AdminLogStats> {

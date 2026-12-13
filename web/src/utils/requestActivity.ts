@@ -3,18 +3,23 @@ import { reactive } from 'vue';
 /**
  * 窗口级请求活动指示。
  *
- * 每个窗口顶部的进度条只反映「这个窗口里刚操作过」的写请求：
+ * 每个窗口顶部的进度条只反映「这个窗口里刚操作过」的请求：
  * - 点击、按键之后 500ms 内发出的写请求，才算这次操作引起的；
+ * - 搜索、筛选、刷新列表等读请求使用稍长的 800ms 窗口，覆盖输入防抖；
  * - 请求归属于操作发生的窗口；弹窗 / 下拉菜单被 Teleport 到 body 时，
  *   回退到当前聚焦窗口；
- * - 输入停顿后的草稿自动保存、实时事件触发的后台写入不会点亮进度条；
- * - GET 请求不统计，列表加载继续用骨架屏 / 局部 TopProgress。
+ * - 输入停顿后的草稿自动保存、实时事件触发的后台写入和轮询读取
+ *   需要传 `{ silent: true }`，不会点亮进度条。
  */
 
 const SHOW_DELAY = 140;
 const MIN_VISIBLE = 420;
-/** 用户操作后多久内发出的请求算作「这次操作引起的」 */
-const INTERACTION_WINDOW = 500;
+/** 用户操作后多久内发出的写请求算作「这次操作引起的」 */
+const WRITE_INTERACTION_WINDOW = 500;
+/** 读请求要覆盖搜索防抖，窗口放宽一些 */
+const READ_INTERACTION_WINDOW = 800;
+
+export type RequestKind = 'read' | 'write';
 
 interface WindowActivity {
   pending: number;
@@ -57,13 +62,15 @@ export function installRequestActivityTracking(): void {
   };
 
   // pointerup / click 覆盖「按住鼠标一会儿再松开」的情况；
-  // keydown 覆盖 Enter 提交、Ctrl+S 等键盘操作；
+  // keydown / input 覆盖 Enter 提交、Ctrl+S、输入法上屏等键盘操作；
   // change / drop 覆盖选完文件、拖放排序后才发请求的操作。
   for (const eventName of [
     'pointerdown',
     'pointerup',
     'click',
     'keydown',
+    'input',
+    'compositionend',
     'change',
     'drop',
   ] as const) {
@@ -71,8 +78,9 @@ export function installRequestActivityTracking(): void {
   }
 }
 
-function hasRecentInteraction(): boolean {
-  return performance.now() - lastInteractionAt <= INTERACTION_WINDOW;
+function isRecentInteraction(kind: RequestKind): boolean {
+  const windowMs = kind === 'read' ? READ_INTERACTION_WINDOW : WRITE_INTERACTION_WINDOW;
+  return performance.now() - lastInteractionAt <= windowMs;
 }
 
 function stateFor(windowId: string): WindowActivity {
@@ -139,13 +147,14 @@ function scheduleHide(windowId: string, state: WindowActivity): void {
 }
 
 /**
- * 把一个写请求登记到它所属的窗口，返回结束时必须调用的函数。
+ * 把一个请求登记到它所属的窗口，返回结束时必须调用的函数。
  *
  * 如果当前没有近期用户操作，或者请求不属于任何窗口（登录 / 分享等独立页面），
- * 会直接返回空函数，不做任何 UI 更新。
+ * 会直接返回空函数，不做任何 UI 更新。轮询等后台请求应传 `silent`，
+ * 不进入这里。
  */
-export function beginRequest(): () => void {
-  if (!hasRecentInteraction()) return () => undefined;
+export function beginRequest(kind: RequestKind = 'write'): () => void {
+  if (!isRecentInteraction(kind)) return () => undefined;
 
   const windowId = lastInteractionWindowId || currentWindowId;
   if (!windowId) return () => undefined;

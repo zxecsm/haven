@@ -181,6 +181,8 @@ const propertyTrack = ref<MusicTrack | null>(null);
 const coverPreviewOpen = ref(false);
 const coverPreviewImages = ref<ViewerImage[]>([]);
 const loading = ref(false);
+/** 搜索 / 排序 / 切换视图时单独刷新列表的加载态 */
+const filterLoading = ref(false);
 const uploadBusy = ref(false);
 /** 行内收藏 / 歌单操作按 id 记录进行中状态 */
 const trackPending = usePendingSet<string>();
@@ -215,6 +217,7 @@ const remotePlaying = ref(false);
 const remoteAnchor = ref({ position: 0, at: 0, playing: false });
 const pendingSeek = ref<number | null>(null);
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
+let filterLoadSeq = 0;
 let syncTimer: ReturnType<typeof setInterval> | null = null;
 let deviceUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteSeekTimer: ReturnType<typeof setTimeout> | null = null;
@@ -438,7 +441,12 @@ const batchMoreOptions = computed<DropdownOption[]>(() => {
 });
 const listRefreshing = computed(
   () =>
-    loading.value &&
+    (loading.value ||
+      filterLoading.value ||
+      libraryLoadingMore.value ||
+      playlistLoadingMore.value ||
+      publicPlaylistLoadingMore.value ||
+      favoritePlaylistLoadingMore.value) &&
     (visibleTracks.value.length > 0 ||
       publicPlaylists.value.length > 0 ||
       favoritePlaylists.value.length > 0),
@@ -709,32 +717,34 @@ function toggleSelectAllTracks(): void {
   }
 }
 
-watch([() => view.value, () => favoritesTab.value, sortKey, search, libraryTab], () => {
+watch([() => view.value, () => favoritesTab.value, sortKey, search, libraryTab], async () => {
   clearTrackSelection();
   resetTrackScroll();
 
-  if (serverManagedView.value) {
-    libraryNextCursor.value = null;
-    void loadServerTracks({ reset: true }).catch((error) =>
-      message.error((error as Error).message),
-    );
-  } else if (view.value === 'public') {
-    publicPlaylistNextCursor.value = null;
-    void loadPublicPlaylists({ reset: true }).catch((error) =>
-      message.error((error as Error).message),
-    );
-  } else if (view.value === 'favorites' && favoritesTab.value === 'playlists') {
-    favoritePlaylistNextCursor.value = null;
-    void loadFavoritePlaylists({ reset: true }).catch((error) =>
-      message.error((error as Error).message),
-    );
-  } else if (
-    view.value === 'favorites' &&
-    favoritesTab.value === 'tracks' &&
-    (!favoritesLoaded.value || (favoriteTracks.value.length === 0 && favoriteTotal.value > 0))
-  ) {
-    // 在歌单里收藏过歌曲后，已加载过的收藏缓存可能仍是空的；进入收藏页时兜底拉取一次
-    void loadFavorites().catch((error) => message.error((error as Error).message));
+  const seq = ++filterLoadSeq;
+  filterLoading.value = true;
+  try {
+    if (serverManagedView.value) {
+      libraryNextCursor.value = null;
+      await loadServerTracks({ reset: true });
+    } else if (view.value === 'public') {
+      publicPlaylistNextCursor.value = null;
+      await loadPublicPlaylists({ reset: true });
+    } else if (view.value === 'favorites' && favoritesTab.value === 'playlists') {
+      favoritePlaylistNextCursor.value = null;
+      await loadFavoritePlaylists({ reset: true });
+    } else if (
+      view.value === 'favorites' &&
+      favoritesTab.value === 'tracks' &&
+      (!favoritesLoaded.value || (favoriteTracks.value.length === 0 && favoriteTotal.value > 0))
+    ) {
+      // 在歌单里收藏过歌曲后，已加载过的收藏缓存可能仍是空的；进入收藏页时兜底拉取一次
+      await loadFavorites();
+    }
+  } catch (error) {
+    if (seq === filterLoadSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === filterLoadSeq) filterLoading.value = false;
   }
 });
 
@@ -3615,7 +3625,7 @@ function onFileChange(event: Event): void {
           <SearchInput
             v-model="searchText"
             :placeholder="searchPlaceholder"
-            :busy="loading"
+            :busy="loading || filterLoading"
             @search="submitSearch"
           />
         </div>
@@ -3677,7 +3687,7 @@ function onFileChange(event: Event): void {
           </div>
 
           <ListSkeleton
-            v-if="loading && visiblePublicPlaylists.length === 0"
+            v-if="(loading || filterLoading) && visiblePublicPlaylists.length === 0"
             variant="list"
             :count="6"
           />
@@ -3757,7 +3767,7 @@ function onFileChange(event: Event): void {
           </div>
 
           <ListSkeleton
-            v-if="loading && favoritePlaylists.length === 0"
+            v-if="(loading || filterLoading) && favoritePlaylists.length === 0"
             variant="list"
             :count="6"
           />
@@ -3956,7 +3966,11 @@ function onFileChange(event: Event): void {
             </NDropdown>
           </SelectionBar>
 
-          <ListSkeleton v-if="loading && visibleTracks.length === 0" variant="list" :count="8" />
+          <ListSkeleton
+            v-if="(loading || filterLoading) && visibleTracks.length === 0"
+            variant="list"
+            :count="8"
+          />
           <CatEmpty
             v-else-if="visibleTracks.length === 0"
             :text="
@@ -4042,8 +4056,12 @@ function onFileChange(event: Event): void {
                         <HighlightText :text="track.title" :query="search" />
                       </span>
                       <span class="mv-sub">
-                        {{ track.artist || '未知歌手'
-                        }}{{ track.ownerName ? ` · ${track.ownerName}` : '' }}
+                        <HighlightText
+                          :text="track.artist || '未知歌手'"
+                          :query="search"
+                        /><template v-if="track.ownerName">
+                          · <HighlightText :text="track.ownerName" :query="search"
+                        /></template>
                       </span>
                     </div>
                   </article>

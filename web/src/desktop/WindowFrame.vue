@@ -30,7 +30,7 @@ const settings = useSettingsStore();
 const definition = computed(() => appRegistry[props.win.app]);
 const active = computed(() => store.topId === props.win.id);
 const isMac = computed(() => settings.windowStyle === 'macos');
-/** 当前窗口是否正在处理写请求（进度条只显示在这个窗口内） */
+/** 当前窗口是否有用户触发的请求（进度条只显示在这个窗口内） */
 const requesting = computed(() => windowRequestActive(props.win.id));
 
 /** 重载窗口内容，保留窗口本身的位置、尺寸和 props */
@@ -417,9 +417,9 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
         </div>
       </header>
 
-      <!-- 这个窗口里发起的写请求进度：只占当前窗口顶部，不污染整个桌面 -->
+      <!-- 这个窗口里发起的请求进度：只占当前窗口顶部，不污染整个桌面 -->
       <div class="window-progress">
-        <TopProgress :active="requesting" label="正在处理请求" />
+        <TopProgress :active="requesting" label="正在加载数据" />
       </div>
 
       <div class="content" :aria-busy="requesting">

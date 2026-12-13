@@ -43,6 +43,7 @@ const recentBookmarks = ref<BookmarkHistoryEntry[]>([]);
 const query = ref('');
 const searchInput = ref<{ focus: () => void; select: () => void }>();
 const bookmarkMatches = ref<Bookmark[]>([]);
+const bookmarkSearching = ref(false);
 const resultMode = ref<ResultMode>('split');
 const engineMenuOpen = ref(false);
 const engineSelectRef = ref<HTMLElement>();
@@ -236,6 +237,8 @@ watch(query, () => {
   const needle = query.value.trim();
   if (searchTimer) clearTimeout(searchTimer);
   if (!needle) {
+    searchSeq += 1;
+    bookmarkSearching.value = false;
     bookmarkMatches.value = [];
     return;
   }
@@ -243,11 +246,14 @@ watch(query, () => {
   searchTimer = setTimeout(async () => {
     searchTimer = null;
     const seq = ++searchSeq;
+    bookmarkSearching.value = true;
     try {
       const result = await bookmarksApi.search(needle);
       if (seq === searchSeq) bookmarkMatches.value = result.slice(0, HISTORY_SHOW);
     } catch {
       if (seq === searchSeq) bookmarkMatches.value = [];
+    } finally {
+      if (seq === searchSeq) bookmarkSearching.value = false;
     }
   }, 250);
 });
@@ -842,6 +848,7 @@ function openManager(): void {
           class="hero-search"
           size="large"
           placeholder="输入关键词，回车搜索…"
+          :busy="bookmarkSearching"
           @search="submit()"
         >
           <template #prefix>
@@ -922,6 +929,7 @@ function openManager(): void {
           <section v-if="resultMode !== 'history'" class="result-col">
             <h2>
               <IconBookmark /> 书签匹配 <span>{{ bookmarkMatches.length }}</span>
+              <span v-if="bookmarkSearching" class="searching-hint">搜索中…</span>
             </h2>
             <div class="col-scroll">
               <button
@@ -942,7 +950,7 @@ function openManager(): void {
                 <IconArrowUpRight class="row-external" />
               </button>
               <CatEmpty
-                v-if="bookmarkMatches.length === 0"
+                v-if="bookmarkMatches.length === 0 && !bookmarkSearching"
                 size="xs"
                 text="没有匹配的书签"
                 hint="换个关键词，猫再翻翻书签"
@@ -997,7 +1005,7 @@ function openManager(): void {
         </div>
 
         <CatEmpty
-          v-if="!hasResults"
+          v-if="!hasResults && !bookmarkSearching"
           size="sm"
           :text="`没有匹配的书签或历史，按回车用 ${currentEngine?.name ?? '搜索引擎'} 搜索「${query}」`"
           hint="换个关键词，或换一个搜索引擎"
@@ -1402,6 +1410,14 @@ h1 {
 .result-col h2 span {
   color: var(--h-text-dim);
   opacity: 0.7;
+}
+
+.result-col h2 .searching-hint {
+  margin-left: auto;
+  font-weight: 500;
+  color: var(--h-primary);
+  letter-spacing: 0;
+  opacity: 1;
 }
 
 .col-scroll {

@@ -148,7 +148,7 @@ defineExpose({ focus, blur, select, inputEl: input });
 </script>
 
 <template>
-  <div class="h-search" :class="[`h-search--${size}`, `h-search--${variant}`]">
+  <div class="h-search" :class="[`h-search--${size}`, `h-search--${variant}`]" :aria-busy="busy">
     <div class="h-search__shell">
       <span v-if="$slots.prefix" class="h-search__prefix">
         <slot name="prefix" />
@@ -179,6 +179,8 @@ defineExpose({ focus, blur, select, inputEl: input });
       <span v-if="$slots.suffix" class="h-search__suffix">
         <slot name="suffix" />
       </span>
+
+      <span v-if="busy && !showSubmit" class="h-search__spinner" aria-hidden="true" />
 
       <button
         v-if="clearable && modelValue && !disabled && !readonly"
@@ -211,6 +213,10 @@ defineExpose({ focus, blur, select, inputEl: input });
           <IconSearch />
         </template>
       </NButton>
+
+      <span v-if="busy" class="h-search__progress" aria-hidden="true">
+        <span class="h-search__progress-bar" />
+      </span>
     </div>
 
     <span v-if="$slots.actions" class="h-search__actions">
@@ -255,6 +261,7 @@ defineExpose({ focus, blur, select, inputEl: input });
 }
 
 .h-search__shell {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   gap: 0.375rem;
@@ -312,6 +319,66 @@ defineExpose({ focus, blur, select, inputEl: input });
   flex-shrink: 0;
   gap: 0.25rem;
   align-items: center;
+}
+
+.h-search__spinner {
+  flex-shrink: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 1.5px solid color-mix(in oklab, var(--h-primary) 26%, transparent);
+  border-top-color: var(--h-primary);
+  border-radius: 50%;
+  animation: h-search-spin 0.7s linear infinite;
+}
+
+/* 搜索框底部的不确定进度条：请求期间始终可见 */
+.h-search__progress {
+  position: absolute;
+  right: 0.25rem;
+  bottom: 1px;
+  left: 0.25rem;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: 999rem;
+}
+
+.h-search__progress-bar {
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--h-primary);
+  border-radius: 999rem;
+  will-change: transform;
+  animation: h-search-progress 1s ease-in-out infinite;
+}
+
+@keyframes h-search-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes h-search-progress {
+  0% {
+    transform: translateX(-120%);
+  }
+
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .h-search__spinner {
+    animation-duration: 1.6s;
+  }
+
+  .h-search__progress-bar {
+    width: 100%;
+    animation: none;
+    opacity: 0.7;
+  }
 }
 
 .h-search__clear {

@@ -160,19 +160,23 @@ async function toggle(item: Item): Promise<void> {
 
 ### 2. 窗口级：每个窗口自己的顶部进度条
 
-`utils/requestActivity.ts` 会统计「在某个窗口里刚操作过」的写请求（POST / PUT / PATCH / DELETE）。
-点击或按键后 500ms 内发出的写请求，会显示在**操作所属窗口**的标题栏下方；超过 140ms 才出现，
-并至少显示 420ms，避免快请求闪烁。进度条由 `WindowFrame.vue` 统一渲染，不会跨窗口串台。
+`utils/requestActivity.ts` 会统计「在某个窗口里刚操作过」的请求：
+
+- 点击 / 按键后 500ms 内的写请求（POST / PUT / PATCH / DELETE）；
+- 点击 / 按键后 800ms 内的读请求（GET / HEAD），覆盖搜索输入防抖。
+
+匹配到的请求会显示在**操作所属窗口**的标题栏下方；超过 140ms 才出现，并至少显示 420ms，
+避免快请求闪烁。进度条由 `WindowFrame.vue` 统一渲染，不会跨窗口串台。
 
 - 弹窗 / 下拉菜单会被 Teleport 到 body，拿不到窗口 DOM 祖先时回退到当前聚焦窗口。
-- 输入停顿后的草稿自动保存、实时事件触发的后台写入不会触发。
+- 输入停顿后的草稿自动保存、实时事件触发的后台刷新、定时轮询不会触发。
 - 独立页面（登录、分享等）没有窗口，不显示窗口进度条，依赖按钮自身的 loading / disabled。
+- 列表首屏继续用 `ListSkeleton`；搜索框必须传 `:busy`，组件会在输入框底部显示自己的进度条和转圈。
 
-因此，新增写接口时不需要手动接进度条，只要保证按钮自身有 loading / disabled 即可。
-列表 GET 刷新仍使用局部 `TopProgress`、`ListSkeleton` 或刷新按钮的 `:loading`。
-
-后台类写入（草稿自动保存、已读回执、播放进度、历史记录等）在 API 层传
-`{ silent: true }`，例如 `post('/chat/read', body, { silent: true })`，避免窗口进度条随输入或播放闪动。
+因此，新增写接口或用户主动触发的读接口时不需要手动接进度条，只要保证按钮 / 搜索框有 loading 状态。
+后台类请求（草稿自动保存、已读回执、播放进度、历史记录、任务与日志轮询等）在 API 层传
+`{ silent: true }`，例如 `post('/chat/read', body, { silent: true })` 或
+`get('/tasks/1', undefined, { silent: true })`，避免窗口进度条随后台同步闪动。
 
 ### 3. 确认弹窗
 

@@ -68,6 +68,8 @@ const selected = useStorage<string>('haven:bmk:selected', 'all');
 const query = ref('');
 const searchText = ref('');
 const loading = ref(false);
+/** 搜索 / 筛选等只刷新列表时单独的加载态，避免整页 loading 挡住侧栏 */
+const listLoading = ref(false);
 
 const root = ref<HTMLElement>();
 const { width } = useElementSize(root);
@@ -277,8 +279,9 @@ const shareGroup = computed(() =>
 const shareOpen = ref(false);
 
 const selectedCount = computed(() => selectedIds.value.size);
-const initialLoading = computed(() => loading.value && items.value.length === 0);
-const refreshing = computed(() => loading.value && items.value.length > 0);
+const listBusy = computed(() => loading.value || listLoading.value);
+const initialLoading = computed(() => listBusy.value && items.value.length === 0);
+const refreshing = computed(() => listBusy.value && items.value.length > 0);
 const allPageSelected = computed(
   () =>
     items.value.length > 0 && items.value.every((bookmark) => selectedIds.value.has(bookmark.id)),
@@ -326,6 +329,8 @@ async function loadTree(): Promise<void> {
 }
 
 let listSeq = 0;
+/** 非静默列表请求计数：静默刷新穿插进来时也能正确收起进度条 */
+let listLoadingCount = 0;
 let loadedOnce = false;
 
 function requestListPage(
@@ -597,10 +602,16 @@ function applyGroupOrder(ids: string[], parentId: string | null): void {
  * - reset：从第一页重新开始（切换分组 / 搜索）。
  * - 普通刷新：保持当前已经滚动加载出来的页数，删除 / 编辑后不会只剩第一页。
  */
-async function loadList(options: { reset?: boolean } = {}): Promise<void> {
+async function loadList(options: { reset?: boolean; silent?: boolean } = {}): Promise<void> {
   const seq = ++listSeq;
   const reset = options.reset ?? false;
+  const silent = options.silent ?? false;
   const depth = reset ? PAGE_SIZE : Math.max(PAGE_SIZE, items.value.length);
+
+  if (!silent) {
+    listLoadingCount += 1;
+    listLoading.value = true;
+  }
 
   try {
     const merged: Bookmark[] = [];
@@ -645,6 +656,11 @@ async function loadList(options: { reset?: boolean } = {}): Promise<void> {
     items.value = [];
     total.value = 0;
     nextCursor.value = null;
+  } finally {
+    if (!silent) {
+      listLoadingCount = Math.max(0, listLoadingCount - 1);
+      if (listLoadingCount === 0) listLoading.value = false;
+    }
   }
 }
 
@@ -696,7 +712,7 @@ async function load(options: { silent?: boolean; resetList?: boolean } = {}): Pr
   if (!silent) loading.value = true;
   try {
     await loadTree();
-    await loadList({ reset: resetList });
+    await loadList({ reset: resetList, silent });
     loadedOnce = true;
   } catch (error) {
     message.error((error as Error).message);
@@ -1679,7 +1695,7 @@ async function exportBookmarksFile(): Promise<void> {
           <SearchInput
             v-model="searchText"
             placeholder="搜索标题、网址、标签…"
-            :busy="loading"
+            :busy="listBusy"
             @search="submitSearch"
           />
         </div>

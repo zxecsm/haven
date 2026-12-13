@@ -48,7 +48,7 @@ export const useTaskStore = defineStore('tasks', () => {
       await Promise.all(
         active.map(async (task) => {
           try {
-            const detail = await tasksApi.get(task.id);
+            const detail = await tasksApi.get(task.id, { silent: true });
             upsert(detail);
             if (detail.hasResult) details.value[detail.id] = detail;
           } catch (error) {

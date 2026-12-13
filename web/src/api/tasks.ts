@@ -1,4 +1,4 @@
-import { del, get, post, rawClient } from './http';
+import { del, get, post, rawClient, type TrackOptions } from './http';
 import type { TaskDetail, TaskView } from '@/types/api';
 
 export interface TaskListResult {
@@ -9,12 +9,12 @@ export interface TaskListResult {
 export type ThumbnailScope = 'image-host' | 'chat' | 'music' | 'wallpapers' | 'avatars' | 'files';
 
 export const tasksApi = {
-  list(): Promise<TaskListResult> {
-    return get<TaskListResult>('/tasks');
+  list(options?: TrackOptions): Promise<TaskListResult> {
+    return get<TaskListResult>('/tasks', undefined, options);
   },
 
-  get(id: string): Promise<TaskDetail> {
-    return get<TaskDetail>(`/tasks/${id}`);
+  get(id: string, options?: TrackOptions): Promise<TaskDetail> {
+    return get<TaskDetail>(`/tasks/${id}`, undefined, options);
   },
 
   cancel(id: string): Promise<TaskView> {

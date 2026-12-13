@@ -1,7 +1,7 @@
 import { ofetch, type FetchOptions, type ResponseType } from 'ofetch';
 
 import type { ProblemDetails } from '@/types/api';
-import { beginRequest } from '@/utils/requestActivity';
+import { beginRequest, type RequestKind } from '@/utils/requestActivity';
 
 /**
  * 统一错误类型。
@@ -37,19 +37,23 @@ const client = ofetch.create({
 type Query = Record<string, string | number | boolean | undefined | null>;
 
 export interface TrackOptions {
-  /** 后台写入（草稿自动保存、已读回执、播放进度等）不点亮窗口进度条 */
+  /** 后台写入 / 轮询读取不点亮窗口进度条 */
   silent?: boolean;
 }
 
 /**
- * 写请求统一登记到全局活动指示器。
+ * 请求统一登记到全局活动指示器。
  *
  * 只在用户刚操作过（点击 / 按键）时显示顶部进度条，后台自动保存和轮询不会闪。
  */
-function trackedRequest<T>(request: () => Promise<T>, options: TrackOptions = {}): Promise<T> {
+function trackedRequest<T>(
+  request: () => Promise<T>,
+  options: TrackOptions = {},
+  kind: RequestKind = 'write',
+): Promise<T> {
   if (options.silent) return request();
 
-  const finish = beginRequest();
+  const finish = beginRequest(kind);
   let task: Promise<T>;
 
   try {
@@ -62,9 +66,14 @@ function trackedRequest<T>(request: () => Promise<T>, options: TrackOptions = {}
   return task.finally(finish);
 }
 
-/** GET：成功响应就是业务数据本身，没有信封 */
-export function get<T>(path: string, query?: Query): Promise<T> {
-  return client<T>(path, { method: 'GET', query });
+/**
+ * GET：成功响应就是业务数据本身，没有信封。
+ *
+ * 搜索、筛选、刷新列表等由用户操作触发的读取会点亮窗口进度条；
+ * 轮询和后台同步传 `{ silent: true }`。
+ */
+export function get<T>(path: string, query?: Query, options?: TrackOptions): Promise<T> {
+  return trackedRequest(() => client<T>(path, { method: 'GET', query }), options, 'read');
 }
 
 export function post<T>(
@@ -109,6 +118,6 @@ export function rawClient<T, R extends ResponseType = 'json'>(
   track: TrackOptions = {},
 ): Promise<T> {
   const method = String(options.method ?? 'GET').toUpperCase();
-  if (method === 'GET' || method === 'HEAD') return client<T, R>(path, options) as Promise<T>;
-  return trackedRequest(() => client<T, R>(path, options) as Promise<T>, track);
+  const kind: RequestKind = method === 'GET' || method === 'HEAD' ? 'read' : 'write';
+  return trackedRequest(() => client<T, R>(path, options) as Promise<T>, track, kind);
 }

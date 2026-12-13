@@ -152,7 +152,8 @@ export const musicApi = {
   },
 
   playback(): Promise<MusicPlaybackState> {
-    return get<MusicPlaybackState>('/music/playback');
+    // 播放状态属于后台同步，不点亮窗口进度条
+    return get<MusicPlaybackState>('/music/playback', undefined, { silent: true });
   },
 
   setPlayback(input: MusicPlaybackInput): Promise<MusicPlaybackState> {
@@ -167,7 +168,10 @@ export const musicApi = {
   },
 
   devices(): Promise<MusicDevice[]> {
-    return get<{ items: MusicDevice[] }>('/music/devices').then((result) => result.items);
+    // 设备列表随 WebSocket 重连刷新，属于后台同步
+    return get<{ items: MusicDevice[] }>('/music/devices', undefined, { silent: true }).then(
+      (result) => result.items,
+    );
   },
 
   remote(input: {

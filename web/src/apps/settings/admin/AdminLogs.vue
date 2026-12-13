@@ -289,12 +289,15 @@ async function poll(): Promise<void> {
   if (!autoRefresh.value || polling || loading.value) return;
   polling = true;
   try {
-    const result = await adminApi.logs({
-      after: newest.value || undefined,
-      levels: filters.levels,
-      q: filters.q.trim() || undefined,
-      limit: 100,
-    });
+    const result = await adminApi.logs(
+      {
+        after: newest.value || undefined,
+        levels: filters.levels,
+        q: filters.q.trim() || undefined,
+        limit: 100,
+      },
+      { silent: true },
+    );
     if (result.items.length > 0) {
       const anchor = listRef.value?.capturePosition() ?? null;
       const ids = new Set(entries.value.map((entry) => entry.id));

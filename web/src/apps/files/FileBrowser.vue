@@ -2303,7 +2303,7 @@ onBeforeUnmount(() => {
     @dragleave.self="dragging = false"
     @drop.prevent="onDrop"
   >
-    <TopProgress :active="refreshing || refreshBusy" />
+    <TopProgress :active="refreshing || refreshBusy || loadingMore" />
     <!-- 路径 + 操作 -->
     <header class="bar">
       <div class="path-area">

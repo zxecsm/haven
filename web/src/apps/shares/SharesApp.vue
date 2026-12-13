@@ -441,7 +441,7 @@ onMounted(() => void load());
 
 <template>
   <div ref="rootRef" class="shares-app">
-    <TopProgress :active="refreshing" />
+    <TopProgress :active="refreshing || loadingMore" />
     <header class="head">
       <span class="quota">{{ quotaText }}</span>
       <div class="filters">
