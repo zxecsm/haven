@@ -2701,6 +2701,12 @@ function onEditSaved(track: MusicTrack): void {
   message.success('歌曲信息已更新');
 }
 
+/** 后台 MV 上传 / 删除只同步列表和播放条，弹窗自己提示，避免误报「歌曲信息已更新」 */
+function onEditPatched(track: MusicTrack): void {
+  markSelfWrite();
+  applyTrack(track);
+}
+
 function deleteTrack(track: MusicTrack): void {
   if (!canDeleteTrack(track)) return;
   dialog.warning({
@@ -4286,6 +4292,7 @@ function onFileChange(event: Event): void {
       v-model:show="editOpen"
       :track="editTrack"
       @saved="onEditSaved"
+      @patched="onEditPatched"
       @play-video="openVideoWindow"
     />
 

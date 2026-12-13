@@ -32,6 +32,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:show': [value: boolean];
   saved: [track: MusicTrack];
+  /** 后台任务（MV 上传 / 删除）改了歌曲，只同步列表，不提示「歌曲信息已更新」 */
+  patched: [track: MusicTrack];
   playVideo: [track: MusicTrack];
 }>();
 
@@ -50,6 +52,10 @@ const visibilityOptions = [
   { label: '私密（只有自己可见）', value: 'private' },
 ];
 const base = ref<MusicTrack | null>(null);
+/** 详情请求序号：快速关闭 / 换歌时丢弃迟到的响应 */
+let loadSeq = 0;
+/** 详情请求在途时完成的 MV 结果，详情返回后补回去 */
+let videoPatch: MusicTrack | null = null;
 const loading = ref(false);
 const saving = ref(false);
 const coverFile = ref<File | null>(null);
@@ -102,17 +108,60 @@ async function loadVideoLimit(): Promise<void> {
   }
 }
 
+/**
+ * MV 上传 / 删除完成后只回写视频相关字段：
+ * 必须弹窗还开着、编辑的还是同一首歌，否则会覆盖用户正在编辑的其它歌曲。
+ */
+function applyVideoResult(updated: MusicTrack): void {
+  const current = base.value;
+  if (!props.show || !current || current.id !== updated.id || props.track?.id !== updated.id)
+    return;
+
+  // 详情请求发出后、返回前完成的 MV 变更，等详情回来再合并一次
+  if (loading.value) videoPatch = updated;
+  base.value = { ...current, ...videoFieldsOf(updated) };
+}
+
+/** 只取视频相关字段，避免把整条歌曲数据盖到正在编辑的表单上 */
+function videoFieldsOf(track: MusicTrack): Pick<MusicTrack, 'hasVideo' | 'videoUrl' | 'videoSize'> {
+  return {
+    hasVideo: track.hasVideo,
+    videoUrl: track.videoUrl,
+    videoSize: track.videoSize,
+  };
+}
+
 watch(
-  () => props.show,
-  async (open) => {
-    if (!open || !props.track) return;
+  () => [props.show, props.track?.id] as const,
+  async ([open]) => {
+    const track = props.track;
+    const seq = ++loadSeq;
+    releasePreview();
+    loading.value = false;
+
+    // 弹窗关闭或换歌时先清掉上一首的详情，避免封面 / MV 状态短暂串到当前歌曲
+    base.value = track ? { ...track } : null;
+    if (!open || !track) {
+      videoPatch = null;
+      return;
+    }
+    if (videoPatch?.id !== track.id) videoPatch = null;
+
+    // 列表项缺歌词和完整封面，先填一版，详情返回后再覆盖
+    form.title = track.title;
+    form.artist = track.artist;
+    form.album = track.album;
+    form.lyrics = track.lyrics ?? '';
+    form.visibility = track.visibility;
+    guard.markClean();
 
     void loadVideoLimit();
-    releasePreview();
     loading.value = true;
     try {
-      const detail = await musicApi.get(props.track.id);
-      base.value = detail;
+      const detail = await musicApi.get(track.id);
+      if (seq !== loadSeq) return;
+      base.value = videoPatch ? { ...detail, ...videoFieldsOf(videoPatch) } : detail;
+      videoPatch = null;
       form.title = detail.title;
       form.artist = detail.artist;
       form.album = detail.album;
@@ -120,10 +169,11 @@ watch(
       form.visibility = detail.visibility;
       guard.markClean();
     } catch (error) {
+      if (seq !== loadSeq) return;
       message.error((error as Error).message);
       emit('update:show', false);
     } finally {
-      loading.value = false;
+      if (seq === loadSeq) loading.value = false;
     }
   },
 );
@@ -174,9 +224,11 @@ function onVideoChange(event: Event): void {
     meta: { trackId: track.id },
     onSuccess: (result) => {
       const updated = result as MusicTrack;
-      base.value = updated;
-      emit('saved', updated);
-      message.success('MV 已上传');
+      // 后台任务属于这首歌：列表 / 播放条始终同步
+      emit('patched', updated);
+      // 只有还在编辑同一首歌时才动表单
+      applyVideoResult(updated);
+      message.success(`《${updated.title}》MV 已上传`);
     },
     onError: (error) => message.error(error.message),
   });
@@ -184,7 +236,8 @@ function onVideoChange(event: Event): void {
 
 function deleteVideo(): void {
   const track = props.track;
-  if (!track || !base.value?.hasVideo) return;
+  const current = base.value;
+  if (!track || !current || current.id !== track.id || !current.hasVideo) return;
 
   dialog.warning({
     title: '删除 MV',
@@ -194,8 +247,8 @@ function deleteVideo(): void {
     onPositiveClick: async () => {
       try {
         const updated = await musicApi.removeVideo(track.id);
-        base.value = updated;
-        emit('saved', updated);
+        emit('patched', updated);
+        applyVideoResult(updated);
         message.success('MV 已删除');
       } catch (error) {
         message.error((error as Error).message);
@@ -207,7 +260,7 @@ function deleteVideo(): void {
 async function save(): Promise<void> {
   const track = props.track;
   const source = base.value;
-  if (!track || !source) return;
+  if (!track || !source || source.id !== track.id) return;
 
   const title = form.title.trim();
   if (!title) {

@@ -410,14 +410,26 @@ function searchPrev(): void {
   refreshSearchCounts();
 }
 
-function insertText(text: string): void {
-  if (!view) return;
+/** 返回是否成功插入；编辑器已销毁（切换了笔记）时返回 false */
+function insertText(text: string): boolean {
+  if (!view) return false;
   const { from, to } = view.state.selection.main;
   view.dispatch({
     changes: { from, to, insert: text },
     selection: { anchor: from + text.length },
   });
   view.focus();
+  return true;
+}
+
+/** 上传完成时如果已经切走笔记，编辑器会被销毁，插入会静默丢失，这里兜底提示 */
+async function copyUploadedImage(markdown: string, url: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(markdown);
+    message.info('图片已上传，但笔记已切换，图片链接已复制');
+  } catch {
+    message.info(`图片已上传：${url}`);
+  }
 }
 
 function uploadImages(files: File[]): void {
@@ -429,7 +441,8 @@ function uploadImages(files: File[]): void {
       meta: { title },
       onSuccess: (result) => {
         const image = result as HostedImage;
-        insertText(`![${image.title}](${image.url})\n`);
+        const markdown = `![${image.title}](${image.url})\n`;
+        if (!insertText(markdown)) void copyUploadedImage(markdown, image.url);
       },
       onError: (error) => message.error(error.message),
     });

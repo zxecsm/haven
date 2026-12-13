@@ -45,6 +45,11 @@ const iconUploading = ref(false);
 const iconInput = ref<HTMLInputElement>();
 const baseUpdatedAt = ref<number | undefined>();
 
+/** 每次打开 / 切换书签自增，异步结果回来时据此判断是否还属于当前表单 */
+let session = 0;
+/** 元数据抓取请求序号，后发请求覆盖先发请求 */
+let fetchSeq = 0;
+
 const isEditing = computed(() => Boolean(props.bookmark));
 
 const UNGROUPED = '__ungrouped__';
@@ -65,20 +70,24 @@ function reset(): void {
   icon.value = bookmark?.icon ?? '';
   siteName.value = '';
   baseUpdatedAt.value = bookmark?.updatedAt;
+  iconUploading.value = false;
+  fetching.value = false;
   markClean();
 }
 
 /** 从外部链接打开时静默补全标题 / 描述 / 图标，抓取结果视为初始值 */
 async function prefetchInitial(): Promise<void> {
   if (props.bookmark || !props.initialUrl || !validUrl(url.value)) return;
-  await fetchInfo({ silent: true });
-  markClean();
+  const token = session;
+  const applied = await fetchInfo({ silent: true });
+  if (applied && token === session) markClean();
 }
 
 watch(
-  () => props.show,
-  (show) => {
+  () => [props.show, props.bookmark?.id] as const,
+  ([show]) => {
     if (!show) return;
+    session += 1;
     reset();
     if (props.initialUrl && !props.bookmark) void prefetchInitial();
   },
@@ -90,17 +99,24 @@ function onIconChange(event: Event): void {
   input.value = '';
   if (!file) return;
 
+  const token = session;
+  const isCurrent = () => props.show && token === session;
   iconUploading.value = true;
   uploads.enqueue({
     target: 'bookmark-icon',
     file,
     onSuccess: (result) => {
+      if (!isCurrent()) return;
       icon.value = (result as { file: string }).file;
       message.success('图标已更新');
     },
-    onError: (error) => message.error(error.message),
+    onError: (error) => {
+      if (!isCurrent()) return;
+      message.error(error.message);
+    },
     onSettled: () => {
-      iconUploading.value = false;
+      // 已经换到别的书签时不能误清新表单的 loading
+      if (token === session) iconUploading.value = false;
     },
   });
 }
@@ -114,15 +130,26 @@ function validUrl(value: string): boolean {
   }
 }
 
-async function fetchInfo(options: { silent?: boolean } = {}): Promise<void> {
+async function fetchInfo(options: { silent?: boolean } = {}): Promise<boolean> {
   if (!validUrl(url.value)) {
     if (!options.silent) message.warning('请输入有效的 http/https 网址');
-    return;
+    return false;
   }
+
+  const token = session;
+  const seq = ++fetchSeq;
+  const requestUrl = url.value.trim();
+  const titleWasEmpty = !title.value.trim();
+  /** 请求返回时仍属于当前表单、仍是同一个网址才允许回填 */
+  const isCurrent = () =>
+    props.show && token === session && seq === fetchSeq && url.value.trim() === requestUrl;
 
   fetching.value = true;
   try {
-    const meta = await bookmarksApi.fetchMetadata(url.value.trim());
+    const meta = await bookmarksApi.fetchMetadata(requestUrl);
+    if (!isCurrent()) return false;
+    // 抓取期间用户已经自己填了标题，不要覆盖
+    if (titleWasEmpty && title.value.trim()) return false;
     url.value = meta.url;
     title.value = meta.title;
     description.value = meta.description;
@@ -131,10 +158,13 @@ async function fetchInfo(options: { silent?: boolean } = {}): Promise<void> {
     if (!options.silent) {
       message.success(meta.icon ? '已获取标题、描述和图标' : '已获取标题和描述');
     }
+    return true;
   } catch (error) {
+    if (!isCurrent()) return false;
     if (!options.silent) message.error((error as Error).message);
+    return false;
   } finally {
-    fetching.value = false;
+    if (seq === fetchSeq) fetching.value = false;
   }
 }
 
