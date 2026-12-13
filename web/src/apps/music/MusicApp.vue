@@ -2,6 +2,7 @@
 import { onKeyStroke, useElementSize, useEventListener, useStorage } from '@vueuse/core';
 import IconDisc from '~icons/lucide/disc-3';
 import IconEllipsis from '~icons/lucide/ellipsis';
+import IconFilm from '~icons/lucide/film';
 import IconGlobe from '~icons/lucide/globe';
 import IconHeart from '~icons/lucide/heart';
 import IconListMusic from '~icons/lucide/list-music';
@@ -60,6 +61,7 @@ import type {
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
+import { useWindowStore } from '@/stores/window';
 import { deviceLabel } from '@/utils/device';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { onMusicCommand, type MusicCommand } from '@/utils/musicCommands';
@@ -72,6 +74,7 @@ import TrackEditModal from './components/TrackEditModal.vue';
 const auth = useAuthStore();
 const realtime = useRealtimeStore();
 const settings = useSettingsStore();
+const windows = useWindowStore();
 const uploads = useUploadStore();
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -421,6 +424,7 @@ const propertyRows = computed<Array<{ label: string; value: string }>>(() => {
     { label: '上传者', value: owner },
     { label: '添加时间', value: formatDateTime(track.createdAt) },
     { label: '歌词', value: track.hasLyrics ? '已添加' : '无' },
+    { label: 'MV', value: track.hasVideo ? `已上传（${formatBytes(track.videoSize)}）` : '无' },
     { label: '收藏状态', value: track.favorite ? '已收藏' : '未收藏' },
     { label: '歌曲 ID', value: track.id },
   ];
@@ -460,6 +464,10 @@ function resetTrackScroll(): void {
 
 function trackMenuOptions(track: MusicTrack): DropdownOption[] {
   const options: DropdownOption[] = [];
+  if (track.hasVideo) options.push({ label: '播放 MV', key: 'play-video' });
+  if (canEditTrack(track)) {
+    options.push({ label: track.hasVideo ? '更换 MV' : '上传 MV', key: 'video' });
+  }
   if (canEditTrack(track)) options.push({ label: '编辑歌曲', key: 'edit' });
   if (track.visibility === 'public' && track.ownerId !== auth.user?.id) {
     options.push({ label: '保存到我的音乐', key: 'save' });
@@ -478,7 +486,11 @@ function trackMenuOptions(track: MusicTrack): DropdownOption[] {
 }
 
 function onTrackMenuSelect(track: MusicTrack, key: string): void {
-  if (key === 'edit') {
+  if (key === 'play-video') {
+    openVideoWindow(track);
+  } else if (key === 'video') {
+    openEdit(track);
+  } else if (key === 'edit') {
     openEdit(track);
   } else if (key === 'save') {
     void savePublicTrack(track);
@@ -2577,6 +2589,29 @@ function openEdit(track?: MusicTrack): void {
   editOpen.value = true;
 }
 
+function openVideoWindow(track: MusicTrack): void {
+  if (!track.hasVideo || !track.videoUrl) {
+    message.warning('这首歌还没有 MV');
+    return;
+  }
+  audio.value?.pause();
+  if (isRemoteControlling.value && remotePlaying.value) {
+    void sendRemote({ type: 'pause' });
+  }
+
+  windows.open('video', {
+    title: `${track.title} · MV`,
+    key: `mv:${track.id}`,
+    singleton: true,
+    props: {
+      src: track.videoUrl,
+      poster: track.coverUrl || undefined,
+      title: track.title,
+      downloadUrl: track.videoUrl,
+    },
+  });
+}
+
 function onEditSaved(track: MusicTrack): void {
   markSelfWrite();
   applyTrack(track);
@@ -3919,6 +3954,17 @@ function onFileChange(event: Event): void {
                   <span v-if="track.visibility === 'private'" class="track-visibility">私密</span>
                   <div class="track-actions" @click.stop>
                     <NButton
+                      v-if="track.hasVideo"
+                      class="h-icon-btn"
+                      quaternary
+                      size="tiny"
+                      title="播放 MV"
+                      aria-label="播放 MV"
+                      @click="openVideoWindow(track)"
+                    >
+                      <template #icon><IconFilm /></template>
+                    </NButton>
+                    <NButton
                       v-if="view !== 'favorites'"
                       class="h-icon-btn favorite-heart"
                       :class="{ 'is-active': track.favorite }"
@@ -4026,6 +4072,7 @@ function onFileChange(event: Event): void {
         @cycle-mode="cyclePlayMode"
         @favorite="current && toggleFavorite(current)"
         @add-playlist="current && openAddToPlaylist(current)"
+        @open-video="current && openVideoWindow(current)"
         @edit="openEdit"
         @delete="current && deleteTrack(current)"
         @takeover="takeOver"
@@ -4054,7 +4101,12 @@ function onFileChange(event: Event): void {
 
     <input ref="fileInput" type="file" accept="audio/*" multiple hidden @change="onFileChange" />
 
-    <TrackEditModal v-model:show="editOpen" :track="editTrack" @saved="onEditSaved" />
+    <TrackEditModal
+      v-model:show="editOpen"
+      :track="editTrack"
+      @saved="onEditSaved"
+      @play-video="openVideoWindow"
+    />
 
     <FormDialog v-model:show="propertyOpen" title="歌曲属性" width="sm" mask-closable close-on-esc>
       <div v-if="propertyTrack" class="property-card">

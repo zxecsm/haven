@@ -116,9 +116,49 @@ function ssrfError(message = '目标地址不允许访问'): Error {
 }
 
 /**
+ * 常见网络错误 → 人类可读的提示。
+ * 域名解析失败、连接被拒这类都是「地址本身不可用」，属于 4xx，
+ * 不映射的话会冒到全局兜底变成 500，把真正的服务端故障淹掉。
+ */
+const NETWORK_ERROR_HINTS: Record<string, string> = {
+  ENOTFOUND: '无法解析目标域名',
+  EAI_AGAIN: '域名解析失败，请稍后重试',
+  EAI_FAIL: '域名解析失败',
+  EAI_NODATA: '目标域名没有可用地址',
+  EAI_NONAME: '目标域名不存在',
+  ECONNREFUSED: '目标拒绝连接',
+  ECONNRESET: '连接被目标重置',
+  ETIMEDOUT: '连接目标超时',
+  EHOSTUNREACH: '目标主机不可达',
+  ENETUNREACH: '目标网络不可达',
+  EPIPE: '连接已断开',
+  EPROTO: '目标 TLS 握手失败',
+  CERT_HAS_EXPIRED: '目标证书已过期',
+  DEPTH_ZERO_SELF_SIGNED_CERT: '目标证书不受信任',
+  SELF_SIGNED_CERT_IN_CHAIN: '目标证书不受信任',
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: '目标证书不受信任',
+  ERR_TLS_CERT_ALTNAME_INVALID: '目标证书与域名不匹配',
+  Z_DATA_ERROR: '目标返回的压缩内容无法解析',
+};
+
+/** 把网络层错误统一转成 AppError；认不出来的错误原样返回 */
+export function mapNetworkError(error: unknown): unknown {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  if (typeof code !== 'string') return error;
+
+  if (code === 'ESSRF') {
+    return AppError.badRequest(error instanceof Error ? error.message : '目标地址不允许访问');
+  }
+
+  const hint = NETWORK_ERROR_HINTS[code];
+  return hint ? AppError.badRequest(hint) : error;
+}
+
+/**
  * 自定义 DNS lookup：连接时解析并校验 IP。
  * - 只要解析结果里出现一个内网地址就拒绝（避免轮询混入）
  * - IP 字面量也在这里拦截，因为 Node 会跳过 lookup
+ * - dns.lookup 本身没有超时，这里自己兜一层，避免慢 resolver 把请求挂死
  */
 export function safeLookup(
   hostname: string,
@@ -129,6 +169,7 @@ export function safeLookup(
     family?: number,
   ) => void,
   allowPrivate = false,
+  timeoutMs = 5000,
 ): void {
   const host = stripIp(hostname);
   const literal = net.isIP(host);
@@ -142,32 +183,51 @@ export function safeLookup(
     return;
   }
 
+  let settled = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  const finish: typeof callback = (error, address, family) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    callback(error, address, family);
+  };
+
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      const error = new Error('域名解析超时') as NodeJS.ErrnoException;
+      error.code = 'EAI_AGAIN';
+      finish(error, '');
+    }, timeoutMs);
+    timer.unref();
+  }
+
   dns.lookup(host, { all: true, family: options?.family ?? 0 }, (error, addresses) => {
     if (error) {
-      callback(error, '');
+      finish(error, '');
       return;
     }
 
     const list = Array.isArray(addresses) ? addresses : [];
     if (list.length === 0) {
-      callback(ssrfError('目标地址无法解析') as NodeJS.ErrnoException, '');
+      finish(ssrfError('目标地址无法解析') as NodeJS.ErrnoException, '');
       return;
     }
 
     for (const item of list) {
       if (isBlockedForConnection(item.address, allowPrivate)) {
-        callback(ssrfError() as NodeJS.ErrnoException, '');
+        finish(ssrfError() as NodeJS.ErrnoException, '');
         return;
       }
     }
 
     if (options?.all) {
-      callback(null, list);
+      finish(null, list);
       return;
     }
 
     const first = list[0] as dns.LookupAddress;
-    callback(null, first.address, first.family);
+    finish(null, first.address, first.family);
   });
 }
 
@@ -281,7 +341,13 @@ function requestOnce(url: URL, options: SafeRequestOptions): Promise<http.Incomi
           lookupOptions: dns.LookupOptions,
           callback: Parameters<typeof safeLookup>[2],
         ) =>
-          safeLookup(host, lookupOptions, callback, allowPrivate)) as unknown as net.LookupFunction,
+          safeLookup(
+            host,
+            lookupOptions,
+            callback,
+            allowPrivate,
+            timeout,
+          )) as unknown as net.LookupFunction,
         headers,
       },
       resolve,
@@ -291,9 +357,7 @@ function requestOnce(url: URL, options: SafeRequestOptions): Promise<http.Incomi
       request.destroy(ssrfError('请求超时'));
     });
     request.on('error', (error) => {
-      reject(
-        (error as { code?: string }).code === 'ESSRF' ? AppError.badRequest(error.message) : error,
-      );
+      reject(mapNetworkError(error));
     });
     request.end(hasBody ? options.body : undefined);
   });
@@ -362,14 +426,19 @@ export async function fetchBuffer(
   const chunks: Buffer[] = [];
   let total = 0;
 
-  for await (const chunk of response.stream) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-    total += buffer.length;
-    if (total > maxBytes) {
-      response.stream.destroy();
-      throw AppError.badRequest('目标页面过大');
+  try {
+    for await (const chunk of response.stream) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      total += buffer.length;
+      if (total > maxBytes) {
+        response.stream.destroy();
+        throw AppError.badRequest('目标页面过大');
+      }
+      chunks.push(buffer);
     }
-    chunks.push(buffer);
+  } catch (error) {
+    // 读流中途断开（对端 RST、压缩数据损坏等）也算地址侧的问题，别冒成 500
+    throw mapNetworkError(error);
   }
 
   return { buffer: Buffer.concat(chunks), contentType, finalUrl: response.finalUrl };

@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises';
+
 import { parseFile } from 'music-metadata';
 
 import {
@@ -26,6 +28,7 @@ import { blobPath, libraryService } from '../library/service.js';
 import { revokeSharesForTarget } from '../shares/cleanup.js';
 import { isSuperadmin } from '../user/roles.js';
 import { musicCoverThumbnail } from './thumbnails.js';
+import { assertMusicVideoSize, detectMusicVideoMime, normalizeMusicVideoMeta } from './video.js';
 import {
   MUSIC_LIMITS,
   assertBatchSize,
@@ -138,7 +141,10 @@ function toPublic(row: MusicTrackRow, includeLyrics = false) {
     size: row.size,
     createdAt: row.created_at,
     hasLyrics: row.lyrics.length > 0,
+    hasVideo: Boolean(row.video_path),
+    videoSize: row.video_size,
     streamUrl: `/api/music/stream/${row.id}`,
+    videoUrl: row.video_path ? `/api/music/video/${row.id}?v=${row.video_path.slice(0, 12)}` : '',
     coverUrl: row.cover ? `/api/music/cover/${row.id}?v=${row.updated_at}` : '',
     ...(includeLyrics ? { lyrics: row.lyrics } : {}),
   };
@@ -486,6 +492,9 @@ async function cloneTrackToUser(
   if (track.cover) {
     await libraryService.setRef('music_cover', id, userId, track.cover);
   }
+  if (track.video_path) {
+    await libraryService.setRef('music_video', id, userId, track.video_path);
+  }
   musicRepo.createTrack({
     id,
     userId,
@@ -495,6 +504,8 @@ async function cloneTrackToUser(
     duration: track.duration,
     path: track.path,
     cover: track.cover,
+    videoPath: track.video_path,
+    videoSize: track.video_size,
     lyrics: track.lyrics,
     visibility: 'private',
     size: track.size,
@@ -998,6 +1009,83 @@ export const musicService = {
     return musicCoverThumbnail(row.cover);
   },
 
+  video(userId: string, id: string): { path: string; filename: string; mime?: string } {
+    const row = requireTrackAccess(userId, id);
+    if (!row.video_path || !libraryService.isBlobHash(row.video_path)) {
+      throw AppError.notFound('MV 不存在');
+    }
+    const mime = libraryService.blobMime(row.video_path);
+    return {
+      path: blobPath(row.video_path),
+      filename: `${row.title || 'mv'}.${mime.includes('webm') ? 'webm' : 'mp4'}`,
+      mime,
+    };
+  },
+
+  /** 初始化上传前的元数据校验，权限和编辑歌曲一致 */
+  videoUploadSpec(userId: string, id: string, filename: string, mime: string, size: number) {
+    const track = requireTrack(id);
+    if (track.user_id !== userId) throw AppError.forbidden('只能给自己的歌曲上传 MV');
+    assertMusicVideoSize(size);
+    return normalizeMusicVideoMeta(filename, mime);
+  },
+
+  /** 上传/替换 MV：只有歌曲作者本人可以操作，权限和编辑歌曲一致 */
+  async attachVideo(
+    userId: string,
+    id: string,
+    tempPath: string,
+    filename: string,
+    mime: string,
+    declaredSize: number,
+  ) {
+    const track = requireTrack(id);
+    if (track.user_id !== userId) throw AppError.forbidden('只能给自己的歌曲上传 MV');
+
+    assertMusicVideoSize(declaredSize);
+    const info = await stat(tempPath);
+    const size = Number(info.size);
+    assertMusicVideoSize(size);
+
+    const meta = normalizeMusicVideoMeta(filename, mime);
+    const detected = await detectMusicVideoMime(tempPath);
+    if (detected !== meta.mime) {
+      throw AppError.badRequest('MV 扩展名与文件内容不一致');
+    }
+
+    const stored = await libraryService.storeTemp(tempPath, detected);
+    const previous = track.video_path ? { path: track.video_path, size: track.video_size } : null;
+    const now = nowMs();
+
+    // 先更新歌曲行再改引用：这样 setRef 回收旧 blob 时不会因为歌曲仍指向旧文件而跳过
+    musicRepo.setTrackVideo(id, { path: stored.hash, size: stored.size }, now);
+    try {
+      await libraryService.setRef('music_video', id, userId, stored.hash);
+    } catch (error) {
+      musicRepo.setTrackVideo(id, previous, nowMs());
+      throw error;
+    }
+
+    publishLibrary(track.user_id);
+    const updated = musicRepo.findTrackForViewer(userId, id);
+    if (!updated) throw AppError.notFound('音乐不存在');
+    return toPublic(updated, true);
+  },
+
+  /** 删除 MV：权限和修改歌曲一致 */
+  async removeVideo(userId: string, id: string) {
+    const track = requireTrack(id);
+    if (track.user_id !== userId) throw AppError.forbidden('只能删除自己歌曲的 MV');
+
+    musicRepo.setTrackVideo(id, null, nowMs());
+    await libraryService.removeRef('music_video', id);
+
+    publishLibrary(track.user_id);
+    const updated = musicRepo.findTrackForViewer(userId, id);
+    if (!updated) throw AppError.notFound('音乐不存在');
+    return toPublic(updated, true);
+  },
+
   playlists(userId: string, page = 1, pageSize = 100, rawCursor?: string) {
     const safePageSize = Math.max(1, Math.min(500, Math.trunc(pageSize) || 100));
     const safePage = Math.max(1, Math.trunc(page) || 1);
@@ -1276,6 +1364,9 @@ export const musicService = {
       if (row.cover && libraryService.isBlobHash(row.cover)) {
         await libraryService.removeRef('music_cover', id);
       }
+      if (row.video_path && libraryService.isBlobHash(row.video_path)) {
+        await libraryService.removeRef('music_video', id);
+      }
       for (const playbackUserId of playbackUsers) {
         const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
         publishToUser(playbackUserId, 'music', { type: 'playback', state });
@@ -1296,6 +1387,9 @@ export const musicService = {
       }
       if (row.cover && libraryService.isBlobHash(row.cover)) {
         await libraryService.removeRef('music_cover', row.id);
+      }
+      if (row.video_path && libraryService.isBlobHash(row.video_path)) {
+        await libraryService.removeRef('music_video', row.id);
       }
       for (const playbackUserId of playbackUsers) {
         const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);

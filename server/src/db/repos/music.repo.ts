@@ -12,6 +12,8 @@ export interface MusicTrackRow {
   duration: number;
   path: string;
   cover: string;
+  video_path: string;
+  video_size: number;
   lyrics: string;
   visibility: MusicVisibility;
   favorite: number;
@@ -393,6 +395,8 @@ export const musicRepo = {
     duration: number;
     path: string;
     cover: string;
+    videoPath?: string;
+    videoSize?: number;
     lyrics: string;
     visibility: MusicVisibility;
     size: number;
@@ -403,11 +407,11 @@ export const musicRepo = {
   }): MusicTrackRow {
     const row = stmt<Record<string, unknown>, MusicTrackRow>(
       `INSERT INTO music_track
-         (id, user_id, title, artist, album, duration, path, cover, lyrics, visibility, size,
-          title_sort, artist_sort, album_sort, created_at, updated_at)
+         (id, user_id, title, artist, album, duration, path, cover, video_path, video_size,
+          lyrics, visibility, size, title_sort, artist_sort, album_sort, created_at, updated_at)
        VALUES
-         (@id, @userId, @title, @artist, @album, @duration, @path, @cover, @lyrics, @visibility, @size,
-          @titleSort, @artistSort, @albumSort, @now, @now)
+         (@id, @userId, @title, @artist, @album, @duration, @path, @cover, @videoPath, @videoSize,
+          @lyrics, @visibility, @size, @titleSort, @artistSort, @albumSort, @now, @now)
        RETURNING *`,
     ).get({
       id: input.id,
@@ -418,6 +422,8 @@ export const musicRepo = {
       duration: input.duration,
       path: input.path,
       cover: input.cover,
+      videoPath: input.videoPath ?? '',
+      videoSize: input.videoSize ?? 0,
       lyrics: input.lyrics,
       visibility: input.visibility,
       size: input.size,
@@ -474,6 +480,22 @@ export const musicRepo = {
     ).get(...values, id);
 
     if (!row) throw new Error('更新音乐失败');
+    return row;
+  },
+
+  setTrackVideo(
+    id: string,
+    video: { path: string; size: number } | null,
+    now: number,
+  ): MusicTrackRow {
+    const row = stmt<[string, number, number, string], MusicTrackRow>(
+      `UPDATE music_track
+       SET video_path = ?, video_size = ?, updated_at = ?
+       WHERE id = ?
+       RETURNING *`,
+    ).get(video?.path ?? '', video?.size ?? 0, now, id);
+
+    if (!row) throw new Error('更新 MV 失败');
     return row;
   },
 

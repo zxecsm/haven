@@ -19,6 +19,7 @@ const UPLOAD_DEFAULTS = {
   avatar: 5 * MB,
   music: 50 * MB,
   musicCover: 5 * MB,
+  musicVideo: 200 * MB,
 };
 
 const UploadSchema = z.object({
@@ -76,6 +77,12 @@ const UploadSchema = z.object({
     .positive()
     .max(100 * MB)
     .default(5 * MB),
+  /** MV 大小和其他上传项一样由管理后台自由配置，默认 200MB */
+  musicVideo: z
+    .number()
+    .int()
+    .positive()
+    .default(200 * MB),
 });
 
 const SecretKeysSchema = z.object({

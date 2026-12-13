@@ -14,6 +14,7 @@ import { isUlid, ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { chatService, chatUploadLimits, type ChatUploadKind } from '../chat/service.js';
 import { filesService } from '../files/service.js';
+import { musicService } from '../music/service.js';
 import {
   assertCanCreateAt,
   assertValidName,
@@ -43,7 +44,7 @@ function formatBytes(value: number): string {
   return `${Math.round(value / 1024 ** 2)}MB`;
 }
 
-export type UploadPurpose = 'file' | 'chat';
+export type UploadPurpose = 'file' | 'chat' | 'music-video';
 export type UploadConflict = 'error' | 'overwrite' | 'rename' | 'skip';
 
 export interface UploadInitInput {
@@ -56,6 +57,8 @@ export interface UploadInitInput {
   conflict?: UploadConflict;
   /** 聊天附件完成后在服务端直接创建消息 */
   peerId?: string;
+  /** 音乐 MV 对应的歌曲 */
+  trackId?: string;
   duration?: number;
 }
 
@@ -70,6 +73,7 @@ interface UploadMeta {
   path?: string;
   conflict?: UploadConflict;
   peerId?: string;
+  trackId?: string;
   duration?: number;
   createdAt: number;
 }
@@ -286,6 +290,7 @@ export const uploadService = {
     let targetPath = '';
     let kind: ChatUploadKind | undefined;
     let peerId = '';
+    let trackId = '';
     let duration = 0;
 
     if (!Number.isInteger(input.size) || input.size < 0) {
@@ -314,6 +319,14 @@ export const uploadService = {
           throw AppError.conflict('同名文件夹已存在，无法覆盖');
         }
       }
+    } else if (input.purpose === 'music-video') {
+      if (!input.trackId || !isUlid(input.trackId)) {
+        throw AppError.badRequest('歌曲 ID 不正确');
+      }
+      const spec = musicService.videoUploadSpec(userId, input.trackId, name, mime, input.size);
+      name = spec.name;
+      mime = spec.mime;
+      trackId = input.trackId;
     } else {
       kind = input.kind;
       if (!kind) throw AppError.badRequest('缺少附件类型');
@@ -358,6 +371,7 @@ export const uploadService = {
       ...(targetPath ? { path: targetPath } : {}),
       ...(input.purpose === 'file' ? { conflict: input.conflict ?? 'rename' } : {}),
       ...(peerId ? { peerId } : {}),
+      ...(trackId ? { trackId } : {}),
       ...(duration ? { duration } : {}),
       createdAt: nowMs(),
     };
@@ -485,6 +499,16 @@ export const uploadService = {
           meta.name,
           part,
           meta.conflict ?? 'rename',
+        );
+      } else if (meta.purpose === 'music-video') {
+        if (!meta.trackId) throw AppError.badRequest('上传会话缺少歌曲 ID');
+        result = await musicService.attachVideo(
+          userId,
+          meta.trackId,
+          part,
+          meta.name,
+          meta.mime,
+          meta.size,
         );
       } else {
         const hashSession = await ensureHashSession(userId, id, part);

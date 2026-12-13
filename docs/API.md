@@ -109,6 +109,7 @@
 | 头像       | 5 MB     |
 | 音乐       | 200 MB   |
 | 音乐封面   | 5 MB     |
+| 音乐 MV    | 200 MB   |
 
 ### 1.7 异步任务
 
@@ -521,6 +522,8 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | DELETE | `/tracks/:id`              | 删除（移入歌曲回收站）             |
 | GET    | `/stream/:id`              | 音频流                             |
 | GET    | `/cover/:id`               | 封面                               |
+| GET    | `/video/:id`               | MV 流（支持 Range）                |
+| DELETE | `/tracks/:id/video`        | 删除 MV                            |
 | POST   | `/tracks/:id/edit`         | 编辑元信息 + 上传封面（multipart） |
 | POST   | `/upload`                  | 上传音频（multipart）              |
 
@@ -529,6 +532,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 批量：`{ ids, favorite }` / `{ ids, visibility }` / `{ ids }`
 - 上传字段：`file`、`lyrics?`、`visibility=public|private`
 - 编辑封面：`multipart/form-data`，字段 `title`、`artist`、`album`、`lyrics`、`visibility`、`cover`
+- MV 上传走 `/api/uploads`：`purpose=music-video`、`trackId`，只允许歌曲作者，支持 MP4 / WebM，大小上限由后台上传配置决定；完成后返回更新后的 `MusicTrack`
 
 ### 10.2 多端播放
 
@@ -897,7 +901,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 ```json
 {
-  "purpose": "file | chat",
+  "purpose": "file | chat | music-video",
   "name": "文件名",
   "size": 12345,
   "mime": "image/png",
@@ -905,12 +909,14 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
   "path": "/目标目录",
   "conflict": "error | overwrite | rename | skip",
   "peerId": "聊天对象",
+  "trackId": "歌曲 ID",
   "duration": 12
 }
 ```
 
 - `purpose=file` 使用 `path` + `conflict`
 - `purpose=chat` 使用 `kind`、`peerId`、`duration`，完成后直接创建聊天消息
+- `purpose=music-video` 使用 `trackId`，完成后把视频挂到对应歌曲并返回 `MusicTrack`
 - 分片最大 10 GB（协议层），实际业务上限见上传配置
 
 ---
@@ -1254,7 +1260,10 @@ GET /api/public/...?key=<token>
   size: number;
   createdAt: number;
   hasLyrics: boolean;
+  hasVideo: boolean;
+  videoSize: number;
   streamUrl: string;
+  videoUrl: string;
   coverUrl: string;
   lyrics?: string;
 }

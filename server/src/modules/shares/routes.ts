@@ -395,6 +395,19 @@ publicShareRoutes.get('/:token/stream/:trackId', (req, res) => {
   res.sendFile(file.path, { dotfiles: 'allow' });
 });
 
+publicShareRoutes.get('/:token/video/:trackId', (req, res) => {
+  const token = shareToken.parse(req.params.token);
+  const trackId = idString.parse(req.params.trackId);
+  const row = shareService.resolve(token);
+  const file = shareService.publicVideo(token, trackId, isUnlocked(req, token, row.password_hash));
+
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.type(file.mime ?? 'video/mp4');
+  res.sendFile(file.path, { dotfiles: 'allow', acceptRanges: true });
+});
+
 publicShareRoutes.get('/:token/cover/:trackId', async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const trackId = idString.parse(req.params.trackId);

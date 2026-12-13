@@ -9,7 +9,7 @@ import {
   statSync,
   unlinkSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { appPath } from '../../config/paths.js';
 import { getConfig } from '../../config/index.js';
@@ -62,6 +62,51 @@ const LEVEL_NAMES: Record<number, string> = {
   60: 'fatal',
 };
 
+/** pino-http 的默认消息没有信息量，前端会另外展示请求行 */
+const REQUEST_MESSAGES = new Set(['request completed', 'request errored', 'request aborted']);
+
+/** 这些字段已经提升为 LogEntry 的顶层字段，或者属于纯噪音，不再放进 data */
+const IGNORED_DATA_KEYS = new Set([
+  'level',
+  'time',
+  'pid',
+  'hostname',
+  'app',
+  'msg',
+  'req',
+  'res',
+  'err',
+  'responseTime',
+  'requestId',
+  'userId',
+  'method',
+  'url',
+  'status',
+  'durationMs',
+]);
+
+function compactError(value: unknown): Record<string, unknown> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return { message: value };
+  if (typeof value !== 'object') return { message: String(value) };
+
+  const err = value as Record<string, unknown>;
+  const compact: Record<string, unknown> = {};
+  const type =
+    typeof err.type === 'string' ? err.type : typeof err.name === 'string' ? err.name : undefined;
+  if (type) compact.type = type;
+  if (typeof err.message === 'string' && err.message) compact.message = err.message;
+  if (typeof err.code === 'string' || typeof err.code === 'number') compact.code = err.code;
+  if (typeof err.stack === 'string' && err.stack) compact.stack = err.stack;
+  return Object.keys(compact).length > 0 ? compact : undefined;
+}
+
+function compactRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value as Record<string, unknown>);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function logDir(): string {
   return appPath('logs');
 }
@@ -108,18 +153,36 @@ function normalize(line: string, file: string, lineNumber: number): LogEntry | n
 
   const req = raw.req as Record<string, unknown> | undefined;
   const res = raw.res as Record<string, unknown> | undefined;
-  const err = raw.err as Record<string, unknown> | undefined;
-  const data: Record<string, unknown> = { ...raw };
-  delete data.level;
-  delete data.time;
-  delete data.pid;
-  delete data.hostname;
+  const error = compactError(raw.err);
+
+  const data: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (IGNORED_DATA_KEYS.has(key) || value === undefined) continue;
+    data[key] = value;
+  }
+
+  const query = compactRecord(req?.query);
+  if (query) data.query = query;
+  const params = compactRecord(req?.params);
+  if (params) data.params = params;
+  const ip =
+    typeof req?.ip === 'string'
+      ? req.ip
+      : typeof req?.remoteAddress === 'string'
+        ? req.remoteAddress
+        : undefined;
+  if (ip) data.ip = ip;
+  if (error) data.err = error;
+
+  const rawMessage = typeof raw.msg === 'string' ? raw.msg : '';
+  const errorMessage = typeof error?.message === 'string' ? error.message : '';
+  const msg = REQUEST_MESSAGES.has(rawMessage) ? errorMessage : rawMessage || errorMessage || '';
 
   return {
-    id: `${file}:${lineNumber}:${time}`,
+    id: `${basename(file)}:${lineNumber}:${time}`,
     time,
     level: LEVEL_NAMES[Number(raw.level)] ?? 'info',
-    msg: String(raw.msg ?? (err?.message as string) ?? ''),
+    msg,
     requestId:
       typeof raw.requestId === 'string'
         ? raw.requestId
@@ -146,12 +209,24 @@ function parseText(text: string, file: string, offset = 0): LogEntry[] {
   return entries;
 }
 
-function matches(entry: LogEntry, query: LogQuery, raw?: string): boolean {
+function matches(entry: LogEntry, query: LogQuery): boolean {
   if (query.after !== undefined && entry.time <= query.after) return false;
   if (query.before !== undefined && entry.time >= query.before) return false;
   if (query.levels?.length && !query.levels.includes(entry.level)) return false;
   if (query.q) {
-    const haystack = raw ?? JSON.stringify(entry.data);
+    const haystack = [
+      entry.msg,
+      entry.level,
+      entry.method,
+      entry.url,
+      entry.requestId,
+      entry.userId,
+      entry.status !== undefined ? String(entry.status) : '',
+      entry.durationMs !== undefined ? String(entry.durationMs) : '',
+      JSON.stringify(entry.data),
+    ]
+      .filter(Boolean)
+      .join(' ');
     if (!haystack.toLowerCase().includes(query.q.toLowerCase())) return false;
   }
   return true;

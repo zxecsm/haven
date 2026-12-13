@@ -15,6 +15,7 @@ const targetLabels: Record<UploadTarget, string> = {
   file: '文件',
   chat: '聊天',
   music: '音乐',
+  'music-video': '歌曲 MV',
   wallpaper: '壁纸',
   image: '图床',
   avatar: '头像',

@@ -41,7 +41,7 @@ import { uploadRoutes } from './modules/uploads/routes.js';
 import { userRoutes } from './modules/user/routes.js';
 import { wallpaperRoutes } from './modules/wallpapers/routes.js';
 import { logger } from './utils/logger.js';
-import { redactHeaders, redactRecord, redactUrl } from './utils/redact.js';
+import { redactRecord, redactUrl } from './utils/redact.js';
 import { mountWeb } from './web/static.js';
 
 /** 参数校验默认消息启用 zod 官方简体中文语言包；schema 里手写的中文 message 不受影响 */
@@ -50,10 +50,51 @@ z.config(zhCN());
 /** 需要按 Range 原样返回的媒体流路径：音乐音频、分享音频、聊天语音/附件 */
 function isMediaStreamPath(path: string): boolean {
   if (path.startsWith('/api/music/stream/')) return true;
+  if (path.startsWith('/api/music/video/')) return true;
   if (path === '/rest/stream' || path === '/rest/download') return true;
   if (path.startsWith('/api/public/shares/') && path.includes('/stream/')) return true;
+  if (path.startsWith('/api/public/shares/') && path.includes('/video/')) return true;
   if (path.startsWith('/api/chat/file/')) return true;
   return false;
+}
+
+/** 静态资源不写访问日志：前端构建产物、图片、图标、PWA 文件 */
+function isStaticAssetPath(path: string): boolean {
+  return (
+    path.startsWith('/assets/') ||
+    path.startsWith('/icons/') ||
+    path.startsWith('/images/') ||
+    path === '/favicon.ico' ||
+    path === '/manifest.json' ||
+    path === '/manifest.webmanifest' ||
+    path === '/sw.js'
+  );
+}
+
+/** pino-http 序列化后的请求/响应对象只保留排查必需字段，避免每条日志塞进整套 headers */
+type SerializedRequest = {
+  id?: string;
+  method?: string;
+  url?: string;
+  query?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  remoteAddress?: string;
+};
+
+function hasKeys(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && Object.keys(value as object).length > 0);
+}
+
+function compactRequest(request: SerializedRequest): Record<string, unknown> {
+  const compact: Record<string, unknown> = {
+    id: request.id,
+    method: request.method,
+    url: redactUrl(request.url ?? ''),
+  };
+  if (hasKeys(request.query)) compact.query = redactRecord(request.query);
+  if (hasKeys(request.params)) compact.params = redactRecord(request.params);
+  if (request.remoteAddress) compact.ip = request.remoteAddress;
+  return compact;
 }
 
 /**
@@ -76,16 +117,25 @@ export async function createApp(): Promise<Express> {
       genReqId(req) {
         return (req as { requestId?: string }).requestId ?? req.id;
       },
+      // 只记录方法、路径、状态码这类有用信息，headers 一律不进日志
       serializers: {
         req(serialized) {
-          const request = serialized as unknown as Record<string, unknown>;
-          return {
-            ...request,
-            url: redactUrl(typeof request.url === 'string' ? request.url : ''),
-            query: redactRecord(request.query),
-            params: redactRecord(request.params),
-            headers: redactHeaders(request.headers as Record<string, unknown> | undefined),
-          };
+          return compactRequest(serialized as unknown as SerializedRequest);
+        },
+        res(serialized) {
+          const response = serialized as unknown as Record<string, unknown>;
+          return { statusCode: response.statusCode };
+        },
+      },
+      customProps(req) {
+        const user = (req as unknown as { user?: { id?: string } }).user;
+        return user?.id ? { userId: user.id } : {};
+      },
+      autoLogging: {
+        // 静态资源和媒体流请求量大且没有排查价值（媒体流错误仍会走 error 分支）
+        ignore(req) {
+          const path = req.url?.split('?')[0] ?? '';
+          return isStaticAssetPath(path);
         },
       },
       customLogLevel(_req, res, err) {

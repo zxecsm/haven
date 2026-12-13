@@ -362,6 +362,7 @@ const configForm = ref({
     avatar: 5,
     music: 50,
     musicCover: 5,
+    musicVideo: 200,
   },
   sessionDays: 7,
   sessionMaxPerUser: 100,
@@ -1906,6 +1907,10 @@ function showAvatar(url: string | null | undefined): boolean {
                 <label class="field"
                   ><span>音乐封面</span
                   ><NInputNumber v-model:value="configForm.uploads.musicCover" :min="1"
+                /></label>
+                <label class="field"
+                  ><span>音乐 MV</span
+                  ><NInputNumber v-model:value="configForm.uploads.musicVideo" :min="1"
                 /></label>
               </div>
 

@@ -182,7 +182,7 @@ export function blobInUse(hash: string): boolean {
       `
       SELECT 1 FROM library_ref   WHERE blob_hash = ?
       UNION ALL SELECT 1 FROM chat_message  WHERE type <> 'text' AND content = ?
-      UNION ALL SELECT 1 FROM music_track   WHERE path = ? OR cover = ?
+      UNION ALL SELECT 1 FROM music_track   WHERE path = ? OR cover = ? OR video_path = ?
       UNION ALL SELECT 1 FROM wallpaper     WHERE path = ?
       UNION ALL SELECT 1 FROM image_host    WHERE path = ?
       UNION ALL SELECT 1 FROM user          WHERE avatar = ?
@@ -190,7 +190,7 @@ export function blobInUse(hash: string): boolean {
       UNION ALL SELECT 1 FROM search_engine WHERE icon = ?
       `,
     )
-    .get(hash, hash, hash, hash, hash, hash, hash, hash, hash);
+    .get(hash, hash, hash, hash, hash, hash, hash, hash, hash, hash);
   return Boolean(row);
 }
 
@@ -435,6 +435,11 @@ const ORPHAN_REF_SQL: Record<string, string> = {
     AND NOT EXISTS (
       SELECT 1 FROM music_track t
       WHERE t.id = library_ref.owner_id AND t.cover = library_ref.blob_hash
+    )`,
+  music_video: `owner_type = 'music_video'
+    AND NOT EXISTS (
+      SELECT 1 FROM music_track t
+      WHERE t.id = library_ref.owner_id AND t.video_path = library_ref.blob_hash
     )`,
   wallpaper: `owner_type = 'wallpaper'
     AND NOT EXISTS (

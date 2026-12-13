@@ -11,7 +11,7 @@ uploadRoutes.use(requireAuth);
 const idString = z.string().refine(isUlid, '上传会话 ID 不正确');
 
 const InitInput = z.object({
-  purpose: z.enum(['file', 'chat']),
+  purpose: z.enum(['file', 'chat', 'music-video']),
   name: z.string().trim().min(1).max(255),
   size: z
     .number()
@@ -23,6 +23,7 @@ const InitInput = z.object({
   path: z.string().max(1024).optional(),
   conflict: z.enum(['error', 'overwrite', 'rename', 'skip']).optional(),
   peerId: z.string().max(64).optional(),
+  trackId: z.string().max(64).optional(),
   duration: z.number().int().nonnegative().max(3600).optional(),
 });
 

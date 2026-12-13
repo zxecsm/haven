@@ -242,7 +242,8 @@ chatRoutes.get('/file/:key', async (req, res) => {
 
   const displayName = typeof req.query.name === 'string' ? req.query.name : key;
   sendFileResponse(res, file.path, displayName, {
-    inline: true,
+    // download=1 强制以附件下载，避免浏览器直接播放/打开
+    inline: req.query.download !== '1',
     mime: file.mime,
     cacheControl: 'private, max-age=31536000, immutable',
   });

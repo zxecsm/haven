@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import IconFilm from '~icons/lucide/film';
 import IconImagePlus from '~icons/lucide/image-plus';
 import IconMusic from '~icons/lucide/music';
-import { NButton, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import IconPlay from '~icons/lucide/play';
+import IconTrash2 from '~icons/lucide/trash-2';
+import IconUpload from '~icons/lucide/upload';
+import { NButton, NForm, NInput, NSelect, useDialog, useMessage } from 'naive-ui';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { musicApi, type MusicUpdateInput } from '@/api/music';
@@ -9,6 +13,12 @@ import { useDirtyForm } from '@/composables/useDirtyForm';
 import type { MusicTrack, MusicVisibility } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { musicCoverThumb } from '@/utils/musicCover';
+import {
+  MUSIC_VIDEO_ACCEPT,
+  formatMusicVideoSize,
+  validateMusicVideoFile,
+} from '@/utils/musicVideo';
+import { useUploadStore } from '@/uploads/queue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -21,9 +31,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:show': [value: boolean];
   saved: [track: MusicTrack];
+  playVideo: [track: MusicTrack];
 }>();
 
 const message = useMessage();
+const dialog = useDialog();
+const uploads = useUploadStore();
 const form = reactive({
   title: '',
   artist: '',
@@ -41,6 +54,20 @@ const saving = ref(false);
 const coverFile = ref<File | null>(null);
 const coverPreview = ref('');
 const coverInput = ref<HTMLInputElement>();
+const videoInput = ref<HTMLInputElement>();
+const videoLimit = ref(0);
+const videoHint = computed(
+  () =>
+    `支持 MP4 / WebM${videoLimit.value > 0 ? `，最大 ${formatMusicVideoSize(videoLimit.value)}` : ''}；建议 MP4（H.264 + AAC）。上传会进入后台队列，可以关闭弹窗继续传。`,
+);
+const videoBusy = computed(() =>
+  uploads.tasks.some(
+    (task) =>
+      task.target === 'music-video' &&
+      task.meta.trackId === props.track?.id &&
+      (task.status === 'queued' || task.status === 'uploading'),
+  ),
+);
 
 const previewUrl = computed(
   () => coverPreview.value || musicCoverThumb(base.value?.coverUrl) || '',
@@ -66,11 +93,20 @@ function releasePreview(): void {
   coverFile.value = null;
 }
 
+async function loadVideoLimit(): Promise<void> {
+  try {
+    videoLimit.value = (await musicApi.videoLimit()).maxBytes;
+  } catch {
+    videoLimit.value = 0;
+  }
+}
+
 watch(
   () => props.show,
   async (open) => {
     if (!open || !props.track) return;
 
+    void loadVideoLimit();
     releasePreview();
     loading.value = true;
     try {
@@ -112,6 +148,59 @@ function onCoverChange(event: Event): void {
   releasePreview();
   coverFile.value = file;
   coverPreview.value = URL.createObjectURL(file);
+}
+
+function pickVideo(): void {
+  videoInput.value?.click();
+}
+
+function onVideoChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0] ?? null;
+  input.value = '';
+  const track = props.track;
+  if (!file || !track) return;
+
+  const problem = validateMusicVideoFile(file, videoLimit.value);
+  if (problem) {
+    message.warning(problem);
+    return;
+  }
+
+  uploads.enqueue({
+    target: 'music-video',
+    file,
+    meta: { trackId: track.id },
+    onSuccess: (result) => {
+      const updated = result as MusicTrack;
+      base.value = updated;
+      emit('saved', updated);
+      message.success('MV 已上传');
+    },
+    onError: (error) => message.error(error.message),
+  });
+}
+
+function deleteVideo(): void {
+  const track = props.track;
+  if (!track || !base.value?.hasVideo) return;
+
+  dialog.warning({
+    title: '删除 MV',
+    content: `确定删除《${track.title}》的 MV 吗？音频和歌曲信息不会受影响。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const updated = await musicApi.removeVideo(track.id);
+        base.value = updated;
+        emit('saved', updated);
+        message.success('MV 已删除');
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
 }
 
 async function save(): Promise<void> {
@@ -183,6 +272,49 @@ async function save(): Promise<void> {
           <input ref="coverInput" type="file" accept="image/*" hidden @change="onCoverChange" />
         </div>
       </div>
+
+      <FormField label="MV" :hint="videoHint">
+        <div class="mv-row">
+          <NButton
+            size="tiny"
+            :loading="videoBusy"
+            :disabled="loading || videoBusy"
+            @click="pickVideo"
+          >
+            <template #icon><IconUpload /></template>
+            {{ base?.hasVideo ? '更换 MV' : '上传 MV' }}
+          </NButton>
+          <NButton v-if="base?.hasVideo" size="tiny" @click="emit('playVideo', base)">
+            <template #icon><IconPlay /></template>
+            播放
+          </NButton>
+          <NButton
+            v-if="base?.hasVideo"
+            size="tiny"
+            quaternary
+            type="error"
+            :disabled="videoBusy"
+            @click="deleteVideo"
+          >
+            <template #icon><IconTrash2 /></template>
+            删除
+          </NButton>
+          <span class="mv-meta">
+            <template v-if="base?.hasVideo">
+              <IconFilm />
+              已上传 · {{ formatMusicVideoSize(base.videoSize) }}
+            </template>
+            <template v-else>未上传</template>
+          </span>
+        </div>
+        <input
+          ref="videoInput"
+          type="file"
+          :accept="MUSIC_VIDEO_ACCEPT"
+          hidden
+          @change="onVideoChange"
+        />
+      </FormField>
 
       <FormField label="标题">
         <NInput v-model:value="form.title" :disabled="loading" />
@@ -278,6 +410,27 @@ async function save(): Promise<void> {
   display: flex;
   gap: 0.375rem;
   margin-top: 0.25rem;
+}
+
+.mv-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+.mv-meta {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+  margin-left: 0.25rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.mv-meta svg {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
 .two-col {

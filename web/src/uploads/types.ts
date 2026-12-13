@@ -1,7 +1,15 @@
 /** 统一上传队列的任务模型 */
 
 export type UploadTarget =
-  'file' | 'chat' | 'music' | 'wallpaper' | 'image' | 'avatar' | 'bookmark-icon' | 'sftp';
+  | 'file'
+  | 'chat'
+  | 'music'
+  | 'music-video'
+  | 'wallpaper'
+  | 'image'
+  | 'avatar'
+  | 'bookmark-icon'
+  | 'sftp';
 
 export type UploadStatus = 'queued' | 'uploading' | 'success' | 'error' | 'canceled';
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import IconFilm from '~icons/lucide/film';
 import IconMusic from '~icons/lucide/music';
 import IconPause from '~icons/lucide/pause';
 import IconPlay from '~icons/lucide/play';
@@ -6,6 +7,7 @@ import IconRepeat from '~icons/lucide/repeat';
 import IconRepeat1 from '~icons/lucide/repeat-1';
 import IconSave from '~icons/lucide/save';
 import IconShuffle from '~icons/lucide/shuffle';
+import IconX from '~icons/lucide/x';
 import { useEventListener } from '@vueuse/core';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
@@ -55,6 +57,7 @@ const mode = ref<PlayMode>('all');
 const error = ref('');
 const showLyrics = ref(true);
 const showTranslation = ref(true);
+const showVideo = ref(false);
 const lyricsLoading = ref(false);
 const lyricsLines = ref<Array<{ time: number; text: string; translation: string }>>([]);
 const lyricsCache = new Map<string, Array<{ time: number; text: string; translation: string }>>();
@@ -120,10 +123,17 @@ async function loadCurrentLyrics(): Promise<void> {
 watch(
   () => currentTrack.value?.id,
   () => {
+    showVideo.value = false;
     void loadCurrentLyrics();
   },
   { immediate: true },
 );
+
+function openVideo(): void {
+  if (!currentTrack.value?.hasVideo || !currentTrack.value.videoUrl) return;
+  audio.value?.pause();
+  showVideo.value = true;
+}
 
 function playAudio(): Promise<void> {
   const element = audio.value;
@@ -332,6 +342,16 @@ onBeforeUnmount(() => {
           />
           <div class="now-tools">
             <button
+              v-if="currentTrack.hasVideo"
+              class="lyrics-toggle"
+              title="播放 MV"
+              aria-label="播放 MV"
+              @click="openVideo"
+            >
+              <IconFilm />
+              MV
+            </button>
+            <button
               v-if="currentTrack.hasLyrics"
               class="lyrics-toggle"
               :class="{ on: showLyrics }"
@@ -452,6 +472,30 @@ onBeforeUnmount(() => {
       @ended="onEnded"
       @error="onAudioError"
     />
+
+    <Teleport to="body">
+      <div
+        v-if="showVideo && currentTrack?.videoUrl"
+        class="mv-overlay"
+        @click.self="showVideo = false"
+      >
+        <div class="mv-window">
+          <div class="mv-head">
+            <span>{{ currentTrack.title }} · MV</span>
+            <button title="关闭" aria-label="关闭" @click="showVideo = false">
+              <IconX />
+            </button>
+          </div>
+          <video
+            :src="currentTrack.videoUrl"
+            :poster="currentTrack.coverUrl || undefined"
+            controls
+            autoplay
+            playsinline
+          />
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -643,6 +687,61 @@ onBeforeUnmount(() => {
   background: color-mix(in oklab, var(--h-surface) 65%, transparent);
   border: 1px solid var(--h-border);
   border-radius: 0.75rem;
+}
+
+.mv-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.mv-window {
+  width: min(72rem, 100%);
+  overflow: hidden;
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0.75rem;
+  box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.45);
+}
+
+.mv-head {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.75rem;
+  color: rgba(255, 255, 255, 0.86);
+  background: #111;
+}
+
+.mv-head button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+}
+
+.mv-head button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.mv-window video {
+  display: block;
+  width: 100%;
+  max-height: calc(100vh - 8rem);
+  background: #000;
 }
 
 .lyrics-head {

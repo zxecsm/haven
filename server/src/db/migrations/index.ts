@@ -840,4 +840,13 @@ CREATE INDEX idx_music_track_subsonic_album ON music_track (artist, album);
 CREATE INDEX idx_music_track_subsonic_artist ON music_track (artist);
 `,
   },
+  {
+    version: 5,
+    name: 'music-video',
+    sql: `
+-- 歌曲可选 MV：文件仍然放在文件库，这里只保存 blob 哈希和大小。
+ALTER TABLE music_track ADD COLUMN video_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE music_track ADD COLUMN video_size INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];

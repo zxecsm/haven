@@ -41,6 +41,7 @@ const ConfigPatchSchema = z
         avatar: size.optional(),
         music: size.optional(),
         musicCover: size.optional(),
+        musicVideo: z.number().int().positive().optional(),
       })
       .optional(),
     sessions: z

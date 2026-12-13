@@ -353,8 +353,11 @@ export interface PublicPlaylistShare extends PublicShareBase {
     album: string;
     duration: number;
     hasLyrics: boolean;
+    hasVideo: boolean;
+    videoSize: number;
     coverUrl: string;
     streamUrl: string;
+    videoUrl: string;
   }>;
 }
 
@@ -516,7 +519,10 @@ export interface MusicTrack {
   size: number;
   createdAt: number;
   hasLyrics: boolean;
+  hasVideo: boolean;
+  videoSize: number;
   streamUrl: string;
+  videoUrl: string;
   coverUrl: string;
   lyrics?: string;
 }
@@ -695,6 +701,7 @@ export interface UploadConfig {
   avatar: number;
   music: number;
   musicCover: number;
+  musicVideo: number;
 }
 
 export interface LimitsConfig {

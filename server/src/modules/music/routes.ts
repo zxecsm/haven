@@ -161,6 +161,25 @@ musicRoutes.delete('/tracks/:id', async (req, res) => {
   res.status(204).end();
 });
 
+musicRoutes.delete('/tracks/:id/video', async (req, res) => {
+  const { id } = z.object({ id: idString }).parse(req.params);
+  res.json(await musicService.removeVideo(req.user!.id, id));
+});
+
+musicRoutes.get('/video-limit', (_req, res) => {
+  res.json({ maxBytes: getConfig().uploads.musicVideo });
+});
+
+musicRoutes.get('/video/:id', async (req, res) => {
+  const { id } = z.object({ id: idString }).parse(req.params);
+  const file = musicService.video(req.user!.id, id);
+  res.type(file.mime ?? 'video/mp4');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.sendFile(file.path, { dotfiles: 'allow', acceptRanges: true });
+});
+
 musicRoutes.get('/stream/:id', async (req, res) => {
   const { id } = z.object({ id: idString }).parse(req.params);
   const file = musicService.audio(req.user!.id, id);

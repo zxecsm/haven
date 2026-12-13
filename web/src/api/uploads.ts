@@ -24,7 +24,7 @@ export interface UploadProgress {
 export type UploadConflict = 'error' | 'overwrite' | 'rename' | 'skip';
 
 export interface UploadOptions {
-  purpose: 'file' | 'chat';
+  purpose: 'file' | 'chat' | 'music-video';
   /** purpose=file 时的目标目录 */
   path?: string;
   /** purpose=chat 时的附件类型 */
@@ -35,6 +35,8 @@ export interface UploadOptions {
   conflict?: UploadConflict;
   /** 聊天附件：完成后由服务端直接创建消息 */
   peerId?: string;
+  /** 音乐 MV 对应的歌曲 */
+  trackId?: string;
   duration?: number;
 }
 
@@ -55,7 +57,7 @@ function throwIfAborted(signal?: AbortSignal): void {
 }
 
 function sessionKey(file: File, options: UploadOptions): string {
-  return [
+  const parts: Array<string | number> = [
     STORAGE_PREFIX,
     options.purpose,
     options.kind ?? '',
@@ -64,10 +66,13 @@ function sessionKey(file: File, options: UploadOptions): string {
     // 聊天附件必须带上会话对象，否则同一个文件发给不同的人会复用到同一个会话
     options.peerId ?? '',
     options.duration ?? 0,
+    // 只有 MV 才追加歌曲 ID，避免改变文件 / 聊天已有会话的 key
+    ...(options.trackId ? [options.trackId] : []),
     file.name,
     file.size,
     file.lastModified,
-  ].join(':');
+  ];
+  return parts.join(':');
 }
 
 async function problemError(response: Response): Promise<Error> {
@@ -98,6 +103,7 @@ async function initSession(
       ...(options.path !== undefined ? { path: options.path } : {}),
       ...(options.conflict ? { conflict: options.conflict } : {}),
       ...(options.peerId ? { peerId: options.peerId } : {}),
+      ...(options.trackId ? { trackId: options.trackId } : {}),
       ...(options.duration ? { duration: options.duration } : {}),
     }),
   });

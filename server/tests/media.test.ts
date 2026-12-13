@@ -61,6 +61,36 @@ function wavBuffer(seconds = 1): Buffer {
   return buffer;
 }
 
+/** 只需要 ftyp 头就能通过服务端的容器检测 */
+function mp4Buffer(size = 2048, marker = 'A'): Buffer {
+  const buffer = Buffer.alloc(size, marker.charCodeAt(0));
+  buffer.writeUInt32BE(24, 0);
+  buffer.write('ftyp', 4);
+  buffer.write('isom', 8);
+  buffer.write('isomavc1', 16);
+  return buffer;
+}
+
+async function uploadMusicVideo(trackId: string, buffer: Buffer, name = 'mv.mp4') {
+  const init = await agent.post('/api/uploads').send({
+    purpose: 'music-video',
+    trackId,
+    name,
+    size: buffer.length,
+    mime: 'video/mp4',
+  });
+  expect(init.status).toBe(201);
+
+  const id = init.body.id as string;
+  await agent
+    .patch(`/api/uploads/${id}?offset=0`)
+    .set('content-type', 'application/octet-stream')
+    .send(buffer)
+    .expect(200);
+  const completed = await agent.post(`/api/uploads/${id}/complete`).expect(200);
+  return completed.body as { hasVideo: boolean; videoSize: number; videoUrl: string };
+}
+
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'haven-media-'));
 
@@ -527,6 +557,110 @@ describe('音乐', () => {
       .expect(206);
     expect(middle.headers['content-range']).toMatch(/^bytes 100-199\/\d+$/);
     expect(middle.body.length).toBe(100);
+  });
+
+  it('MV 走分片上传，支持 Range 播放、替换和删除，并回收旧文件', async () => {
+    const { musicRepo } = await import('../src/db/repos/music.repo.js');
+
+    const first = mp4Buffer(2048, 'A');
+    const created = await uploadMusicVideo(trackId, first);
+    expect(created.hasVideo).toBe(true);
+    expect(created.videoSize).toBe(first.length);
+    expect(created.videoUrl).toContain('/api/music/video/');
+
+    const firstRow = musicRepo.findTrack(trackId);
+    expect(firstRow?.video_path).toMatch(/^[a-f0-9]{64}$/);
+    expect(existsSync(libraryFile(firstRow?.video_path ?? ''))).toBe(true);
+
+    const full = await agent.get(`/api/music/video/${trackId}`).expect(200);
+    expect(full.headers['accept-ranges']).toBe('bytes');
+    expect(full.headers['cache-control']).toContain('immutable');
+    expect(full.headers['x-content-type-options']).toBe('nosniff');
+
+    const partial = await agent
+      .get(`/api/music/video/${trackId}`)
+      .set('Range', 'bytes=0-99')
+      .expect(206);
+    expect(partial.headers['content-range']).toMatch(/^bytes 0-99\/\d+$/);
+    expect(partial.body.length).toBe(100);
+
+    // 私密歌曲的 MV 和音频一样，其他普通管理员不能访问
+    await managerAgent.get(`/api/music/video/${trackId}`).expect(404);
+
+    const second = mp4Buffer(4096, 'B');
+    const replaced = await uploadMusicVideo(trackId, second, 'mv-2.mp4');
+    expect(replaced.videoSize).toBe(second.length);
+
+    const secondRow = musicRepo.findTrack(trackId);
+    expect(secondRow?.video_path).not.toBe(firstRow?.video_path);
+    expect(existsSync(libraryFile(firstRow?.video_path ?? ''))).toBe(false);
+
+    const removed = await agent.delete(`/api/music/tracks/${trackId}/video`).expect(200);
+    expect(removed.body.hasVideo).toBe(false);
+    expect(removed.body.videoSize).toBe(0);
+    await agent.get(`/api/music/video/${trackId}`).expect(404);
+    expect(existsSync(libraryFile(secondRow?.video_path ?? ''))).toBe(false);
+  });
+
+  it('MV 只允许歌曲作者本人上传', async () => {
+    const init = await managerAgent.post('/api/uploads').send({
+      purpose: 'music-video',
+      trackId,
+      name: 'mv.mp4',
+      size: 2048,
+      mime: 'video/mp4',
+    });
+    expect(init.status).toBe(403);
+  });
+
+  it('MV 超过大小限制或格式不对时拒绝创建上传会话', async () => {
+    const limit = await agent.get('/api/music/video-limit').expect(200);
+    expect(limit.body.maxBytes).toBe(200 * 1024 * 1024);
+
+    const tooBig = await agent.post('/api/uploads').send({
+      purpose: 'music-video',
+      trackId,
+      name: 'too-big.mp4',
+      size: 200 * 1024 * 1024 + 1,
+      mime: 'video/mp4',
+    });
+    expect(tooBig.status).toBe(400);
+
+    const wrongType = await agent.post('/api/uploads').send({
+      purpose: 'music-video',
+      trackId,
+      name: 'video.avi',
+      size: 2048,
+      mime: 'video/x-msvideo',
+    });
+    expect(wrongType.status).toBe(400);
+  });
+
+  it('MV 大小上限跟随后台动态配置', async () => {
+    const mb = 1024 * 1024;
+    await agent
+      .put('/api/admin/config')
+      .send({ uploads: { musicVideo: 300 * mb } })
+      .expect(200);
+    try {
+      const limit = await agent.get('/api/music/video-limit').expect(200);
+      expect(limit.body.maxBytes).toBe(300 * mb);
+
+      const init = await agent.post('/api/uploads').send({
+        purpose: 'music-video',
+        trackId,
+        name: 'dynamic.mp4',
+        size: 250 * mb,
+        mime: 'video/mp4',
+      });
+      expect(init.status).toBe(201);
+      await agent.delete(`/api/uploads/${init.body.id}`).expect(204);
+    } finally {
+      await agent
+        .put('/api/admin/config')
+        .send({ uploads: { musicVideo: 200 * mb } })
+        .expect(200);
+    }
   });
 
   it('每个用户拥有独立的歌曲信息', async () => {
@@ -1218,6 +1352,10 @@ describe('音乐批量与排序', () => {
       .post(`/api/music/tracks/${trashTrackId}/edit`)
       .attach('cover', PNG, 'trash-cover.png')
       .expect(200);
+    await uploadMusicVideo(trashTrackId, mp4Buffer(1024, 'T'), 'trash-mv.mp4');
+    const { musicRepo } = await import('../src/db/repos/music.repo.js');
+    const trashVideoHash = musicRepo.findTrack(trashTrackId)?.video_path ?? '';
+    expect(existsSync(libraryFile(trashVideoHash))).toBe(true);
     const playlist = await agent
       .post('/api/music/playlists')
       .send({ name: '回收站测试歌单' })
@@ -1237,11 +1375,15 @@ describe('音乐批量与排序', () => {
     ).toBe(true);
     await agent.get(`/api/music/cover/${trashTrackId}`).query({ size: 128 }).expect(200);
     await peerAgent.get(`/api/music/cover/${trashTrackId}`).expect(404);
+    // 软删除后音频和 MV 都不再对外提供，但文件仍然保留，恢复后还能播放
+    await agent.get(`/api/music/video/${trashTrackId}`).expect(404);
+    expect(existsSync(libraryFile(trashVideoHash))).toBe(true);
 
     await agent
       .post('/api/music/tracks/trash/restore')
       .send({ ids: [trashTrackId] })
       .expect(200);
+    await agent.get(`/api/music/video/${trashTrackId}`).expect(200);
     const restoredPlaylist = await agent
       .get(`/api/music/playlists/${playlist.body.id}`)
       .expect(200);
@@ -1282,6 +1424,7 @@ describe('音乐批量与排序', () => {
       .post('/api/music/tracks/trash/purge')
       .send({ ids: [trashTrackId] })
       .expect(200);
+    expect(existsSync(libraryFile(trashVideoHash))).toBe(false);
   });
 
   it('清理批量测试数据', async () => {
@@ -1356,8 +1499,14 @@ describe('聊天', () => {
     const file = await agent.get(sent.body.fileUrl);
     expect(file.status).toBe(200);
     expect(file.headers['content-type']).toContain('image/png');
+    expect(String(file.headers['content-disposition'])).toMatch(/^inline/);
     expect(sent.body.size).toBe(PNG.length);
     expect(sent.body.thumbUrl).toBe(sent.body.fileUrl);
+
+    // download=1 强制以附件下载
+    const download = await agent.get(`${sent.body.fileUrl}?download=1`);
+    expect(download.status).toBe(200);
+    expect(String(download.headers['content-disposition'])).toMatch(/^attachment/);
 
     // 非会话参与者不能读取聊天附件
     await managerAgent.get(`/api/chat/file/${key}`).expect(404);

@@ -235,6 +235,13 @@ export function chatFileUrl(message: ChatMessage): string {
   return `${message.fileUrl}?name=${encodeURIComponent(message.name)}`;
 }
 
+/** 附件下载地址：download=1 让服务端返回 attachment，不会被浏览器直接播放 */
+export function chatFileDownloadUrl(message: ChatMessage): string {
+  const url = chatFileUrl(message);
+  if (!url) return '';
+  return `${url}${url.includes('?') ? '&' : '?'}download=1`;
+}
+
 export function chatPreview(message: ChatMessage | null): string {
   if (!message) return '';
   if (message.type === 'text') return message.content;

@@ -177,6 +177,14 @@ export const musicApi = {
     return del(`/music/tracks/${id}`);
   },
 
+  removeVideo(id: string): Promise<MusicTrack> {
+    return del<MusicTrack>(`/music/tracks/${id}/video`);
+  },
+
+  videoLimit(): Promise<{ maxBytes: number }> {
+    return get<{ maxBytes: number }>('/music/video-limit');
+  },
+
   playlistPage(
     options: { page?: number; pageSize?: number; cursor?: string } = {},
   ): Promise<MusicPlaylistPage> {

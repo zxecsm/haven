@@ -415,8 +415,13 @@ function playlistPayload(row: ShareRow) {
       album: track.album,
       duration: track.duration,
       hasLyrics: track.lyrics.length > 0,
+      hasVideo: Boolean(track.video_path),
+      videoSize: track.video_size,
       coverUrl: track.cover ? `/api/public/shares/${row.token}/cover/${track.id}` : '',
       streamUrl: `/api/public/shares/${row.token}/stream/${track.id}`,
+      videoUrl: track.video_path
+        ? `/api/public/shares/${row.token}/video/${track.id}?v=${track.video_path.slice(0, 12)}`
+        : '',
     })),
   };
 }
@@ -886,6 +891,14 @@ export const shareService = {
     const track = shareService.publicTrack(token, trackId, unlocked);
     if (!libraryService.isBlobHash(track.path)) throw AppError.notFound('音频不存在');
     return { path: blobPath(track.path), mime: libraryService.blobMime(track.path) };
+  },
+
+  publicVideo(token: string, trackId: string, unlocked = false) {
+    const track = shareService.publicTrack(token, trackId, unlocked);
+    if (!track.video_path || !libraryService.isBlobHash(track.video_path)) {
+      throw AppError.notFound('MV 不存在');
+    }
+    return { path: blobPath(track.video_path), mime: libraryService.blobMime(track.video_path) };
   },
 
   publicCover(token: string, trackId: string, unlocked = false) {

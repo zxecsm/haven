@@ -39,7 +39,13 @@ import { usePendingSet } from '@/composables/usePendingSet';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 
-import { chatApi, chatFileUrl, chatPreview, type ChatUploadResult } from '@/api/chat';
+import {
+  chatApi,
+  chatFileDownloadUrl,
+  chatFileUrl,
+  chatPreview,
+  type ChatUploadResult,
+} from '@/api/chat';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -126,7 +132,7 @@ const imageViewerImages = computed(() =>
   imageMessages.value.map((item) => ({
     src: chatFileUrl(item),
     name: item.name || '图片',
-    downloadUrl: chatFileUrl(item),
+    downloadUrl: chatFileDownloadUrl(item),
   })),
 );
 const avatarViewerOpen = ref(false);
@@ -1443,6 +1449,9 @@ async function nudgePeer(): Promise<void> {
 /** 单条消息的更多操作 */
 function messageOptions(msg: ChatMessage): DropdownOption[] {
   const options: DropdownOption[] = [{ key: 'forward', label: '转发' }];
+  if (msg.fileUrl && (msg.type === 'image' || msg.type === 'file')) {
+    options.push({ key: 'download', label: '下载' });
+  }
   if (msg.type === 'text') options.push({ key: 'edit', label: '编辑' });
   if (msg.mine) {
     options.push(dividerOption('divider-recall'));
@@ -1458,12 +1467,31 @@ function onMessageAction(msg: ChatMessage, key: string | number): void {
     openForward();
     return;
   }
+  if (key === 'download') {
+    downloadMessageFile(msg);
+    return;
+  }
   if (key === 'recall') {
     selectedIds.value = [msg.id];
     recallSelected();
     return;
   }
   if (key === 'edit') fillComposerFromMessage(msg);
+}
+
+/** 下载聊天附件（图片/文件），不走点击预览的播放逻辑 */
+function downloadMessageFile(msg: ChatMessage): void {
+  const url = chatFileDownloadUrl(msg);
+  if (!url) {
+    message.warning('附件已失效');
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = msg.name || 'download';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 /** 「编辑」只是把消息内容放进输入框，不会修改原消息 */

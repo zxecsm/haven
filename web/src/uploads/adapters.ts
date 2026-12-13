@@ -6,7 +6,7 @@ import { sshApi } from '@/api/ssh';
 import { uploadWithResume, type UploadConflict } from '@/api/uploads';
 import { userApi } from '@/api/user';
 import { wallpapersApi, type WallpaperType } from '@/api/wallpapers';
-import type { FileEntry, MusicVisibility, WallpaperVisibility } from '@/types/api';
+import type { FileEntry, MusicTrack, MusicVisibility, WallpaperVisibility } from '@/types/api';
 
 import { tryInstant } from './instant';
 import type { UploadAdapter, UploadContext, UploadTarget } from './types';
@@ -28,9 +28,9 @@ async function withInstant<T>(
 
 /**
  * 每个目标一个适配器：
- * - 文件 / 聊天走服务端分片续传
+ * - 文件 / 聊天 / 音乐 MV 走服务端分片续传
  * - 音乐 / 壁纸 / 图床 / 头像 / 书签图标 / SFTP 走各自的 multipart 接口
- * - 除 SFTP 外，所有目标上传前都会先查文件库，命中就走秒传
+ * - 除 SFTP、音乐 MV 外，所有目标上传前都会先查文件库，命中就走秒传
  */
 export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
   file: (file, meta, context) =>
@@ -100,6 +100,21 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
           context.signal,
         ),
     ),
+
+  'music-video': (file, meta, context) => {
+    const inferred = file.name.toLowerCase().endsWith('.webm') ? 'video/webm' : 'video/mp4';
+    return uploadWithResume<MusicTrack>(
+      file,
+      {
+        purpose: 'music-video',
+        trackId: String(meta.trackId ?? ''),
+        name: file.name,
+        mime: file.type || inferred,
+      },
+      (progress) => context.onProgress(progress.percent),
+      context.signal,
+    );
+  },
 
   wallpaper: (file, meta, context) => {
     const title = typeof meta.title === 'string' ? meta.title : file.name.replace(/\.[^.]+$/, '');
