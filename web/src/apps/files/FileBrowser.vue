@@ -450,7 +450,9 @@ const zipBusy = ref(false);
 const shareBusy = ref(false);
 
 const dialogGuard = useDirtyForm(
-  () => [dialogMode.value, dialogName.value],
+  // 只把用户可编辑的名称当作表单内容；dialogMode 是弹窗开关状态，
+  // 混进快照会让“关闭弹窗”本身看起来像一次修改。
+  () => dialogName.value,
   () => {
     dialogMode.value = null;
   },
@@ -2536,7 +2538,9 @@ onBeforeUnmount(() => {
             <NButton
               text
               size="tiny"
-              :type="deepSearch ? 'primary' : 'default'"
+              class="deep-toggle"
+              :class="{ 'is-active': deepSearch }"
+              :aria-pressed="deepSearch"
               :title="deepSearch ? '深度搜索已开启：包含所有子目录' : '仅搜索当前目录'"
               @click.prevent.stop="deepSearch = !deepSearch"
             >
@@ -3488,6 +3492,32 @@ onBeforeUnmount(() => {
 .search-wrap {
   flex: 1 1 16rem;
   min-width: 0;
+}
+
+/* 深度搜索开关：开启时用强调色浅底，关闭时保持灰字，便于一眼区分 */
+.deep-toggle {
+  --n-height: 1.25rem !important;
+  --n-padding: 0 0.375rem !important;
+  font-weight: 500;
+  border-radius: 0.25rem;
+}
+
+.deep-toggle:not(.is-active) {
+  color: var(--h-text-dim) !important;
+}
+
+.deep-toggle:not(.is-active):hover {
+  color: var(--h-text-strong) !important;
+  background-color: var(--h-hover) !important;
+}
+
+.deep-toggle.is-active {
+  color: var(--h-primary) !important;
+  background-color: var(--h-primary-soft) !important;
+}
+
+.deep-toggle.is-active:hover {
+  background-color: var(--h-primary-soft-hover) !important;
 }
 
 .search {

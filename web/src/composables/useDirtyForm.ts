@@ -23,6 +23,9 @@ export function useDirtyForm(
   // 确认框本身也 Teleport 在 body 上，点击它会再次触发原弹窗的遮罩点击；
   // 用它挡住这段期间内的重复确认，直到确认框完全关闭。
   let confirming = false;
+  // 最近一次关闭的时间。移动端一次触摸会先后触发 touch 和兼容鼠标两套事件，
+  // 两套都会让 naive-ui 的 NModal 触发一次遮罩点击；关闭后的这段时间内直接忽略。
+  let closedAt = 0;
 
   function isDirty(): boolean {
     return serialize(snapshot()) !== baseline;
@@ -30,15 +33,21 @@ export function useDirtyForm(
 
   function markClean(): void {
     baseline = serialize(snapshot());
+    closedAt = 0;
   }
 
   function closeNow(): void {
-    markClean();
     close();
+    // 关闭动作本身可能改变快照（例如把 dialogMode 置为 null）。基线必须在关闭
+    // 之后再采样，否则移动端补发的第二次遮罩点击会把“已经关闭”误判成“表单已修改”，
+    // 弹出放弃修改的确认框。
+    baseline = serialize(snapshot());
+    closedAt = performance.now();
   }
 
   function confirmMaskClose(): void {
     if (confirming) return;
+    if (closedAt && performance.now() - closedAt < MASK_CLOSE_GUARD_MS) return;
 
     if (!isDirty()) {
       closeNow();

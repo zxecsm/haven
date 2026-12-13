@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NModal } from 'naive-ui';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 const props = withDefaults(
   defineProps<{
@@ -48,6 +48,40 @@ const FLOATING_LAYER_SELECTOR = [
   '.n-drawer',
 ].join(', ');
 
+/** 同一次触摸会由 touchend 和随后补发的 mouseup 各触发一次遮罩点击 */
+const MASK_DUPLICATE_WINDOW_MS = 700;
+let lastMaskEvent = { type: '', at: 0 };
+
+watch(
+  () => props.show,
+  (value) => {
+    if (value) lastMaskEvent = { type: '', at: 0 };
+  },
+);
+
+/**
+ * 屏蔽同一次触摸产生的第二次遮罩点击。
+ *
+ * naive-ui 的 NModal 用 clickoutside 判断遮罩点击，而 clickoutside 同时监听
+ * touch 和 mouse 两套事件；移动端一次点按会先触发 touchend、再补发 mouseup，
+ * 于是业务会收到两次 mask-click。这里只在「touch 后紧跟 mouse」时丢弃后者，
+ * 连续两次真实点按是 touch → (重复 mouse) → touch，不会误伤。
+ */
+function isDuplicateMaskEvent(event: MouseEvent): boolean {
+  const fromTouch = event.type.startsWith('touch');
+  const fromMouse = event.type.startsWith('mouse') || event.type === 'click';
+  const now = performance.now();
+  if (
+    fromMouse &&
+    lastMaskEvent.type.startsWith('touch') &&
+    now - lastMaskEvent.at < MASK_DUPLICATE_WINDOW_MS
+  ) {
+    return true;
+  }
+  lastMaskEvent = { type: event.type, at: now };
+  return false;
+}
+
 /**
  * Naive UI 的 NModal 只要点击卡片以外的区域就会触发 mask-click，
  * 包括 Teleport 到浮层里的下拉菜单、日期面板和其它弹窗。
@@ -59,6 +93,7 @@ function handleMaskClick(event: MouseEvent): void {
   if (target.closest(FLOATING_LAYER_SELECTOR)) return;
   const container = bodyRef.value?.closest('.n-modal-container');
   if (!container || !container.contains(target)) return;
+  if (isDuplicateMaskEvent(event)) return;
   emit('mask-click');
 }
 </script>

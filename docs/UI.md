@@ -24,6 +24,9 @@
 - `width`: `sm` = 24rem，`md` = 34rem，`lg` = 44rem
 - 默认点击遮罩和 Esc 不关闭；需要时加 `mask-closable` / `close-on-esc`
 - 有未保存内容时配合 `useDirtyForm`，把 `confirmMaskClose` / `closeNow` 绑到弹窗事件
+  - `snapshot` 只返回用户可编辑的内容，不要把 `open` / `mode` 这类开关状态放进去
+  - 移动端一次点按会触发 `touchend` 和补发的 `mouseup` 两次遮罩事件，`FormDialog`
+    与 `useDirtyForm` 已内部去重；关闭弹窗统一调用 `closeNow()`，不要先手动改表单状态
 
 ### 弹窗关闭按钮
 
