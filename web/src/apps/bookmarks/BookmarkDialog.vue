@@ -206,7 +206,10 @@ async function save(): Promise<void> {
     @update:show="(value) => !value && closeNow()"
   >
     <NForm label-placement="top" size="small">
-      <FormField label="网址" hint="只抓取公网 http/https 页面，服务端会做 SSRF 校验">
+      <FormField
+        label="网址"
+        hint="只抓取 http/https 页面并做 SSRF 校验；超级管理员可以抓取内网地址"
+      >
         <div class="url-row">
           <NInput
             v-model:value="url"

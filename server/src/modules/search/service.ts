@@ -7,6 +7,7 @@ import {
   searchPreferenceRepo,
   type SearchEngineRow,
 } from '../../db/repos/search.repo.js';
+import { userRepo } from '../../db/repos/user.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
@@ -15,6 +16,7 @@ import { nowMs } from '../../utils/time.js';
 import { fetchHostIcon } from '../bookmarks/icons.js';
 import { saveIconBuffer } from '../bookmarks/metadata.js';
 import { libraryService } from '../library/service.js';
+import { isSuperadmin } from '../user/roles.js';
 
 const ICON_HASH = /^[a-f0-9]{64}$/;
 const DEFAULT_ENGINE = {
@@ -258,9 +260,9 @@ export const searchService = {
     return saveIconBuffer(buffer, mime);
   },
 
-  async fetchIcon(url: string): Promise<string> {
+  async fetchIcon(userId: string, url: string): Promise<string> {
     const host = hostOfTemplate(url);
-    const icon = await fetchHostIcon(host);
+    const icon = await fetchHostIcon(host, isSuperadmin(userRepo.findById(userId)));
     if (!icon) throw AppError.notFound('没有获取到网站图标，可以手动上传');
     return icon;
   },

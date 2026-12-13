@@ -1,6 +1,7 @@
 import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { randomToken } from '../../utils/id.js';
+import { isSuperadmin } from '../user/roles.js';
 import { notifyOwnSettings } from '../user/service.js';
 import {
   buildForwardContext,
@@ -53,8 +54,9 @@ export const notificationSettingsService = {
     if (!row) throw AppError.notFound('用户不存在');
 
     const current = forwardConfigFromUser(row);
+    const allowPrivate = isSuperadmin(row);
     const nextForward = input.forward
-      ? validateForwardConfig({ ...current, ...input.forward }, row.receive_token)
+      ? validateForwardConfig({ ...current, ...input.forward }, row.receive_token, allowPrivate)
       : undefined;
 
     const patch: Parameters<typeof userRepo.updateProfile>[1] = {};
@@ -98,7 +100,11 @@ export const notificationSettingsService = {
     const row = userRepo.findById(userId);
     if (!row) throw AppError.notFound('用户不存在');
 
-    const config = validateForwardConfig({ ...input, enabled: true }, row.receive_token);
+    const config = validateForwardConfig(
+      { ...input, enabled: true },
+      row.receive_token,
+      isSuperadmin(row),
+    );
     const now = Date.now();
     const notification = {
       kind: 'test',
@@ -115,6 +121,6 @@ export const notificationSettingsService = {
     };
 
     const context = buildForwardContext(notification);
-    return sendForward(config, context, row.receive_token);
+    return sendForward(config, context, row.receive_token, undefined, isSuperadmin(row));
   },
 };

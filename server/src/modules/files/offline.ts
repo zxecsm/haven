@@ -6,6 +6,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import { getConfig } from '../../config/index.js';
+import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { safeRequest } from '../../utils/net/ssrf.js';
 import {
@@ -16,6 +17,7 @@ import {
   resolveNewTarget,
 } from './paths.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
+import { isSuperadmin } from '../user/roles.js';
 
 function maxOfflineBytes(): number {
   return getConfig().limits.files.offlineDownloadGb * 1024 * 1024 * 1024;
@@ -43,7 +45,7 @@ function filenameFromHeaders(
   return name || `download-${Date.now()}`;
 }
 
-/** 服务端离线下载：走 SSRF 安全请求，流式写入用户目录 */
+/** 服务端离线下载：走 SSRF 安全请求，流式写入用户目录（超级管理员允许内网地址） */
 export async function offlineDownload(
   userId: string,
   rawUrl: string,
@@ -55,6 +57,7 @@ export async function offlineDownload(
   const response = await safeRequest(rawUrl, {
     timeoutMs: 20_000,
     accept: '*/*',
+    allowPrivate: isSuperadmin(userRepo.findById(userId)),
   });
 
   throwIfAborted(context.signal);

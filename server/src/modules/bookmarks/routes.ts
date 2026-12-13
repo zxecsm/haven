@@ -149,7 +149,7 @@ bookmarkRoutes.get('/export', async (req, res) => {
 
 bookmarkRoutes.post('/fetch', metadataLimiter, async (req, res) => {
   const input = z.object({ url: urlString }).parse(req.body ?? {});
-  res.json(await bookmarkService.metadata(input.url));
+  res.json(await bookmarkService.metadata(req.user!.id, input.url));
 });
 
 /* --------------------------------- 图标 ---------------------------------- */

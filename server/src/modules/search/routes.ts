@@ -88,7 +88,7 @@ searchRoutes.post('/icons', async (req, res) => {
 
 searchRoutes.post('/icons/fetch', iconLimiter, async (req, res) => {
   const input = SearchIconFetchInput.parse(req.body ?? {});
-  res.json({ file: await searchService.fetchIcon(input.url) });
+  res.json({ file: await searchService.fetchIcon(req.user!.id, input.url) });
 });
 
 searchRoutes.get('/icons/:file', async (req, res) => {

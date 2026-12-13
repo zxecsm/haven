@@ -386,14 +386,29 @@ describe('外部转发与收信', () => {
     await waitFor(() => received.length > 0);
   });
 
-  it('拒绝转发到内网 / 元数据地址', async () => {
+  it('普通成员拒绝转发到内网 / 元数据地址', async () => {
     for (const url of ['http://169.254.169.254/latest/meta-data/', 'http://10.0.0.1/']) {
-      const result = await adminAgent
+      const result = await aliceAgent
         .post('/api/notifications/forward/test')
         .send({ ...forwardConfig(), url });
       expect(result.status).toBe(400);
       expect(result.body.code).toBe('BAD_REQUEST');
     }
+  });
+
+  it('超级管理员可以保存内网转发地址', async () => {
+    const internal = 'http://10.10.10.10:8080/hook';
+    const saved = await adminAgent
+      .put('/api/notifications/settings')
+      .send({ forward: { ...forwardConfig(), url: internal } })
+      .expect(200);
+    expect(saved.body.forward.url).toBe(internal);
+
+    // 还原成测试收信服务，避免影响后面的转发用例
+    await adminAgent
+      .put('/api/notifications/settings')
+      .send({ forward: forwardConfig() })
+      .expect(200);
   });
 
   it('只转发勾选的通知类型', async () => {

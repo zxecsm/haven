@@ -5,6 +5,7 @@ import { getConfig } from '../../config/index.js';
 import { AppError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { parseSafeUrl, safeRequest } from '../../utils/net/ssrf.js';
+import { isSuperadmin } from '../user/roles.js';
 import { SELF_FORWARD_HEADER, SELF_FORWARD_TOKEN } from './selfForward.js';
 
 export type ForwardMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -137,6 +138,7 @@ export function isSelfReceiveUrl(raw: string, receiveToken: string): boolean {
 export function validateForwardConfig(
   input: Partial<ForwardConfig>,
   receiveToken = '',
+  allowPrivate = false,
 ): ForwardConfig {
   const method = asMethod(input.method);
   const contentType = asContentType(input.contentType);
@@ -162,7 +164,7 @@ export function validateForwardConfig(
   }
 
   if (url) {
-    if (enabled) parseSafeUrl(url);
+    if (enabled) parseSafeUrl(url, allowPrivate);
   }
 
   if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
@@ -305,8 +307,9 @@ function buildRequest(
   config: ForwardConfig,
   context: ForwardContext,
   selfToken: string,
+  allowPrivate: boolean,
 ): { url: string; method: ForwardMethod; headers: Record<string, string>; body?: string } {
-  const target = parseSafeUrl(renderTemplate(config.url, context, true));
+  const target = parseSafeUrl(renderTemplate(config.url, context, true), allowPrivate);
   if (isSelfReceiveUrl(target.href, selfToken)) {
     throw AppError.badRequest('不能转发到自己的收信接口');
   }
@@ -373,8 +376,9 @@ export async function sendForward(
   context: ForwardContext,
   selfToken = '',
   retries = getConfig().notifications.forwardRetries,
+  allowPrivate = false,
 ): Promise<ForwardResult> {
-  const request = buildRequest(config, context, selfToken);
+  const request = buildRequest(config, context, selfToken, allowPrivate);
   const attempts = Math.max(1, Math.min(MAX_RETRIES + 1, retries + 1));
   const started = Date.now();
   let last: ForwardResult | null = null;
@@ -390,6 +394,7 @@ export async function sendForward(
         maxRedirects: 3,
         accept: '*/*',
         allowErrorStatus: true,
+        allowPrivate,
       });
 
       // 只回显前 1000 个字符，避免把大响应带进通知测试
@@ -434,7 +439,7 @@ export function forwardNotification(notification: NotificationLike, user: UserRo
 
   try {
     const context = buildForwardContext(notification);
-    void sendForward(config, context, user.receive_token)
+    void sendForward(config, context, user.receive_token, undefined, isSuperadmin(user))
       .then((result) => {
         if (!result.ok) {
           logger.debug(

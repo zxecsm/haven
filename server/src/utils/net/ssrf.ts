@@ -94,10 +94,12 @@ export function isBlockedIp(ip: string): boolean {
 /**
  * 建立连接时使用的判断：测试环境允许回环地址，便于用本地 HTTP 服务器验证转发；
  * 生产环境仍然严格拦截。对外的 isBlockedIp 保持严格语义，避免测试里出现双标准。
+ * allowPrivate=true 时不做网段限制（仅超级管理员的服务端抓取使用）。
  */
-function isBlockedForConnection(ip: string): boolean {
+function isBlockedForConnection(ip: string, allowPrivate = false): boolean {
   const normalized = normalizeIp(ip);
   if (!normalized) return true;
+  if (allowPrivate) return false;
 
   if (process.env.NODE_ENV === 'test') {
     if (normalized.family === 'ipv4' && normalized.address.startsWith('127.')) return false;
@@ -126,12 +128,13 @@ export function safeLookup(
     address: string | dns.LookupAddress[],
     family?: number,
   ) => void,
+  allowPrivate = false,
 ): void {
   const host = stripIp(hostname);
   const literal = net.isIP(host);
 
   if (literal) {
-    if (isBlockedForConnection(host)) {
+    if (isBlockedForConnection(host, allowPrivate)) {
       callback(ssrfError() as NodeJS.ErrnoException, '');
       return;
     }
@@ -152,7 +155,7 @@ export function safeLookup(
     }
 
     for (const item of list) {
-      if (isBlockedForConnection(item.address)) {
+      if (isBlockedForConnection(item.address, allowPrivate)) {
         callback(ssrfError() as NodeJS.ErrnoException, '');
         return;
       }
@@ -171,8 +174,9 @@ export function safeLookup(
 /**
  * 校验并规范化 URL：只允许 http/https、不允许带账号密码。
  * blockPrivate=true 时额外拦截内网 IP（用于服务端抓取）；仅保存书签链接时不需要。
+ * allowPrivate=true 时跳过内网拦截（只给超级管理员用）。
  */
-export function parseHttpUrl(raw: string, blockPrivate = false): URL {
+export function parseHttpUrl(raw: string, blockPrivate = false, allowPrivate = false): URL {
   let url: URL;
   try {
     url = new URL(String(raw).trim());
@@ -189,21 +193,23 @@ export function parseHttpUrl(raw: string, blockPrivate = false): URL {
   if (!url.hostname) throw AppError.badRequest('URL 缺少主机名');
 
   const host = stripIp(url.hostname);
-  if (host.toLowerCase() === 'localhost' || host.toLowerCase().endsWith('.localhost')) {
-    if (blockPrivate && process.env.NODE_ENV !== 'test') {
+  if (blockPrivate && !allowPrivate) {
+    if (host.toLowerCase() === 'localhost' || host.toLowerCase().endsWith('.localhost')) {
+      if (process.env.NODE_ENV !== 'test') {
+        throw AppError.badRequest('目标地址不允许访问');
+      }
+    }
+    if (net.isIP(host) && isBlockedForConnection(host)) {
       throw AppError.badRequest('目标地址不允许访问');
     }
-  }
-  if (blockPrivate && net.isIP(host) && isBlockedForConnection(host)) {
-    throw AppError.badRequest('目标地址不允许访问');
   }
 
   return url;
 }
 
-/** 抓取外部资源前使用：拦截内网 / 回环 / 元数据地址 */
-export function parseSafeUrl(raw: string): URL {
-  return parseHttpUrl(raw, true);
+/** 抓取外部资源前使用：默认拦截内网 / 回环 / 元数据地址，allowPrivate 仅供超级管理员 */
+export function parseSafeUrl(raw: string, allowPrivate = false): URL {
+  return parseHttpUrl(raw, true, allowPrivate);
 }
 
 interface SafeRequestOptions {
@@ -218,6 +224,8 @@ interface SafeRequestOptions {
   body?: string | Buffer;
   /** 为 true 时 4xx/5xx 不抛错，交给调用方读取状态和响应体 */
   allowErrorStatus?: boolean;
+  /** 为 true 时允许请求内网地址（仅超级管理员的服务端抓取） */
+  allowPrivate?: boolean;
 }
 
 interface SafeResponse {
@@ -241,6 +249,7 @@ function requestOnce(url: URL, options: SafeRequestOptions): Promise<http.Incomi
     const client = url.protocol === 'https:' ? https : http;
     const timeout = options.timeoutMs ?? 8000;
     const method = (options.method ?? 'GET').toUpperCase();
+    const allowPrivate = options.allowPrivate === true;
     const hasBody = options.body !== undefined && method !== 'GET' && method !== 'HEAD';
     const headers: Record<string, string> = {
       'user-agent': 'Mozilla/5.0 (compatible; haven-bot/2.0; +https://github.com/)',
@@ -267,7 +276,12 @@ function requestOnce(url: URL, options: SafeRequestOptions): Promise<http.Incomi
         path: `${url.pathname}${url.search}`,
         method,
         // 连接时用安全 lookup 校验真实 IP，防 DNS rebinding
-        lookup: safeLookup as unknown as net.LookupFunction,
+        lookup: ((
+          host: string,
+          lookupOptions: dns.LookupOptions,
+          callback: Parameters<typeof safeLookup>[2],
+        ) =>
+          safeLookup(host, lookupOptions, callback, allowPrivate)) as unknown as net.LookupFunction,
         headers,
       },
       resolve,
@@ -290,7 +304,7 @@ export async function safeRequest(
   rawUrl: string,
   options: SafeRequestOptions = {},
 ): Promise<SafeResponse> {
-  let url = parseSafeUrl(rawUrl);
+  let url = parseSafeUrl(rawUrl, options.allowPrivate === true);
   const maxRedirects = options.maxRedirects ?? 5;
   let method = (options.method ?? 'GET').toUpperCase();
   let body = options.body;
@@ -301,7 +315,10 @@ export async function safeRequest(
 
     if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
       response.resume();
-      url = parseSafeUrl(new URL(response.headers.location, url).href);
+      url = parseSafeUrl(
+        new URL(response.headers.location, url).href,
+        options.allowPrivate === true,
+      );
       // 与 fetch 保持一致：301/302/303 改为 GET 且丢弃请求体，307/308 保留
       if ([301, 302, 303].includes(status)) {
         method = 'GET';

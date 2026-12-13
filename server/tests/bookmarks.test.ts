@@ -14,6 +14,7 @@ const PNG = Buffer.from(
 let app: Express;
 let dataDir: string;
 let agent: ReturnType<typeof request.agent>;
+let memberAgent: ReturnType<typeof request.agent>;
 
 interface ListedBookmark {
   id: string;
@@ -52,8 +53,22 @@ beforeAll(async () => {
   const { createApp } = await import('../src/app.js');
   app = await createApp();
 
+  const { userRepo } = await import('../src/db/repos/user.repo.js');
+  const { hashPassword } = await import('../src/auth/password.js');
+  const { ulid } = await import('../src/utils/id.js');
+
   agent = request.agent(app);
   await agent.post('/api/auth/login').send({ username: 'admin', password: PASSWORD });
+
+  userRepo.create({
+    id: ulid(),
+    username: 'bmk_member',
+    displayName: '书签成员',
+    passwordHash: await hashPassword(PASSWORD),
+    role: 'member',
+  });
+  memberAgent = request.agent(app);
+  await memberAgent.post('/api/auth/login').send({ username: 'bmk_member', password: PASSWORD });
 });
 
 afterAll(async () => {
@@ -63,7 +78,7 @@ afterAll(async () => {
 });
 
 describe('SSRF 防护', () => {
-  it('拦截内网、回环、元数据地址和非法协议', async () => {
+  it('普通成员抓取时拦截内网、回环、元数据地址和非法协议', async () => {
     const urls = [
       'http://127.0.0.1/',
       'http://localhost:5555/',
@@ -79,9 +94,23 @@ describe('SSRF 防护', () => {
     ];
 
     for (const url of urls) {
-      const res = await agent.post('/api/bookmarks/fetch').send({ url });
+      const res = await memberAgent.post('/api/bookmarks/fetch').send({ url });
       expect(res.status, url).toBe(400);
     }
+  });
+
+  it('超级管理员的抓取豁免只放开内网，协议和账号校验不变', async () => {
+    const { parseSafeUrl, parseHttpUrl } = await import('../src/utils/net/ssrf.js');
+
+    expect(() => parseSafeUrl('http://10.0.0.1/')).toThrow('目标地址不允许访问');
+    expect(parseSafeUrl('http://10.0.0.1/', true).hostname).toBe('10.0.0.1');
+    expect(parseSafeUrl('http://169.254.169.254/latest/meta-data', true).hostname).toBe(
+      '169.254.169.254',
+    );
+    expect(() => parseHttpUrl('file:///etc/passwd', true, true)).toThrow('只支持 http/https');
+    expect(() => parseHttpUrl('http://user:pass@192.168.1.1/', true, true)).toThrow(
+      'URL 不能包含账号密码',
+    );
   });
 
   it('地址分类正确', async () => {
@@ -222,16 +251,17 @@ describe('书签与分组', () => {
     expect(list[0]?.groupId).toBe(childGroup.body.id);
   });
 
-  it('允许保存内网书签，但抓取仍然被拦截', async () => {
-    const res = await agent
+  it('允许保存内网书签，普通成员抓取仍然被拦截', async () => {
+    const res = await memberAgent
       .post('/api/bookmarks')
       .send({ url: 'http://192.168.1.1/admin', title: '路由器' });
     expect(res.status).toBe(201);
 
-    const fetchRes = await agent
+    const fetchRes = await memberAgent
       .post('/api/bookmarks/fetch')
       .send({ url: 'http://192.168.1.1/admin' });
     expect(fetchRes.status).toBe(400);
+    expect(fetchRes.body.detail).toBe('目标地址不允许访问');
   });
 
   it('搜索标题、网址和标签', async () => {
@@ -561,24 +591,25 @@ describe('书签与分组', () => {
   });
 
   it('缺失图标抓取失败返回 404，并支持手动重试', async () => {
-    const created = await agent.post('/api/bookmarks').send({
+    const created = await memberAgent.post('/api/bookmarks').send({
       url: 'http://192.168.1.1/admin',
       title: '内网图标测试',
     });
     expect(created.status).toBe(201);
 
-    const first = await agent.get(`/api/bookmarks/${created.body.id}/icon`).redirects(0);
+    const first = await memberAgent.get(`/api/bookmarks/${created.body.id}/icon`).redirects(0);
     expect(first.status).toBe(404);
 
     // 域名失败缓存生效，再请求仍然是 404
-    const second = await agent.get(`/api/bookmarks/${created.body.id}/icon`).redirects(0);
+    const second = await memberAgent.get(`/api/bookmarks/${created.body.id}/icon`).redirects(0);
     expect(second.status).toBe(404);
 
     // 手动重试会绕过失败缓存重新尝试，内网地址仍然被 SSRF 拦截
-    const retry = await agent.post(`/api/bookmarks/${created.body.id}/icon`);
+    const retry = await memberAgent.post(`/api/bookmarks/${created.body.id}/icon`);
     expect(retry.status).toBe(404);
 
-    await purgeBookmark(created.body.id);
+    await memberAgent.post('/api/bookmarks/trash').send({ ids: [created.body.id] });
+    await memberAgent.post('/api/bookmarks/trash/purge').send({ ids: [created.body.id] });
   });
 
   it('图标接口校验文件名', async () => {

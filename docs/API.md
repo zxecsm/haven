@@ -318,7 +318,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | DELETE | `/trash`               | 清空回收站（任务）               |
 | POST   | `/zip`                 | 压缩（任务）                     |
 | POST   | `/unzip`               | 解压（任务）                     |
-| POST   | `/offline`             | 离线下载（任务）                 |
+| POST   | `/offline`             | 离线下载（任务，默认拦截内网，超级管理员除外） |
 | GET    | `/favorites`           | 收藏列表                         |
 | POST   | `/favorites`           | 切换收藏                         |
 | GET    | `/history`             | 最近打开                         |
@@ -450,6 +450,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 重排：`{ ids, groupId }`
 - 图标上传：`{ data: base64, mime }`，解码后最大 512 KB
 - 导入：请求体直接是书签 HTML 文本
+- 抓取（`/fetch`、`/:id/icon`）：默认拦截内网 / 回环 / 元数据地址；只有超级管理员可以抓取内网地址
 
 ### 8.1 书签分组 `/api/bookmark-groups`
 
@@ -674,6 +675,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 - 列表：`limit`、`cursor`
 - 设置：`{ forward?: { enabled?, method?, url?, headers?, body?, contentType?, kinds? }, receive?: { enabled? } }`
+- 转发地址默认拦截内网 / 回环 / 元数据地址；只有超级管理员可以填写内网地址
 - 按类型已读：`{ kind }`
 - 按引用已读：`{ kind, refId }`
 
@@ -748,7 +750,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 引擎：`{ name, letter?, color?, url, icon? }`
 - 当前引擎：`{ engineId }`
 - 图标上传：`{ data: base64, mime }`
-- 图标抓取：`{ url }`
+- 图标抓取：`{ url }`；默认拦截内网 / 回环 / 元数据地址，超级管理员可以抓取内网地址
 - 搜索历史：`{ query, engineId }`
 - 书签历史：`{ bookmarkId }`
 

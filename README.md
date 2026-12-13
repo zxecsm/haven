@@ -43,6 +43,7 @@ services:
     build: .
     container_name: haven
     restart: unless-stopped
+    # network_mode: host
     environment:
       - TZ=Asia/Shanghai
       - HOST=0.0.0.0
@@ -73,11 +74,13 @@ services:
     image: ghcr.io/zxecsm/haven:latest
     container_name: haven
     restart: unless-stopped
+    # network_mode: host
     environment:
       - TZ=Asia/Shanghai
       - HOST=0.0.0.0
       - PORT=5555
-      - COOKIE_SECURE=false
+      # - COOKIE_SECURE=false
+      # - TRUST_PROXY=1
       - HAVEN_ALLOW_RESTART=1
     ports:
       - '5555:5555'

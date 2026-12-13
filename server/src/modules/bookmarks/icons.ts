@@ -1,9 +1,11 @@
 import { access } from 'node:fs/promises';
 
 import { bookmarkRepo } from '../../db/repos/bookmark.repo.js';
+import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { fetchBuffer } from '../../utils/net/ssrf.js';
 import { blobPath, libraryService } from '../library/service.js';
+import { isSuperadmin } from '../user/roles.js';
 import { fetchSiteMetadata, saveIconBuffer } from './metadata.js';
 
 const MAX_ICON_BYTES = 512 * 1024;
@@ -40,6 +42,15 @@ function hostOf(url: string): string {
   }
 }
 
+/** 超管抓内网和普通抓公网分开缓存，避免内网图标被其他成员复用 */
+function cacheKey(host: string, allowPrivate: boolean): string {
+  return allowPrivate ? `~${host}` : host;
+}
+
+function allowPrivateFor(userId: string): boolean {
+  return isSuperadmin(userRepo.findById(userId));
+}
+
 function iconNotFound(): AppError {
   return AppError.notFound('没有找到可用的网站图标');
 }
@@ -66,7 +77,7 @@ async function withLimit<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-async function fetchHostIcon(host: string): Promise<string> {
+async function fetchHostIcon(host: string, allowPrivate = false): Promise<string> {
   if (!host) return '';
 
   // 绝大多数站点把 favicon 放在根目录，先试这个，避免每次都抓整页 HTML
@@ -76,6 +87,7 @@ async function fetchHostIcon(host: string): Promise<string> {
         maxBytes: MAX_ICON_BYTES,
         timeoutMs: 4000,
         accept: 'image/*,*/*;q=0.8',
+        allowPrivate,
       });
       // 只按内容判断：/favicon.ico 经常返回 HTML 错误页，交给 saveIconBuffer 拒绝
       return await saveIconBuffer(icon.buffer, icon.contentType);
@@ -90,6 +102,7 @@ async function fetchHostIcon(host: string): Promise<string> {
         pageTimeoutMs: 5000,
         iconTimeoutMs: 3000,
         maxIcons: 2,
+        allowPrivate,
       });
       if (meta.icon) return meta.icon;
     } catch {
@@ -100,46 +113,48 @@ async function fetchHostIcon(host: string): Promise<string> {
   return '';
 }
 
-function cachedHostIcon(host: string): string {
-  const hit = successCache.get(host);
+function cachedHostIcon(key: string): string {
+  const hit = successCache.get(key);
   if (!hit) return '';
   if (hit.expiresAt <= Date.now()) {
-    successCache.delete(host);
+    successCache.delete(key);
     return '';
   }
   return hit.icon;
 }
 
-async function loadHostIcon(host: string, force: boolean): Promise<string> {
+async function loadHostIcon(host: string, force: boolean, allowPrivate: boolean): Promise<string> {
+  const key = cacheKey(host, allowPrivate);
+
   if (!force) {
-    const cached = cachedHostIcon(host);
+    const cached = cachedHostIcon(key);
     if (cached) return cached;
 
-    const failedAt = failureCache.get(host);
+    const failedAt = failureCache.get(key);
     if (failedAt && Date.now() - failedAt < FAILURE_TTL_MS) throw iconNotFound();
   }
 
-  const pending = inflight.get(host);
+  const pending = inflight.get(key);
   if (pending) return pending;
 
-  const task = withLimit(() => fetchHostIcon(host))
+  const task = withLimit(() => fetchHostIcon(host, allowPrivate))
     .then((icon) => {
       if (!icon) throw iconNotFound();
-      successCache.set(host, { icon, expiresAt: Date.now() + SUCCESS_TTL_MS });
+      successCache.set(key, { icon, expiresAt: Date.now() + SUCCESS_TTL_MS });
       trimCache(successCache);
-      failureCache.delete(host);
+      failureCache.delete(key);
       return icon;
     })
     .catch((error) => {
-      failureCache.set(host, Date.now());
+      failureCache.set(key, Date.now());
       trimCache(failureCache);
       throw error;
     })
     .finally(() => {
-      inflight.delete(host);
+      inflight.delete(key);
     });
 
-  inflight.set(host, task);
+  inflight.set(key, task);
   return task;
 }
 
@@ -178,7 +193,7 @@ export async function resolveBookmarkIcon(
   const host = hostOf(row.url);
   if (!host) throw iconNotFound();
 
-  const icon = await loadHostIcon(host, options.force === true);
+  const icon = await loadHostIcon(host, options.force === true, allowPrivateFor(userId));
   return applyIcon(userId, id, icon, {
     overwrite: options.force === true || !existingValid,
   });

@@ -162,6 +162,8 @@ export interface FetchMetadataOptions {
   pageTimeoutMs?: number;
   iconTimeoutMs?: number;
   maxIcons?: number;
+  /** 允许抓取内网地址（仅超级管理员） */
+  allowPrivate?: boolean;
 }
 
 /**
@@ -175,11 +177,13 @@ export async function fetchSiteMetadata(
   rawUrl: string,
   options: FetchMetadataOptions = {},
 ): Promise<SiteMetadata> {
-  const url = parseSafeUrl(rawUrl);
+  const allowPrivate = options.allowPrivate === true;
+  const url = parseSafeUrl(rawUrl, allowPrivate);
   const page = await fetchText(url.href, {
     maxBytes: MAX_PAGE_BYTES,
     timeoutMs: options.pageTimeoutMs ?? 9000,
     accept: 'text/html,application/xhtml+xml',
+    allowPrivate,
   });
 
   const pageType = normalizeContentType(page.contentType);
@@ -196,11 +200,12 @@ export async function fetchSiteMetadata(
   const candidates = meta.iconCandidates.slice(0, options.maxIcons ?? 4);
   for (const candidate of candidates) {
     try {
-      const safe = parseSafeUrl(candidate);
+      const safe = parseSafeUrl(candidate, allowPrivate);
       const image = await fetchBuffer(safe.href, {
         maxBytes: MAX_ICON_BYTES,
         timeoutMs: options.iconTimeoutMs ?? 6000,
         accept: 'image/*,*/*;q=0.8',
+        allowPrivate,
       });
       icon = await saveIcon(image.buffer, image.contentType);
       break;

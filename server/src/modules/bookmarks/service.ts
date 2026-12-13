@@ -8,6 +8,7 @@ import {
   type BookmarkRow,
   type BookmarkTrashCursor,
 } from '../../db/repos/bookmark.repo.js';
+import { userRepo } from '../../db/repos/user.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
@@ -17,6 +18,7 @@ import { escapeLike, normalizeTags } from '../../utils/text.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { revokeSharesForTarget } from '../shares/cleanup.js';
+import { isSuperadmin } from '../user/roles.js';
 import { resolveBookmarkIcon, requestBookmarkIcon } from './icons.js';
 import {
   BOOKMARK_LIMITS,
@@ -369,9 +371,10 @@ export const bookmarkService = {
     return bookmarkRepo.search(userId, pattern).map(toPublic);
   },
 
-  async metadata(url: string) {
+  async metadata(userId: string, url: string) {
     try {
-      return await fetchSiteMetadata(url);
+      const allowPrivate = isSuperadmin(userRepo.findById(userId));
+      return await fetchSiteMetadata(url, { allowPrivate });
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw AppError.badRequest('无法获取网站信息，请检查地址或稍后重试');
