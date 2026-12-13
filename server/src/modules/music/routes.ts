@@ -57,7 +57,9 @@ musicRoutes.get('/tracks', (req, res) => {
       pageSize: z.coerce.number().int().min(1).max(200).default(100),
       limit: z.coerce.number().int().min(1).max(200).optional(),
       cursor: z.string().max(4096).optional(),
-      sort: z.enum(['recent', 'title', 'artist', 'album']).default('recent'),
+      sort: z.enum(['recent', 'created', 'title', 'artist', 'album']).default('recent'),
+      // 只取带 MV 的歌曲；不要用 z.coerce.boolean()，"false" 会被解析成 true
+      hasVideo: z.enum(['1', '0', 'true', 'false']).optional(),
     })
     .parse(req.query);
   res.json(
@@ -69,6 +71,7 @@ musicRoutes.get('/tracks', (req, res) => {
       query.limit ?? query.pageSize,
       query.sort,
       query.cursor,
+      query.hasVideo === '1' || query.hasVideo === 'true',
     ),
   );
 });

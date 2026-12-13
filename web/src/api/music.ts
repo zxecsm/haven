@@ -61,7 +61,7 @@ export interface MusicPlaylistPage {
   nextCursor: string | null;
 }
 
-export type MusicTrackSort = 'recent' | 'title' | 'artist' | 'album';
+export type MusicTrackSort = 'recent' | 'created' | 'title' | 'artist' | 'album';
 
 /**
  * 拉取全部歌单：列表本身分页，但选择器（加入歌单、公开分享）需要完整候选。
@@ -91,6 +91,8 @@ export const musicApi = {
       pageSize?: number;
       sort?: MusicTrackSort;
       cursor?: string;
+      /** 只看带 MV 的歌曲 */
+      hasVideo?: boolean;
     } = {},
   ): Promise<MusicTrackPage> {
     return get<MusicTrackPage>('/music/tracks', {
@@ -100,6 +102,7 @@ export const musicApi = {
       pageSize: options.pageSize,
       sort: options.sort,
       cursor: options.cursor,
+      hasVideo: options.hasVideo,
     });
   },
 
@@ -107,10 +110,20 @@ export const musicApi = {
     return get<MusicTrack>(`/music/tracks/${id}`);
   },
 
-  counts(): Promise<{ mine: number; all: number; favorites: number; favoritePlaylists: number }> {
-    return get<{ mine: number; all: number; favorites: number; favoritePlaylists: number }>(
-      '/music/tracks/counts',
-    );
+  counts(): Promise<{
+    mine: number;
+    all: number;
+    favorites: number;
+    videos: number;
+    favoritePlaylists: number;
+  }> {
+    return get<{
+      mine: number;
+      all: number;
+      favorites: number;
+      videos: number;
+      favoritePlaylists: number;
+    }>('/music/tracks/counts');
   },
 
   update(id: string, input: MusicUpdateInput): Promise<MusicTrack> {

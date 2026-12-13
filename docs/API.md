@@ -507,7 +507,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | 方法   | 路径                       | 说明                               |
 | ------ | -------------------------- | ---------------------------------- |
 | GET    | `/tracks`                  | 曲目列表                           |
-| GET    | `/tracks/counts`           | 我的 / 全部 / 收藏数量             |
+| GET    | `/tracks/counts`           | 我的 / 全部 / 收藏 / MV 数量       |
 | POST   | `/tracks/batch/favorite`   | 批量收藏                           |
 | POST   | `/tracks/batch/visibility` | 批量公开 / 私有                    |
 | POST   | `/tracks/batch/delete`     | 批量删除（移入歌曲回收站）         |
@@ -527,7 +527,8 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | POST   | `/tracks/:id/edit`         | 编辑元信息 + 上传封面（multipart） |
 | POST   | `/upload`                  | 上传音频（multipart）              |
 
-- 列表：`q?`、`scope=mine|all|favorites`、`page`、`pageSize`、`sort=recent|title|artist|album`
+- 列表：`q?`、`scope=mine|all|favorites`、`page`、`pageSize`、`sort=recent|created|title|artist|album`、`hasVideo=1`（只返回带 MV 的歌曲）
+- `sort=created` 按歌曲创建时间倒序，不带收藏优先，适合 MV 栏这种「最新在前」的浏览
 - 编辑：`{ title?, artist?, album?, lyrics?, cover?, visibility? }`
 - 批量：`{ ids, favorite }` / `{ ids, visibility }` / `{ ids }`
 - 上传字段：`file`、`lyrics?`、`visibility=public|private`

@@ -602,6 +602,36 @@ describe('音乐', () => {
     expect(existsSync(libraryFile(secondRow?.video_path ?? ''))).toBe(false);
   });
 
+  it('hasVideo 只返回带 MV 的歌曲，并按创建时间倒序分页', async () => {
+    const { musicRepo } = await import('../src/db/repos/music.repo.js');
+
+    const before = await agent
+      .get('/api/music/tracks')
+      .query({ scope: 'all', hasVideo: 1 })
+      .expect(200);
+    expect(before.body.items.every((item: { hasVideo: boolean }) => item.hasVideo)).toBe(true);
+
+    const uploaded = await uploadMusicVideo(trackId, mp4Buffer(1024, 'C'), 'mv-filter.mp4');
+    expect(uploaded.hasVideo).toBe(true);
+
+    const filtered = await agent
+      .get('/api/music/tracks')
+      .query({ scope: 'all', hasVideo: 1, sort: 'created' })
+      .expect(200);
+    expect(filtered.body.items).toHaveLength(before.body.items.length + 1);
+    expect(filtered.body.items.every((item: { hasVideo: boolean }) => item.hasVideo)).toBe(true);
+
+    const counts = await agent.get('/api/music/tracks/counts').expect(200);
+    expect(counts.body.videos).toBe(filtered.body.items.length);
+
+    // 不带过滤时仍能看到所有歌曲
+    const all = await agent.get('/api/music/tracks').query({ scope: 'all' }).expect(200);
+    expect(all.body.items.some((item: { id: string }) => item.id === trackId)).toBe(true);
+
+    await agent.delete(`/api/music/tracks/${trackId}/video`).expect(200);
+    expect(musicRepo.findTrack(trackId)?.video_path).toBe('');
+  });
+
   it('MV 只允许歌曲作者本人上传', async () => {
     const init = await managerAgent.post('/api/uploads').send({
       purpose: 'music-video',

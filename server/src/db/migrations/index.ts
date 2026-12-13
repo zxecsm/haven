@@ -849,4 +849,15 @@ ALTER TABLE music_track ADD COLUMN video_path TEXT NOT NULL DEFAULT '';
 ALTER TABLE music_track ADD COLUMN video_size INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    version: 6,
+    name: 'music-video-index',
+    sql: `
+-- MV 列表是 music_track 里 video_path 非空的子集，按创建时间倒序分页。
+-- 部分索引只占 MV 那部分行，普通列表完全不受影响。
+CREATE INDEX idx_music_track_video
+  ON music_track (created_at DESC, id DESC)
+  WHERE video_path <> '';
+`,
+  },
 ];

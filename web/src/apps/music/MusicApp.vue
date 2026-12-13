@@ -144,6 +144,15 @@ const playlistTracks = ref<MusicTrack[]>([]);
 const publicPlaylistDetail = ref<MusicPlaylist | null>(null);
 const publicPlaylistTracks = ref<MusicTrack[]>([]);
 const view = useStorage<string>(clientStorageKey('view'), 'mine', sessionStorage);
+/**
+ * 「全部音乐」内部再分歌曲 / MV 两栏：侧栏不再增加导航项，
+ * MV 复用同一套服务端分页和虚拟列表。
+ */
+const libraryTab = useStorage<'tracks' | 'mv'>(
+  clientStorageKey('libraryTab'),
+  'tracks',
+  sessionStorage,
+);
 const search = ref('');
 const searchText = ref('');
 const sortKey = ref<MusicTrackSort>('recent');
@@ -153,6 +162,7 @@ const libraryNextCursor = ref<string | null>(null);
 const libraryLoadingMore = ref(false);
 const mineTotal = ref(0);
 const allTotal = ref(0);
+const videoTotal = ref(0);
 const favoriteTotal = ref(0);
 const selectedTrackIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
@@ -165,6 +175,7 @@ const dropTrackId = ref<string | null>(null);
 const dropTrackPosition = ref<'before' | 'after' | null>(null);
 const failedCovers = ref<Record<string, boolean>>({});
 const trackListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const mvListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const propertyOpen = ref(false);
 const propertyTrack = ref<MusicTrack | null>(null);
 const coverPreviewOpen = ref(false);
@@ -302,6 +313,44 @@ const addPlaylistListHeight = computed(
   () => `min(${playlists.value.length * playlistRowSize.value}px, 45vh, 22rem)`,
 );
 const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
+/** MV 网格：按容器宽度算列数，行高固定后交给 NVirtualList 做行虚拟化 */
+const mvHostRef = ref<HTMLElement | null>(null);
+const { width: mvHostWidth } = useElementSize(mvHostRef);
+const mvCardMin = computed(() => Math.round(12 * BASE_FONT_SIZE * settings.scale));
+const mvGap = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+const mvColumns = computed(() => {
+  if (mvHostWidth.value <= 0) return 2;
+  return Math.max(
+    1,
+    Math.floor((mvHostWidth.value + mvGap.value) / (mvCardMin.value + mvGap.value)),
+  );
+});
+const mvCardWidth = computed(() => {
+  if (mvHostWidth.value <= 0) return mvCardMin.value;
+  const totalGap = (mvColumns.value - 1) * mvGap.value;
+  return Math.max(0, (mvHostWidth.value - totalGap) / mvColumns.value);
+});
+const mvRowSize = computed(() =>
+  Math.round((mvCardWidth.value * 9) / 16 + 3.25 * BASE_FONT_SIZE * settings.scale + mvGap.value),
+);
+interface MvRow {
+  key: string;
+  items: MusicTrack[];
+}
+const mvRows = computed<MvRow[]>(() => {
+  const columns = mvColumns.value;
+  const rows: MvRow[] = [];
+  for (let index = 0; index < tracks.value.length; index += columns) {
+    const items = tracks.value.slice(index, index + columns);
+    rows.push({ key: items[0]!.id, items });
+  }
+  return rows;
+});
+const mvFrameFailed = ref<Record<string, boolean>>({});
+
+function markMvFrameFailed(id: string): void {
+  mvFrameFailed.value = { ...mvFrameFailed.value, [id]: true };
+}
 const playlistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const publicPlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const favoritePlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
@@ -330,6 +379,9 @@ const currentPublicPlaylistId = computed(() =>
 );
 const serverManagedView = computed(() => view.value === 'mine' || view.value === 'all');
 const paginatedView = computed(() => view.value === 'mine' || view.value === 'all');
+/** 「全部音乐」切到 MV 栏：查询带 hasVideo，按歌曲创建时间倒序 */
+const mvMode = computed(() => view.value === 'all' && libraryTab.value === 'mv');
+const effectiveSort = computed<MusicTrackSort>(() => (mvMode.value ? 'created' : sortKey.value));
 const canEditTrack = (track: MusicTrack): boolean => track.ownerId === auth.user?.id;
 const canDeleteTrack = (track: MusicTrack): boolean => canEditTrack(track) || isSuperadmin.value;
 
@@ -453,9 +505,14 @@ function trackSubtitle(track: MusicTrack): string {
     .join(' · ');
 }
 
+/** 当前正在展示的曲目列表实例：普通视图是行列表，MV 栏是网格列表 */
+function activeTrackList(): InstanceType<typeof NVirtualList> | null {
+  return mvMode.value ? mvListRef.value : trackListRef.value;
+}
+
 function resetTrackScroll(): void {
   const reset = (): void => {
-    const element = trackListRef.value?.getScrollContainer();
+    const element = activeTrackList()?.getScrollContainer();
     if (element) element.scrollTop = 0;
   };
   reset();
@@ -652,7 +709,7 @@ function toggleSelectAllTracks(): void {
   }
 }
 
-watch([() => view.value, () => favoritesTab.value, sortKey, search], () => {
+watch([() => view.value, () => favoritesTab.value, sortKey, search, libraryTab], () => {
   clearTrackSelection();
   resetTrackScroll();
 
@@ -690,6 +747,19 @@ function onTrackListScroll(event: Event): void {
   void loadMoreServerTracks();
 }
 
+/** MV 网格滚动到底部时继续拉取，阈值按网格行高算 */
+function onMvListScroll(event: Event): void {
+  const el = event.target as HTMLElement | null;
+  if (!el || !libraryNextCursor.value || loading.value || libraryLoadingMore.value) return;
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - mvRowSize.value * 2) return;
+  void loadMoreServerTracks();
+}
+
+function selectLibraryTab(tab: 'tracks' | 'mv'): void {
+  if (libraryTab.value === tab) return;
+  libraryTab.value = tab;
+}
+
 async function loadMoreServerTracks(): Promise<void> {
   const cursor = libraryNextCursor.value;
   if (!cursor || loading.value || libraryLoadingMore.value) return;
@@ -699,7 +769,8 @@ async function loadMoreServerTracks(): Promise<void> {
     const page = await musicApi.list(view.value as 'mine' | 'all', {
       q: search.value.trim() || undefined,
       pageSize: libraryPageSize.value,
-      sort: sortKey.value,
+      sort: effectiveSort.value,
+      hasVideo: mvMode.value || undefined,
       cursor,
     });
     const known = new Set(tracks.value.map((track) => track.id));
@@ -841,6 +912,7 @@ async function loadCounts(): Promise<void> {
   mineTotal.value = counts.mine;
   allTotal.value = counts.all;
   favoriteTotal.value = counts.favorites;
+  videoTotal.value = counts.videos;
   favoritePlaylistTotal.value = counts.favoritePlaylists;
 }
 
@@ -861,7 +933,8 @@ async function loadServerTracks(options: { reset?: boolean } = {}): Promise<void
     const result = await musicApi.list(scope, {
       q: search.value.trim() || undefined,
       pageSize: libraryPageSize.value,
-      sort: sortKey.value,
+      sort: effectiveSort.value,
+      hasVideo: mvMode.value || undefined,
       cursor: cursor ?? undefined,
     });
     total = result.total;
@@ -1181,7 +1254,7 @@ function selectFavoritesTab(tab: 'tracks' | 'playlists'): void {
 async function load(): Promise<void> {
   const startView = view.value;
   const playlistTop = captureScrollTop(playlistListRef.value);
-  const trackTop = captureScrollTop(trackListRef.value);
+  const trackTop = captureScrollTop(activeTrackList());
   loading.value = true;
   try {
     await loadCounts();
@@ -1242,7 +1315,7 @@ async function load(): Promise<void> {
     // 只在视图没变时还原滚动位置，避免删掉当前歌单后跳到其他视图的旧位置
     if (view.value === startView) {
       await restoreScrollTop(playlistListRef.value, playlistTop);
-      await restoreScrollTop(trackListRef.value, trackTop);
+      await restoreScrollTop(activeTrackList(), trackTop);
     }
   }
 }
@@ -1250,7 +1323,7 @@ async function load(): Promise<void> {
 async function refreshPlaylists(): Promise<void> {
   const startView = view.value;
   const playlistTop = captureScrollTop(playlistListRef.value);
-  const trackTop = captureScrollTop(trackListRef.value);
+  const trackTop = captureScrollTop(activeTrackList());
   try {
     await loadPlaylists({ reset: true });
     await loadPublicPlaylists();
@@ -1285,7 +1358,7 @@ async function refreshPlaylists(): Promise<void> {
   } finally {
     if (view.value === startView) {
       await restoreScrollTop(playlistListRef.value, playlistTop);
-      await restoreScrollTop(trackListRef.value, trackTop);
+      await restoreScrollTop(activeTrackList(), trackTop);
     }
   }
 }
@@ -3801,11 +3874,32 @@ function onFileChange(event: Event): void {
                 复制到我的歌单
               </NButton>
             </span>
-            <span v-else>
-              {{ view === 'mine' ? '我的音乐' : view === 'favorites' ? '我的收藏' : '全部音乐' }}
-              <span v-if="view === 'all'" class="library-subhint">含公开音乐</span>
+            <span v-else class="library-title-group">
+              <span>{{
+                view === 'mine' ? '我的音乐' : view === 'favorites' ? '我的收藏' : '全部音乐'
+              }}</span>
+              <span v-if="view === 'all'" class="library-tabs">
+                <button
+                  type="button"
+                  :class="{ active: libraryTab === 'tracks' }"
+                  @click.stop="selectLibraryTab('tracks')"
+                >
+                  歌曲
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: libraryTab === 'mv' }"
+                  @click.stop="selectLibraryTab('mv')"
+                >
+                  MV<span class="library-tabs-count">{{ videoTotal }}</span>
+                </button>
+              </span>
+              <span v-if="view === 'all'" class="library-subhint">
+                {{ mvMode ? '公开 + 自己的' : '含公开音乐' }}
+              </span>
             </span>
             <NSelect
+              v-if="!mvMode"
               v-model:value="sortKey"
               size="small"
               :options="SORT_OPTIONS"
@@ -3813,7 +3907,11 @@ function onFileChange(event: Event): void {
               class="sort-select"
             />
             <span class="library-count">
-              {{ serverManagedView ? libraryTotal : visibleTracks.length }} 首
+              {{
+                mvMode
+                  ? `${libraryTotal} 个 MV`
+                  : `${serverManagedView ? libraryTotal : visibleTracks.length} 首`
+              }}
             </span>
           </div>
 
@@ -3863,31 +3961,96 @@ function onFileChange(event: Event): void {
             v-else-if="visibleTracks.length === 0"
             :text="
               search
-                ? '没有匹配的歌曲'
-                : currentPlaylistId
-                  ? '歌单还没有歌曲，去「全部音乐」里添加吧'
-                  : currentPublicPlaylistId
-                    ? '这个歌单暂时没有可显示的歌曲'
-                    : view === 'favorites'
-                      ? '还没有收藏的歌曲，点击歌曲旁的心形即可收藏'
-                      : view === 'mine'
-                        ? '还没有自己的音乐，上传一些吧'
-                        : '暂时没有可显示的音乐'
+                ? mvMode
+                  ? '没有匹配的 MV'
+                  : '没有匹配的歌曲'
+                : mvMode
+                  ? '还没有公开 MV'
+                  : currentPlaylistId
+                    ? '歌单还没有歌曲，去「全部音乐」里添加吧'
+                    : currentPublicPlaylistId
+                      ? '这个歌单暂时没有可显示的歌曲'
+                      : view === 'favorites'
+                        ? '还没有收藏的歌曲，点击歌曲旁的心形即可收藏'
+                        : view === 'mine'
+                          ? '还没有自己的音乐，上传一些吧'
+                          : '暂时没有可显示的音乐'
             "
             :hint="
               search
                 ? '换个关键词试试'
-                : currentPlaylistId
-                  ? '歌单会按添加顺序排列'
-                  : currentPublicPlaylistId
-                    ? '等分享者添加歌曲'
-                    : view === 'favorites'
-                      ? '喜欢的歌会出现在这里'
-                      : view === 'mine'
-                        ? '支持常见音频格式，猫帮你整理'
-                        : '稍后再看看，或上传第一首'
+                : mvMode
+                  ? '在歌曲菜单里上传 MV 后会显示在这里'
+                  : currentPlaylistId
+                    ? '歌单会按添加顺序排列'
+                    : currentPublicPlaylistId
+                      ? '等分享者添加歌曲'
+                      : view === 'favorites'
+                        ? '喜欢的歌会出现在这里'
+                        : view === 'mine'
+                          ? '支持常见音频格式，猫帮你整理'
+                          : '稍后再看看，或上传第一首'
             "
           />
+
+          <div v-else-if="mvMode" ref="mvHostRef" class="mv-list">
+            <NVirtualList
+              ref="mvListRef"
+              :key="`mv-${mvColumns}`"
+              class="mv-virtual"
+              :items="mvRows"
+              :item-size="mvRowSize"
+              key-field="key"
+              ignore-item-resize
+              :padding-bottom="8"
+              @scroll="onMvListScroll"
+            >
+              <template #default="{ item: row }">
+                <div
+                  class="mv-row"
+                  :style="{
+                    gap: `${mvGap}px`,
+                    gridTemplateColumns: `repeat(${mvColumns}, minmax(0, 1fr))`,
+                    paddingBottom: `${mvGap}px`,
+                  }"
+                >
+                  <article
+                    v-for="track in row.items"
+                    :key="track.id"
+                    class="mv-card"
+                    :title="track.artist ? `${track.title} · ${track.artist}` : track.title"
+                    @click="openVideoWindow(track)"
+                  >
+                    <div class="mv-cover">
+                      <video
+                        v-if="track.videoUrl && !mvFrameFailed[track.id]"
+                        :src="`${track.videoUrl}#t=0.1`"
+                        :poster="track.coverUrl ? musicCoverThumb(track.coverUrl) : undefined"
+                        preload="metadata"
+                        muted
+                        playsinline
+                        @error="markMvFrameFailed(track.id)"
+                      />
+                      <div v-else class="mv-cover-fallback"><IconFilm /></div>
+                      <span class="mv-play"><IconPlay /></span>
+                      <span v-if="track.videoSize > 0" class="mv-size">
+                        {{ formatBytes(track.videoSize) }}
+                      </span>
+                    </div>
+                    <div class="mv-info">
+                      <span class="mv-title">
+                        <HighlightText :text="track.title" :query="search" />
+                      </span>
+                      <span class="mv-sub">
+                        {{ track.artist || '未知歌手'
+                        }}{{ track.ownerName ? ` · ${track.ownerName}` : '' }}
+                      </span>
+                    </div>
+                  </article>
+                </div>
+              </template>
+            </NVirtualList>
+          </div>
 
           <div v-else class="track-list">
             <NVirtualList
@@ -4795,6 +4958,45 @@ function onFileChange(event: Event): void {
   opacity: 0.8;
 }
 
+.library-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+  color: var(--h-text);
+}
+
+.library-tabs {
+  display: inline-flex;
+  padding: 0.0625rem;
+  background: rgba(127, 127, 127, 0.12);
+  border-radius: 0.375rem;
+}
+
+.library-tabs button {
+  padding: 0.125rem 0.5rem;
+  font-family: inherit;
+  font-size: 0.625rem;
+  line-height: 1.4;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 0.3125rem;
+}
+
+.library-tabs button.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+}
+
+.library-tabs-count {
+  margin-left: 0.25rem;
+  font-size: 0.5625rem;
+  opacity: 0.8;
+}
+
 .library-title {
   display: flex;
   flex-wrap: wrap;
@@ -4966,6 +5168,108 @@ function onFileChange(event: Event): void {
 .track-virtual {
   flex: 1;
   min-height: 0;
+}
+
+/* ------------------------------- MV 网格 ------------------------------- */
+.mv-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.mv-virtual {
+  flex: 1;
+  min-height: 0;
+}
+
+.mv-row {
+  display: grid;
+}
+
+.mv-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.mv-cover {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 0.5rem;
+}
+
+.mv-cover video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mv-cover-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 1.5rem;
+  color: var(--h-text-dim);
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.mv-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.75rem;
+  color: rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.3);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.mv-card:hover .mv-play,
+.mv-card:focus-within .mv-play {
+  opacity: 1;
+}
+
+.mv-size {
+  position: absolute;
+  right: 0.375rem;
+  bottom: 0.375rem;
+  padding: 0 0.25rem;
+  font-size: 0.5625rem;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 0.25rem;
+}
+
+.mv-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mv-title {
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--h-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mv-sub {
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .track {

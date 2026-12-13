@@ -192,8 +192,8 @@ function requireTrack(id: string): MusicTrackRow {
   return track;
 }
 
-function trackScope(scope: string, sort: MusicTrackSort, q?: string): string {
-  return `music:tracks:${scope}:${sort}:${q?.trim() ?? ''}`;
+function trackScope(scope: string, sort: MusicTrackSort, q?: string, videosOnly = false): string {
+  return `music:tracks:${scope}:${sort}:${q?.trim() ?? ''}${videosOnly ? ':video' : ''}`;
 }
 
 function readTrackCursor(raw: string, scope: string): MusicTrackCursor {
@@ -621,12 +621,19 @@ export const musicService = {
     pageSize = 100,
     sort: MusicTrackSort = 'recent',
     rawCursor?: string,
+    videosOnly = false,
   ) {
     const includeAll = userIsSuperadmin(userId);
-    const scopeKey = trackScope(scope, sort, q);
+    const scopeKey = trackScope(scope, sort, q, videosOnly);
 
     if (scope === 'favorites') {
-      const rows = musicRepo.listTracks(userId, { includeAll, favoritesOnly: true, q, sort });
+      const rows = musicRepo.listTracks(userId, {
+        includeAll,
+        favoritesOnly: true,
+        videosOnly,
+        q,
+        sort,
+      });
       return {
         items: rows.map((row) => toPublic(row)),
         total: rows.length,
@@ -637,7 +644,9 @@ export const musicService = {
     }
 
     const options =
-      scope === 'mine' ? { ownerId: userId, includeAll: true, q, sort } : { includeAll, q, sort };
+      scope === 'mine'
+        ? { ownerId: userId, includeAll: true, videosOnly, q, sort }
+        : { includeAll, videosOnly, q, sort };
     const total = musicRepo.countTracks(userId, options);
     const safePageSize = Math.max(1, Math.min(200, Math.trunc(pageSize)));
     const safePage = Math.max(1, Math.trunc(page));
@@ -688,6 +697,7 @@ export const musicService = {
       mine: musicRepo.countTracks(userId, { ownerId: userId, includeAll: true }),
       all: musicRepo.countTracks(userId, { includeAll }),
       favorites: musicRepo.countTracks(userId, { includeAll, favoritesOnly: true }),
+      videos: musicRepo.countTracks(userId, { includeAll, videosOnly: true }),
       favoritePlaylists: musicRepo.countFavoritePlaylists(userId),
     };
   },

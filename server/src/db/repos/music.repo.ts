@@ -59,7 +59,7 @@ export interface MusicPlaybackRow {
   updated_at: number;
 }
 
-export type MusicTrackSort = 'recent' | 'title' | 'artist' | 'album';
+export type MusicTrackSort = 'recent' | 'created' | 'title' | 'artist' | 'album';
 
 export interface MusicTrackCursor {
   favorite: number;
@@ -99,6 +99,8 @@ export interface MusicTrackQuery {
   ownerId?: string;
   includeAll?: boolean;
   favoritesOnly?: boolean;
+  /** 只看带 MV 的歌曲：MV 列表复用曲目分页，不需要单独的 MV 表 */
+  videosOnly?: boolean;
   q?: string;
   /** 精确匹配歌手名，用于 Subsonic 的专辑/艺人目录 */
   artist?: string;
@@ -142,6 +144,9 @@ function trackConditions(
     );
     params.push(viewerId);
   }
+  if (options.videosOnly) {
+    clauses.push("t.video_path <> ''");
+  }
   if (options.artist !== undefined) {
     clauses.push('t.artist = ?');
     params.push(options.artist);
@@ -168,6 +173,7 @@ function trackConditions(
 }
 
 function trackOrder(sort: MusicTrackSort | undefined): string {
+  if (sort === 'created') return 'ORDER BY t.created_at DESC, t.id DESC';
   if (sort === 'title') return 'ORDER BY t.title_sort ASC, t.id ASC';
   if (sort === 'artist') {
     return 'ORDER BY t.artist_sort ASC, t.title_sort ASC, t.id ASC';
@@ -292,7 +298,10 @@ export const musicRepo = {
     let predicate = '';
     let cursorParams: unknown[] = [];
 
-    if (sort === 'title') {
+    if (sort === 'created') {
+      predicate = '(t.created_at, t.id) < (?, ?)';
+      cursorParams = [cursor.createdAt, cursor.id];
+    } else if (sort === 'title') {
       predicate = '(t.title_sort, t.id) > (?, ?)';
       cursorParams = [cursor.titleSort, cursor.id];
     } else if (sort === 'artist') {
