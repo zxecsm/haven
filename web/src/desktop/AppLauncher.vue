@@ -9,6 +9,7 @@ import { useRouter } from 'vue-router';
 
 import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
+import HighlightText from '@/components/HighlightText.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useLauncherStore } from '@/stores/launcher';
@@ -128,8 +129,10 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             <div v-for="app in apps" :key="app.key" class="launcher-item">
               <button class="launcher-app" @click="launch(app.key)">
                 <span class="app-glyph"><component :is="app.icon" /></span>
-                <span class="app-name">{{ app.title }}</span>
-                <span v-if="app.shortcut" class="app-key">{{ app.shortcut.toUpperCase() }}</span>
+                <span class="app-name"><HighlightText :text="app.title" :query="query" /></span>
+                <span v-if="app.shortcut" class="app-key"
+                  ><HighlightText :text="app.shortcut.toUpperCase()" :query="query"
+                /></span>
               </button>
               <button
                 class="app-pin"

@@ -4,6 +4,7 @@ import { NInput, NPopover, NVirtualList } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 import IconChevronDown from '~icons/lucide/chevron-down';
 
+import HighlightText from '@/components/HighlightText.vue';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { useSettingsStore } from '@/stores/settings';
 
@@ -351,7 +352,9 @@ useEventListener(
               :aria-selected="row.value === model"
               @click="chooseRow(row)"
             >
-              <span class="fs-option-label">{{ row.label }}</span>
+              <span class="fs-option-label"
+                ><HighlightText :text="row.label" :query="pattern"
+              /></span>
               <span v-if="row.value === model" class="fs-check">✓</span>
             </button>
           </template>
