@@ -578,11 +578,11 @@ onMounted(() => void load());
 
 <style scoped>
 .shares-app {
-  position: absolute;
-  inset: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  height: 100%;
   min-height: 0;
   padding: 1rem 1.125rem 1.25rem;
   overflow: hidden;

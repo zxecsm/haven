@@ -1,7 +1,7 @@
 <script setup lang="ts" generic="T extends Record<string, any>">
-import { useElementSize, useEventListener } from '@vueuse/core';
+import { useElementSize } from '@vueuse/core';
 import { NVirtualList } from 'naive-ui';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import {
   useVirtualListController,
@@ -56,55 +56,10 @@ defineSlots<{
 }>();
 
 const rootRef = ref<HTMLElement | null>(null);
-const { height: measuredHeight } = useElementSize(rootRef);
+const { height: rootHeight } = useElementSize(rootRef);
 const listRef = ref<VirtualListHandle | null>(null);
 const renderKey = ref(0);
 let lastLoadAt = 0;
-
-/**
- * 内层列表的实际高度。
- *
- * 移动端（尤其 Edge Android）在标签页切后台、地址栏收起/展开，或页面从冻结恢复时，
- * 浏览器可能给 ResizeObserver 报一个 0，恢复后又不补一次回调。这里只接受正的测量值，
- * 一次都没测到时退回 100% 由 CSS 撑满，避免整个列表被压成 0 行。
- */
-const stableHeight = ref(0);
-
-watch(
-  measuredHeight,
-  (value) => {
-    if (value > 0) stableHeight.value = Math.round(value * 100) / 100;
-  },
-  { flush: 'post' },
-);
-
-const listStyle = computed(() =>
-  stableHeight.value > 0 ? { height: `${stableHeight.value}px` } : { height: '100%' },
-);
-
-function measureHeight(): void {
-  const element = rootRef.value;
-  if (!element) return;
-
-  const height = element.getBoundingClientRect().height;
-  if (height > 0.5 && Math.abs(height - stableHeight.value) > 0.5) {
-    stableHeight.value = Math.round(height * 100) / 100;
-  }
-}
-
-/** 布局 / 可见性恢复后再补量几次，覆盖浏览器漏掉的 ResizeObserver 回调 */
-const MEASURE_DELAYS = [0, 120, 400, 900, 2000] as const;
-const measureTimers = new Set<number>();
-
-function scheduleMeasure(): void {
-  for (const delay of MEASURE_DELAYS) {
-    const timer = window.setTimeout(() => {
-      measureTimers.delete(timer);
-      measureHeight();
-    }, delay);
-    measureTimers.add(timer);
-  }
-}
 
 const controller = useVirtualListController(listRef, {
   items: () => props.items as unknown as Record<string, unknown>[],
@@ -121,6 +76,8 @@ const rootStyle = computed(() => {
     flex: '0 1 auto',
   };
 });
+
+const listStyle = computed(() => ({ height: `${Math.max(0, rootHeight.value)}px` }));
 
 function maybeLoadMore(): void {
   if (!props.hasMore || props.loadingMore || props.loadError) return;
@@ -151,7 +108,6 @@ watch(
   () => [props.items.length, props.loadingMore, props.hasMore, props.loadError] as const,
   async () => {
     await nextTick();
-    measureHeight();
     maybeLoadMore();
   },
 );
@@ -163,7 +119,6 @@ watch(
     const top = controller.element()?.scrollTop ?? 0;
     renderKey.value += 1;
     await nextTick();
-    measureHeight();
     const el = controller.element();
     if (el) el.scrollTop = Math.min(top, Math.max(0, el.scrollHeight - el.clientHeight));
   },
@@ -171,24 +126,7 @@ watch(
 
 onMounted(async () => {
   await nextTick();
-  measureHeight();
-  scheduleMeasure();
   maybeLoadMore();
-});
-
-onBeforeUnmount(() => {
-  for (const timer of measureTimers) window.clearTimeout(timer);
-  measureTimers.clear();
-});
-
-useEventListener(window, 'resize', measureHeight, { passive: true });
-useEventListener(window, 'orientationchange', measureHeight, { passive: true });
-useEventListener(window, 'pageshow', measureHeight);
-useEventListener(document, 'visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return;
-  measureHeight();
-  // 回到前台后布局可能还要一两帧才稳定
-  requestAnimationFrame(() => requestAnimationFrame(measureHeight));
 });
 
 defineExpose({
@@ -256,7 +194,7 @@ defineExpose({
 }
 
 .h-virtual-list__list {
-  flex: 1;
+  flex: none;
   min-height: 0;
 }
 
