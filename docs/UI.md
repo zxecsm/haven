@@ -27,19 +27,25 @@
 
 ### 弹窗关闭按钮
 
-所有弹窗（`FormDialog` / `NDialog` / 自定义弹窗）和带关闭按钮的任务栏面板（通知中心、
-剪贴板）的关闭按钮统一跟随窗口标题栏（`WindowFrame.vue`），不要再单独写一套：
+macOS 的红绿灯只属于桌面窗口标题栏（`WindowFrame.vue`）：只有桌面窗口能拖动、
+最小化、最大化，分享页的视频播放窗也用右上角 ×。所以「窗口风格」设置只影响
+桌面窗口，不影响任何弹窗。
 
-- Windows：右上角，1.875rem × 1.625rem、0.375rem 圆角，悬停变白字红底
-- macOS：左上角红色圆点，圆点中心距角 1.25rem，悬停显示 ×
+弹窗、浮层、任务栏面板在两种窗口风格下都用同一套右上角关闭按钮：
+1.875rem × 1.625rem、0.375rem 圆角，悬停变白字红底。
 
-新增弹窗 / 面板时，给关闭按钮加 `close` 类并复用 `styles/overlays.css` 里
-「弹窗关闭按钮（窗口风格）」一段的约定；`FormDialog` 用 `closable` 即可。
-并确认关闭按钮在两种窗口主题下都落在正确的角上。
+**底部已经有「取消 / 关闭」的弹窗不要再放 ×**，退出动作由底部按钮承担：
 
-窗口风格是全局设置：桌面任务栏和登录 / 分享等独立路由右上角的外观面板都能切换。
-自定义窗口（例如分享页的 MV 播放窗）也要读取 `settings.windowStyle`，macOS 下把关闭按钮
-做成左上角红色圆点，不要只保留 Windows 的右上角关闭按钮。
+- `FormDialog` 按 `$slots.footer` 自动处理，传了 `footer` 就不显示 ×
+- `AppUpdateDialog` / `PwaInstallPrompt` 显式 `:closable="false"`
+- `NDialog` 由 `useSafeDialog` 统一关掉 `closable`
+
+没有 footer 的弹窗（属性、好友信息这类）和任务栏面板（通知中心、剪贴板、好友）
+保留 ×，给关闭按钮加 `close` 类并复用 `styles/overlays.css` 里
+「弹窗 / 面板关闭按钮」一段的约定。
+
+窗口风格只在桌面任务栏的外观面板里提供（`showDesktopOptions`）；登录 / 分享等独立
+路由没有桌面窗口，不显示这个选项。
 
 ### FormField
 

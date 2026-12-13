@@ -4,7 +4,6 @@ import { computed, ref, watch } from 'vue';
 
 import IconDeviceMobile from '~icons/lucide/smartphone';
 import IconShieldCheck from '~icons/lucide/shield-check';
-import IconX from '~icons/lucide/x';
 
 import { authApi } from '@/api/auth';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -102,8 +101,6 @@ function shortAgent(agent: string): string {
 <template>
   <div v-if="current" class="approval-overlay">
     <div class="approval-card">
-      <button class="close" title="拒绝" @click="deny"><IconX /></button>
-
       <span class="icon"><IconShieldCheck /></span>
       <h2>免密登录请求</h2>
       <p class="lead">有设备请求登录你的账号。确认验证码一致后再批准。</p>
@@ -152,18 +149,6 @@ function shortAgent(agent: string): string {
   border: 1px solid var(--h-border);
   border-radius: var(--h-radius-lg);
   box-shadow: var(--h-shadow);
-}
-
-.close {
-  position: absolute;
-  top: 0.5rem;
-  right: 0.5rem;
-  display: flex;
-  padding: 0.25rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
 }
 
 .icon {

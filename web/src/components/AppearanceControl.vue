@@ -14,9 +14,9 @@ import {
 } from '@/stores/settings';
 
 /**
- * 全局外观控制：界面缩放 / 主题 / 强调色。
- * 任务栏和登录页共用同一个组件，保证行为一致。
- * 壁纸效果、窗口按钮、桌面猫咪只在桌面中有意义，通过 showDesktopOptions 控制。
+ * 全局外观控制：界面缩放 / 主题 / 窗口风格 / 强调色。
+ * 任务栏和登录页、分享页等独立路由共用同一个组件，保证行为一致。
+ * 窗口风格只影响桌面窗口，和壁纸效果一样通过 showDesktopOptions 控制。
  */
 withDefaults(
   defineProps<{
@@ -106,7 +106,7 @@ onKeyStroke('Escape', () => {
           </div>
 
           <div v-if="showDesktopOptions" class="row">
-            <span class="label-text">窗口按钮</span>
+            <span class="label-text">窗口风格</span>
             <div class="segmented">
               <button
                 v-for="option in WINDOW_STYLE_OPTIONS"
@@ -175,7 +175,10 @@ onKeyStroke('Escape', () => {
           <div class="row">
             <span class="label-text">点击爱心</span>
             <div class="segmented">
-              <button :class="{ active: settings.clickHearts }" @click="settings.clickHearts = true">
+              <button
+                :class="{ active: settings.clickHearts }"
+                @click="settings.clickHearts = true"
+              >
                 <span>显示</span>
               </button>
               <button

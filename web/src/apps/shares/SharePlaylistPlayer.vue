@@ -65,6 +65,8 @@ let lyricsSeq = 0;
 
 const settings = useSettingsStore();
 const currentTrack = computed(() => props.tracks[currentIndex.value] ?? null);
+/** 歌单里只要有一首带 MV，就给所有行预留 MV 按钮位，保证时长列对齐 */
+const hasAnyVideo = computed(() => props.tracks.some((track) => track.hasVideo));
 const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 const trackListHeight = computed(() => {
   const rows = Math.max(1, props.tracks.length);
@@ -132,6 +134,21 @@ watch(
 function openVideo(): void {
   if (!currentTrack.value?.hasVideo || !currentTrack.value.videoUrl) return;
   audio.value?.pause();
+  showVideo.value = true;
+}
+
+/** 直接从列表某一行打开 MV：切到该曲目但暂不播放音频，避免与视频声音重叠 */
+async function openTrackVideo(index: number): Promise<void> {
+  const track = props.tracks[index];
+  if (!track?.hasVideo || !track.videoUrl) return;
+  audio.value?.pause();
+  if (index !== currentIndex.value) {
+    currentIndex.value = index;
+    currentTime.value = 0;
+    duration.value = 0;
+    await nextTick();
+    audio.value?.load();
+  }
   showVideo.value = true;
 }
 
@@ -234,6 +251,11 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
+  // MV 播放时把快捷键让给 video 元素（空格/方向键用于视频控制），避免同时触发后台音频
+  if (showVideo.value) {
+    if (event.key === 'Escape') showVideo.value = false;
+    return;
+  }
   if (event.code === 'Space') {
     if (
       event.ctrlKey ||
@@ -439,18 +461,31 @@ onBeforeUnmount(() => {
                   [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手'
                 }}</small>
               </span>
+            </button>
+            <div class="track-side">
+              <button
+                v-if="track.hasVideo"
+                class="track-mv"
+                title="播放 MV"
+                aria-label="播放 MV"
+                @click="openTrackVideo(index)"
+              >
+                <IconFilm />
+              </button>
+              <!-- 有 MV 的歌单给所有行预留位置，时长和保存按钮不会错行 -->
+              <span v-else-if="hasAnyVideo" class="track-mv-placeholder" aria-hidden="true" />
               <span class="track-time">{{ formatDuration(track.duration) }}</span>
-            </button>
-            <button
-              v-if="canSave"
-              class="track-save"
-              :disabled="savingTrackId === track.id"
-              title="保存单曲到我的音乐"
-              aria-label="保存单曲到我的音乐"
-              @click="emit('save-track', track.id)"
-            >
-              <IconSave />
-            </button>
+              <button
+                v-if="canSave"
+                class="track-save"
+                :disabled="savingTrackId === track.id"
+                title="保存单曲到我的音乐"
+                aria-label="保存单曲到我的音乐"
+                @click="emit('save-track', track.id)"
+              >
+                <IconSave />
+              </button>
+            </div>
           </div>
         </template>
       </VirtualList>
@@ -474,15 +509,11 @@ onBeforeUnmount(() => {
     />
 
     <Teleport to="body">
-      <div
-        v-if="showVideo && currentTrack?.videoUrl"
-        class="mv-overlay"
-        @click.self="showVideo = false"
-      >
+      <div v-if="showVideo && currentTrack?.videoUrl" class="mv-overlay">
         <div class="mv-window">
           <div class="mv-head">
-            <span>{{ currentTrack.title }} · MV</span>
-            <button title="关闭" aria-label="关闭" @click="showVideo = false">
+            <span class="mv-title">{{ currentTrack.title }} · MV</span>
+            <button class="mv-close" title="关闭" aria-label="关闭" @click="showVideo = false">
               <IconX />
             </button>
           </div>
@@ -659,6 +690,10 @@ onBeforeUnmount(() => {
 }
 
 .lyrics-toggle {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+  justify-content: center;
   height: 1.75rem;
   padding: 0 0.5rem;
   font-family: inherit;
@@ -668,6 +703,12 @@ onBeforeUnmount(() => {
   background: transparent;
   border: 1px solid var(--h-border);
   border-radius: 999rem;
+}
+
+/* 图标按文字基线排版会偏下，统一用 flex 居中 */
+.lyrics-toggle svg {
+  display: block;
+  flex: none;
 }
 
 .lyrics-toggle:hover,
@@ -710,6 +751,7 @@ onBeforeUnmount(() => {
 }
 
 .mv-head {
+  position: relative;
   display: flex;
   gap: 0.75rem;
   align-items: center;
@@ -720,12 +762,22 @@ onBeforeUnmount(() => {
   background: #111;
 }
 
-.mv-head button {
+.mv-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mv-close {
+  position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 1.5rem;
   height: 1.5rem;
+  padding: 0;
   color: inherit;
   cursor: pointer;
   background: transparent;
@@ -733,7 +785,7 @@ onBeforeUnmount(() => {
   border-radius: 0.375rem;
 }
 
-.mv-head button:hover {
+.mv-close:hover {
   background: rgba(255, 255, 255, 0.12);
 }
 
@@ -838,6 +890,36 @@ onBeforeUnmount(() => {
   border-radius: 0.5rem;
 }
 
+.track-side {
+  display: flex;
+  flex: none;
+  gap: 0.125rem;
+  align-items: center;
+}
+
+/* MV 按钮和占位条等宽：歌单里出现 MV 后，各行的时长与保存按钮仍能对齐 */
+.track-mv,
+.track-mv-placeholder {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+}
+
+.track-mv {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+}
+
+.track-mv:hover {
+  background: var(--h-primary-soft);
+}
+
 .track-save {
   display: flex;
   flex-shrink: 0;
@@ -912,8 +994,11 @@ onBeforeUnmount(() => {
 
 .track-time {
   flex: none;
+  min-width: 2.25rem;
   font-size: 0.625rem;
   color: var(--h-text-dim);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .audio {

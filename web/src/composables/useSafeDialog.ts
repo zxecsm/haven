@@ -18,6 +18,8 @@ export function useSafeDialog(): ReturnType<typeof useDialog> {
 
       let instance: DialogReactive;
       instance = factory({
+        // alert 的退出动作在底部按钮上，不再额外给右上角 ×
+        closable: false,
         ...options,
         maskClosable: false,
         onMaskClick: (event: MouseEvent) => {

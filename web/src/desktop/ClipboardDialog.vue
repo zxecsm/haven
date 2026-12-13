@@ -3,7 +3,6 @@ import { useEventListener } from '@vueuse/core';
 import { useMessage } from 'naive-ui';
 
 import IconClipboard from '~icons/lucide/clipboard';
-import IconX from '~icons/lucide/x';
 
 import { useClipboardStore } from '@/stores/clipboard';
 import { writeClipboardText } from '@/utils/clipboard';
@@ -51,9 +50,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
                 }}</span
               >
             </div>
-            <button class="clip-dialog-close" title="关闭" @click="dismiss">
-              <IconX />
-            </button>
           </header>
 
           <textarea
@@ -137,25 +133,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.clip-dialog-close {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.375rem;
-}
-
-.clip-dialog-close:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
 }
 
 .clip-dialog-text {

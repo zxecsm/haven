@@ -113,6 +113,9 @@ const bookmarkShare = computed(() =>
 const playlistShare = computed(() =>
   info.value?.share.kind === 'playlist' ? (info.value as PublicPlaylistShare) : null,
 );
+const playlistMvCount = computed(
+  () => playlistShare.value?.tracks.filter((track) => track.hasVideo).length ?? 0,
+);
 const notebookShare = computed(() =>
   info.value?.share.kind === 'notebook' ? (info.value as PublicNotebookShare) : null,
 );
@@ -933,7 +936,10 @@ onMounted(() => {
           <div class="share-head">
             <div>
               <h2>{{ playlistShare.playlist.name }}</h2>
-              <p class="meta">歌单 · {{ playlistShare.tracks.length }} 首 · {{ expiryText() }}</p>
+              <p class="meta">
+                歌单 · {{ playlistShare.tracks.length }} 首 · {{ expiryText() }}
+                <template v-if="playlistMvCount"> · {{ playlistMvCount }} 个 MV</template>
+              </p>
             </div>
             <div class="share-actions">
               <button

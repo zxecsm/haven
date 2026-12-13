@@ -5,11 +5,12 @@ import IconMusic from '~icons/lucide/music';
 import IconPlay from '~icons/lucide/play';
 import IconTrash2 from '~icons/lucide/trash-2';
 import IconUpload from '~icons/lucide/upload';
-import { NButton, NForm, NInput, NSelect, useDialog, useMessage } from 'naive-ui';
+import { NButton, NForm, NInput, NSelect, useMessage } from 'naive-ui';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { musicApi, type MusicUpdateInput } from '@/api/music';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { useSafeDialog } from '@/composables/useSafeDialog';
 import type { MusicTrack, MusicVisibility } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { musicCoverThumb } from '@/utils/musicCover';
@@ -35,7 +36,7 @@ const emit = defineEmits<{
 }>();
 
 const message = useMessage();
-const dialog = useDialog();
+const dialog = useSafeDialog();
 const uploads = useUploadStore();
 const form = reactive({
   title: '',
