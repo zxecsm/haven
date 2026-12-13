@@ -54,7 +54,14 @@ function api() {
 async function waitOperation(id: string): Promise<{
   status: string;
   error?: string;
-  result?: { copied?: string[]; moved?: string[]; path?: string };
+  result?: {
+    copied?: string[];
+    moved?: string[];
+    path?: string;
+    snapshotId?: string;
+    total?: number;
+    truncated?: boolean;
+  };
 }> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const res = await api().get(`/api/tasks/${id}`);
@@ -71,6 +78,46 @@ async function trashPaths(paths: string[]): Promise<void> {
   expect(res.status).toBe(202);
   const done = await waitOperation(res.body.task.id);
   expect(done.status).toBe('done');
+}
+
+interface SearchPageBody {
+  items: Array<{ name: string; path: string; kind: string; isSymlink: boolean }>;
+  total: number;
+  hasMore: boolean;
+}
+
+/** 走新的 scan + page 流程，返回一页搜索结果 */
+async function searchFiles(
+  path: string,
+  q: string,
+  options: { deep?: boolean; showHidden?: boolean; limit?: number; offset?: number } = {},
+): Promise<SearchPageBody> {
+  const scan = await api()
+    .post('/api/files/search/scan')
+    .send({ path, deep: options.deep !== false });
+  expect([200, 202]).toContain(scan.status);
+
+  let snapshotId: string;
+  if (scan.body.snapshot) {
+    snapshotId = scan.body.snapshot.id;
+  } else {
+    const done = await waitOperation(scan.body.task.id);
+    expect(done.status).toBe('done');
+    snapshotId = done.result?.snapshotId ?? '';
+  }
+  expect(snapshotId).not.toBe('');
+
+  const page = await api()
+    .get('/api/files/search/page')
+    .query({
+      snapshotId,
+      q,
+      offset: options.offset ?? 0,
+      limit: options.limit ?? 500,
+      showHidden: options.showHidden ? 1 : 0,
+    });
+  expect(page.status).toBe(200);
+  return page.body as SearchPageBody;
 }
 
 /** 目录链接：Windows 用 junction（无需额外权限），其它平台用普通目录软链接 */
@@ -263,9 +310,8 @@ describe('文件安全', () => {
     expect(size.body.files).toBe(2);
 
     // 搜索：只按名字匹配，不进入链接
-    const search = await api().get('/api/files/search').query({ path: '/soft', q: 'inside' });
-    expect(search.status).toBe(200);
-    expect(search.body).toHaveLength(0);
+    const search = await searchFiles('/soft', 'inside');
+    expect(search.items).toHaveLength(0);
 
     // 复制：目标位置仍然是链接，而不是目标内容
     const copy = await api()
@@ -800,19 +846,115 @@ describe('文件 CRUD', () => {
       .send({ path: '/search-dir', name: 'needle-deep.txt', content: 'x' })
       .expect(201);
 
-    const deep = await api().get('/api/files/search').query({ path: '/', q: 'needle' });
-    expect(deep.status).toBe(200);
-    const deepNames = deep.body.map((item: { name: string }) => item.name);
+    const deep = await searchFiles('/', 'needle');
+    const deepNames = deep.items.map((item) => item.name);
     expect(deepNames).toContain('needle-top.txt');
     expect(deepNames).toContain('needle-deep.txt');
 
-    const shallow = await api()
-      .get('/api/files/search')
-      .query({ path: '/', q: 'needle', deep: '0' });
-    expect(shallow.status).toBe(200);
-    const shallowNames = shallow.body.map((item: { name: string }) => item.name);
+    const shallow = await searchFiles('/', 'needle', { deep: false });
+    const shallowNames = shallow.items.map((item) => item.name);
     expect(shallowNames).toContain('needle-top.txt');
     expect(shallowNames).not.toContain('needle-deep.txt');
+  });
+
+  it('搜索不跳过 .git、node_modules 和隐藏目录', async () => {
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const admin = userRepo.findByUsername('admin');
+    const root = join(await ensureUserRoot(admin!.id), 'search-no-skip');
+
+    mkdirSync(join(root, '.git'), { recursive: true });
+    writeFileSync(join(root, '.git', 'hit-git.txt'), 'x');
+    mkdirSync(join(root, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(root, 'node_modules', 'pkg', 'hit-module.txt'), 'x');
+    mkdirSync(join(root, '.hidden-dir'), { recursive: true });
+    writeFileSync(join(root, '.hidden-dir', 'hit-hidden.txt'), 'x');
+    writeFileSync(join(root, 'hit-visible.txt'), 'x');
+
+    const result = await searchFiles('/search-no-skip', 'hit');
+    const names = result.items.map((item) => item.name);
+    expect(names).toContain('hit-git.txt');
+    expect(names).toContain('hit-module.txt');
+    expect(names).toContain('hit-hidden.txt');
+    expect(names).toContain('hit-visible.txt');
+  });
+
+  it('深度搜索不受 12 层限制', async () => {
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const admin = userRepo.findByUsername('admin');
+    const root = join(await ensureUserRoot(admin!.id), 'search-deep-limit');
+
+    const deepDir = join(root, ...Array.from({ length: 15 }, (_, index) => `level-${index}`));
+    mkdirSync(deepDir, { recursive: true });
+    writeFileSync(join(deepDir, 'hit-deep.txt'), 'x');
+
+    const result = await searchFiles('/search-deep-limit', 'hit');
+    expect(result.items.map((item) => item.name)).toContain('hit-deep.txt');
+
+    const shallow = await searchFiles('/search-deep-limit', 'hit', { deep: false });
+    expect(shallow.items.map((item) => item.name)).not.toContain('hit-deep.txt');
+  });
+
+  it('搜索快照支持分页，不再限制 200 条', async () => {
+    const { ensureUserRoot } = await import('../src/modules/files/paths.js');
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const admin = userRepo.findByUsername('admin');
+    const root = join(await ensureUserRoot(admin!.id), 'search-paging');
+
+    await api().post('/api/files/dir').send({ path: '/', name: 'search-paging' }).expect(201);
+    for (let index = 0; index < 250; index += 1) {
+      writeFileSync(join(root, `hit-${String(index).padStart(3, '0')}.txt`), 'x');
+    }
+
+    const first = await searchFiles('/search-paging', 'hit', { limit: 100 });
+    expect(first.total).toBe(250);
+    expect(first.items).toHaveLength(100);
+    expect(first.hasMore).toBe(true);
+
+    const second = await searchFiles('/search-paging', 'hit', { limit: 100, offset: 100 });
+    expect(second.items).toHaveLength(100);
+    expect(second.hasMore).toBe(true);
+
+    const third = await searchFiles('/search-paging', 'hit', { limit: 100, offset: 200 });
+    expect(third.items).toHaveLength(50);
+    expect(third.hasMore).toBe(false);
+
+    const seen = new Set(
+      [...first.items, ...second.items, ...third.items].map((item) => item.path),
+    );
+    expect(seen.size).toBe(250);
+  });
+
+  it('文件变化后搜索快照会重建', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'search-revision' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/search-revision', name: 'before.txt', content: 'x' })
+      .expect(201);
+
+    const before = await searchFiles('/search-revision', 'before');
+    expect(before.total).toBe(1);
+
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/search-revision', name: 'after.txt', content: 'x' })
+      .expect(201);
+
+    const after = await searchFiles('/search-revision', 'after');
+    expect(after.items.map((item) => item.name)).toContain('after.txt');
+  });
+
+  it('搜索结果里的目录保持 dir 类型', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'search-kind' }).expect(201);
+    await api()
+      .post('/api/files/dir')
+      .send({ path: '/search-kind', name: 'hit-folder' })
+      .expect(201);
+
+    const result = await searchFiles('/search-kind', 'hit');
+    const folder = result.items.find((item) => item.name === 'hit-folder');
+    expect(folder?.kind).toBe('dir');
   });
 });
 

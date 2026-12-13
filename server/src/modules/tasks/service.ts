@@ -396,7 +396,9 @@ export function startTask(
   runner: (context: TaskContext) => Promise<unknown>,
 ): TaskView {
   const ephemeral = options.ephemeral === true;
-  const lightweight = ephemeral && (options.type === 'search' || options.type === 'size');
+  const lightweight =
+    ephemeral &&
+    (options.type === 'search' || options.type === 'search-scan' || options.type === 'size');
   const task: InternalTask = {
     id: ulid(),
     userId,
@@ -466,7 +468,9 @@ export function listTasks(userId: string): TaskView[] {
     if (task.userId === userId) merged.set(task.id, toView(task));
   }
 
-  return [...merged.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, getConfig().limits.tasks.history);
+  return [...merged.values()]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, getConfig().limits.tasks.history);
 }
 
 export function getTask(userId: string, id: string): TaskDetailView | null {

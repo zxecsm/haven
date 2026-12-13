@@ -18,6 +18,7 @@ import {
 } from './paths.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
 import { isSuperadmin } from '../user/roles.js';
+import { bumpFilesRevision } from './revision.js';
 
 function maxOfflineBytes(): number {
   return getConfig().limits.files.offlineDownloadGb * 1024 * 1024 * 1024;
@@ -102,6 +103,7 @@ export async function offlineDownload(
     });
     throwIfAborted(context.signal);
     await rename(temp, target.abs);
+    bumpFilesRevision(userId);
     context.set({ filesDone: 1, filesTotal: 1, bytesDone: received, detail: '下载完成' });
     return { path: target.rel, size: received };
   } catch (error) {

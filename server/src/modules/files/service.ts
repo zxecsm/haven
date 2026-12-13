@@ -52,6 +52,7 @@ import {
   type ResolvedPath,
 } from './paths.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
+import { bumpFilesRevision } from './revision.js';
 
 export type FileKind = 'file' | 'dir';
 
@@ -144,7 +145,7 @@ function cachedTextKind(abs: string, size: number, mtime: number, name: string):
   });
 }
 
-async function toEntry(
+export async function toEntry(
   resolved: ResolvedPath,
   name?: string,
   follow = true,
@@ -203,13 +204,6 @@ async function uniqueNameIn(dirAbs: string, name: string): Promise<string> {
       dot > 0 ? `${name.slice(0, dot)} (${index})${name.slice(dot)}` : `${name} (${index})`;
   }
   return candidate;
-}
-
-function sortEntries(entries: FileEntry[]): FileEntry[] {
-  return entries.sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
-    return a.name.localeCompare(b.name, 'zh-CN');
-  });
 }
 
 export type FileSortKey = 'name' | 'size' | 'mtime' | 'ctime';
@@ -569,6 +563,7 @@ function runBlobCopy(
 ): Promise<FileEntry> {
   return (async () => {
     await copyBlobIntoPlace(userId, sourceAbs, prepared.targetAbs, prepared.overwrite);
+    bumpFilesRevision(userId);
     const saved = await describeEntry(userId, prepared.targetRel);
     const entry = await toEntry(saved, prepared.name);
     if (!entry) throw new Error('复制秒传文件失败');
@@ -937,6 +932,7 @@ export const filesService = {
 
     await atomicWrite(real, content);
     fileDraftRepo.remove(userId, normalized);
+    bumpFilesRevision(userId);
     const after = await stat(real);
     return { mtime: Number(after.mtimeMs), size: Number(after.size) };
   },
@@ -956,6 +952,7 @@ export const filesService = {
     if (exists) throw AppError.conflict('同名文件已存在');
 
     await mkdir(target.abs);
+    bumpFilesRevision(userId);
     const created = await describeEntry(userId, target.rel);
     const entry = await toEntry(created);
     if (!entry) throw new Error('创建目录失败');
@@ -971,6 +968,7 @@ export const filesService = {
     if (exists) throw AppError.conflict('同名文件已存在');
 
     await writeFile(target.abs, content, 'utf8');
+    bumpFilesRevision(userId);
     const created = await describeEntry(userId, target.rel);
     const entry = await toEntry(created);
     if (!entry) throw new Error('创建文件失败');
@@ -999,6 +997,7 @@ export const filesService = {
     if (exists) throw AppError.conflict('同名文件已存在');
 
     await rename(source.abs, target.abs);
+    bumpFilesRevision(userId);
     const renamed = await describeEntry(userId, target.rel);
     const entry = await toEntry(renamed, newName);
     if (!entry) throw new Error('重命名失败');
@@ -1036,6 +1035,7 @@ export const filesService = {
       const target = await transferTarget(userId, dest, source, name, conflict);
       await rename(source.abs, target.abs);
       moved.push(target.rel);
+      bumpFilesRevision(userId);
       ctx.add({ items: 1, detail: `已移动 ${target.name}` });
     }
 
@@ -1080,6 +1080,7 @@ export const filesService = {
         throw error;
       }
       copied.push(target.rel);
+      bumpFilesRevision(userId);
       ctx.add({ items: 1 });
     }
 
@@ -1122,6 +1123,7 @@ export const filesService = {
         deletedAt: Date.now(),
       });
       ids.push(id);
+      bumpFilesRevision(userId);
       ctx.add({
         items: 1,
         files: kind === 'file' ? 1 : 0,
@@ -1161,6 +1163,7 @@ export const filesService = {
       fileRevisionRepo.removeByPath(userId, source.rel);
       fileDraftRepo.remove(userId, source.rel);
       removed += 1;
+      bumpFilesRevision(userId);
 
       ctx.add({
         items: 1,
@@ -1255,6 +1258,7 @@ export const filesService = {
 
     await rename(sourceAbs, target.abs);
     trashRepo.deleteById(userId, id);
+    bumpFilesRevision(userId);
     return target.rel;
   },
 
@@ -1266,6 +1270,7 @@ export const filesService = {
     trashRepo.deleteById(userId, id);
     fileRevisionRepo.removeByPath(userId, row.original_path);
     fileDraftRepo.remove(userId, row.original_path);
+    bumpFilesRevision(userId);
   },
 
   /** 批量恢复（任务用）：单项失败不阻断其它项 */
@@ -1367,65 +1372,7 @@ export const filesService = {
 
     await ensureTrashRoot(userId);
     trashRepo.deleteAllByUser(userId);
-  },
-
-  /** 搜索：deep 为 true 时递归子目录，signal 用于取消 */
-  async search(
-    userId: string,
-    rel: string,
-    query: string,
-    limit = 200,
-    deep = true,
-    signal?: AbortSignal,
-    context?: TaskContext,
-  ): Promise<FileEntry[]> {
-    const start = await resolveExistingDir(userId, rel);
-    const needle = query.trim().toLowerCase();
-    if (!needle) return [];
-
-    const abort = signal ?? NEVER_ABORT;
-    const ctx = taskContext(context);
-    const maxDepth = deep ? 12 : 0;
-    const results: FileEntry[] = [];
-    const queue: Array<{ abs: string; rel: string; depth: number }> = [
-      { abs: start.abs, rel: start.rel, depth: 0 },
-    ];
-
-    ctx.set({ detail: `正在搜索“${query}”` });
-
-    while (queue.length > 0 && results.length < limit) {
-      throwIfAborted(abort);
-      const current = queue.shift();
-      if (!current || current.depth > maxDepth) continue;
-
-      const dirents = await readdir(current.abs, { withFileTypes: true }).catch(() => []);
-      for (const dirent of dirents) {
-        throwIfAborted(abort);
-        if (current.rel === '/' && isReservedName(dirent.name)) continue;
-        const childAbs = join(current.abs, dirent.name);
-        const childRel = safeChildRel(current.rel, dirent.name);
-        if (!childRel) continue;
-        const stats = await lstat(childAbs).catch(() => null);
-        if (!stats) continue;
-
-        ctx.add({ files: 1 });
-
-        if (dirent.name.toLowerCase().includes(needle)) {
-          const entry = await describeEntry(userId, childRel)
-            .then((resolved) => toEntry(resolved, dirent.name, false))
-            .catch(() => null);
-          if (entry) results.push(entry);
-          if (results.length >= limit) break;
-        }
-
-        // 不进入符号链接目录，避免循环
-        if (stats.isDirectory() && !stats.isSymbolicLink() && current.depth < maxDepth) {
-          queue.push({ abs: childAbs, rel: childRel, depth: current.depth + 1 });
-        }
-      }
-    }
-
-    return sortEntries(results);
+    bumpFilesRevision(userId);
   },
 
   /** 递归统计目录大小；软链接按条目本身计数，不跟随、不递归 */
@@ -1518,6 +1465,7 @@ export const filesService = {
       await apply(resolved.abs);
     }
 
+    if (count > 0) bumpFilesRevision(userId);
     return { count };
   },
 
@@ -1567,6 +1515,7 @@ export const filesService = {
       await apply(resolved.abs);
     }
 
+    if (count > 0) bumpFilesRevision(userId);
     return { count };
   },
 
@@ -1609,6 +1558,7 @@ export const filesService = {
     }
 
     await rename(tempAbs, target.abs);
+    bumpFilesRevision(userId);
 
     const saved = await describeEntry(userId, targetRel);
     const entry = await toEntry(saved, name);

@@ -9,6 +9,8 @@ import type {
   FileRevisionDetail,
   FileShare,
   FileTextResult,
+  SearchPageResult,
+  SearchScanResponse,
   ShareItem,
   TaskView,
   TrashListResult,
@@ -109,16 +111,38 @@ export const filesApi = {
     return get<FileEntry>('/files/stat', { path });
   },
 
-  searchTask(
+  /** 启动搜索快照扫描；命中缓存时直接返回 snapshot，否则返回可取消的任务 */
+  startSearchScan(
     path: string,
-    q: string,
-    options?: { deep?: boolean; limit?: number },
-  ): Promise<{ task: TaskView }> {
-    return post<{ task: TaskView }>('/files/search', {
+    options?: { deep?: boolean; force?: boolean },
+  ): Promise<SearchScanResponse> {
+    return post<SearchScanResponse>('/files/search/scan', {
       path,
-      q,
       deep: options?.deep !== false,
-      limit: options?.limit ?? 200,
+      force: options?.force === true,
+    });
+  },
+
+  /** 在搜索快照上分页查询 */
+  searchPage(
+    snapshotId: string,
+    options: {
+      q: string;
+      offset?: number;
+      limit?: number;
+      sort?: 'name' | 'size' | 'mtime' | 'ctime';
+      dir?: 'asc' | 'desc';
+      showHidden?: boolean;
+    },
+  ): Promise<SearchPageResult> {
+    return get<SearchPageResult>('/files/search/page', {
+      snapshotId,
+      q: options.q,
+      offset: options.offset,
+      limit: options.limit,
+      sort: options.sort,
+      dir: options.dir,
+      showHidden: options.showHidden ? 1 : 0,
     });
   },
 

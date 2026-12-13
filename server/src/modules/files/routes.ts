@@ -12,6 +12,7 @@ import { fileExtrasService } from './extras.js';
 import { mediaImportService } from './media-import.js';
 import { offlineDownload } from './offline.js';
 import { filesService, resolveDownload } from './service.js';
+import { querySearchSnapshot, startSearchScan } from './search-snapshot.js';
 import { sendFileResponse } from './serve.js';
 import { imageThumbnail } from './thumbnails.js';
 
@@ -118,70 +119,42 @@ fileRoutes.get('/stat', async (req, res) => {
   res.json(await filesService.statEntry(req.user!.id, path));
 });
 
-fileRoutes.get('/search', async (req, res) => {
-  const query = z
-    .object({
-      path: z.string().max(1024).default('/'),
-      q: z.string().trim().min(1).max(100),
-      deep: z.string().optional(),
-      limit: z.coerce.number().int().min(1).max(500).default(200),
-    })
-    .parse(req.query);
-
-  const controller = new AbortController();
-  const onClose = (): void => {
-    if (!res.writableEnded) controller.abort();
-  };
-  res.on('close', onClose);
-
-  try {
-    const result = await filesService.search(
-      req.user!.id,
-      query.path,
-      query.q,
-      query.limit,
-      query.deep !== '0',
-      controller.signal,
-    );
-    if (!res.writableEnded) res.json(result);
-  } catch (err) {
-    if (controller.signal.aborted) return;
-    throw err;
-  } finally {
-    res.off('close', onClose);
-  }
-});
-
-fileRoutes.post('/search', (req, res) => {
+fileRoutes.post('/search/scan', async (req, res) => {
   const input = z
     .object({
       path: z.string().max(1024).default('/'),
-      q: z.string().trim().min(1).max(100),
       deep: z.boolean().default(true),
-      limit: z.number().int().min(1).max(500).default(200),
+      force: z.boolean().default(false),
     })
     .parse(req.body ?? {});
 
-  const task = startTask(
-    req.user!.id,
-    {
-      app: 'files',
-      type: 'search',
-      title: `搜索“${input.q.slice(0, 40)}”`,
-      ephemeral: true,
-    },
-    (context) =>
-      filesService.search(
-        req.user!.id,
-        input.path,
-        input.q,
-        input.limit,
-        input.deep,
-        context.signal,
-        context,
-      ),
+  const result = await startSearchScan(req.user!.id, input.path, input.deep, input.force);
+  res.status(result.task ? 202 : 200).json(result);
+});
+
+fileRoutes.get('/search/page', async (req, res) => {
+  const query = z
+    .object({
+      snapshotId: z.string().min(1).max(64),
+      q: z.string().trim().min(1).max(200),
+      offset: z.coerce.number().int().min(0).default(0),
+      limit: z.coerce.number().int().min(1).max(500).default(100),
+      sort: z.enum(['name', 'size', 'mtime', 'ctime']).default('name'),
+      dir: z.enum(['asc', 'desc']).default('asc'),
+      showHidden: z.coerce.number().int().min(0).max(1).default(0),
+    })
+    .parse(req.query);
+
+  res.json(
+    await querySearchSnapshot(req.user!.id, query.snapshotId, {
+      q: query.q,
+      offset: query.offset,
+      limit: query.limit,
+      sort: query.sort,
+      dir: query.dir,
+      showHidden: query.showHidden === 1,
+    }),
   );
-  res.status(202).json({ task });
 });
 
 /* ------------------------------- 文本编辑 ------------------------------- */

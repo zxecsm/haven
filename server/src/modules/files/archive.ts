@@ -20,6 +20,7 @@ import {
   resolveNewTarget,
 } from './paths.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
+import { bumpFilesRevision } from './revision.js';
 
 const { Open } = createRequire(import.meta.url)('unzipper') as typeof import('unzipper');
 
@@ -128,6 +129,7 @@ export async function zipPaths(
     await finished(output);
     throwIfAborted(context.signal);
     await rename(temp, target.abs);
+    bumpFilesRevision(userId);
     context.set({ filesDone: 1, filesTotal: 1, detail: '压缩完成' });
     return { path: target.rel };
   } catch (error) {
@@ -199,6 +201,7 @@ export async function unzipFile(
     }
 
     context.set({ filesDone: files.length, filesTotal: files.length, detail: '解压完成' });
+    bumpFilesRevision(userId);
     return { path: target.rel };
   } catch (error) {
     // 取消或失败时删除本次创建的目标目录，避免留下半个文件夹

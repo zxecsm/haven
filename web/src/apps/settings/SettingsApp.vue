@@ -333,6 +333,10 @@ const DEFAULT_LIMITS: LimitsConfig = {
     offlineDownloadGb: 10,
     scanFiles: 5_000,
     scanErrors: 12,
+    searchEntries: 200_000,
+    searchDepth: 0,
+    searchSnapshotTtlSec: 300,
+    searchSnapshotsPerUser: 4,
   },
   shares: { maxExpireDays: 365 },
   clipboard: { maxMb: 2 },
@@ -2226,6 +2230,34 @@ function showAvatar(url: string | null | undefined): boolean {
                     v-model:value="configForm.limits.files.scanErrors"
                     :min="1"
                     :max="1000"
+                /></label>
+                <label class="field"
+                  ><span>搜索扫描条目上限（0 为不限）</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.files.searchEntries"
+                    :min="0"
+                    :max="10000000"
+                /></label>
+                <label class="field"
+                  ><span>搜索最大层级（0 为不限）</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.files.searchDepth"
+                    :min="0"
+                    :max="1024"
+                /></label>
+                <label class="field"
+                  ><span>搜索结果保留（秒）</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.files.searchSnapshotTtlSec"
+                    :min="30"
+                    :max="86400"
+                /></label>
+                <label class="field"
+                  ><span>每用户搜索快照数</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.files.searchSnapshotsPerUser"
+                    :min="1"
+                    :max="32"
                 /></label>
                 <label class="field"
                   ><span>批量操作上限</span

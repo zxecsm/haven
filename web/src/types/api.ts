@@ -155,6 +155,31 @@ export interface FileListResult {
   nextCursor: string | null;
 }
 
+/** 搜索快照信息：一次扫描的目录树，可服务任意关键词 */
+export interface SearchSnapshotInfo {
+  id: string;
+  builtAt: number;
+  /** 扫描到的条目数（不是匹配数） */
+  total: number;
+  truncated: boolean;
+  /** 构建后文件又发生了变化 */
+  stale: boolean;
+}
+
+export interface SearchScanResponse {
+  snapshot?: SearchSnapshotInfo;
+  task?: TaskView;
+}
+
+export interface SearchPageResult {
+  items: FileEntry[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  snapshot: SearchSnapshotInfo;
+}
+
 export interface FileTextResult {
   path: string;
   content: string;
@@ -736,6 +761,10 @@ export interface LimitsConfig {
     offlineDownloadGb: number;
     scanFiles: number;
     scanErrors: number;
+    searchEntries: number;
+    searchDepth: number;
+    searchSnapshotTtlSec: number;
+    searchSnapshotsPerUser: number;
   };
   shares: { maxExpireDays: number };
   clipboard: { maxMb: number };

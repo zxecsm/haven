@@ -144,6 +144,14 @@ const LIMIT_DEFAULTS = {
     offlineDownloadGb: 10,
     scanFiles: 5_000,
     scanErrors: 12,
+    /** 搜索快照最多扫描多少个条目；0 表示不限制 */
+    searchEntries: 200_000,
+    /** 深度搜索最大层级；0 表示不限制 */
+    searchDepth: 0,
+    /** 搜索快照保留秒数 */
+    searchSnapshotTtlSec: 300,
+    /** 每个用户最多保留几个搜索快照 */
+    searchSnapshotsPerUser: 4,
   },
   shares: { maxExpireDays: 365 },
   clipboard: { maxMb: 2 },
@@ -275,6 +283,15 @@ export const ConfigFileSchema = z.object({
           offlineDownloadGb: limitedInt(1, 10_240, LIMIT_DEFAULTS.files.offlineDownloadGb),
           scanFiles: limitedInt(1, 100_000, LIMIT_DEFAULTS.files.scanFiles),
           scanErrors: limitedInt(1, 1_000, LIMIT_DEFAULTS.files.scanErrors),
+          searchEntries: z
+            .number()
+            .int()
+            .min(0)
+            .max(10_000_000)
+            .default(LIMIT_DEFAULTS.files.searchEntries),
+          searchDepth: limitedInt(0, 1_024, LIMIT_DEFAULTS.files.searchDepth),
+          searchSnapshotTtlSec: limitedInt(30, 86_400, LIMIT_DEFAULTS.files.searchSnapshotTtlSec),
+          searchSnapshotsPerUser: limitedInt(1, 32, LIMIT_DEFAULTS.files.searchSnapshotsPerUser),
         })
         .default(LIMIT_DEFAULTS.files),
       shares: z
