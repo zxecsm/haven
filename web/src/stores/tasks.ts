@@ -80,6 +80,9 @@ export const useTaskStore = defineStore('tasks', () => {
   function upsert(task: TaskView): void {
     const index = items.value.findIndex((item) => item.id === task.id);
     if (index >= 0) {
+      const previous = items.value[index];
+      // 完成推送可能比接口响应更早到达，旧的“排队中/进行中”快照不能把已结束的状态覆盖回去
+      if (previous && isActive(task) && !isActive(previous)) return;
       items.value.splice(index, 1, task);
     } else {
       items.value = [task, ...items.value].slice(0, 100);

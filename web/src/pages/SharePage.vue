@@ -11,7 +11,7 @@ import IconLock from '~icons/lucide/lock';
 import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconSave from '~icons/lucide/save';
-import { NSelect, useMessage } from 'naive-ui';
+import { useMessage } from 'naive-ui';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
@@ -28,6 +28,7 @@ import {
 import SharePlaylistPlayer from '@/apps/shares/SharePlaylistPlayer.vue';
 import PublicNoteTreeItem from '@/apps/shares/PublicNoteTreeItem.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import FolderSelect from '@/components/FolderSelect.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer from '@/components/ImageViewer.vue';
 import VirtualList from '@/components/VirtualList.vue';
@@ -192,16 +193,16 @@ const musicSaveTrackId = ref('');
 const musicTargetPlaylistId = ref('');
 const userPlaylists = ref<MusicPlaylist[]>([]);
 
-const musicTargetOptions = computed(() => {
-  const options = userPlaylists.value.map((playlist) => ({
-    label: playlist.name,
-    value: playlist.id,
-  }));
-  if (musicSaveTrackId.value) {
-    return [{ label: '仅保存到音乐库', value: '' }, ...options];
-  }
-  return [{ label: '新建歌单', value: '' }, ...options];
-});
+const musicPlaylistNodes = computed(() =>
+  userPlaylists.value.map((playlist, index) => ({
+    id: playlist.id,
+    name: playlist.name,
+    sortOrder: index,
+  })),
+);
+
+/** 目标歌单选择器首项：新建歌单，或只保存到音乐库 */
+const musicRootLabel = computed(() => (musicSaveTrackId.value ? '仅保存到音乐库' : '新建歌单'));
 
 async function openMusicSave(trackId = ''): Promise<void> {
   if (!requireLogin()) return;
@@ -984,11 +985,13 @@ onMounted(() => {
     >
       <label class="music-save-field">
         <span>{{ musicSaveTrackId ? '保存到' : '目标歌单' }}</span>
-        <NSelect
-          v-model:value="musicTargetPlaylistId"
-          :options="musicTargetOptions"
-          :virtual-scroll="false"
-          filterable
+        <FolderSelect
+          v-model="musicTargetPlaylistId"
+          :nodes="musicPlaylistNodes"
+          :root-label="musicRootLabel"
+          root-value=""
+          search-placeholder="搜索歌单…"
+          empty-text="没有匹配的歌单"
         />
       </label>
       <template #footer>

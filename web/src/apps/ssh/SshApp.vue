@@ -1243,6 +1243,10 @@ const ctrlActive = ref(false);
 const altActive = ref(false);
 const fileManagerOpen = ref(false);
 const fullWidth = ref(false);
+// 移动端不提供全宽模式，窗口缩窄后自动退出，避免侧边栏被永久隐藏
+watch(compact, (value) => {
+  if (value) fullWidth.value = false;
+});
 const fullHeight = ref(false);
 const savedQuickPercent = Number(localStorage.getItem('haven:ssh-quick-percent') ?? 35);
 const quickPercent = ref(
@@ -2399,6 +2403,18 @@ watch(
               </NButton>
             </div>
 
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              type="primary"
+              title="发送命令"
+              aria-label="发送命令"
+              @click="runCommandLine"
+            >
+              <template #icon><IconSend /></template>
+            </NButton>
+
             <NDropdown
               trigger="click"
               size="small"
@@ -2416,18 +2432,6 @@ watch(
                 <template #icon><IconHistory /></template>
               </NButton>
             </NDropdown>
-
-            <NButton
-              class="h-icon-btn"
-              quaternary
-              size="small"
-              type="primary"
-              title="发送命令"
-              aria-label="发送命令"
-              @click="runCommandLine"
-            >
-              <template #icon><IconSend /></template>
-            </NButton>
             <NButton
               class="h-icon-btn"
               quaternary
@@ -2450,6 +2454,7 @@ watch(
               <template #icon><IconFolderOpen /></template>
             </NButton>
             <NButton
+              v-if="!compact"
               class="h-icon-btn"
               :class="{ 'is-active': fullWidth }"
               quaternary

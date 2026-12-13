@@ -412,7 +412,7 @@ onMounted(load);
       </div>
     </div>
 
-    <FormDialog v-model:show="propsOpen" title="回收站属性" width="sm">
+    <FormDialog v-model:show="propsOpen" title="回收站属性" width="sm" mask-closable close-on-esc>
       <div v-if="propsItem" class="props">
         <div class="prop-row">
           <span class="prop-label">名称</span>

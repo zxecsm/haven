@@ -22,7 +22,7 @@ import { useSettingsStore } from '@/stores/settings';
 export interface FolderSelectNode {
   id: string;
   name: string;
-  parentId: string | null;
+  parentId?: string | null;
   sortOrder?: number;
 }
 
@@ -42,6 +42,10 @@ const props = withDefaults(
     separator?: string;
     size?: 'tiny' | 'small' | 'medium';
     placeholder?: string;
+    /** 搜索框占位文案（非远程模式） */
+    searchPlaceholder?: string;
+    /** 没有匹配项时的提示 */
+    emptyText?: string;
     disabled?: boolean;
   }>(),
   {
@@ -54,6 +58,8 @@ const props = withDefaults(
     separator: ' / ',
     size: 'small',
     placeholder: '请选择',
+    searchPlaceholder: '搜索分组…',
+    emptyText: '没有匹配的分组',
     disabled: false,
   },
 );
@@ -316,7 +322,7 @@ useEventListener(
             ref="searchRef"
             :value="pattern"
             :size="size === 'tiny' ? 'tiny' : 'small'"
-            :placeholder="remote ? '输入名称搜索…' : '搜索分组…'"
+            :placeholder="remote ? '输入名称搜索…' : searchPlaceholder"
             clearable
             @update:value="onPatternInput"
           />
@@ -352,7 +358,7 @@ useEventListener(
         </NVirtualList>
 
         <div v-else-if="!loading" class="fs-status">
-          {{ remote && !pattern.trim() ? '输入名称搜索分组…' : '没有匹配的分组' }}
+          {{ remote && !pattern.trim() ? '输入名称搜索分组…' : emptyText }}
         </div>
       </div>
     </NPopover>

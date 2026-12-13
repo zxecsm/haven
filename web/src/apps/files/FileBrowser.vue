@@ -168,7 +168,8 @@ function entryTime(entry: FileEntry): number {
 }
 
 function relativeTime(ms: number): string {
-  return formatRelativeTime(ms);
+  // 列表时间列较窄，用紧凑写法（如「3 分钟前」）避免撑宽列或出现省略号
+  return formatRelativeTime(ms, Date.now(), true);
 }
 
 const query = ref('');
@@ -412,6 +413,9 @@ watch(
   () => {
     for (const task of tasks.items) {
       if (!isFinishedTask(task.status) || handledTasks.has(task.id)) continue;
+      // 大小任务的结果要按路径回填：完成推送若先于接口响应到达，这里还不知道路径，
+      // 先跳过，等 loadDirSize 登记映射后再处理，否则会永远停在“计算中”
+      if (task.type === 'size' && !sizeTaskPaths.has(task.id)) continue;
       handledTasks.add(task.id);
       void handleFinishedTask(task);
     }
@@ -1387,10 +1391,13 @@ async function loadDirSize(entry: FileEntry): Promise<void> {
   sizeLoading.add(entry.path);
   try {
     const { task } = await filesApi.directorySizeTask(entry.path);
-    tasks.receive(task);
+    // 先登记任务与路径的映射：完成推送有可能比这个响应更早到达
     sizeTaskPaths.set(task.id, entry.path);
+    tasks.receive(task);
     const current = tasks.items.find((item) => item.id === task.id) ?? task;
-    if (isFinishedTask(current.status)) {
+    // 已经结束时（推送早于响应）不会再有状态变化，需要在这里补处理；
+    // 若之前已被处理过，sizeLoading 已经清掉，避免重复处理
+    if (isFinishedTask(current.status) && sizeLoading.has(entry.path)) {
       handledTasks.add(current.id);
       await handleFinishedTask(current);
     }
@@ -2690,13 +2697,19 @@ onBeforeUnmount(() => {
                     硬链接
                   </template>
                   <template v-else-if="entry.kind === 'dir'">
-                    {{
-                      sizeLoading.has(entry.path)
-                        ? '计算中…'
-                        : dirSizes.has(entry.path)
+                    <span
+                      v-if="sizeLoading.has(entry.path)"
+                      class="size-spin"
+                      title="计算中…"
+                      aria-label="计算中"
+                    />
+                    <template v-else>
+                      {{
+                        dirSizes.has(entry.path)
                           ? formatSize(dirSizes.get(entry.path)!.size)
                           : '文件夹'
-                    }}
+                      }}
+                    </template>
                   </template>
                   <template v-else>{{ formatSize(entry.size) }}</template>
                 </span>
@@ -2724,8 +2737,8 @@ onBeforeUnmount(() => {
               <span v-if="sortKey === 'size'" class="sort">{{ sortDir === 1 ? '↑' : '↓' }}</span>
             </div>
             <div class="perm-col">权限 / 所属</div>
-            <div class="time-col" @click="toggleSort('ctime')">
-              更新时间
+            <div class="time-col" title="更新时间" @click="toggleSort('ctime')">
+              时间
               <span v-if="sortKey === 'ctime'" class="sort">{{ sortDir === 1 ? '↑' : '↓' }}</span>
             </div>
             <div class="more-col"></div>
@@ -2801,20 +2814,21 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
                 <div class="size-col" @click.stop>
+                  <span
+                    v-if="entry.kind === 'dir' && sizeLoading.has(entry.path)"
+                    class="size-spin"
+                    title="计算中…"
+                    aria-label="计算中"
+                  />
                   <NButton
-                    v-if="entry.kind === 'dir'"
+                    v-else-if="entry.kind === 'dir'"
                     text
                     size="tiny"
-                    :loading="sizeLoading.has(entry.path)"
                     :title="dirSizes.has(entry.path) ? '重新计算文件夹大小' : '计算文件夹大小'"
                     @click="loadDirSize(entry)"
                   >
                     {{
-                      sizeLoading.has(entry.path)
-                        ? '计算中…'
-                        : dirSizes.has(entry.path)
-                          ? formatSize(dirSizes.get(entry.path)!.size)
-                          : '计算'
+                      dirSizes.has(entry.path) ? formatSize(dirSizes.get(entry.path)!.size) : '计算'
                     }}
                   </NButton>
                   <template v-else>{{ formatSize(entry.size) }}</template>
@@ -3670,7 +3684,7 @@ onBeforeUnmount(() => {
 .list-head,
 .list-row {
   display: grid;
-  grid-template-columns: 2rem minmax(0, 1fr) 4rem 4.25rem 4.25rem 2.75rem;
+  grid-template-columns: 2rem minmax(0, 1fr) 3rem 4rem 3.5rem 2.25rem;
   align-items: center;
 }
 
@@ -3749,9 +3763,23 @@ onBeforeUnmount(() => {
 }
 
 .more-col {
-  width: 2.75rem;
+  width: 2.25rem;
   text-align: right;
   cursor: default;
+}
+
+/* 行尾「更多」图标再紧凑一点，减少按钮内的空白占位 */
+.more-col :deep(.h-icon-btn) {
+  --n-width: 1.25rem !important;
+  --n-height: 1.25rem !important;
+  width: 1.25rem !important;
+  height: 1.25rem !important;
+}
+
+.more-col :deep(.h-icon-btn svg) {
+  width: 0.75rem !important;
+  height: 0.75rem !important;
+  font-size: 0.75rem !important;
 }
 
 .more-btn {
@@ -3863,9 +3891,40 @@ onBeforeUnmount(() => {
   font-size: 0.625rem;
 }
 
+/* 文件夹大小计算中只显示一个小转圈，避免「计算中…」把列撑宽 */
+.size-spin {
+  display: inline-block;
+  width: 0.625rem;
+  height: 0.625rem;
+  vertical-align: -0.125rem;
+  border: 1.5px solid color-mix(in oklab, var(--h-primary) 28%, transparent);
+  border-top-color: var(--h-primary);
+  border-radius: 50%;
+  animation: size-spin 0.7s linear infinite;
+}
+
+@keyframes size-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .size-col {
-  width: 4rem;
+  width: 3rem;
   white-space: nowrap;
+}
+
+/* 大小 / 权限 / 时间 / 操作列内容都短，收紧左右留白，别让列与列之间空太大 */
+.list-head > .size-col,
+.list-head > .perm-col,
+.list-head > .time-col,
+.list-head > .more-col,
+.list-row > .size-col,
+.list-row > .perm-col,
+.list-row > .time-col,
+.list-row > .more-col {
+  padding-right: 0.25rem;
+  padding-left: 0.25rem;
 }
 
 /* 文件夹未计算大小前是按钮，字号和其余大小文字保持一致 */
@@ -3889,7 +3948,7 @@ onBeforeUnmount(() => {
 }
 
 .perm-col {
-  width: 4.25rem;
+  width: 4rem;
   white-space: nowrap;
 }
 
@@ -4042,7 +4101,7 @@ onBeforeUnmount(() => {
 }
 
 .time-col {
-  width: 4.25rem;
+  width: 3.5rem;
   white-space: nowrap;
 }
 
@@ -4322,7 +4381,7 @@ onBeforeUnmount(() => {
   /* 隐藏“权限 / 所属”列时同步去掉它占的网格轨道，否则最后会多出一条空列 */
   .list-head,
   .list-row {
-    grid-template-columns: 2rem minmax(0, 1fr) 4rem 4.25rem 2.75rem;
+    grid-template-columns: 2rem minmax(0, 1fr) 3rem 3.5rem 2.25rem;
   }
 
   .perm-col {

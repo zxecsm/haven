@@ -33,8 +33,9 @@ function monthsBetween(from: Date, to: Date): number {
  * 文件列表使用的人性化时间：
  * 刚刚 / N 分钟以前 / N 个小时以前 / N 天以前 / N 个月以前 / 年月日
  * 超过一年时只显示年月日，避免时分秒把时间列撑宽。
+ * compact 为 true 时使用更短的写法（N 分钟前 / N 小时前 / N 天前 / N 个月前）。
  */
-export function formatRelativeTime(ms: number, now = Date.now()): string {
+export function formatRelativeTime(ms: number, now = Date.now(), compact = false): string {
   if (!ms) return '—';
 
   const diff = now - ms;
@@ -43,11 +44,20 @@ export function formatRelativeTime(ms: number, now = Date.now()): string {
     return -diff < CLOCK_SKEW_TOLERANCE ? '刚刚' : formatDateOnly(ms);
   }
   if (diff < MINUTE) return '刚刚';
-  if (diff < HOUR) return `${Math.floor(diff / MINUTE)} 分钟以前`;
-  if (diff < DAY) return `${Math.floor(diff / HOUR)} 个小时以前`;
+  // compact 用于文件列表这类窄列，去掉「个」「以」让时间刚好放得下
+  if (diff < HOUR) {
+    return compact
+      ? `${Math.floor(diff / MINUTE)} 分钟前`
+      : `${Math.floor(diff / MINUTE)} 分钟以前`;
+  }
+  if (diff < DAY) {
+    return compact ? `${Math.floor(diff / HOUR)} 小时前` : `${Math.floor(diff / HOUR)} 个小时以前`;
+  }
 
   const months = monthsBetween(new Date(ms), new Date(now));
-  if (months < 1) return `${Math.floor(diff / DAY)} 天以前`;
-  if (months < 12) return `${months} 个月以前`;
+  if (months < 1) {
+    return compact ? `${Math.floor(diff / DAY)} 天前` : `${Math.floor(diff / DAY)} 天以前`;
+  }
+  if (months < 12) return compact ? `${months} 个月前` : `${months} 个月以前`;
   return formatDateOnly(ms);
 }

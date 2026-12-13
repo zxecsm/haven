@@ -116,8 +116,13 @@ type DropPosition = 'before' | 'inside' | 'after';
 
 /** 卡片网格按行虚拟化：行高由内容自适应，列数随窗口宽度变化 */
 const GRID_GAP_REM = 0.875;
-/** 仅用于虚拟列表的初始估算行高，实际行高由 ResizeObserver 测量 */
-const CARD_ESTIMATE_HEIGHT_REM = 7;
+/**
+ * 不定高行只能传「最小行高」：卡片没有描述和标签时约 4rem
+ * （上下 padding 1.75rem + 图标行 2.25rem），加上行间距后就是每行的最小高度。
+ * 实际行高由 ResizeObserver 测量；估大了虚拟列表按 itemSize 计算渲染行数，
+ * 滚动时底部会少渲染一段空白。
+ */
+const CARD_MIN_HEIGHT_REM = 4;
 const GRID_MIN_WIDTH_REM = 16;
 const GRID_MIN_WIDTH_COMPACT_REM = 13;
 /** 每次向服务端请求的条数，滚动到底部继续加载 */
@@ -137,7 +142,7 @@ const loadingMore = ref(false);
 
 const gridGap = computed(() => Math.round(GRID_GAP_REM * BASE_FONT_SIZE * settings.scale));
 const contentRowSize = computed(
-  () => Math.round(CARD_ESTIMATE_HEIGHT_REM * BASE_FONT_SIZE * settings.scale) + gridGap.value,
+  () => Math.round(CARD_MIN_HEIGHT_REM * BASE_FONT_SIZE * settings.scale) + gridGap.value,
 );
 const gridMinWidth = computed(() =>
   Math.round(

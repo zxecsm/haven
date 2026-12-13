@@ -37,6 +37,7 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import ShareDialog from '@/components/ShareDialog.vue';
 import TopProgress from '@/components/TopProgress.vue';
+import VirtualList from '@/components/VirtualList.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -293,6 +294,10 @@ const sidebarOpen = ref(false);
 const playlistRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
 /** 与 .public-playlist 的 3rem 行高保持一致，估大滚动时底部会少渲染一段空白 */
 const publicPlaylistRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
+/** 「加入歌单」弹窗按列表长度收缩，超过上限后滚动 */
+const addPlaylistListHeight = computed(
+  () => `min(${playlists.value.length * playlistRowSize.value}px, 45vh, 22rem)`,
+);
 const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 const playlistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const publicPlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
@@ -4131,26 +4136,34 @@ function onFileChange(event: Event): void {
       mask-closable
       close-on-esc
     >
-      <div class="playlist-options">
-        <button
-          v-for="playlist in playlists"
-          :key="playlist.id"
-          class="playlist-option"
-          :class="{ 'h-busy': addPlaylistBusy === playlist.id }"
-          :disabled="Boolean(addPlaylistBusy)"
-          @click="addToPlaylist(playlist)"
-        >
-          <IconListMusic />
-          <span>{{ playlist.name }}</span>
-          <span class="count">{{ playlist.trackCount }}</span>
-        </button>
-        <CatEmpty
-          v-if="playlists.length === 0"
-          size="xs"
-          text="还没有歌单，先建一个"
-          hint="建好歌单后，把喜欢的歌曲放进去"
-        />
-      </div>
+      <VirtualList
+        v-if="playlists.length > 0"
+        class="playlist-options"
+        :items="playlists"
+        :item-size="playlistRowSize"
+        :height="addPlaylistListHeight"
+        key-field="id"
+        :padding-bottom="4"
+      >
+        <template #default="{ item: playlist }">
+          <button
+            class="playlist-option"
+            :class="{ 'h-busy': addPlaylistBusy === playlist.id }"
+            :disabled="Boolean(addPlaylistBusy)"
+            @click="addToPlaylist(playlist)"
+          >
+            <IconListMusic />
+            <span>{{ playlist.name }}</span>
+            <span class="count">{{ playlist.trackCount }}</span>
+          </button>
+        </template>
+      </VirtualList>
+      <CatEmpty
+        v-else
+        size="xs"
+        text="还没有歌单，先建一个"
+        hint="建好歌单后，把喜欢的歌曲放进去"
+      />
       <template #footer>
         <div class="dialog-actions">
           <NButton
@@ -5015,9 +5028,10 @@ function onFileChange(event: Event): void {
   margin-left: auto;
 }
 
-.track-actions :deep(.favorite-heart.is-active) {
+.track-actions :deep(.favorite-heart.is-active),
+.track-actions :deep(.favorite-heart.is-active:hover) {
   color: var(--h-danger) !important;
-  background-color: color-mix(in oklab, var(--h-danger) 12%, transparent) !important;
+  background-color: transparent !important;
 }
 
 .track-actions :deep(.favorite-heart.is-active svg path) {
@@ -5165,16 +5179,17 @@ function onFileChange(event: Event): void {
 }
 
 .playlist-options {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  width: 100%;
 }
 
 .playlist-option {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  box-sizing: border-box;
+  width: 100%;
   height: 2rem;
+  margin-bottom: 0.25rem;
   padding: 0 0.5rem;
   font-size: 0.75rem;
   color: var(--h-text);

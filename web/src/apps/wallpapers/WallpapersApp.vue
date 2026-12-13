@@ -1687,6 +1687,11 @@ function onCoverLoad(id: string): void {
   overflow: hidden;
 }
 
+/* 历史列表要能滚动：这里必须覆盖 .content 的 overflow: hidden */
+.content.history-view {
+  overflow-y: auto;
+}
+
 .wallpaper-grid {
   flex: 1;
   min-height: 0;
