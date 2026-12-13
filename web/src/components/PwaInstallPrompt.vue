@@ -63,6 +63,7 @@ async function install(): Promise<void> {
     preset="card"
     title="把 Haven 装到桌面"
     :bordered="false"
+    closable
     :style="{ width: 'min(94vw, 23rem)' }"
     :mask-closable="true"
     :close-on-esc="true"

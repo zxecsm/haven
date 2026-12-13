@@ -25,6 +25,17 @@
 - 默认点击遮罩和 Esc 不关闭；需要时加 `mask-closable` / `close-on-esc`
 - 有未保存内容时配合 `useDirtyForm`，把 `confirmMaskClose` / `closeNow` 绑到弹窗事件
 
+### 弹窗关闭按钮
+
+所有弹窗（`FormDialog` / `NDialog` / 自定义弹窗）的关闭按钮统一跟随窗口标题栏
+（`WindowFrame.vue`），不要再单独写一套：
+
+- Windows：右上角，1.875rem × 1.625rem、0.375rem 圆角，悬停变白字红底
+- macOS：左上角红色圆点，圆点中心距角 1.25rem，悬停显示 ×
+
+新增弹窗时复用 `styles/overlays.css` 里「弹窗关闭按钮（窗口风格）」一段的类名约定，
+并确认 `closable` / 关闭按钮在两种窗口主题下都落在正确的角上。
+
 ### FormField
 
 基于 `NFormItem`，统一 label、必填、提示和错误：

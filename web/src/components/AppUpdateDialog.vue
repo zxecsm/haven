@@ -28,6 +28,7 @@ function refresh(): void {
     preset="card"
     title="Haven 有新版本"
     :bordered="false"
+    closable
     :style="{ width: 'min(94vw, 25rem)' }"
     :mask-closable="false"
     :close-on-esc="true"

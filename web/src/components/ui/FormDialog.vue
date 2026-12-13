@@ -69,6 +69,7 @@ function handleMaskClick(event: MouseEvent): void {
     preset="card"
     :title="title"
     :bordered="false"
+    closable
     class="form-dialog"
     :style="dialogStyle"
     :mask-closable="maskClosable"
