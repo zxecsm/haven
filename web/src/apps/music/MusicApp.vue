@@ -2539,7 +2539,8 @@ function insertLibraryTrack(track: MusicTrack): void {
 
   let index: number;
   if (sortKey.value === 'recent') {
-    index = track.favorite ? 0 : tracks.value.findIndex((item) => !item.favorite);
+    // 默认按创建时间倒序（最新在前），刚上传/恢复的歌曲必然最新，插到最前
+    index = 0;
   } else {
     const compare = (a: MusicTrack, b: MusicTrack): number => {
       if (sortKey.value === 'title') return a.title.localeCompare(b.title, 'zh-CN');

@@ -528,7 +528,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | POST   | `/upload`                  | 上传音频（multipart）              |
 
 - 列表：`q?`、`scope=mine|all|favorites`、`page`、`pageSize`、`sort=recent|created|title|artist|album`、`hasVideo=1`（只返回带 MV 的歌曲）
-- `sort=created` 按歌曲创建时间倒序，不带收藏优先，适合 MV 栏这种「最新在前」的浏览
+- 默认 `sort=recent`（即 `created`）按歌曲创建时间倒序，最新在前
 - 编辑：`{ title?, artist?, album?, lyrics?, cover?, visibility? }`
 - 批量：`{ ids, favorite }` / `{ ids, visibility }` / `{ ids }`
 - 上传字段：`file`、`lyrics?`、`visibility=public|private`

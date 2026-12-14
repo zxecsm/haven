@@ -62,7 +62,6 @@ export interface MusicPlaybackRow {
 export type MusicTrackSort = 'recent' | 'created' | 'title' | 'artist' | 'album';
 
 export interface MusicTrackCursor {
-  favorite: number;
   createdAt: number;
   titleSort: string;
   artistSort: string;
@@ -172,8 +171,8 @@ function trackConditions(
   };
 }
 
+/** 默认（recent/created）按创建时间倒序，最新在前；id 兜底保证同毫秒内顺序稳定 */
 function trackOrder(sort: MusicTrackSort | undefined): string {
-  if (sort === 'created') return 'ORDER BY t.created_at DESC, t.id DESC';
   if (sort === 'title') return 'ORDER BY t.title_sort ASC, t.id ASC';
   if (sort === 'artist') {
     return 'ORDER BY t.artist_sort ASC, t.title_sort ASC, t.id ASC';
@@ -181,7 +180,7 @@ function trackOrder(sort: MusicTrackSort | undefined): string {
   if (sort === 'album') {
     return 'ORDER BY t.album_sort ASC, t.title_sort ASC, t.id ASC';
   }
-  return 'ORDER BY favorite DESC, t.created_at DESC, t.id DESC';
+  return 'ORDER BY t.created_at DESC, t.id DESC';
 }
 
 const PLAYLIST_SELECT = `
@@ -298,10 +297,7 @@ export const musicRepo = {
     let predicate = '';
     let cursorParams: unknown[] = [];
 
-    if (sort === 'created') {
-      predicate = '(t.created_at, t.id) < (?, ?)';
-      cursorParams = [cursor.createdAt, cursor.id];
-    } else if (sort === 'title') {
+    if (sort === 'title') {
       predicate = '(t.title_sort, t.id) > (?, ?)';
       cursorParams = [cursor.titleSort, cursor.id];
     } else if (sort === 'artist') {
@@ -311,8 +307,9 @@ export const musicRepo = {
       predicate = '(t.album_sort, t.title_sort, t.id) > (?, ?, ?)';
       cursorParams = [cursor.albumSort, cursor.titleSort, cursor.id];
     } else {
-      predicate = `(${FAVORITE_EXPR}, t.created_at, t.id) < (?, ?, ?)`;
-      cursorParams = [viewerId, cursor.favorite, cursor.createdAt, cursor.id];
+      // recent / created 都是创建时间倒序，最新在前
+      predicate = '(t.created_at, t.id) < (?, ?)';
+      cursorParams = [cursor.createdAt, cursor.id];
     }
 
     const clause = where ? `${where} AND ${predicate}` : `WHERE ${predicate}`;

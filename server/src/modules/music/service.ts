@@ -198,37 +198,33 @@ function trackScope(scope: string, sort: MusicTrackSort, q?: string, videosOnly 
 
 function readTrackCursor(raw: string, scope: string): MusicTrackCursor {
   const values = decodeCursor(raw, scope);
+  if (!values) {
+    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
+  }
+  // 兼容旧版 6 字段游标（首位是 favorite，已不再参与排序），统一为
+  // [createdAt, titleSort, artistSort, albumSort, id] 5 字段。
+  const cursor = values.length === 6 ? values.slice(1) : values;
   if (
-    !values ||
-    values.length !== 6 ||
-    typeof values[0] !== 'number' ||
-    typeof values[1] !== 'number' ||
-    typeof values[2] !== 'string' ||
-    typeof values[3] !== 'string' ||
-    typeof values[4] !== 'string' ||
-    typeof values[5] !== 'string'
+    cursor.length !== 5 ||
+    typeof cursor[0] !== 'number' ||
+    typeof cursor[1] !== 'string' ||
+    typeof cursor[2] !== 'string' ||
+    typeof cursor[3] !== 'string' ||
+    typeof cursor[4] !== 'string'
   ) {
     throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
   }
   return {
-    favorite: values[0],
-    createdAt: values[1],
-    titleSort: values[2],
-    artistSort: values[3],
-    albumSort: values[4],
-    id: values[5],
+    createdAt: cursor[0],
+    titleSort: cursor[1],
+    artistSort: cursor[2],
+    albumSort: cursor[3],
+    id: cursor[4],
   };
 }
 
 function trackCursorValues(row: MusicTrackRow): Array<string | number | null> {
-  return [
-    row.favorite ?? 0,
-    row.created_at,
-    row.title_sort,
-    row.artist_sort,
-    row.album_sort,
-    row.id,
-  ];
+  return [row.created_at, row.title_sort, row.artist_sort, row.album_sort, row.id];
 }
 
 function playlistCursorScope(q?: string): string {
