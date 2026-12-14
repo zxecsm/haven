@@ -3,6 +3,7 @@ import { NButton, NVirtualList } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
+import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
@@ -49,6 +50,18 @@ const dialog = useSafeDialog();
 const settings = useSettingsStore();
 const selectedIds = ref<Set<string>>(new Set());
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+/** 回收站原图预览：只对提供了 src 的行生效 */
+const previewOpen = ref(false);
+const previewStart = ref(0);
+const previewImages = computed<ViewerImage[]>(() =>
+  props.items
+    .filter((item) => Boolean(item.src))
+    .map((item) => ({
+      src: item.src as string,
+      name: item.title,
+      downloadUrl: item.downloadUrl || (item.src as string),
+    })),
+);
 
 /** 回收站行高：缩略图 2.25rem + 内边距，按界面缩放取整 */
 const virtualRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
@@ -128,6 +141,13 @@ function close(): void {
   emit('update:show', false);
 }
 
+function openPreview(item: TrashItem): void {
+  const index = previewImages.value.findIndex((entry) => entry.src === item.src);
+  if (index < 0) return;
+  previewStart.value = Math.max(0, index);
+  previewOpen.value = true;
+}
+
 function scrollElement(): HTMLElement | null {
   return listRef.value?.getScrollContainer() ?? null;
 }
@@ -171,8 +191,8 @@ defineExpose({ capturePosition, restorePosition });
     :show="show"
     :title="title"
     width="lg"
-    mask-closable
-    close-on-esc
+    :mask-closable="!previewOpen"
+    :close-on-esc="!previewOpen"
     @update:show="emit('update:show', $event)"
   >
     <div ref="rootRef" class="trash-dialog">
@@ -212,11 +232,20 @@ defineExpose({ capturePosition, restorePosition });
           <TrashRow
             :item="item"
             :selected="selectedIds.has(item.id)"
+            :previewable="Boolean(item.src)"
             @toggle="toggle(item.id)"
             @pick="toggle(item.id)"
+            @preview="openPreview(item)"
           />
         </template>
       </NVirtualList>
+
+      <ImageViewer
+        v-if="previewOpen"
+        :images="previewImages"
+        :start="previewStart"
+        @close="previewOpen = false"
+      />
     </div>
 
     <template #footer>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import IconEye from '~icons/lucide/eye';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem } from '@/components/ui/trash';
@@ -7,18 +8,26 @@ import { imageFailed, markImageFailed } from '@/utils/imageError';
 defineProps<{
   item: TrashItem;
   selected: boolean;
+  /** 是否可点开原图预览（需要 item.src） */
+  previewable?: boolean;
 }>();
 
 const emit = defineEmits<{
   toggle: [];
   pick: [];
+  preview: [];
 }>();
 </script>
 
 <template>
   <div class="trash-row" :class="{ picked: selected }" @click="emit('toggle')">
     <SelectionCheck :checked="selected" :label="`选择 ${item.title}`" @pick="emit('pick')" />
-    <span class="trash-thumb">
+    <span
+      class="trash-thumb"
+      :class="{ previewable }"
+      :title="previewable ? `预览 ${item.title}` : undefined"
+      @click.stop="previewable && emit('preview')"
+    >
       <img
         v-if="item.thumbUrl && !imageFailed(item.thumbUrl)"
         :src="item.thumbUrl"
@@ -27,6 +36,9 @@ const emit = defineEmits<{
         @error="markImageFailed(item.thumbUrl)"
       />
       <TrashIcon v-else />
+      <span v-if="previewable" class="trash-thumb-overlay">
+        <IconEye />
+      </span>
     </span>
     <span class="trash-main">
       <span class="trash-title">{{ item.title }}</span>
@@ -57,6 +69,7 @@ const emit = defineEmits<{
 }
 
 .trash-thumb {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -68,6 +81,34 @@ const emit = defineEmits<{
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.375rem;
+}
+
+.trash-thumb.previewable {
+  cursor: zoom-in;
+}
+
+.trash-thumb-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 0.8125rem;
+  background: rgba(3, 7, 14, 0.45);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.trash-thumb.previewable:hover .trash-thumb-overlay {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .trash-thumb-overlay {
+    opacity: 1;
+    background: rgba(3, 7, 14, 0.3);
+  }
 }
 
 .trash-thumb img {

@@ -2,6 +2,7 @@
 import { onClickOutside, onKeyStroke } from '@vueuse/core';
 import { computed, ref } from 'vue';
 
+import IconGithub from '~icons/lucide/github';
 import IconMinus from '~icons/lucide/minus';
 import IconPlus from '~icons/lucide/plus';
 import IconSliders from '~icons/lucide/sliders-horizontal';
@@ -73,9 +74,21 @@ onKeyStroke('Escape', () => {
 
     <Transition name="panel">
       <div v-if="open" class="panel">
-        <div class="panel-body">
+        <div class="panel-head">
           <div class="panel-title">外观与缩放</div>
+          <a
+            class="panel-github"
+            href="https://github.com/zxecsm/haven"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="项目 GitHub"
+            aria-label="项目 GitHub"
+          >
+            <IconGithub />
+          </a>
+        </div>
 
+        <div class="panel-body">
           <div class="row">
             <span class="label-text">界面缩放</span>
             <div class="zoom">
@@ -271,6 +284,42 @@ onKeyStroke('Escape', () => {
   font-weight: 600;
   color: var(--h-text-dim);
   letter-spacing: 0.08em;
+}
+
+.panel-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.375rem 0.5rem 0.125rem;
+}
+
+.panel-github {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  transition: all 0.15s ease;
+}
+
+.panel-github svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+@media (hover: hover) {
+  .panel-github:hover {
+    color: var(--h-text-strong);
+    background: var(--h-hover);
+    border-color: var(--h-border);
+  }
 }
 
 .row {

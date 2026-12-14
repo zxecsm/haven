@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onKeyStroke, useElementSize, useStorage } from '@vueuse/core';
 import IconCheck from '~icons/lucide/check';
+import IconEye from '~icons/lucide/eye';
 import IconGlobe from '~icons/lucide/globe';
 import IconImage from '~icons/lucide/image';
 import IconLock from '~icons/lucide/lock';
@@ -166,6 +167,23 @@ function historyOriginalSrc(entry: WallpaperHistoryEntry): string {
   const id = entry.wallpaper.id;
   if (id) return `/api/wallpapers/file/${id}`;
   return entry.wallpaper.url;
+}
+
+/** 切换历史原图预览 */
+const historyPreviewOpen = ref(false);
+const historyPreviewStart = ref(0);
+const historyPreviewImages = computed<ViewerImage[]>(() =>
+  historyEntries.value.map((entry) => ({
+    src: historyOriginalSrc(entry),
+    name: entry.wallpaper.title,
+    downloadUrl: historyOriginalSrc(entry),
+  })),
+);
+
+function openHistoryPreview(entry: WallpaperHistoryEntry): void {
+  const index = historyEntries.value.findIndex((item) => historyKey(item) === historyKey(entry));
+  historyPreviewStart.value = Math.max(0, index);
+  historyPreviewOpen.value = true;
 }
 
 const failedHistory = ref<Set<string>>(new Set());
@@ -595,6 +613,8 @@ function mapTrashItem(item: Wallpaper): TrashItem {
     title: item.title,
     subtitle: `${item.width}×${item.height} · ${sizeText(item)}`,
     thumbUrl: item.thumbUrl,
+    src: item.url,
+    downloadUrl: item.url,
   };
 }
 
@@ -1134,7 +1154,11 @@ function onCoverLoad(id: string): void {
           class="history-row"
           :class="{ applied: appliedId === entry.wallpaper.id }"
         >
-          <span class="history-thumb">
+          <span
+            class="history-thumb"
+            title="预览壁纸"
+            @click.stop="openHistoryPreview(entry)"
+          >
             <img
               v-if="!failedHistory.has(historyKey(entry))"
               :src="historyThumbSrc(entry)"
@@ -1142,8 +1166,9 @@ function onCoverLoad(id: string): void {
               @error="onHistoryImageError($event, entry)"
             />
             <IconImage v-else />
+            <span class="history-thumb-overlay"><IconEye /></span>
           </span>
-          <div class="history-main">
+          <div class="history-main" title="预览壁纸" @click.stop="openHistoryPreview(entry)">
             <strong :title="entry.wallpaper.title">{{ entry.wallpaper.title }}</strong>
             <span>
               {{ entry.wallpaper.type === 'desktop' ? '桌面' : '手机' }} ·
@@ -1354,6 +1379,13 @@ function onCoverLoad(id: string): void {
       @close="previewOpen = false"
     />
 
+    <ImageViewer
+      v-if="historyPreviewOpen"
+      :images="historyPreviewImages"
+      :start="historyPreviewStart"
+      @close="historyPreviewOpen = false"
+    />
+
     <input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFileChange" />
 
     <FormDialog
@@ -1509,6 +1541,7 @@ function onCoverLoad(id: string): void {
 }
 
 .history-thumb {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -1519,12 +1552,39 @@ function onCoverLoad(id: string): void {
   color: var(--h-text-dim);
   background: var(--h-surface);
   border-radius: 0.375rem;
+  cursor: zoom-in;
 }
 
 .history-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.history-thumb-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 0.875rem;
+  background: rgba(3, 7, 14, 0.45);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+@media (hover: hover) {
+  .history-thumb:hover .history-thumb-overlay {
+    opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .history-thumb-overlay {
+    opacity: 1;
+    background: rgba(3, 7, 14, 0.3);
+  }
 }
 
 .history-delete {
@@ -1581,6 +1641,7 @@ function onCoverLoad(id: string): void {
   flex-direction: column;
   gap: 0.1875rem;
   min-width: 0;
+  cursor: zoom-in;
 }
 
 .history-main strong {

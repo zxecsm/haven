@@ -341,6 +341,8 @@ function mapTrashItem(item: HostedImage): TrashItem {
     title: item.title,
     subtitle: `${item.width}×${item.height} · ${sizeText(item)}`,
     thumbUrl: item.thumbUrl,
+    src: item.url,
+    downloadUrl: item.url,
   };
 }
 
