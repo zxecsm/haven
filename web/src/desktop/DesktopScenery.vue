@@ -82,8 +82,8 @@ async function randomWallpaper(): Promise<void> {
 .desktop-scenery {
   /* 剪影墨色：默认按深色壁纸给浅墨，浅色壁纸时由 html[data-wallpaper-tone] 覆盖 */
   --scenery-ink: #f8fafc;
-  --scenery-grass-ink: #a7ecbd;
-  --scenery-grass-ink-soft: #5aa878;
+  --scenery-grass-ink: #7ba884;
+  --scenery-grass-ink-soft: #4b6b54;
 
   position: fixed;
   right: 0;
@@ -124,48 +124,48 @@ html[data-wallpaper-tone='light'] .desktop-scenery {
   mask-repeat: repeat-x;
   -webkit-mask-position: left bottom;
   mask-position: left bottom;
-  will-change: mask-position;
+  transform-origin: 50% 100%;
+  will-change: transform;
 }
 
-/* 前排：清晰的草叶，缓慢横向飘动（位移刚好一个平铺宽度，无缝循环） */
+/* 前排：清晰的草叶，贴地轻微起伏 */
 .grass-layer-front {
-  opacity: 0.62;
+  opacity: 0.6;
   -webkit-mask-size: 16rem 1.5rem;
   mask-size: 16rem 1.5rem;
-  animation: grass-drift-front 48s linear infinite;
+  animation: grass-breathe-front 7.5s ease-in-out infinite;
 }
 
-/* 后排：更高更虚的草，反方向更慢，制造层次 */
+/* 后排：更高更虚的草，幅度略大、节奏错开，制造层次 */
 .grass-layer-back {
   background-color: var(--scenery-grass-ink-soft);
   opacity: 0.4;
   -webkit-mask-size: 20rem 2.2rem;
   mask-size: 20rem 2.2rem;
   filter: blur(0.5px);
-  animation: grass-drift-back 72s linear infinite;
+  animation: grass-breathe-back 9.5s ease-in-out infinite;
+  animation-delay: -3s;
 }
 
-@keyframes grass-drift-front {
-  from {
-    -webkit-mask-position: 0 bottom;
-    mask-position: 0 bottom;
+@keyframes grass-breathe-front {
+  0%,
+  100% {
+    transform: translateY(0) scaleY(1);
   }
 
-  to {
-    -webkit-mask-position: -16rem bottom;
-    mask-position: -16rem bottom;
+  50% {
+    transform: translateY(-0.02rem) scaleY(1.035);
   }
 }
 
-@keyframes grass-drift-back {
-  from {
-    -webkit-mask-position: 0 bottom;
-    mask-position: 0 bottom;
+@keyframes grass-breathe-back {
+  0%,
+  100% {
+    transform: translateY(0) scaleY(1);
   }
 
-  to {
-    -webkit-mask-position: 20rem bottom;
-    mask-position: 20rem bottom;
+  50% {
+    transform: translateY(-0.03rem) scaleY(1.06);
   }
 }
 
