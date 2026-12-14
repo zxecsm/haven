@@ -632,6 +632,13 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
   opacity: 1;
 }
 
+/* 触屏 / 窄屏没有悬停状态：红绿灯里的 × / - 浅浅常显，点按或悬停时再全亮 */
+@media (max-width: 767px), (hover: none) {
+  .traffic-dot svg {
+    opacity: 0.45;
+  }
+}
+
 .traffic-dot.close {
   --traffic-color: #ff5f57;
 }
