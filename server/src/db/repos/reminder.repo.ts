@@ -92,19 +92,26 @@ export const reminderRepo = {
     ).all(params);
   },
 
-  counts(userId: string): {
+  counts(
+    userId: string,
+    now = Date.now(),
+  ): {
     pending: number;
     done: number;
     pendingDue: number;
     pendingPlain: number;
+    pendingSoon: number;
   } {
+    // 剩余不到 2 天（含已过期）的未完成待办，用于桌面进入时的弹窗提示
+    const soonBefore = now + 2 * 24 * 60 * 60 * 1000;
     const row = stmt<
-      [string],
+      [number, string],
       {
         pending: number;
         done: number;
         pendingDue: number;
         pendingPlain: number;
+        pendingSoon: number;
       }
     >(
       `SELECT
@@ -113,16 +120,19 @@ export const reminderRepo = {
          COALESCE(SUM(CASE WHEN done_at IS NULL
            AND (due_at IS NOT NULL OR remind_at IS NOT NULL) THEN 1 ELSE 0 END), 0) AS pendingDue,
          COALESCE(SUM(CASE WHEN done_at IS NULL
-           AND due_at IS NULL AND remind_at IS NULL THEN 1 ELSE 0 END), 0) AS pendingPlain
+           AND due_at IS NULL AND remind_at IS NULL THEN 1 ELSE 0 END), 0) AS pendingPlain,
+         COALESCE(SUM(CASE WHEN done_at IS NULL
+           AND COALESCE(due_at, remind_at) < ? THEN 1 ELSE 0 END), 0) AS pendingSoon
        FROM reminder
        WHERE user_id = ?`,
-    ).get(userId);
+    ).get(soonBefore, userId);
 
     return {
       pending: row?.pending ?? 0,
       done: row?.done ?? 0,
       pendingDue: row?.pendingDue ?? 0,
       pendingPlain: row?.pendingPlain ?? 0,
+      pendingSoon: row?.pendingSoon ?? 0,
     };
   },
 

@@ -26,6 +26,8 @@ export interface ReminderCounts {
   done: number;
   pendingDue: number;
   pendingPlain: number;
+  /** 已到期或剩余不到 2 天到期的未完成待办 */
+  pendingSoon: number;
 }
 
 export interface ReminderPageOptions {

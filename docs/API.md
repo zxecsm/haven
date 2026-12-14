@@ -716,7 +716,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | 方法   | 路径          | 说明              |
 | ------ | ------------- | ----------------- |
 | GET    | `/`           | 待办分页          |
-| GET    | `/summary`    | 待办 / 已完成数量 |
+| GET    | `/summary`    | 待办 / 已完成 / 快到期数量 |
 | DELETE | `/completed`  | 清空已完成        |
 | POST   | `/batch`      | 批量操作          |
 | POST   | `/`           | 新建待办          |
@@ -725,6 +725,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | DELETE | `/:id`        | 删除待办          |
 
 - 列表：`scope=pending|done`、`limit`、`cursor`
+- 摘要：`{ pending, done, pendingDue, pendingPlain, pendingSoon }`；`pendingSoon` 为已到期或剩余不到 2 天的未完成待办
 - 新建 / 更新：`{ title, note?, dueAt?, remindAt?, pinned? }`
 - 批量：`{ action: "complete" | "uncomplete" | "pin" | "unpin" | "delete", ids }`
 - 返回 `{ affected }`

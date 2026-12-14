@@ -185,16 +185,27 @@ watch(
   { immediate: true },
 );
 
-/** 进入桌面时提示未完成待办，点击可直接打开待办窗口 */
+/** 进入桌面时提示需要处理的待办：无期限的，或已到期 / 剩余不到 2 天的 */
 async function checkPendingTodos(): Promise<void> {
   try {
     const counts = await remindersApi.summary();
-    const pending = counts.pending;
-    if (pending === 0) return;
+    const plain = counts.pendingPlain ?? 0;
+    const soon = counts.pendingSoon ?? 0;
+    // 普通有期限的待办不打扰，只有无期限或快到期时才进入页面弹窗
+    if (plain === 0 && soon === 0) return;
+
+    let content: string;
+    if (plain > 0 && soon > 0) {
+      content = `你有 ${plain} 项无期限待办，还有 ${soon} 项待办已到期或将在 2 天内到期，要现在去处理吗？`;
+    } else if (plain > 0) {
+      content = `你有 ${plain} 项无期限待办，要现在去处理吗？`;
+    } else {
+      content = `有 ${soon} 项待办已到期或将在 2 天内到期，要现在去处理吗？`;
+    }
 
     dialog.info({
-      title: '还有未完成的待办',
-      content: `今天还有 ${pending} 项待办没有完成，要现在去处理吗？`,
+      title: '还有需要处理的待办',
+      content,
       positiveText: '查看待办',
       negativeText: '稍后再说',
       onPositiveClick: () => {

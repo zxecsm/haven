@@ -114,6 +114,28 @@ describe('待办', () => {
     await agent.delete(`/api/reminders/${created.body.id}`).expect(204);
   });
 
+  it('摘要区分无期限与快到期待办', async () => {
+    const created: string[] = [];
+    const plain = await agent.post('/api/reminders').send({ title: '摘要-无期限' });
+    const soon = await agent
+      .post('/api/reminders')
+      .send({ title: '摘要-快到期', dueAt: Date.now() + 3_600_000 });
+    const later = await agent
+      .post('/api/reminders')
+      .send({ title: '摘要-还早', dueAt: Date.now() + 7 * 86_400_000 });
+    created.push(plain.body.id as string, soon.body.id as string, later.body.id as string);
+
+    const summary = await agent.get('/api/reminders/summary');
+    expect(summary.body.pendingPlain).toBeGreaterThanOrEqual(1);
+    expect(summary.body.pendingSoon).toBeGreaterThanOrEqual(1);
+    // 7 天后的待办不算快到期，两个数量不应相等
+    expect(summary.body.pendingDue).toBeGreaterThanOrEqual(summary.body.pendingSoon + 1);
+
+    for (const id of created) {
+      await agent.delete(`/api/reminders/${id}`).expect(204);
+    }
+  });
+
   it('到点会写入通知，重复调度不会重复发送', async () => {
     const created = await agent
       .post('/api/reminders')
