@@ -97,7 +97,7 @@ onBeforeUnmount(() => {
 </style>
 
 <style>
-html[data-theme='dark'] .running-cat {
+html[data-wallpaper-tone='dark'] .running-cat {
   filter: invert(1);
 }
 </style>

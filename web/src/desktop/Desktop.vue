@@ -9,6 +9,7 @@ import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
 import ScrollDigit from '@/components/ScrollDigit.vue';
 import { useClock } from '@/composables/useClock';
 import { useDesktopShortcuts } from '@/composables/useDesktopShortcuts';
+import { useWallpaperTone } from '@/composables/useWallpaperTone';
 import { installWindowScrollMemory } from '@/composables/useWindowScrollMemory';
 import { useAuthStore } from '@/stores/auth';
 import { useChatIntentStore } from '@/stores/chatIntent';
@@ -155,6 +156,9 @@ watch(
   },
   { immediate: true },
 );
+
+// 底部草坪 / 蒲公英剪影按壁纸实际明暗换墨色
+useWallpaperTone(wallpaperImageUrl);
 
 // 缩放或视口变化后，把窗口重新约束到可见区域
 watch(

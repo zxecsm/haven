@@ -4,9 +4,8 @@ import { useMessage } from 'naive-ui';
 import { computed } from 'vue';
 
 import windmillPng from '@/assets/images/bgqh.png';
-import dandelionGif from '@/assets/images/dandelion.gif';
-import dandelionPng from '@/assets/images/dandelion.png';
-import grassGif from '@/assets/images/grass.gif';
+import dandelionSeeds from '@/assets/images/dandelion.gif';
+import grassTuft from '@/assets/images/grass.gif';
 import { useAuthStore } from '@/stores/auth';
 import { useWallpaperStore } from '@/stores/wallpaper';
 import RunningCat from './RunningCat.vue';
@@ -43,25 +42,24 @@ async function randomWallpaper(): Promise<void> {
 
 <template>
   <div class="desktop-scenery">
-    <div class="scenery-grass" aria-hidden="true" />
+    <div class="scenery-grass" aria-hidden="true">
+      <span class="grass-layer grass-layer-back" />
+      <span class="grass-layer grass-layer-front" />
+    </div>
+
+    <div class="scenery-dandelion" aria-hidden="true" />
+
     <img
       v-image-fallback.hide
-      class="scenery-dandelion"
-      :src="dandelionPng"
-      alt=""
-      aria-hidden="true"
-    />
-    <img
-      v-image-fallback.hide
-      class="scenery-dandelion-loading"
-      :src="dandelionGif"
+      class="scenery-seeds"
+      :src="dandelionSeeds"
       alt=""
       aria-hidden="true"
     />
     <img
       v-image-fallback.hide
       class="scenery-grass-tuft"
-      :src="grassGif"
+      :src="grassTuft"
       alt=""
       aria-hidden="true"
     />
@@ -82,6 +80,11 @@ async function randomWallpaper(): Promise<void> {
 
 <style scoped>
 .desktop-scenery {
+  /* 剪影墨色：默认按深色壁纸给浅墨，浅色壁纸时由 html[data-wallpaper-tone] 覆盖 */
+  --scenery-ink: #f8fafc;
+  --scenery-grass-ink: #a7ecbd;
+  --scenery-grass-ink-soft: #5aa878;
+
   position: fixed;
   right: 0;
   bottom: 0;
@@ -91,47 +94,168 @@ async function randomWallpaper(): Promise<void> {
   pointer-events: none;
 }
 
+/* 浅色壁纸：退回原来的深色剪影，保证对比 */
+html[data-wallpaper-tone='light'] .desktop-scenery {
+  --scenery-ink: #0f172a;
+  --scenery-grass-ink: #2f5a34;
+  --scenery-grass-ink-soft: #27492d;
+}
+
+/* ------------------------------- 草坪 ------------------------------- */
 .scenery-grass {
   position: absolute;
+  right: 0;
   bottom: 0;
   left: 0;
-  width: 100%;
-  height: 1.6rem;
+  height: 2.2rem;
+  overflow: hidden;
   pointer-events: none;
-  background-image: url('../assets/images/grass.png');
-  background-size: 16rem 1.6rem;
-  opacity: 0.6;
 }
 
-.scenery-dandelion,
-.scenery-dandelion-loading,
-.scenery-grass-tuft {
+.grass-layer {
   position: absolute;
-  pointer-events: none;
-  user-select: none;
+  inset: 0;
+  display: block;
+  background-color: var(--scenery-grass-ink);
+  transition: background-color 0.4s ease;
+  -webkit-mask-image: url('../assets/images/grass.png');
+  mask-image: url('../assets/images/grass.png');
+  -webkit-mask-repeat: repeat-x;
+  mask-repeat: repeat-x;
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  will-change: mask-position;
 }
 
+/* 前排：清晰的草叶，缓慢横向飘动（位移刚好一个平铺宽度，无缝循环） */
+.grass-layer-front {
+  opacity: 0.62;
+  -webkit-mask-size: 16rem 1.5rem;
+  mask-size: 16rem 1.5rem;
+  animation: grass-drift-front 48s linear infinite;
+}
+
+/* 后排：更高更虚的草，反方向更慢，制造层次 */
+.grass-layer-back {
+  background-color: var(--scenery-grass-ink-soft);
+  opacity: 0.4;
+  -webkit-mask-size: 20rem 2.2rem;
+  mask-size: 20rem 2.2rem;
+  filter: blur(0.5px);
+  animation: grass-drift-back 72s linear infinite;
+}
+
+@keyframes grass-drift-front {
+  from {
+    -webkit-mask-position: 0 bottom;
+    mask-position: 0 bottom;
+  }
+
+  to {
+    -webkit-mask-position: -16rem bottom;
+    mask-position: -16rem bottom;
+  }
+}
+
+@keyframes grass-drift-back {
+  from {
+    -webkit-mask-position: 0 bottom;
+    mask-position: 0 bottom;
+  }
+
+  to {
+    -webkit-mask-position: 20rem bottom;
+    mask-position: 20rem bottom;
+  }
+}
+
+/* ----------------------------- 蒲公英 ----------------------------- */
 .scenery-dandelion {
+  position: absolute;
   bottom: 0;
   left: 4rem;
   width: 2.5rem;
-  opacity: 0.6;
+  aspect-ratio: 120 / 220;
+  pointer-events: none;
+  user-select: none;
+  background-color: var(--scenery-ink);
+  -webkit-mask: url('../assets/images/dandelion.png') center bottom / contain no-repeat;
+  mask: url('../assets/images/dandelion.png') center bottom / contain no-repeat;
+  transform-origin: 50% 100%;
+  opacity: 0.62;
+  transition: background-color 0.4s ease;
+  animation: scenery-sway 7s ease-in-out infinite alternate;
 }
 
-.scenery-dandelion-loading {
+/* 随风飘起的蒲公英绒毛：GIF 本身是灰阶，压成纯白剪影，深浅壁纸都清楚 */
+.scenery-seeds {
+  position: absolute;
   bottom: 4rem;
   left: 6.5rem;
   width: 6rem;
-  opacity: 0.6;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.62;
+  filter: brightness(0) invert(1) drop-shadow(0 0 0.28rem rgb(15 23 42 / 35%));
+  transition: filter 0.4s ease;
+  animation: seeds-float 9s ease-in-out infinite;
+}
+
+html[data-wallpaper-tone='light'] .scenery-seeds {
+  filter: brightness(0) drop-shadow(0 0 0.3rem rgb(255 255 255 / 60%));
 }
 
 .scenery-grass-tuft {
+  position: absolute;
   bottom: 0;
   left: 6.5rem;
   width: 3rem;
-  opacity: 0.6;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.62;
+  filter: drop-shadow(0 0 0.25rem rgb(15 23 42 / 18%));
+  transition: filter 0.4s ease;
+  transform-origin: 50% 100%;
+  animation: scenery-sway-tuft 6.5s ease-in-out infinite alternate;
 }
 
+/* 浅色壁纸下把浅黄麦穗压深，避免糊在背景里 */
+html[data-wallpaper-tone='light'] .scenery-grass-tuft {
+  filter: brightness(0.6) saturate(1.3) drop-shadow(0 0 0.25rem rgb(255 255 255 / 45%));
+}
+
+@keyframes scenery-sway {
+  from {
+    transform: rotate(-1.6deg);
+  }
+
+  to {
+    transform: rotate(1.6deg);
+  }
+}
+
+@keyframes scenery-sway-tuft {
+  from {
+    transform: rotate(-2deg);
+  }
+
+  to {
+    transform: rotate(2.4deg);
+  }
+}
+
+@keyframes seeds-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+
+  50% {
+    transform: translateY(-0.35rem) rotate(1.5deg);
+  }
+}
+
+/* ----------------------------- 风车 ----------------------------- */
 .scenery-windmill {
   --windmill-offset: 1rem;
 
@@ -190,6 +314,16 @@ async function randomWallpaper(): Promise<void> {
 
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* 尊重系统的「减弱动态效果」 */
+@media (prefers-reduced-motion: reduce) {
+  .grass-layer,
+  .scenery-dandelion,
+  .scenery-seeds,
+  .scenery-grass-tuft {
+    animation: none;
   }
 }
 </style>
