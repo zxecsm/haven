@@ -161,10 +161,13 @@ const WINDOW_SIZE = 200;
 const hasNewer = ref(false);
 
 /**
- * 消息行的最小高度：不定高列表的 item-size 必须是「最小行高」，
- * 真实高度交给 item-resizable 测量；估大了滚动时底部会少渲染一段空白。
+ * 不定高列表的 item-size 是「未测量行的估算高度」，真实高度交给 item-resizable 测量。
+ *
+ * 它要「略小于常见行高」：估得越小，新行进入视口时被测量后的高度跳变越大（滚动抖动）；
+ * 但也不能超过多数行高，否则未测量行的累计高度会偏大，滚到底部时多出一段空白。
+ * 单行消息含间距约 2.85rem，时间分隔符约 1.95rem，取 2.5rem 贴近常见行高又留出余量。
  */
-const messageItemSize = computed(() => Math.round(2 * BASE_FONT_SIZE * settings.scale));
+const messageItemSize = computed(() => Math.round(2.5 * BASE_FONT_SIZE * settings.scale));
 
 interface MessageListItem {
   id: string;

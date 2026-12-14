@@ -206,7 +206,13 @@ defineExpose({
   min-height: 6rem;
 }
 
+/*
+ * flow-root 让行包裹层建立 BFC，把子元素的外边距包含进自身高度。
+ * 否则子元素的 margin 会塌陷到包裹层之外，ResizeObserver 量到的行高就少了这段间距，
+ * item-resizable 的累计高度会系统性偏小，滚动时内容不断错位（抖动）。
+ */
 .h-virtual-list__row {
+  display: flow-root;
   width: 100%;
 }
 
