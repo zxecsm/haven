@@ -4591,48 +4591,6 @@ onBeforeUnmount(() => {
   color: var(--h-text-dim);
 }
 
-.share-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  max-height: 20rem;
-  overflow-y: auto;
-}
-
-.share-row {
-  display: flex;
-  gap: 0.375rem;
-  align-items: center;
-  padding: 0.375rem 0.5rem;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.share-main {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.share-name {
-  overflow: hidden;
-  font-size: 0.75rem;
-  color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.share-meta {
-  font-size: 0.5625rem;
-  color: var(--h-text-dim);
-}
-
-.share-row .row-btn {
-  opacity: 1;
-}
-
 .dialog-actions {
   display: flex;
   gap: 0.5rem;

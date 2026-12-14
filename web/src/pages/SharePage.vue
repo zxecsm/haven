@@ -587,7 +587,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div ref="pageRoot" class="share-page">
+  <div ref="pageRoot" class="h-share-page">
     <main class="card" :class="{ wide: noteShare || notebookShare }">
       <header class="brand">
         <RouterLink to="/" class="brand-home" title="返回桌面" aria-label="返回桌面">
@@ -632,14 +632,14 @@ onMounted(() => {
       <template v-else-if="info">
         <!-- 文件 / 文件夹 -->
         <template v-if="fileShare">
-          <div class="share-head">
+          <div class="h-share-head">
             <div>
               <h2>{{ info.share.title }}</h2>
               <p class="meta">
                 {{ info.share.kind === 'dir' ? '文件夹' : '文件' }} · {{ expiryText() }}
               </p>
             </div>
-            <div class="share-actions">
+            <div class="h-share-actions">
               <button
                 v-if="!isOwnShare"
                 class="save-btn"
@@ -666,7 +666,7 @@ onMounted(() => {
             </nav>
 
             <VirtualList
-              class="share-file-list"
+              class="h-share-file-list"
               :items="fileShare.entries"
               :item-size="fileRowSize"
               item-resizable
@@ -722,7 +722,7 @@ onMounted(() => {
 
         <!-- 笔记分类 -->
         <section v-else-if="notebookShare" class="notebook-share">
-          <div class="share-head">
+          <div class="h-share-head">
             <div class="nb-title">
               <button
                 class="nb-toggle"
@@ -822,12 +822,12 @@ onMounted(() => {
 
         <!-- 笔记 -->
         <article v-else-if="noteShare" class="note">
-          <div class="share-head">
+          <div class="h-share-head">
             <div>
               <h2>{{ noteShare.note.title || '无标题笔记' }}</h2>
               <p class="meta">笔记 · 更新于 {{ formatDate(noteShare.note.updatedAt) }}</p>
             </div>
-            <div class="share-actions">
+            <div class="h-share-actions">
               <button
                 v-if="!isOwnShare"
                 class="save-btn"
@@ -852,12 +852,12 @@ onMounted(() => {
 
         <!-- 书签分组 -->
         <section v-else-if="bookmarkShare" class="bookmarks">
-          <div class="share-head">
+          <div class="h-share-head">
             <div>
               <h2>{{ bookmarkShare.group.name }}</h2>
               <p class="meta">书签分组 · {{ bookmarkTotal }} 个书签 · {{ expiryText() }}</p>
             </div>
-            <div class="share-actions">
+            <div class="h-share-actions">
               <button
                 v-if="!isOwnShare"
                 class="save-btn"
@@ -871,7 +871,7 @@ onMounted(() => {
           </div>
 
           <VirtualList
-            class="share-bookmark-list"
+            class="h-share-bookmark-list"
             :items="bookmarkItems"
             :item-size="bookmarkRowSize"
             item-resizable
@@ -929,7 +929,7 @@ onMounted(() => {
 
         <!-- 歌单 -->
         <section v-else-if="playlistShare" class="playlist">
-          <div class="share-head">
+          <div class="h-share-head">
             <div>
               <h2>{{ playlistShare.playlist.name }}</h2>
               <p class="meta">
@@ -937,7 +937,7 @@ onMounted(() => {
                 <template v-if="playlistMvCount"> · {{ playlistMvCount }} 个 MV</template>
               </p>
             </div>
-            <div class="share-actions">
+            <div class="h-share-actions">
               <button
                 v-if="!isOwnShare"
                 class="save-btn"
@@ -1016,7 +1016,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.share-page {
+.h-share-page {
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -1120,7 +1120,7 @@ onMounted(() => {
   color: var(--h-text-dim);
 }
 
-.share-head {
+.h-share-head {
   display: flex;
   gap: 1rem;
   align-items: center;
@@ -1128,7 +1128,7 @@ onMounted(() => {
   padding: 1rem 0 0.75rem;
 }
 
-.share-head h2 {
+.h-share-head h2 {
   margin: 0;
   font-size: 1.0625rem;
   font-weight: 600;
@@ -1142,7 +1142,7 @@ onMounted(() => {
   color: var(--h-text-dim);
 }
 
-.share-actions {
+.h-share-actions {
   display: flex;
   flex-shrink: 0;
   flex-wrap: wrap;
@@ -1248,8 +1248,8 @@ onMounted(() => {
   padding: 0.25rem 0;
 }
 
-.share-file-list,
-.share-bookmark-list {
+.h-share-file-list,
+.h-share-bookmark-list {
   flex: none;
   padding-top: 0.25rem;
 }
@@ -1720,16 +1720,16 @@ onMounted(() => {
 }
 
 @media (max-width: 767px) {
-  .share-page {
+  .h-share-page {
     padding: 1rem;
   }
 
-  .share-head {
+  .h-share-head {
     flex-direction: column;
     align-items: flex-start;
   }
 
-  .share-actions {
+  .h-share-actions {
     justify-content: flex-start;
     width: 100%;
   }

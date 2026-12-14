@@ -487,7 +487,7 @@ onMounted(() => void load());
     <VirtualList
       v-else
       ref="listRef"
-      class="share-list"
+      class="h-share-list"
       :items="items"
       :item-size="shareRowSize"
       item-resizable
@@ -588,7 +588,7 @@ onMounted(() => void load());
   overflow: hidden;
 }
 
-.share-list {
+.h-share-list {
   flex: 1;
   min-height: 0;
 }

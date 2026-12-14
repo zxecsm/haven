@@ -324,8 +324,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="share-player">
-    <div class="share-player-bg" :style="coverStyle" />
+  <section class="h-share-player">
+    <div class="h-share-player-bg" :style="coverStyle" />
 
     <div v-if="currentTrack" class="now-playing">
       <div class="cover">
@@ -538,7 +538,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.share-player {
+.h-share-player {
   position: relative;
   padding: 0.75rem;
   overflow: hidden;
@@ -547,7 +547,7 @@ onBeforeUnmount(() => {
   border-radius: 0.875rem;
 }
 
-.share-player-bg {
+.h-share-player-bg {
   position: absolute;
   inset: -20%;
   background-position: center;
