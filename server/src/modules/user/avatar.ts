@@ -1,20 +1,14 @@
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
-import { mkdir, readFile, rename, unlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 
 import { getConfig } from '../../config/index.js';
 import { appPath } from '../../config/paths.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
+import { ensureThumbnail } from '../../utils/thumbnail.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { userService } from './service.js';
-
-const sharp = createRequire(import.meta.url)('sharp') as unknown as (
-  input: string,
-  options?: { limitInputPixels?: number },
-) => import('sharp').Sharp;
 
 const MIME_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -79,26 +73,15 @@ export const avatarService = {
       throw AppError.notFound('头像不存在');
     }
 
-    const source = blobPath(row.avatar);
-    const size = 128;
-
-    const dir = appPath('thumbnails', 'avatars');
-    await mkdir(dir, { recursive: true });
-    const target = join(dir, `${userId}-${row.updated_at}.webp`);
-    if (existsSync(target)) return target;
-
-    const temp = join(dir, `.${userId}-${row.updated_at}-${Date.now()}.tmp`);
-    try {
-      await sharp(source, { limitInputPixels: 80_000_000 })
-        .rotate()
-        .resize(size, size, { fit: 'cover' })
-        .webp({ quality: 85 })
-        .toFile(temp);
-      await rename(temp, target);
-    } catch {
-      await unlink(temp).catch(() => undefined);
-      throw AppError.badRequest('无法生成头像缩略图');
-    }
+    const target = join(appPath('thumbnails', 'avatars'), `${userId}-${row.updated_at}.webp`);
+    await ensureThumbnail({
+      source: blobPath(row.avatar),
+      target,
+      size: 128,
+      fit: 'cover',
+      quality: 85,
+      failMessage: '无法生成头像缩略图',
+    });
 
     return target;
   },

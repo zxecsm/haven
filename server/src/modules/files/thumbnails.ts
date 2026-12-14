@@ -1,17 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, rename, unlink } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
 import { appPath } from '../../config/paths.js';
 import { AppError } from '../../utils/errors.js';
+import { ensureThumbnail } from '../../utils/thumbnail.js';
 import { extensionOf, resolveExisting } from './paths.js';
-
-const sharp = createRequire(import.meta.url)('sharp') as unknown as (
-  input: string,
-  options?: { limitInputPixels?: number },
-) => import('sharp').Sharp;
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg']);
 
@@ -36,24 +29,16 @@ export async function imageThumbnail(
     .digest('hex')
     .slice(0, 32);
 
-  const dir = appPath('thumbnails', userId);
-  await mkdir(dir, { recursive: true });
-  const target = join(dir, `${key}.webp`);
-
-  if (!existsSync(target)) {
-    const temp = join(dir, `.${key}-${Date.now()}.tmp`);
-    try {
-      await sharp(resolved.real, { limitInputPixels: 80_000_000 })
-        .rotate()
-        .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 78 })
-        .toFile(temp);
-      await rename(temp, target);
-    } catch {
-      await unlink(temp).catch(() => undefined);
-      throw AppError.badRequest('无法生成缩略图');
-    }
-  }
+  const target = join(appPath('thumbnails', userId), `${key}.webp`);
+  await ensureThumbnail({
+    source: resolved.real,
+    target,
+    size: 320,
+    fit: 'inside',
+    quality: 78,
+    failMessage: '无法生成缩略图',
+    oversizeMessage: '图片尺寸过大，无法生成缩略图',
+  });
 
   return { path: target, mtime };
 }

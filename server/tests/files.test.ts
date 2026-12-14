@@ -9,12 +9,17 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { Express } from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const sharp = createRequire(import.meta.url)('sharp') as (input: {
+  create: { width: number; height: number; channels: 3; background: string };
+}) => { png: () => { toBuffer: () => Promise<Buffer> } };
 
 const PASSWORD = 'files-pass-123';
 const PNG = Buffer.from(
@@ -732,6 +737,32 @@ describe('文件 CRUD', () => {
     const thumb = await api().get('/api/files/thumb').query({ path: '/thumb.png' });
     expect(thumb.status).toBe(200);
     expect(thumb.headers['content-type']).toContain('image/webp');
+  });
+
+  it('拒绝长宽比过大图片的缩略图请求', async () => {
+    const tall = await sharp({
+      create: { width: 1, height: 2000, channels: 3, background: '#ffffff' },
+    })
+      .png()
+      .toBuffer();
+
+    const init = await api().post('/api/uploads').send({
+      purpose: 'file',
+      path: '/',
+      name: 'tall.png',
+      size: tall.length,
+    });
+    const id = init.body.id as string;
+
+    await api()
+      .patch(`/api/uploads/${id}`)
+      .query({ offset: 0 })
+      .set('Content-Type', 'application/octet-stream')
+      .send(tall)
+      .expect(200);
+    await api().post(`/api/uploads/${id}/complete`).expect(200);
+
+    await api().get('/api/files/thumb').query({ path: '/tall.png' }).expect(400);
   });
 
   it('可以手动清理文件历史', async () => {
