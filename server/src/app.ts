@@ -41,6 +41,7 @@ import { taskRoutes } from './modules/tasks/routes.js';
 import { uploadRoutes } from './modules/uploads/routes.js';
 import { userRoutes } from './modules/user/routes.js';
 import { wallpaperRoutes } from './modules/wallpapers/routes.js';
+import { describeDevice } from './utils/device.js';
 import { logger } from './utils/logger.js';
 import { redactRecord, redactUrl } from './utils/redact.js';
 import { mountWeb } from './web/static.js';
@@ -139,7 +140,15 @@ export async function createApp(): Promise<Express> {
       },
       customProps(req) {
         const user = (req as unknown as { user?: { id?: string } }).user;
-        return user?.id ? { userId: user.id } : {};
+        const props: Record<string, string> = {};
+        if (user?.id) props.userId = user.id;
+        // 设备信息只把简短标签提为顶层字段；原始 UA 截断后供展开详情核对
+        const userAgent = (req.headers['user-agent'] ?? '').trim();
+        if (userAgent) {
+          props.device = describeDevice(userAgent);
+          props.userAgent = userAgent.slice(0, 255);
+        }
+        return props;
       },
       autoLogging: {
         // 静态资源和媒体流请求量大且没有排查价值（媒体流错误仍会走 error 分支）

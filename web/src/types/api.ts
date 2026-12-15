@@ -938,6 +938,8 @@ export interface AdminLogEntry {
   msg: string;
   requestId?: string;
   userId?: string;
+  device?: string;
+  userAgent?: string;
   method?: string;
   url?: string;
   status?: number;

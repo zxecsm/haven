@@ -25,6 +25,8 @@ export interface LogEntry {
   msg: string;
   requestId?: string;
   userId?: string;
+  device?: string;
+  userAgent?: string;
   method?: string;
   url?: string;
   status?: number;
@@ -79,6 +81,8 @@ const IGNORED_DATA_KEYS = new Set([
   'responseTime',
   'requestId',
   'userId',
+  'device',
+  'userAgent',
   'method',
   'url',
   'status',
@@ -190,6 +194,8 @@ function normalize(line: string, file: string, lineNumber: number): LogEntry | n
           ? req.id
           : undefined,
     userId: typeof raw.userId === 'string' ? raw.userId : undefined,
+    device: typeof raw.device === 'string' ? raw.device : undefined,
+    userAgent: typeof raw.userAgent === 'string' ? raw.userAgent : undefined,
     method: typeof req?.method === 'string' ? req.method : undefined,
     url: typeof req?.url === 'string' ? req.url : undefined,
     status: typeof res?.statusCode === 'number' ? res.statusCode : undefined,
@@ -221,6 +227,8 @@ function matches(entry: LogEntry, query: LogQuery): boolean {
       entry.url,
       entry.requestId,
       entry.userId,
+      entry.device,
+      entry.userAgent,
       entry.status !== undefined ? String(entry.status) : '',
       entry.durationMs !== undefined ? String(entry.durationMs) : '',
       JSON.stringify(entry.data),

@@ -204,6 +204,8 @@ function json(entry: AdminLogEntry): string {
       msg: entry.msg,
       requestId: entry.requestId,
       userId: entry.userId,
+      device: entry.device,
+      userAgent: entry.userAgent,
       method: entry.method,
       url: entry.url,
       status: entry.status,
@@ -222,6 +224,8 @@ async function copyEntry(entry: AdminLogEntry): Promise<void> {
     ...(entry.method ? [`请求: ${requestText(entry)}`] : []),
     ...(entry.requestId ? [`请求 ID: ${entry.requestId}`] : []),
     ...(entry.userId ? [`用户: ${entry.userId}`] : []),
+    ...(entry.device ? [`设备: ${entry.device}`] : []),
+    ...(entry.userAgent ? [`UA: ${entry.userAgent}`] : []),
     ...Object.entries(entry.data ?? {}).map(([key, value]) => `${key}: ${formatValue(value)}`),
   ].filter(Boolean);
 
@@ -372,7 +376,7 @@ onBeforeUnmount(() => {
       <div class="filters">
         <SearchInput
           v-model="filters.q"
-          placeholder="搜索消息、路径、用户或上下文…"
+          placeholder="搜索消息、路径、用户、设备或上下文…"
           :busy="loading"
           :debounce="300"
           @search="applyFilters"
@@ -484,6 +488,12 @@ onBeforeUnmount(() => {
               >
               <span v-if="row.userId"
                 ><em>用户</em><b class="mono">{{ row.userId }}</b></span
+              >
+              <span v-if="row.device"
+                ><em>设备</em><b :title="row.userAgent || undefined">{{ row.device }}</b></span
+              >
+              <span v-if="row.userAgent" class="wide"
+                ><em>UA</em><b class="mono">{{ row.userAgent }}</b></span
               >
             </div>
 
