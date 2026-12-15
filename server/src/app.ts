@@ -80,6 +80,8 @@ type SerializedRequest = {
   query?: Record<string, unknown>;
   params?: Record<string, unknown>;
   remoteAddress?: string;
+  /** pino-std-serializers 附带的原始 req（Express 请求），其 ip 已经过 trust proxy 解析 */
+  raw?: { ip?: string };
 };
 
 function hasKeys(value: unknown): value is Record<string, unknown> {
@@ -94,7 +96,10 @@ function compactRequest(request: SerializedRequest): Record<string, unknown> {
   };
   if (hasKeys(request.query)) compact.query = redactRecord(request.query);
   if (hasKeys(request.params)) compact.params = redactRecord(request.params);
-  if (request.remoteAddress) compact.ip = request.remoteAddress;
+  // 优先用 req.ip：它已按 trust proxy 配置从 X-Forwarded-For 解析出真实客户端 IP；
+  // remoteAddress 是 TCP 连接对端地址，反向代理下恒为代理自身，不能反映客户端
+  const ip = request.raw?.ip ?? request.remoteAddress;
+  if (ip) compact.ip = ip;
   return compact;
 }
 
