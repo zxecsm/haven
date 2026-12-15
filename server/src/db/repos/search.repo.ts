@@ -19,6 +19,7 @@ export interface SearchHistoryRow {
   query: string;
   engine_id: string | null;
   engine_name: string;
+  kind: 'search' | 'url';
   searched_at: number;
 }
 
@@ -188,15 +189,17 @@ export const searchHistoryRepo = {
     query: string;
     engineId: string | null;
     engineName: string;
+    kind: 'search' | 'url';
     now: number;
   }): SearchHistoryRow {
     const row = stmt<Record<string, unknown>, SearchHistoryRow>(
-      `INSERT INTO search_history (id, user_id, query, engine_id, engine_name, searched_at)
-       VALUES (@id, @userId, @query, @engineId, @engineName, @now)
+      `INSERT INTO search_history (id, user_id, query, engine_id, engine_name, kind, searched_at)
+       VALUES (@id, @userId, @query, @engineId, @engineName, @kind, @now)
        ON CONFLICT (user_id, query)
        DO UPDATE SET
          engine_id = excluded.engine_id,
          engine_name = excluded.engine_name,
+         kind = excluded.kind,
          searched_at = excluded.searched_at
        RETURNING *`,
     ).get(input);

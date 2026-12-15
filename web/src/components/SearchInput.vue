@@ -25,6 +25,8 @@ const props = withDefaults(
     submitOnEnter?: boolean;
     clearOnEscape?: boolean;
     ariaLabel?: string;
+    /** 右侧搜索按钮的文案（title / aria-label），输入框兼作地址栏时可传「打开」 */
+    submitTitle?: string;
   }>(),
   {
     placeholder: '搜索',
@@ -41,6 +43,7 @@ const props = withDefaults(
     submitOnEnter: true,
     clearOnEscape: false,
     ariaLabel: '搜索',
+    submitTitle: '搜索',
   },
 );
 
@@ -56,6 +59,7 @@ const emit = defineEmits<{
 const input = ref<HTMLInputElement>();
 const composing = ref(false);
 const showSubmit = computed(() => props.showButton && props.debounce <= 0);
+const submitHint = computed(() => (props.busy ? `${props.submitTitle}中` : props.submitTitle));
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressDebounce = false;
 
@@ -108,6 +112,9 @@ function onCompositionEnd(): void {
 
 function onKeydown(event: KeyboardEvent): void {
   emit('keydown', event);
+
+  // 外部监听器（例如 Ctrl+回车走搜索）已经处理过的按键不再重复提交
+  if (event.defaultPrevented) return;
 
   if (event.key === 'Enter' && props.submitOnEnter && !composing.value) {
     event.preventDefault();
@@ -204,8 +211,8 @@ defineExpose({ focus, blur, select, inputEl: input });
         size="tiny"
         :disabled="disabled"
         :loading="busy"
-        :title="busy ? '搜索中' : '搜索'"
-        :aria-label="busy ? '搜索中' : '搜索'"
+        :title="submitHint"
+        :aria-label="submitHint"
         @mousedown.prevent
         @click="search('button')"
       >

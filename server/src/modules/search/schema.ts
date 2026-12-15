@@ -24,10 +24,16 @@ export const SearchEngineIdParams = z.object({ id: ulidString });
 
 export const CurrentEngineInput = z.object({ engineId: ulidString });
 
-export const SearchHistoryInput = z.object({
-  query: z.string().trim().min(1, '请输入关键词').max(200, '关键词过长'),
-  engineId: ulidString.nullish(),
-});
+export const SearchHistoryInput = z
+  .object({
+    query: z.string().trim().min(1, '请输入关键词').max(2048, '关键词过长'),
+    engineId: ulidString.nullish(),
+    kind: z.enum(['search', 'url']).default('search'),
+  })
+  .refine((value) => value.kind === 'url' || value.query.length <= 200, {
+    message: '关键词过长',
+    path: ['query'],
+  });
 
 export const SearchIconUploadInput = z.object({
   data: z.string().min(1).max(800_000),

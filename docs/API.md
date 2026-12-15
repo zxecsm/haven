@@ -757,7 +757,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 当前引擎：`{ engineId }`
 - 图标上传：`{ data: base64, mime }`
 - 图标抓取：`{ url }`；默认拦截内网 / 回环 / 元数据地址，超级管理员可以抓取内网地址
-- 搜索历史：`{ query, engineId }`
+- 搜索历史：`{ query, engineId?, kind? }`；`kind` 为 `search`（默认，走搜索引擎）或 `url`（直接打开的网址，不关联引擎，历史里显示「直接访问」）
 - 书签历史：`{ bookmarkId }`
 
 ---

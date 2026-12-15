@@ -476,6 +476,8 @@ export interface SearchHistoryEntry {
   query: string;
   engineId: string | null;
   engineName: string;
+  /** search = 用搜索引擎搜的；url = 直接打开的网址 */
+  kind: 'search' | 'url';
   time: number;
 }
 

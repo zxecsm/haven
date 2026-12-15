@@ -3,7 +3,9 @@ import { useEventListener } from '@vueuse/core';
 import IconArrowUpRight from '~icons/lucide/arrow-up-right';
 import IconBookmark from '~icons/lucide/bookmark';
 import IconCheck from '~icons/lucide/check';
+import IconGlobe from '~icons/lucide/globe';
 import IconHistory from '~icons/lucide/history';
+import IconSearch from '~icons/lucide/search';
 import IconSettings2 from '~icons/lucide/settings-2';
 import IconSparkles from '~icons/lucide/sparkles';
 import IconUpload from '~icons/lucide/upload';
@@ -20,6 +22,7 @@ import { bookmarksApi, hostOf } from '@/api/bookmarks';
 import { searchApi } from '@/api/search';
 import { useRealtimeStore } from '@/stores/realtime';
 import type { Bookmark, BookmarkHistoryEntry, SearchEngine, SearchHistoryEntry } from '@/types/api';
+import { displayAddress, resolveAddress } from '@/utils/addressInput';
 import { shouldAutofocusSearch } from '@/utils/autofocus';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -55,6 +58,14 @@ let searchSeq = 0;
 const currentEngine = computed(
   () => engines.value.find((item) => item.id === currentEngineId.value) ?? engines.value[0] ?? null,
 );
+
+/** 输入看起来像网址时的目标地址 */
+const urlTarget = computed(() => {
+  const target = resolveAddress(query.value);
+  return target.kind === 'url' ? target : null;
+});
+
+const submitTitle = computed(() => (urlTarget.value ? '打开' : '搜索'));
 
 const historyMatches = computed(() => {
   const needle = query.value.trim().toLowerCase();
@@ -279,9 +290,47 @@ function selectEngine(id: string): void {
   });
 }
 
-function submit(value = query.value.trim(), engineId: string | null = currentEngineId.value): void {
+function rememberHistory(entry: SearchHistoryEntry): void {
+  history.value = [entry, ...history.value.filter((item) => item.query !== entry.query)].slice(
+    0,
+    HISTORY_SHOW,
+  );
+}
+
+/** 直接打开网址（和浏览器地址栏一致：新标签页打开）并写入历史 */
+function openAddress(url: string): void {
+  rememberHistory({
+    id: `local-${Date.now()}`,
+    query: url,
+    engineId: null,
+    engineName: '',
+    kind: 'url',
+    time: Date.now(),
+  });
+
+  void searchApi.recordVisit(url).catch(() => undefined);
+  window.open(url, '_blank', 'noopener');
+}
+
+function submit(
+  value = query.value.trim(),
+  engineId: string | null = currentEngineId.value,
+  mode: 'auto' | 'search' = 'auto',
+): void {
   const text = value.trim();
   if (!text) return;
+
+  query.value = text;
+  engineMenuOpen.value = false;
+
+  // 像网址就直接打开；用户明确要求搜索时（Ctrl/⌘ + 回车、点「搜索」）跳过这一步
+  if (mode === 'auto') {
+    const address = resolveAddress(text);
+    if (address.kind === 'url') {
+      openAddress(address.url);
+      return;
+    }
+  }
 
   const target = engines.value.find((item) => item.id === engineId) ?? currentEngine.value;
   if (!target) {
@@ -289,25 +338,28 @@ function submit(value = query.value.trim(), engineId: string | null = currentEng
     return;
   }
 
-  query.value = text;
   currentEngineId.value = target.id;
-  engineMenuOpen.value = false;
 
-  const entry: SearchHistoryEntry = {
+  rememberHistory({
     id: `local-${Date.now()}`,
     query: text,
     engineId: target.id,
     engineName: target.name,
+    kind: 'search',
     time: Date.now(),
-  };
-  history.value = [entry, ...history.value.filter((item) => item.query !== text)].slice(
-    0,
-    HISTORY_SHOW,
-  );
+  });
 
   void searchApi.recordHistory(text, target.id).catch(() => undefined);
   void searchApi.setCurrentEngine(target.id).catch(() => undefined);
   window.open(searchUrl(target, text), '_blank', 'noopener');
+}
+
+/** Ctrl / ⌘ + 回车：输入像网址时也强制走搜索引擎 */
+function onSearchKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.defaultPrevented) return;
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  submit(query.value, currentEngineId.value, 'search');
 }
 
 function fillFromHistory(item: SearchHistoryEntry): void {
@@ -843,9 +895,11 @@ function openManager(): void {
           v-model="query"
           class="hero-search"
           size="large"
-          placeholder="输入关键词，回车搜索…"
+          placeholder="搜索关键词，或输入网址直接打开…"
           :busy="bookmarkSearching"
+          :submit-title="submitTitle"
           @search="submit()"
+          @keydown="onSearchKeydown"
         >
           <template #prefix>
             <div ref="engineSelectRef" class="engine-select" @click.stop>
@@ -909,6 +963,24 @@ function openManager(): void {
 
     <div class="body">
       <template v-if="query">
+        <div v-if="urlTarget" class="direct-open">
+          <button class="direct-open-main" @click="submit()">
+            <span class="direct-open-icon"><IconGlobe /></span>
+            <span class="direct-open-text">
+              <span class="direct-open-url">{{ displayAddress(urlTarget.url) }}</span>
+              <span class="direct-open-hint">回车在新标签页打开；Ctrl / ⌘ + 回车改用搜索</span>
+            </span>
+          </button>
+          <button
+            class="direct-open-alt"
+            :title="`用 ${currentEngine?.name ?? '搜索引擎'} 搜索「${query}」，快捷键 Ctrl / ⌘ + 回车`"
+            @click="submit(query, currentEngineId, 'search')"
+          >
+            <IconSearch />
+            搜索
+          </button>
+        </div>
+
         <div class="result-tabs">
           <button :class="{ active: resultMode === 'split' }" @click="resultMode = 'split'">
             双栏
@@ -971,21 +1043,33 @@ function openManager(): void {
                 @keydown.enter.self.prevent="fillFromHistory(item)"
                 @keydown.space.self.prevent="fillFromHistory(item)"
               >
-                <span class="row-icon history"><IconHistory /></span>
+                <span class="row-icon" :class="item.kind === 'url' ? 'direct' : 'history'">
+                  <IconGlobe v-if="item.kind === 'url'" />
+                  <IconHistory v-else />
+                </span>
                 <span class="row-main">
                   <span class="row-title">
-                    <HighlightText :text="item.query" :query="query" />
+                    <HighlightText
+                      :text="item.kind === 'url' ? displayAddress(item.query) : item.query"
+                      :query="query"
+                    />
                   </span>
                   <span class="row-sub"
-                    >{{ item.engineName || engineName(item.engineId) }} ·
-                    {{ formatTime(item.time) }}</span
+                    >{{
+                      item.kind === 'url'
+                        ? '直接访问'
+                        : item.engineName || engineName(item.engineId)
+                    }}
+                    · {{ formatTime(item.time) }}</span
                   >
                 </span>
                 <button
                   class="row-external-btn"
-                  title="在新标签页搜索"
-                  aria-label="在新标签页搜索"
-                  @click.stop="submit(item.query, item.engineId)"
+                  :title="item.kind === 'url' ? '在新标签页打开' : '在新标签页搜索'"
+                  :aria-label="item.kind === 'url' ? '在新标签页打开' : '在新标签页搜索'"
+                  @click.stop="
+                    submit(item.query, item.engineId, item.kind === 'search' ? 'search' : 'auto')
+                  "
                 >
                   <IconArrowUpRight />
                 </button>
@@ -1003,8 +1087,14 @@ function openManager(): void {
         <CatEmpty
           v-if="!hasResults && !bookmarkSearching"
           size="sm"
-          :text="`没有匹配的书签或历史，按回车用 ${currentEngine?.name ?? '搜索引擎'} 搜索「${query}」`"
-          hint="换个关键词，或换一个搜索引擎"
+          :text="
+            urlTarget
+              ? `没有匹配的书签或历史，按回车直接打开 ${displayAddress(urlTarget.url)}`
+              : `没有匹配的书签或历史，按回车用 ${currentEngine?.name ?? '搜索引擎'} 搜索「${query}」`
+          "
+          :hint="
+            urlTarget ? '回车直接打开，或点「搜索」用搜索引擎搜' : '换个关键词，或换一个搜索引擎'
+          "
         />
       </template>
 
@@ -1019,9 +1109,10 @@ function openManager(): void {
               v-for="item in recentChips"
               :key="`${item.query}-${item.time}`"
               class="chip"
-              @click="submit(item.query, item.engineId)"
+              :title="item.kind === 'url' ? '直接打开' : item.query"
+              @click="submit(item.query, item.engineId, item.kind === 'search' ? 'search' : 'auto')"
             >
-              {{ item.query }}
+              {{ item.kind === 'url' ? displayAddress(item.query) : item.query }}
             </button>
           </div>
         </section>
@@ -1339,6 +1430,97 @@ h1 {
   padding: 0.5rem 1.25rem 1.25rem;
 }
 
+/* 输入被识别成网址时的两个入口：直接打开 / 仍然用搜索引擎搜索 */
+.direct-open {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  width: 100%;
+  max-width: 42rem;
+  padding: 0.375rem;
+  margin: 0 auto 0.75rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 0.75rem;
+}
+
+.direct-open-main {
+  display: flex;
+  flex: 1;
+  gap: 0.625rem;
+  align-items: center;
+  min-width: 0;
+  padding: 0.25rem 0.375rem;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.5rem;
+  transition: background 0.12s ease;
+}
+
+.direct-open-main:hover {
+  background: var(--h-primary-soft);
+}
+
+.direct-open-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 0.875rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-radius: 0.4375rem;
+}
+
+.direct-open-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.direct-open-url {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  color: var(--h-text-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.direct-open-hint {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.direct-open-alt {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.25rem;
+  align-items: center;
+  height: 1.875rem;
+  padding: 0 0.625rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.direct-open-alt:hover {
+  color: var(--h-primary);
+  background: var(--h-hover);
+  border-color: var(--h-primary-border);
+}
+
 .result-tabs {
   display: flex;
   gap: 0.125rem;
@@ -1496,6 +1678,11 @@ h1 {
 .row-icon.history {
   color: var(--h-warning);
   background: color-mix(in oklab, var(--h-warning) 14%, transparent);
+}
+
+.row-icon.direct {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
 }
 
 .row-main {

@@ -149,6 +149,20 @@ describe('搜索窗口多端同步', () => {
     const historyPayload = await historyEvent;
     expect(historyPayload.item?.query).toBe('多端同步');
     expect(historyPayload.item?.engineId).toBe(created.body.id);
+    expect(historyPayload.item?.kind).toBe('search');
+
+    // 直接打开网址：历史记录标记为 url，不关联搜索引擎，同时归一化 http(s) 地址
+    const urlHistoryEvent = next('history');
+    await request(app)
+      .post('/api/search/history')
+      .set('Cookie', cookie)
+      .send({ query: 'https://example.com', kind: 'url' })
+      .expect(204);
+    const urlHistoryPayload = await urlHistoryEvent;
+    expect(urlHistoryPayload.item?.query).toBe('https://example.com/');
+    expect(urlHistoryPayload.item?.kind).toBe('url');
+    expect(urlHistoryPayload.item?.engineId).toBeNull();
+    expect(urlHistoryPayload.item?.engineName).toBe('');
 
     // 清空搜索历史
     const historyCleared = next('history-cleared');

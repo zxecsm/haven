@@ -860,4 +860,14 @@ CREATE INDEX idx_music_track_video
   WHERE video_path <> '';
 `,
   },
+  {
+    version: 7,
+    name: 'search-history-kind',
+    sql: `
+-- 搜索框同时充当地址栏：历史记录要区分「搜索引擎搜索」和「直接打开网址」。
+ALTER TABLE search_history
+  ADD COLUMN kind TEXT NOT NULL DEFAULT 'search'
+  CHECK (kind IN ('search', 'url'));
+`,
+  },
 ];

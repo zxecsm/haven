@@ -81,6 +81,11 @@ export const searchApi = {
     return post('/search/history', { query, engineId }, { silent: true });
   },
 
+  /** 记录直接打开的网址：不关联搜索引擎，历史里显示「直接访问」 */
+  recordVisit(url: string): Promise<void> {
+    return post('/search/history', { query: url, kind: 'url' }, { silent: true });
+  },
+
   clearHistory(): Promise<void> {
     return del('/search/history');
   },

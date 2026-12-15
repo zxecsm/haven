@@ -85,6 +85,7 @@ macOS 的红绿灯只属于桌面窗口标题栏（`WindowFrame.vue`）：只有
 - `#actions`：输入框外部、搜索按钮前面的附加控件
 - `size`：`tiny` / `small` / `medium` / `large`
 - `variant="flat"`：去掉输入框自身背景和边框，用于浮动查找栏
+- `submit-title`：右侧按钮的 title / aria-label，输入框兼作地址栏时传「打开」
 
 ### SelectionBar
 

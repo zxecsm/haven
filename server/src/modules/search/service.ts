@@ -41,6 +41,7 @@ export interface PublicSearchHistory {
   query: string;
   engineId: string | null;
   engineName: string;
+  kind: 'search' | 'url';
   time: number;
 }
 
@@ -69,6 +70,7 @@ function toHistory(row: {
   query: string;
   engine_id: string | null;
   engine_name: string;
+  kind: 'search' | 'url';
   searched_at: number;
 }): PublicSearchHistory {
   return {
@@ -76,6 +78,7 @@ function toHistory(row: {
     query: row.query,
     engineId: row.engine_id,
     engineName: row.engine_name,
+    kind: row.kind,
     time: row.searched_at,
   };
 }
@@ -275,8 +278,27 @@ export const searchService = {
 
   recordHistory(
     userId: string,
-    input: { query: string; engineId?: string | null },
+    input: { query: string; engineId?: string | null; kind?: 'search' | 'url' },
   ): PublicSearchHistory | null {
+    const kind: 'search' | 'url' = input.kind === 'url' ? 'url' : 'search';
+
+    // 直接打开的网址不关联搜索引擎：历史里显示「直接访问」，换引擎也不影响它
+    if (kind === 'url') {
+      const query = parseHttpUrl(input.query, false).href;
+      const row = searchHistoryRepo.upsert({
+        id: ulid(),
+        userId,
+        query,
+        engineId: null,
+        engineName: '',
+        kind,
+        now: nowMs(),
+      });
+      const item = toHistory(row);
+      emit(userId, { kind: 'history', item });
+      return item;
+    }
+
     const query = input.query.trim().slice(0, 200);
     if (!query) throw AppError.badRequest('请输入关键词');
 
@@ -293,6 +315,7 @@ export const searchService = {
       query,
       engineId: engine.id,
       engineName: engine.name,
+      kind,
       now: nowMs(),
     });
 
