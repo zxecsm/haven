@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { lstat, mkdir, readdir, readlink, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readlink, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
 
 import { ZipArchive, type ProgressData } from 'archiver';
 import { AppError } from '../../utils/errors.js';
+import { movePath } from '../../utils/fs.js';
 import {
   assertCanCreateAt,
   assertValidName,
@@ -128,7 +129,7 @@ export async function zipPaths(
     await archive.finalize();
     await finished(output);
     throwIfAborted(context.signal);
-    await rename(temp, target.abs);
+    await movePath(temp, target.abs);
     bumpFilesRevision(userId);
     context.set({ filesDone: 1, filesTotal: 1, detail: '压缩完成' });
     return { path: target.rel };

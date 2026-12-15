@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { rename, rm, stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { getConfig } from '../../config/index.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
+import { movePath } from '../../utils/fs.js';
 import { safeRequest } from '../../utils/net/ssrf.js';
 import {
   assertCanCreateAt,
@@ -102,7 +103,7 @@ export async function offlineDownload(
       signal: context.signal,
     });
     throwIfAborted(context.signal);
-    await rename(temp, target.abs);
+    await movePath(temp, target.abs);
     bumpFilesRevision(userId);
     context.set({ filesDone: 1, filesTotal: 1, bytesDone: received, detail: '下载完成' });
     return { path: target.rel, size: received };

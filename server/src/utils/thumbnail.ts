@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs';
-import { mkdir, rename, unlink } from 'node:fs/promises';
+import { mkdir, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 
 import { AppError } from './errors.js';
+import { movePath } from './fs.js';
 
 const sharp = createRequire(import.meta.url)('sharp') as unknown as (
   input: string,
@@ -161,7 +162,7 @@ async function generate(task: ThumbnailTask): Promise<void> {
       })
       .webp({ quality: task.quality })
       .toFile(temp);
-    await rename(temp, task.target);
+    await movePath(temp, task.target);
   } catch {
     await unlink(temp).catch(() => undefined);
     throw AppError.badRequest(task.failMessage);

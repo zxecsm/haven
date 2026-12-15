@@ -6,7 +6,6 @@ import {
   lstat,
   mkdir,
   readdir,
-  rename,
   rm,
   stat,
   writeFile,
@@ -19,6 +18,7 @@ import { appPath } from '../../config/paths.js';
 import { db } from '../../db/client.js';
 import { libraryBlobRepo, libraryRefRepo } from '../../db/repos/library.repo.js';
 import { AppError } from '../../utils/errors.js';
+import { movePath } from '../../utils/fs.js';
 import { ulid } from '../../utils/id.js';
 import { resolveRelative } from '../../utils/storage.js';
 import { nowMs } from '../../utils/time.js';
@@ -142,15 +142,10 @@ async function moveToQuarantine(
   const target = join(runDir, relativePath);
   await mkdir(dirname(target), { recursive: true });
   try {
-    await rename(source, target);
+    // 跨磁盘时 movePath 会自动退化为复制后删除
+    await movePath(source, target);
   } catch {
-    // 跨磁盘等无法 rename 的情况退化为复制后删除
-    try {
-      await copyFile(source, target);
-      await rm(source, { force: true });
-    } catch {
-      return false;
-    }
+    return false;
   }
   return true;
 }

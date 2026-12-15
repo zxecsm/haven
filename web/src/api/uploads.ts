@@ -126,6 +126,54 @@ async function abortSession(id: string): Promise<void> {
   );
 }
 
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function cancelTask(taskId: string): Promise<void> {
+  await fetch(`/api/tasks/${taskId}/cancel`, { method: 'POST', credentials: 'include' }).catch(
+    () => undefined,
+  );
+}
+
+/**
+ * 等待后台「落盘任务」结束，返回任务结果。
+ *
+ * 跨设备上传落盘时服务端返回 202 + task，落盘（复制）在后台进行，
+ * 这里轮询任务状态直到结束。
+ */
+async function waitForTaskResult(taskId: string, signal?: AbortSignal): Promise<unknown> {
+  const POLL_MS = 400;
+  for (;;) {
+    throwIfAborted(signal);
+    const response = await fetch(`/api/tasks/${taskId}`, { credentials: 'include', signal });
+    if (!response.ok) throw await problemError(response);
+
+    const task = (await response.json()) as { status: string; error?: string; result?: unknown };
+
+    if (task.status === 'done') return task.result;
+    if (task.status === 'error') throw new Error(task.error || '落盘失败');
+    if (task.status === 'cancelled') throw abortError();
+    if (task.status === 'interrupted') throw new Error('落盘任务已中断');
+
+    await sleep(POLL_MS, signal);
+  }
+}
+
 /** 发一个分片；409 时返回服务器当前偏移 */
 async function sendChunk(
   id: string,
@@ -247,6 +295,19 @@ export async function uploadWithResume<T>(
       credentials: 'include',
       signal,
     });
+
+    // 202：跨设备落盘是大文件复制，改由后台任务执行，轮询任务结果
+    if (response.status === 202) {
+      const payload = (await response.json()) as { task: { id: string } };
+      try {
+        const result = await waitForTaskResult(payload.task.id, signal);
+        localStorage.removeItem(key);
+        return result as T;
+      } catch (error) {
+        if (signal?.aborted) await cancelTask(payload.task.id);
+        throw error;
+      }
+    }
 
     if (!response.ok) throw await problemError(response);
 

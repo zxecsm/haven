@@ -9,7 +9,6 @@ import {
   readdir,
   readFile,
   readlink,
-  rename,
   rm,
   stat,
   symlink,
@@ -26,6 +25,7 @@ import { fileDraftRepo, fileRevisionRepo } from '../../db/repos/file-extra.repo.
 import { mapLimit } from '../../utils/async.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
+import { movePath } from '../../utils/fs.js';
 import { ulid } from '../../utils/id.js';
 import {
   textMaxBytes,
@@ -315,7 +315,7 @@ async function atomicWrite(abs: string, content: string): Promise<void> {
   const tmp = join(dirname(abs), `.upload-${randomUUID()}`);
   try {
     await writeFile(tmp, content, 'utf8');
-    await rename(tmp, abs);
+    await movePath(tmp, abs);
   } catch (error) {
     await rm(tmp, { force: true });
     throw error;
@@ -549,7 +549,7 @@ async function copyBlobIntoPlace(
   try {
     await copyFile(sourceAbs, temp);
     if (overwrite) await rm(targetAbs, { force: true });
-    await rename(temp, targetAbs);
+    await movePath(temp, targetAbs);
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
@@ -996,7 +996,7 @@ export const filesService = {
     const exists = await lstat(target.abs).catch(() => null);
     if (exists) throw AppError.conflict('同名文件已存在');
 
-    await rename(source.abs, target.abs);
+    await movePath(source.abs, target.abs);
     bumpFilesRevision(userId);
     const renamed = await describeEntry(userId, target.rel);
     const entry = await toEntry(renamed, newName);
@@ -1033,7 +1033,10 @@ export const filesService = {
       }
 
       const target = await transferTarget(userId, dest, source, name, conflict);
-      await rename(source.abs, target.abs);
+      // 同盘走原子 rename；跨盘自动退化为复制 + 删除，复制过程带进度、可取消
+      await movePath(source.abs, target.abs, {
+        copy: (from, to) => copyPath(from, to, ctx, target.name),
+      });
       moved.push(target.rel);
       bumpFilesRevision(userId);
       ctx.add({ items: 1, detail: `已移动 ${target.name}` });
@@ -1111,7 +1114,7 @@ export const filesService = {
       const trashPath = await uniqueTrashName(root, name);
 
       // 直接放在用户根目录的 .h_trash 下，不再套一层 id 目录
-      await rename(source.abs, join(root, trashPath));
+      await movePath(source.abs, join(root, trashPath));
       trashRepo.insert({
         id,
         userId,
@@ -1256,7 +1259,7 @@ export const filesService = {
       }
     }
 
-    await rename(sourceAbs, target.abs);
+    await movePath(sourceAbs, target.abs);
     trashRepo.deleteById(userId, id);
     bumpFilesRevision(userId);
     return target.rel;
@@ -1526,7 +1529,10 @@ export const filesService = {
     filename: string,
     tempAbs: string,
     conflict: UploadConflictMode = 'rename',
+    context?: TaskContext,
   ): Promise<FileEntry> {
+    const ctx = taskContext(context);
+    throwIfAborted(ctx.signal);
     assertValidName(filename);
     const dest = await resolveExistingDir(userId, destRel);
     assertCanCreateAt(dest.rel, filename);
@@ -1557,7 +1563,10 @@ export const filesService = {
       }
     }
 
-    await rename(tempAbs, target.abs);
+    await movePath(tempAbs, target.abs, {
+      // 跨设备时复制过程带进度、可取消
+      copy: (from, to) => copyPath(from, to, ctx, name),
+    });
     bumpFilesRevision(userId);
 
     const saved = await describeEntry(userId, targetRel);

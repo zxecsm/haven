@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { createBLAKE3 } from 'hash-wasm';
 import { getConfig } from '../../config/index.js';
 import { appPath } from '../../config/paths.js';
 import { AppError } from '../../utils/errors.js';
+import { movePath, sameDevice } from '../../utils/fs.js';
 import { isUlid, ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { chatService, chatUploadLimits, type ChatUploadKind } from '../chat/service.js';
@@ -23,6 +24,7 @@ import {
   resolveNewTarget,
 } from '../files/paths.js';
 import { quickHashFile } from '../library/hash.js';
+import type { TaskContext } from '../tasks/service.js';
 
 const MB = 1024 * 1024;
 
@@ -75,6 +77,8 @@ interface UploadMeta {
   peerId?: string;
   trackId?: string;
   duration?: number;
+  /** 跨设备落盘时指向后台任务，用于重试幂等复用 */
+  taskId?: string;
   createdAt: number;
 }
 
@@ -139,7 +143,7 @@ async function saveHashState(userId: string, id: string, session: HashSession): 
     state: Buffer.from(session.hasher.save()).toString('base64'),
   });
   await writeFile(temp, payload, { encoding: 'utf8', mode: 0o600 });
-  await rename(temp, target);
+  await movePath(temp, target);
 }
 
 async function loadHashState(userId: string, id: string): Promise<HashSession | null> {
@@ -479,7 +483,7 @@ export const uploadService = {
   },
 
   /** 完成上传：文件落到用户目录；聊天附件按采样哈希去重落到 chat/files */
-  async complete(userId: string, id: string) {
+  async complete(userId: string, id: string, context?: TaskContext) {
     return withLock(`${userId}:${id}`, async () => {
       // 之前已经建好消息（比如响应丢了重试）：直接回放，保证幂等
       const replay = chatService.replayUpload(userId, id);
@@ -493,13 +497,16 @@ export const uploadService = {
 
       let result: unknown;
       if (meta.purpose === 'file') {
+        context?.set({ detail: `正在落盘 ${meta.name}` });
         result = await filesService.finishUpload(
           userId,
           meta.path ?? '/',
           meta.name,
           part,
           meta.conflict ?? 'rename',
+          context,
         );
+        context?.set({ filesDone: 1, filesTotal: 1, detail: '落盘完成' });
       } else if (meta.purpose === 'music-video') {
         if (!meta.trackId) throw AppError.badRequest('上传会话缺少歌曲 ID');
         result = await musicService.attachVideo(
@@ -547,6 +554,35 @@ export const uploadService = {
       hashSessions.delete(`${userId}:${id}`);
       return result;
     });
+  },
+
+  /**
+   * 判断落盘是否需要走后台任务。
+   *
+   * 只有 purpose=file 且「临时分片」与「目标目录」跨文件系统时才需要：
+   * rename 会退化为大文件复制，放在请求里会长时间阻塞甚至超时。
+   * 同设备时返回 async=false，前端仍拿到同步结果，零额外延迟。
+   */
+  async planComplete(
+    userId: string,
+    id: string,
+  ): Promise<{ async: boolean; name: string; taskId?: string }> {
+    const meta = await readMeta(userId, id).catch(() => null);
+    // 会话可能已完成（例如聊天附件重试）：放行给 complete，由它回放消息或抛 404
+    if (!meta) return { async: false, name: '' };
+    if (meta.purpose !== 'file') return { async: false, name: meta.name };
+
+    const dest = await resolveExistingDir(userId, meta.path ?? '/');
+    const cross = !(await sameDevice(partPath(userId, id), dest.abs));
+    return { async: cross, name: meta.name, ...(meta.taskId ? { taskId: meta.taskId } : {}) };
+  },
+
+  /** 记录跨设备落盘任务 id，客户端重试 complete 时复用同一个任务，保证幂等 */
+  async bindCompleteTask(userId: string, id: string, taskId: string): Promise<void> {
+    const meta = await readMeta(userId, id).catch(() => null);
+    if (!meta) return;
+    meta.taskId = taskId;
+    await writeFile(metaPath(userId, id), JSON.stringify(meta), 'utf8');
   },
 
   async abort(userId: string, id: string): Promise<void> {

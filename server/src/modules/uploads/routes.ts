@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { requireAuth } from '../../middleware/auth.js';
 import { isUlid } from '../../utils/id.js';
+import { getTask, startTask } from '../tasks/service.js';
 import { UploadOffsetError, uploadService } from './service.js';
 
 export const uploadRoutes = Router();
@@ -58,9 +59,31 @@ uploadRoutes.patch('/:id', async (req, res, next) => {
 
 uploadRoutes.post('/:id/complete', async (req, res, next) => {
   const id = idString.parse(req.params.id);
+  const userId = req.user!.id;
 
   try {
-    res.json(await uploadService.complete(req.user!.id, id));
+    const plan = await uploadService.planComplete(userId, id);
+
+    // 跨设备落盘 = 大文件复制：交给后台任务，避免请求长时间阻塞甚至超时
+    if (plan.async) {
+      // 响应丢失后重试：仅在任务仍在排队 / 运行时复用，失败后允许重新落盘
+      const existing = plan.taskId ? getTask(userId, plan.taskId) : null;
+      if (existing && (existing.status === 'queued' || existing.status === 'running')) {
+        res.status(202).json({ task: existing });
+        return;
+      }
+
+      const task = startTask(
+        userId,
+        { app: 'files', type: 'upload-complete', title: `上传落盘：${plan.name}` },
+        (context) => uploadService.complete(userId, id, context),
+      );
+      await uploadService.bindCompleteTask(userId, id, task.id).catch(() => undefined);
+      res.status(202).json({ task });
+      return;
+    }
+
+    res.json(await uploadService.complete(userId, id));
   } catch (error) {
     withOffsetHeader(error, res);
     next(error);
