@@ -584,6 +584,8 @@ function openProperties(track: MusicTrack): void {
 
 function openCoverPreview(track: MusicTrack | null): void {
   if (!track?.coverUrl) return;
+  // 属性弹窗是挂在 body 上的模态层，会盖住应用内的图片预览，预览前先把它关掉
+  propertyOpen.value = false;
   coverPreviewImages.value = [
     {
       src: track.coverUrl,
@@ -4253,6 +4255,7 @@ function onFileChange(event: Event): void {
         @cycle-mode="cyclePlayMode"
         @favorite="current && toggleFavorite(current)"
         @add-playlist="current && openAddToPlaylist(current)"
+        @properties="current && openProperties(current)"
         @open-video="current && openVideoWindow(current)"
         @edit="openEdit"
         @delete="current && deleteTrack(current)"

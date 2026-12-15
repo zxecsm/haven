@@ -70,6 +70,7 @@ const emit = defineEmits<{
   cycleMode: [];
   favorite: [];
   addPlaylist: [];
+  properties: [];
   openVideo: [];
   edit: [];
   delete: [];
@@ -170,7 +171,13 @@ function coverStyle(): Record<string, string> {
 
       <div class="panel-body">
         <div class="panel-left">
-          <div class="big-cover">
+          <button
+            type="button"
+            class="big-cover"
+            title="查看歌曲属性"
+            aria-label="查看歌曲属性"
+            @click="emit('properties')"
+          >
             <img
               v-if="track.coverUrl && !imageFailed(track.coverUrl)"
               :src="track.coverUrl"
@@ -178,7 +185,7 @@ function coverStyle(): Record<string, string> {
               @error="markImageFailed(track.coverUrl)"
             />
             <IconMusic v-else />
-          </div>
+          </button>
 
           <div class="track-meta">
             <MarqueeText as="h2" class="track-name" mode="always" :speed="30" :text="track.title" />
@@ -486,14 +493,33 @@ function coverStyle(): Record<string, string> {
   align-items: center;
   justify-content: center;
   width: min(100%, 16rem);
+  padding: 0;
   aspect-ratio: 1;
   overflow: hidden;
+  font: inherit;
   font-size: 4rem;
   color: var(--h-primary);
+  cursor: pointer;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 1rem;
   box-shadow: 0 1.25rem 3rem rgba(0, 0, 0, 0.28);
+  transition:
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.big-cover:hover {
+  border-color: var(--h-primary-border);
+}
+
+.big-cover:active {
+  transform: scale(0.985);
+}
+
+.big-cover:focus-visible {
+  outline: 2px solid var(--h-primary);
+  outline-offset: 2px;
 }
 
 .big-cover img {
