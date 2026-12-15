@@ -582,6 +582,17 @@ onBeforeUnmount(() => {
               <IconX />
             </button>
           </div>
+
+          <NButton
+            quaternary
+            size="small"
+            class="tab-tool tab-add h-icon-btn"
+            title="新建标签页"
+            aria-label="新建标签页"
+            @click="openDir(activeTab?.kind === 'dir' ? activeTab.path : '/', { newTab: true })"
+          >
+            <template #icon><IconPlus /></template>
+          </NButton>
         </div>
 
         <NDropdown
@@ -602,17 +613,6 @@ onBeforeUnmount(() => {
           </NButton>
         </NDropdown>
         <span v-else class="tab-overflow-slot" />
-
-        <NButton
-          quaternary
-          size="small"
-          class="tab-tool h-icon-btn"
-          title="新建标签页"
-          aria-label="新建标签页"
-          @click="openDir(activeTab?.kind === 'dir' ? activeTab.path : '/', { newTab: true })"
-        >
-          <template #icon><IconPlus /></template>
-        </NButton>
 
         <div class="tab-menu-wrap">
           <NButton
@@ -750,6 +750,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex: 1;
   gap: 0.25rem;
+  align-items: center;
   min-width: 0;
   overflow: hidden;
 }
@@ -847,6 +848,13 @@ onBeforeUnmount(() => {
   background: transparent;
   border: 0;
   border-radius: 0.375rem;
+}
+
+/* 新建标签按钮跟在最后一个标签后面，标签挤满时贴住标签条右端 */
+.tab-add {
+  position: sticky;
+  right: 0;
+  z-index: 1;
 }
 
 .tab-tool:hover {

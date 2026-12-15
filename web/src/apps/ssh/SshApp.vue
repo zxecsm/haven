@@ -1039,18 +1039,21 @@ function updateVisibleTabs(containerWidth?: number): void {
 
   const gap = Number.parseFloat(getComputedStyle(el).columnGap || '0') || 0;
   const rootFont = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  const moreNode = el.querySelector<HTMLElement>('.tabs-more');
-  const moreWidth = moreNode?.getBoundingClientRect().width ?? rootFont * 1.75;
-  const moreMargin = moreNode
-    ? Number.parseFloat(getComputedStyle(moreNode).marginLeft || '0') || 0
-    : rootFont * 0.25;
-  const moreReserve = moreWidth + moreMargin + gap;
+  const addNode = el.querySelector<HTMLElement>('.tabs-add');
+  const addWidth = addNode?.getBoundingClientRect().width ?? rootFont * 1.75;
+  const addMargin = addNode
+    ? Number.parseFloat(getComputedStyle(addNode).marginLeft || '0') || 0
+    : 0;
+  // 新建按钮固定在标签条末尾，算可见标签数时要给它留出位置
+  const addReserve = addWidth + addMargin + gap;
+  // 「更多标签」按钮在标签条外面，出现时会把标签条挤窄，这里预留一格
+  const moreReserve = rootFont * 1.75 + rootFont * 0.25 + gap;
   const metrics = tabMetrics.value;
   const total = metrics.reduce((sum, item, index) => sum + item.width + (index > 0 ? gap : 0), 0);
 
   let maxVisible = metrics.length;
-  if (total > width) {
-    const available = Math.max(0, width - moreReserve);
+  if (total + addReserve + moreReserve > width) {
+    const available = Math.max(0, width - addReserve - moreReserve);
     let used = 0;
     let count = 0;
     for (const item of metrics) {
@@ -2301,6 +2304,17 @@ watch(
               <IconX />
             </span>
           </button>
+
+          <NButton
+            class="h-icon-btn tabs-add"
+            quaternary
+            size="small"
+            title="新建连接"
+            aria-label="新建连接"
+            @click="startAddHost(null)"
+          >
+            <template #icon><IconPlus /></template>
+          </NButton>
         </div>
 
         <NDropdown
@@ -2321,17 +2335,6 @@ watch(
             <template #icon><IconEllipsis /></template>
           </NButton>
         </NDropdown>
-
-        <NButton
-          class="h-icon-btn"
-          quaternary
-          size="small"
-          title="新建连接"
-          aria-label="新建连接"
-          @click="startAddHost(null)"
-        >
-          <template #icon><IconPlus /></template>
-        </NButton>
       </div>
 
       <div ref="workspaceRef" class="workspace">
@@ -2354,8 +2357,7 @@ watch(
               v-else-if="activeTab && activeTab.status !== 'open'"
               class="overlay"
               :class="{
-                passive:
-                  activeTab.status === 'connecting' || activeTab.status === 'reconnecting',
+                passive: activeTab.status === 'connecting' || activeTab.status === 'reconnecting',
               }"
             >
               <div class="overlay-card">
@@ -2982,6 +2984,7 @@ watch(
   display: flex;
   flex: 1;
   gap: 0.1875rem;
+  align-items: center;
   min-width: 0;
   padding: 0.25rem 0;
   overflow: hidden;
@@ -3083,6 +3086,9 @@ watch(
 }
 
 .tabs-add {
+  position: sticky;
+  right: 0;
+  z-index: 1;
   display: flex;
   flex-shrink: 0;
   align-items: center;
