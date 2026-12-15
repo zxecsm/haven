@@ -23,6 +23,7 @@ import { ulid } from '../../utils/id.js';
 import { resolveRelative } from '../../utils/storage.js';
 import { nowMs } from '../../utils/time.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
+import { deleteTree } from '../files/dispose.js';
 import {
   CHALLENGE_BLOCK_BYTES,
   CHALLENGE_BLOCK_COUNT,
@@ -78,28 +79,6 @@ export interface LibraryTrashCleanupResult {
   freedBytes: number;
 }
 
-async function measureTree(
-  path: string,
-  signal: AbortSignal,
-): Promise<{ files: number; bytes: number }> {
-  throwIfAborted(signal);
-  const info = await stat(path).catch(() => null);
-  if (!info) return { files: 0, bytes: 0 };
-  if (info.isFile()) return { files: 1, bytes: Number(info.size) };
-  if (!info.isDirectory()) return { files: 0, bytes: 0 };
-
-  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
-  let files = 0;
-  let bytes = 0;
-  for (const entry of entries) {
-    throwIfAborted(signal);
-    const child = await measureTree(join(path, entry.name), signal);
-    files += child.files;
-    bytes += child.bytes;
-  }
-  return { files, bytes };
-}
-
 /** 手动彻底删除文件库清理临时目录，不保留任何宽限期 */
 export async function emptyLibraryTrash(context: TaskContext): Promise<LibraryTrashCleanupResult> {
   const root = libraryTrashRoot();
@@ -113,19 +92,20 @@ export async function emptyLibraryTrash(context: TaskContext): Promise<LibraryTr
   for (const entry of entries) {
     throwIfAborted(context.signal);
     const abs = join(root, entry.name);
-    const measured = await measureTree(abs, context.signal);
-    result.removedFiles += measured.files;
-    result.freedBytes += measured.bytes;
-    if (entry.isDirectory()) result.removedDirs += 1;
-
     context.set({ detail: `正在删除 ${entry.name}` });
-    await rm(abs, { recursive: true, force: true }).catch(() => undefined);
-    context.add({
-      items: 1,
-      files: measured.files,
-      bytes: measured.bytes,
-      detail: `已删除 ${entry.name}`,
+
+    // 边删边数：不再先完整 measureTree 一遍再 rm，少走一整轮遍历
+    const stats = await deleteTree(abs, {
+      signal: context.signal,
+      ctx: context,
+      label: entry.name,
+      countBytes: true,
     });
+
+    result.removedFiles += stats.files;
+    result.freedBytes += stats.bytes;
+    if (entry.isDirectory()) result.removedDirs += 1;
+    context.add({ items: 1, detail: `已删除 ${entry.name}` });
   }
 
   // 目录本身也删掉，下次清理文件库时会自动重建

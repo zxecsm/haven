@@ -37,6 +37,39 @@ function isActive(task: TaskView): boolean {
   return task.status === 'queued' || task.status === 'running';
 }
 
+/**
+ * 任务进度：优先按字节、其次按文件、最后按条目计算。
+ *
+ * 删除目录时后端会先做一次限时预扫描：扫得完就有 filesTotal / bytesTotal，
+ * 这也是百分比；目录太大时后端放弃扫描，这里自动降级成不确定进度条，
+ * 只显示已经删掉的数量，不为了一根进度条多付一遍完整遍历。
+ */
+function progressOf(task: TaskView): { percent: number | null; ratio: number } {
+  const candidates: Array<[number | null, number]> = [
+    [task.bytesTotal, task.bytesDone],
+    [task.filesTotal, task.filesDone],
+    [task.itemsTotal, task.itemsDone],
+  ];
+
+  for (const [total, done] of candidates) {
+    if (total && total > 0) {
+      const ratio = Math.min(1, Math.max(0, done / total));
+      return { percent: Math.round(ratio * 100), ratio };
+    }
+  }
+
+  return { percent: null, ratio: 0 };
+}
+
+const rows = computed(() =>
+  visibleItems.value.map((task) => ({
+    task,
+    summary: summary(task),
+    message: messageText(task),
+    progress: progressOf(task),
+  })),
+);
+
 function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -49,9 +82,29 @@ function formatCount(value: number): string {
   return value > 9999 ? value.toLocaleString('zh-CN') : String(value);
 }
 
+/**
+ * 删除类任务的摘要：有文件级计数就说文件（删除目录时才有），
+ * 没有才退回条目数；失败项从任务结果里取，也有可能是数组。
+ */
+function removedText(task: TaskView, verb: string): string {
+  const result = tasks.details[task.id]?.result as { failed?: unknown } | undefined;
+  const failed = result?.failed;
+  const failedCount = Array.isArray(failed) ? failed.length : Number(failed ?? 0) || 0;
+
+  const parts: string[] = [];
+  if (task.filesDone > 0) {
+    parts.push(`${formatCount(task.filesDone)} 个文件`);
+    if (task.bytesDone > 0) parts.push(formatSize(task.bytesDone));
+  } else {
+    parts.push(`${formatCount(task.itemsDone)} 项`);
+  }
+  if (failedCount > 0) parts.push(`${formatCount(failedCount)} 个失败`);
+
+  return `${verb} ${parts.join(' · ')}`;
+}
+
 function summary(task: TaskView): string {
   const result = tasks.details[task.id]?.result;
-
   if (task.status === 'done' && result !== undefined) {
     if (task.type === 'size') {
       const size = result as { size?: number; files?: number };
@@ -129,15 +182,15 @@ function summary(task: TaskView): string {
         task.bytesTotal ? ` / ${formatSize(task.bytesTotal)}` : ''
       }`;
     case 'trash-empty':
-      return `已删除 ${formatCount(task.itemsDone)} 项 · ${formatSize(task.bytesDone)}`;
+      return removedText(task, '已彻底删除');
     case 'trash':
       return `已移入回收站 ${formatCount(task.itemsDone)} 项`;
     case 'delete':
-      return `已删除 ${formatCount(task.itemsDone)} 项 · ${formatSize(task.bytesDone)}`;
+      return removedText(task, '已删除');
     case 'trash-restore':
       return `已恢复 ${formatCount(task.itemsDone)} 项`;
     case 'trash-purge':
-      return `已彻底删除 ${formatCount(task.itemsDone)} 项`;
+      return removedText(task, '已彻底删除');
     case 'size':
       return `已扫描 ${formatCount(task.filesDone)} 个文件 · ${formatSize(task.bytesDone)}`;
     case 'search':
@@ -151,7 +204,7 @@ function summary(task: TaskView): string {
     case 'thumbnail-cleanup':
       return `已清理 ${formatCount(task.filesDone)} 个缩略图 · ${formatSize(task.bytesDone)}`;
     case 'library-trash-cleanup':
-      return `已删除 ${formatCount(task.itemsDone)} 项 · ${formatSize(task.bytesDone)}`;
+      return removedText(task, '已删除');
     case 'mode':
     case 'chown':
       return `已处理 ${formatCount(task.filesDone)} 项`;
@@ -237,43 +290,73 @@ watch(showDock, (visible) => {
 
           <div class="task-list" aria-live="polite">
             <div
-              v-for="task in visibleItems"
-              :key="task.id"
+              v-for="row in rows"
+              :key="row.task.id"
               class="task-item"
-              :data-status="task.status"
+              :data-status="row.task.status"
             >
               <div class="task-row">
-                <span class="task-name" :title="task.title">{{ task.title }}</span>
+                <span class="task-name" :title="row.task.title">{{ row.task.title }}</span>
 
-                <IconCheck v-if="task.status === 'done'" class="task-state success" />
+                <IconCheck v-if="row.task.status === 'done'" class="task-state success" />
                 <IconAlertCircle
-                  v-else-if="task.status === 'error'"
+                  v-else-if="row.task.status === 'error'"
                   class="task-state error"
-                  :title="task.error"
+                  :title="row.task.error"
                 />
                 <button
-                  v-if="isActive(task)"
+                  v-if="isActive(row.task)"
                   class="task-action"
                   title="取消任务"
-                  @click="tasks.cancel(task.id)"
+                  @click="tasks.cancel(row.task.id)"
                 >
                   <IconX />
                 </button>
-                <button v-else class="task-action" title="移除记录" @click="tasks.remove(task.id)">
+                <button
+                  v-else
+                  class="task-action"
+                  title="移除记录"
+                  @click="tasks.remove(row.task.id)"
+                >
                   <IconX />
                 </button>
               </div>
 
               <div
-                v-if="messageText(task)"
+                v-if="row.message"
                 class="task-message"
-                :class="{ error: task.status === 'error' }"
+                :class="{ error: row.task.status === 'error' }"
               >
-                {{ messageText(task) }}
+                {{ row.message }}
               </div>
+
+              <div
+                v-if="isActive(row.task)"
+                class="task-progress"
+                :data-indeterminate="row.progress.percent === null"
+                role="progressbar"
+                :aria-valuenow="row.progress.percent ?? undefined"
+                aria-valuemin="0"
+                aria-valuemax="100"
+              >
+                <span
+                  class="task-progress-bar"
+                  :style="
+                    row.progress.percent === null
+                      ? undefined
+                      : { width: `${row.progress.percent}%` }
+                  "
+                />
+              </div>
+
               <div class="task-meta">
-                <span>{{ statusLabels[task.status] }}</span>
-                <span v-if="task.status !== 'queued'">{{ summary(task) }}</span>
+                <span>
+                  {{ statusLabels[row.task.status]
+                  }}<template v-if="isActive(row.task) && row.progress.percent !== null">
+                    · {{ row.progress.percent }}%</template
+                  >
+                </span>
+                <span v-if="row.task.status !== 'queued'">{{ row.summary }}</span>
               </div>
             </div>
           </div>
@@ -469,6 +552,40 @@ watch(showDock, (visible) => {
 
 .task-message.error {
   color: var(--h-danger);
+}
+
+.task-progress {
+  position: relative;
+  height: 0.1875rem;
+  margin-top: 0.375rem;
+  overflow: hidden;
+  background: var(--h-surface-2);
+  border-radius: 999rem;
+}
+
+.task-progress-bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--h-primary);
+  border-radius: inherit;
+  transition: width 0.3s ease;
+}
+
+/* 拿不到总数（目录太大、放弃预扫描）时用滑动条表示"仍在进行" */
+.task-progress[data-indeterminate='true'] .task-progress-bar {
+  width: 40%;
+  animation: task-progress-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes task-progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(250%);
+  }
 }
 
 .task-meta {

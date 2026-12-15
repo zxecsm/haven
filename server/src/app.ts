@@ -20,6 +20,7 @@ import { authRoutes } from './modules/auth/routes.js';
 import { bookmarkGroupRoutes, bookmarkRoutes } from './modules/bookmarks/routes.js';
 import { chatRoutes } from './modules/chat/routes.js';
 import { clipboardRoutes } from './modules/clipboard/routes.js';
+import { collectAllQuarantineGarbage } from './modules/files/dispose.js';
 import { fileRoutes } from './modules/files/routes.js';
 import { imageRoutes, publicImageRoutes } from './modules/images/routes.js';
 import { libraryRoutes } from './modules/library/routes.js';
@@ -104,6 +105,10 @@ function compactRequest(request: SerializedRequest): Record<string, unknown> {
 export async function createApp(): Promise<Express> {
   await initDatabase();
   markInterruptedTasks();
+  // 上次进程退出（或被取消）时留在删除隔离区里的目录：启动后顺手回收
+  void collectAllQuarantineGarbage().catch((error) => {
+    logger.warn({ err: error }, '删除隔离区清理失败');
+  });
 
   const app = express();
   app.disable('x-powered-by');

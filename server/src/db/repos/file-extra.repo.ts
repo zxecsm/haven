@@ -160,6 +160,15 @@ export const fileDraftRepo = {
       path,
     ).changes;
   },
+
+  /** 删除某个路径以及它作为目录时下面所有子路径的草稿 */
+  removeByPathTree(userId: string, path: string): number {
+    return stmt<[string, string, string, string]>(
+      `DELETE FROM file_draft
+       WHERE user_id = ?
+         AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')`,
+    ).run(userId, path, path, path).changes;
+  },
 };
 
 export const fileRevisionRepo = {
@@ -228,5 +237,14 @@ export const fileRevisionRepo = {
       userId,
       path,
     ).changes;
+  },
+
+  /** 删除某个路径以及它作为目录时下面所有子路径的历史版本 */
+  removeByPathTree(userId: string, path: string): number {
+    return stmt<[string, string, string, string]>(
+      `DELETE FROM file_revision
+       WHERE user_id = ?
+         AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')`,
+    ).run(userId, path, path, path).changes;
   },
 };

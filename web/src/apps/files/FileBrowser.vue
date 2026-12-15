@@ -259,6 +259,8 @@ const renameTarget = ref<FileEntry | null>(null);
 const tasks = useTaskStore();
 const mountedAt = Date.now();
 const handledTasks = new Set<string>();
+/** 已经按"开始运行"处理过的删除任务（条目在改名隔离时就该从列表消失） */
+const startedTasks = new Set<string>();
 const sizeTaskPaths = new Map<string, string>();
 const searchScanTaskId = ref<string | null>(null);
 const searchSnapshotId = ref<string | null>(null);
@@ -365,13 +367,23 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
     return;
   }
 
-  if (task.app !== 'files' || task.status !== 'done') return;
+  if (task.app !== 'files') return;
   if (!task.finishedAt || task.finishedAt < mountedAt) return;
+  if (task.status !== 'done') {
+    // 删除类任务的条目在"开始运行"时就已本地移除（后端先改名隔离），
+    // 失败/取消时要以服务端为准回滚
+    if (task.type === 'delete' || task.type === 'trash') {
+      void reloadPreserving(true);
+      emit('refresh-tree');
+    }
+    return;
+  }
 
   // 删除/移入回收站会改变当前目录内容，选中项也不再有效
   if (task.type === 'trash' || task.type === 'delete') {
     selected.value = [];
     selectionAnchor.value = null;
+
     const paths = mutation?.paths ?? [];
     if (paths.length > 0) {
       removeEntriesLocally(paths);
@@ -452,6 +464,17 @@ watch(
   () => tasks.items.map((task) => `${task.id}:${task.status}`).join('|'),
   () => {
     for (const task of tasks.items) {
+      // 删除会先把目录改名进隔离区：条目此刻已经从原位置消失，
+      // 磁盘回收可能还要跑几分钟，列表不能一直挂着它
+      if (
+        task.status === 'running' &&
+        (task.type === 'delete' || task.type === 'trash') &&
+        !startedTasks.has(task.id)
+      ) {
+        startedTasks.add(task.id);
+        removeEntriesLocally(pendingTaskMutations.get(task.id)?.paths ?? []);
+      }
+
       if (!isFinishedTask(task.status) || handledTasks.has(task.id)) continue;
       // 大小任务的结果要按路径回填：完成推送若先于接口响应到达，这里还不知道路径，
       // 先跳过，等 loadDirSize 登记映射后再处理，否则会永远停在“计算中”
@@ -2253,6 +2276,12 @@ async function startDelete(entriesToDelete: FileEntry[], mode: 'trash' | 'delete
   try {
     const { task } = mode === 'trash' ? await filesApi.trash(paths) : await filesApi.remove(paths);
     pendingTaskMutations.set(task.id, { paths });
+    // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除，
+    // 别让一个已经改名进隔离区的文件夹继续挂在列表里
+    if (task.status !== 'queued') {
+      startedTasks.add(task.id);
+      removeEntriesLocally(paths);
+    }
     tasks.receive(task);
     message.success(mode === 'trash' ? '已开始移入回收站' : '已开始删除');
 

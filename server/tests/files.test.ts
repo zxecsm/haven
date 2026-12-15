@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -59,6 +60,10 @@ function api() {
 async function waitOperation(id: string): Promise<{
   status: string;
   error?: string;
+  filesDone?: number;
+  filesTotal?: number | null;
+  bytesDone?: number;
+  bytesTotal?: number | null;
   result?: {
     copied?: string[];
     moved?: string[];
@@ -66,6 +71,9 @@ async function waitOperation(id: string): Promise<{
     snapshotId?: string;
     total?: number;
     truncated?: boolean;
+    files?: number;
+    bytes?: number;
+    failed?: number;
   };
 }> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -1297,6 +1305,63 @@ describe('回收站', () => {
         (item: { name: string }) => item.name === 'direct-delete.txt',
       ),
     ).toBe(false);
+  });
+
+  it('删除目录会逐个文件上报进度、字节和失败数', async () => {
+    const root = join(dataDir, 'deep-delete');
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(join(root, 'sub', 'deeper'), { recursive: true });
+    writeFileSync(join(root, 'a.txt'), 'aaaa');
+    writeFileSync(join(root, 'sub', 'b.txt'), 'bbbbbb');
+    writeFileSync(join(root, 'sub', 'deeper', 'c.txt'), 'cc');
+
+    const res = await api()
+      .delete('/api/files')
+      .send({ paths: ['/deep-delete'] });
+    expect(res.status).toBe(202);
+    const done = await waitOperation(res.body.task.id);
+
+    expect(done.status).toBe('done');
+    // 预扫描能量完：总数是确定的，前端可以画百分比
+    expect(done.filesTotal).toBe(3);
+    expect(done.bytesTotal).toBe(12);
+    expect(done.filesDone).toBe(3);
+    expect(done.bytesDone).toBe(12);
+    expect(done.result?.files).toBe(3);
+    expect(done.result?.bytes).toBe(12);
+    expect(done.result?.failed).toBe(0);
+
+    expect(existsSync(root)).toBe(false);
+    // 隔离区里的目录已经清空，不留残留
+    expect(readdirSync(join(dataDir, '.h_trash', '.purge'))).toEqual([]);
+  });
+
+  it('保留目录仍然拒绝删除，且不会把前面的条目拖进隔离区', async () => {
+    const root = join(dataDir, 'keep-before-forbidden');
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'a.txt'), 'a');
+
+    // 先校验再动手：第一个条目合法、第二个是保留目录，两个都必须原样留在原地
+    const res = await api()
+      .delete('/api/files')
+      .send({ paths: ['/keep-before-forbidden', '/.h_config'] });
+    expect(res.status).toBe(202);
+    const done = await waitOperation(res.body.task.id);
+
+    expect(done.status).toBe('error');
+    // 具体拦住它的是哪一个守卫取决于配置目录开关，这里只要求明确拒绝
+    expect(done.error).toBeTruthy();
+    expect(existsSync(join(root, 'a.txt'))).toBe(true);
+    expect(existsSync(join(dataDir, '.h_config'))).toBe(true);
+
+    // 回收站目录本身也依旧不能直接删
+    const trash = await api()
+      .delete('/api/files')
+      .send({ paths: ['/.h_trash'] });
+    const trashDone = await waitOperation(trash.body.task.id);
+    expect(trashDone.status).toBe('error');
+    expect(existsSync(join(dataDir, '.h_trash'))).toBe(true);
   });
 });
 

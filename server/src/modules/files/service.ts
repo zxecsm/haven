@@ -12,7 +12,6 @@ import {
   rm,
   stat,
   symlink,
-  unlink,
   writeFile,
 } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -27,6 +26,15 @@ import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js'
 import { AppError } from '../../utils/errors.js';
 import { movePath } from '../../utils/fs.js';
 import { ulid } from '../../utils/id.js';
+import {
+  collectQuarantineGarbage,
+  deleteTree,
+  disposeEntries,
+  PURGE_DIR_NAME,
+  releaseStaged,
+  stageForDelete,
+  type StagedEntry,
+} from './dispose.js';
 import {
   textMaxBytes,
   assertCanCreateAt,
@@ -1143,11 +1151,12 @@ export const filesService = {
     userId: string,
     rels: string[],
     context?: TaskContext,
-  ): Promise<{ removed: number }> {
+  ): Promise<{ removed: number; files: number; bytes: number; failed: number }> {
     const ctx = taskContext(context);
     ctx.set({ itemsTotal: rels.length, detail: '正在删除' });
-    let removed = 0;
 
+    // 先全部校验再动手：非法条目要在任何目录进隔离区之前就拒绝
+    const sources: Array<{ abs: string; rel: string }> = [];
     for (const rel of rels) {
       throwIfAborted(ctx.signal);
       if (rel === '/') throw AppError.forbidden('不能删除根目录');
@@ -1155,28 +1164,34 @@ export const filesService = {
       if (source.rel === '/.h_config' || source.rel === '/.h_trash') {
         throw AppError.forbidden('系统保留目录不能删除');
       }
-
-      // 删除只作用于条目本身：软链接只删链接，绝不跟随目标
-      const info = source.stat;
-      if (info?.isSymbolicLink()) {
-        await unlink(source.abs).catch(() => undefined);
-      } else {
-        await rm(source.abs, { recursive: true, force: true });
-      }
-      fileRevisionRepo.removeByPath(userId, source.rel);
-      fileDraftRepo.remove(userId, source.rel);
-      removed += 1;
-      bumpFilesRevision(userId);
-
-      ctx.add({
-        items: 1,
-        files: info?.isFile() || info?.isSymbolicLink() ? 1 : 0,
-        bytes: info?.isFile() || info?.isSymbolicLink() ? Number(info.size) : 0,
-        detail: `删除 ${baseName(source.rel)}`,
-      });
+      sources.push({ abs: source.abs, rel: source.rel });
     }
 
-    return { removed };
+    const targets: StagedEntry[] = [];
+    try {
+      for (const source of sources) {
+        throwIfAborted(ctx.signal);
+        // 真实目录先改名进隔离区：删除可能跑几分钟，不能让列表里一直挂着它；
+        // 软链接和单文件没有感知问题，直接原地删更省一次 rename
+        targets.push(await stageForDelete(userId, source.abs, baseName(source.rel)));
+
+        // 一进隔离区就不可恢复，历史版本 / 草稿没有保留意义
+        fileRevisionRepo.removeByPathTree(userId, source.rel);
+        fileDraftRepo.removeByPathTree(userId, source.rel);
+      }
+
+      bumpFilesRevision(userId);
+      const result = await disposeEntries(targets, ctx);
+      return {
+        removed: targets.length,
+        files: result.files,
+        bytes: result.bytes,
+        failed: result.failed.length,
+      };
+    } finally {
+      // 取消 / 中途失败时已经隔离的目录也要放开租约，交给机会式 GC
+      releaseStaged(targets);
+    }
   },
 
   listTrash(userId: string, page = 1, pageSize = 50, rawCursor?: string) {
@@ -1265,15 +1280,36 @@ export const filesService = {
     return target.rel;
   },
 
-  async purge(userId: string, id: string): Promise<void> {
+  async purge(userId: string, id: string, context?: TaskContext): Promise<void> {
     const row = trashRepo.findOwned(userId, id);
     if (!row) throw AppError.notFound('回收站条目不存在');
 
-    await rm(join(trashRoot(userId), row.trash_path), { recursive: true, force: true });
+    const abs = join(trashRoot(userId), row.trash_path);
+
+    // 记录先删：条目进隔离区后已不可恢复，留着 DB 行只会让人误点"恢复"
     trashRepo.deleteById(userId, id);
-    fileRevisionRepo.removeByPath(userId, row.original_path);
-    fileDraftRepo.remove(userId, row.original_path);
+    fileRevisionRepo.removeByPathTree(userId, row.original_path);
+    fileDraftRepo.removeByPathTree(userId, row.original_path);
     bumpFilesRevision(userId);
+
+    const staged = await stageForDelete(userId, abs, row.name);
+    try {
+      if (context) {
+        // 由任务驱动：有进度上报，值得做一次限时预扫描换百分比
+        context.set({ itemsTotal: 1, detail: `正在彻底删除 ${row.name}` });
+        await disposeEntries([staged], context);
+      } else {
+        // 同步接口（DELETE /files/trash/:id）：没人看进度，省掉预扫描直接删
+        await deleteTree(staged.abs, {
+          signal: new AbortController().signal,
+          ctx: taskContext(undefined),
+          label: staged.label,
+          countBytes: false,
+        });
+      }
+    } finally {
+      releaseStaged([staged]);
+    }
   },
 
   /** 批量恢复（任务用）：单项失败不阻断其它项 */
@@ -1312,16 +1348,34 @@ export const filesService = {
     ctx.set({ itemsTotal: ids.length, detail: '正在彻底删除' });
     const purged: string[] = [];
     const failed: Array<{ id: string; error: string }> = [];
+    const targets: StagedEntry[] = [];
 
-    for (const id of ids) {
-      throwIfAborted(ctx.signal);
-      try {
-        await this.purge(userId, id);
-        purged.push(id);
-        ctx.add({ items: 1, detail: '彻底删除一项' });
-      } catch (error) {
-        failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+    try {
+      for (const id of ids) {
+        throwIfAborted(ctx.signal);
+        const row = trashRepo.findOwned(userId, id);
+        if (!row) {
+          failed.push({ id, error: '回收站条目不存在' });
+          continue;
+        }
+
+        try {
+          const abs = join(trashRoot(userId), row.trash_path);
+          targets.push(await stageForDelete(userId, abs, row.name));
+          // 记录先删：之后即使进程重启也不会留下"点恢复却说文件已丢失"的行
+          trashRepo.deleteById(userId, id);
+          fileRevisionRepo.removeByPathTree(userId, row.original_path);
+          fileDraftRepo.removeByPathTree(userId, row.original_path);
+          purged.push(id);
+        } catch (error) {
+          failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+        }
       }
+
+      bumpFilesRevision(userId);
+      if (targets.length > 0) await disposeEntries(targets, ctx);
+    } finally {
+      releaseStaged(targets);
     }
 
     return { purged, failed };
@@ -1355,27 +1409,31 @@ export const filesService = {
     const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
     const ctx = taskContext(context);
 
-    for (const entry of entries) {
-      throwIfAborted(ctx.signal);
-      const target = join(root, entry.name);
-      const info = await lstat(target).catch(() => null);
-      await rm(target, { recursive: true, force: true });
-      ctx.add({
-        items: 1,
-        files: entry.isFile() ? 1 : 0,
-        bytes: info?.isFile() ? Number(info.size) : 0,
-        detail: `正在删除 ${entry.name}`,
-      });
-    }
-
+    // 记录先清空：条目进隔离区后已不可恢复，留着 DB 行只会让人误点"恢复"
     for (const row of trashRepo.listByUser(userId)) {
-      fileRevisionRepo.removeByPath(userId, row.original_path);
-      fileDraftRepo.remove(userId, row.original_path);
+      fileRevisionRepo.removeByPathTree(userId, row.original_path);
+      fileDraftRepo.removeByPathTree(userId, row.original_path);
     }
-
-    await ensureTrashRoot(userId);
     trashRepo.deleteAllByUser(userId);
     bumpFilesRevision(userId);
+
+    const targets: StagedEntry[] = [];
+    try {
+      for (const entry of entries) {
+        throwIfAborted(ctx.signal);
+        // 隔离区里是别的删除任务正在回收的目录，不能当成回收站条目删掉
+        if (entry.name === PURGE_DIR_NAME) continue;
+        targets.push(await stageForDelete(userId, join(root, entry.name), entry.name));
+      }
+
+      if (targets.length > 0) await disposeEntries(targets, ctx);
+    } finally {
+      releaseStaged(targets);
+    }
+
+    // 清掉取消 / 崩溃留下的隔离区残留；回收站目录本身留着，下次直接复用
+    await collectQuarantineGarbage(userId);
+    await ensureTrashRoot(userId);
   },
 
   /** 递归统计目录大小；软链接按条目本身计数，不跟随、不递归 */

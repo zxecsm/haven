@@ -1,7 +1,8 @@
-import { readdir, rm, stat } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { appPath } from '../../config/paths.js';
+import { deleteTree } from '../files/dispose.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
 
 export type ThumbnailScope = 'image-host' | 'chat' | 'music' | 'wallpapers' | 'avatars' | 'files';
@@ -46,28 +47,6 @@ function thumbnailDir(name: string): string {
   return join(thumbnailRoot(), name);
 }
 
-async function measurePath(
-  path: string,
-  signal: AbortSignal,
-): Promise<{ files: number; bytes: number }> {
-  throwIfAborted(signal);
-  const info = await stat(path).catch(() => null);
-  if (!info) return { files: 0, bytes: 0 };
-  if (info.isFile()) return { files: 1, bytes: Number(info.size) };
-  if (!info.isDirectory()) return { files: 0, bytes: 0 };
-
-  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
-  let files = 0;
-  let bytes = 0;
-  for (const entry of entries) {
-    throwIfAborted(signal);
-    const child = await measurePath(join(path, entry.name), signal);
-    files += child.files;
-    bytes += child.bytes;
-  }
-  return { files, bytes };
-}
-
 async function userThumbnailDirs(): Promise<string[]> {
   const entries = await readdir(thumbnailRoot(), { withFileTypes: true }).catch(() => []);
   return entries
@@ -97,10 +76,15 @@ export async function cleanupThumbnails(
 
     for (const target of targets) {
       throwIfAborted(context.signal);
-      const measured = await measurePath(target, context.signal);
-      files += measured.files;
-      bytes += measured.bytes;
-      await rm(target, { recursive: true, force: true }).catch(() => undefined);
+      // 边删边数：缩略图目录动辄上万个小文件，先量一遍再删等于白白多遍历一轮
+      const stats = await deleteTree(target, {
+        signal: context.signal,
+        ctx: context,
+        label,
+        countBytes: true,
+      });
+      files += stats.files;
+      bytes += stats.bytes;
     }
 
     result.scopes.push({ scope, removedFiles: files, freedBytes: bytes });

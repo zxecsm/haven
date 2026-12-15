@@ -937,6 +937,45 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 任务状态：`queued`、`running`、`done`、`error`、`cancelled`、`interrupted`。
 
+### 20.1 进度字段
+
+任务上带一组统一计数器，`queued` / `running` 时每 400ms 推送一次：
+
+| 字段 | 说明 |
+| ---- | ---- |
+| `itemsDone` | 已完成条目数 |
+| `itemsTotal` | 条目总数（提交时即确定） |
+| `filesDone` | 已处理文件数 |
+| `filesTotal` | 文件总数，`null` 表示未知 |
+| `bytesDone` | 已处理字节数 |
+| `bytesTotal` | 字节总数，`null` 表示未知 |
+| `detail` | 当前动作描述（如 `删除 a/b.txt`） |
+
+前端按 `bytesTotal → filesTotal → itemsTotal` 的优先级画百分比；都拿不到总数时退化为
+不确定进度条，只显示已处理数量。
+
+### 20.2 删除类任务
+
+`DELETE /api/files`、`DELETE /api/files/trash`、`POST /api/files/trash/purge` 都是
+"先隔离改名、再限时预扫描、最后逐文件删除"：
+
+1. 真实目录立刻 `rename` 到 `.h_trash/.purge/<ulid>`，原位置瞬间消失，DB 里的记录
+   （回收站行、历史版本、草稿）同步删除；
+2. 对整个任务做一次有硬预算的预扫描（最多 2 万条 / 1.2 秒），扫得完就给出
+   `filesTotal` / `bytesTotal`，扫不完则这两个字段保持 `null`；
+3. 后序遍历逐个 `unlink`，实时累加 `filesDone` / `bytesDone`。
+
+任务结果：
+
+```json
+{ "removed": 2, "files": 137, "bytes": 48213, "failed": 0 }
+```
+
+`removed` / `purged` 是条目数，`files` / `bytes` 是实际释放量，`failed` 是删除失败
+的文件数（失败项不会中断任务，残留由启动时的隔离区清理兜底）。
+
+跨挂载点（`EXDEV`）改名失败时不做复制，直接原地删除。
+
 ---
 
 ## 21. 系统与管理

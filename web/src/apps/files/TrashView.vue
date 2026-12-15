@@ -30,6 +30,8 @@ function relativeTime(ms: number): string {
   return formatRelativeTime(ms);
 }
 const handledTasks = new Set<string>();
+/** 已经按"开始运行"处理过的任务：彻底删除会先把条目改名隔离，行可以立刻消失 */
+const startedTasks = new Set<string>();
 /** 批量恢复 / 彻底删除时记下选中的 id，任务完成后直接从本地列表移除 */
 const pendingTaskIds = new Map<string, string[]>();
 
@@ -168,18 +170,36 @@ function toggleSelectAll(): void {
   selected.value = merged;
 }
 
+function clearAllLocally(): void {
+  items.value = [];
+  total.value = 0;
+  nextCursor.value = null;
+  selected.value = [];
+  selectionAnchor.value = null;
+  propsItem.value = null;
+  propsOpen.value = false;
+}
+
+function removeIdsLocally(ids: string[]): void {
+  if (ids.length === 0) return;
+
+  const removed = new Set(ids);
+  items.value = items.value.filter((item) => !removed.has(item.id));
+  total.value = Math.max(0, total.value - removed.size);
+  selected.value = selected.value.filter((id) => !removed.has(id));
+  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
+  if (propsItem.value && removed.has(propsItem.value.id)) {
+    propsItem.value = null;
+    propsOpen.value = false;
+  }
+}
+
 async function applyFinishedTask(task: TaskView): Promise<void> {
   const ids = pendingTaskIds.get(task.id) ?? [];
   pendingTaskIds.delete(task.id);
 
   if (task.type === 'trash-empty') {
-    items.value = [];
-    total.value = 0;
-    nextCursor.value = null;
-    selected.value = [];
-    selectionAnchor.value = null;
-    propsItem.value = null;
-    propsOpen.value = false;
+    clearAllLocally();
     return;
   }
 
@@ -192,17 +212,7 @@ async function applyFinishedTask(task: TaskView): Promise<void> {
       ? ids.filter((id) => !failed.has(id))
       : (result?.purged ?? ids.filter((id) => !failed.has(id)));
 
-  if (removedIds.length === 0) return;
-
-  const removed = new Set(removedIds);
-  items.value = items.value.filter((item) => !removed.has(item.id));
-  total.value = Math.max(0, total.value - removed.size);
-  selected.value = selected.value.filter((id) => !removed.has(id));
-  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
-  if (propsItem.value && removed.has(propsItem.value.id)) {
-    propsItem.value = null;
-    propsOpen.value = false;
-  }
+  removeIdsLocally(removedIds);
 }
 
 watch(
@@ -210,9 +220,20 @@ watch(
   () => {
     for (const task of tasks.items) {
       if (!['trash-empty', 'trash-restore', 'trash-purge'].includes(task.type)) continue;
+
+      // 彻底删除会先把条目改名隔离，记录此刻已经删掉：磁盘回收可能还要跑几分钟，
+      // 列表不能一直挂着这些行（恢复要等真正完成，不改本地列表）
+      if (task.status === 'running' && !startedTasks.has(task.id)) {
+        startedTasks.add(task.id);
+        if (task.type === 'trash-empty') clearAllLocally();
+        else if (task.type === 'trash-purge') removeIdsLocally(pendingTaskIds.get(task.id) ?? []);
+      }
+
       if (task.status !== 'done') {
         if (['error', 'cancelled', 'interrupted'].includes(task.status)) {
           pendingTaskIds.delete(task.id);
+          // 失败 / 取消时本地已经移除的行可能还在服务端，回读一次对齐
+          if (startedTasks.has(task.id) && task.type !== 'trash-restore') void load();
         }
         continue;
       }
@@ -292,6 +313,11 @@ function purgeSelected(): void {
       try {
         const { task } = await filesApi.purgeMany(ids);
         pendingTaskIds.set(task.id, ids);
+        // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除
+        if (task.status !== 'queued') {
+          startedTasks.add(task.id);
+          removeIdsLocally(ids);
+        }
         tasks.receive(task);
         message.success('已开始彻底删除');
       } catch (error) {
@@ -312,6 +338,10 @@ function empty(): void {
     onPositiveClick: async () => {
       try {
         const { task } = await filesApi.emptyTrash();
+        if (task.status !== 'queued') {
+          startedTasks.add(task.id);
+          clearAllLocally();
+        }
         tasks.receive(task);
       } catch (error) {
         message.error((error as Error).message);
