@@ -67,6 +67,7 @@ import type {
   TaskStatus,
   TaskView,
 } from '@/types/api';
+import { writeClipboardText } from '@/utils/clipboard';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
@@ -658,6 +659,7 @@ function entryMenuOptions(entry: FileEntry): DropdownOption[] {
     { key: 'rename', label: '重命名' },
     { key: 'copy', label: '复制' },
     { key: 'cut', label: '剪切' },
+    { key: 'copy-path', label: '复制路径' },
   ];
 
   if (entry.kind === 'file') options.push({ key: 'download', label: '下载' });
@@ -706,6 +708,9 @@ function onEntryMenu(entry: FileEntry, key: string | number): void {
       });
       message.success(String(key) === 'copy' ? '已复制到剪贴板' : '已剪切到剪贴板');
       break;
+    case 'copy-path':
+      void copyEntryPath(entry);
+      break;
     case 'download':
       download(entry);
       break;
@@ -735,6 +740,16 @@ function onEntryMenu(entry: FileEntry, key: string | number): void {
       break;
     default:
       break;
+  }
+}
+
+/** 把条目的完整路径写入系统剪贴板 */
+async function copyEntryPath(entry: FileEntry): Promise<void> {
+  try {
+    await writeClipboardText(entry.path);
+    message.success('路径已复制');
+  } catch (error) {
+    message.error((error as Error).message || '复制路径失败');
   }
 }
 
