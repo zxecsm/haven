@@ -309,7 +309,7 @@ const sidebarOpen = ref(false);
 
 /** 虚拟列表行高：与原有行高一致，按界面缩放取整，避免半像素抖动 */
 const playlistRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
-/** 与 .public-playlist 的 3rem 行高保持一致，估大滚动时底部会少渲染一段空白 */
+/** 与 .public-playlist 行高保持一致，按缩放取整后通过样式变量同步 */
 const publicPlaylistRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 /** 「加入歌单」弹窗按列表长度收缩，超过上限后滚动 */
 const addPlaylistListHeight = computed(
@@ -333,8 +333,14 @@ const mvCardWidth = computed(() => {
   const totalGap = (mvColumns.value - 1) * mvGap.value;
   return Math.max(0, (mvHostWidth.value - totalGap) / mvColumns.value);
 });
+/**
+ * 行高估算：封面 16:9 + 封面与信息间距 0.375rem + 标题 / 副标题两行（按约 1.32 倍行高）
+ * + 行底间距 mvGap。实际行高交给 item-resizable 测量兜底，这里尽量贴近以减少首屏修正。
+ */
 const mvRowSize = computed(() =>
-  Math.round((mvCardWidth.value * 9) / 16 + 3.25 * BASE_FONT_SIZE * settings.scale + mvGap.value),
+  Math.round(
+    (mvCardWidth.value * 9) / 16 + 2.9375 * BASE_FONT_SIZE * settings.scale + mvGap.value,
+  ),
 );
 interface MvRow {
   key: string;
@@ -3706,6 +3712,7 @@ function onFileChange(event: Event): void {
             v-else
             ref="publicPlaylistListRef"
             class="public-playlist-list"
+            :style="{ '--public-playlist-row-height': `${publicPlaylistRowSize}px` }"
             :items="visiblePublicPlaylists"
             :item-size="publicPlaylistRowSize"
             key-field="id"
@@ -3786,6 +3793,7 @@ function onFileChange(event: Event): void {
             v-else
             ref="favoritePlaylistListRef"
             class="public-playlist-list"
+            :style="{ '--public-playlist-row-height': `${publicPlaylistRowSize}px` }"
             :items="visibleFavoritePlaylists"
             :item-size="publicPlaylistRowSize"
             key-field="id"
@@ -4018,8 +4026,8 @@ function onFileChange(event: Event): void {
               class="mv-virtual"
               :items="mvRows"
               :item-size="mvRowSize"
+              item-resizable
               key-field="key"
-              ignore-item-resize
               :padding-bottom="8"
               @scroll="onMvListScroll"
             >
@@ -4376,6 +4384,7 @@ function onFileChange(event: Event): void {
       <VirtualList
         v-if="playlists.length > 0"
         class="playlist-options"
+        :style="{ '--playlist-row-height': `${playlistRowSize}px` }"
         :items="playlists"
         :item-size="playlistRowSize"
         :height="addPlaylistListHeight"
@@ -5087,7 +5096,7 @@ function onFileChange(event: Event): void {
   display: flex;
   gap: 0.625rem;
   align-items: center;
-  height: 3rem;
+  height: var(--public-playlist-row-height, 3rem);
   padding: 0.375rem 0.5rem;
   cursor: pointer;
   border-radius: 0.5rem;
@@ -5566,7 +5575,7 @@ function onFileChange(event: Event): void {
   align-items: center;
   box-sizing: border-box;
   width: 100%;
-  height: 2rem;
+  height: calc(var(--playlist-row-height, 2.25rem) - 0.25rem);
   margin-bottom: 0.25rem;
   padding: 0 0.5rem;
   font-size: 0.75rem;

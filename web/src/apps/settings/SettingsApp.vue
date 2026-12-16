@@ -217,6 +217,7 @@ const subsonicRest = computed(() => `${subsonicBase.value}/rest`);
 
 const otherSessions = computed(() => sessions.value.filter((item) => !item.current));
 const pagedSessions = computed(() => sessions.value);
+/** 卡片高度受文字行高与“当前设备”徽标影响，实际行高交给 item-resizable 测量 */
 const sessionRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * uiSettings.scale));
 /** 与 VirtualList 的 padding-bottom 保持一致，否则最后一行下方的留白会把内容撑出列表高度 */
 const SESSION_LIST_PADDING = 6;
@@ -1555,6 +1556,7 @@ function showAvatar(url: string | null | undefined): boolean {
               class="session-list"
               :items="pagedSessions"
               :item-size="sessionRowSize"
+              item-resizable
               :height="sessionListHeight"
               key-field="id"
               :padding-bottom="SESSION_LIST_PADDING"

@@ -69,7 +69,7 @@ function onClick(): void {
   gap: 0.375rem;
   align-items: center;
   width: 100%;
-  height: 1.875rem;
+  height: var(--nb-row-height, 1.875rem);
   padding-right: 0.375rem;
   font-family: inherit;
   font-size: 0.8125rem;

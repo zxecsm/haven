@@ -241,8 +241,7 @@ const forwardNextCursor = ref<string | null>(null);
 const forwardLoading = ref(false);
 const forwardLoadingMore = ref(false);
 const forwardListRef = ref<VirtualListInst | null>(null);
-/** 转发行高 2.625rem + 0.25rem 间距，同样按界面缩放换算 */
-/** .forward-row 固定约 2.625rem 高（1.75rem 头像 + 上下 padding + 边框） */
+/** .forward-row 行高约 2.625rem（1.75rem 头像 + 上下 padding + 边框），按缩放取整后通过样式变量同步 */
 const forwardItemSize = computed(() => Math.round(2.625 * BASE_FONT_SIZE * settings.scale));
 const forwardSearchInput = ref<{ focus: () => void }>();
 const FORWARD_PAGE_SIZE = 200;
@@ -3345,6 +3344,7 @@ onBeforeUnmount(() => {
         <NVirtualList
           v-else
           ref="forwardListRef"
+          :style="{ '--forward-row-height': `${forwardItemSize}px` }"
           :items="forwardResults"
           :item-size="forwardItemSize"
           key-field="id"
@@ -3987,6 +3987,7 @@ onBeforeUnmount(() => {
   gap: 0.5rem;
   align-items: center;
   width: 100%;
+  height: var(--forward-row-height, 2.625rem);
   padding: 0.375rem 0.5rem;
   cursor: pointer;
   background: transparent;
