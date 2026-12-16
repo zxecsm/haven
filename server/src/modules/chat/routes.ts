@@ -202,6 +202,23 @@ chatRoutes.post('/groups/:id/members', (req, res) => {
   res.json(groupService.addMembers(req.user!.id, id, userIds));
 });
 
+const GroupNicknameInput = z.object({
+  nickname: z.string().trim().max(32),
+});
+
+chatRoutes.patch('/groups/:id/members/me', (req, res) => {
+  const id = idString.parse(req.params.id);
+  const { nickname } = GroupNicknameInput.parse(req.body ?? {});
+  res.json(groupService.setMemberNickname(req.user!.id, id, req.user!.id, nickname));
+});
+
+chatRoutes.patch('/groups/:id/members/:userId', (req, res) => {
+  const id = idString.parse(req.params.id);
+  const targetId = idString.parse(req.params.userId);
+  const { nickname } = GroupNicknameInput.parse(req.body ?? {});
+  res.json(groupService.setMemberNickname(req.user!.id, id, targetId, nickname));
+});
+
 chatRoutes.delete('/groups/:id/members/:userId', (req, res) => {
   const id = idString.parse(req.params.id);
   const targetId = idString.parse(req.params.userId);

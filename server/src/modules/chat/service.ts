@@ -126,29 +126,169 @@ export function attachmentSpec(
 
 type UserCache = Map<string, UserRow | null>;
 
-function cachedUser(cache: UserCache, id: string | null | undefined): UserRow | null {
+interface ChatDisplayCache {
+  users: UserCache;
+  remarks: Map<string, string>;
+  groupNicknames: Map<string, string>;
+  sharedGroupNicknames: Map<string, string>;
+}
+
+function createDisplayCache(): ChatDisplayCache {
+  return {
+    users: new Map(),
+    remarks: new Map(),
+    groupNicknames: new Map(),
+    sharedGroupNicknames: new Map(),
+  };
+}
+
+export interface DisplayNameParts {
+  remark?: string | null;
+  groupNickname?: string | null;
+  displayName?: string | null;
+  username?: string | null;
+}
+
+/** 聊天展示名优先级：好友备注 > 群昵称 > 用户昵称 > 用户名 */
+export function pickDisplayName(parts: DisplayNameParts): string {
+  for (const value of [parts.remark, parts.groupNickname, parts.displayName, parts.username]) {
+    const text = (value ?? '').trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+function cachedUser(cache: ChatDisplayCache, id: string | null | undefined): UserRow | null {
   if (!id) return null;
-  if (cache.has(id)) return cache.get(id) ?? null;
+  if (cache.users.has(id)) return cache.users.get(id) ?? null;
   const user = userRepo.findById(id);
-  cache.set(id, user);
+  cache.users.set(id, user);
   return user;
 }
 
-function toPublicMessage(row: ChatMessageRow, viewerId: string, cache: UserCache) {
+function cachedRemark(cache: ChatDisplayCache, viewerId: string, targetId: string): string {
+  if (!viewerId || !targetId || viewerId === targetId) return '';
+  const key = `${viewerId}:${targetId}`;
+  if (cache.remarks.has(key)) return cache.remarks.get(key) ?? '';
+  const remark = friendRepo.getRemark(viewerId, targetId);
+  cache.remarks.set(key, remark);
+  return remark;
+}
+
+function cachedGroupNickname(
+  cache: ChatDisplayCache,
+  conversationId: string,
+  userId: string,
+): string {
+  if (!conversationId || !userId) return '';
+  const key = `${conversationId}:${userId}`;
+  if (cache.groupNicknames.has(key)) return cache.groupNicknames.get(key) ?? '';
+  const nickname = chatRepo.findMemberNickname(conversationId, userId);
+  cache.groupNicknames.set(key, nickname);
+  return nickname;
+}
+
+function cachedSharedGroupNickname(
+  cache: ChatDisplayCache,
+  viewerId: string,
+  targetId: string,
+): string {
+  if (!viewerId || !targetId || viewerId === targetId) return '';
+  const key = `${viewerId}:${targetId}`;
+  if (cache.sharedGroupNicknames.has(key)) {
+    return cache.sharedGroupNicknames.get(key) ?? '';
+  }
+  const nickname = chatRepo.sharedGroupNickname(viewerId, targetId);
+  cache.sharedGroupNicknames.set(key, nickname);
+  return nickname;
+}
+
+function displayNameForUser(
+  cache: ChatDisplayCache,
+  viewerId: string,
+  targetId: string | null | undefined,
+  conversation?: Pick<ChatConversationRow, 'id' | 'type'>,
+  fallback = '系统',
+): string {
+  if (!targetId) return fallback;
+  const user = cachedUser(cache, targetId);
+  const remark = cachedRemark(cache, viewerId, targetId);
+  let groupNickname = '';
+  if (conversation?.type === 'group') {
+    groupNickname = cachedGroupNickname(cache, conversation.id, targetId);
+  } else if (conversation?.type === 'direct' && targetId !== viewerId) {
+    groupNickname = cachedSharedGroupNickname(cache, viewerId, targetId);
+  }
+  return (
+    pickDisplayName({
+      remark,
+      groupNickname,
+      displayName: user?.display_name,
+      username: user?.username,
+    }) || fallback
+  );
+}
+
+/** 供群聊模块复用：按当前查看者解析某个成员在本群里的展示名 */
+export function resolveChatDisplayName(input: {
+  viewerId: string;
+  targetId: string;
+  conversationId?: string;
+  conversationType?: 'direct' | 'group';
+  groupNickname?: string;
+}): string {
+  const cache = createDisplayCache();
+  const user = cachedUser(cache, input.targetId);
+  const remark = cachedRemark(cache, input.viewerId, input.targetId);
+  const groupNickname =
+    input.groupNickname ??
+    (input.conversationId && input.conversationType === 'group'
+      ? cachedGroupNickname(cache, input.conversationId, input.targetId)
+      : input.conversationType === 'direct'
+        ? cachedSharedGroupNickname(cache, input.viewerId, input.targetId)
+        : '');
+  return (
+    pickDisplayName({
+      remark,
+      groupNickname,
+      displayName: user?.display_name,
+      username: user?.username,
+    }) || '某位成员'
+  );
+}
+
+function toPublicMessage(
+  row: ChatMessageRow,
+  viewerId: string,
+  cache: ChatDisplayCache,
+  conversation?: Pick<ChatConversationRow, 'id' | 'type'>,
+) {
   const hasFile = row.type === 'image' || row.type === 'file' || row.type === 'voice';
   const blob = hasFile ? libraryBlobRepo.findByHash(row.content) : null;
   const fileUrl = hasFile ? `/api/chat/file/${row.content}` : '';
   const size = blob?.size ?? 0;
   const sender = cachedUser(cache, row.from_id);
+  const isSystem = row.type === 'system';
+  const senderName = row.from_id
+    ? displayNameForUser(cache, viewerId, row.from_id, conversation)
+    : '系统';
+  // 撤回消息保留原行并原地改成系统提示；存储内容使用基础昵称兜底，
+  // 展示时再按当前查看者的备注 / 群昵称动态解析。
+  const content =
+    isSystem && row.from_id
+      ? `${senderName} 撤回了一条消息`
+      : hasFile
+        ? ''
+        : row.content;
 
   return {
     id: row.id,
     conversationId: row.conversation_id,
-    fromId: row.from_id ?? '',
-    fromName: sender ? sender.display_name || sender.username : '系统',
-    fromAvatar: sender ? avatarUrl(sender) : '',
+    fromId: isSystem ? '' : (row.from_id ?? ''),
+    fromName: isSystem ? '系统' : sender ? senderName : '系统',
+    fromAvatar: isSystem || !sender ? '' : avatarUrl(sender),
     type: row.type,
-    content: hasFile ? '' : row.content,
+    content,
     fileUrl,
     // 大图先走缩略图，小图直接原图，点开再加载原图
     thumbUrl:
@@ -161,7 +301,7 @@ function toPublicMessage(row: ChatMessageRow, viewerId: string, cache: UserCache
     name: row.meta,
     duration: row.duration,
     createdAt: row.created_at,
-    mine: row.from_id === viewerId,
+    mine: !isSystem && row.from_id === viewerId,
   };
 }
 
@@ -170,17 +310,23 @@ function toPublicConversation(
   viewerId: string,
   online: Set<string>,
   draft: string,
-  cache: UserCache,
+  cache: ChatDisplayCache,
 ) {
   const direct = row.conversation_type === 'direct';
   const peerId = row.peer_id ?? '';
   const self = direct && peerId === viewerId;
   const nickname = row.peer_display_name || row.peer_username || '';
+  const groupNickname = row.peer_group_nickname ?? '';
   const remark = row.remark;
   const displayName = self
     ? '文件传输助手'
     : direct
-      ? remark || nickname
+      ? pickDisplayName({
+          remark,
+          groupNickname,
+          displayName: row.peer_display_name,
+          username: row.peer_username,
+        })
       : row.conversation_name;
 
   let lastMessage = null;
@@ -199,7 +345,7 @@ function toPublicConversation(
     const sender: UserRow | null = row.m_from_id
       ? cachedUser(cache, row.m_from_id) ?? {
           id: row.m_from_id,
-          username: row.m_from_name ?? '',
+          username: row.m_from_username ?? row.m_from_name ?? '',
           display_name: row.m_from_name ?? '',
           password_hash: '',
           role: 'member',
@@ -230,14 +376,30 @@ function toPublicConversation(
     const blob = hasFile ? libraryBlobRepo.findByHash(message.content) : null;
     const fileUrl = hasFile ? `/api/chat/file/${message.content}` : '';
     const size = blob?.size ?? 0;
+    const isSystem = message.type === 'system';
+    const lastSenderName = pickDisplayName({
+      remark: row.m_from_remark ?? '',
+      groupNickname:
+        direct && row.m_from_id === peerId
+          ? groupNickname
+          : (row.m_from_nickname ?? ''),
+      displayName: sender?.display_name || row.m_from_name || '',
+      username: sender?.username || row.m_from_username || '',
+    });
+    const content =
+      isSystem && message.from_id
+        ? `${lastSenderName || '某位成员'} 撤回了一条消息`
+        : hasFile
+          ? ''
+          : message.content;
     lastMessage = {
       id: message.id,
       conversationId: row.conversation_id,
-      fromId: row.m_from_id ?? '',
-      fromName: sender ? sender.display_name || sender.username : '系统',
-      fromAvatar: sender ? avatarUrl(sender) : '',
+      fromId: isSystem ? '' : (row.m_from_id ?? ''),
+      fromName: isSystem ? '系统' : lastSenderName || '系统',
+      fromAvatar: isSystem || !sender ? '' : avatarUrl(sender),
       type: message.type,
-      content: hasFile ? '' : message.content,
+      content,
       fileUrl,
       thumbUrl:
         message.type === 'image' && fileUrl
@@ -249,15 +411,27 @@ function toPublicConversation(
       name: message.meta,
       duration: message.duration,
       createdAt: message.created_at,
-      mine: message.from_id === viewerId,
+      mine: !isSystem && message.from_id === viewerId,
     };
   } else if (row.last_message_kind) {
     const fromUser = cachedUser(cache, row.last_message_from);
+    const fromName = row.last_message_from
+      ? displayNameForUser(
+          cache,
+          viewerId,
+          row.last_message_from,
+          {
+            id: row.conversation_id,
+            type: row.conversation_type,
+          },
+          '',
+        )
+      : '';
     lastMessage = {
       id: `thread:${row.last_message_kind}`,
       conversationId: row.conversation_id,
       fromId: row.last_message_from,
-      fromName: fromUser ? fromUser.display_name || fromUser.username : '',
+      fromName: fromUser ? fromName : '',
       fromAvatar: fromUser ? avatarUrl(fromUser) : '',
       type: 'text' as const,
       content: row.last_message_preview,
@@ -283,6 +457,7 @@ function toPublicConversation(
     name: displayName,
     displayName,
     nickname: self ? '文件传输助手' : nickname,
+    groupNickname: self ? '' : groupNickname,
     remark,
     username: row.peer_username ?? '',
     avatar,
@@ -440,9 +615,9 @@ function notifyMessage(params: {
   kind?: string;
 }): void {
   const { conversation, sender, preview } = params;
-  const senderName = sender.display_name || sender.username;
   const members = chatRepo.listMembers(conversation.id);
   const silentFor = params.silentFor ?? new Set<string>();
+  const cache = createDisplayCache();
 
   for (const member of members) {
     if (member.user_id === sender.id) continue;
@@ -451,9 +626,14 @@ function notifyMessage(params: {
       member.muted === 1 ||
       silentFor.has(member.user_id) ||
       (direct && friendRepo.isMuted(member.user_id, sender.id));
-    const title = direct
-      ? friendRepo.getRemark(member.user_id, sender.id) || senderName
-      : conversation.name || '群聊';
+    const senderName = displayNameForUser(
+      cache,
+      member.user_id,
+      sender.id,
+      conversation,
+      sender.display_name || sender.username,
+    );
+    const title = direct ? senderName : conversation.name || '群聊';
     const body = direct ? preview : `${senderName}：${preview}`;
 
     notificationService.push({
@@ -479,13 +659,15 @@ function notifyMessage(params: {
 function publishMessageToConversation(
   conversationId: string,
   row: ChatMessageRow,
-  senderCache: UserCache,
+  cache: ChatDisplayCache,
+  conversation?: ChatConversationRow,
 ): void {
+  const ctx = conversation ?? chatRepo.findConversation(conversationId) ?? undefined;
   const memberIds = chatRepo.listActiveMemberIds(conversationId);
   for (const memberId of memberIds) {
     publishToUser(memberId, 'chat', {
       conversationId,
-      message: toPublicMessage(row, memberId, senderCache),
+      message: toPublicMessage(row, memberId, cache, ctx),
     });
   }
 }
@@ -522,7 +704,7 @@ export const chatService = {
     const self = keyword ? null : userRepo.findById(userId);
     const includeSelf = self !== null;
     const total = chatRepo.countThreads(userId, keyword) + (includeSelf ? 1 : 0);
-    const cache: UserCache = new Map();
+    const cache = createDisplayCache();
 
     const selfConversation = () => {
       if (!self) return null;
@@ -627,7 +809,7 @@ export const chatService = {
       userId,
       online,
       chatRepo.getDraft(userId, conversationId)?.content ?? '',
-      new Map(),
+      createDisplayCache(),
     );
   },
 
@@ -636,9 +818,9 @@ export const chatService = {
   },
 
   messages(userId: string, conversationId: string, query: ChatMessageQuery) {
-    requireConversationMember(userId, conversationId);
+    const { conversation } = requireConversationMember(userId, conversationId);
     const watermark = watermarkFor(userId, conversationId);
-    const cache: UserCache = new Map();
+    const cache = createDisplayCache();
 
     // 向下翻页：after 之后最早的一批，本身就是正序
     if (query.after != null) {
@@ -650,26 +832,31 @@ export const chatService = {
           query.afterId ?? '',
           query.limit,
         )
-        .map((row) => toPublicMessage(row, userId, cache));
+        .map((row) => toPublicMessage(row, userId, cache, conversation));
     }
 
     return chatRepo
       .listMessages(conversationId, watermark, query)
       .reverse()
-      .map((row) => toPublicMessage(row, userId, cache));
+      .map((row) => toPublicMessage(row, userId, cache, conversation));
   },
 
-  /** 撤回自己发的消息；别人的消息会被跳过，返回撤回结果 */
+  /** 撤回自己发的消息：原地改成加入群聊样式的系统提示；别人的消息会被跳过 */
   recall(userId: string, conversationId: string, ids: string[]) {
-    requireConversationMember(userId, conversationId);
+    const { conversation } = requireConversationMember(userId, conversationId);
 
     const rows = [...new Set(ids)]
       .map((id) => chatRepo.findMessage(id))
       .filter((row): row is ChatMessageRow => row !== null)
-      .filter((row) => row.conversation_id === conversationId && row.from_id === userId);
+      .filter(
+        (row) =>
+          row.conversation_id === conversationId &&
+          row.from_id === userId &&
+          row.type !== 'system',
+      );
 
     if (rows.length === 0) {
-      return { recalled: [] as string[], skipped: new Set(ids).size };
+      return { recalled: [] as string[], skipped: new Set(ids).size, messages: [] };
     }
 
     const attachments = rows
@@ -678,23 +865,46 @@ export const chatService = {
     const now = nowMs();
     const recalled = rows.map((row) => row.id);
     const memberIds = chatRepo.listActiveMemberIds(conversationId);
+    const sender = cachedUser(createDisplayCache(), userId);
+    const baseName =
+      conversation.type === 'group'
+        ? pickDisplayName({
+            groupNickname: chatRepo.findMemberNickname(conversationId, userId),
+            displayName: sender?.display_name,
+            username: sender?.username,
+          }) || '某位成员'
+        : sender?.display_name || sender?.username || '某位成员';
+    const notice = `${baseName} 撤回了一条消息`;
 
-    transaction(() => {
-      for (const row of rows) chatRepo.deleteMessage(row.id);
+    const updatedRows = transaction(() => {
+      for (const row of rows) chatRepo.recallMessage(row.id, notice);
       for (const memberId of memberIds) {
         chatRepo.recomputeThread(memberId, conversationId, now);
       }
+      return rows
+        .map((row) => chatRepo.findMessage(row.id))
+        .filter((row): row is ChatMessageRow => row !== null);
     });
 
-    publishConversationEvent(conversationId, {
-      kind: 'messages-recalled',
-      conversationId,
-      ids: recalled,
-    });
+    const cache = createDisplayCache();
+    for (const memberId of memberIds) {
+      publishToUser(memberId, 'chat', {
+        kind: 'messages-recalled',
+        conversationId,
+        ids: recalled,
+        messages: updatedRows.map((row) =>
+          toPublicMessage(row, memberId, cache, conversation),
+        ),
+      });
+    }
 
     void dropUnusedAttachments(attachments);
 
-    return { recalled, skipped: new Set(ids).size - recalled.length };
+    return {
+      recalled,
+      skipped: new Set(ids).size - recalled.length,
+      messages: updatedRows.map((row) => toPublicMessage(row, userId, cache, conversation)),
+    };
   },
 
   /** 清空当前用户自己的聊天视图：只移动游标水位，消息保留 */
@@ -789,7 +999,7 @@ export const chatService = {
       return list;
     });
 
-    const cache: UserCache = new Map();
+    const cache = createDisplayCache();
     const sender = userRepo.findById(userId);
     const first = sourceRows[0] as ChatMessageRow;
     if (sender) {
@@ -801,12 +1011,12 @@ export const chatService = {
     }
 
     for (const row of created) {
-      publishMessageToConversation(toConversationId, row, cache);
+      publishMessageToConversation(toConversationId, row, cache, target);
     }
 
     return {
       forwarded: created.length,
-      messages: created.map((row) => toPublicMessage(row, userId, cache)),
+      messages: created.map((row) => toPublicMessage(row, userId, cache, target)),
     };
   },
 
@@ -818,7 +1028,12 @@ export const chatService = {
           existing.from_id === userId &&
           existing.conversation_id === input.conversationId
         ) {
-          return toPublicMessage(existing, userId, new Map());
+          return toPublicMessage(
+            existing,
+            userId,
+            createDisplayCache(),
+            chatRepo.findConversation(existing.conversation_id) ?? undefined,
+          );
         }
         throw AppError.conflict('消息 ID 冲突');
       }
@@ -887,7 +1102,7 @@ export const chatService = {
       return inserted;
     });
 
-    const cache: UserCache = new Map();
+    const cache = createDisplayCache();
     const sender = userRepo.findById(userId);
     if (sender) {
       notifyMessage({
@@ -898,9 +1113,9 @@ export const chatService = {
       });
     }
 
-    publishMessageToConversation(input.conversationId, row, cache);
+    publishMessageToConversation(input.conversationId, row, cache, conversation);
 
-    return toPublicMessage(row, userId, cache);
+    return toPublicMessage(row, userId, cache, conversation);
   },
 
   /** 插入群系统消息（入群 / 退群 / 改名等） */
@@ -933,7 +1148,7 @@ export const chatService = {
       chatRepo.updateConversation(conversationId, { now });
       return inserted;
     });
-    publishMessageToConversation(conversationId, row, new Map());
+    publishMessageToConversation(conversationId, row, createDisplayCache(), conversation);
   },
 
   /**
@@ -980,7 +1195,12 @@ export const chatService = {
     if (!row || row.type === 'text' || row.type === 'system') return null;
     if (row.from_id !== userId) return null;
 
-    const message = toPublicMessage(row, userId, new Map());
+    const message = toPublicMessage(
+      row,
+      userId,
+      createDisplayCache(),
+      chatRepo.findConversation(row.conversation_id) ?? undefined,
+    );
     const blob = libraryBlobRepo.findByHash(row.content);
     return {
       key: row.content,

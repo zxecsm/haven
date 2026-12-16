@@ -246,4 +246,67 @@ describe('文件库', () => {
     expect(existsSync(emptyDir)).toBe(false);
     expect(result.removedDirs).toBeGreaterThanOrEqual(1);
   });
+
+  it('清理文件库会回收孤立会话里无法访问的聊天附件和群头像', async () => {
+    const { libraryService, blobPath, sweepLibrary } =
+      await import('../src/modules/library/service.js');
+    const { db } = await import('../src/db/client.js');
+    const { ulid } = await import('../src/utils/id.js');
+
+    const admin = db.prepare("SELECT id FROM user WHERE username = 'admin'").get() as {
+      id: string;
+    };
+    const old = Date.now() - 20 * 60 * 1000;
+    const attachment = await libraryService.storeBuffer(
+      Buffer.from('ghost-chat-attachment'),
+      'application/octet-stream',
+    );
+    const avatar = await libraryService.storeBuffer(
+      Buffer.from('ghost-group-avatar'),
+      'image/png',
+    );
+    db.prepare('UPDATE library_blob SET created_at = ? WHERE hash IN (?, ?)').run(
+      old,
+      attachment.hash,
+      avatar.hash,
+    );
+
+    // 没有任何活跃成员的会话（例如账号被删除后遗留的数据）
+    const conversationId = ulid();
+    db.prepare(
+      `INSERT INTO chat_conversation
+         (id, type, name, avatar, announcement, owner_id, direct_key, member_count, created_at, updated_at)
+       VALUES (?, 'group', '幽灵群', ?, '', NULL, '', 0, ?, ?)`,
+    ).run(conversationId, avatar.hash, old, old);
+    db.prepare(
+      `INSERT INTO chat_message
+         (id, conversation_id, from_id, type, content, meta, duration, created_at)
+       VALUES (?, ?, NULL, 'file', ?, 'ghost.txt', 0, ?)`,
+    ).run(ulid(), conversationId, attachment.hash, old);
+    db.prepare(
+      `INSERT INTO library_ref (owner_type, owner_id, user_id, blob_hash, created_at)
+       VALUES ('chat', ?, ?, ?, ?)`,
+    ).run(attachment.hash, admin.id, attachment.hash, old);
+    db.prepare(
+      `INSERT INTO library_ref (owner_type, owner_id, user_id, blob_hash, created_at)
+       VALUES ('chat', ?, ?, ?, ?)`,
+    ).run(avatar.hash, admin.id, avatar.hash, old);
+
+    const result = await sweepLibrary({
+      signal: new AbortController().signal,
+      set: () => undefined,
+      add: () => undefined,
+    } as unknown as Parameters<typeof sweepLibrary>[0]);
+
+    expect(result.removedChatRefs).toBeGreaterThanOrEqual(2);
+    expect(result.removedBlobs).toBeGreaterThanOrEqual(2);
+    expect(existsSync(blobPath(attachment.hash))).toBe(false);
+    expect(existsSync(blobPath(avatar.hash))).toBe(false);
+    expect(
+      db.prepare('SELECT 1 FROM library_blob WHERE hash IN (?, ?)').get(
+        attachment.hash,
+        avatar.hash,
+      ),
+    ).toBeUndefined();
+  });
 });

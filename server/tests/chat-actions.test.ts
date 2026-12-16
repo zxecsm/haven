@@ -170,9 +170,26 @@ describe('撤回与清空', () => {
       .get(`/api/chat/conversations/${aliceConvId}/messages`)
       .query({ limit: 200 })
       .expect(200);
-    const ids = (list.body.items as Array<{ id: string }>).map((item) => item.id);
-    expect(ids).not.toContain(mine.body.id);
+    const items = list.body.items as Array<{
+      id: string;
+      type: string;
+      content: string;
+      fromId: string;
+      mine: boolean;
+      createdAt: number;
+    }>;
+    const ids = items.map((item) => item.id);
+    // 撤回不再删除消息：保留原 ID / 位置，原地变成系统提示
+    expect(ids).toContain(mine.body.id);
     expect(ids).toContain(theirs.body.id);
+    const recalledItem = items.find((item) => item.id === mine.body.id);
+    expect(recalledItem).toMatchObject({
+      type: 'system',
+      content: '爱丽丝 撤回了一条消息',
+      fromId: '',
+      mine: false,
+      createdAt: mine.body.createdAt as number,
+    });
   });
 
   it('一次最多处理 200 条', async () => {
@@ -198,9 +215,15 @@ describe('撤回与清空', () => {
     const fromAlice = await aliceAgent
       .get(`/api/chat/conversations/${aliceConvId}/messages`)
       .expect(200);
-    expect(fromAlice.body.items).toHaveLength(4);
+    expect(fromAlice.body.items).toHaveLength(5);
     expect(
       fromAlice.body.items.some((item: { content: string }) => item.content === 'admin 的消息'),
+    ).toBe(true);
+    expect(
+      fromAlice.body.items.some(
+        (item: { type: string; content: string }) =>
+          item.type === 'system' && item.content === '爱丽丝 撤回了一条消息',
+      ),
     ).toBe(true);
 
     await aliceAgent

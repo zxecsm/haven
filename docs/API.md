@@ -633,11 +633,12 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 会话列表：`page`、`pageSize`（最大 200）、`limit`、`cursor`、`q`；返回 `items / total / page / pageSize / nextCursor`
 - 消息列表：`before?`、`beforeId?`、`after?`、`afterId?`、`limit`（最大 200，默认 50）、`q?`、`from?`、`to?`；按 `(created_at, id)` 游标翻页，已清空的历史不会返回
 - 发送：`{ type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
-- 撤回：`{ ids }`（最多 200 条）
+- 撤回：`{ ids }`（最多 200 条）；只能撤回自己的消息，别人的消息跳过并计入 `skipped`。撤回不删除消息行，而是保留原 ID、位置和时间，原地改成 `type: "system"` 的系统提示（内容为 `发送者展示名 撤回了一条消息`），同时清理附件字段和附件引用；响应返回 `{ recalled, skipped, messages }`，实时事件 `messages-recalled` 会带上按查看者解析后的 `messages` 列表
 - 转发：`{ toConversationId, ids }`（最多 200 条）
 - 批量已读：`{ conversationIds }`（最多 200 个）
 - 草稿：`{ content }`
-- 清空：只设置当前用户的清空水位并重置其未读、删除草稿，消息数据不删除，其他成员视图不受影响
+- 清空：只设置当前用户的清空水位并重置其未读、删除草稿，消息数据不删除，其他成员视图不受影响，也不会向对方或群成员推送事件
+- 展示名优先级：好友备注 > 群昵称 > 用户昵称（`displayName`）> 用户名；单聊会话名、群消息发送者 / 会话预览 / 通知、系统消息和搜索都按当前查看者应用该优先级
 - 抖一抖：单聊有效，群聊返回 400
 - 非会话成员访问会话返回 404
 
@@ -651,6 +652,8 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | PATCH  | `/groups/:id`                           | 修改群资料（群主）   |
 | GET    | `/groups/:id/members`                   | 群成员列表           |
 | POST   | `/groups/:id/members`                   | 邀请成员             |
+| PATCH  | `/groups/:id/members/me`                | 修改自己的群昵称     |
+| PATCH  | `/groups/:id/members/:userId`           | 修改成员群昵称       |
 | DELETE | `/groups/:id/members/:userId`           | 移除成员（群主）     |
 | POST   | `/groups/:id/leave`                     | 退出群聊             |
 | POST   | `/groups/:id/transfer`                  | 转让群主             |
@@ -663,10 +666,11 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 创建：`{ name, memberIds?, avatar? }`；创建者为群主
 - 修改：`{ name?, announcement?, avatar? }`（仅群主可改名称 / 公告 / 头像）
 - 邀请：`{ userIds }`（最多 200）；任意在群成员都可邀请，不要求是好友，新成员可看全部历史消息；群成员上限 200
+- 群昵称：`{ nickname }`（去除首尾空白后最多 32 个字符，留空清除）；活跃成员可改自己的群昵称，群主 / 管理员可改其他成员的群昵称；成员对象含原始 `nickname` 和按查看者解析后的 `displayName`，修改后推 `group-members-changed` 事件
 - 转让：`{ userId }`；群主退出前必须先转让或解散
-- 详情：`{ conversation, members, maxMembers }`；成员含 `role: "owner" | "admin" | "member"`
+- 详情：`{ conversation, members, maxMembers }`；成员含 `role: "owner" | "admin" | "member"`、`nickname`、`displayName`
 - 免打扰：`{ muted }`（仅影响自己）
-- 系统消息：邀请、移除、退群、改名、转让会写入 `type: "system"` 消息
+- 系统消息：邀请、移除、退群、改名、转让会写入 `type: "system"` 消息（成员名使用群昵称优先）
 - 选人列表：`/groups/users`（建群，排除自己）和 `/groups/:id/candidates`（邀请，排除自己和当前成员）都支持 `q?`、`page`、`limit`、`cursor`，返回 `items / total / page / pageSize / nextCursor`，与「添加朋友」搜索同款游标分页
 
 ### 11.3 好友
@@ -1405,6 +1409,8 @@ GET /api/public/...?key=<token>
   name: string;
   displayName: string;
   nickname: string;
+  /** 单聊对方在共同群里最近使用过的群昵称；没有则为空 */
+  groupNickname: string;
   remark: string;
   username: string;
   avatar: string;
@@ -1424,8 +1430,9 @@ GET /api/public/...?key=<token>
 }
 ```
 
-- 系统消息的 `fromId` 为 `''`、`fromName` 为 `系统`、`mine` 为 `false`
+- 系统消息的 `fromId` 为 `''`、`fromName` 为 `系统`、`mine` 为 `false`；撤回后的消息也遵循该系统消息结构，`content` 按当前查看者的展示名优先级解析为 `xxx 撤回了一条消息`
 - 单聊中 `peerId` 为对方用户 ID；群聊中 `peerId` 为空字符串或 `null`，`name` 为群名
+- 群成员 `ChatMember` 额外包含 `nickname`（原始群昵称）和按查看者解析后的 `displayName`
 
 ### AppNotification
 

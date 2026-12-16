@@ -52,6 +52,15 @@ export interface ChatMessageQuery {
 export interface ChatRecallResult {
   recalled: string[];
   skipped: number;
+  /** 原地替换后的消息对象（撤回后变为系统提示） */
+  messages?: ChatMessage[];
+}
+
+export interface GroupNicknameResult {
+  conversationId: string;
+  userId: string;
+  nickname: string;
+  displayName: string;
 }
 
 export interface ChatConversationPage {
@@ -229,6 +238,20 @@ export const chatApi = {
     userId: string,
   ): Promise<{ removed: boolean; conversation: ChatConversation }> {
     return del(`/chat/groups/${conversationId}/members/${userId}`);
+  },
+
+  setMyGroupNickname(conversationId: string, nickname: string): Promise<GroupNicknameResult> {
+    return patch<GroupNicknameResult>(`/chat/groups/${conversationId}/members/me`, { nickname });
+  },
+
+  setGroupMemberNickname(
+    conversationId: string,
+    userId: string,
+    nickname: string,
+  ): Promise<GroupNicknameResult> {
+    return patch<GroupNicknameResult>(`/chat/groups/${conversationId}/members/${userId}`, {
+      nickname,
+    });
   },
 
   leaveGroup(conversationId: string): Promise<{ left: boolean }> {

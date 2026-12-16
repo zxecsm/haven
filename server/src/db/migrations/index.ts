@@ -2,7 +2,7 @@
  * 初始数据库结构。
  *
  * 全新项目，没有需要兼容的历史部署：所有表、索引、触发器和 FTS 结构都在 v1 一次建好，
- * 不含任何数据回填。以后改结构时追加新的 migration，不要修改已发布的版本。
+ * 不含任何数据回填。当前 v1 已合并原 V1~V8 的结构变更。
  */
 export interface Migration {
   version: number;
@@ -170,6 +170,7 @@ CREATE TABLE chat_member (
   role            TEXT    NOT NULL DEFAULT 'member'
                    CHECK (role IN ('owner', 'admin', 'member')),
   muted           INTEGER NOT NULL DEFAULT 0,
+  nickname        TEXT    NOT NULL DEFAULT '',  -- 群昵称，为空表示使用用户昵称 / 用户名
   joined_at       INTEGER NOT NULL,
   left_at         INTEGER,
   last_read_at    INTEGER,
@@ -308,16 +309,6 @@ CREATE TABLE library_blob (
   created_at INTEGER NOT NULL
 ) STRICT;
 
-CREATE TABLE library_item (
-  id         TEXT    PRIMARY KEY,
-  user_id    TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
-  blob_hash  TEXT    NOT NULL REFERENCES library_blob (hash) ON DELETE RESTRICT,
-  name       TEXT    NOT NULL,
-  mime       TEXT    NOT NULL DEFAULT '',
-  size       INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
-) STRICT;
-
 CREATE TABLE library_ref (
   owner_type TEXT    NOT NULL,
   owner_id   TEXT    NOT NULL,
@@ -410,6 +401,8 @@ CREATE TABLE music_track (
   duration    REAL    NOT NULL DEFAULT 0,
   path        TEXT    NOT NULL,
   cover       TEXT    NOT NULL DEFAULT '',
+  video_path  TEXT    NOT NULL DEFAULT '',   -- 可选 MV，文件放在文件库，只保存 blob 哈希和大小
+  video_size  INTEGER NOT NULL DEFAULT 0,
   lyrics      TEXT    NOT NULL DEFAULT '',
   visibility  TEXT    NOT NULL DEFAULT 'private'
               CHECK (visibility IN ('public', 'private')),
@@ -467,6 +460,14 @@ CREATE TABLE music_playback (
   device_id   TEXT    NOT NULL DEFAULT '',
   device_name TEXT    NOT NULL DEFAULT '',
   updated_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE music_subsonic_account (
+  user_id      TEXT    PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+  password_enc TEXT    NOT NULL,
+  enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE wallpaper (
@@ -582,6 +583,8 @@ CREATE TABLE search_history (
   query       TEXT    NOT NULL,
   engine_id   TEXT    REFERENCES search_engine (id) ON DELETE SET NULL,
   engine_name TEXT    NOT NULL DEFAULT '',
+  kind        TEXT    NOT NULL DEFAULT 'search'
+              CHECK (kind IN ('search', 'url')),
   searched_at INTEGER NOT NULL,
   UNIQUE (user_id, query)
 ) STRICT;
@@ -727,9 +730,6 @@ CREATE INDEX idx_file_revision_path
 CREATE INDEX idx_library_blob_quick
   ON library_blob (quick_hash, size);
 
-CREATE INDEX idx_library_item_user
-  ON library_item (user_id, created_at DESC);
-
 CREATE INDEX idx_library_ref_blob
   ON library_ref (blob_hash);
 
@@ -768,6 +768,16 @@ CREATE INDEX idx_music_track_artist_sort
 
 CREATE INDEX idx_music_track_album_sort
   ON music_track (album_sort, title_sort, id);
+
+CREATE INDEX idx_music_track_subsonic_album
+  ON music_track (artist, album);
+
+CREATE INDEX idx_music_track_subsonic_artist
+  ON music_track (artist);
+
+CREATE INDEX idx_music_track_video
+  ON music_track (created_at DESC, id DESC)
+  WHERE video_path <> '';
 
 CREATE INDEX idx_music_playlist_owner
   ON music_playlist (user_id, created_at);
@@ -859,71 +869,6 @@ WHEN OLD.is_superadmin = 1 AND NEW.status != 'active'
 BEGIN
   SELECT RAISE(ABORT, 'superadmin cannot be disabled');
 END;
-`,
-  },
-  {
-    version: 2,
-    name: 'drop-library-item',
-    sql: `
--- 文件库只作为内容寻址存储（library_blob + library_ref），
--- 用户可见的“文件库条目”（library_item）从未启用，直接删除。
-DROP TABLE IF EXISTS library_item;
-
-DELETE FROM library_ref WHERE owner_type = 'library';
-`,
-  },
-  {
-    version: 3,
-    name: 'subsonic-account',
-    sql: `
--- Subsonic 客户端不能使用 Argon2 登录密码做 token 认证（t=md5(password+salt)），
--- 因此每个用户单独保存一份可解密的 Subsonic 密码，用 secretKeys 加密。
-CREATE TABLE music_subsonic_account (
-  user_id      TEXT    PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
-  password_enc TEXT    NOT NULL,
-  enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  created_at   INTEGER NOT NULL,
-  updated_at   INTEGER NOT NULL
-) STRICT;
-`,
-  },
-  {
-    version: 4,
-    name: 'subsonic-indexes',
-    sql: `
--- Subsonic 的艺人/专辑是按文本聚合出来的，补两个覆盖分组条件的索引。
-CREATE INDEX idx_music_track_subsonic_album ON music_track (artist, album);
-CREATE INDEX idx_music_track_subsonic_artist ON music_track (artist);
-`,
-  },
-  {
-    version: 5,
-    name: 'music-video',
-    sql: `
--- 歌曲可选 MV：文件仍然放在文件库，这里只保存 blob 哈希和大小。
-ALTER TABLE music_track ADD COLUMN video_path TEXT NOT NULL DEFAULT '';
-ALTER TABLE music_track ADD COLUMN video_size INTEGER NOT NULL DEFAULT 0;
-`,
-  },
-  {
-    version: 6,
-    name: 'music-video-index',
-    sql: `
--- MV 列表是 music_track 里 video_path 非空的子集，按创建时间倒序分页。
--- 部分索引只占 MV 那部分行，普通列表完全不受影响。
-CREATE INDEX idx_music_track_video
-  ON music_track (created_at DESC, id DESC)
-  WHERE video_path <> '';
-`,
-  },
-  {
-    version: 7,
-    name: 'search-history-kind',
-    sql: `
--- 搜索框同时充当地址栏：历史记录要区分「搜索引擎搜索」和「直接打开网址」。
-ALTER TABLE search_history
-  ADD COLUMN kind TEXT NOT NULL DEFAULT 'search'
-  CHECK (kind IN ('search', 'url'));
 `,
   },
 ];

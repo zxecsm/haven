@@ -22,7 +22,14 @@ interface ContactItem {
   self: boolean;
   unread: number;
   muted: boolean;
-  lastMessage: { id: string; content: string; createdAt: number } | null;
+  lastMessage: {
+    id: string;
+    content: string;
+    createdAt: number;
+    type?: string;
+    fromId?: string;
+    mine?: boolean;
+  } | null;
 }
 
 async function findConversation(
@@ -206,7 +213,7 @@ describe('会话列表与分页', () => {
     expect(refreshed?.unread).toBe(0);
   });
 
-  it('撤回最后一条消息后回退到最后一条剩余消息', async () => {
+  it('撤回最后一条消息原地变成系统提示并保持位置', async () => {
     const conv = await findConversation(adminAgent, peerId);
     expect(conv).toBeTruthy();
     const convId = conv!.id;
@@ -233,9 +240,19 @@ describe('会话列表与分页', () => {
     const afterItems = res.body.items as ContactItem[];
     const afterIndex = afterItems.findIndex((item) => item.id === convId);
     const contact = afterItems[afterIndex];
-    expect(contact?.lastMessage?.content).toBe('第一条');
-    expect(contact?.lastMessage?.createdAt).toBe(first.body.createdAt as number);
+    expect(contact?.lastMessage?.id).toBe(second.body.id as string);
+    expect(contact?.lastMessage?.type).toBe('system');
+    expect(contact?.lastMessage?.content).toMatch(/撤回了一条消息$/);
+    expect(contact?.lastMessage?.content).not.toBe('消息已撤回');
+    expect(contact?.lastMessage?.createdAt).toBe(second.body.createdAt as number);
     expect(afterIndex).toBe(beforeIndex);
+
+    const messageList = await adminAgent
+      .get(`/api/chat/conversations/${convId}/messages`)
+      .query({ limit: 200 })
+      .expect(200);
+    const ids = (messageList.body.items as Array<{ id: string }>).map((item) => item.id);
+    expect(ids).toContain(second.body.id as string);
   });
 
   it('清空聊天后保留清空提示和原位置', async () => {

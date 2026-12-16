@@ -1,6 +1,7 @@
 import { getConfig } from '../../config/index.js';
 import { transaction } from '../../db/client.js';
 import { chatRepo, type ChatConversationRow } from '../../db/repos/chat.repo.js';
+import { friendRepo } from '../../db/repos/friend.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser, publishToUsers } from '../../realtime/hub.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
@@ -11,6 +12,7 @@ import { avatarUrl, type UserRow } from '../user/types.js';
 import {
   chatService,
   dropUnusedAttachments,
+  pickDisplayName,
   publishConversationEvent,
   requireConversationMember,
 } from './service.js';
@@ -25,6 +27,7 @@ export interface GroupMemberPublic {
   userId: string;
   username: string;
   displayName: string;
+  nickname: string;
   avatar: string;
   online: boolean;
   role: 'owner' | 'admin' | 'member';
@@ -57,9 +60,10 @@ function validAvatar(value: string): string {
   return key;
 }
 
-function userDisplayName(userId: string): string {
+function groupMemberName(conversationId: string, userId: string): string {
+  const nickname = chatRepo.findMemberNickname(conversationId, userId);
   const user = userRepo.findById(userId);
-  return user ? user.display_name || user.username : '某位成员';
+  return nickname || (user ? user.display_name || user.username : '某位成员');
 }
 
 function publishGroupUpdated(conversationId: string, extra: Record<string, unknown> = {}): void {
@@ -80,11 +84,21 @@ function publishGroupEvent(
 function toMemberPublic(
   row: ReturnType<typeof chatRepo.listMembers>[number],
   online: Set<string>,
+  viewerId: string,
 ): GroupMemberPublic {
+  const remark = row.user_id === viewerId ? '' : friendRepo.getRemark(viewerId, row.user_id);
+  const displayName =
+    pickDisplayName({
+      remark,
+      groupNickname: row.nickname,
+      displayName: row.display_name,
+      username: row.username,
+    }) || row.username;
   return {
     userId: row.user_id,
     username: row.username,
-    displayName: row.display_name || row.username,
+    displayName,
+    nickname: row.nickname ?? '',
     avatar: avatarUrl({
       id: row.user_id,
       avatar: row.avatar,
@@ -246,7 +260,9 @@ export const groupService = {
     requireGroup(userId, conversationId);
     const online = new Set(onlineUserIds());
     const conversation = chatService.conversation(userId, conversationId);
-    const members = chatRepo.listMembers(conversationId).map((row) => toMemberPublic(row, online));
+    const members = chatRepo
+      .listMembers(conversationId)
+      .map((row) => toMemberPublic(row, online, userId));
     return { conversation, members, maxMembers: MAX_GROUP_MEMBERS };
   },
 
@@ -256,12 +272,13 @@ export const groupService = {
     const q = keyword.trim().toLowerCase();
     const members = chatRepo
       .listMembers(conversationId)
-      .map((row) => toMemberPublic(row, online))
+      .map((row) => toMemberPublic(row, online, userId))
       .filter(
         (member) =>
           !q ||
           member.username.toLowerCase().includes(q) ||
-          member.displayName.toLowerCase().includes(q),
+          member.displayName.toLowerCase().includes(q) ||
+          member.nickname.toLowerCase().includes(q),
       );
     return { members, maxMembers: MAX_GROUP_MEMBERS };
   },
@@ -287,7 +304,7 @@ export const groupService = {
       const name = validName(input.name);
       if (name !== conversation.name) {
         patch.name = name;
-        systemText = `${userDisplayName(userId)} 将群名修改为「${name}」`;
+        systemText = `${groupMemberName(conversationId, userId)} 将群名修改为「${name}」`;
       }
     }
     if (input.announcement !== undefined) {
@@ -381,6 +398,7 @@ export const groupService = {
     if (target.role === 'owner') throw AppError.badRequest('不能移出群主');
 
     const now = nowMs();
+    const targetName = groupMemberName(conversationId, targetUserId);
     transaction(() => {
       chatRepo.markMemberLeft(conversationId, targetUserId, now);
       chatRepo.deleteThread(targetUserId, conversationId);
@@ -395,10 +413,7 @@ export const groupService = {
     publishToUser(targetUserId, 'chat', { kind: 'group-removed', conversationId });
 
     if (conversation.name) {
-      chatService.postSystemMessage(
-        conversationId,
-        `${userDisplayName(targetUserId)} 被移出群聊`,
-      );
+      chatService.postSystemMessage(conversationId, `${targetName} 被移出群聊`);
     }
 
     publishGroupEvent(conversationId, {
@@ -415,6 +430,7 @@ export const groupService = {
       throw AppError.badRequest('群主需要先转让群主或解散群聊');
     }
     const now = nowMs();
+    const selfName = groupMemberName(conversationId, userId);
     transaction(() => {
       chatRepo.markMemberLeft(conversationId, userId, now);
       chatRepo.deleteThread(userId, conversationId);
@@ -426,7 +442,7 @@ export const groupService = {
     });
 
     if (conversation.name) {
-      chatService.postSystemMessage(conversationId, `${userDisplayName(userId)} 退出了群聊`);
+      chatService.postSystemMessage(conversationId, `${selfName} 退出了群聊`);
     }
 
     publishGroupEvent(
@@ -456,7 +472,7 @@ export const groupService = {
     if (conversation.name) {
       chatService.postSystemMessage(
         conversationId,
-        `${userDisplayName(toUserId)} 成为了新群主`,
+        `${groupMemberName(conversationId, toUserId)} 成为了新群主`,
       );
     }
 
@@ -483,6 +499,48 @@ export const groupService = {
     chatRepo.setMemberMuted(conversationId, userId, muted);
     publishToUser(userId, 'chat', { kind: 'group-muted', conversationId, muted });
     return { conversationId, muted };
+  },
+
+  /** 修改群昵称：自己可改自己，群主 / 管理员可改其他成员；留空清除 */
+  setMemberNickname(
+    userId: string,
+    conversationId: string,
+    targetUserId: string,
+    rawNickname: string,
+  ) {
+    const { member } = requireGroup(userId, conversationId);
+    const target = chatRepo.findActiveMember(conversationId, targetUserId);
+    if (!target) throw AppError.notFound('该成员不在群里');
+    if (
+      targetUserId !== userId &&
+      member.role !== 'owner' &&
+      member.role !== 'admin'
+    ) {
+      throw AppError.forbidden('只有群主或管理员可以修改其他成员的群昵称');
+    }
+
+    const nickname = rawNickname.trim();
+    if (nickname.length > 32) throw AppError.badRequest('群昵称不能超过 32 个字符');
+    chatRepo.setMemberNickname(conversationId, targetUserId, nickname);
+
+    const targetUser = userRepo.findById(targetUserId);
+    const remark = targetUserId === userId ? '' : friendRepo.getRemark(userId, targetUserId);
+    const displayName =
+      pickDisplayName({
+        remark,
+        groupNickname: nickname,
+        displayName: targetUser?.display_name,
+        username: targetUser?.username,
+      }) || targetUser?.username || '';
+
+    publishGroupEvent(conversationId, {
+      kind: 'group-members-changed',
+      added: [],
+      removed: [],
+      updated: [targetUserId],
+    });
+
+    return { conversationId, userId: targetUserId, nickname, displayName };
   },
 
   /** 可邀请的用户列表：所有启用用户（排除当前成员） */

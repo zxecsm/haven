@@ -22,6 +22,7 @@ export interface ChatMemberRow {
   user_id: string;
   role: ChatMemberRole;
   muted: number;
+  nickname: string;
   joined_at: number;
   left_at: number | null;
   last_read_at: number | null;
@@ -96,6 +97,7 @@ export interface ChatConversationListRow {
   peer_avatar: string | null;
   peer_stealth: number | null;
   peer_updated_at: number | null;
+  peer_group_nickname: string | null;
   remark: string;
   m_id: string | null;
   m_from_id: string | null;
@@ -105,6 +107,9 @@ export interface ChatConversationListRow {
   m_duration: number | null;
   m_created_at: number | null;
   m_from_name: string | null;
+  m_from_username: string | null;
+  m_from_nickname: string | null;
+  m_from_remark: string | null;
   m_from_avatar: string | null;
   m_from_updated_at: number | null;
 }
@@ -151,11 +156,22 @@ const THREAD_SELECT = `
     CASE WHEN c.type = 'direct' THEN COALESCE(f.muted, 0) ELSE cm.muted END AS muted,
     p.username AS peer_username, p.display_name AS peer_display_name,
     p.avatar AS peer_avatar, p.stealth AS peer_stealth, p.updated_at AS peer_updated_at,
+    COALESCE((
+      SELECT pm.nickname FROM chat_member pm
+      JOIN chat_member vm ON vm.conversation_id = pm.conversation_id
+        AND vm.user_id = t.user_id AND vm.left_at IS NULL
+      JOIN chat_conversation gc ON gc.id = pm.conversation_id AND gc.type = 'group'
+      WHERE pm.user_id = t.peer_id AND pm.left_at IS NULL AND pm.nickname <> ''
+      ORDER BY pm.joined_at DESC, pm.conversation_id DESC LIMIT 1
+    ), '') AS peer_group_nickname,
     COALESCE(f.remark, '') AS remark,
     m.id AS m_id, m.from_id AS m_from_id, m.type AS m_type,
     m.content AS m_content, m.meta AS m_meta, m.duration AS m_duration,
     m.created_at AS m_created_at,
-    su.display_name AS m_from_name, su.avatar AS m_from_avatar,
+    su.display_name AS m_from_name, su.username AS m_from_username,
+    COALESCE(sm.nickname, '') AS m_from_nickname,
+    COALESCE(sf.remark, '') AS m_from_remark,
+    su.avatar AS m_from_avatar,
     su.updated_at AS m_from_updated_at
   FROM chat_thread t
   JOIN chat_conversation c ON c.id = t.conversation_id
@@ -164,6 +180,9 @@ const THREAD_SELECT = `
   LEFT JOIN friendship f ON f.user_id = t.user_id AND f.friend_id = t.peer_id
   LEFT JOIN chat_message m ON m.id = t.last_message_id
   LEFT JOIN user su ON su.id = m.from_id
+  LEFT JOIN chat_member sm ON sm.conversation_id = t.conversation_id
+    AND sm.user_id = m.from_id AND sm.left_at IS NULL
+  LEFT JOIN friendship sf ON sf.user_id = t.user_id AND sf.friend_id = m.from_id
 `;
 
 const THREAD_FILTER = `
@@ -175,6 +194,14 @@ const THREAD_FILTER = `
       OR p.username LIKE ? ESCAPE '\\'
       OR p.display_name LIKE ? ESCAPE '\\'
       OR COALESCE(f.remark, '') LIKE ? ESCAPE '\\'
+      OR COALESCE((
+        SELECT pm.nickname FROM chat_member pm
+        JOIN chat_member vm ON vm.conversation_id = pm.conversation_id
+          AND vm.user_id = t.user_id AND vm.left_at IS NULL
+        JOIN chat_conversation gc ON gc.id = pm.conversation_id AND gc.type = 'group'
+        WHERE pm.user_id = t.peer_id AND pm.left_at IS NULL AND pm.nickname <> ''
+        ORDER BY pm.joined_at DESC, pm.conversation_id DESC LIMIT 1
+      ), '') LIKE ? ESCAPE '\\'
     )
 `;
 
@@ -301,6 +328,8 @@ export const chatRepo = {
        VALUES (?, ?, ?, 0, ?)
        ON CONFLICT (conversation_id, user_id) DO UPDATE SET
          role = excluded.role,
+         muted = 0,
+         nickname = '',
          joined_at = excluded.joined_at,
          left_at = NULL`,
     ).run(input.conversationId, input.userId, input.role, input.now);
@@ -316,6 +345,37 @@ export const chatRepo = {
     stmt<[number, string, string]>(
       'UPDATE chat_member SET muted = ? WHERE conversation_id = ? AND user_id = ?',
     ).run(muted ? 1 : 0, conversationId, userId);
+  },
+
+  setMemberNickname(conversationId: string, userId: string, nickname: string): number {
+    return stmt<[string, string, string]>(
+      `UPDATE chat_member SET nickname = ?
+       WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL`,
+    ).run(nickname, conversationId, userId).changes;
+  },
+
+  findMemberNickname(conversationId: string, userId: string): string {
+    return (
+      stmt<[string, string], { nickname: string }>(
+        `SELECT nickname FROM chat_member
+         WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL`,
+      ).get(conversationId, userId)?.nickname ?? ''
+    );
+  },
+
+  /** 对方在双方共同所在群里最近使用过的非空群昵称（按入群时间倒序） */
+  sharedGroupNickname(viewerId: string, targetId: string): string {
+    if (!viewerId || !targetId) return '';
+    return (
+      stmt<[string, string], { nickname: string }>(
+        `SELECT pm.nickname FROM chat_member pm
+         JOIN chat_member vm ON vm.conversation_id = pm.conversation_id
+           AND vm.user_id = ? AND vm.left_at IS NULL
+         JOIN chat_conversation gc ON gc.id = pm.conversation_id AND gc.type = 'group'
+         WHERE pm.user_id = ? AND pm.left_at IS NULL AND pm.nickname <> ''
+         ORDER BY pm.joined_at DESC, pm.conversation_id DESC LIMIT 1`,
+      ).get(viewerId, targetId)?.nickname ?? ''
+    );
   },
 
   markMemberLeft(conversationId: string, userId: string, now: number): void {
@@ -401,6 +461,15 @@ export const chatRepo = {
 
   deleteMessage(id: string): number {
     return stmt<[string]>('DELETE FROM chat_message WHERE id = ?').run(id).changes;
+  },
+
+  /** 撤回：保留原消息行（id / 时间 / 位置不变），原地改成系统提示 */
+  recallMessage(id: string, content: string): number {
+    return stmt<[string, string]>(
+      `UPDATE chat_message
+       SET type = 'system', content = ?, meta = '', duration = 0
+       WHERE id = ? AND type <> 'system'`,
+    ).run(content, id).changes;
   },
 
   latestMessage(conversationId: string): ChatMessageRow | null {
@@ -525,7 +594,7 @@ export const chatRepo = {
   countByContent(content: string): number {
     return (
       stmt<[string], { total: number }>(
-        "SELECT COUNT(*) AS total FROM chat_message WHERE type <> 'text' AND content = ?",
+        "SELECT COUNT(*) AS total FROM chat_message WHERE type NOT IN ('text', 'system') AND content = ?",
       ).get(content)?.total ?? 0
     );
   },
@@ -734,6 +803,7 @@ export const chatRepo = {
          unread = (
            SELECT COUNT(*) FROM chat_message
            WHERE conversation_id = ?
+             AND type <> 'system'
              AND from_id IS NOT NULL AND from_id <> ?
              AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
          ),
@@ -803,7 +873,7 @@ export const chatRepo = {
   ): ChatConversationListRow[] {
     const pattern = `%${escapeLike(query.keyword)}%`;
     return stmt<
-      [string, string, string, string, string, string, number, number],
+      [string, string, string, string, string, string, string, number, number],
       ChatConversationListRow
     >(
       `${THREAD_SELECT}${THREAD_FILTER}
@@ -812,6 +882,7 @@ export const chatRepo = {
     ).all(
       userId,
       query.keyword,
+      pattern,
       pattern,
       pattern,
       pattern,
@@ -828,6 +899,7 @@ export const chatRepo = {
     const pattern = `%${escapeLike(query.keyword)}%`;
     return stmt<
       [
+        string,
         string,
         string,
         string,
@@ -852,6 +924,7 @@ export const chatRepo = {
       pattern,
       pattern,
       pattern,
+      pattern,
       query.lastMessageAt,
       query.lastMessageAt,
       query.conversationId,
@@ -861,7 +934,7 @@ export const chatRepo = {
 
   countThreads(userId: string, keyword: string): number {
     const pattern = `%${escapeLike(keyword)}%`;
-    const row = stmt<[string, string, string, string, string, string], { count: number }>(
+    const row = stmt<[string, string, string, string, string, string, string], { count: number }>(
       `SELECT COUNT(*) AS count
        FROM chat_thread t
        JOIN chat_conversation c ON c.id = t.conversation_id
@@ -869,7 +942,7 @@ export const chatRepo = {
        LEFT JOIN user p ON p.id = t.peer_id
        LEFT JOIN friendship f ON f.user_id = t.user_id AND f.friend_id = t.peer_id
        ${THREAD_FILTER}`,
-    ).get(userId, keyword, pattern, pattern, pattern, pattern);
+    ).get(userId, keyword, pattern, pattern, pattern, pattern, pattern);
     return row?.count ?? 0;
   },
 

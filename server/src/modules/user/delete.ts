@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 
 import { appPath, memberFilesRoot } from '../../config/paths.js';
+import { db, transaction } from '../../db/client.js';
 import { sessionRepo } from '../../db/repos/session.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { closeAllUserConnections } from '../../realtime/closeUser.js';
@@ -46,5 +47,49 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
   await clearUserAvatarThumbnails(user.id);
 
   userRepo.remove(user.id);
+
+  // 用户删除后可能留下没有任何活跃成员的会话（例如文件传输助手 / 只有自己退出的群），
+  // 这些会话的消息和头像对任何人都不可访问，及时清掉，避免文件库留下无法回收的幽灵文件。
+  const orphanConversations = db
+    .prepare(
+      `SELECT c.id, c.avatar FROM chat_conversation c
+       WHERE NOT EXISTS (
+         SELECT 1 FROM chat_member cm
+         WHERE cm.conversation_id = c.id AND cm.left_at IS NULL
+       )`,
+    )
+    .all() as Array<{ id: string; avatar: string }>;
+  const attachmentKeys = new Set<string>();
+  if (orphanConversations.length > 0) {
+    const contentsQuery = db.prepare(
+      `SELECT DISTINCT content FROM chat_message
+       WHERE conversation_id = ? AND type NOT IN ('text', 'system')`,
+    );
+    const deleteConversation = db.prepare('DELETE FROM chat_conversation WHERE id = ?');
+    transaction(() => {
+      for (const conversation of orphanConversations) {
+        if (conversation.avatar) attachmentKeys.add(conversation.avatar);
+        for (const row of contentsQuery.all(conversation.id) as Array<{ content: string }>) {
+          attachmentKeys.add(row.content);
+        }
+        deleteConversation.run(conversation.id);
+      }
+    });
+  }
+
+  const referenceQuery = db.prepare(
+    `SELECT 1 FROM chat_message
+       WHERE type NOT IN ('text', 'system') AND content = ?
+     UNION ALL
+     SELECT 1 FROM chat_conversation WHERE avatar = ?
+     LIMIT 1`,
+  );
+  for (const key of attachmentKeys) {
+    if (!libraryService.isBlobHash(key)) continue;
+    if (referenceQuery.get(key, key)) continue;
+    await libraryService.removeRef('chat', key).catch(() => undefined);
+    await libraryService.gcBlob(key).catch(() => undefined);
+  }
+
   logger.warn({ userId: user.id, username: user.username }, '用户账号已删除');
 }

@@ -14,7 +14,12 @@ import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { notificationService } from '../notifications/service.js';
 import { avatarUrl, type UserRow } from '../user/types.js';
-import { chatService, dropUnusedAttachments, ensureDirectConversation } from './service.js';
+import {
+  chatService,
+  dropUnusedAttachments,
+  ensureDirectConversation,
+  pickDisplayName,
+} from './service.js';
 
 export type FriendRelation = 'friend' | 'pending_out' | 'pending_in' | 'none';
 
@@ -37,21 +42,37 @@ export interface FriendRequestPublic {
   createdAt: number;
 }
 
-function toFriendUser(row: UserRow, online: Set<string>): FriendUser {
+function toFriendUser(row: UserRow, online: Set<string>, viewerId?: string): FriendUser {
+  const remark =
+    viewerId && viewerId !== row.id ? friendRepo.getRemark(viewerId, row.id) : '';
+  const groupNickname =
+    viewerId && viewerId !== row.id ? chatRepo.sharedGroupNickname(viewerId, row.id) : '';
+  const displayName =
+    pickDisplayName({
+      remark,
+      groupNickname,
+      displayName: row.display_name,
+      username: row.username,
+    }) || row.username;
   return {
     id: row.id,
     username: row.username,
-    displayName: row.display_name || row.username,
+    displayName,
     avatar: avatarUrl(row),
     // 隐身用户对别人显示离线
     online: online.has(row.id) && row.stealth !== 1,
   };
 }
 
-function toRequest(row: FriendRequestRow, user: UserRow, online: Set<string>): FriendRequestPublic {
+function toRequest(
+  row: FriendRequestRow,
+  user: UserRow,
+  online: Set<string>,
+  viewerId?: string,
+): FriendRequestPublic {
   return {
     id: row.id,
-    user: toFriendUser(user, online),
+    user: toFriendUser(user, online, viewerId),
     createdAt: row.created_at,
   };
 }
@@ -89,7 +110,7 @@ export const friendService = {
 
     const conversation = self ? null : chatRepo.findDirectConversation(userId, targetId);
     return {
-      ...toFriendUser(target, online),
+      ...toFriendUser(target, online, userId),
       relation,
       requestId,
       self,
@@ -123,7 +144,7 @@ export const friendService = {
           requestId = pending.id;
         }
 
-        return { ...toFriendUser(user, online), relation, requestId };
+        return { ...toFriendUser(user, online, userId), relation, requestId };
       });
     };
 
@@ -179,7 +200,9 @@ export const friendService = {
       .listIncoming(userId)
       .map((request) => {
         const user = userRepo.findById(request.from_id);
-        return user && user.status === 'active' ? toRequest(request, user, online) : null;
+        return user && user.status === 'active'
+          ? toRequest(request, user, online, userId)
+          : null;
       })
       .filter((item): item is FriendRequestPublic => item !== null);
 
@@ -187,7 +210,9 @@ export const friendService = {
       .listOutgoing(userId)
       .map((request) => {
         const user = userRepo.findById(request.to_id);
-        return user && user.status === 'active' ? toRequest(request, user, online) : null;
+        return user && user.status === 'active'
+          ? toRequest(request, user, online, userId)
+          : null;
       })
       .filter((item): item is FriendRequestPublic => item !== null);
 
@@ -229,8 +254,8 @@ export const friendService = {
 
     const sender = requireActiveUser(userId, '用户不存在');
     const online = new Set(onlineUserIds());
-    const senderPublic = toFriendUser(sender, online);
-    const request = toRequest(row, sender, online);
+    const senderPublic = toFriendUser(sender, online, targetId);
+    const request = toRequest(row, sender, online, targetId);
 
     notificationService.push({
       userId: targetId,
@@ -277,11 +302,13 @@ export const friendService = {
     const online = new Set(onlineUserIds());
     const myConversation = chatService.conversation(userId, conversationId);
     const requesterConversation = chatService.conversation(requester.id, conversationId);
+    const meForRequester = toFriendUser(me, online, requester.id);
+    const requesterForMe = toFriendUser(requester, online, userId);
     notificationService.markRef(userId, 'friend', requester.id);
     notificationService.push({
       userId: requester.id,
       kind: 'friend',
-      title: `${me.display_name || me.username} 已同意你的好友申请`,
+      title: `${meForRequester.displayName} 已同意你的好友申请`,
       body: '你们现在可以聊天了',
       app: 'chat',
       payload: { conversationId, avatar: avatarUrl(me) },
@@ -291,16 +318,16 @@ export const friendService = {
     });
     publishToUser(requester.id, 'chat', {
       kind: 'friend-accepted',
-      friend: toFriendUser(me, online),
+      friend: meForRequester,
       conversation: requesterConversation,
     });
     publishToUser(userId, 'chat', {
       kind: 'friend-accepted',
-      friend: toFriendUser(requester, online),
+      friend: requesterForMe,
       conversation: myConversation,
     });
 
-    return { friend: toFriendUser(requester, online), conversation: myConversation };
+    return { friend: requesterForMe, conversation: myConversation };
   },
 
   reject(userId: string, requestId: string) {
@@ -311,11 +338,12 @@ export const friendService = {
 
     updateStatus(request.id, 'rejected');
     const me = requireActiveUser(userId, '用户不存在');
+    const meForRequester = toFriendUser(me, new Set(onlineUserIds()), request.from_id);
     notificationService.markRef(userId, 'friend', request.from_id);
     notificationService.push({
       userId: request.from_id,
       kind: 'friend',
-      title: `${me.display_name || me.username} 拒绝了你的好友申请`,
+      title: `${meForRequester.displayName} 拒绝了你的好友申请`,
       body: '',
       app: 'chat',
       payload: { tab: 'requests', avatar: avatarUrl(me) },
@@ -339,11 +367,12 @@ export const friendService = {
 
     updateStatus(request.id, 'cancelled');
     const sender = requireActiveUser(userId, '用户不存在');
+    const senderForTarget = toFriendUser(sender, new Set(onlineUserIds()), request.to_id);
     notificationService.markRef(request.to_id, 'friend', sender.id);
     notificationService.push({
       userId: request.to_id,
       kind: 'friend',
-      title: `${sender.display_name || sender.username} 撤回了好友申请`,
+      title: `${senderForTarget.displayName} 撤回了好友申请`,
       body: '',
       app: 'chat',
       payload: { tab: 'requests', avatar: avatarUrl(sender) },
@@ -429,10 +458,17 @@ export const friendService = {
 
     const me = userRepo.findById(userId);
     if (me) {
+      const myTitleName =
+        pickDisplayName({
+          remark: myRemark,
+          groupNickname: chatRepo.sharedGroupNickname(friendId, userId),
+          displayName: me.display_name,
+          username: me.username,
+        }) || me.username;
       notificationService.push({
         userId: friendId,
         kind: 'friend',
-        title: `${myRemark || me.display_name || me.username} 已将你从好友中删除`,
+        title: `${myTitleName} 已将你从好友中删除`,
         body: '好友关系和聊天记录已清空',
         app: '',
         payload: { avatar: avatarUrl(me) },
@@ -492,10 +528,17 @@ export const friendService = {
       publishToUser(friendId, 'chat', { kind: 'friend-removed', friendId: userId });
       if (!me) continue;
       const myRemark = remarks.get(friendId) ?? '';
+      const myTitleName =
+        pickDisplayName({
+          remark: myRemark,
+          groupNickname: chatRepo.sharedGroupNickname(friendId, userId),
+          displayName: me.display_name,
+          username: me.username,
+        }) || me.username;
       notificationService.push({
         userId: friendId,
         kind: 'friend',
-        title: `${myRemark || me.display_name || me.username} 已将你从好友中删除`,
+        title: `${myTitleName} 已将你从好友中删除`,
         body: '好友关系和聊天记录已清空',
         app: '',
         payload: { avatar: avatarUrl(me) },

@@ -937,7 +937,7 @@ function profileFromContact(contact: ChatContact): ChatUserProfile {
   return {
     id: contact.peerId,
     username: contact.username,
-    displayName: contact.nickname || contact.displayName,
+    displayName: contact.remark || contact.groupNickname || contact.nickname || contact.displayName,
     avatar: contact.avatar,
     online: contact.online,
     relation: contact.self ? 'none' : 'friend',
@@ -1111,6 +1111,9 @@ function openContactAvatar(contact: ChatContact): void {
 /* ---------------------------- 群聊状态 ---------------------------- */
 
 const isGroupOwner = computed(() => isGroupChat.value && peer.value?.role === 'owner');
+const isGroupAdmin = computed(
+  () => isGroupChat.value && (peer.value?.role === 'owner' || peer.value?.role === 'admin'),
+);
 
 const groupCreateOpen = ref(false);
 const groupCreateName = ref('');
@@ -1135,6 +1138,10 @@ const groupAnnouncementDraft = ref('');
 const groupEditBusy = ref(false);
 const groupAvatarUploading = ref(false);
 const groupAvatarInput = ref<HTMLInputElement>();
+const groupNicknameOpen = ref(false);
+const groupNicknameTarget = ref<ChatMember | null>(null);
+const groupNicknameValue = ref('');
+const groupNicknameBusy = ref(false);
 
 const addMemberOpen = ref(false);
 const addMemberKeyword = ref('');
@@ -1539,6 +1546,72 @@ async function submitAddMembers(): Promise<void> {
   }
 }
 
+function canEditGroupNickname(member: ChatMember): boolean {
+  return member.userId === me.value || isGroupAdmin.value;
+}
+
+function openGroupNickname(member: ChatMember): void {
+  if (!canEditGroupNickname(member)) return;
+  groupNicknameTarget.value = member;
+  groupNicknameValue.value = member.nickname ?? '';
+  groupNicknameOpen.value = true;
+}
+
+async function submitGroupNickname(): Promise<void> {
+  const target = peer.value;
+  const member = groupNicknameTarget.value;
+  if (!target || target.type !== 'group' || !member || groupNicknameBusy.value) return;
+  const nickname = groupNicknameValue.value.trim();
+  if (nickname.length > 32) {
+    message.warning('群昵称不能超过 32 个字符');
+    return;
+  }
+
+  groupNicknameBusy.value = true;
+  try {
+    const result =
+      member.userId === me.value
+        ? await chatApi.setMyGroupNickname(target.id, nickname)
+        : await chatApi.setGroupMemberNickname(target.id, member.userId, nickname);
+    if (groupDetail.value) {
+      groupDetail.value = {
+        ...groupDetail.value,
+        members: groupDetail.value.members.map((item) =>
+          item.userId === member.userId
+            ? { ...item, nickname: result.nickname, displayName: result.displayName }
+            : item,
+        ),
+      };
+    }
+    if (peer.value?.id === target.id) {
+      const updates = messages.value.filter((msg) => msg.fromId === member.userId);
+      if (updates.length > 0) {
+        const name = result.displayName || result.nickname;
+        if (name) {
+          messages.value = messages.value.map((msg) =>
+            msg.fromId === member.userId ? { ...msg, fromName: name } : msg,
+          );
+          searchResults.value = searchResults.value.map((msg) =>
+            msg.fromId === member.userId ? { ...msg, fromName: name } : msg,
+          );
+          if (peer.value.lastMessage?.fromId === member.userId) {
+            patchContact(target.id, {
+              lastMessage: { ...peer.value.lastMessage, fromName: name },
+            });
+          }
+        }
+      }
+    }
+    groupNicknameOpen.value = false;
+    message.success(result.nickname ? '群昵称已保存' : '群昵称已清除');
+    await loadGroupDetail();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    groupNicknameBusy.value = false;
+  }
+}
+
 function removeGroupMember(member: ChatMember): void {
   const target = peer.value;
   if (!target || target.type !== 'group' || !isGroupOwner.value) return;
@@ -1714,7 +1787,7 @@ function applyRemark(contact: ChatContact, remark: string): ChatContact {
   return {
     ...contact,
     remark,
-    displayName: remark || contact.nickname || contact.username,
+    displayName: remark || contact.groupNickname || contact.nickname || contact.username,
   };
 }
 
@@ -1731,10 +1804,10 @@ function saveRemark(remark: string): void {
   }
 }
 
-/** 本地构造撤回 / 清空后的会话预览，和服务端列表里的占位消息保持一致 */
+/** 本地构造清空后的会话预览，和服务端列表里的占位消息保持一致 */
 function threadPreviewMessage(
   conversationId: string,
-  kind: 'recalled' | 'cleared',
+  kind: 'cleared',
   content: string,
   fromId: string,
   createdAt: number,
@@ -1786,7 +1859,8 @@ function upsertConversation(conversation: ChatConversation): void {
   if (
     keyword &&
     !conversation.displayName.toLowerCase().includes(keyword) &&
-    !conversation.username.toLowerCase().includes(keyword)
+    !conversation.username.toLowerCase().includes(keyword) &&
+    !conversation.groupNickname.toLowerCase().includes(keyword)
   ) {
     return;
   }
@@ -1811,7 +1885,7 @@ function upsertContact(user: ChatUser, conversation?: ChatConversation): void {
     patchContact(existing.id, {
       username: user.username,
       nickname: user.displayName,
-      displayName: existing.remark || user.displayName,
+      displayName: existing.remark || existing.groupNickname || user.displayName,
       avatar: user.avatar,
       online: user.online,
     });
@@ -2569,14 +2643,12 @@ function recallSelected(): void {
           target.id,
           own.map((msg) => msg.id),
         );
-        const removed = new Set(result.recalled);
-        messages.value = messages.value.filter((msg) => !removed.has(msg.id));
-        searchResults.value = searchResults.value.filter((msg) => !removed.has(msg.id));
+        if (result.messages?.length) {
+          applyMessageUpdates(target.id, result.messages);
+        }
         selectedIds.value = [];
         selectionMode.value = false;
         message.success(`已撤回 ${result.recalled.length} 条消息`);
-        // 只更新本地会话预览，不重拉联系人列表
-        applyRecallPreview(target.id, removed);
         void refreshTotalUnread();
       } catch (error) {
         message.error((error as Error).message);
@@ -2740,24 +2812,23 @@ function patchContact(id: string, patch: Partial<ChatContact>): boolean {
   return found;
 }
 
-/** 撤回消息后，只有被撤回的是最后一条时才需要改会话预览 */
-function applyRecallPreview(conversationId: string, recalled: Set<string>): void {
+/** 撤回 / 更新消息：保留原 ID 和顺序，原地替换消息内容 */
+function applyMessageUpdates(conversationId: string, updates: ChatMessage[]): void {
+  if (updates.length === 0) return;
+  const byId = new Map(updates.map((msg) => [msg.id, msg]));
+  if (peer.value?.id === conversationId) {
+    messages.value = messages.value.map((msg) => byId.get(msg.id) ?? msg);
+    searchResults.value = searchResults.value.map((msg) => byId.get(msg.id) ?? msg);
+    selectedIds.value = selectedIds.value.filter((id) => !byId.has(id));
+  }
   const contact =
-    peer.value?.id === conversationId
-      ? peer.value
-      : contacts.value.find((item) => item.id === conversationId);
+    contacts.value.find((item) => item.id === conversationId) ??
+    (peer.value?.id === conversationId ? peer.value : null);
   const last = contact?.lastMessage;
-  if (!last || !recalled.has(last.id)) return;
-  patchContact(conversationId, {
-    lastMessage: threadPreviewMessage(
-      conversationId,
-      'recalled',
-      '消息已撤回',
-      last.mine ? me.value : last.fromId,
-      last.createdAt,
-      last,
-    ),
-  });
+  if (last) {
+    const updated = byId.get(last.id);
+    if (updated) patchContact(conversationId, { lastMessage: updated });
+  }
 }
 
 /** 清空会话后本地更新预览；selfAction 为 true 时强制覆盖，处理推送先到的情况 */
@@ -2848,6 +2919,32 @@ function removeConversationLocal(removed: Set<string>): void {
     profileOpen.value = false;
   }
   contactsTotal.value = Math.max(0, contactsTotal.value - (before - contacts.value.length));
+}
+
+async function refreshGroupMessageNames(id: string): Promise<void> {
+  if (peer.value?.id !== id || peer.value.type !== 'group') return;
+  try {
+    const detail = await chatApi.groupDetail(id);
+    if (peer.value?.id !== id) return;
+    if (groupInfoOpen.value || groupDetail.value?.conversation.id === id) {
+      groupDetail.value = detail;
+    }
+    const names = new Map(detail.members.map((member) => [member.userId, member.displayName]));
+    if (names.size === 0) return;
+    const rename = (msg: ChatMessage): ChatMessage => {
+      const name = msg.fromId ? names.get(msg.fromId) : '';
+      return name && name !== msg.fromName ? { ...msg, fromName: name } : msg;
+    };
+    messages.value = messages.value.map(rename);
+    searchResults.value = searchResults.value.map(rename);
+    const last = peer.value.lastMessage;
+    const lastName = last?.fromId ? names.get(last.fromId) : '';
+    if (last && lastName && lastName !== last.fromName) {
+      patchContact(id, { lastMessage: { ...last, fromName: lastName } });
+    }
+  } catch {
+    // 群可能已解散 / 自己被移出，忽略即可
+  }
 }
 
 async function refreshConversation(id: string): Promise<void> {
@@ -3012,6 +3109,7 @@ watch(
         updatedAt: number;
       };
       ids?: string[];
+      messages?: ChatMessage[];
     };
 
     if (data.kind === 'user-profile' && data.user) {
@@ -3025,7 +3123,7 @@ watch(
           ...contact,
           username: user.username,
           nickname: user.displayName,
-          displayName: contact.remark || user.displayName,
+          displayName: contact.remark || contact.groupNickname || user.displayName,
           avatar: user.avatar,
         };
       });
@@ -3036,7 +3134,7 @@ watch(
               ...peer.value,
               username: user.username,
               nickname: user.displayName,
-              displayName: peer.value.remark || user.displayName,
+              displayName: peer.value.remark || peer.value.groupNickname || user.displayName,
               avatar: user.avatar,
             };
       }
@@ -3047,7 +3145,10 @@ watch(
               ...profileContact.value,
               username: user.username,
               nickname: user.displayName,
-              displayName: profileContact.value.remark || user.displayName,
+              displayName:
+                profileContact.value.remark ||
+                profileContact.value.groupNickname ||
+                user.displayName,
               avatar: user.avatar,
             };
       }
@@ -3059,7 +3160,10 @@ watch(
               ? {
                   ...member,
                   username: user.username,
-                  displayName: user.displayName,
+                  displayName:
+                    findDirectContact(user.id)?.remark ||
+                    member.nickname ||
+                    user.displayName,
                   avatar: user.avatar,
                 }
               : member,
@@ -3107,13 +3211,20 @@ watch(
     }
 
     if (data.kind === 'messages-recalled') {
-      const removed = new Set(data.ids ?? []);
-      if (!data.conversationId || data.conversationId === peer.value?.id) {
-        messages.value = messages.value.filter((msg) => !removed.has(msg.id));
-        searchResults.value = searchResults.value.filter((msg) => !removed.has(msg.id));
-        selectedIds.value = selectedIds.value.filter((id) => !removed.has(id));
+      const updates = data.messages ?? [];
+      if (updates.length > 0) {
+        if (data.conversationId) {
+          applyMessageUpdates(data.conversationId, updates);
+        } else {
+          const byId = new Map(updates.map((msg) => [msg.id, msg]));
+          messages.value = messages.value.map((msg) => byId.get(msg.id) ?? msg);
+          searchResults.value = searchResults.value.map((msg) => byId.get(msg.id) ?? msg);
+        }
       }
-      if (data.conversationId) applyRecallPreview(data.conversationId, removed);
+      if (!data.conversationId || data.conversationId === peer.value?.id) {
+        const updated = new Set(updates.map((msg) => msg.id));
+        selectedIds.value = selectedIds.value.filter((id) => !updated.has(id));
+      }
       void refreshTotalUnread();
       return;
     }
@@ -3159,7 +3270,12 @@ watch(
     }
 
     if (data.kind === 'group-updated' || data.kind === 'group-members-changed') {
-      if (data.conversationId) void refreshConversation(data.conversationId);
+      if (data.conversationId) {
+        void refreshConversation(data.conversationId);
+        if (peer.value?.id === data.conversationId) {
+          void refreshGroupMessageNames(data.conversationId);
+        }
+      }
       return;
     }
 
@@ -4760,6 +4876,14 @@ onBeforeUnmount(() => {
             </div>
             <span v-if="member.role === 'owner'" class="role-badge">群主</span>
             <span v-else-if="member.role === 'admin'" class="role-badge">管理员</span>
+            <NButton
+              v-if="canEditGroupNickname(member)"
+              size="tiny"
+              quaternary
+              @click="openGroupNickname(member)"
+            >
+              改群昵称
+            </NButton>
             <template v-if="isGroupOwner && member.userId !== me">
               <NButton size="tiny" quaternary @click="transferGroup(member)">转让</NButton>
               <NButton size="tiny" quaternary type="error" @click="removeGroupMember(member)">
@@ -4786,6 +4910,40 @@ onBeforeUnmount(() => {
             退出群聊
           </NButton>
           <NButton size="small" @click="groupInfoOpen = false">关闭</NButton>
+        </div>
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="groupNicknameOpen"
+      title="修改群昵称"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <p class="picker-hint">
+        设置你在本群里的显示名称，留空则使用昵称；群主和管理员可以修改其他成员的群昵称。
+      </p>
+      <NInput
+        v-model:value="groupNicknameValue"
+        size="small"
+        :maxlength="32"
+        show-count
+        placeholder="填写群昵称（最多 32 个字符）"
+        @keydown.enter.prevent="submitGroupNickname"
+      />
+      <template #footer>
+        <div class="forward-actions">
+          <NButton size="small" @click="groupNicknameOpen = false">取消</NButton>
+          <NButton
+            size="small"
+            type="primary"
+            :loading="groupNicknameBusy"
+            :disabled="groupNicknameBusy"
+            @click="submitGroupNickname"
+          >
+            保存
+          </NButton>
         </div>
       </template>
     </FormDialog>

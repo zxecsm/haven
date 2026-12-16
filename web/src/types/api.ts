@@ -638,6 +638,7 @@ export interface ChatConversation {
   name: string;
   displayName: string;
   nickname: string;
+  groupNickname: string;
   remark: string;
   username: string;
   avatar: string;
@@ -689,6 +690,7 @@ export interface ChatMember {
   userId: string;
   username: string;
   displayName: string;
+  nickname: string;
   avatar: string;
   online: boolean;
   role: 'owner' | 'admin' | 'member';

@@ -159,11 +159,11 @@ npm run build          # 构建前端，产物在 web/dist
 npm run build:server   # 构建后端，产物在 server/dist
 npm run typecheck      # 前后端类型检查
 npm run test           # 后端测试
-npm run seed:demo      # 生成虚拟列表 / 游标翻页演示数据（默认只执行一次）
+npm run seed:demo      # 生成覆盖全功能的测试数据（默认只执行一次）
 npm run format         # Prettier 格式化
 ```
 
-`seed:demo` 会在当前数据目录里创建 `demo_friend_*` / `demo_stranger_*` 用户、`virtual-list-demo` 文件目录，以及笔记、书签、图床、壁纸、音乐、聊天消息、通知、分享和会话等演示数据；重复执行需要 `-- --force`。演示用户密码为 `demo-pass-1234`。
+`seed:demo` 会在当前数据目录里生成一套体积较大的全功能测试数据：`demo_friend_*` / `demo_stranger_*` 用户、`virtual-list-demo` 文件目录，以及笔记（分类/子笔记/历史版本/草稿）、书签、图床、壁纸、音乐（MV/歌单/Subsonic）、单聊与群聊（附件/草稿/撤回）、好友申请、待办、通知、SSH 配置与快捷命令、分享（全部类型/密码/过期）、搜索记录、任务、剪贴板、会话和日志等。重复执行使用 `npm run seed:demo -- --force`，会先清理上一次生成的演示数据再重新生成。演示用户密码为 `demo-pass-1234`，带密码分享的密码为 `share-pass-1234`。
 
 生产环境推荐直接使用 Docker 镜像，Docker 会同时构建前端和后端。
 
