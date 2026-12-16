@@ -15,6 +15,7 @@ let adminAgent: ReturnType<typeof request.agent>;
 let aliceAgent: ReturnType<typeof request.agent>;
 let adminId = '';
 let aliceId = '';
+let conversationId = '';
 let receiver: Server;
 let receiverPort = 0;
 let received: Array<{ method: string; headers: Record<string, unknown>; body: string }> = [];
@@ -111,9 +112,10 @@ describe('全局通知', () => {
 
   it('同意好友申请会通知申请人', async () => {
     const incoming = await adminAgent.get('/api/chat/friends/requests');
-    await adminAgent
+    const accepted = await adminAgent
       .post(`/api/chat/friends/requests/${incoming.body.incoming[0].id}/accept`)
       .expect(200);
+    conversationId = accepted.body.conversation.id as string;
 
     const list = await aliceAgent.get('/api/notifications');
     expect(list.body.unread).toBe(1);
@@ -121,7 +123,7 @@ describe('全局通知', () => {
     const notice = list.body.items.find((item: { kind: string }) => item.kind === 'friend');
     expect(notice.title).toContain('已同意');
     expect(notice.app).toBe('chat');
-    expect(notice.payload.peerId).toBe(adminId);
+    expect(notice.payload.conversationId).toBe(conversationId);
   });
 
   it('连续聊天消息合并成一条未读通知', async () => {
@@ -129,12 +131,12 @@ describe('全局通知', () => {
     await aliceAgent.post('/api/notifications/read-all').expect(200);
 
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '第一条' })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '第一条' })
       .expect(201);
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '第二条' })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '第二条' })
       .expect(201);
 
     const list = await adminAgent.get('/api/notifications');
@@ -146,9 +148,9 @@ describe('全局通知', () => {
     expect(chats).toHaveLength(1);
     expect(chats[0].title).toBe('通知测试');
     expect(chats[0].body).toBe('第二条');
-    expect(chats[0].payload.peerId).toBe(aliceId);
+    expect(chats[0].payload.conversationId).toBe(conversationId);
     expect(chats[0].refType).toBe('chat');
-    expect(chats[0].refId).toBe(aliceId);
+    expect(chats[0].refId).toBe(conversationId);
   });
 
   it('聊天通知标题优先显示好友备注', async () => {
@@ -156,8 +158,8 @@ describe('全局通知', () => {
     await adminAgent.delete('/api/notifications').expect(204);
 
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '带备注的消息' })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '带备注的消息' })
       .expect(201);
 
     const list = await adminAgent.get('/api/notifications');
@@ -169,13 +171,13 @@ describe('全局通知', () => {
   it('按来源标记已读，再按类型和全部标记', async () => {
     await adminAgent
       .post('/api/notifications/read-ref')
-      .send({ kind: 'chat', refId: aliceId })
+      .send({ kind: 'chat', refId: conversationId })
       .expect(200);
     expect((await adminAgent.get('/api/notifications/unread')).body.count).toBe(0);
 
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '又来一条' })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '又来一条' })
       .expect(201);
     expect((await adminAgent.get('/api/notifications/unread')).body.count).toBe(1);
 
@@ -190,8 +192,8 @@ describe('全局通知', () => {
   it('聊天长文本通知保留全文', async () => {
     const text = '这是一条很长的聊天消息。'.repeat(30);
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text })
       .expect(201);
 
     const list = await adminAgent.get('/api/notifications');
@@ -309,8 +311,8 @@ describe('外部转发与收信', () => {
       .expect(200);
 
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '转发测试消息' })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '转发测试消息' })
       .expect(201);
 
     await waitFor(() => received.length > 0);
@@ -327,8 +329,8 @@ describe('外部转发与收信', () => {
     received = [];
 
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '勿扰消息' })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '勿扰消息' })
       .expect(201);
 
     await new Promise((resolve) => setTimeout(resolve, 400));
@@ -419,8 +421,8 @@ describe('外部转发与收信', () => {
       .expect(200);
 
     await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '不转发聊天' })
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '不转发聊天' })
       .expect(201);
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(received).toHaveLength(0);

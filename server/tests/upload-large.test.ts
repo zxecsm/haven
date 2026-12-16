@@ -11,6 +11,7 @@ const GB = 1024 * 1024 * 1024;
 let app: Express;
 let dataDir: string;
 let adminId = '';
+let selfConversationId = '';
 let agent: ReturnType<typeof request.agent>;
 let clearUploadHashCache: (typeof import('../src/modules/uploads/service.js'))['clearUploadHashCache'];
 let fullHashBuffer: (typeof import('../src/modules/library/hash.js'))['fullHashBuffer'];
@@ -39,6 +40,10 @@ beforeAll(async () => {
 
   agent = request.agent(app);
   await agent.post('/api/auth/login').send({ username: 'admin', password: PASSWORD }).expect(200);
+  const conversations = await agent.get('/api/chat/conversations').expect(200);
+  selfConversationId = (
+    conversations.body.items as Array<{ id: string; self: boolean }>
+  ).find((item) => item.self)!.id;
 });
 
 afterAll(async () => {
@@ -60,7 +65,7 @@ describe('大文件上传', () => {
       name: 'big.bin',
       size: 10 * GB,
       mime: 'application/octet-stream',
-      peerId: adminId,
+      conversationId: selfConversationId,
     });
     expect(big.status).toBe(201);
     expect(big.body.chunkSize).toBe(50 * 1024 * 1024);
@@ -119,7 +124,7 @@ describe('大文件上传', () => {
       name: 'resume.txt',
       size: data.length,
       mime: 'text/plain',
-      peerId: adminId,
+      conversationId: selfConversationId,
     });
     expect(init.status).toBe(201);
     const id = init.body.id as string;
@@ -164,8 +169,8 @@ describe('大文件上传', () => {
     expect(retried.body.key).toBe(expectedHash);
 
     const list = await agent
-      .get('/api/chat/messages')
-      .query({ peerId: adminId, limit: 50 })
+      .get(`/api/chat/conversations/${selfConversationId}/messages`)
+      .query({ limit: 50 })
       .expect(200);
     const matches = (list.body.items as Array<{ id: string }>).filter((item) => item.id === id);
     expect(matches.length).toBe(1);

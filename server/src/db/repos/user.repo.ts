@@ -71,6 +71,37 @@ function nonFriendFilter(userId: string, query: string): { sql: string; values: 
   return { sql, values };
 }
 
+/**
+ * 群聊候选用户过滤：只保留活跃用户、排除自己；传 conversationId 时排除该群当前成员。
+ * 群聊不要求好友关系，因此这里不查 friendship。
+ */
+function groupCandidateFilter(
+  userId: string,
+  conversationId: string | null,
+  query: string,
+): { sql: string; values: unknown[] } {
+  const keyword = query.trim();
+  const values: unknown[] = [userId];
+  let sql = `u.status = 'active' AND u.id <> ?`;
+
+  if (conversationId) {
+    sql += ` AND NOT EXISTS (
+      SELECT 1 FROM chat_member cm
+      WHERE cm.conversation_id = ? AND cm.user_id = u.id AND cm.left_at IS NULL
+    )`;
+    values.push(conversationId);
+  }
+
+  if (keyword) {
+    const escaped = keyword.replace(/[\\%_]/g, '\\$&');
+    const pattern = `%${escaped}%`;
+    sql += ` AND (u.username LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')`;
+    values.push(pattern, pattern);
+  }
+
+  return { sql, values };
+}
+
 export const userRepo = {
   findById(id: string): UserRow | null {
     return stmt<[string], UserRow>('SELECT * FROM user WHERE id = ?').get(id) ?? null;
@@ -140,6 +171,56 @@ export const userRepo = {
 
   countNonFriends(userId: string, query: string): number {
     const filter = nonFriendFilter(userId, query);
+    return (
+      stmt<unknown[], { total: number }>(
+        `SELECT COUNT(*) AS total FROM user u WHERE ${filter.sql}`,
+      ).get(...filter.values)?.total ?? 0
+    );
+  },
+
+  /** 群聊候选用户：排除自己和当前群成员，可选关键词 */
+  listGroupCandidates(
+    userId: string,
+    conversationId: string | null,
+    query: string,
+    limit: number,
+    offset: number,
+  ): UserRow[] {
+    const filter = groupCandidateFilter(userId, conversationId, query);
+    return stmt<unknown[], UserRow>(
+      `SELECT u.* FROM user u
+       WHERE ${filter.sql}
+       ORDER BY u.username COLLATE NOCASE, u.id
+       LIMIT ? OFFSET ?`,
+    ).all(...filter.values, limit, offset);
+  },
+
+  listGroupCandidatesAfter(
+    userId: string,
+    conversationId: string | null,
+    query: string,
+    cursor: { username: string; id: string },
+    limit: number,
+  ): UserRow[] {
+    const filter = groupCandidateFilter(userId, conversationId, query);
+    return stmt<unknown[], UserRow>(
+      `SELECT u.* FROM user u
+       WHERE ${filter.sql}
+         AND (
+           u.username COLLATE NOCASE > ?
+           OR (u.username COLLATE NOCASE = ? AND u.id > ?)
+         )
+       ORDER BY u.username COLLATE NOCASE, u.id
+       LIMIT ?`,
+    ).all(...filter.values, cursor.username, cursor.username, cursor.id, limit);
+  },
+
+  countGroupCandidates(
+    userId: string,
+    conversationId: string | null,
+    query: string,
+  ): number {
+    const filter = groupCandidateFilter(userId, conversationId, query);
     return (
       stmt<unknown[], { total: number }>(
         `SELECT COUNT(*) AS total FROM user u WHERE ${filter.sql}`,

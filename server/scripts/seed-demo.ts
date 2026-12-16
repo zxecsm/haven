@@ -21,6 +21,7 @@ import { notificationRepo } from '../src/db/repos/notification.repo.js';
 import { sessionRepo } from '../src/db/repos/session.repo.js';
 import { shareRepo } from '../src/db/repos/share.repo.js';
 import { userRepo } from '../src/db/repos/user.repo.js';
+import { ensureDirectConversation } from '../src/modules/chat/service.js';
 import { ensureUserRoot } from '../src/modules/files/paths.js';
 import { bookmarkService } from '../src/modules/bookmarks/service.js';
 import { imageService } from '../src/modules/images/service.js';
@@ -165,8 +166,7 @@ async function main(): Promise<void> {
       friends.push(row);
       friendRepo.addFriend(adminId, row.id, now);
       friendRepo.addFriend(row.id, adminId, now);
-      chatRepo.ensureThread(adminId, row.id, now);
-      chatRepo.ensureThread(row.id, adminId, now);
+      ensureDirectConversation(adminId, row.id);
     }
 
     for (let index = 1; index <= STRANGER_COUNT; index += 1) {
@@ -189,18 +189,19 @@ async function main(): Promise<void> {
   /* 2. 聊天消息 */
   const seedConversation = (peer: UserRow, count: number, startAt: number): void => {
     transaction(() => {
+      const conversation = ensureDirectConversation(adminId, peer.id);
       let lastId = '';
       let lastAt = startAt;
       for (let index = 0; index < count; index += 1) {
         const mine = index % 3 === 0;
         const at = startAt + index * 61_000;
-        const row = chatRepo.insert({
+        const row = chatRepo.insertMessage({
           id: ulid(),
+          conversationId: conversation.id,
           fromId: mine ? adminId : peer.id,
-          toId: mine ? peer.id : adminId,
           type: 'text',
           content: messageContent(index + 1),
-          meta: '{}',
+          meta: '',
           duration: 0,
           now: at,
         });
@@ -208,10 +209,9 @@ async function main(): Promise<void> {
         lastAt = at;
       }
 
-      chatRepo.ensureThread(adminId, peer.id, lastAt);
-      chatRepo.ensureThread(peer.id, adminId, lastAt);
       chatRepo.touchThread({
         userId: adminId,
+        conversationId: conversation.id,
         peerId: peer.id,
         messageId: lastId,
         at: lastAt,
@@ -219,12 +219,13 @@ async function main(): Promise<void> {
       });
       chatRepo.touchThread({
         userId: peer.id,
+        conversationId: conversation.id,
         peerId: adminId,
         messageId: lastId,
         at: lastAt,
         unreadDelta: 0,
       });
-      chatRepo.markThreadRead(adminId, peer.id, now);
+      chatRepo.markThreadRead(adminId, conversation.id, now);
     });
   };
 

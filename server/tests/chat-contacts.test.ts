@@ -17,9 +17,20 @@ const friendIds: string[] = [];
 
 interface ContactItem {
   id: string;
+  peerId: string;
+  type: 'direct' | 'group';
   self: boolean;
   unread: number;
+  muted: boolean;
   lastMessage: { id: string; content: string; createdAt: number } | null;
+}
+
+async function findConversation(
+  agent: ReturnType<typeof request.agent>,
+  peer: string,
+): Promise<ContactItem | undefined> {
+  const res = await agent.get('/api/chat/conversations').query({ pageSize: 200 });
+  return (res.body.items as ContactItem[]).find((item) => item.peerId === peer);
 }
 
 beforeAll(async () => {
@@ -35,7 +46,7 @@ beforeAll(async () => {
 
   const { userRepo } = await import('../src/db/repos/user.repo.js');
   const { friendRepo } = await import('../src/db/repos/friend.repo.js');
-  const { chatRepo } = await import('../src/db/repos/chat.repo.js');
+  const { ensureDirectConversation } = await import('../src/modules/chat/service.js');
   const { hashPassword } = await import('../src/auth/password.js');
   const { ulid } = await import('../src/utils/id.js');
 
@@ -56,8 +67,7 @@ beforeAll(async () => {
     });
     friendRepo.addFriend(adminId, id, Date.now());
     friendRepo.addFriend(id, adminId, Date.now());
-    chatRepo.ensureThread(adminId, id, Date.now());
-    chatRepo.ensureThread(id, adminId, Date.now());
+    ensureDirectConversation(adminId, id);
   }
 
   peerId = friendIds[0]!;
@@ -71,13 +81,14 @@ afterAll(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-describe('联系人分页', () => {
+describe('会话列表与分页', () => {
   it('按页码分页，不重复也不遗漏', async () => {
     const seen: string[] = [];
     let totalPages = 1;
+    let selfConversationId = '';
 
     for (let page = 1; page <= totalPages; page += 1) {
-      const res = await adminAgent.get('/api/chat/contacts').query({ page, pageSize: 2 });
+      const res = await adminAgent.get('/api/chat/conversations').query({ page, pageSize: 2 });
       expect(res.status).toBe(200);
 
       const items = res.body.items as ContactItem[];
@@ -87,26 +98,35 @@ describe('联系人分页', () => {
       expect(res.body.total).toBe(6);
       totalPages = Math.max(1, Math.ceil((res.body.total as number) / 2));
 
+      if (page === 1) {
+        expect(items[0]?.self).toBe(true);
+        selfConversationId = items[0]?.id ?? '';
+      }
       seen.push(...items.map((item) => item.id));
     }
 
     // 文件传输助手 + 5 个好友
     expect(seen).toHaveLength(6);
     expect(new Set(seen).size).toBe(6);
-    expect(seen[0]).toBe(adminId);
+    expect(seen[0]).toBe(selfConversationId);
   });
 
   it('按游标分页，不重复也不遗漏', async () => {
     const seen: string[] = [];
     let cursor: string | null = null;
+    let selfConversationId = '';
 
     for (let guard = 0; guard < 10; guard += 1) {
       const res = await adminAgent
-        .get('/api/chat/contacts')
+        .get('/api/chat/conversations')
         .query(cursor ? { limit: 2, cursor } : { limit: 2 });
       expect(res.status).toBe(200);
 
       const items = res.body.items as ContactItem[];
+      if (guard === 0) {
+        expect(items[0]?.self).toBe(true);
+        selfConversationId = items[0]?.id ?? '';
+      }
       seen.push(...items.map((item) => item.id));
       cursor = res.body.nextCursor as string | null;
       if (!cursor) break;
@@ -115,16 +135,16 @@ describe('联系人分页', () => {
     expect(cursor).toBeNull();
     expect(seen).toHaveLength(6);
     expect(new Set(seen).size).toBe(6);
-    expect(seen[0]).toBe(adminId);
+    expect(seen[0]).toBe(selfConversationId);
 
-    const invalid = await adminAgent.get('/api/chat/contacts').query({ cursor: 'bad-cursor' });
+    const invalid = await adminAgent.get('/api/chat/conversations').query({ cursor: 'bad-cursor' });
     expect(invalid.status).toBe(400);
     expect(invalid.body.code).toBe('CURSOR_INVALID');
   });
 
   it('搜索按服务端分页，不包含文件传输助手', async () => {
     const first = await adminAgent
-      .get('/api/chat/contacts')
+      .get('/api/chat/conversations')
       .query({ page: 1, pageSize: 2, q: 'friend' });
     expect(first.status).toBe(200);
     expect(first.body.total).toBe(5);
@@ -134,7 +154,7 @@ describe('联系人分页', () => {
     expect((first.body.items as ContactItem[]).some((item) => item.self)).toBe(false);
 
     const last = await adminAgent
-      .get('/api/chat/contacts')
+      .get('/api/chat/conversations')
       .query({ page: 3, pageSize: 2, q: 'friend' });
     expect(last.status).toBe(200);
     expect(last.body.page).toBe(3);
@@ -157,67 +177,85 @@ describe('联系人分页', () => {
   });
 
   it('发送消息更新排序和未读，已读后清零', async () => {
+    const conv = await findConversation(adminAgent, peerId);
+    expect(conv).toBeTruthy();
+
     const sent = await adminAgent
-      .post('/api/chat/messages')
-      .send({ peerId, type: 'text', text: '分页测试消息' });
+      .post(`/api/chat/conversations/${conv!.id}/messages`)
+      .send({ type: 'text', text: '分页测试消息' });
     expect(sent.status).toBe(201);
 
-    const adminContacts = await adminAgent.get('/api/chat/contacts');
-    const forAdmin = (adminContacts.body.items as ContactItem[]).find((item) => item.id === peerId);
+    const adminContacts = await adminAgent.get('/api/chat/conversations');
+    const forAdmin = (adminContacts.body.items as ContactItem[]).find(
+      (item) => item.id === conv!.id,
+    );
     expect(forAdmin?.lastMessage?.content).toBe('分页测试消息');
     expect(forAdmin?.unread).toBe(0);
 
-    const peerContacts = await peerAgent.get('/api/chat/contacts');
-    const forPeer = (peerContacts.body.items as ContactItem[]).find((item) => item.id === adminId);
+    const peerContacts = await peerAgent.get('/api/chat/conversations');
+    const forPeer = (peerContacts.body.items as ContactItem[]).find(
+      (item) => item.id === conv!.id,
+    );
     expect(forPeer?.unread).toBe(1);
 
-    await peerAgent.post('/api/chat/read').send({ peerId: adminId });
-    const afterRead = await peerAgent.get('/api/chat/contacts');
-    const refreshed = (afterRead.body.items as ContactItem[]).find((item) => item.id === adminId);
+    await peerAgent.post(`/api/chat/conversations/${conv!.id}/read`).expect(200);
+    const afterRead = await peerAgent.get('/api/chat/conversations');
+    const refreshed = (afterRead.body.items as ContactItem[]).find(
+      (item) => item.id === conv!.id,
+    );
     expect(refreshed?.unread).toBe(0);
   });
 
-  it('撤回最后一条消息后保留撤回提示和原位置', async () => {
-    const before = await adminAgent.get('/api/chat/contacts');
+  it('撤回最后一条消息后回退到最后一条剩余消息', async () => {
+    const conv = await findConversation(adminAgent, peerId);
+    expect(conv).toBeTruthy();
+    const convId = conv!.id;
+
+    const before = await adminAgent.get('/api/chat/conversations');
     const beforeItems = before.body.items as ContactItem[];
-    const beforeIndex = beforeItems.findIndex((item) => item.id === peerId);
-    const beforeAt = beforeItems[beforeIndex]?.lastMessage?.createdAt;
+    const beforeIndex = beforeItems.findIndex((item) => item.id === convId);
 
     const first = await adminAgent
-      .post('/api/chat/messages')
-      .send({ peerId, type: 'text', text: '第一条' });
+      .post(`/api/chat/conversations/${convId}/messages`)
+      .send({ type: 'text', text: '第一条' });
     const second = await adminAgent
-      .post('/api/chat/messages')
-      .send({ peerId, type: 'text', text: '第二条' });
+      .post(`/api/chat/conversations/${convId}/messages`)
+      .send({ type: 'text', text: '第二条' });
     expect(first.status).toBe(201);
     expect(second.status).toBe(201);
 
     await adminAgent
-      .post('/api/chat/messages/recall')
-      .send({ peerId, ids: [second.body.id as string] });
+      .post(`/api/chat/conversations/${convId}/messages/recall`)
+      .send({ ids: [second.body.id as string] })
+      .expect(200);
 
-    const res = await adminAgent.get('/api/chat/contacts');
+    const res = await adminAgent.get('/api/chat/conversations');
     const afterItems = res.body.items as ContactItem[];
-    const afterIndex = afterItems.findIndex((item) => item.id === peerId);
+    const afterIndex = afterItems.findIndex((item) => item.id === convId);
     const contact = afterItems[afterIndex];
-    expect(contact?.lastMessage?.content).toBe('消息已撤回');
+    expect(contact?.lastMessage?.content).toBe('第一条');
+    expect(contact?.lastMessage?.createdAt).toBe(first.body.createdAt as number);
     expect(afterIndex).toBe(beforeIndex);
-    expect(contact?.lastMessage?.createdAt).toBe((second.body as { createdAt: number }).createdAt);
-    expect(beforeAt).toBeDefined();
   });
 
   it('清空聊天后保留清空提示和原位置', async () => {
-    const before = await adminAgent.get('/api/chat/contacts');
+    const conv = await findConversation(adminAgent, peerId);
+    expect(conv).toBeTruthy();
+    const convId = conv!.id;
+
+    const before = await adminAgent.get('/api/chat/conversations');
     const beforeItems = before.body.items as ContactItem[];
-    const beforeIndex = beforeItems.findIndex((item) => item.id === peerId);
+    const beforeIndex = beforeItems.findIndex((item) => item.id === convId);
     const beforeAt = beforeItems[beforeIndex]?.lastMessage?.createdAt;
 
-    const cleared = await adminAgent.post('/api/chat/messages/clear').send({ peerId });
+    const cleared = await adminAgent
+      .post(`/api/chat/conversations/${convId}/messages/clear`)
+      .expect(200);
     expect(cleared.status).toBe(200);
 
-    const res = await adminAgent.get('/api/chat/contacts');
+    const res = await adminAgent.get('/api/chat/conversations');
     const afterItems = res.body.items as ContactItem[];
-    const afterIndex = afterItems.findIndex((item) => item.id === peerId);
+    const afterIndex = afterItems.findIndex((item) => item.id === convId);
     const contact = afterItems[afterIndex];
 
     expect(contact?.lastMessage?.content).toBe('聊天记录已清空');
@@ -226,18 +264,30 @@ describe('联系人分页', () => {
   });
 
   it('抖一抖：离线好友直接提示不在线，不能抖自己', async () => {
-    const offline = await adminAgent.post('/api/chat/nudge').send({ peerId });
+    const conv = await findConversation(adminAgent, peerId);
+    expect(conv).toBeTruthy();
+    const offline = await adminAgent
+      .post(`/api/chat/conversations/${conv!.id}/nudge`)
+      .send({});
     expect(offline.status).toBe(200);
     expect(offline.body.online).toBe(false);
 
-    const self = await adminAgent.post('/api/chat/nudge').send({ peerId: adminId });
-    expect(self.status).toBe(400);
+    const conversations = await adminAgent.get('/api/chat/conversations');
+    const self = (conversations.body.items as ContactItem[]).find((item) => item.self);
+    expect(self).toBeTruthy();
+
+    const res = await adminAgent.post(`/api/chat/conversations/${self!.id}/nudge`).send({});
+    expect(res.status).toBe(400);
   });
 
   it('一键全部已读', async () => {
+    const conv = await findConversation(adminAgent, peerId);
+    expect(conv).toBeTruthy();
+
     await peerAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '产生一条未读' });
+      .post(`/api/chat/conversations/${conv!.id}/messages`)
+      .send({ type: 'text', text: '产生一条未读' })
+      .expect(201);
 
     const before = await adminAgent.get('/api/chat/unread');
     expect(before.body.count).toBeGreaterThan(0);
@@ -258,10 +308,8 @@ describe('联系人分页', () => {
     expect(on.status).toBe(200);
     expect(on.body.updated).toBe(1);
 
-    let contacts = await adminAgent.get('/api/chat/contacts');
-    let contact = (contacts.body.items as (ContactItem & { muted: boolean })[]).find(
-      (item) => item.id === target,
-    );
+    let contacts = await adminAgent.get('/api/chat/conversations');
+    let contact = (contacts.body.items as ContactItem[]).find((item) => item.peerId === target);
     expect(contact?.muted).toBe(true);
 
     const off = await adminAgent
@@ -269,10 +317,8 @@ describe('联系人分页', () => {
       .send({ friendIds: [target], muted: false });
     expect(off.status).toBe(200);
 
-    contacts = await adminAgent.get('/api/chat/contacts');
-    contact = (contacts.body.items as (ContactItem & { muted: boolean })[]).find(
-      (item) => item.id === target,
-    );
+    contacts = await adminAgent.get('/api/chat/conversations');
+    contact = (contacts.body.items as ContactItem[]).find((item) => item.peerId === target);
     expect(contact?.muted).toBe(false);
   });
 
@@ -284,19 +330,28 @@ describe('联系人分页', () => {
       .send({ username: 'friend2', password: PASSWORD })
       .expect(200);
 
-    await secondAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: 'friend2 的消息' });
-    await peerAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: 'friend1 的消息' });
+    const firstConv = await findConversation(adminAgent, peerId);
+    const secondConv = await findConversation(adminAgent, secondId);
+    expect(firstConv).toBeTruthy();
+    expect(secondConv).toBeTruthy();
 
-    const res = await adminAgent.post('/api/chat/read/batch').send({ peerIds: [peerId, secondId] });
+    await secondAgent
+      .post(`/api/chat/conversations/${secondConv!.id}/messages`)
+      .send({ type: 'text', text: 'friend2 的消息' })
+      .expect(201);
+    await peerAgent
+      .post(`/api/chat/conversations/${firstConv!.id}/messages`)
+      .send({ type: 'text', text: 'friend1 的消息' })
+      .expect(201);
+
+    const res = await adminAgent
+      .post('/api/chat/read/batch')
+      .send({ conversationIds: [firstConv!.id, secondConv!.id] });
     expect(res.status).toBe(200);
     expect(res.body.conversations).toBe(2);
 
-    const contacts = await adminAgent.get('/api/chat/contacts');
-    for (const id of [peerId, secondId]) {
+    const contacts = await adminAgent.get('/api/chat/conversations');
+    for (const id of [firstConv!.id, secondConv!.id]) {
       const item = (contacts.body.items as ContactItem[]).find((row) => row.id === id);
       expect(item?.unread).toBe(0);
     }
@@ -304,17 +359,22 @@ describe('联系人分页', () => {
 
   it('给自己发消息不计入未读', async () => {
     const before = await adminAgent.get('/api/chat/unread');
+    const conversations = await adminAgent.get('/api/chat/conversations');
+    const self = (conversations.body.items as ContactItem[]).find((item) => item.self);
+    expect(self).toBeTruthy();
+
     const sent = await adminAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '给自己留个便签' });
+      .post(`/api/chat/conversations/${self!.id}/messages`)
+      .send({ type: 'text', text: '给自己留个便签' });
     expect(sent.status).toBe(201);
 
     const after = await adminAgent.get('/api/chat/unread');
     expect(after.body.count).toBe(before.body.count);
 
-    const contacts = await adminAgent.get('/api/chat/contacts');
-    const self = (contacts.body.items as ContactItem[]).find((item) => item.self);
-    expect(self?.unread).toBe(0);
+    const contacts = await adminAgent.get('/api/chat/conversations');
+    const refreshed = (contacts.body.items as ContactItem[]).find((item) => item.self);
+    expect(refreshed?.unread).toBe(0);
+    expect(refreshed?.lastMessage?.content).toBe('给自己留个便签');
   });
 
   it('批量删除好友，单次最多 200 条', async () => {
@@ -325,10 +385,10 @@ describe('联系人分页', () => {
     expect(res.status).toBe(200);
     expect(res.body.removed).toBe(2);
 
-    const contacts = await adminAgent.get('/api/chat/contacts');
-    const ids = (contacts.body.items as ContactItem[]).map((item) => item.id);
-    expect(ids).not.toContain(targets[0]);
-    expect(ids).not.toContain(targets[1]);
+    const contacts = await adminAgent.get('/api/chat/conversations');
+    const peerIds = (contacts.body.items as ContactItem[]).map((item) => item.peerId);
+    expect(peerIds).not.toContain(targets[0]);
+    expect(peerIds).not.toContain(targets[1]);
 
     const over = await adminAgent
       .post('/api/chat/friends/batch-delete')

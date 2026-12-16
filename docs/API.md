@@ -607,24 +607,73 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 ## 11. 聊天 `/api/chat`
 
-全部需要登录。
+全部需要登录。单聊（`direct`）与群聊（`group`）统一为「会话（conversation）」模型，消息、草稿、已读、免打扰都挂在会话上；「文件传输助手」是当前用户与自己的单聊（`self: true`）。
+
+### 11.1 会话
+
+| 方法   | 路径                                  | 说明                          |
+| ------ | ------------------------------------- | ----------------------------- |
+| GET    | `/conversations`                      | 会话列表 / 搜索               |
+| GET    | `/conversations/:id`                  | 单个会话                      |
+| GET    | `/unread`                             | 未读总数                      |
+| GET    | `/conversations/:id/messages`         | 消息列表 / 搜索               |
+| POST   | `/conversations/:id/messages`         | 发送消息                      |
+| POST   | `/conversations/:id/messages/recall`  | 撤回消息                      |
+| POST   | `/conversations/:id/messages/clear`   | 清空会话（仅清空自己的视图）  |
+| POST   | `/conversations/:id/messages/forward` | 转发消息                      |
+| POST   | `/conversations/:id/read`             | 标记会话已读                  |
+| POST   | `/conversations/:id/nudge`            | 抖一抖（仅单聊）              |
+| GET    | `/conversations/:id/draft`            | 读取草稿                      |
+| PATCH  | `/conversations/:id/draft`            | 保存草稿                      |
+| POST   | `/read/batch`                         | 批量标记已读                  |
+| POST   | `/read/all`                           | 全部已读                      |
+
+请求要点：
+
+- 会话列表：`page`、`pageSize`（最大 200）、`limit`、`cursor`、`q`；返回 `items / total / page / pageSize / nextCursor`
+- 消息列表：`before?`、`beforeId?`、`after?`、`afterId?`、`limit`（最大 200，默认 50）、`q?`、`from?`、`to?`；按 `(created_at, id)` 游标翻页，已清空的历史不会返回
+- 发送：`{ type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
+- 撤回：`{ ids }`（最多 200 条）
+- 转发：`{ toConversationId, ids }`（最多 200 条）
+- 批量已读：`{ conversationIds }`（最多 200 个）
+- 草稿：`{ content }`
+- 清空：只设置当前用户的清空水位并重置其未读、删除草稿，消息数据不删除，其他成员视图不受影响
+- 抖一抖：单聊有效，群聊返回 400
+- 非会话成员访问会话返回 404
+
+### 11.2 群聊
+
+| 方法   | 路径                                    | 说明                 |
+| ------ | --------------------------------------- | -------------------- |
+| POST   | `/groups`                               | 创建群聊             |
+| GET    | `/groups/users`                         | 可选用户搜索         |
+| GET    | `/groups/:id`                           | 群详情               |
+| PATCH  | `/groups/:id`                           | 修改群资料（群主）   |
+| GET    | `/groups/:id/members`                   | 群成员列表           |
+| POST   | `/groups/:id/members`                   | 邀请成员             |
+| DELETE | `/groups/:id/members/:userId`           | 移除成员（群主）     |
+| POST   | `/groups/:id/leave`                     | 退出群聊             |
+| POST   | `/groups/:id/transfer`                  | 转让群主             |
+| POST   | `/groups/:id/dissolve`                  | 解散群聊（群主）     |
+| PATCH  | `/groups/:id/muted`                     | 设置个人群免打扰     |
+| GET    | `/groups/:id/candidates`                | 可邀请用户搜索       |
+
+请求要点：
+
+- 创建：`{ name, memberIds?, avatar? }`；创建者为群主
+- 修改：`{ name?, announcement?, avatar? }`（仅群主可改名称 / 公告 / 头像）
+- 邀请：`{ userIds }`（最多 200）；任意在群成员都可邀请，不要求是好友，新成员可看全部历史消息；群成员上限 200
+- 转让：`{ userId }`；群主退出前必须先转让或解散
+- 详情：`{ conversation, members, maxMembers }`；成员含 `role: "owner" | "admin" | "member"`
+- 免打扰：`{ muted }`（仅影响自己）
+- 系统消息：邀请、移除、退群、改名、转让会写入 `type: "system"` 消息
+- 选人列表：`/groups/users`（建群，排除自己）和 `/groups/:id/candidates`（邀请，排除自己和当前成员）都支持 `q?`、`page`、`limit`、`cursor`，返回 `items / total / page / pageSize / nextCursor`，与「添加朋友」搜索同款游标分页
+
+### 11.3 好友
 
 | 方法   | 路径                           | 说明                |
 | ------ | ------------------------------ | ------------------- |
-| GET    | `/contacts`                    | 联系人列表          |
-| GET    | `/contacts/:peerId`            | 单个联系人          |
-| GET    | `/unread`                      | 未读总数            |
-| GET    | `/messages`                    | 消息列表 / 搜索     |
-| POST   | `/messages`                    | 发送消息            |
-| POST   | `/messages/recall`             | 撤回消息            |
-| POST   | `/messages/clear`              | 清空会话（双方）    |
-| POST   | `/messages/forward`            | 转发消息            |
-| POST   | `/read`                        | 标记会话已读        |
-| POST   | `/read/batch`                  | 批量标记已读        |
-| POST   | `/read/all`                    | 全部已读            |
-| POST   | `/nudge`                       | 抖一抖              |
-| GET    | `/drafts/:peerId`              | 读取草稿            |
-| PATCH  | `/drafts/:peerId`              | 保存草稿            |
+| GET    | `/users/:id`                   | 查看用户资料        |
 | GET    | `/friends/search`              | 可添加的用户列表    |
 | GET    | `/friends/requests`            | 好友申请列表        |
 | POST   | `/friends/requests`            | 发起好友申请        |
@@ -636,24 +685,29 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | DELETE | `/friends/:userId`             | 删除好友            |
 | POST   | `/friends/batch-delete`        | 批量删除好友        |
 | POST   | `/friends/batch-mute`          | 批量免打扰          |
-| GET    | `/thumb/:key`                  | 聊天图片缩略图      |
-| GET    | `/file/:key`                   | 聊天附件下载 / 预览 |
 
 请求要点：
 
-- 联系人：`page`、`pageSize`（最大 200）、`q`；返回 `items / total / page / pageSize`
 - 可添加的用户：`q?`、`page`、`limit`（排除自己和好友，服务端分页，返回 `items / total / page / pageSize`）
-- 消息列表：`peerId`、`before?`、`after?`、`limit`、`q?`、`from?`、`to?`
-- 发送：`{ peerId, type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
-- 撤回：`{ peerId, ids }`
-- 转发：`{ peerId, toPeerId, ids }`
-- 批量已读：`{ peerIds }`
-- 草稿：`{ content }`
-- 好友申请：`{ userId }`
-- 免打扰：`{ muted }`
+- 用户资料：`GET /users/:id` 返回 `{ id, username, displayName, avatar, online, relation, requestId, self, conversationId }`；聊天头像点开资料卡时使用，`relation` 为 `friend | pending_out | pending_in | none`，`conversationId` 是双方已有的单聊会话（没有则为 `null`）
+- 好友申请：`{ userId }`；若对方也发过申请则自动接受，返回 `{ accepted: true, request: null, friend, conversation }`
+- 接受申请：`{ friend, conversation }`，同时创建/恢复单聊会话
+- 删除好友：解除双方好友关系并删除对应单聊会话（同时推送 `conversation-removed`）并同步清理好友关系
+- 批量删除：`{ friendIds }`（最多 200）
+- 免打扰：`{ muted }`；批量免打扰：`{ friendIds, muted }`
 - 备注：`{ remark }`
-- 批量删除：`{ friendIds }`
-- 批量免打扰：`{ friendIds, muted }`
+- 群聊不依赖好友关系，好友仅用于单聊与好友管理
+
+### 11.4 附件
+
+| 方法 | 路径            | 说明                          |
+| ---- | --------------- | ----------------------------- |
+| GET  | `/thumb/:key`   | 聊天图片缩略图                |
+| GET  | `/file/:key`    | 聊天附件下载 / 预览           |
+| GET  | `/avatar/:key`  | 群头像 / 聊天头像（成员可见） |
+
+- `thumb` / `file` 仅消息所在会话的活跃成员可访问（单聊仍要求好友关系）
+- `avatar` 需要是使用该头像的群聊活跃成员或相关会话成员
 
 ---
 
@@ -910,14 +964,14 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
   "kind": "image | voice | file",
   "path": "/目标目录",
   "conflict": "error | overwrite | rename | skip",
-  "peerId": "聊天对象",
+  "conversationId": "会话 ID",
   "trackId": "歌曲 ID",
   "duration": 12
 }
 ```
 
 - `purpose=file` 使用 `path` + `conflict`
-- `purpose=chat` 使用 `kind`、`peerId`、`duration`，完成后直接创建聊天消息
+- `purpose=chat` 使用 `kind`、`conversationId?`、`duration`；带 `conversationId` 时完成后直接创建聊天消息；不带 `conversationId` 时仅返回附件（用于群头像等先上传再 `PATCH /api/chat/groups/:id`）
 - `purpose=music-video` 使用 `trackId`，完成后把视频挂到对应歌曲并返回 `MusicTrack`
 - 分片最大 10 GB（协议层），实际业务上限见上传配置
 
@@ -1127,7 +1181,7 @@ GET /api/public/...?key=<token>
 | ------------ | ------------------------------------------------------------------------------------------- |
 | `app`        | 前端构建更新（`buildId`），提示在线页面刷新                                                 |
 | `notes`      | `note-created`、`note-updated`、`note-deleted`、`note-moved`、`notes-reordered`、`folder-*` |
-| `chat`       | 新消息、撤回、好友申请、好友变更、抖一抖、在线状态                                          |
+| `chat`       | 新消息、撤回、清空、已读、好友申请 / 变更、群资料 / 成员 / 禁言 / 解散变更、抖一抖、在线状态 |
 | `notify`     | 新通知、未读数变化                                                                          |
 | `auth`       | 免密登录请求 / 审批结果                                                                     |
 | `user`       | 资料、头像、账号设置变更                                                                    |
@@ -1325,14 +1379,16 @@ GET /api/public/...?key=<token>
 }
 ```
 
-### ChatMessage / ChatContact
+### ChatMessage / ChatConversation
 
 ```ts
 {
   id: string;
+  conversationId: string;
   fromId: string;
-  toId: string;
-  type: 'text' | 'image' | 'file' | 'voice';
+  fromName: string;
+  fromAvatar: string;
+  type: 'text' | 'image' | 'file' | 'voice' | 'system';
   content: string;
   fileUrl: string;
   thumbUrl: string;
@@ -1345,19 +1401,31 @@ GET /api/public/...?key=<token>
 
 {
   id: string;
-  username: string;
+  type: 'direct' | 'group';
+  name: string;
   displayName: string;
   nickname: string;
   remark: string;
+  username: string;
   avatar: string;
-  online: boolean;
+  peerId: string;
   self: boolean;
+  online: boolean;
   muted: boolean;
   unread: number;
   draft: string;
   lastMessage: ChatMessage | null;
+  memberCount: number;
+  role: 'owner' | 'admin' | 'member' | '';
+  announcement: string;
+  ownerId: string;
+  createdAt: number;
+  updatedAt: number;
 }
 ```
+
+- 系统消息的 `fromId` 为 `''`、`fromName` 为 `系统`、`mine` 为 `false`
+- 单聊中 `peerId` 为对方用户 ID；群聊中 `peerId` 为空字符串或 `null`，`name` 为群名
 
 ### AppNotification
 

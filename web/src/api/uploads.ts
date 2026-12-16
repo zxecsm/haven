@@ -34,7 +34,7 @@ export interface UploadOptions {
   /** 同名文件处理方式，默认重命名 */
   conflict?: UploadConflict;
   /** 聊天附件：完成后由服务端直接创建消息 */
-  peerId?: string;
+  conversationId?: string;
   /** 音乐 MV 对应的歌曲 */
   trackId?: string;
   duration?: number;
@@ -64,7 +64,7 @@ function sessionKey(file: File, options: UploadOptions): string {
     options.path ?? '',
     options.conflict ?? '',
     // 聊天附件必须带上会话对象，否则同一个文件发给不同的人会复用到同一个会话
-    options.peerId ?? '',
+    options.conversationId ?? '',
     options.duration ?? 0,
     // 只有 MV 才追加歌曲 ID，避免改变文件 / 聊天已有会话的 key
     ...(options.trackId ? [options.trackId] : []),
@@ -102,7 +102,7 @@ async function initSession(
       ...(options.kind ? { kind: options.kind } : {}),
       ...(options.path !== undefined ? { path: options.path } : {}),
       ...(options.conflict ? { conflict: options.conflict } : {}),
-      ...(options.peerId ? { peerId: options.peerId } : {}),
+      ...(options.conversationId ? { conversationId: options.conversationId } : {}),
       ...(options.trackId ? { trackId: options.trackId } : {}),
       ...(options.duration ? { duration: options.duration } : {}),
     }),

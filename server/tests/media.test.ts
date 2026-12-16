@@ -16,6 +16,8 @@ let peerAgent: ReturnType<typeof request.agent>;
 let managerAgent: ReturnType<typeof request.agent>;
 let peerId = '';
 let adminId = '';
+let chatConversationId = '';
+let selfConversationId = '';
 
 function libraryFile(hash: string): string {
   return join(
@@ -138,9 +140,15 @@ beforeAll(async () => {
   const friendRequest = await peerAgent
     .post('/api/chat/friends/requests')
     .send({ userId: adminId });
-  await agent
+  const accepted = await agent
     .post(`/api/chat/friends/requests/${friendRequest.body.request.id}/accept`)
     .expect(200);
+  chatConversationId = accepted.body.conversation.id as string;
+
+  const conversations = await agent.get('/api/chat/conversations').expect(200);
+  selfConversationId = (
+    conversations.body.items as Array<{ id: string; self: boolean }>
+  ).find((item) => item.self)!.id;
 });
 
 afterAll(async () => {
@@ -1469,24 +1477,30 @@ describe('音乐批量与排序', () => {
 describe('聊天', () => {
   it('发送消息、未读数、联系人', async () => {
     const sent = await peerAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '你好，管理员' });
+      .post(`/api/chat/conversations/${chatConversationId}/messages`)
+      .send({ type: 'text', text: '你好，管理员' });
 
     expect(sent.status).toBe(201);
     expect(sent.body.mine).toBe(true);
 
-    const contacts = await agent.get('/api/chat/contacts');
-    const contact = contacts.body.items.find((item: { id: string }) => item.id === peerId);
+    const contacts = await agent.get('/api/chat/conversations');
+    const contact = contacts.body.items.find(
+      (item: { id: string }) => item.id === chatConversationId,
+    );
     expect(contact.unread).toBe(1);
     expect(contact.lastMessage.content).toBe('你好，管理员');
 
-    const messages = await agent.get('/api/chat/messages').query({ peerId });
+    const messages = await agent.get(
+      `/api/chat/conversations/${chatConversationId}/messages`,
+    );
     expect(messages.body.items).toHaveLength(1);
     expect(messages.body.items[0].mine).toBe(false);
 
-    await agent.post('/api/chat/read').send({ peerId }).expect(200);
-    const after = await agent.get('/api/chat/contacts');
-    expect(after.body.items.find((item: { id: string }) => item.id === peerId).unread).toBe(0);
+    await agent.post(`/api/chat/conversations/${chatConversationId}/read`).expect(200);
+    const after = await agent.get('/api/chat/conversations');
+    expect(
+      after.body.items.find((item: { id: string }) => item.id === chatConversationId).unread,
+    ).toBe(0);
   });
 
   it('断点续传上传图片并发送图片消息', async () => {
@@ -1517,12 +1531,13 @@ describe('聊天', () => {
     const key = upload.body.key as string;
     expect(existsSync(libraryFile(key))).toBe(true);
 
-    const sent = await peerAgent.post('/api/chat/messages').send({
-      peerId: adminId,
-      type: 'image',
-      key,
-      name: 'pic.png',
-    });
+    const sent = await peerAgent
+      .post(`/api/chat/conversations/${chatConversationId}/messages`)
+      .send({
+        type: 'image',
+        key,
+        name: 'pic.png',
+      });
 
     expect(sent.status).toBe(201);
 
@@ -1554,36 +1569,42 @@ describe('聊天', () => {
 
   it('允许给自己发消息（文件传输助手）', async () => {
     const res = await agent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: 'self note' });
+      .post(`/api/chat/conversations/${selfConversationId}/messages`)
+      .send({ type: 'text', text: 'self note' });
     expect(res.status).toBe(201);
 
-    const contacts = await agent.get('/api/chat/contacts');
-    const self = contacts.body.items.find((item: { id: string }) => item.id === adminId);
+    const contacts = await agent.get('/api/chat/conversations');
+    const self = contacts.body.items.find((item: { id: string }) => item.id === selfConversationId);
     expect(self.self).toBe(true);
     expect(self.lastMessage.content).toBe('self note');
   });
 
   it('聊天草稿会保存到服务器，发送消息后清空', async () => {
     const saved = await peerAgent
-      .patch(`/api/chat/drafts/${adminId}`)
+      .patch(`/api/chat/conversations/${chatConversationId}/draft`)
       .send({ content: '还没发完的草稿' });
     expect(saved.status).toBe(200);
     expect(saved.body.content).toBe('还没发完的草稿');
 
-    const fetched = await peerAgent.get(`/api/chat/drafts/${adminId}`);
+    const fetched = await peerAgent.get(
+      `/api/chat/conversations/${chatConversationId}/draft`,
+    );
     expect(fetched.body.content).toBe('还没发完的草稿');
 
-    const contacts = await peerAgent.get('/api/chat/contacts');
-    const admin = contacts.body.items.find((item: { id: string }) => item.id === adminId);
+    const contacts = await peerAgent.get('/api/chat/conversations');
+    const admin = contacts.body.items.find(
+      (item: { id: string }) => item.id === chatConversationId,
+    );
     expect(admin.draft).toBe('还没发完的草稿');
 
     await peerAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '发出去了' })
+      .post(`/api/chat/conversations/${chatConversationId}/messages`)
+      .send({ type: 'text', text: '发出去了' })
       .expect(201);
 
-    const cleared = await peerAgent.get(`/api/chat/drafts/${adminId}`);
+    const cleared = await peerAgent.get(
+      `/api/chat/conversations/${chatConversationId}/draft`,
+    );
     expect(cleared.body.content).toBe('');
   });
 });

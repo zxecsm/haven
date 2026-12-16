@@ -132,10 +132,14 @@ async function activate(notification: AppNotification): Promise<void> {
     return;
   }
 
-  const payload = notification.payload as { peerId?: unknown; tab?: unknown; reminderId?: unknown };
+  const payload = notification.payload as {
+    conversationId?: unknown;
+    tab?: unknown;
+    reminderId?: unknown;
+  };
   if (notification.app === 'chat') {
-    if (typeof payload.peerId === 'string' && payload.peerId) {
-      chatIntent.openPeer(payload.peerId);
+    if (typeof payload.conversationId === 'string' && payload.conversationId) {
+      chatIntent.openConversation(payload.conversationId);
     } else if (payload.tab === 'add' || payload.tab === 'requests') {
       chatIntent.openTab(payload.tab);
     }

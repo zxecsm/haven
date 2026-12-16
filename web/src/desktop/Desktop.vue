@@ -226,10 +226,10 @@ watch(
   () => realtime.lastEvent,
   (event) => {
     if (!event || event.topic !== 'chat') return;
-    const data = event.data as { kind?: string; peerId?: string } | null;
-    if (data?.kind !== 'nudge' || !data.peerId) return;
+    const data = event.data as { kind?: string; conversationId?: string } | null;
+    if (data?.kind !== 'nudge' || !data.conversationId) return;
 
-    chatIntent.openPeer(data.peerId);
+    chatIntent.openConversation(data.conversationId);
     const id = windows.open('chat', { singleton: true });
 
     let attempts = 0;

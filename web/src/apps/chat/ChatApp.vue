@@ -5,7 +5,11 @@ import IconDownload from '~icons/lucide/download';
 import IconArrowDown from '~icons/lucide/arrow-down';
 import IconBell from '~icons/lucide/bell';
 import IconBellOff from '~icons/lucide/bell-off';
+import IconCamera from '~icons/lucide/camera';
 import IconFile from '~icons/lucide/file';
+import IconInfo from '~icons/lucide/info';
+import IconLogOut from '~icons/lucide/log-out';
+import IconPlus from '~icons/lucide/plus';
 import IconForward from '~icons/lucide/forward';
 import IconImage from '~icons/lucide/image';
 import IconListChecks from '~icons/lucide/list-checks';
@@ -14,14 +18,12 @@ import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconMoreVertical from '~icons/lucide/more-vertical';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconPaperclip from '~icons/lucide/paperclip';
-import IconPencil from '~icons/lucide/pencil';
 import IconPlay from '~icons/lucide/play';
 import IconSearch from '~icons/lucide/search';
 import IconSend from '~icons/lucide/send';
 import IconSmile from '~icons/lucide/smile';
 import IconSquare from '~icons/lucide/square';
 import IconTrash2 from '~icons/lucide/trash-2';
-import IconUserMinus from '~icons/lucide/user-minus';
 import IconUserPlus from '~icons/lucide/user-plus';
 import IconUsers from '~icons/lucide/users';
 import IconVibrate from '~icons/lucide/vibrate';
@@ -30,6 +32,7 @@ import {
   NButton,
   NDatePicker,
   NDropdown,
+  NInput,
   NVirtualList,
   useMessage,
   type DropdownOption,
@@ -63,7 +66,16 @@ import { useChatIntentStore } from '@/stores/chatIntent';
 import { useNotificationStore } from '@/stores/notifications';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
-import type { ChatContact, ChatMessage, ChatUser } from '@/types/api';
+import type {
+  ChatConversation,
+  ChatConversation as ChatContact,
+  ChatMember,
+  ChatMessage,
+  ChatUser,
+  ChatUserProfile,
+  GroupDetail,
+  GroupMemberCandidate,
+} from '@/types/api';
 import { useUploadStore } from '@/uploads/queue';
 import { avatarOriginal, avatarThumb } from '@/utils/avatar';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
@@ -86,8 +98,6 @@ const windows = useWindowStore();
 
 const me = computed(() => auth.user?.id ?? '');
 const selfStealth = computed(() => auth.user?.stealth ?? false);
-// 单聊只显示对方头像；以后做群聊时改成 true，双方都显示
-const isGroupChat = computed(() => false);
 
 const contacts = ref<ChatContact[]>([]);
 const contactsLoading = ref(false);
@@ -122,6 +132,9 @@ const selectedAllMuted = computed(
     selectedContacts.value.length > 0 && selectedContacts.value.every((contact) => contact.muted),
 );
 const peer = ref<ChatContact | null>(null);
+const isGroupChat = computed(() => peer.value?.type === 'group');
+const isDirectChat = computed(() => peer.value?.type === 'direct');
+const isSelfChat = computed(() => Boolean(peer.value?.self));
 // 消息对象是不可变的，用 shallowRef 避免成千上万条消息全部变成深层响应式对象
 const messages = shallowRef<ChatMessage[]>([]);
 const imageViewerOpen = ref(false);
@@ -262,7 +275,7 @@ const remarkOpen = ref(false);
 
 const draft = ref('');
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingDraft: { peerId: string; content: string } | null = null;
+let pendingDraft: { conversationId: string; content: string } | null = null;
 let applyingDraft = false;
 let selectSeq = 0;
 const emojiOpen = ref(false);
@@ -461,11 +474,11 @@ function autoResizeInput(): void {
   input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
 }
 
-function setContactDraft(peerId: string, content: string): void {
+function setContactDraft(conversationId: string, content: string): void {
   contacts.value = contacts.value.map((contact) =>
-    contact.id === peerId ? { ...contact, draft: content } : contact,
+    contact.id === conversationId ? { ...contact, draft: content } : contact,
   );
-  if (peer.value?.id === peerId) peer.value = { ...peer.value, draft: content };
+  if (peer.value?.id === conversationId) peer.value = { ...peer.value, draft: content };
 }
 
 async function persistDraft(): Promise<void> {
@@ -479,8 +492,8 @@ async function persistDraft(): Promise<void> {
   if (!pending) return;
 
   try {
-    const result = await chatApi.saveDraft(pending.peerId, pending.content);
-    setContactDraft(pending.peerId, result.content);
+    const result = await chatApi.saveDraft(pending.conversationId, pending.content);
+    setContactDraft(pending.conversationId, result.content);
   } catch {
     // 草稿保存失败不打断输入
   }
@@ -488,7 +501,7 @@ async function persistDraft(): Promise<void> {
 
 function scheduleDraftSave(): void {
   if (!peer.value) return;
-  pendingDraft = { peerId: peer.value.id, content: draft.value };
+  pendingDraft = { conversationId: peer.value.id, content: draft.value };
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => void persistDraft(), 400);
 }
@@ -520,7 +533,7 @@ async function loadContacts(autoSelect = true, append = false): Promise<void> {
   else contactsLoading.value = true;
 
   try {
-    const page = await chatApi.contacts({
+    const page = await chatApi.conversations({
       pageSize: CONTACTS_PAGE_SIZE,
       q: contactQuery.value,
       cursor: append ? (contactsNextCursor.value ?? undefined) : undefined,
@@ -574,7 +587,7 @@ async function refreshContactsInPlace(): Promise<void> {
 
   const seq = contactLoadSeq;
   try {
-    const page = await chatApi.contacts({ pageSize: CONTACTS_PAGE_SIZE, q: contactQuery.value });
+    const page = await chatApi.conversations({ pageSize: CONTACTS_PAGE_SIZE, q: contactQuery.value });
     if (seq !== contactLoadSeq) return;
 
     contactsTotal.value = page.total;
@@ -734,7 +747,9 @@ function toggleContactSelection(id: string): void {
 
 /** Shift 连选的区间按当前已加载的联系人顺序计算，最多 200 人 */
 function selectContactRange(fromId: string, toId: string): void {
-  const ids = contacts.value.filter((contact) => !contact.self).map((contact) => contact.id);
+  const ids = contacts.value
+    .filter((contact) => !contact.self && contact.type === 'direct')
+    .map((contact) => contact.id);
   const start = ids.indexOf(fromId);
   const end = ids.indexOf(toId);
   if (start < 0 || end < 0) {
@@ -766,9 +781,9 @@ function onContactClick(contact: ChatContact, event: MouseEvent): void {
     return;
   }
 
-  // 自己的会话不参与多选；在选择模式外仍按普通点击处理
-  if (contact.self) {
-    if (!selectMode.value) void selectContact(contact);
+  // 自己的会话和群聊不参与批量好友多选；在选择模式外仍按普通点击处理
+  if (contact.self || contact.type === 'group') {
+    if (!selectMode.value || contact.type === 'group') void selectContact(contact);
     return;
   }
 
@@ -805,10 +820,13 @@ async function toggleSelectedMuted(): Promise<void> {
   const ids = [...selectedContactIds.value];
   if (ids.length === 0 || batchBusy.value) return;
 
+  const targetContacts = contacts.value.filter((contact) => ids.includes(contact.id));
+  const friendIds = targetContacts.map((contact) => contact.peerId).filter(Boolean);
+  if (friendIds.length === 0) return;
   const muted = !selectedAllMuted.value;
   batchBusy.value = true;
   try {
-    const result = await chatApi.setFriendsMutedBatch(ids, muted);
+    const result = await chatApi.setFriendsMutedBatch(friendIds, muted);
     const target = new Set(ids);
     contacts.value = contacts.value.map((contact) =>
       target.has(contact.id) ? { ...contact, muted } : contact,
@@ -824,19 +842,25 @@ async function toggleSelectedMuted(): Promise<void> {
 }
 
 function removeSelectedContacts(): void {
-  const ids = selectedContactIds.value.filter((id) => id !== me.value);
+  const ids = selectedContactIds.value;
   if (ids.length === 0 || batchBusy.value) return;
+
+  const targetContacts = contacts.value.filter(
+    (contact) => ids.includes(contact.id) && contact.type === 'direct' && !contact.self,
+  );
+  const friendIds = targetContacts.map((contact) => contact.peerId).filter(Boolean);
+  if (friendIds.length === 0) return;
+  const target = new Set(targetContacts.map((contact) => contact.id));
 
   dialog.warning({
     title: '批量删除好友',
-    content: `将删除选中的 ${ids.length} 位好友，双方聊天记录会一起清空，此操作不可恢复。`,
+    content: `将删除选中的 ${friendIds.length} 位好友，双方聊天记录会一起清空，此操作不可恢复。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
       batchBusy.value = true;
-      const target = new Set(ids);
       try {
-        const result = await chatApi.removeFriendsBatch(ids);
+        const result = await chatApi.removeFriendsBatch(friendIds);
         contacts.value = contacts.value.filter((contact) => !target.has(contact.id));
         contactsTotal.value = Math.max(0, contactsTotal.value - result.removed);
         if (peer.value && target.has(peer.value.id)) {
@@ -884,18 +908,735 @@ function openFriends(tab: 'add' | 'requests'): void {
 
 const remarkTarget = ref<ChatContact | null>(null);
 const profileContact = ref<ChatContact | null>(null);
+const profileUser = ref<ChatUserProfile | null>(null);
+const profileLoading = ref(false);
+const profileBusy = ref(false);
 const profileOpen = ref(false);
+let profileSeq = 0;
+
+const profileTitle = computed(() => {
+  if (profileUser.value?.self) return '我的信息';
+  return profileContact.value ? '好友信息' : '用户信息';
+});
+
+const profileRelationLabel = computed(() => {
+  const user = profileUser.value;
+  if (!user || user.self) return '';
+  if (user.relation === 'friend') return '已是好友';
+  if (user.relation === 'pending_out') return '好友申请已发送';
+  if (user.relation === 'pending_in') return '请求添加你为好友';
+  return '不是好友';
+});
+
+function findDirectContact(userId: string): ChatContact | null {
+  return contacts.value.find((contact) => contact.type === 'direct' && contact.peerId === userId) ?? null;
+}
+
+/** 用会话列表里的单聊资料先填一份，避免打开资料卡时闪空白 */
+function profileFromContact(contact: ChatContact): ChatUserProfile {
+  return {
+    id: contact.peerId,
+    username: contact.username,
+    displayName: contact.nickname || contact.displayName,
+    avatar: contact.avatar,
+    online: contact.online,
+    relation: contact.self ? 'none' : 'friend',
+    requestId: null,
+    self: contact.self,
+    conversationId: contact.self ? null : contact.id,
+  };
+}
 
 function openFriendProfile(contact: ChatContact): void {
-  if (contact.self) return;
+  if (contact.self || contact.type !== 'direct') return;
+  profileSeq += 1;
   profileContact.value = contact;
+  profileUser.value = profileFromContact(contact);
+  profileLoading.value = false;
   profileOpen.value = true;
 }
 
-function chatFromProfile(): void {
-  const contact = profileContact.value;
+/** 顶部会话标题：群聊打开群信息，单聊打开好友资料卡（点头像/标题统一的资料卡） */
+function onHeadMainClick(): void {
+  const contact = peer.value;
+  if (!contact) return;
+  if (contact.type === 'group') {
+    openGroupInfoFor(contact);
+    return;
+  }
+  if (!contact.self) openFriendProfile(contact);
+}
+
+/** 点击聊天里的头像：按用户 id 拉取资料与好友关系，群成员 / 消息都走这里 */
+async function openUserProfile(userId: string): Promise<void> {
+  if (!userId) return;
+  const contact = findDirectContact(userId);
+  const seq = ++profileSeq;
+  profileContact.value = contact;
+  profileUser.value = contact ? profileFromContact(contact) : null;
+  profileLoading.value = true;
+  profileOpen.value = true;
+  try {
+    const user = await chatApi.userProfile(userId);
+    if (seq !== profileSeq) return;
+    profileUser.value = user;
+  } catch (error) {
+    if (seq !== profileSeq) return;
+    message.error((error as Error).message);
+    if (!profileUser.value) profileOpen.value = false;
+  } finally {
+    if (seq === profileSeq) profileLoading.value = false;
+  }
+}
+
+function openProfileConversation(conversationId: string): void {
   profileOpen.value = false;
-  if (contact) void selectContact(contact);
+  const known = contacts.value.find((contact) => contact.id === conversationId);
+  if (known) {
+    void selectContact(known);
+    return;
+  }
+  void (async () => {
+    try {
+      const conversation = await chatApi.conversation(conversationId);
+      upsertConversation(conversation);
+      await selectContact(conversation);
+    } catch (error) {
+      message.error((error as Error).message);
+    }
+  })();
+}
+
+/** 加好友 / 同意申请：成功后原地把资料卡切换成好友状态 */
+async function addFriendFromProfile(): Promise<void> {
+  const user = profileUser.value;
+  if (!user || user.self || profileBusy.value) return;
+  profileBusy.value = true;
+  try {
+    if (user.relation === 'pending_in' && user.requestId) {
+      const result = await chatApi.acceptFriendRequest(user.requestId);
+      profileUser.value = {
+        ...user,
+        relation: 'friend',
+        requestId: null,
+        conversationId: result.conversation?.id ?? user.conversationId,
+      };
+      if (result.conversation) {
+        upsertConversation(result.conversation);
+        profileContact.value = result.conversation;
+      }
+      message.success(`你和 ${user.displayName} 已经是朋友了`);
+    } else {
+      const result = await chatApi.sendFriendRequest(user.id);
+      if (result.accepted) {
+        profileUser.value = {
+          ...user,
+          relation: 'friend',
+          requestId: null,
+          conversationId: result.conversation?.id ?? user.conversationId,
+        };
+        if (result.conversation) {
+          upsertConversation(result.conversation);
+          profileContact.value = result.conversation;
+        }
+        message.success(`你和 ${user.displayName} 已经是朋友了`);
+      } else {
+        profileUser.value = { ...user, relation: 'pending_out', requestId: result.request?.id ?? null };
+        message.success('好友申请已发送，等待对方确认');
+      }
+    }
+    await loadRequestCount();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    profileBusy.value = false;
+  }
+}
+
+async function rejectFriendFromProfile(): Promise<void> {
+  const user = profileUser.value;
+  if (!user?.requestId || profileBusy.value) return;
+  profileBusy.value = true;
+  try {
+    await chatApi.rejectFriendRequest(user.requestId);
+    profileUser.value = { ...user, relation: 'none', requestId: null };
+    message.info('已拒绝好友申请');
+    await loadRequestCount();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    profileBusy.value = false;
+  }
+}
+
+function removeFriendFromProfile(): void {
+  const user = profileUser.value;
+  if (!user || user.self) return;
+  const contact = profileContact.value ?? findDirectContact(user.id);
+  if (contact) {
+    profileOpen.value = false;
+    removeFriend(contact);
+    return;
+  }
+  dialog.warning({
+    title: '删除朋友',
+    content: `删除后你和 ${user.displayName} 的好友关系会解除。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await chatApi.removeFriend(user.id);
+        profileUser.value = { ...user, relation: 'none', requestId: null, conversationId: null };
+        message.success('已删除朋友');
+        await Promise.all([loadRequestCount(), refreshTotalUnread()]);
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function openContactAvatar(contact: ChatContact): void {
+  if (contact.type === 'group') {
+    if (peer.value?.id !== contact.id) {
+      void selectContact(contact).then(() => openGroupInfoFor(contact));
+    } else {
+      openGroupInfoFor(contact);
+    }
+    return;
+  }
+  openFriendProfile(contact);
+}
+
+/* ---------------------------- 群聊状态 ---------------------------- */
+
+const isGroupOwner = computed(() => isGroupChat.value && peer.value?.role === 'owner');
+
+const groupCreateOpen = ref(false);
+const groupCreateName = ref('');
+const groupCreateKeyword = ref('');
+const groupCreateUsers = ref<GroupMemberCandidate[]>([]);
+const groupCreateSelected = ref<string[]>([]);
+const groupCreateLoading = ref(false);
+const groupCreateLoadingMore = ref(false);
+const groupCreateNextCursor = ref<string | null>(null);
+const groupCreateBusy = ref(false);
+const groupCreateAvatarFile = ref<File | null>(null);
+const groupCreateAvatarPreview = ref('');
+const groupCreateAvatarInput = ref<HTMLInputElement>();
+const groupCreateListRef = ref<{ scrollToTop: () => void } | null>(null);
+let groupCreateSearchSeq = 0;
+
+const groupInfoOpen = ref(false);
+const groupDetail = ref<GroupDetail | null>(null);
+const groupDetailLoading = ref(false);
+const groupNameDraft = ref('');
+const groupAnnouncementDraft = ref('');
+const groupEditBusy = ref(false);
+const groupAvatarUploading = ref(false);
+const groupAvatarInput = ref<HTMLInputElement>();
+
+const addMemberOpen = ref(false);
+const addMemberKeyword = ref('');
+const addMemberUsers = ref<GroupMemberCandidate[]>([]);
+const addMemberSelected = ref<string[]>([]);
+const addMemberLoading = ref(false);
+const addMemberLoadingMore = ref(false);
+const addMemberNextCursor = ref<string | null>(null);
+const addMemberBusy = ref(false);
+const addMemberListRef = ref<{ scrollToTop: () => void } | null>(null);
+let addMemberSearchSeq = 0;
+
+const groupCreatePicked = ref<GroupMemberCandidate[]>([]);
+const addMemberPicked = ref<GroupMemberCandidate[]>([]);
+
+/** 与「添加朋友」一致：每页 50 条，滚动到底部再用游标续页 */
+const GROUP_PICKER_PAGE_SIZE = 50;
+/** 虚拟列表 item-size 单位是 px，必须等于 .user-picker-row 的 2.5rem 行高 */
+const groupPickerItemSize = computed(() => 2.5 * BASE_FONT_SIZE * settings.scale);
+
+function mergeConversation(fresh: ChatContact): ChatContact {
+  const existing =
+    contacts.value.find((contact) => contact.id === fresh.id) ??
+    (peer.value?.id === fresh.id ? peer.value : null);
+  return { ...fresh, draft: existing?.draft || fresh.draft };
+}
+
+function applyConversationUpdate(fresh: ChatContact): void {
+  const merged = mergeConversation(fresh);
+  patchContact(merged.id, merged);
+  if (groupDetail.value?.conversation.id === merged.id) {
+    groupDetail.value = { ...groupDetail.value, conversation: merged };
+  }
+}
+
+let groupCreatePreviewUrl = '';
+
+function revokeGroupCreatePreview(): void {
+  if (!groupCreatePreviewUrl) return;
+  URL.revokeObjectURL(groupCreatePreviewUrl);
+  groupCreatePreviewUrl = '';
+}
+
+function resetGroupCreate(): void {
+  groupCreateSearchSeq += 1;
+  groupCreateName.value = '';
+  groupCreateKeyword.value = '';
+  groupCreateUsers.value = [];
+  groupCreateSelected.value = [];
+  groupCreatePicked.value = [];
+  groupCreateNextCursor.value = null;
+  groupCreateAvatarFile.value = null;
+  groupCreateAvatarPreview.value = '';
+  groupCreateLoading.value = false;
+  groupCreateLoadingMore.value = false;
+  groupCreateBusy.value = false;
+  revokeGroupCreatePreview();
+  if (groupCreateAvatarInput.value) groupCreateAvatarInput.value.value = '';
+}
+
+/** 加载建群候选用户：reset 时从第一页重新拉取，否则滚动续页 */
+async function loadGroupCreateUsers(reset = true): Promise<void> {
+  const seq = ++groupCreateSearchSeq;
+  if (reset) {
+    groupCreateLoading.value = true;
+    groupCreateLoadingMore.value = false;
+  } else {
+    groupCreateLoadingMore.value = true;
+  }
+  try {
+    const result = await chatApi.searchGroupUsers(
+      groupCreateKeyword.value.trim(),
+      1,
+      GROUP_PICKER_PAGE_SIZE,
+      reset ? undefined : (groupCreateNextCursor.value ?? undefined),
+    );
+    if (seq !== groupCreateSearchSeq) return;
+    if (reset) {
+      groupCreateUsers.value = result.items;
+    } else {
+      const known = new Set(groupCreateUsers.value.map((user) => user.id));
+      groupCreateUsers.value = [
+        ...groupCreateUsers.value,
+        ...result.items.filter((user) => !known.has(user.id)),
+      ];
+    }
+    groupCreateNextCursor.value = result.nextCursor;
+  } catch (error) {
+    if (seq === groupCreateSearchSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === groupCreateSearchSeq) {
+      groupCreateLoading.value = false;
+      groupCreateLoadingMore.value = false;
+    }
+  }
+}
+
+/** 只在点搜索图标或回车时触发，输入过程中不发请求 */
+function applyGroupCreateSearch(): void {
+  groupCreateNextCursor.value = null;
+  groupCreateListRef.value?.scrollToTop();
+  void loadGroupCreateUsers();
+}
+
+function openGroupCreate(): void {
+  resetGroupCreate();
+  groupCreateOpen.value = true;
+  void loadGroupCreateUsers();
+}
+
+function toggleGroupCreateUser(user: GroupMemberCandidate): void {
+  if (groupCreateSelected.value.includes(user.id)) {
+    groupCreateSelected.value = groupCreateSelected.value.filter((id) => id !== user.id);
+    groupCreatePicked.value = groupCreatePicked.value.filter((item) => item.id !== user.id);
+    return;
+  }
+  groupCreateSelected.value = [...groupCreateSelected.value, user.id];
+  groupCreatePicked.value = [...groupCreatePicked.value, user];
+}
+
+function removeGroupCreatePicked(userId: string): void {
+  groupCreateSelected.value = groupCreateSelected.value.filter((id) => id !== userId);
+  groupCreatePicked.value = groupCreatePicked.value.filter((item) => item.id !== userId);
+}
+
+function onGroupCreateAvatarChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (!file.type.startsWith('image/')) {
+    message.warning('请选择图片文件');
+    return;
+  }
+  revokeGroupCreatePreview();
+  groupCreatePreviewUrl = URL.createObjectURL(file);
+  groupCreateAvatarFile.value = file;
+  groupCreateAvatarPreview.value = groupCreatePreviewUrl;
+}
+
+function clearGroupCreateAvatar(): void {
+  revokeGroupCreatePreview();
+  groupCreateAvatarFile.value = null;
+  groupCreateAvatarPreview.value = '';
+  if (groupCreateAvatarInput.value) groupCreateAvatarInput.value.value = '';
+}
+
+async function submitGroupCreate(): Promise<void> {
+  if (groupCreateBusy.value) return;
+  const name = groupCreateName.value.trim();
+  if (!name) {
+    message.warning('请输入群名称');
+    return;
+  }
+
+  groupCreateBusy.value = true;
+  try {
+    let avatar = '';
+    if (groupCreateAvatarFile.value) {
+      const uploaded = await chatApi.upload(groupCreateAvatarFile.value, 'image');
+      avatar = uploaded.key;
+    }
+    const conversation = await chatApi.createGroup({
+      name,
+      memberIds: groupCreateSelected.value,
+      ...(avatar ? { avatar } : {}),
+    });
+    groupCreateOpen.value = false;
+    upsertConversation(conversation);
+    await selectContact(conversation);
+    message.success('群聊已创建');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    groupCreateBusy.value = false;
+  }
+}
+
+watch(groupCreateOpen, (open) => {
+  if (!open) resetGroupCreate();
+});
+
+async function loadGroupDetail(): Promise<void> {
+  const target = peer.value;
+  if (!target || target.type !== 'group') return;
+  groupDetailLoading.value = true;
+  try {
+    const detail = await chatApi.groupDetail(target.id);
+    if (peer.value?.id !== target.id) return;
+    const existing =
+      contacts.value.find((contact) => contact.id === detail.conversation.id) ??
+      (peer.value?.id === detail.conversation.id ? peer.value : null);
+    const merged = {
+      ...detail.conversation,
+      draft: existing?.draft || detail.conversation.draft,
+    };
+    groupDetail.value = { ...detail, conversation: merged };
+    groupNameDraft.value = merged.name;
+    groupAnnouncementDraft.value = merged.announcement;
+    patchContact(merged.id, merged);
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    groupDetailLoading.value = false;
+  }
+}
+
+function openGroupInfoFor(contact: ChatContact): void {
+  if (contact.type !== 'group') return;
+  groupInfoOpen.value = true;
+  groupDetail.value = null;
+  groupNameDraft.value = contact.name;
+  groupAnnouncementDraft.value = contact.announcement;
+  if (peer.value?.id === contact.id) void loadGroupDetail();
+}
+
+async function saveGroupInfo(): Promise<void> {
+  const target = peer.value;
+  if (!target || target.type !== 'group' || !isGroupOwner.value || groupEditBusy.value) return;
+  const name = groupNameDraft.value.trim();
+  if (!name) {
+    message.warning('请输入群名称');
+    return;
+  }
+  if (name.length > 30) {
+    message.warning('群名称不能超过 30 个字符');
+    return;
+  }
+  const announcement = groupAnnouncementDraft.value.trim();
+  if (announcement.length > 500) {
+    message.warning('群公告不能超过 500 个字符');
+    return;
+  }
+
+  const current = groupDetail.value?.conversation ?? target;
+  const patch: { name?: string; announcement?: string } = {};
+  if (name !== current.name) patch.name = name;
+  if (announcement !== current.announcement) patch.announcement = announcement;
+  if (Object.keys(patch).length === 0) {
+    message.info('群资料没有变化');
+    return;
+  }
+
+  groupEditBusy.value = true;
+  try {
+    const conversation = await chatApi.updateGroup(target.id, patch);
+    applyConversationUpdate(conversation);
+    groupNameDraft.value = conversation.name;
+    groupAnnouncementDraft.value = conversation.announcement;
+    message.success('群资料已更新');
+    await loadGroupDetail();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    groupEditBusy.value = false;
+  }
+}
+
+async function onGroupAvatarChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (!file.type.startsWith('image/')) {
+    message.warning('请选择图片文件');
+    return;
+  }
+  const target = peer.value;
+  if (!target || target.type !== 'group' || !isGroupOwner.value) return;
+
+  groupAvatarUploading.value = true;
+  try {
+    const uploaded = await chatApi.upload(file, 'image');
+    const conversation = await chatApi.updateGroup(target.id, { avatar: uploaded.key });
+    applyConversationUpdate(conversation);
+    message.success('群头像已更新');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    groupAvatarUploading.value = false;
+  }
+}
+
+async function removeGroupAvatar(): Promise<void> {
+  const target = peer.value;
+  if (!target || target.type !== 'group' || !isGroupOwner.value || groupAvatarUploading.value) {
+    return;
+  }
+  groupAvatarUploading.value = true;
+  try {
+    const conversation = await chatApi.updateGroup(target.id, { avatar: '' });
+    applyConversationUpdate(conversation);
+    message.success('群头像已移除');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    groupAvatarUploading.value = false;
+  }
+}
+
+function resetAddMember(): void {
+  addMemberSearchSeq += 1;
+  addMemberKeyword.value = '';
+  addMemberUsers.value = [];
+  addMemberSelected.value = [];
+  addMemberPicked.value = [];
+  addMemberNextCursor.value = null;
+  addMemberLoading.value = false;
+  addMemberLoadingMore.value = false;
+  addMemberBusy.value = false;
+}
+
+/** 加载可邀请用户：reset 时从第一页重新拉取，否则滚动续页 */
+async function loadAddMemberUsers(reset = true): Promise<void> {
+  const target = peer.value;
+  if (!target || target.type !== 'group') return;
+  const seq = ++addMemberSearchSeq;
+  if (reset) {
+    addMemberLoading.value = true;
+    addMemberLoadingMore.value = false;
+  } else {
+    addMemberLoadingMore.value = true;
+  }
+  try {
+    const result = await chatApi.groupCandidates(
+      target.id,
+      addMemberKeyword.value.trim(),
+      1,
+      GROUP_PICKER_PAGE_SIZE,
+      reset ? undefined : (addMemberNextCursor.value ?? undefined),
+    );
+    if (seq !== addMemberSearchSeq || peer.value?.id !== target.id) return;
+    if (reset) {
+      addMemberUsers.value = result.items;
+    } else {
+      const known = new Set(addMemberUsers.value.map((user) => user.id));
+      addMemberUsers.value = [
+        ...addMemberUsers.value,
+        ...result.items.filter((user) => !known.has(user.id)),
+      ];
+    }
+    addMemberNextCursor.value = result.nextCursor;
+  } catch (error) {
+    if (seq === addMemberSearchSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === addMemberSearchSeq) {
+      addMemberLoading.value = false;
+      addMemberLoadingMore.value = false;
+    }
+  }
+}
+
+function applyAddMemberSearch(): void {
+  addMemberNextCursor.value = null;
+  addMemberListRef.value?.scrollToTop();
+  void loadAddMemberUsers();
+}
+
+function openAddMember(): void {
+  resetAddMember();
+  addMemberOpen.value = true;
+  void loadAddMemberUsers();
+}
+
+function toggleAddMemberUser(user: GroupMemberCandidate): void {
+  if (addMemberSelected.value.includes(user.id)) {
+    addMemberSelected.value = addMemberSelected.value.filter((id) => id !== user.id);
+    addMemberPicked.value = addMemberPicked.value.filter((item) => item.id !== user.id);
+    return;
+  }
+  addMemberSelected.value = [...addMemberSelected.value, user.id];
+  addMemberPicked.value = [...addMemberPicked.value, user];
+}
+
+function removeAddMemberPicked(userId: string): void {
+  addMemberSelected.value = addMemberSelected.value.filter((id) => id !== userId);
+  addMemberPicked.value = addMemberPicked.value.filter((item) => item.id !== userId);
+}
+
+watch(addMemberOpen, (open) => {
+  if (!open) resetAddMember();
+});
+
+async function submitAddMembers(): Promise<void> {
+  const target = peer.value;
+  if (!target || target.type !== 'group' || addMemberBusy.value) return;
+  if (addMemberSelected.value.length === 0) {
+    message.warning('请选择要邀请的成员');
+    return;
+  }
+  addMemberBusy.value = true;
+  try {
+    const result = await chatApi.addGroupMembers(target.id, addMemberSelected.value);
+    applyConversationUpdate(result.conversation);
+    addMemberOpen.value = false;
+    message.success(`已邀请 ${result.added} 位成员`);
+    await loadGroupDetail();
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    addMemberBusy.value = false;
+  }
+}
+
+function removeGroupMember(member: ChatMember): void {
+  const target = peer.value;
+  if (!target || target.type !== 'group' || !isGroupOwner.value) return;
+  const conversationId = target.id;
+  dialog.warning({
+    title: '移出成员',
+    content: `确定将 ${member.displayName} 移出群聊吗？`,
+    positiveText: '移出',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const result = await chatApi.removeGroupMember(conversationId, member.userId);
+        applyConversationUpdate(result.conversation);
+        message.success('已移出成员');
+        await loadGroupDetail();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function transferGroup(member: ChatMember): void {
+  const target = peer.value;
+  if (!target || target.type !== 'group' || !isGroupOwner.value) return;
+  const conversationId = target.id;
+  dialog.warning({
+    title: '转让群主',
+    content: `确定把群主转让给 ${member.displayName} 吗？转让后你将成为普通成员。`,
+    positiveText: '转让',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const conversation = await chatApi.transferGroup(conversationId, member.userId);
+        applyConversationUpdate(conversation);
+        message.success('已转让群主');
+        await loadGroupDetail();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function leaveGroup(): void {
+  const target = peer.value;
+  if (!target || target.type !== 'group') return;
+  if (isGroupOwner.value) {
+    message.warning('你是群主，请先转让群主或解散群聊');
+    return;
+  }
+  const conversationId = target.id;
+  dialog.warning({
+    title: '退出群聊',
+    content: `确定退出「${target.displayName}」吗？退出后将不再接收该群消息。`,
+    positiveText: '退出',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await chatApi.leaveGroup(conversationId);
+        groupInfoOpen.value = false;
+        removeConversationLocal(new Set([conversationId]));
+        message.success('已退出群聊');
+        void refreshTotalUnread();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function dissolveGroup(): void {
+  const target = peer.value;
+  if (!target || target.type !== 'group' || !isGroupOwner.value) return;
+  const conversationId = target.id;
+  dialog.warning({
+    title: '解散群聊',
+    content: `确定解散「${target.displayName}」吗？所有成员的该群聊天都会消失，此操作不可恢复。`,
+    positiveText: '解散',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await chatApi.dissolveGroup(conversationId);
+        groupInfoOpen.value = false;
+        removeConversationLocal(new Set([conversationId]));
+        message.success('群聊已解散');
+        void refreshTotalUnread();
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
+function chatFromProfile(): void {
+  const conversationId = profileUser.value?.conversationId ?? profileContact.value?.id;
+  if (conversationId) openProfileConversation(conversationId);
+  else profileOpen.value = false;
 }
 
 function remarkFromProfile(): void {
@@ -913,7 +1654,7 @@ function removeFromProfile(): void {
 }
 
 function openRemark(contact: ChatContact | null = peer.value): void {
-  if (!contact || contact.self) return;
+  if (!contact || contact.self || contact.type !== 'direct') return;
   remarkTarget.value = contact;
   remarkOpen.value = true;
 }
@@ -935,9 +1676,19 @@ async function toggleMuted(contact: ChatContact | null = peer.value): Promise<vo
   if (profileContact.value?.id === target.id) {
     profileContact.value = apply(profileContact.value, muted);
   }
+  if (groupDetail.value?.conversation.id === target.id) {
+    groupDetail.value = {
+      ...groupDetail.value,
+      conversation: apply(groupDetail.value.conversation, muted),
+    };
+  }
 
   try {
-    await chatApi.setFriendMuted(target.id, muted);
+    if (target.type === 'group') {
+      await chatApi.setGroupMuted(target.id, muted);
+    } else {
+      await chatApi.setFriendMuted(target.peerId, muted);
+    }
     message.success(muted ? '已开启勿扰模式' : '已关闭勿扰模式');
   } catch (error) {
     contacts.value = contacts.value.map((item) =>
@@ -946,6 +1697,12 @@ async function toggleMuted(contact: ChatContact | null = peer.value): Promise<vo
     if (peer.value?.id === target.id) peer.value = apply(peer.value, target.muted);
     if (profileContact.value?.id === target.id) {
       profileContact.value = apply(profileContact.value, target.muted);
+    }
+    if (groupDetail.value?.conversation.id === target.id) {
+      groupDetail.value = {
+        ...groupDetail.value,
+        conversation: apply(groupDetail.value.conversation, target.muted),
+      };
     }
     message.error((error as Error).message);
   } finally {
@@ -976,15 +1733,19 @@ function saveRemark(remark: string): void {
 
 /** 本地构造撤回 / 清空后的会话预览，和服务端列表里的占位消息保持一致 */
 function threadPreviewMessage(
+  conversationId: string,
   kind: 'recalled' | 'cleared',
   content: string,
   fromId: string,
   createdAt: number,
+  base?: ChatMessage | null,
 ): ChatMessage {
   return {
     id: `thread:${kind}`,
+    conversationId,
     fromId,
-    toId: me.value,
+    fromName: base?.mine ? (auth.user?.displayName ?? '') : (base?.fromName ?? ''),
+    fromAvatar: base?.mine ? (auth.user?.avatar ?? '') : (base?.fromAvatar ?? ''),
     type: 'text',
     content,
     fileUrl: '',
@@ -997,29 +1758,57 @@ function threadPreviewMessage(
   };
 }
 
-/** 新好友的本地联系人数据：还没聊过天，按创建顺序排在已加载列表末尾 */
-function contactFromUser(user: ChatUser): ChatContact {
-  return {
-    id: user.id,
-    username: user.username,
-    displayName: user.displayName,
-    nickname: user.displayName,
-    remark: '',
-    avatar: user.avatar,
-    online: user.online,
-    self: user.id === me.value,
-    muted: false,
-    unread: 0,
-    draft: '',
-    lastMessage: null,
-  };
+/** 会话列表里的最后一条消息预览 */
+function previewText(contact: ChatContact): string {
+  const last = contact.lastMessage;
+  if (!last) return '';
+  const text = chatPreview(last);
+  if (contact.draft) return text;
+  if (last.mine) return `您：${text}`;
+  if (contact.type === 'group' && last.type !== 'system' && last.fromName) {
+    return `${last.fromName}：${text}`;
+  }
+  return text;
+}
+
+/** 会话不在已加载范围内时按 id 补一条，而不是整表重拉 */
+function upsertConversation(conversation: ChatConversation): void {
+  const existing = contacts.value.find((contact) => contact.id === conversation.id);
+  if (existing) {
+    patchContact(conversation.id, {
+      ...conversation,
+      draft: existing.draft || conversation.draft,
+    });
+    return;
+  }
+
+  const keyword = contactQuery.value.trim().toLowerCase();
+  if (
+    keyword &&
+    !conversation.displayName.toLowerCase().includes(keyword) &&
+    !conversation.username.toLowerCase().includes(keyword)
+  ) {
+    return;
+  }
+
+  contacts.value = [...contacts.value, conversation];
+  contactsTotal.value += 1;
+  reorderContactsSoon();
 }
 
 /** 添加好友 / 对方同意申请时只改本地列表，不重新拉取联系人 */
-function upsertContact(user: ChatUser): void {
-  const existing = contacts.value.find((contact) => contact.id === user.id);
+function upsertContact(user: ChatUser, conversation?: ChatConversation): void {
+  if (conversation) {
+    upsertConversation(conversation);
+    return;
+  }
+
+  // 没附带会话时（旧路径兜底），尝试按对方用户匹配已有单聊
+  const existing = contacts.value.find(
+    (contact) => contact.type === 'direct' && contact.peerId === user.id,
+  );
   if (existing) {
-    patchContact(user.id, {
+    patchContact(existing.id, {
       username: user.username,
       nickname: user.displayName,
       displayName: existing.remark || user.displayName,
@@ -1028,26 +1817,15 @@ function upsertContact(user: ChatUser): void {
     });
     return;
   }
-
-  const keyword = contactQuery.value.trim().toLowerCase();
-  if (
-    keyword &&
-    !user.username.toLowerCase().includes(keyword) &&
-    !user.displayName.toLowerCase().includes(keyword)
-  ) {
-    return;
-  }
-
-  contacts.value = [...contacts.value, contactFromUser(user)];
-  contactsTotal.value += 1;
+  void refreshContactsInPlace();
 }
 
-async function onFriendsChanged(friend?: ChatUser): Promise<void> {
-  if (friend) upsertContact(friend);
+async function onFriendsChanged(friend?: ChatUser, conversation?: ChatConversation): Promise<void> {
+  if (friend || conversation) upsertContact(friend ?? ({} as ChatUser), conversation);
   await loadRequestCount();
 }
 
-/** 从通知中心点进来时，定位到指定好友或「新的朋友」 */
+/** 从通知中心点进来时，定位到指定会话或「新的朋友」 */
 async function applyChatIntent(): Promise<void> {
   const target = chatIntent.intent;
   if (!target) return;
@@ -1058,14 +1836,15 @@ async function applyChatIntent(): Promise<void> {
     return;
   }
 
-  // 已经在看这个好友时不要重新加载，否则会把上滑查历史的人拉回底部
-  if (target.peerId && peer.value?.id === target.peerId) return;
+  // 已经在看这个会话时不要重新加载，否则会把上滑查历史的人拉回底部
+  if (target.conversationId && peer.value?.id === target.conversationId) return;
 
-  if (!target.peerId) return;
-  let contact = contacts.value.find((item) => item.id === target.peerId);
+  if (!target.conversationId) return;
+  let contact = contacts.value.find((item) => item.id === target.conversationId);
   if (!contact) {
     try {
-      contact = await chatApi.contact(target.peerId);
+      contact = await chatApi.conversation(target.conversationId);
+      upsertConversation(contact);
     } catch {
       contact = undefined;
     }
@@ -1080,7 +1859,7 @@ watch(
 
 function removeFriend(contact: ChatContact | null = peer.value): void {
   const target = contact;
-  if (!target || target.self) return;
+  if (!target || target.self || target.type !== 'direct' || !target.peerId) return;
 
   dialog.warning({
     title: '删除朋友',
@@ -1089,7 +1868,7 @@ function removeFriend(contact: ChatContact | null = peer.value): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await chatApi.removeFriend(target.id);
+        await chatApi.removeFriend(target.peerId);
         contacts.value = contacts.value.filter((contact) => contact.id !== target.id);
         contactsTotal.value = Math.max(0, contactsTotal.value - 1);
         if (peer.value?.id === target.id) {
@@ -1112,7 +1891,7 @@ async function selectContact(contact: ChatContact): Promise<void> {
   const switching = peer.value?.id !== contact.id;
 
   if (switching && peer.value) {
-    pendingDraft = { peerId: peer.value.id, content: draft.value };
+    pendingDraft = { conversationId: peer.value.id, content: draft.value };
     await flushDraft();
   }
   if (seq !== selectSeq) return;
@@ -1140,6 +1919,9 @@ async function selectContact(contact: ChatContact): Promise<void> {
   searchResults.value = [];
   selectionMode.value = false;
   selectedIds.value = [];
+  groupInfoOpen.value = false;
+  addMemberOpen.value = false;
+  groupDetail.value = null;
 
   if (switching) {
     if (draft.value !== nextDraft) {
@@ -1159,7 +1941,7 @@ async function selectContact(contact: ChatContact): Promise<void> {
     hasMore.value = loaded.length >= 50;
     hasNewer.value = false;
     await chatApi.read(contact.id).catch(() => undefined);
-    contact.unread = 0;
+    patchContact(contact.id, { unread: 0 });
     void refreshTotalUnread();
     void notifications.markRef('chat', contact.id);
     scrollToBottom();
@@ -1433,7 +2215,7 @@ function onChatMore(key: string | number): void {
 
 async function nudgePeer(): Promise<void> {
   const target = peer.value;
-  if (!target || target.self) return;
+  if (!target || target.self || target.type !== 'direct') return;
 
   try {
     const result = await chatApi.nudge(target.id);
@@ -1451,6 +2233,7 @@ async function nudgePeer(): Promise<void> {
 
 /** 单条消息的更多操作 */
 function messageOptions(msg: ChatMessage): DropdownOption[] {
+  if (msg.type === 'system') return [];
   const options: DropdownOption[] = [{ key: 'forward', label: '转发' }];
   if (msg.fileUrl && (msg.type === 'image' || msg.type === 'file')) {
     options.push({ key: 'download', label: '下载' });
@@ -1649,7 +2432,9 @@ function toggleSelectionMode(): void {
 
 function toggleMessageSelected(id: string, shiftKey = false): void {
   if (shiftKey && messageAnchor.value) {
-    const pool = searchMode.value ? searchResults.value : messages.value;
+    const pool = (searchMode.value ? searchResults.value : messages.value).filter(
+      (msg) => msg.type !== 'system',
+    );
     const list = pool.map((msg) => msg.id);
     const from = list.indexOf(messageAnchor.value);
     const to = list.indexOf(id);
@@ -1680,6 +2465,7 @@ function toggleMessageSelected(id: string, shiftKey = false): void {
 }
 
 function onMessageClick(msg: ChatMessage, event: MouseEvent): void {
+  if (msg.type === 'system') return;
   const modifier = event.shiftKey || event.ctrlKey || event.metaKey;
   if (!selectionMode.value && !modifier) return;
 
@@ -1727,7 +2513,9 @@ function onFileMessageClick(msg: ChatMessage, event: MouseEvent): void {
 }
 
 const visibleMessagePool = computed(() =>
-  searchMode.value ? searchResults.value : messages.value,
+  (searchMode.value ? searchResults.value : messages.value).filter(
+    (msg) => msg.type !== 'system',
+  ),
 );
 const allVisibleMessagesSelected = computed(() => {
   const pool = visibleMessagePool.value.slice(0, SELECT_LIMIT);
@@ -1803,7 +2591,10 @@ function clearConversation(): void {
 
   dialog.warning({
     title: '清空聊天',
-    content: `将删除与「${target.displayName}」的全部聊天记录，对方也会一起清空，此操作不可恢复。`,
+    content:
+      target.type === 'group'
+        ? '将清空你在本群聊中看到的聊天记录，其他成员不受影响，此操作不可恢复。'
+        : `将清空你在与「${target.displayName}」的聊天中看到的记录，对方仍可看到这些消息，此操作不可恢复。`,
     positiveText: '清空',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1817,7 +2608,7 @@ function clearConversation(): void {
         searchMode.value = false;
         selectionMode.value = false;
         selectedIds.value = [];
-        applyClearPreview(target.id, me.value, true);
+        applyClearPreview(target.id, true);
         void refreshTotalUnread();
         message.success('聊天记录已清空');
       } catch (error) {
@@ -1856,7 +2647,7 @@ async function loadForwardContacts(reset = false): Promise<void> {
   }
 
   try {
-    const page = await chatApi.contacts({
+    const page = await chatApi.conversations({
       pageSize: FORWARD_PAGE_SIZE,
       q: forwardQuery.value,
       cursor: reset ? undefined : (forwardNextCursor.value ?? undefined),
@@ -1950,33 +2741,41 @@ function patchContact(id: string, patch: Partial<ChatContact>): boolean {
 }
 
 /** 撤回消息后，只有被撤回的是最后一条时才需要改会话预览 */
-function applyRecallPreview(peerId: string, recalled: Set<string>): void {
+function applyRecallPreview(conversationId: string, recalled: Set<string>): void {
   const contact =
-    peer.value?.id === peerId ? peer.value : contacts.value.find((item) => item.id === peerId);
+    peer.value?.id === conversationId
+      ? peer.value
+      : contacts.value.find((item) => item.id === conversationId);
   const last = contact?.lastMessage;
   if (!last || !recalled.has(last.id)) return;
-  patchContact(peerId, {
+  patchContact(conversationId, {
     lastMessage: threadPreviewMessage(
+      conversationId,
       'recalled',
       '消息已撤回',
-      last.mine ? me.value : peerId,
+      last.mine ? me.value : last.fromId,
       last.createdAt,
+      last,
     ),
   });
 }
 
 /** 清空会话后本地更新预览；selfAction 为 true 时强制覆盖，处理推送先到的情况 */
-function applyClearPreview(peerId: string, fromId: string, selfAction = false): void {
+function applyClearPreview(conversationId: string, selfAction = false): void {
   const contact =
-    peer.value?.id === peerId ? peer.value : contacts.value.find((item) => item.id === peerId);
+    peer.value?.id === conversationId
+      ? peer.value
+      : contacts.value.find((item) => item.id === conversationId);
   const last = contact?.lastMessage;
   if (!selfAction && last?.id === 'thread:cleared') return;
-  patchContact(peerId, {
+  patchContact(conversationId, {
     lastMessage: threadPreviewMessage(
+      conversationId,
       'cleared',
       '聊天记录已清空',
-      fromId,
+      me.value,
       last?.createdAt ?? Date.now(),
+      last,
     ),
   });
 }
@@ -1984,15 +2783,22 @@ function applyClearPreview(peerId: string, fromId: string, selfAction = false): 
 /** 新会话不在已加载范围内时按 id 补一条，而不是整表重拉 */
 async function ensureContactLoaded(
   id: string,
-  incoming: ChatMessage,
-  unread: number,
+  incoming?: ChatMessage,
+  unread?: number,
 ): Promise<void> {
   try {
-    const contact = await chatApi.contact(id);
+    const contact = await chatApi.conversation(id);
     if (contacts.value.some((item) => item.id === id)) return;
-    // 这个好友本来就在总数里，只是没加载到当前分页
+    // 这个会话本来就在总数里，只是没加载到当前分页
     // 先追加到末尾不会影响正在阅读的位置；回到顶部时再本地重排
-    contacts.value = [...contacts.value, { ...contact, lastMessage: incoming, unread }];
+    contacts.value = [
+      ...contacts.value,
+      {
+        ...contact,
+        ...(incoming ? { lastMessage: incoming } : {}),
+        ...(unread !== undefined ? { unread } : {}),
+      },
+    ];
     if (contactsScrollTop <= 8) reorderContacts();
     else pendingContactReorder.value = true;
   } catch {
@@ -2001,15 +2807,16 @@ async function ensureContactLoaded(
 }
 
 function touchContact(incoming: ChatMessage): void {
-  const otherId = incoming.fromId === me.value ? incoming.toId : incoming.fromId;
-  const contact = contacts.value.find((item) => item.id === otherId);
-  const unread =
-    otherId === peer.value?.id || incoming.fromId === me.value ? 0 : (contact?.unread ?? 0) + 1;
+  const conversationId = incoming.conversationId;
+  const isCurrent = peer.value?.id === conversationId;
+  const contact = contacts.value.find((item) => item.id === conversationId);
+  const own = incoming.mine || incoming.fromId === me.value;
+  const unread = isCurrent || own ? 0 : (contact?.unread ?? 0) + 1;
 
-  const found = patchContact(otherId, { lastMessage: incoming, unread });
+  const found = patchContact(conversationId, { lastMessage: incoming, unread });
 
   if (!found) {
-    void ensureContactLoaded(otherId, incoming, unread);
+    void ensureContactLoaded(conversationId, incoming, unread);
   } else if (contactsScrollTop <= 8 && !contactsLoading.value) {
     // 在顶部时直接按本地数据重排，不重新请求
     reorderContactsSoon();
@@ -2017,13 +2824,57 @@ function touchContact(incoming: ChatMessage): void {
     pendingContactReorder.value = true;
   }
 
-  if (incoming.toId === me.value) void refreshTotalUnread();
+  if (!own) void refreshTotalUnread();
+}
+
+function removeConversationLocal(removed: Set<string>): void {
+  if (removed.size === 0) return;
+  const before = contacts.value.length;
+  contacts.value = contacts.value.filter((contact) => !removed.has(contact.id));
+  if (selectedContactIds.value.some((id) => removed.has(id))) {
+    selectedContactIds.value = selectedContactIds.value.filter((id) => !removed.has(id));
+  }
+  if (peer.value && removed.has(peer.value.id)) {
+    peer.value = null;
+    messages.value = [];
+    hasMore.value = false;
+    hasNewer.value = false;
+    groupInfoOpen.value = false;
+    addMemberOpen.value = false;
+    groupDetail.value = null;
+  }
+  if (profileContact.value && removed.has(profileContact.value.id)) {
+    profileContact.value = null;
+    profileOpen.value = false;
+  }
+  contactsTotal.value = Math.max(0, contactsTotal.value - (before - contacts.value.length));
+}
+
+async function refreshConversation(id: string): Promise<void> {
+  try {
+    const fresh = await chatApi.conversation(id);
+    const existing =
+      contacts.value.find((contact) => contact.id === id) ??
+      (peer.value?.id === id ? peer.value : null);
+    const merged = { ...fresh, draft: existing?.draft || fresh.draft };
+    if (!patchContact(id, merged)) {
+      if (!contactQuery.value) {
+        contacts.value = [...contacts.value, merged];
+        contactsTotal.value += 1;
+        reorderContactsSoon();
+      }
+    }
+    if (groupInfoOpen.value && peer.value?.id === id) void loadGroupDetail();
+  } catch {
+    // 会话可能已被解散 / 移出
+  }
 }
 
 async function handleFriendEvent(data: {
   kind?: string;
   request?: { user: ChatUser };
   friend?: ChatUser;
+  conversation?: ChatConversation;
   friendId?: string;
   friendIds?: string[];
   userId?: string;
@@ -2036,7 +2887,23 @@ async function handleFriendEvent(data: {
       const id = data.userId;
       const online = data.online;
       if (!id || typeof online !== 'boolean') break;
-      patchContact(id, { online });
+      contacts.value = contacts.value.map((contact) =>
+        contact.type === 'direct' && contact.peerId === id ? { ...contact, online } : contact,
+      );
+      if (peer.value?.type === 'direct' && peer.value.peerId === id) {
+        peer.value = { ...peer.value, online };
+      }
+      if (profileContact.value?.type === 'direct' && profileContact.value.peerId === id) {
+        profileContact.value = { ...profileContact.value, online };
+      }
+      if (groupDetail.value) {
+        groupDetail.value = {
+          ...groupDetail.value,
+          members: groupDetail.value.members.map((member) =>
+            member.userId === id ? { ...member, online } : member,
+          ),
+        };
+      }
       break;
     }
     case 'friend-remark': {
@@ -2044,9 +2911,14 @@ async function handleFriendEvent(data: {
       if (!id) break;
       const remark = typeof data.remark === 'string' ? data.remark : '';
       contacts.value = contacts.value.map((contact) =>
-        contact.id === id ? applyRemark(contact, remark) : contact,
+        contact.type === 'direct' && contact.peerId === id ? applyRemark(contact, remark) : contact,
       );
-      if (peer.value?.id === id) peer.value = applyRemark(peer.value, remark);
+      if (peer.value?.type === 'direct' && peer.value.peerId === id) {
+        peer.value = applyRemark(peer.value, remark);
+      }
+      if (profileContact.value?.type === 'direct' && profileContact.value.peerId === id) {
+        profileContact.value = applyRemark(profileContact.value, remark);
+      }
       break;
     }
     case 'friend-muted': {
@@ -2055,17 +2927,33 @@ async function handleFriendEvent(data: {
       const muted = data.muted === true;
       const affected = new Set(ids);
       contacts.value = contacts.value.map((contact) =>
-        affected.has(contact.id) ? { ...contact, muted } : contact,
+        contact.type === 'direct' && contact.peerId && affected.has(contact.peerId)
+          ? { ...contact, muted }
+          : contact,
       );
-      if (peer.value && affected.has(peer.value.id)) peer.value = { ...peer.value, muted };
+      if (
+        peer.value?.type === 'direct' &&
+        peer.value.peerId &&
+        affected.has(peer.value.peerId)
+      ) {
+        peer.value = { ...peer.value, muted };
+      }
+      if (
+        profileContact.value?.type === 'direct' &&
+        profileContact.value.peerId &&
+        affected.has(profileContact.value.peerId)
+      ) {
+        profileContact.value = { ...profileContact.value, muted };
+      }
       break;
     }
     case 'friend-request':
       await loadRequestCount();
       break;
     case 'friend-accepted':
-      // 服务端已经推送了完整好友信息，本地插入即可，不重拉分页列表
-      if (data.friend) upsertContact(data.friend);
+      // 服务端已经推送了完整好友信息和单聊会话，本地插入即可，不重拉分页列表
+      if (data.conversation) upsertConversation(data.conversation);
+      else if (data.friend) upsertContact(data.friend);
       await loadRequestCount();
       break;
     case 'friend-request-rejected':
@@ -2075,20 +2963,18 @@ async function handleFriendEvent(data: {
     case 'friend-removed': {
       const ids = data.friendIds?.length ? data.friendIds : data.friendId ? [data.friendId] : [];
       if (ids.length === 0) break;
-      const removed = new Set(ids);
-      const before = contacts.value.length;
-      contacts.value = contacts.value.filter((contact) => !removed.has(contact.id));
-      if (selectedContactIds.value.some((id) => removed.has(id))) {
-        selectedContactIds.value = selectedContactIds.value.filter((id) => !removed.has(id));
-      }
-      if (peer.value && removed.has(peer.value.id)) {
-        peer.value = null;
-        messages.value = [];
-        hasMore.value = false;
-      }
-      // 自己删除时本地已经移除过，这里只统计远端删除带来的数量变化
-      contactsTotal.value = Math.max(0, contactsTotal.value - (before - contacts.value.length));
-      // 本地已经移除，重拉整表会让已加载的分页退回首屏，列表滚动位置随之上跳
+      const affected = new Set(ids);
+      const removedConversations = new Set(
+        contacts.value
+          .filter(
+            (contact) =>
+              contact.type === 'direct' &&
+              contact.peerId &&
+              affected.has(contact.peerId),
+          )
+          .map((contact) => contact.id),
+      );
+      removeConversationLocal(removedConversations);
       await loadRequestCount();
       void refreshTotalUnread();
       break;
@@ -2107,12 +2993,15 @@ watch(
       kind?: string;
       request?: { user: ChatUser };
       friend?: ChatUser;
+      conversation?: ChatConversation;
       friendId?: string;
       friendIds?: string[];
       userId?: string;
       online?: boolean;
       remark?: string;
       muted?: boolean;
+      conversationId?: string;
+      conversationIds?: string[];
       peerId?: string;
       peerIds?: string[];
       user?: {
@@ -2127,8 +3016,10 @@ watch(
 
     if (data.kind === 'user-profile' && data.user) {
       const user = data.user;
+      const matches = (contact: ChatContact) =>
+        contact.type === 'direct' && contact.peerId === user.id;
       contacts.value = contacts.value.map((contact) => {
-        if (contact.id !== user.id) return contact;
+        if (!matches(contact)) return contact;
         if (contact.self) return { ...contact, avatar: user.avatar };
         return {
           ...contact,
@@ -2138,22 +3029,41 @@ watch(
           avatar: user.avatar,
         };
       });
-      if (peer.value?.id === user.id) {
-        peer.value = {
-          ...peer.value,
-          username: user.username,
-          nickname: user.displayName,
-          displayName: peer.value.remark || user.displayName,
-          avatar: user.avatar,
-        };
+      if (peer.value && matches(peer.value)) {
+        peer.value = peer.value.self
+          ? { ...peer.value, avatar: user.avatar }
+          : {
+              ...peer.value,
+              username: user.username,
+              nickname: user.displayName,
+              displayName: peer.value.remark || user.displayName,
+              avatar: user.avatar,
+            };
       }
-      if (profileContact.value?.id === user.id) {
-        profileContact.value = {
-          ...profileContact.value,
-          username: user.username,
-          nickname: user.displayName,
-          displayName: profileContact.value.remark || user.displayName,
-          avatar: user.avatar,
+      if (profileContact.value && matches(profileContact.value)) {
+        profileContact.value = profileContact.value.self
+          ? { ...profileContact.value, avatar: user.avatar }
+          : {
+              ...profileContact.value,
+              username: user.username,
+              nickname: user.displayName,
+              displayName: profileContact.value.remark || user.displayName,
+              avatar: user.avatar,
+            };
+      }
+      if (groupDetail.value) {
+        groupDetail.value = {
+          ...groupDetail.value,
+          members: groupDetail.value.members.map((member) =>
+            member.userId === user.id
+              ? {
+                  ...member,
+                  username: user.username,
+                  displayName: user.displayName,
+                  avatar: user.avatar,
+                }
+              : member,
+          ),
         };
       }
       if (auth.user?.id === user.id) {
@@ -2170,8 +3080,15 @@ watch(
 
     if (data.kind === 'conversation-read') {
       const read = new Set<string>();
-      if (data.peerId) read.add(data.peerId);
-      for (const id of data.peerIds ?? []) read.add(id);
+      if (data.conversationId) read.add(data.conversationId);
+      for (const id of data.conversationIds ?? []) read.add(id);
+      for (const pid of [data.peerId, ...(data.peerIds ?? [])].filter(
+        (id): id is string => Boolean(id),
+      )) {
+        for (const contact of contacts.value) {
+          if (contact.type === 'direct' && contact.peerId === pid) read.add(contact.id);
+        }
+      }
       contacts.value = contacts.value.map((contact) =>
         read.has(contact.id) ? { ...contact, unread: 0 } : contact,
       );
@@ -2191,16 +3108,19 @@ watch(
 
     if (data.kind === 'messages-recalled') {
       const removed = new Set(data.ids ?? []);
-      messages.value = messages.value.filter((msg) => !removed.has(msg.id));
-      searchResults.value = searchResults.value.filter((msg) => !removed.has(msg.id));
-      selectedIds.value = selectedIds.value.filter((id) => !removed.has(id));
-      if (data.peerId) applyRecallPreview(data.peerId, removed);
+      if (!data.conversationId || data.conversationId === peer.value?.id) {
+        messages.value = messages.value.filter((msg) => !removed.has(msg.id));
+        searchResults.value = searchResults.value.filter((msg) => !removed.has(msg.id));
+        selectedIds.value = selectedIds.value.filter((id) => !removed.has(id));
+      }
+      if (data.conversationId) applyRecallPreview(data.conversationId, removed);
       void refreshTotalUnread();
       return;
     }
 
     if (data.kind === 'conversation-cleared') {
-      if (peer.value?.id === data.peerId) {
+      const id = data.conversationId;
+      if (id && peer.value?.id === id) {
         messages.value = [];
         hasMore.value = false;
         hasNewer.value = false;
@@ -2210,8 +3130,52 @@ watch(
         selectionMode.value = false;
         selectedIds.value = [];
       }
-      if (data.peerId) applyClearPreview(data.peerId, data.peerId);
+      if (id) applyClearPreview(id, true);
       void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind === 'conversation-removed') {
+      const removed = new Set<string>();
+      if (data.conversationId) removed.add(data.conversationId);
+      for (const id of data.conversationIds ?? []) removed.add(id);
+      const peerIds = new Set(
+        [data.peerId, ...(data.peerIds ?? [])].filter((id): id is string => Boolean(id)),
+      );
+      if (peerIds.size > 0) {
+        for (const contact of contacts.value) {
+          if (
+            contact.type === 'direct' &&
+            contact.peerId &&
+            peerIds.has(contact.peerId)
+          ) {
+            removed.add(contact.id);
+          }
+        }
+      }
+      removeConversationLocal(removed);
+      void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind === 'group-updated' || data.kind === 'group-members-changed') {
+      if (data.conversationId) void refreshConversation(data.conversationId);
+      return;
+    }
+
+    if (data.kind === 'group-removed') {
+      const id = data.conversationId;
+      if (!id) return;
+      if (peer.value?.id === id) message.info('你已不在该群聊中');
+      removeConversationLocal(new Set([id]));
+      void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind === 'group-muted') {
+      if (data.conversationId) {
+        patchContact(data.conversationId, { muted: data.muted === true });
+      }
       return;
     }
 
@@ -2223,18 +3187,14 @@ watch(
     const incoming = data.message;
     if (!incoming) return;
 
-    const involvesCurrent =
-      peer.value !== null &&
-      ((incoming.fromId === me.value && incoming.toId === peer.value.id) ||
-        (incoming.toId === me.value && incoming.fromId === peer.value.id));
-
+    const isCurrent = peer.value?.id === incoming.conversationId;
     touchContact(incoming);
 
-    if (involvesCurrent) {
+    if (isCurrent) {
       void appendMessage(incoming);
-      if (incoming.fromId !== me.value) {
-        void chatApi.read(peer.value!.id).catch(() => undefined);
-        void notifications.markRef('chat', peer.value!.id);
+      if (!incoming.mine) {
+        void chatApi.read(incoming.conversationId).catch(() => undefined);
+        void notifications.markRef('chat', incoming.conversationId);
       }
     }
   },
@@ -2252,7 +3212,7 @@ async function sendText(): Promise<void> {
 
   sending.value = true;
   try {
-    const sent = await chatApi.send({ peerId: target.id, type: 'text', text });
+    const sent = await chatApi.send({ conversationId: target.id, type: 'text', text });
     void appendMessage(sent);
     touchContact(sent);
 
@@ -2295,7 +3255,7 @@ function sendAttachment(kind: 'image' | 'file' | 'voice', file: File, duration =
   uploads.enqueue({
     target: 'chat',
     file,
-    meta: { kind, peerId: target.id, duration },
+    meta: { kind, conversationId: target.id, duration },
     onSuccess: (result) => {
       const payload = result as ChatUploadResult;
       if (payload.message) {
@@ -2307,7 +3267,7 @@ function sendAttachment(kind: 'image' | 'file' | 'voice', file: File, duration =
       // 兼容没有服务端建消息的旧版本
       void chatApi
         .send({
-          peerId: target.id,
+          conversationId: target.id,
           type: kind,
           key: payload.key,
           name: payload.name,
@@ -2468,13 +3428,13 @@ function openImage(msg: ChatMessage): void {
 }
 
 function openAvatarPreview(): void {
-  const contact = profileContact.value;
-  const src = avatarOriginal(contact?.avatar);
-  if (!contact || !src || !showAvatar(contact.avatar)) return;
+  const user = profileUser.value;
+  const src = avatarOriginal(user?.avatar);
+  if (!user || !src || !showAvatar(user.avatar)) return;
   avatarViewerImages.value = [
     {
       src,
-      name: `${contact.displayName || '用户'}的头像`,
+      name: `${user.displayName || '用户'}的头像`,
       downloadUrl: src,
     },
   ];
@@ -2529,6 +3489,16 @@ function avatarColor(id: string): string {
   const palette = ['#22d3ee', '#6366f1', '#34d399', '#fbbf24', '#fb7185', '#a78bfa'];
   const index = [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % palette.length;
   return palette[index] as string;
+}
+
+function messageSenderAvatar(msg: ChatMessage): string {
+  if (isGroupChat.value) return msg.fromAvatar;
+  return peer.value?.type === 'direct' ? peer.value.avatar : '';
+}
+
+function messageSenderName(msg: ChatMessage): string {
+  if (isGroupChat.value) return msg.fromName || '成员';
+  return peer.value?.displayName ?? '';
 }
 
 /** 头像地址存在且没有加载失败时才显示图片，否则回退到首字色块 */
@@ -2588,6 +3558,7 @@ onBeforeUnmount(() => {
   voiceAudio?.pause();
   if (draftTimer) clearTimeout(draftTimer);
   if (contactReorderTimer) clearTimeout(contactReorderTimer);
+  revokeGroupCreatePreview();
   void persistDraft();
 });
 </script>
@@ -2618,6 +3589,9 @@ onBeforeUnmount(() => {
           >
             <IconListChecks />
           </button>
+          <button class="head-btn" title="发起群聊" @click="openGroupCreate">
+            <IconPlus />
+          </button>
           <button class="head-btn" title="添加朋友" @click="openFriends('add')">
             <IconUserPlus />
             <i v-if="requestCount > 0" class="request-badge">
@@ -2630,7 +3604,7 @@ onBeforeUnmount(() => {
       <div class="contact-search">
         <SearchInput
           v-model="contactFilter"
-          placeholder="搜索朋友"
+          placeholder="搜索会话"
           :busy="contactsLoading"
           :maxlength="64"
           @search="applyContactSearch"
@@ -2673,14 +3647,14 @@ onBeforeUnmount(() => {
           <CatEmpty
             v-else-if="contacts.length === 0 && contactQuery"
             size="xs"
-            text="没有找到朋友"
-            hint="试试用户名、昵称或备注"
+            text="没有找到会话"
+            hint="试试用户名、昵称、群名或备注"
           />
           <CatEmpty
             v-else-if="contacts.length === 0"
             size="xs"
-            text="还没有朋友"
-            hint="点上方按钮添加第一个朋友"
+            text="还没有会话"
+            hint="点上方按钮添加朋友或发起群聊"
           />
 
           <NVirtualList
@@ -2704,7 +3678,7 @@ onBeforeUnmount(() => {
                 @click="onContactClick(contact, $event)"
               >
                 <SelectionCheck
-                  v-if="selectMode && !contact.self"
+                  v-if="selectMode && !contact.self && contact.type === 'direct'"
                   class="pick"
                   :checked="checkedContacts.has(contact.id)"
                   :label="`选择 ${contact.displayName}`"
@@ -2713,12 +3687,21 @@ onBeforeUnmount(() => {
 
                 <span
                   class="avatar"
-                  :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
+                  :class="{
+                    'h-avatar-transparent': showAvatar(contact.avatar),
+                    'group-avatar': contact.type === 'group',
+                  }"
                   :style="
                     showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
                   "
-                  :title="contact.self ? '' : '查看好友信息'"
-                  @click.stop="openFriendProfile(contact)"
+                  :title="
+                    contact.type === 'group'
+                      ? '查看群聊信息'
+                      : contact.self
+                        ? ''
+                        : '查看好友信息'
+                  "
+                  @click.stop="openContactAvatar(contact)"
                 >
                   <img
                     v-if="showAvatar(contact.avatar)"
@@ -2734,6 +3717,7 @@ onBeforeUnmount(() => {
                     contact.self ? '助' : initial(contact.displayName)
                   }}</template>
                   <i
+                    v-if="contact.type === 'direct'"
                     class="online"
                     :class="{
                       on: contact.self ? !selfStealth : contact.online,
@@ -2766,10 +3750,7 @@ onBeforeUnmount(() => {
                     <span v-if="contact.draft" class="contact-preview draft">
                       [草稿] {{ contact.draft }}
                     </span>
-                    <span v-else class="contact-preview">
-                      <template v-if="contact.lastMessage?.mine">您：</template
-                      >{{ chatPreview(contact.lastMessage) }}
-                    </span>
+                    <span v-else class="contact-preview">{{ previewText(contact) }}</span>
                     <span v-if="contact.unread > 0" class="unread">{{
                       contact.unread > 99 ? '99+' : contact.unread
                     }}</span>
@@ -2797,16 +3778,37 @@ onBeforeUnmount(() => {
           >
             <template #icon><IconUsers /></template>
           </NButton>
-          <div class="head-main">
+          <div
+            class="head-main"
+            :class="{ clickable: isGroupChat || (!peer.self && isDirectChat) }"
+            @click="onHeadMainClick"
+          >
             <MarqueeText class="head-name" mode="hover" :speed="30" :text="peer.displayName" />
             <span class="head-status">
-              {{ peer.self ? (selfStealth ? '隐身' : '在线') : peer.online ? '在线' : '离线'
-              }}<template v-if="peer.muted && !peer.self"> · 勿扰</template>
+              <template v-if="isGroupChat">
+                {{ peer.memberCount }} 人<template v-if="peer.role === 'owner'"> · 我是群主</template
+                ><template v-if="peer.muted"> · 勿扰</template>
+              </template>
+              <template v-else>
+                {{ peer.self ? (selfStealth ? '隐身' : '在线') : peer.online ? '在线' : '离线'
+                }}<template v-if="peer.muted && !peer.self"> · 勿扰</template>
+              </template>
             </span>
           </div>
           <NButton
+            v-if="isGroupChat"
             class="h-icon-btn"
-            v-if="!peer.self"
+            quaternary
+            size="small"
+            title="群聊信息"
+            aria-label="群聊信息"
+            @click="openGroupInfoFor(peer)"
+          >
+            <template #icon><IconInfo /></template>
+          </NButton>
+          <NButton
+            class="h-icon-btn"
+            v-if="isGroupChat"
             quaternary
             size="small"
             :type="peer.muted ? 'warning' : 'default'"
@@ -2820,29 +3822,6 @@ onBeforeUnmount(() => {
               <IconBellOff v-if="peer.muted" />
               <IconBell v-else />
             </template>
-          </NButton>
-          <NButton
-            class="h-icon-btn"
-            v-if="!peer.self"
-            quaternary
-            size="small"
-            title="设置备注"
-            aria-label="设置备注"
-            @click="openRemark()"
-          >
-            <template #icon><IconPencil /></template>
-          </NButton>
-          <NButton
-            class="h-icon-btn"
-            v-if="!peer.self"
-            quaternary
-            size="small"
-            type="error"
-            title="删除朋友"
-            aria-label="删除朋友"
-            @click="removeFriend()"
-          >
-            <template #icon><IconUserMinus /></template>
           </NButton>
           <NDropdown trigger="click" size="small" :options="chatMoreOptions" @select="onChatMore">
             <NButton
@@ -2899,12 +3878,20 @@ onBeforeUnmount(() => {
         >
           <template #empty>
             <ListSkeleton v-if="messagesInitialLoading" variant="text" :count="6" />
-            <CatEmpty v-else text="还没有消息" hint="打个招呼吧，猫帮你把话带到" />
+            <CatEmpty
+              v-else
+              text="还没有消息"
+              :hint="isGroupChat ? '发条消息，和群友打个招呼吧' : '打个招呼吧，猫帮你把话带到'"
+            />
           </template>
 
           <template #default="{ item }">
             <div v-if="item.kind === 'time'" class="time-sep">
               {{ formatTime(item.createdAt) }}
+            </div>
+
+            <div v-else-if="item.msg.type === 'system'" class="system-row">
+              <span class="system-text">{{ item.msg.content }}</span>
             </div>
 
             <div
@@ -2927,26 +3914,36 @@ onBeforeUnmount(() => {
               />
               <span
                 v-if="!item.msg.mine"
-                class="msg-avatar"
-                :class="{ 'h-avatar-transparent': showAvatar(peer.avatar) }"
+                class="msg-avatar clickable"
+                :class="{
+                  'h-avatar-transparent': showAvatar(messageSenderAvatar(item.msg)),
+                }"
                 :style="
-                  showAvatar(peer.avatar) ? undefined : { background: avatarColor(item.msg.fromId) }
+                  showAvatar(messageSenderAvatar(item.msg))
+                    ? undefined
+                    : { background: avatarColor(item.msg.fromId || peer.id) }
                 "
+                role="button"
+                title="查看用户信息"
+                @click.stop="openUserProfile(item.msg.fromId)"
               >
                 <img
-                  v-if="showAvatar(peer.avatar)"
-                  :src="avatarThumb(peer.avatar)"
+                  v-if="showAvatar(messageSenderAvatar(item.msg))"
+                  :src="avatarThumb(messageSenderAvatar(item.msg))"
                   alt=""
                   width="32"
                   height="32"
                   loading="lazy"
                   decoding="async"
-                  @error="markImageFailed(peer.avatar)"
+                  @error="markImageFailed(messageSenderAvatar(item.msg))"
                 />
-                <template v-else>{{ initial(peer.displayName) }}</template>
+                <template v-else>{{ initial(messageSenderName(item.msg)) }}</template>
               </span>
 
               <div class="msg-body">
+                <span v-if="isGroupChat && !item.msg.mine" class="msg-sender">
+                  {{ item.msg.fromName }}
+                </span>
                 <div
                   class="bubble"
                   :class="{ self: item.msg.mine, media: item.msg.type !== 'text' }"
@@ -3042,27 +4039,6 @@ onBeforeUnmount(() => {
                   </NButton>
                 </NDropdown>
               </span>
-
-              <span
-                v-if="item.msg.mine && isGroupChat"
-                class="msg-avatar"
-                :class="{
-                  'self-avatar': !showAvatar(auth.user?.avatar),
-                  'h-avatar-transparent': showAvatar(auth.user?.avatar),
-                }"
-              >
-                <img
-                  v-if="showAvatar(auth.user?.avatar)"
-                  :src="avatarThumb(auth.user?.avatar)"
-                  alt=""
-                  width="32"
-                  height="32"
-                  loading="lazy"
-                  decoding="async"
-                  @error="markImageFailed(auth.user?.avatar)"
-                />
-                <template v-else>我</template>
-              </span>
             </div>
           </template>
         </VirtualList>
@@ -3089,7 +4065,14 @@ onBeforeUnmount(() => {
             @click="jumpToMessage(msg)"
           >
             <span class="search-meta">
-              {{ msg.mine ? '我' : peer.displayName }} · {{ formatTime(msg.createdAt) }}
+              {{
+                msg.mine
+                  ? '我'
+                  : isGroupChat
+                    ? msg.fromName || '系统'
+                    : peer.displayName
+              }}
+              · {{ formatTime(msg.createdAt) }}
             </span>
             <span class="search-text">
               <HighlightText :text="chatPreview(msg)" :query="searchQuery" />
@@ -3188,12 +4171,12 @@ onBeforeUnmount(() => {
               <template #icon><IconMic /></template>
             </NButton>
             <NButton
+              v-if="isDirectChat && !peer.self"
               class="h-icon-btn"
               quaternary
               size="small"
               title="抖一抖"
               aria-label="抖一抖"
-              :disabled="!peer || peer.self"
               @click="nudgePeer"
             >
               <template #icon><IconVibrate /></template>
@@ -3257,11 +4240,17 @@ onBeforeUnmount(() => {
       </template>
 
       <div v-else class="empty">
-        <CatEmpty size="sm" text="还没有可以聊天的人" hint="先加几个朋友，猫帮你把话带到">
-          <button class="empty-action" @click="openFriends('add')">
-            <IconUserPlus />
-            添加朋友
-          </button>
+        <CatEmpty size="sm" text="还没有可以聊天的会话" hint="先加几个朋友，或者发起一个群聊">
+          <div class="empty-actions">
+            <button class="empty-action" @click="openFriends('add')">
+              <IconUserPlus />
+              添加朋友
+            </button>
+            <button class="empty-action secondary" @click="openGroupCreate">
+              <IconUsers />
+              发起群聊
+            </button>
+          </div>
         </CatEmpty>
       </div>
     </main>
@@ -3269,67 +4258,122 @@ onBeforeUnmount(() => {
     <FriendsDialog v-model:open="friendsOpen" :tab="friendsTab" @changed="onFriendsChanged" />
     <RemarkDialog v-model:open="remarkOpen" :contact="remarkTarget" @saved="saveRemark" />
 
-    <FormDialog v-model:show="profileOpen" title="好友信息" width="sm" mask-closable close-on-esc>
-      <template v-if="profileContact">
+    <FormDialog
+      v-model:show="profileOpen"
+      :title="profileTitle"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <p v-if="profileLoading" class="profile-hint">正在加载…</p>
+      <template v-else-if="profileUser">
         <div class="friend-profile">
           <span
             class="profile-avatar"
             :class="{
-              clickable: showAvatar(profileContact.avatar),
-              'h-avatar-transparent': showAvatar(profileContact.avatar),
+              clickable: showAvatar(profileUser.avatar),
+              'h-avatar-transparent': showAvatar(profileUser.avatar),
             }"
             :style="
-              showAvatar(profileContact.avatar)
+              showAvatar(profileUser.avatar)
                 ? undefined
-                : { background: avatarColor(profileContact.id) }
+                : { background: avatarColor(profileUser.id) }
             "
-            :title="showAvatar(profileContact.avatar) ? '查看头像原图' : ''"
+            :title="showAvatar(profileUser.avatar) ? '查看头像原图' : ''"
             @click="openAvatarPreview"
           >
             <img
-              v-if="showAvatar(profileContact.avatar)"
-              :src="avatarThumb(profileContact.avatar)"
+              v-if="showAvatar(profileUser.avatar)"
+              :src="avatarThumb(profileUser.avatar)"
               alt=""
               width="144"
               height="144"
               loading="lazy"
               decoding="async"
-              @error="markImageFailed(profileContact.avatar)"
+              @error="markImageFailed(profileUser.avatar)"
             />
-            <template v-else>{{ initial(profileContact.displayName) }}</template>
+            <template v-else>{{ initial(profileUser.displayName) }}</template>
           </span>
-          <p class="profile-name">{{ profileContact.displayName }}</p>
-          <p class="profile-username">@{{ profileContact.username }}</p>
+          <p class="profile-name">{{ profileUser.displayName }}</p>
+          <p class="profile-username">@{{ profileUser.username }}</p>
           <p class="profile-meta">
-            {{ profileContact.online ? '在线' : '离线' }} ·
-            {{ profileContact.muted ? '勿扰' : '正常' }}
+            <template v-if="profileUser.self">这是你自己</template>
+            <template v-else>
+              {{ profileUser.online ? '在线' : '离线' }} · {{ profileRelationLabel }}
+            </template>
           </p>
-          <p v-if="profileContact.remark" class="profile-meta">备注：{{ profileContact.remark }}</p>
+          <p v-if="profileContact?.remark" class="profile-meta">
+            备注：{{ profileContact.remark }}
+          </p>
         </div>
 
-        <div class="profile-actions">
-          <NButton size="small" @click="chatFromProfile">发消息</NButton>
-          <NButton size="small" @click="remarkFromProfile">设置备注</NButton>
-          <NButton
-            size="small"
-            :loading="mutePending.isPending(profileContact.id)"
-            :disabled="mutePending.isPending(profileContact.id)"
-            @click="toggleMuted(profileContact)"
-          >
-            {{ profileContact.muted ? '关闭勿扰' : '开启勿扰' }}
+        <div v-if="!profileUser.self" class="profile-actions">
+          <template v-if="profileContact">
+            <NButton size="small" @click="chatFromProfile">发消息</NButton>
+            <NButton size="small" @click="remarkFromProfile">设置备注</NButton>
+            <NButton
+              size="small"
+              :loading="mutePending.isPending(profileContact.id)"
+              :disabled="mutePending.isPending(profileContact.id)"
+              @click="toggleMuted(profileContact)"
+            >
+              {{ profileContact.muted ? '关闭勿扰' : '开启勿扰' }}
+            </NButton>
+            <NButton size="small" type="error" ghost @click="removeFromProfile">删除好友</NButton>
+          </template>
+
+          <template v-else-if="profileUser.relation === 'friend'">
+            <NButton size="small" @click="chatFromProfile">发消息</NButton>
+            <NButton size="small" type="error" ghost @click="removeFriendFromProfile">
+              删除好友
+            </NButton>
+          </template>
+
+          <template v-else-if="profileUser.relation === 'pending_in'">
+            <NButton
+              size="small"
+              type="primary"
+              :loading="profileBusy"
+              :disabled="profileBusy"
+              @click="addFriendFromProfile"
+            >
+              同意好友申请
+            </NButton>
+            <NButton
+              size="small"
+              ghost
+              :disabled="profileBusy"
+              @click="rejectFriendFromProfile"
+            >
+              拒绝
+            </NButton>
+          </template>
+
+          <NButton v-else-if="profileUser.relation === 'pending_out'" size="small" disabled>
+            已发送好友申请
           </NButton>
-          <NButton size="small" type="error" ghost @click="removeFromProfile">删除好友</NButton>
+
+          <NButton
+            v-else
+            size="small"
+            type="primary"
+            :loading="profileBusy"
+            :disabled="profileBusy"
+            @click="addFriendFromProfile"
+          >
+            添加好友
+          </NButton>
         </div>
       </template>
     </FormDialog>
 
     <FormDialog v-model:show="forwardOpen" title="转发消息" width="sm" mask-closable close-on-esc>
-      <p class="forward-tip">选择要转发给谁，已选 {{ selectedIds.length }} 条消息</p>
+      <p class="forward-tip">选择要转发到哪个会话，已选 {{ selectedIds.length }} 条消息</p>
       <div class="forward-search">
         <SearchInput
           ref="forwardSearchInput"
           v-model="forwardFilter"
-          placeholder="搜索联系人"
+          placeholder="搜索会话"
           @search="applyForwardSearch"
         />
       </div>
@@ -3338,8 +4382,8 @@ onBeforeUnmount(() => {
         <CatEmpty
           v-else-if="forwardResults.length === 0"
           size="xs"
-          text="没有匹配的联系人"
-          hint="换个名字，或者先添加好友"
+          text="没有匹配的会话"
+          hint="换个名字，或者先添加好友 / 发起群聊"
         />
         <NVirtualList
           v-else
@@ -3379,6 +4423,7 @@ onBeforeUnmount(() => {
               <span class="forward-name">
                 <HighlightText :text="contact.displayName" :query="forwardQuery" />
               </span>
+              <span v-if="contact.type === 'group'" class="forward-tag">群聊</span>
             </button>
           </template>
         </NVirtualList>
@@ -3396,6 +4441,455 @@ onBeforeUnmount(() => {
           >
             <template #icon><IconForward /></template>
             转发
+          </NButton>
+        </div>
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="groupCreateOpen"
+      title="发起群聊"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <div class="group-form">
+        <div class="group-avatar-row">
+          <button
+            type="button"
+            class="group-avatar-picker"
+            :class="{ 'has-image': Boolean(groupCreateAvatarPreview) }"
+            title="选择群头像"
+            @click="groupCreateAvatarInput?.click()"
+          >
+            <img v-if="groupCreateAvatarPreview" :src="groupCreateAvatarPreview" alt="" />
+            <IconCamera v-else />
+          </button>
+          <div class="group-avatar-meta">
+            <p class="group-avatar-label">群头像（可选）</p>
+            <div class="group-avatar-actions">
+              <NButton size="tiny" @click="groupCreateAvatarInput?.click()">
+                {{ groupCreateAvatarPreview ? '更换头像' : '上传头像' }}
+              </NButton>
+              <NButton
+                v-if="groupCreateAvatarPreview"
+                size="tiny"
+                quaternary
+                @click="clearGroupCreateAvatar"
+              >
+                移除
+              </NButton>
+            </div>
+          </div>
+          <input
+            ref="groupCreateAvatarInput"
+            type="file"
+            accept="image/*"
+            hidden
+            @change="onGroupCreateAvatarChange"
+          />
+        </div>
+
+        <label class="field-label">群名称</label>
+        <NInput
+          v-model:value="groupCreateName"
+          size="small"
+          :maxlength="30"
+          show-count
+          placeholder="给群聊起个名字"
+          @keydown.enter.prevent="submitGroupCreate"
+        />
+
+        <label class="field-label">邀请成员</label>
+        <div v-if="groupCreatePicked.length" class="picked-users">
+          <button
+            v-for="user in groupCreatePicked"
+            :key="user.id"
+            type="button"
+            class="picked-user"
+            :title="`移除 ${user.displayName}`"
+            @click="removeGroupCreatePicked(user.id)"
+          >
+            {{ user.displayName }}
+            <IconX />
+          </button>
+        </div>
+        <SearchInput
+          v-model="groupCreateKeyword"
+          placeholder="搜索用户名或昵称"
+          :busy="groupCreateLoading"
+          :show-button="true"
+          @search="applyGroupCreateSearch"
+        />
+        <div class="user-picker-body">
+          <VirtualList
+            ref="groupCreateListRef"
+            :items="groupCreateUsers"
+            :item-size="groupPickerItemSize"
+            :has-more="Boolean(groupCreateNextCursor)"
+            :loading-more="groupCreateLoadingMore"
+            :padding-bottom="4"
+            @load-more="loadGroupCreateUsers(false)"
+          >
+            <template #default="{ item: user }">
+              <div
+                :key="user.id"
+                class="user-picker-row"
+                :class="{ picked: groupCreateSelected.includes(user.id) }"
+                @click="toggleGroupCreateUser(user)"
+              >
+                <SelectionCheck
+                  :checked="groupCreateSelected.includes(user.id)"
+                  :label="`选择 ${user.displayName}`"
+                  @pick="toggleGroupCreateUser(user)"
+                />
+                <span
+                  class="member-avatar small"
+                  :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }"
+                  :style="
+                    showAvatar(user.avatar) ? undefined : { background: avatarColor(user.id) }
+                  "
+                >
+                  <img
+                    v-if="showAvatar(user.avatar)"
+                    :src="avatarThumb(user.avatar)"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    @error="markImageFailed(user.avatar)"
+                  />
+                  <template v-else>{{ initial(user.displayName) }}</template>
+                  <i v-if="user.online" class="online on" />
+                </span>
+                <span class="user-picker-main">
+                  <span class="user-picker-name">{{ user.displayName }}</span>
+                  <span class="user-picker-username">@{{ user.username }}</span>
+                </span>
+              </div>
+            </template>
+            <template #empty>
+              <p class="picker-hint">
+                {{
+                  groupCreateLoading
+                    ? '搜索中…'
+                    : groupCreateKeyword.trim()
+                      ? '没有找到用户'
+                      : '暂无可邀请的用户'
+                }}
+              </p>
+            </template>
+          </VirtualList>
+        </div>
+      </div>
+      <template #footer>
+        <div class="forward-actions">
+          <NButton size="small" @click="groupCreateOpen = false">取消</NButton>
+          <NButton
+            size="small"
+            type="primary"
+            :loading="groupCreateBusy"
+            :disabled="groupCreateBusy || !groupCreateName.trim()"
+            @click="submitGroupCreate"
+          >
+            创建群聊
+          </NButton>
+        </div>
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="groupInfoOpen"
+      title="群聊信息"
+      width="md"
+      mask-closable
+      close-on-esc
+    >
+      <p v-if="groupDetailLoading && !groupDetail" class="picker-hint">加载中…</p>
+      <div v-else-if="groupDetail" class="group-info">
+        <div class="group-info-head">
+          <button
+            type="button"
+            class="profile-avatar group-info-avatar"
+            :class="{
+              editable: isGroupOwner,
+              'h-avatar-transparent': showAvatar(groupDetail.conversation.avatar),
+            }"
+            :style="
+              showAvatar(groupDetail.conversation.avatar)
+                ? undefined
+                : { background: avatarColor(groupDetail.conversation.id) }
+            "
+            :title="isGroupOwner ? '更换群头像' : ''"
+            :disabled="!isGroupOwner || groupAvatarUploading"
+            @click="isGroupOwner && groupAvatarInput?.click()"
+          >
+            <img
+              v-if="showAvatar(groupDetail.conversation.avatar)"
+              :src="avatarThumb(groupDetail.conversation.avatar)"
+              alt=""
+              width="72"
+              height="72"
+              loading="lazy"
+              decoding="async"
+              @error="markImageFailed(groupDetail.conversation.avatar)"
+            />
+            <template v-else>{{ initial(groupDetail.conversation.name || '群') }}</template>
+            <span v-if="isGroupOwner" class="avatar-edit-badge">
+              <IconCamera />
+            </span>
+          </button>
+          <div class="group-info-title">
+            <p class="profile-name">{{ groupDetail.conversation.name }}</p>
+            <p class="profile-meta">
+              {{ groupDetail.members.length }} 人<template v-if="isGroupOwner">
+                · 我是群主</template
+              >
+            </p>
+            <div v-if="isGroupOwner" class="group-avatar-actions">
+              <NButton
+                size="tiny"
+                :loading="groupAvatarUploading"
+                :disabled="groupAvatarUploading"
+                @click="groupAvatarInput?.click()"
+              >
+                更换群头像
+              </NButton>
+              <NButton
+                v-if="groupDetail.conversation.avatar"
+                size="tiny"
+                quaternary
+                :disabled="groupAvatarUploading"
+                @click="removeGroupAvatar"
+              >
+                移除
+              </NButton>
+            </div>
+          </div>
+          <input
+            ref="groupAvatarInput"
+            type="file"
+            accept="image/*"
+            hidden
+            @change="onGroupAvatarChange"
+          />
+        </div>
+
+        <div class="group-info-section">
+          <label class="field-label">群名称</label>
+          <NInput
+            v-if="isGroupOwner"
+            v-model:value="groupNameDraft"
+            size="small"
+            :maxlength="30"
+            show-count
+            placeholder="群名称"
+          />
+          <p v-else class="group-info-text">{{ groupDetail.conversation.name }}</p>
+        </div>
+
+        <div class="group-info-section">
+          <label class="field-label">群公告</label>
+          <NInput
+            v-if="isGroupOwner"
+            v-model:value="groupAnnouncementDraft"
+            type="textarea"
+            size="small"
+            :maxlength="500"
+            show-count
+            :autosize="{ minRows: 2, maxRows: 5 }"
+            placeholder="填写群公告（可选）"
+          />
+          <p v-else class="group-info-text announcement">
+            {{ groupDetail.conversation.announcement || '暂无群公告' }}
+          </p>
+        </div>
+
+        <div v-if="isGroupOwner" class="group-info-save">
+          <NButton
+            size="small"
+            type="primary"
+            :loading="groupEditBusy"
+            :disabled="groupEditBusy"
+            @click="saveGroupInfo"
+          >
+            保存资料
+          </NButton>
+        </div>
+
+        <div class="group-members-head">
+          <span>群成员 {{ groupDetail.members.length }}/{{ groupDetail.maxMembers }}</span>
+          <NButton size="tiny" @click="openAddMember">
+            <template #icon><IconUserPlus /></template>
+            邀请成员
+          </NButton>
+        </div>
+        <div class="member-list">
+          <div
+            v-for="member in groupDetail.members"
+            :key="member.userId"
+            class="member-row"
+          >
+            <span
+              class="member-avatar"
+              :class="{
+                clickable: member.userId !== me,
+                'h-avatar-transparent': showAvatar(member.avatar),
+              }"
+              :style="
+                showAvatar(member.avatar) ? undefined : { background: avatarColor(member.userId) }
+              "
+              @click.stop="member.userId !== me && openUserProfile(member.userId)"
+            >
+              <img
+                v-if="showAvatar(member.avatar)"
+                :src="avatarThumb(member.avatar)"
+                alt=""
+                loading="lazy"
+                decoding="async"
+                @error="markImageFailed(member.avatar)"
+              />
+              <template v-else>{{ initial(member.displayName) }}</template>
+              <i v-if="member.online" class="online on" />
+            </span>
+            <div class="member-main">
+              <span class="member-name">
+                {{ member.displayName
+                }}<template v-if="member.userId === me">（我）</template>
+              </span>
+              <span class="member-username">@{{ member.username }}</span>
+            </div>
+            <span v-if="member.role === 'owner'" class="role-badge">群主</span>
+            <span v-else-if="member.role === 'admin'" class="role-badge">管理员</span>
+            <template v-if="isGroupOwner && member.userId !== me">
+              <NButton size="tiny" quaternary @click="transferGroup(member)">转让</NButton>
+              <NButton size="tiny" quaternary type="error" @click="removeGroupMember(member)">
+                移出
+              </NButton>
+            </template>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="group-info-footer">
+          <NButton
+            v-if="isGroupOwner"
+            size="small"
+            type="error"
+            ghost
+            @click="dissolveGroup"
+          >
+            <template #icon><IconTrash2 /></template>
+            解散群聊
+          </NButton>
+          <NButton v-else size="small" type="error" ghost @click="leaveGroup">
+            <template #icon><IconLogOut /></template>
+            退出群聊
+          </NButton>
+          <NButton size="small" @click="groupInfoOpen = false">关闭</NButton>
+        </div>
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="addMemberOpen"
+      title="邀请成员"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <p class="forward-tip">
+        选择要邀请的用户（无需是好友），已选 {{ addMemberSelected.length }} 人
+      </p>
+      <div class="forward-search">
+        <SearchInput
+          v-model="addMemberKeyword"
+          placeholder="搜索用户名或昵称"
+          :busy="addMemberLoading"
+          :show-button="true"
+          @search="applyAddMemberSearch"
+        />
+      </div>
+      <div v-if="addMemberPicked.length" class="picked-users">
+        <button
+          v-for="user in addMemberPicked"
+          :key="user.id"
+          type="button"
+          class="picked-user"
+          :title="`移除 ${user.displayName}`"
+          @click="removeAddMemberPicked(user.id)"
+        >
+          {{ user.displayName }}
+          <IconX />
+        </button>
+      </div>
+      <div class="user-picker-body">
+        <VirtualList
+          ref="addMemberListRef"
+          :items="addMemberUsers"
+          :item-size="groupPickerItemSize"
+          :has-more="Boolean(addMemberNextCursor)"
+          :loading-more="addMemberLoadingMore"
+          :padding-bottom="4"
+          @load-more="loadAddMemberUsers(false)"
+        >
+          <template #default="{ item: user }">
+            <div
+              :key="user.id"
+              class="user-picker-row"
+              :class="{ picked: addMemberSelected.includes(user.id) }"
+              @click="toggleAddMemberUser(user)"
+            >
+              <SelectionCheck
+                :checked="addMemberSelected.includes(user.id)"
+                :label="`选择 ${user.displayName}`"
+                @pick="toggleAddMemberUser(user)"
+              />
+              <span
+                class="member-avatar small"
+                :class="{ 'h-avatar-transparent': showAvatar(user.avatar) }"
+                :style="showAvatar(user.avatar) ? undefined : { background: avatarColor(user.id) }"
+              >
+                <img
+                  v-if="showAvatar(user.avatar)"
+                  :src="avatarThumb(user.avatar)"
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  @error="markImageFailed(user.avatar)"
+                />
+                <template v-else>{{ initial(user.displayName) }}</template>
+                <i v-if="user.online" class="online on" />
+              </span>
+              <span class="user-picker-main">
+                <span class="user-picker-name">{{ user.displayName }}</span>
+                <span class="user-picker-username">@{{ user.username }}</span>
+              </span>
+            </div>
+          </template>
+          <template #empty>
+            <p class="picker-hint">
+              {{
+                addMemberLoading
+                  ? '搜索中…'
+                  : addMemberKeyword.trim()
+                    ? '没有找到用户'
+                    : '没有可邀请的用户'
+              }}
+            </p>
+          </template>
+        </VirtualList>
+      </div>
+      <template #footer>
+        <div class="forward-actions">
+          <NButton size="small" @click="addMemberOpen = false">取消</NButton>
+          <NButton
+            size="small"
+            type="primary"
+            :loading="addMemberBusy"
+            :disabled="addMemberBusy || addMemberSelected.length === 0"
+            @click="submitAddMembers"
+          >
+            邀请
           </NButton>
         </div>
       </template>
@@ -3735,6 +5229,10 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.head-main.clickable {
+  cursor: pointer;
+}
+
 .head-name {
   max-width: 100%;
   overflow: hidden;
@@ -4024,8 +5522,23 @@ onBeforeUnmount(() => {
 }
 
 .forward-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   font-size: 0.75rem;
   color: var(--h-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.forward-tag {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.5625rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.25rem;
 }
 
 .forward-actions {
@@ -4039,6 +5552,25 @@ onBeforeUnmount(() => {
   font-size: 0.5625rem;
   color: var(--h-text-dim);
   text-align: center;
+}
+
+.system-row {
+  display: flex;
+  justify-content: center;
+  margin: 0.5rem 0 0.625rem;
+}
+
+.system-text {
+  display: inline-block;
+  max-width: 85%;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.625rem;
+  line-height: 1.5;
+  color: var(--h-text-dim);
+  text-align: center;
+  word-break: break-word;
+  background: var(--h-surface-2);
+  border-radius: 999rem;
 }
 
 .msg-row {
@@ -4099,16 +5631,21 @@ onBeforeUnmount(() => {
   border-radius: 0.5rem;
 }
 
-.self-avatar {
-  background: var(--h-primary);
-  color: var(--h-on-primary);
-}
-
 .msg-body {
   display: flex;
   flex-direction: column;
   gap: 0.125rem;
   max-width: min(70%, 34rem);
+}
+
+.msg-sender {
+  max-width: 100%;
+  overflow: hidden;
+  padding-left: 0.125rem;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .msg-row.self .msg-body {
@@ -4490,6 +6027,339 @@ textarea:focus {
   opacity: 0.4;
 }
 
+.group-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.field-label {
+  display: block;
+  margin: 0.5rem 0 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-dim);
+}
+
+.group-avatar-row {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin-bottom: 0.25rem;
+}
+
+.group-avatar-picker {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  overflow: hidden;
+  font-size: 1.25rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px dashed var(--h-border-strong);
+  border-radius: 1rem;
+}
+
+.group-avatar-picker:hover {
+  color: var(--h-primary);
+  border-color: var(--h-primary-border);
+}
+
+.group-avatar-picker.has-image {
+  border-style: solid;
+  border-color: var(--h-border);
+}
+
+.group-avatar-picker img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.group-avatar-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.group-avatar-label {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text);
+}
+
+.group-avatar-actions {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.picked-users {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  max-height: 4.5rem;
+  margin-bottom: 0.375rem;
+  overflow-y: auto;
+}
+
+.picked-user {
+  display: inline-flex;
+  gap: 0.1875rem;
+  align-items: center;
+  max-width: 100%;
+  padding: 0.125rem 0.375rem;
+  overflow: hidden;
+  font-family: inherit;
+  font-size: 0.625rem;
+  color: var(--h-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999rem;
+}
+
+.picked-user svg {
+  flex-shrink: 0;
+  font-size: 0.625rem;
+}
+
+.picked-user:hover {
+  background: var(--h-primary-soft-hover);
+}
+
+.user-picker-body {
+  display: flex;
+  flex-direction: column;
+  height: 12rem;
+  padding: 0.25rem;
+  margin-top: 0.375rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.picker-hint {
+  padding: 1rem 0.5rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.user-picker-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  height: 2.5rem;
+  padding: 0 0.375rem;
+  box-sizing: border-box;
+  cursor: pointer;
+  border-radius: 0.375rem;
+}
+
+.user-picker-row:hover {
+  background: var(--h-hover);
+}
+
+.user-picker-row.picked {
+  background: var(--h-primary-soft);
+}
+
+.user-picker-main,
+.member-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.user-picker-name,
+.member-name {
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--h-text-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.user-picker-username,
+.member-username {
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.member-avatar {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: #fff;
+  border-radius: 0.5rem;
+}
+
+.member-avatar.small {
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 0.625rem;
+  border-radius: 0.4375rem;
+}
+
+.member-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.group-info-head {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  margin-bottom: 0.5rem;
+}
+
+.group-info-avatar {
+  position: relative;
+  flex-shrink: 0;
+  padding: 0;
+  cursor: default;
+  border: 0;
+  border-radius: 1rem;
+}
+
+.group-info-avatar.editable {
+  cursor: pointer;
+}
+
+.group-info-avatar:disabled {
+  opacity: 0.85;
+}
+
+.avatar-edit-badge {
+  position: absolute;
+  right: -0.25rem;
+  bottom: -0.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-strong);
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 999rem;
+  box-shadow: var(--h-shadow);
+}
+
+.group-info-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.group-info-title .profile-name {
+  margin: 0.125rem 0 0.125rem;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-info-title .profile-meta {
+  margin: 0 0 0.375rem;
+  text-align: left;
+}
+
+.group-info-section {
+  margin-bottom: 0.25rem;
+}
+
+.group-info-text {
+  padding: 0.4375rem 0.625rem;
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--h-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.group-info-save {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0.5rem 0 0.25rem;
+}
+
+.group-members-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0.75rem 0 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-dim);
+}
+
+.member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  max-height: 13rem;
+  padding: 0.25rem;
+  overflow-y: auto;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.member-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.3125rem 0.375rem;
+  border-radius: 0.375rem;
+}
+
+.member-row:hover {
+  background: var(--h-hover);
+}
+
+.role-badge {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.5625rem;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999rem;
+}
+
+.group-info-footer {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .friend-profile {
   display: flex;
   flex-direction: column;
@@ -4513,6 +6383,24 @@ textarea:focus {
 
 .profile-avatar.clickable {
   cursor: zoom-in;
+}
+
+.msg-avatar.clickable,
+.member-avatar.clickable {
+  cursor: pointer;
+}
+
+.msg-avatar.clickable:hover,
+.member-avatar.clickable:hover {
+  filter: brightness(1.08);
+}
+
+.profile-hint {
+  padding: 1.5rem 0.5rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
 }
 
 .profile-avatar img {
@@ -4562,12 +6450,18 @@ textarea:focus {
   font-size: 0.75rem;
 }
 
+.empty-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.25rem;
+}
+
 .empty-action {
   display: flex;
   gap: 0.3125rem;
   align-items: center;
   height: 2rem;
-  margin-top: 0.25rem;
   padding: 0 0.75rem;
   font-family: inherit;
   font-size: 0.75rem;
@@ -4576,6 +6470,16 @@ textarea:focus {
   background: var(--h-primary);
   border: 0;
   border-radius: 0.5rem;
+}
+
+.empty-action.secondary {
+  color: var(--h-text);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+}
+
+.empty-action.secondary:hover {
+  background: var(--h-hover);
 }
 
 .only-compact {

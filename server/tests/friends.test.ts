@@ -15,6 +15,7 @@ let bobAgent: ReturnType<typeof request.agent>;
 let adminId = '';
 let aliceId = '';
 let bobId = '';
+let conversationId = '';
 
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'haven-friends-'));
@@ -114,9 +115,11 @@ describe('好友', () => {
   });
 
   it('非朋友不能发消息', async () => {
+    const { ensureDirectConversation } = await import('../src/modules/chat/service.js');
+    const conversation = ensureDirectConversation(aliceId, adminId);
     const res = await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '还没加好友' });
+      .post(`/api/chat/conversations/${conversation.id}/messages`)
+      .send({ type: 'text', text: '还没加好友' });
     expect(res.status).toBe(403);
   });
 
@@ -144,19 +147,25 @@ describe('好友', () => {
     expect(again.status).toBe(409);
   });
 
-  it('同意后互相出现在联系人里，可以正常聊天', async () => {
+  it('同意后互相出现在会话里，可以正常聊天', async () => {
     const incoming = await adminAgent.get('/api/chat/friends/requests');
     const requestId = incoming.body.incoming[0].id as string;
 
     const accepted = await adminAgent.post(`/api/chat/friends/requests/${requestId}/accept`);
     expect(accepted.status).toBe(200);
     expect(accepted.body.friend.id).toBe(aliceId);
+    expect(accepted.body.conversation.type).toBe('direct');
+    conversationId = accepted.body.conversation.id as string;
 
-    const adminContacts = await adminAgent.get('/api/chat/contacts');
-    expect(adminContacts.body.items.some((item: { id: string }) => item.id === aliceId)).toBe(true);
+    const adminContacts = await adminAgent.get('/api/chat/conversations');
+    expect(
+      adminContacts.body.items.some((item: { peerId: string }) => item.peerId === aliceId),
+    ).toBe(true);
 
-    const aliceContacts = await aliceAgent.get('/api/chat/contacts');
-    expect(aliceContacts.body.items.some((item: { id: string }) => item.id === adminId)).toBe(true);
+    const aliceContacts = await aliceAgent.get('/api/chat/conversations');
+    expect(
+      aliceContacts.body.items.some((item: { peerId: string }) => item.peerId === adminId),
+    ).toBe(true);
 
     const search = await aliceAgent.get('/api/chat/friends/search').query({ q: 'admin' });
     expect((search.body.items as Array<{ id: string }>).some((item) => item.id === adminId)).toBe(
@@ -164,13 +173,39 @@ describe('好友', () => {
     );
 
     const sent = await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '你好' });
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '你好' });
     expect(sent.status).toBe(201);
 
-    const messages = await adminAgent.get('/api/chat/messages').query({ peerId: aliceId });
+    const messages = await adminAgent.get(
+      `/api/chat/conversations/${conversationId}/messages`,
+    );
     expect(messages.status).toBe(200);
     expect(messages.body.items).toHaveLength(1);
+  });
+
+  it('可以按用户 id 查看资料和好友关系', async () => {
+    const profile = await adminAgent.get(`/api/chat/users/${aliceId}`);
+    expect(profile.status).toBe(200);
+    expect(profile.body).toMatchObject({
+      id: aliceId,
+      username: 'alice',
+      displayName: '爱丽丝',
+      self: false,
+      relation: 'friend',
+      requestId: null,
+      conversationId,
+    });
+
+    const self = await aliceAgent.get(`/api/chat/users/${aliceId}`);
+    expect(self.status).toBe(200);
+    expect(self.body.self).toBe(true);
+    expect(self.body.relation).toBe('none');
+    expect(self.body.conversationId).toBeNull();
+
+    const { ulid } = await import('../src/utils/id.js');
+    await adminAgent.get(`/api/chat/users/${ulid()}`).expect(404);
+    await adminAgent.get('/api/chat/users/not-a-user').expect(400);
   });
 
   it('可以给好友设置备注，只影响自己看到的名字', async () => {
@@ -178,26 +213,26 @@ describe('好友', () => {
     expect(updated.status).toBe(200);
     expect(updated.body.remark).toBe('老板');
 
-    const aliceContacts = await aliceAgent.get('/api/chat/contacts');
+    const aliceContacts = await aliceAgent.get('/api/chat/conversations');
     const adminContact = aliceContacts.body.items.find(
-      (item: { id: string }) => item.id === adminId,
+      (item: { peerId: string }) => item.peerId === adminId,
     );
     expect(adminContact.displayName).toBe('老板');
     expect(adminContact.remark).toBe('老板');
     expect(adminContact.nickname).not.toBe('老板');
 
     // 对方看到的仍然是自己的昵称
-    const adminContacts = await adminAgent.get('/api/chat/contacts');
+    const adminContacts = await adminAgent.get('/api/chat/conversations');
     const aliceContact = adminContacts.body.items.find(
-      (item: { id: string }) => item.id === aliceId,
+      (item: { peerId: string }) => item.peerId === aliceId,
     );
     expect(aliceContact.displayName).toBe('爱丽丝');
     expect(aliceContact.remark).toBe('');
 
     await aliceAgent.patch(`/api/chat/friends/${adminId}`).send({ remark: '' }).expect(200);
-    const restored = await aliceAgent.get('/api/chat/contacts');
+    const restored = await aliceAgent.get('/api/chat/conversations');
     expect(
-      restored.body.items.find((item: { id: string }) => item.id === adminId).displayName,
+      restored.body.items.find((item: { peerId: string }) => item.peerId === adminId).displayName,
     ).toBe(adminContact.nickname);
   });
 
@@ -208,23 +243,28 @@ describe('好友', () => {
     expect(muted.status).toBe(200);
     expect(muted.body.muted).toBe(true);
 
-    const contacts = await adminAgent.get('/api/chat/contacts');
-    const aliceContact = contacts.body.items.find((item: { id: string }) => item.id === aliceId);
+    const contacts = await adminAgent.get('/api/chat/conversations');
+    const aliceContact = contacts.body.items.find(
+      (item: { peerId: string }) => item.peerId === aliceId,
+    );
     expect(aliceContact.muted).toBe(true);
 
     const sent = await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '勿扰测试消息' });
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '勿扰测试消息' });
     expect(sent.status).toBe(201);
 
-    const messages = await adminAgent.get('/api/chat/messages').query({ peerId: aliceId });
+    const messages = await adminAgent.get(
+      `/api/chat/conversations/${conversationId}/messages`,
+    );
     expect(
       messages.body.items.some((item: { content: string }) => item.content === '勿扰测试消息'),
     ).toBe(true);
 
     const notes = await adminAgent.get('/api/notifications').query({ limit: 20 });
     const note = notes.body.items.find(
-      (item: { kind: string; refId: string }) => item.kind === 'chat' && item.refId === aliceId,
+      (item: { kind: string; refId: string }) =>
+        item.kind === 'chat' && item.refId === conversationId,
     );
     expect(note.payload.silent).toBe(true);
 
@@ -234,28 +274,32 @@ describe('好友', () => {
   it('删除好友后双方关系解除，聊天记录清空', async () => {
     await aliceAgent.delete(`/api/chat/friends/${adminId}`).expect(200);
 
-    const adminContacts = await adminAgent.get('/api/chat/contacts');
-    expect(adminContacts.body.items.some((item: { id: string }) => item.id === aliceId)).toBe(
-      false,
-    );
+    const adminContacts = await adminAgent.get('/api/chat/conversations');
+    expect(
+      adminContacts.body.items.some((item: { peerId: string }) => item.peerId === aliceId),
+    ).toBe(false);
 
-    const aliceContacts = await aliceAgent.get('/api/chat/contacts');
-    expect(aliceContacts.body.items.some((item: { id: string }) => item.id === adminId)).toBe(
-      false,
-    );
+    const aliceContacts = await aliceAgent.get('/api/chat/conversations');
+    expect(
+      aliceContacts.body.items.some((item: { peerId: string }) => item.peerId === adminId),
+    ).toBe(false);
 
-    const blocked = await adminAgent.get('/api/chat/messages').query({ peerId: aliceId });
-    expect(blocked.status).toBe(403);
+    const blocked = await adminAgent.get(`/api/chat/conversations/${conversationId}/messages`);
+    expect(blocked.status).toBe(404);
 
     // 重新加为好友，历史消息已经清空
     const sent = await aliceAgent.post('/api/chat/friends/requests').send({ userId: adminId });
     expect(sent.status).toBe(201);
     const incoming = await adminAgent.get('/api/chat/friends/requests');
-    await adminAgent
+    const accepted = await adminAgent
       .post(`/api/chat/friends/requests/${incoming.body.incoming[0].id}/accept`)
       .expect(200);
+    const newConversationId = accepted.body.conversation.id as string;
+    expect(newConversationId).not.toBe(conversationId);
 
-    const cleared = await adminAgent.get('/api/chat/messages').query({ peerId: aliceId });
+    const cleared = await adminAgent.get(
+      `/api/chat/conversations/${newConversationId}/messages`,
+    );
     expect(cleared.status).toBe(200);
     expect(cleared.body.items).toHaveLength(0);
   });
@@ -287,5 +331,41 @@ describe('好友', () => {
 
     const after = await adminAgent.get('/api/chat/friends/requests');
     expect(after.body.incoming).toHaveLength(0);
+  });
+
+  it('建群用户列表按游标分页并排除自己', async () => {
+    const first = await adminAgent.get('/api/chat/groups/users').query({ limit: 1 });
+    expect(first.status).toBe(200);
+    expect(first.body.total).toBe(2);
+    expect(first.body.pageSize).toBe(1);
+    expect(first.body.items).toHaveLength(1);
+    expect(first.body.items[0].username).toBe('alice');
+    expect(first.body.nextCursor).toEqual(expect.any(String));
+
+    const second = await adminAgent
+      .get('/api/chat/groups/users')
+      .query({ limit: 1, cursor: first.body.nextCursor });
+    expect(second.body.items[0].username).toBe('bob');
+    expect(second.body.nextCursor).toBeNull();
+
+    const keyword = await adminAgent.get('/api/chat/groups/users').query({ q: 'bob' });
+    expect(keyword.body.total).toBe(1);
+    expect(keyword.body.items[0].id).toBe(bobId);
+  });
+
+  it('群候选用户排除当前群成员，也支持分页', async () => {
+    const created = await adminAgent
+      .post('/api/chat/groups')
+      .send({ name: '测试群', memberIds: [aliceId] });
+    expect(created.status).toBe(201);
+
+    const conversationId2 = created.body.id as string;
+    const candidates = await adminAgent.get(`/api/chat/groups/${conversationId2}/candidates`);
+    expect(candidates.status).toBe(200);
+    expect(candidates.body.total).toBe(1);
+    expect(candidates.body.items.map((item: { username: string }) => item.username)).toEqual([
+      'bob',
+    ]);
+    expect(candidates.body.nextCursor).toBeNull();
   });
 });

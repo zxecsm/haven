@@ -18,6 +18,7 @@ let adminAgent: ReturnType<typeof request.agent>;
 let aliceAgent: ReturnType<typeof request.agent>;
 let adminId = '';
 let aliceId = '';
+let conversationId = '';
 
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'haven-chat-ws-'));
@@ -33,6 +34,7 @@ beforeAll(async () => {
   const { attachRealtime } = await import('../src/realtime/hub.js');
   const { userRepo } = await import('../src/db/repos/user.repo.js');
   const { friendRepo } = await import('../src/db/repos/friend.repo.js');
+  const { ensureDirectConversation } = await import('../src/modules/chat/service.js');
   const { hashPassword } = await import('../src/auth/password.js');
   const { ulid } = await import('../src/utils/id.js');
 
@@ -57,6 +59,7 @@ beforeAll(async () => {
 
   friendRepo.addFriend(adminId, aliceId, Date.now());
   friendRepo.addFriend(aliceId, adminId, Date.now());
+  conversationId = ensureDirectConversation(adminId, aliceId).id;
 });
 
 afterAll(async () => {
@@ -153,7 +156,7 @@ describe('聊天实时事件', () => {
       ws.on('message', onMessage);
     });
 
-    const res = await adminAgent.post('/api/chat/nudge').send({ peerId: aliceId });
+    const res = await adminAgent.post(`/api/chat/conversations/${conversationId}/nudge`).send({});
     expect(res.status).toBe(200);
     expect(res.body.online).toBe(true);
 
@@ -165,10 +168,10 @@ describe('聊天实时事件', () => {
     ]);
     expect(event.peerId).toBe(adminId);
 
-    const contacts = await adminAgent.get('/api/chat/contacts');
+    const contacts = await adminAgent.get('/api/chat/conversations');
     const contact = (
       contacts.body.items as { id: string; lastMessage: { content: string } | null }[]
-    ).find((item) => item.id === aliceId);
+    ).find((item) => item.id === conversationId);
     expect(contact?.lastMessage?.content).toBe('抖一抖');
 
     ws.close();
@@ -199,7 +202,7 @@ describe('聊天实时事件', () => {
       }
     });
 
-    const res = await adminAgent.post('/api/chat/nudge').send({ peerId: aliceId });
+    const res = await adminAgent.post(`/api/chat/conversations/${conversationId}/nudge`).send({});
     expect(res.status).toBe(200);
     expect(res.body.online).toBe(true);
     expect(res.body.limited).toBeUndefined();
@@ -207,10 +210,10 @@ describe('聊天实时事件', () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(nudged).toBe(false);
 
-    const contacts = await aliceAgent.get('/api/chat/contacts');
+    const contacts = await aliceAgent.get('/api/chat/conversations');
     const contact = (
       contacts.body.items as { id: string; lastMessage: { content: string } | null }[]
-    ).find((item) => item.id === adminId);
+    ).find((item) => item.id === conversationId);
     expect(contact?.lastMessage?.content).toBe('抖一抖');
 
     ws.close();
@@ -228,8 +231,8 @@ describe('聊天实时事件', () => {
 
     const event = nextEvent(ws);
     const sent = await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '接收方视角' });
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '接收方视角' });
 
     expect(sent.status).toBe(201);
     expect(sent.body.mine).toBe(true);

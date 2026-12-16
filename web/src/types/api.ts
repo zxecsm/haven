@@ -615,6 +615,12 @@ export interface FriendSearchUser extends ChatUser {
   requestId: string | null;
 }
 
+/** 聊天里点开某人头像时展示的资料，附带与我的好友关系和单聊会话 */
+export interface ChatUserProfile extends FriendSearchUser {
+  self: boolean;
+  conversationId: string | null;
+}
+
 export interface FriendRequest {
   id: string;
   user: ChatUser;
@@ -626,26 +632,39 @@ export interface FriendRequests {
   outgoing: FriendRequest[];
 }
 
-export interface ChatContact {
+export interface ChatConversation {
   id: string;
-  username: string;
+  type: 'direct' | 'group';
+  name: string;
   displayName: string;
   nickname: string;
   remark: string;
+  username: string;
   avatar: string;
-  online: boolean;
+  peerId: string;
   self: boolean;
+  online: boolean;
   muted: boolean;
   unread: number;
   draft: string;
   lastMessage: ChatMessage | null;
+  memberCount: number;
+  role: 'owner' | 'admin' | 'member';
+  announcement: string;
+  ownerId: string;
+  createdAt: number;
+  updatedAt: number;
 }
+
+export type ChatContact = ChatConversation;
 
 export interface ChatMessage {
   id: string;
+  conversationId: string;
   fromId: string;
-  toId: string;
-  type: 'text' | 'image' | 'file' | 'voice';
+  fromName: string;
+  fromAvatar: string;
+  type: 'text' | 'image' | 'file' | 'voice' | 'system';
   content: string;
   fileUrl: string;
   /** 图片缩略图；非图片为空 */
@@ -657,6 +676,32 @@ export interface ChatMessage {
   createdAt: number;
   mine: boolean;
 }
+
+export interface ChatMemberUser {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  online: boolean;
+}
+
+export interface ChatMember {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  online: boolean;
+  role: 'owner' | 'admin' | 'member';
+  joinedAt: number;
+}
+
+export interface GroupDetail {
+  conversation: ChatConversation;
+  members: ChatMember[];
+  maxMembers: number;
+}
+
+export type GroupMemberCandidate = ChatMemberUser;
 
 /* ------------------------------- 通知 ------------------------------- */
 

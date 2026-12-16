@@ -31,7 +31,7 @@ const chatMeta = z.object({
   kind: z.enum(['image', 'voice', 'file']),
   name: z.string().trim().min(1).max(255),
   mime: z.string().max(200).optional(),
-  peerId: z.string().max(64).optional(),
+  conversationId: z.string().max(64).optional(),
   duration: z.number().int().nonnegative().max(3600).optional(),
 });
 
@@ -114,11 +114,11 @@ export const instantService = {
       case 'chat': {
         const meta = chatMeta.parse(input.meta ?? {});
         const attachment = await chatService.instantFromBlob(userId, blob, meta);
-        if (!meta.peerId) {
+        if (!meta.conversationId) {
           return { matched: true as const, result: attachment };
         }
         const message = chatService.send(userId, {
-          peerId: meta.peerId,
+          conversationId: meta.conversationId,
           type: meta.kind,
           key: attachment.key,
           name: attachment.name,

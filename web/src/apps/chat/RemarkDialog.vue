@@ -5,14 +5,14 @@ import { ref, watch } from 'vue';
 
 import { chatApi } from '@/api/chat';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import type { ChatContact } from '@/types/api';
+import type { ChatConversation } from '@/types/api';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 
 const props = defineProps<{
   open: boolean;
-  contact: ChatContact | null;
+  contact: ChatConversation | null;
 }>();
 
 const emit = defineEmits<{
@@ -51,7 +51,7 @@ async function save(): Promise<void> {
 
   saving.value = true;
   try {
-    const result = await chatApi.remarkFriend(props.contact.id, value.value);
+    const result = await chatApi.remarkFriend(props.contact.peerId, value.value);
     emit('saved', result.remark);
     message.success(result.remark ? '备注已保存' : '备注已清除');
     closeRemarkNow();

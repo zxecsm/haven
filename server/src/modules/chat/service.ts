@@ -2,15 +2,19 @@ import { getConfig } from '../../config/index.js';
 import { transaction } from '../../db/client.js';
 import {
   chatRepo,
-  type ChatContactRow,
+  directKey,
+  type ChatConversationListRow,
+  type ChatConversationRow,
+  type ChatMemberRow,
   type ChatMessageQuery,
   type ChatMessageRow,
   type ChatMessageType,
+  type ChatWatermark,
 } from '../../db/repos/chat.repo.js';
 import { friendRepo } from '../../db/repos/friend.repo.js';
 import { libraryBlobRepo } from '../../db/repos/library.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
-import { onlineUserIds, publishToUser } from '../../realtime/hub.js';
+import { onlineUserIds, publishToUser, publishToUsers } from '../../realtime/hub.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid, ulid } from '../../utils/id.js';
@@ -18,7 +22,7 @@ import { normalizeImageMime } from '../../utils/imageMeta.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { notificationService } from '../notifications/service.js';
-import { avatarUrl } from '../user/types.js';
+import { avatarUrl, type UserRow } from '../user/types.js';
 import { takeNudgeSlot } from './nudgeGuard.js';
 
 const KEY_PATTERN = /^[a-f0-9]{64}$/;
@@ -76,7 +80,7 @@ function sanitizeName(value: string, fallback: string): string {
 
 /** 通知中心里展示的消息摘要 */
 function notificationPreview(type: ChatMessageType, content: string, name: string): string {
-  if (type === 'text') return content;
+  if (type === 'text' || type === 'system') return content;
   if (type === 'image') return '[图片]';
   if (type === 'voice') return '[语音]';
   return `[文件] ${name || '附件'}`;
@@ -120,17 +124,31 @@ export function attachmentSpec(
   };
 }
 
-function toPublic(row: ChatMessageRow, viewerId: string) {
-  const isFile = row.type !== 'text';
-  const blob = isFile ? libraryBlobRepo.findByHash(row.content) : null;
-  const fileUrl = isFile ? `/api/chat/file/${row.content}` : '';
+type UserCache = Map<string, UserRow | null>;
+
+function cachedUser(cache: UserCache, id: string | null | undefined): UserRow | null {
+  if (!id) return null;
+  if (cache.has(id)) return cache.get(id) ?? null;
+  const user = userRepo.findById(id);
+  cache.set(id, user);
+  return user;
+}
+
+function toPublicMessage(row: ChatMessageRow, viewerId: string, cache: UserCache) {
+  const hasFile = row.type === 'image' || row.type === 'file' || row.type === 'voice';
+  const blob = hasFile ? libraryBlobRepo.findByHash(row.content) : null;
+  const fileUrl = hasFile ? `/api/chat/file/${row.content}` : '';
   const size = blob?.size ?? 0;
+  const sender = cachedUser(cache, row.from_id);
+
   return {
     id: row.id,
-    fromId: row.from_id,
-    toId: row.to_id,
+    conversationId: row.conversation_id,
+    fromId: row.from_id ?? '',
+    fromName: sender ? sender.display_name || sender.username : '系统',
+    fromAvatar: sender ? avatarUrl(sender) : '',
     type: row.type,
-    content: isFile ? '' : row.content,
+    content: hasFile ? '' : row.content,
     fileUrl,
     // 大图先走缩略图，小图直接原图，点开再加载原图
     thumbUrl:
@@ -147,81 +165,189 @@ function toPublic(row: ChatMessageRow, viewerId: string) {
   };
 }
 
-function toContact(row: ChatContactRow, viewerId: string, online: Set<string>, draft: string) {
-  const nickname = row.display_name || row.username;
-  const message: ChatMessageRow | null = row.m_id
-    ? {
-        id: row.m_id,
-        from_id: row.m_from_id ?? '',
-        to_id: row.m_to_id ?? '',
-        type: row.m_type ?? 'text',
-        content: row.m_content ?? '',
-        meta: row.m_meta ?? '',
-        duration: row.m_duration ?? 0,
-        created_at: row.m_created_at ?? 0,
-        read_at: null,
-      }
-    : null;
+function toPublicConversation(
+  row: ChatConversationListRow,
+  viewerId: string,
+  online: Set<string>,
+  draft: string,
+  cache: UserCache,
+) {
+  const direct = row.conversation_type === 'direct';
+  const peerId = row.peer_id ?? '';
+  const self = direct && peerId === viewerId;
+  const nickname = row.peer_display_name || row.peer_username || '';
+  const remark = row.remark;
+  const displayName = self
+    ? '文件传输助手'
+    : direct
+      ? remark || nickname
+      : row.conversation_name;
 
-  const lastMessage = message
-    ? toPublic(message, viewerId)
-    : row.last_message_kind
-      ? {
-          id: `thread:${row.last_message_kind}`,
-          fromId: row.last_message_from,
-          toId: viewerId,
-          type: 'text' as const,
-          content: row.last_message_preview,
-          fileUrl: '',
-          thumbUrl: '',
-          size: 0,
-          name: '',
-          duration: 0,
-          createdAt: row.last_message_at,
-          mine: row.last_message_from === viewerId,
+  let lastMessage = null;
+  if (row.m_id) {
+    const message: ChatMessageRow = {
+      id: row.m_id,
+      conversation_id: row.conversation_id,
+      from_id: row.m_from_id,
+      type: row.m_type ?? 'text',
+      content: row.m_content ?? '',
+      meta: row.m_meta ?? '',
+      duration: row.m_duration ?? 0,
+      created_at: row.m_created_at ?? 0,
+      read_at: null,
+    };
+    const sender: UserRow | null = row.m_from_id
+      ? cachedUser(cache, row.m_from_id) ?? {
+          id: row.m_from_id,
+          username: row.m_from_name ?? '',
+          display_name: row.m_from_name ?? '',
+          password_hash: '',
+          role: 'member',
+          status: 'active',
+          avatar: row.m_from_avatar ?? '',
+          stealth: 0,
+          allow_remote_login: 1,
+          twofa_secret: '',
+          twofa_enabled: 0,
+          forward_enabled: 0,
+          forward_url: '',
+          forward_method: 'POST',
+          forward_headers: '{}',
+          forward_body: '',
+          forward_content_type: '',
+          forward_kinds: '',
+          receive_enabled: 0,
+          receive_token: '',
+          is_superadmin: 0,
+          desktop_wallpaper_id: null,
+          mobile_wallpaper_id: null,
+          created_at: 0,
+          updated_at: row.m_from_updated_at ?? 0,
         }
       : null;
+    const hasFile =
+      message.type === 'image' || message.type === 'file' || message.type === 'voice';
+    const blob = hasFile ? libraryBlobRepo.findByHash(message.content) : null;
+    const fileUrl = hasFile ? `/api/chat/file/${message.content}` : '';
+    const size = blob?.size ?? 0;
+    lastMessage = {
+      id: message.id,
+      conversationId: row.conversation_id,
+      fromId: row.m_from_id ?? '',
+      fromName: sender ? sender.display_name || sender.username : '系统',
+      fromAvatar: sender ? avatarUrl(sender) : '',
+      type: message.type,
+      content: hasFile ? '' : message.content,
+      fileUrl,
+      thumbUrl:
+        message.type === 'image' && fileUrl
+          ? size >= 100 * 1024
+            ? `/api/chat/thumb/${message.content}`
+            : fileUrl
+          : '',
+      size,
+      name: message.meta,
+      duration: message.duration,
+      createdAt: message.created_at,
+      mine: message.from_id === viewerId,
+    };
+  } else if (row.last_message_kind) {
+    const fromUser = cachedUser(cache, row.last_message_from);
+    lastMessage = {
+      id: `thread:${row.last_message_kind}`,
+      conversationId: row.conversation_id,
+      fromId: row.last_message_from,
+      fromName: fromUser ? fromUser.display_name || fromUser.username : '',
+      fromAvatar: fromUser ? avatarUrl(fromUser) : '',
+      type: 'text' as const,
+      content: row.last_message_preview,
+      fileUrl: '',
+      thumbUrl: '',
+      size: 0,
+      name: '',
+      duration: 0,
+      createdAt: row.last_message_at,
+      mine: row.last_message_from === viewerId,
+    };
+  }
+
+  const avatar = direct
+    ? avatarUrl({ id: peerId, avatar: row.peer_avatar ?? '', updated_at: row.peer_updated_at ?? 0 })
+    : row.conversation_avatar
+      ? `/api/chat/avatar/${row.conversation_avatar}`
+      : '';
 
   return {
-    id: row.peer_id,
-    username: row.username,
-    displayName: row.remark || nickname,
-    nickname,
-    remark: row.remark,
-    avatar: avatarUrl({ id: row.peer_id, avatar: row.avatar, updated_at: row.user_updated_at }),
-    // 隐身用户对别人显示离线
-    online: online.has(row.peer_id) && row.stealth !== 1,
-    self: false,
+    id: row.conversation_id,
+    type: row.conversation_type,
+    name: displayName,
+    displayName,
+    nickname: self ? '文件传输助手' : nickname,
+    remark,
+    username: row.peer_username ?? '',
+    avatar,
+    peerId: direct ? peerId : '',
+    self,
+    online: direct && !self && online.has(peerId) && row.peer_stealth !== 1,
     muted: row.muted === 1,
-    lastMessage,
     unread: row.unread,
     draft,
+    lastMessage,
+    memberCount: row.member_count,
+    role: row.role,
+    announcement: row.announcement,
+    ownerId: row.owner_id ?? '',
+    createdAt: row.conversation_created_at,
+    updatedAt: row.conversation_updated_at,
   };
 }
 
 export interface SendMessageInput {
   /** 上传会话 id 可作为消息 id，保证 complete 重试幂等 */
   id?: string;
-  peerId: string;
-  type: ChatMessageType;
+  conversationId: string;
+  type: Exclude<ChatMessageType, 'system'>;
   text?: string;
   key?: string;
   name?: string;
   duration?: number;
 }
 
-/** 只有朋友之间才能收发消息；自己给自己（文件传输助手）始终允许 */
-function requireChatPeer(userId: string, peerId: string) {
-  const peer = userRepo.findById(peerId);
-  if (!peer || peer.status !== 'active') throw AppError.notFound('联系人不存在');
-  if (peerId !== userId && !friendRepo.isFriend(userId, peerId)) {
+export interface ConversationMemberContext {
+  conversation: ChatConversationRow;
+  member: ChatMemberRow;
+}
+
+/** 校验会话存在且当前用户是有效成员 */
+export function requireConversationMember(
+  userId: string,
+  conversationId: string,
+): ConversationMemberContext {
+  const conversation = chatRepo.findConversation(conversationId);
+  if (!conversation) throw AppError.notFound('会话不存在');
+  const member = chatRepo.findActiveMember(conversationId, userId);
+  if (!member) throw AppError.notFound('会话不存在');
+  return { conversation, member };
+}
+
+/** 单聊的对方用户 ID（自己和自己时就是自己） */
+export function directPeerId(conversationId: string, viewerId: string): string {
+  const ids = chatRepo.listActiveMemberIds(conversationId);
+  return ids.find((id) => id !== viewerId) ?? viewerId;
+}
+
+/** 单聊必须仍是好友（自己和自己的文件传输助手除外） */
+function assertCanChatDirect(conversation: ChatConversationRow, userId: string): void {
+  if (conversation.type !== 'direct') return;
+  const peerId = directPeerId(conversation.id, userId);
+  if (peerId === userId) return;
+  if (!friendRepo.isFriend(userId, peerId)) {
     throw AppError.forbidden('你们还不是朋友，请先发送好友申请');
   }
-  return peer;
 }
 
 /** 消息删除/撤回后，清掉不再被任何消息引用的聊天附件 */
-async function dropUnusedAttachments(keys: string[]): Promise<void> {
+export async function dropUnusedAttachments(keys: string[]): Promise<void> {
   await Promise.all(
     [...new Set(keys)].map(async (key) => {
       if (!libraryService.isBlobHash(key)) return;
@@ -231,20 +357,154 @@ async function dropUnusedAttachments(keys: string[]): Promise<void> {
   );
 }
 
-/** 取一批消息，只保留属于指定会话的那些 */
-function messagesInConversation(ids: string[], userId: string, peerId: string): ChatMessageRow[] {
-  return [...new Set(ids)]
-    .map((id) => chatRepo.findById(id))
-    .filter((row): row is ChatMessageRow => row !== null)
-    .filter(
-      (row) =>
-        (row.from_id === userId && row.to_id === peerId) ||
-        (row.from_id === peerId && row.to_id === userId),
-    );
+/** 确保文件传输助手会话存在 */
+export function ensureSelfConversation(userId: string): ChatConversationRow {
+  const now = nowMs();
+  let conversation = chatRepo.findDirectConversation(userId, userId);
+  if (!conversation) {
+    conversation = chatRepo.insertConversation({
+      id: ulid(),
+      type: 'direct',
+      name: '',
+      avatar: '',
+      announcement: '',
+      ownerId: null,
+      directKey: directKey(userId, userId),
+      memberCount: 1,
+      now,
+    });
+  }
+  if (!chatRepo.findMember(conversation.id, userId)) {
+    chatRepo.insertMember({
+      conversationId: conversation.id,
+      userId,
+      role: 'member',
+      now,
+    });
+  }
+  chatRepo.ensureThread({
+    userId,
+    conversationId: conversation.id,
+    peerId: userId,
+    now,
+  });
+  return conversation;
+}
+
+/** 确保两个用户之间的单聊会话存在（好友通过时调用） */
+export function ensureDirectConversation(userA: string, userB: string): ChatConversationRow {
+  const now = nowMs();
+  let conversation = chatRepo.findDirectConversation(userA, userB);
+  if (!conversation) {
+    conversation = chatRepo.insertConversation({
+      id: ulid(),
+      type: 'direct',
+      name: '',
+      avatar: '',
+      announcement: '',
+      ownerId: null,
+      directKey: directKey(userA, userB),
+      memberCount: userA === userB ? 1 : 2,
+      now,
+    });
+  }
+  const members = userA === userB ? [userA] : [userA, userB];
+  for (const memberId of members) {
+    chatRepo.insertMember({
+      conversationId: conversation.id,
+      userId: memberId,
+      role: 'member',
+      now,
+    });
+    chatRepo.ensureThread({
+      userId: memberId,
+      conversationId: conversation.id,
+      peerId: userA === userB ? memberId : memberId === userA ? userB : userA,
+      now,
+    });
+  }
+  return conversation;
+}
+
+function watermarkFor(userId: string, conversationId: string): ChatWatermark {
+  const thread = chatRepo.findThread(userId, conversationId);
+  return { at: thread?.cleared_at ?? null, id: thread?.cleared_id ?? null };
+}
+
+/** 向会话里的其他成员推送通知 */
+function notifyMessage(params: {
+  conversation: ChatConversationRow;
+  sender: UserRow;
+  preview: string;
+  silentFor?: Set<string>;
+  kind?: string;
+}): void {
+  const { conversation, sender, preview } = params;
+  const senderName = sender.display_name || sender.username;
+  const members = chatRepo.listMembers(conversation.id);
+  const silentFor = params.silentFor ?? new Set<string>();
+
+  for (const member of members) {
+    if (member.user_id === sender.id) continue;
+    const direct = conversation.type === 'direct';
+    const muted =
+      member.muted === 1 ||
+      silentFor.has(member.user_id) ||
+      (direct && friendRepo.isMuted(member.user_id, sender.id));
+    const title = direct
+      ? friendRepo.getRemark(member.user_id, sender.id) || senderName
+      : conversation.name || '群聊';
+    const body = direct ? preview : `${senderName}：${preview}`;
+
+    notificationService.push({
+      userId: member.user_id,
+      kind: 'chat',
+      title,
+      body,
+      app: 'chat',
+      payload: {
+        conversationId: conversation.id,
+        kind: params.kind ?? 'message',
+        avatar: avatarUrl(sender),
+        ...(muted ? { silent: true } : {}),
+      },
+      dedupeKey: `chat:${conversation.id}`,
+      refType: 'chat',
+      refId: conversation.id,
+    });
+  }
+}
+
+/** 把消息投影逐个推给会话成员（mine 按查看者计算） */
+function publishMessageToConversation(
+  conversationId: string,
+  row: ChatMessageRow,
+  senderCache: UserCache,
+): void {
+  const memberIds = chatRepo.listActiveMemberIds(conversationId);
+  for (const memberId of memberIds) {
+    publishToUser(memberId, 'chat', {
+      conversationId,
+      message: toPublicMessage(row, memberId, senderCache),
+    });
+  }
+}
+
+/** 向群成员推送非消息类事件 */
+export function publishConversationEvent(
+  conversationId: string,
+  data: Record<string, unknown>,
+  excludeUserId?: string,
+): void {
+  const memberIds = chatRepo.listActiveMemberIds(conversationId).filter(
+    (id) => id !== excludeUserId,
+  );
+  if (memberIds.length === 0) return;
+  publishToUsers(memberIds, 'chat', { conversationId, ...data });
 }
 
 export const chatService = {
-  contacts(
+  conversations(
     userId: string,
     options: {
       page?: number;
@@ -256,41 +516,45 @@ export const chatService = {
     const online = new Set(onlineUserIds());
     const keyword = options.q?.trim() ?? '';
     const pageSize = Math.min(200, Math.max(1, Math.trunc(options.pageSize ?? 200) || 200));
-    const scope = `chat:contacts:${keyword}`;
+    const scope = `chat:conversations:${keyword}`;
+    ensureSelfConversation(userId);
 
     const self = keyword ? null : userRepo.findById(userId);
     const includeSelf = self !== null;
-    const total = chatRepo.countContacts(userId, keyword) + (includeSelf ? 1 : 0);
+    const total = chatRepo.countThreads(userId, keyword) + (includeSelf ? 1 : 0);
+    const cache: UserCache = new Map();
 
-    const selfContact = () => {
+    const selfConversation = () => {
       if (!self) return null;
-      const selfLast = chatRepo.lastBetween(userId, userId);
-      return {
-        id: userId,
-        username: self.username,
-        displayName: '文件传输助手',
-        nickname: self.display_name || self.username,
-        remark: '',
-        avatar: avatarUrl(self),
-        online: true,
-        self: true,
-        muted: false,
-        lastMessage: selfLast ? toPublic(selfLast, userId) : null,
-        unread: 0,
-        draft: chatRepo.getDraft(userId, userId)?.content ?? '',
-      };
+      const row = chatRepo.findThreadRowByPeer(userId, userId);
+      if (!row) return null;
+      return toPublicConversation(
+        row,
+        userId,
+        online,
+        chatRepo.getDraft(userId, row.conversation_id)?.content ?? '',
+        cache,
+      );
     };
 
-    const mapRows = (rows: ChatContactRow[]) => {
+    const mapRows = (rows: ChatConversationListRow[]) => {
       const drafts = new Map(
         chatRepo
           .draftsFor(
             userId,
-            rows.map((row) => row.peer_id),
+            rows.map((row) => row.conversation_id),
           )
-          .map((row) => [row.peer_id, row.content]),
+          .map((row) => [row.conversation_id, row.content]),
       );
-      return rows.map((row) => toContact(row, userId, online, drafts.get(row.peer_id) ?? ''));
+      return rows.map((row) =>
+        toPublicConversation(
+          row,
+          userId,
+          online,
+          drafts.get(row.conversation_id) ?? '',
+          cache,
+        ),
+      );
     };
 
     if (options.cursor) {
@@ -299,14 +563,14 @@ export const chatService = {
         throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
       }
       const pageData = toCursorPage(
-        chatRepo.listContactsAfter(userId, {
+        chatRepo.listThreadsAfter(userId, {
           limit: pageSize + 1,
           keyword,
           lastMessageAt: values[0],
-          peerId: values[1],
+          conversationId: values[1],
         }),
         pageSize,
-        (row) => encodeCursor(scope, [row.last_message_at, row.peer_id]),
+        (row) => encodeCursor(scope, [row.last_message_at, row.conversation_id]),
       );
       return {
         items: mapRows(pageData.items),
@@ -319,14 +583,12 @@ export const chatService = {
 
     const pageCount = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(Math.max(1, Math.trunc(options.page ?? 1) || 1), pageCount);
-
-    // 文件传输助手固定在第一页最上面；第一页实际只查 pageSize - 1 个好友
     const offset = includeSelf ? Math.max(0, (page - 1) * pageSize - 1) : (page - 1) * pageSize;
     const limit = includeSelf && page === 1 ? Math.max(0, pageSize - 1) : pageSize;
-    const rows = limit > 0 ? chatRepo.listContacts(userId, { limit, offset, keyword }) : [];
+    const rows = limit > 0 ? chatRepo.listThreads(userId, { limit, offset, keyword }) : [];
 
     const items = mapRows(rows);
-    const contact = selfContact();
+    const contact = selfConversation();
     if (includeSelf && page === 1 && contact) items.unshift(contact);
     const last = rows[rows.length - 1];
 
@@ -337,194 +599,170 @@ export const chatService = {
       pageSize,
       nextCursor:
         page * pageSize < total && last
-          ? encodeCursor(scope, [last.last_message_at, last.peer_id])
+          ? encodeCursor(scope, [last.last_message_at, last.conversation_id])
           : null,
     };
   },
 
-  contact(userId: string, peerId: string) {
-    const online = new Set(onlineUserIds());
-
-    if (peerId === userId) {
-      const self = userRepo.findById(userId);
-      if (!self) throw AppError.notFound('联系人不存在');
-      const last = chatRepo.lastBetween(userId, userId);
-      return {
-        id: userId,
-        username: self.username,
-        displayName: '文件传输助手',
-        nickname: self.display_name || self.username,
-        remark: '',
-        avatar: avatarUrl(self),
-        online: true,
-        self: true,
-        muted: false,
-        lastMessage: last ? toPublic(last, userId) : null,
-        unread: 0,
-        draft: chatRepo.getDraft(userId, userId)?.content ?? '',
-      };
+  conversation(userId: string, conversationId: string) {
+    ensureSelfConversation(userId);
+    requireConversationMember(userId, conversationId);
+    let row = chatRepo.findThreadRow(userId, conversationId);
+    if (!row) {
+      const conversation = chatRepo.findConversation(conversationId)!;
+      const peerId =
+        conversation.type === 'direct' ? directPeerId(conversationId, userId) : null;
+      chatRepo.ensureThread({
+        userId,
+        conversationId,
+        peerId,
+        now: nowMs(),
+      });
+      row = chatRepo.findThreadRow(userId, conversationId);
     }
-
-    const row = chatRepo.findContact(userId, peerId);
-    if (!row) throw AppError.notFound('联系人不存在');
-    return toContact(row, userId, online, chatRepo.getDraft(userId, peerId)?.content ?? '');
+    if (!row) throw AppError.notFound('会话不存在');
+    const online = new Set(onlineUserIds());
+    return toPublicConversation(
+      row,
+      userId,
+      online,
+      chatRepo.getDraft(userId, conversationId)?.content ?? '',
+      new Map(),
+    );
   },
 
   totalUnread(userId: string): number {
     return chatRepo.totalUnread(userId);
   },
 
-  messages(userId: string, peerId: string, query: ChatMessageQuery) {
-    requireChatPeer(userId, peerId);
+  messages(userId: string, conversationId: string, query: ChatMessageQuery) {
+    requireConversationMember(userId, conversationId);
+    const watermark = watermarkFor(userId, conversationId);
+    const cache: UserCache = new Map();
 
     // 向下翻页：after 之后最早的一批，本身就是正序
     if (query.after != null) {
       return chatRepo
-        .listBetweenAfter(userId, peerId, query.after, query.limit)
-        .map((row) => toPublic(row, userId));
+        .listMessagesAfter(
+          conversationId,
+          watermark,
+          query.after,
+          query.afterId ?? '',
+          query.limit,
+        )
+        .map((row) => toPublicMessage(row, userId, cache));
     }
 
     return chatRepo
-      .listBetween(userId, peerId, query)
+      .listMessages(conversationId, watermark, query)
       .reverse()
-      .map((row) => toPublic(row, userId));
+      .map((row) => toPublicMessage(row, userId, cache));
   },
 
   /** 撤回自己发的消息；别人的消息会被跳过，返回撤回结果 */
-  recall(userId: string, peerId: string, ids: string[]) {
-    requireChatPeer(userId, peerId);
+  recall(userId: string, conversationId: string, ids: string[]) {
+    requireConversationMember(userId, conversationId);
 
     const rows = [...new Set(ids)]
-      .map((id) => chatRepo.findById(id))
+      .map((id) => chatRepo.findMessage(id))
       .filter((row): row is ChatMessageRow => row !== null)
-      .filter((row) => row.from_id === userId && row.to_id === peerId);
+      .filter((row) => row.conversation_id === conversationId && row.from_id === userId);
 
     if (rows.length === 0) {
       return { recalled: [] as string[], skipped: new Set(ids).size };
     }
 
-    const attachments = rows.filter((row) => row.type !== 'text').map((row) => row.content);
+    const attachments = rows
+      .filter((row) => row.type !== 'text' && row.type !== 'system')
+      .map((row) => row.content);
     const now = nowMs();
-    const recalledIds = new Set(rows.map((row) => row.id));
-    const myThread = chatRepo.findThread(userId, peerId);
-    const peerThread = peerId !== userId ? chatRepo.findThread(peerId, userId) : null;
-    const myLastRecalled =
-      myThread?.last_message_id != null && recalledIds.has(myThread.last_message_id);
-    const peerLastRecalled =
-      peerThread?.last_message_id != null && recalledIds.has(peerThread.last_message_id);
-    const preview = '消息已撤回';
+    const recalled = rows.map((row) => row.id);
+    const memberIds = chatRepo.listActiveMemberIds(conversationId);
 
     transaction(() => {
-      for (const row of rows) chatRepo.deleteById(row.id);
-
-      chatRepo.ensureThread(userId, peerId, now);
-      if (myLastRecalled) {
-        chatRepo.markThreadRecalled(userId, peerId, userId, preview, now);
-      } else {
-        chatRepo.recomputeThread(userId, peerId, now);
-      }
-
-      if (peerId !== userId) {
-        chatRepo.ensureThread(peerId, userId, now);
-        if (peerLastRecalled) {
-          chatRepo.markThreadRecalled(peerId, userId, userId, preview, now);
-        } else {
-          chatRepo.recomputeThread(peerId, userId, now);
-        }
+      for (const row of rows) chatRepo.deleteMessage(row.id);
+      for (const memberId of memberIds) {
+        chatRepo.recomputeThread(memberId, conversationId, now);
       }
     });
 
-    const recalled = rows.map((row) => row.id);
-    publishToUser(userId, 'chat', {
+    publishConversationEvent(conversationId, {
       kind: 'messages-recalled',
-      peerId,
+      conversationId,
       ids: recalled,
     });
-    if (peerId !== userId) {
-      publishToUser(peerId, 'chat', {
-        kind: 'messages-recalled',
-        peerId: userId,
-        ids: recalled,
-      });
-
-      const me = userRepo.findById(userId);
-      if (me) {
-        notificationService.push({
-          userId: peerId,
-          kind: 'chat',
-          title: friendRepo.getRemark(peerId, userId) || me.display_name || me.username,
-          body: rows.length === 1 ? '撤回了一条消息' : `撤回了 ${rows.length} 条消息`,
-          app: 'chat',
-          payload: { peerId: userId, avatar: avatarUrl(me) },
-          dedupeKey: `chat:${userId}`,
-          refType: 'chat',
-          refId: userId,
-        });
-      }
-    }
 
     void dropUnusedAttachments(attachments);
 
     return { recalled, skipped: new Set(ids).size - recalled.length };
   },
 
-  /** 清空当前会话，双方都会删除 */
-  async clear(userId: string, peerId: string) {
-    requireChatPeer(userId, peerId);
+  /** 清空当前用户自己的聊天视图：只移动游标水位，消息保留 */
+  clear(userId: string, conversationId: string) {
+    requireConversationMember(userId, conversationId);
 
-    const attachments = chatRepo.fileContentsBetween(userId, peerId);
+    const latest = chatRepo.latestMessage(conversationId);
     const now = nowMs();
+    const clearedAt = latest?.created_at ?? now;
+    const clearedId = latest?.id ?? '';
     const preview = '聊天记录已清空';
-    const removed = transaction(() => {
-      const count = chatRepo.deleteBetween(userId, peerId);
-      chatRepo.deleteDraftBetween(userId, peerId);
-      // 保留 last_message_at，好友不会因为清空被排到列表最后
-      chatRepo.markThreadCleared(userId, peerId, userId, preview, now);
-      chatRepo.markThreadCleared(peerId, userId, userId, preview, now);
-      return count;
+
+    transaction(() => {
+      chatRepo.ensureThread({
+        userId,
+        conversationId,
+        peerId:
+          chatRepo.findConversation(conversationId)?.type === 'direct'
+            ? directPeerId(conversationId, userId)
+            : null,
+        now,
+      });
+      chatRepo.clearThread({
+        userId,
+        conversationId,
+        clearedAt,
+        clearedId,
+        preview,
+        now,
+      });
+      chatRepo.deleteDraft(userId, conversationId);
     });
-    await dropUnusedAttachments(attachments);
 
-    publishToUser(userId, 'chat', { kind: 'conversation-cleared', peerId });
-    if (peerId !== userId) {
-      publishToUser(peerId, 'chat', { kind: 'conversation-cleared', peerId: userId });
+    publishToUser(userId, 'chat', { kind: 'conversation-cleared', conversationId });
 
-      const me = userRepo.findById(userId);
-      if (me) {
-        notificationService.push({
-          userId: peerId,
-          kind: 'chat',
-          title: friendRepo.getRemark(peerId, userId) || me.display_name || me.username,
-          body: preview,
-          app: 'chat',
-          payload: { peerId: userId, avatar: avatarUrl(me) },
-          dedupeKey: `chat:${userId}`,
-          refType: 'chat',
-          refId: userId,
-        });
-      }
-    }
-
-    return { removed };
+    return { cleared: true, clearedAt };
   },
 
-  /** 把当前会话里的消息转发给另一个联系人（或文件传输助手） */
-  forward(userId: string, peerId: string, ids: string[], toPeerId: string) {
-    requireChatPeer(userId, peerId);
-    const target = requireChatPeer(userId, toPeerId);
+  /** 把当前会话里的消息转发到另一个会话 */
+  forward(userId: string, conversationId: string, ids: string[], toConversationId: string) {
+    requireConversationMember(userId, conversationId);
+    const { conversation: target } = requireConversationMember(userId, toConversationId);
+    assertCanChatDirect(target, userId);
 
-    const rows = messagesInConversation(ids, userId, peerId).sort(
-      (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
-    );
-    if (rows.length === 0) throw AppError.badRequest('没有可转发的消息');
+    const watermark = watermarkFor(userId, conversationId);
+    const sourceRows = [...new Set(ids)]
+      .map((id) => chatRepo.findMessage(id))
+      .filter((row): row is ChatMessageRow => row !== null)
+      .filter((row) => row.conversation_id === conversationId)
+      .filter((row) => {
+        if (watermark.at == null) return true;
+        return (
+          row.created_at > watermark.at ||
+          (row.created_at === watermark.at && row.id > (watermark.id ?? ''))
+        );
+      })
+      .filter((row) => row.type !== 'system')
+      .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+    if (sourceRows.length === 0) throw AppError.badRequest('没有可转发的消息');
 
     const now = nowMs();
+    const memberIds = chatRepo.listActiveMemberIds(toConversationId);
     const created = transaction(() => {
-      const list = rows.map((row) =>
-        chatRepo.insert({
+      const list = sourceRows.map((row) =>
+        chatRepo.insertMessage({
           id: ulid(),
+          conversationId: toConversationId,
           fromId: userId,
-          toId: toPeerId,
           type: row.type,
           content: row.content,
           meta: row.meta,
@@ -535,74 +773,59 @@ export const chatService = {
 
       const last = list[list.length - 1];
       if (last) {
-        chatRepo.touchThread({
-          userId,
-          peerId: toPeerId,
-          messageId: last.id,
-          at: last.created_at,
-          unreadDelta: 0,
-        });
-        if (toPeerId !== userId) {
+        for (const memberId of memberIds) {
           chatRepo.touchThread({
-            userId: toPeerId,
-            peerId: userId,
+            userId: memberId,
+            conversationId: toConversationId,
+            peerId:
+              target.type === 'direct' ? directPeerId(toConversationId, memberId) : null,
             messageId: last.id,
             at: last.created_at,
-            unreadDelta: list.length,
+            unreadDelta: memberId === userId ? 0 : 1,
           });
         }
+        chatRepo.updateConversation(toConversationId, { now });
       }
-
       return list;
     });
 
-    const sender = toPeerId !== userId ? userRepo.findById(userId) : null;
+    const cache: UserCache = new Map();
+    const sender = userRepo.findById(userId);
+    const first = sourceRows[0] as ChatMessageRow;
     if (sender) {
-      const remark = friendRepo.getRemark(toPeerId, userId);
-      const silent = friendRepo.isMuted(toPeerId, userId);
-      const first = rows[0] as ChatMessageRow;
       const body =
-        rows.length === 1
+        sourceRows.length === 1
           ? notificationPreview(first.type, first.content, first.meta)
-          : `[转发] ${rows.length} 条消息`;
-      notificationService.push({
-        userId: toPeerId,
-        kind: 'chat',
-        title: remark || sender.display_name || sender.username,
-        body,
-        app: 'chat',
-        payload: { peerId: userId, avatar: avatarUrl(sender), ...(silent ? { silent: true } : {}) },
-        dedupeKey: `chat:${userId}`,
-        refType: 'chat',
-        refId: userId,
-      });
+          : `[转发] ${sourceRows.length} 条消息`;
+      notifyMessage({ conversation: target, sender, preview: body, kind: 'message' });
     }
 
     for (const row of created) {
-      publishToUser(userId, 'chat', { message: toPublic(row, userId) });
-      if (target.id !== userId) {
-        publishToUser(target.id, 'chat', { message: toPublic(row, target.id) });
-      }
+      publishMessageToConversation(toConversationId, row, cache);
     }
 
     return {
       forwarded: created.length,
-      messages: created.map((row) => toPublic(row, userId)),
+      messages: created.map((row) => toPublicMessage(row, userId, cache)),
     };
   },
 
   send(userId: string, input: SendMessageInput) {
     if (input.id) {
-      const existing = chatRepo.findById(input.id);
+      const existing = chatRepo.findMessage(input.id);
       if (existing) {
-        if (existing.from_id === userId && existing.to_id === input.peerId) {
-          return toPublic(existing, userId);
+        if (
+          existing.from_id === userId &&
+          existing.conversation_id === input.conversationId
+        ) {
+          return toPublicMessage(existing, userId, new Map());
         }
         throw AppError.conflict('消息 ID 冲突');
       }
     }
 
-    requireChatPeer(userId, input.peerId);
+    const { conversation } = requireConversationMember(userId, input.conversationId);
+    assertCanChatDirect(conversation, userId);
 
     let content = '';
     let meta = '';
@@ -634,75 +857,100 @@ export const chatService = {
     }
 
     const now = nowMs();
+    const memberIds = chatRepo.listActiveMemberIds(input.conversationId);
     const row = transaction(() => {
-      const inserted = chatRepo.insert({
+      const inserted = chatRepo.insertMessage({
         id: input.id ?? ulid(),
+        conversationId: input.conversationId,
         fromId: userId,
-        toId: input.peerId,
         type: input.type,
         content,
         meta,
         duration,
         now,
       });
-      chatRepo.deleteDraft(userId, input.peerId);
-      chatRepo.touchThread({
-        userId,
-        peerId: input.peerId,
-        messageId: inserted.id,
-        at: inserted.created_at,
-        unreadDelta: 0,
-      });
-      if (input.peerId !== userId) {
+      chatRepo.deleteDraft(userId, input.conversationId);
+      for (const memberId of memberIds) {
         chatRepo.touchThread({
-          userId: input.peerId,
-          peerId: userId,
+          userId: memberId,
+          conversationId: input.conversationId,
+          peerId:
+            conversation.type === 'direct'
+              ? directPeerId(input.conversationId, memberId)
+              : null,
           messageId: inserted.id,
           at: inserted.created_at,
-          unreadDelta: 1,
+          unreadDelta: memberId === userId ? 0 : 1,
         });
       }
+      chatRepo.updateConversation(input.conversationId, { now });
       return inserted;
     });
 
-    const message = toPublic(row, userId);
-    const peerMessage = toPublic(row, input.peerId);
-
-    // 先写通知再推消息：接收方正在聊天时会马上回读，通知不会残留
-    const sender = input.peerId !== userId ? userRepo.findById(userId) : null;
+    const cache: UserCache = new Map();
+    const sender = userRepo.findById(userId);
     if (sender) {
-      const remark = friendRepo.getRemark(input.peerId, userId);
-      const silent = friendRepo.isMuted(input.peerId, userId);
-      notificationService.push({
-        userId: input.peerId,
-        kind: 'chat',
-        title: remark || sender.display_name || sender.username,
-        body: notificationPreview(input.type, content, meta),
-        app: 'chat',
-        payload: { peerId: userId, avatar: avatarUrl(sender), ...(silent ? { silent: true } : {}) },
-        dedupeKey: `chat:${userId}`,
-        refType: 'chat',
-        refId: userId,
+      notifyMessage({
+        conversation,
+        sender,
+        preview: notificationPreview(input.type, content, meta),
+        kind: 'message',
       });
     }
 
-    // mine 是按查看者计算的：发送方和接收方必须收到各自的投影
-    publishToUser(userId, 'chat', { message });
-    if (input.peerId !== userId) {
-      publishToUser(input.peerId, 'chat', { message: peerMessage });
-    }
+    publishMessageToConversation(input.conversationId, row, cache);
 
-    return message;
+    return toPublicMessage(row, userId, cache);
+  },
+
+  /** 插入群系统消息（入群 / 退群 / 改名等） */
+  postSystemMessage(conversationId: string, text: string): void {
+    const conversation = chatRepo.findConversation(conversationId);
+    if (!conversation) return;
+    const now = nowMs();
+    const memberIds = chatRepo.listActiveMemberIds(conversationId);
+    const row = transaction(() => {
+      const inserted = chatRepo.insertMessage({
+        id: ulid(),
+        conversationId,
+        fromId: null,
+        type: 'system',
+        content: text,
+        meta: '',
+        duration: 0,
+        now,
+      });
+      for (const memberId of memberIds) {
+        chatRepo.touchThread({
+          userId: memberId,
+          conversationId,
+          peerId: conversation.type === 'direct' ? directPeerId(conversationId, memberId) : null,
+          messageId: inserted.id,
+          at: inserted.created_at,
+          unreadDelta: 0,
+        });
+      }
+      chatRepo.updateConversation(conversationId, { now });
+      return inserted;
+    });
+    publishMessageToConversation(conversationId, row, new Map());
   },
 
   /**
-   * 抖一抖：对方在线且未隐身时发一条消息，并推送窗口抖动事件。
-   * 同一对好友 30 秒内只能成功一次；对方勿扰时降级为普通消息，不抖动、不暴露勿扰状态。
+   * 抖一抖：仅支持单聊。对方在线且未隐身时发一条消息，并推送窗口抖动事件。
+   * 同一对好友 30 秒内只能成功一次；对方勿扰时降级为普通消息。
    */
-  nudge(userId: string, peerId: string) {
+  nudge(userId: string, conversationId: string) {
+    const { conversation } = requireConversationMember(userId, conversationId);
+    if (conversation.type !== 'direct') {
+      throw AppError.badRequest('群聊不支持抖一抖');
+    }
+    const peerId = directPeerId(conversationId, userId);
     if (peerId === userId) throw AppError.badRequest('不能抖自己');
+    assertCanChatDirect(conversation, userId);
 
-    const peer = requireChatPeer(userId, peerId);
+    const peer = userRepo.findById(peerId);
+    if (!peer || peer.status !== 'active') throw AppError.notFound('联系人不存在');
     const online = new Set(onlineUserIds());
     if (peer.stealth === 1 || !online.has(peerId)) {
       return { online: false as const };
@@ -714,9 +962,9 @@ export const chatService = {
     }
 
     const muted = Boolean(friendRepo.isMuted(peerId, userId));
-    const message = this.send(userId, { peerId, type: 'text', text: '抖一抖' });
+    const message = this.send(userId, { conversationId, type: 'text', text: '抖一抖' });
     if (!muted) {
-      publishToUser(peerId, 'chat', { kind: 'nudge', peerId: userId });
+      publishToUser(peerId, 'chat', { kind: 'nudge', conversationId, peerId: userId });
     }
 
     return { online: true as const, message };
@@ -728,11 +976,11 @@ export const chatService = {
    */
   replayUpload(userId: string, id: string) {
     if (!isUlid(id)) return null;
-    const row = chatRepo.findById(id);
-    if (!row || row.type === 'text') return null;
-    if (row.from_id !== userId && row.to_id !== userId) return null;
+    const row = chatRepo.findMessage(id);
+    if (!row || row.type === 'text' || row.type === 'system') return null;
+    if (row.from_id !== userId) return null;
 
-    const message = toPublic(row, userId);
+    const message = toPublicMessage(row, userId, new Map());
     const blob = libraryBlobRepo.findByHash(row.content);
     return {
       key: row.content,
@@ -745,60 +993,83 @@ export const chatService = {
     };
   },
 
-  markRead(userId: string, peerId: string): number {
+  markRead(userId: string, conversationId: string): number {
+    requireConversationMember(userId, conversationId);
     const now = nowMs();
-    const read = chatRepo.markRead(userId, peerId, now);
-    chatRepo.markThreadRead(userId, peerId, now);
-    publishToUser(userId, 'chat', { kind: 'conversation-read', peerId });
-    return read;
+    const thread = chatRepo.findThread(userId, conversationId);
+    const previous = thread?.unread ?? 0;
+    chatRepo.ensureThread({
+      userId,
+      conversationId,
+      peerId:
+        chatRepo.findConversation(conversationId)?.type === 'direct'
+          ? directPeerId(conversationId, userId)
+          : null,
+      now,
+    });
+    chatRepo.markThreadRead(userId, conversationId, now);
+    publishToUser(userId, 'chat', { kind: 'conversation-read', conversationId });
+    return previous;
   },
 
   /** 批量已读：一次最多 200 个会话，事务内逐条清理 */
-  markReadMany(userId: string, peerIds: string[]): { read: number; conversations: number } {
-    const ids = [...new Set(peerIds)];
+  markReadMany(userId: string, conversationIds: string[]): { read: number; conversations: number } {
+    const ids = [...new Set(conversationIds)];
     if (ids.length === 0) return { read: 0, conversations: 0 };
 
     const now = nowMs();
     let read = 0;
+    let count = 0;
     transaction(() => {
-      for (const peerId of ids) {
-        read += chatRepo.markRead(userId, peerId, now);
-        chatRepo.markThreadRead(userId, peerId, now);
+      for (const conversationId of ids) {
+        const conversation = chatRepo.findConversation(conversationId);
+        if (!conversation) continue;
+        if (!chatRepo.findActiveMember(conversationId, userId)) continue;
+        const thread = chatRepo.findThread(userId, conversationId);
+        read += thread?.unread ?? 0;
+        chatRepo.ensureThread({
+          userId,
+          conversationId,
+          peerId: conversation.type === 'direct' ? directPeerId(conversationId, userId) : null,
+          now,
+        });
+        chatRepo.markThreadRead(userId, conversationId, now);
+        count += 1;
       }
     });
 
-    publishToUser(userId, 'chat', { kind: 'conversation-read', peerIds: ids });
-    return { read, conversations: ids.length };
+    publishToUser(userId, 'chat', { kind: 'conversation-read', conversationIds: ids });
+    return { read, conversations: count };
   },
 
   /** 一键全部已读：所有会话的未读数清零 */
   markAllRead(userId: string): { read: number } {
     const now = nowMs();
-    const read = transaction(() => {
+    const read = chatRepo.totalUnread(userId);
+    transaction(() => {
       chatRepo.markAllThreadsRead(userId, now);
-      return chatRepo.markAllRead(userId, now);
     });
     publishToUser(userId, 'chat', { kind: 'all-read' });
     return { read };
   },
 
-  getDraft(userId: string, peerId: string) {
-    requireChatPeer(userId, peerId);
-    const draft = chatRepo.getDraft(userId, peerId);
+  getDraft(userId: string, conversationId: string) {
+    requireConversationMember(userId, conversationId);
+    const draft = chatRepo.getDraft(userId, conversationId);
     return { content: draft?.content ?? '', updatedAt: draft?.updated_at ?? null };
   },
 
-  saveDraft(userId: string, peerId: string, content: string) {
-    requireChatPeer(userId, peerId);
+  saveDraft(userId: string, conversationId: string, content: string) {
+    requireConversationMember(userId, conversationId);
     const value = content.slice(0, 4000);
 
     if (!value.trim()) {
-      chatRepo.deleteDraft(userId, peerId);
+      chatRepo.deleteDraft(userId, conversationId);
       return { content: '', updatedAt: null };
     }
 
     const now = nowMs();
-    chatRepo.saveDraft(userId, peerId, value, now);
+    chatRepo.saveDraft(userId, conversationId, value, now);
     return { content: value, updatedAt: now };
   },
 

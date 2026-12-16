@@ -66,7 +66,7 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
         kind: meta.kind,
         name: file.name,
         mime: file.type,
-        peerId: meta.peerId,
+        conversationId: meta.conversationId,
         duration: meta.duration,
       },
       context,
@@ -77,7 +77,7 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
           (progress) => context.onProgress(progress.percent),
           context.signal,
           {
-            peerId: String(meta.peerId ?? ''),
+            conversationId: String(meta.conversationId ?? '') || undefined,
             duration: typeof meta.duration === 'number' ? meta.duration : undefined,
           },
         ),

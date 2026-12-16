@@ -13,7 +13,12 @@ import { AppError } from '../../utils/errors.js';
 import { movePath, sameDevice } from '../../utils/fs.js';
 import { isUlid, ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
-import { chatService, chatUploadLimits, type ChatUploadKind } from '../chat/service.js';
+import {
+  chatService,
+  chatUploadLimits,
+  requireConversationMember,
+  type ChatUploadKind,
+} from '../chat/service.js';
 import { filesService } from '../files/service.js';
 import { musicService } from '../music/service.js';
 import {
@@ -58,7 +63,7 @@ export interface UploadInitInput {
   path?: string;
   conflict?: UploadConflict;
   /** 聊天附件完成后在服务端直接创建消息 */
-  peerId?: string;
+  conversationId?: string;
   /** 音乐 MV 对应的歌曲 */
   trackId?: string;
   duration?: number;
@@ -74,7 +79,7 @@ interface UploadMeta {
   kind?: ChatUploadKind;
   path?: string;
   conflict?: UploadConflict;
-  peerId?: string;
+  conversationId?: string;
   trackId?: string;
   duration?: number;
   /** 跨设备落盘时指向后台任务，用于重试幂等复用 */
@@ -293,7 +298,7 @@ export const uploadService = {
     let mime = (input.mime ?? '').trim().slice(0, 200);
     let targetPath = '';
     let kind: ChatUploadKind | undefined;
-    let peerId = '';
+    let conversationId = '';
     let trackId = '';
     let duration = 0;
 
@@ -342,9 +347,10 @@ export const uploadService = {
         );
       }
 
-      if (input.peerId !== undefined) {
-        if (!isUlid(input.peerId)) throw AppError.badRequest('聊天对象不正确');
-        peerId = input.peerId;
+      if (input.conversationId !== undefined) {
+        if (!isUlid(input.conversationId)) throw AppError.badRequest('会话不正确');
+        requireConversationMember(userId, input.conversationId);
+        conversationId = input.conversationId;
       }
       if (input.duration !== undefined) {
         const value = Number(input.duration);
@@ -374,7 +380,7 @@ export const uploadService = {
       ...(kind ? { kind } : {}),
       ...(targetPath ? { path: targetPath } : {}),
       ...(input.purpose === 'file' ? { conflict: input.conflict ?? 'rename' } : {}),
-      ...(peerId ? { peerId } : {}),
+      ...(conversationId ? { conversationId } : {}),
       ...(trackId ? { trackId } : {}),
       ...(duration ? { duration } : {}),
       createdAt: nowMs(),
@@ -534,10 +540,10 @@ export const uploadService = {
           { fullHash, quickHash },
         );
 
-        if (meta.peerId) {
+        if (meta.conversationId) {
           const message = chatService.send(userId, {
             id,
-            peerId: meta.peerId,
+            conversationId: meta.conversationId,
             type: meta.kind ?? 'file',
             key: attachment.key,
             name: attachment.name,

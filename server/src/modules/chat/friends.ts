@@ -12,9 +12,9 @@ import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js'
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
-import { libraryService } from '../library/service.js';
 import { notificationService } from '../notifications/service.js';
 import { avatarUrl, type UserRow } from '../user/types.js';
+import { chatService, dropUnusedAttachments, ensureDirectConversation } from './service.js';
 
 export type FriendRelation = 'friend' | 'pending_out' | 'pending_in' | 'none';
 
@@ -67,6 +67,36 @@ function updateStatus(id: string, status: FriendRequestStatus): void {
 }
 
 export const friendService = {
+  /** 查看某个用户的公开资料，附带与我的好友关系和单聊会话（聊天头像点开用） */
+  profile(userId: string, targetId: string) {
+    const target = requireActiveUser(targetId, '用户不存在');
+    const online = new Set(onlineUserIds());
+    const self = userId === targetId;
+    let relation: FriendRelation = 'none';
+    let requestId: string | null = null;
+
+    if (!self) {
+      if (friendRepo.isFriend(userId, targetId)) {
+        relation = 'friend';
+      } else {
+        const pending = friendRepo.findPendingBetween(userId, targetId);
+        if (pending) {
+          relation = pending.from_id === userId ? 'pending_out' : 'pending_in';
+          requestId = pending.id;
+        }
+      }
+    }
+
+    const conversation = self ? null : chatRepo.findDirectConversation(userId, targetId);
+    return {
+      ...toFriendUser(target, online),
+      relation,
+      requestId,
+      self,
+      conversationId: conversation?.id ?? null,
+    };
+  },
+
   /** 添加好友：默认列出所有还不是好友的用户，支持按用户名 / 昵称搜索，游标分页 */
   search(userId: string, query: string, page: number, limit: number, rawCursor?: string) {
     const online = new Set(onlineUserIds());
@@ -182,7 +212,12 @@ export const friendService = {
       }
       // 对方已经申请过：这次点击“添加”相当于直接同意
       const result = this.accept(userId, pending.id);
-      return { accepted: true, request: null, friend: result.friend };
+      return {
+        accepted: true,
+        request: null,
+        friend: result.friend,
+        conversation: result.conversation,
+      };
     }
 
     const row = friendRepo.createRequest({
@@ -229,18 +264,19 @@ export const friendService = {
       throw AppError.badRequest(`好友数量已达上限（${maxFriends()}）`);
     }
 
+    let conversationId = '';
     transaction(() => {
       const now = nowMs();
       updateStatus(request.id, 'accepted');
       friendRepo.addFriend(userId, requester.id, now);
       friendRepo.addFriend(requester.id, userId, now);
       friendRepo.closePendingBetween(userId, requester.id, now);
-      // 没聊过天也要有会话记录，才能出现在联系人分页里
-      chatRepo.ensureThread(userId, requester.id, now);
-      chatRepo.ensureThread(requester.id, userId, now);
+      conversationId = ensureDirectConversation(userId, requester.id).id;
     });
 
     const online = new Set(onlineUserIds());
+    const myConversation = chatService.conversation(userId, conversationId);
+    const requesterConversation = chatService.conversation(requester.id, conversationId);
     notificationService.markRef(userId, 'friend', requester.id);
     notificationService.push({
       userId: requester.id,
@@ -248,7 +284,7 @@ export const friendService = {
       title: `${me.display_name || me.username} 已同意你的好友申请`,
       body: '你们现在可以聊天了',
       app: 'chat',
-      payload: { peerId: me.id, avatar: avatarUrl(me) },
+      payload: { conversationId, avatar: avatarUrl(me) },
       dedupeKey: `friend-accepted:${me.id}`,
       refType: 'friend',
       refId: me.id,
@@ -256,13 +292,15 @@ export const friendService = {
     publishToUser(requester.id, 'chat', {
       kind: 'friend-accepted',
       friend: toFriendUser(me, online),
+      conversation: requesterConversation,
     });
     publishToUser(userId, 'chat', {
       kind: 'friend-accepted',
       friend: toFriendUser(requester, online),
+      conversation: myConversation,
     });
 
-    return { friend: toFriendUser(requester, online) };
+    return { friend: toFriendUser(requester, online), conversation: myConversation };
   },
 
   reject(userId: string, requestId: string) {
@@ -361,27 +399,31 @@ export const friendService = {
       throw AppError.notFound('你们还不是朋友');
     }
 
-    const attachments = chatRepo.fileContentsBetween(userId, friendId);
+    const conversation = chatRepo.findDirectConversation(userId, friendId);
+    const conversationId = conversation?.id ?? '';
+    const attachments = conversation ? chatRepo.fileContentsInConversation(conversation.id) : [];
     const myRemark = friendRepo.getRemark(friendId, userId);
 
     transaction(() => {
       friendRepo.removeFriend(userId, friendId);
       friendRepo.removeFriend(friendId, userId);
       friendRepo.closePendingBetween(userId, friendId, nowMs());
-      chatRepo.deleteBetween(userId, friendId);
-      chatRepo.deleteDraftBetween(userId, friendId);
-      chatRepo.removeThreadsBetween(userId, friendId);
+      if (conversation) chatRepo.deleteConversation(conversation.id);
     });
 
     // 聊天记录清空后，仅清理不再被任何消息引用的聊天附件
-    await Promise.all(
-      attachments.map(async (key) => {
-        if (!libraryService.isBlobHash(key)) return;
-        if (chatRepo.countByContent(key) > 0) return;
-        await libraryService.removeRef('chat', key).catch(() => undefined);
-      }),
-    );
+    await dropUnusedAttachments(attachments);
 
+    publishToUser(userId, 'chat', {
+      kind: 'conversation-removed',
+      conversationId,
+      peerId: friendId,
+    });
+    publishToUser(friendId, 'chat', {
+      kind: 'conversation-removed',
+      conversationId,
+      peerId: userId,
+    });
     publishToUser(userId, 'chat', { kind: 'friend-removed', friendId });
     publishToUser(friendId, 'chat', { kind: 'friend-removed', friendId: userId });
 
@@ -413,8 +455,15 @@ export const friendService = {
 
     const attachments = new Set<string>();
     const remarks = new Map<string, string>();
+    const conversations = new Map<string, string>();
     for (const friendId of existing) {
-      for (const key of chatRepo.fileContentsBetween(userId, friendId)) attachments.add(key);
+      const conversation = chatRepo.findDirectConversation(userId, friendId);
+      if (conversation) {
+        conversations.set(friendId, conversation.id);
+        for (const key of chatRepo.fileContentsInConversation(conversation.id)) {
+          attachments.add(key);
+        }
+      }
       remarks.set(friendId, friendRepo.getRemark(friendId, userId));
     }
 
@@ -424,23 +473,22 @@ export const friendService = {
         friendRepo.removeFriend(userId, friendId);
         friendRepo.removeFriend(friendId, userId);
         friendRepo.closePendingBetween(userId, friendId, now);
-        chatRepo.deleteBetween(userId, friendId);
-        chatRepo.deleteDraftBetween(userId, friendId);
-        chatRepo.removeThreadsBetween(userId, friendId);
+        const conversation = chatRepo.findDirectConversation(userId, friendId);
+        if (conversation) chatRepo.deleteConversation(conversation.id);
       }
     });
 
     // 批量删除后统一清理一次附件，避免每个好友都单独开事务和扫文件库
-    await Promise.all(
-      [...attachments].map(async (key) => {
-        if (!libraryService.isBlobHash(key)) return;
-        if (chatRepo.countByContent(key) > 0) return;
-        await libraryService.removeRef('chat', key).catch(() => undefined);
-      }),
-    );
+    await dropUnusedAttachments([...attachments]);
 
     const me = userRepo.findById(userId);
     for (const friendId of existing) {
+      const conversationId = conversations.get(friendId) ?? '';
+      publishToUser(friendId, 'chat', {
+        kind: 'conversation-removed',
+        conversationId,
+        peerId: userId,
+      });
       publishToUser(friendId, 'chat', { kind: 'friend-removed', friendId: userId });
       if (!me) continue;
       const myRemark = remarks.get(friendId) ?? '';
@@ -458,6 +506,11 @@ export const friendService = {
     }
 
     // 删除方只收一条批量事件，避免 200 条事件各刷新一次好友申请
+    publishToUser(userId, 'chat', {
+      kind: 'conversation-removed',
+      conversationIds: [...conversations.values()],
+      peerIds: existing,
+    });
     publishToUser(userId, 'chat', { kind: 'friend-removed', friendIds: existing });
     return { removed: existing.length };
   },

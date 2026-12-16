@@ -1,11 +1,37 @@
 import { stmt } from '../client.js';
 
-export type ChatMessageType = 'text' | 'image' | 'file' | 'voice';
+export type ChatConversationType = 'direct' | 'group';
+export type ChatMemberRole = 'owner' | 'admin' | 'member';
+export type ChatMessageType = 'text' | 'image' | 'file' | 'voice' | 'system';
+
+export interface ChatConversationRow {
+  id: string;
+  type: ChatConversationType;
+  name: string;
+  avatar: string;
+  announcement: string;
+  owner_id: string | null;
+  direct_key: string;
+  member_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ChatMemberRow {
+  conversation_id: string;
+  user_id: string;
+  role: ChatMemberRole;
+  muted: number;
+  joined_at: number;
+  left_at: number | null;
+  last_read_at: number | null;
+  last_read_id: string | null;
+}
 
 export interface ChatMessageRow {
   id: string;
-  from_id: string;
-  to_id: string;
+  conversation_id: string;
+  from_id: string | null;
   type: ChatMessageType;
   content: string;
   meta: string;
@@ -14,55 +40,82 @@ export interface ChatMessageRow {
   read_at: number | null;
 }
 
+export interface ChatThreadRow {
+  user_id: string;
+  conversation_id: string;
+  peer_id: string | null;
+  last_message_id: string | null;
+  last_message_at: number;
+  last_message_kind: string;
+  last_message_preview: string;
+  last_message_from: string;
+  unread: number;
+  last_read_at: number | null;
+  last_read_id: string | null;
+  cleared_at: number | null;
+  cleared_id: string | null;
+  updated_at: number;
+}
+
 export interface ChatDraftRow {
   user_id: string;
-  peer_id: string;
+  conversation_id: string;
   content: string;
   updated_at: number;
 }
 
-export interface ChatThreadRow {
-  user_id: string;
-  peer_id: string;
-  last_message_id: string | null;
-  last_message_at: number;
-  unread: number;
-  last_message_kind: string;
-  last_message_preview: string;
-  last_message_from: string;
-  updated_at: number;
-}
-
-/** 联系人分页查询：thread + 用户资料 + 好友备注 + 最后一条消息 */
-export interface ChatContactRow {
-  peer_id: string;
-  last_message_at: number;
-  unread: number;
-  last_message_kind: string;
-  last_message_preview: string;
-  last_message_from: string;
+export interface ChatMemberUserRow extends ChatMemberRow {
   username: string;
   display_name: string;
   avatar: string;
   stealth: number;
   user_updated_at: number;
-  remark: string;
+}
+
+/** 会话列表项：thread + 会话 + 成员关系 + 单聊对方资料 + 最后一条消息 */
+export interface ChatConversationListRow {
+  conversation_id: string;
+  peer_id: string | null;
+  last_message_at: number;
+  unread: number;
+  last_message_kind: string;
+  last_message_preview: string;
+  last_message_from: string;
+  conversation_type: ChatConversationType;
+  conversation_name: string;
+  conversation_avatar: string;
+  announcement: string;
+  owner_id: string | null;
+  member_count: number;
+  conversation_created_at: number;
+  conversation_updated_at: number;
+  role: ChatMemberRole;
   muted: number;
+  peer_username: string | null;
+  peer_display_name: string | null;
+  peer_avatar: string | null;
+  peer_stealth: number | null;
+  peer_updated_at: number | null;
+  remark: string;
   m_id: string | null;
   m_from_id: string | null;
-  m_to_id: string | null;
   m_type: ChatMessageType | null;
   m_content: string | null;
   m_meta: string | null;
   m_duration: number | null;
   m_created_at: number | null;
+  m_from_name: string | null;
+  m_from_avatar: string | null;
+  m_from_updated_at: number | null;
 }
 
 export interface ChatMessageQuery {
-  /** 游标：只取这个时间之前的消息 */
+  /** 游标：只取这个时间（及 id）之前的消息 */
   before?: number | null;
-  /** 游标：只取这个时间之后的消息（按时间正序返回） */
+  beforeId?: string | null;
+  /** 游标：只取这个时间（及 id）之后的消息（按时间正序返回） */
   after?: number | null;
+  afterId?: string | null;
   limit: number;
   /** 关键词，只匹配文本消息 */
   q?: string;
@@ -72,49 +125,255 @@ export interface ChatMessageQuery {
   to?: number | null;
 }
 
+export interface ChatWatermark {
+  at: number | null;
+  id: string | null;
+}
+
 /** LIKE 里把用户输入当成普通字符，避免 % _ 变成通配符 */
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
-const CONTACT_SELECT = `
-  SELECT t.peer_id, t.last_message_at, t.unread,
-         t.last_message_kind, t.last_message_preview, t.last_message_from,
-         u.username, u.display_name, u.avatar, u.stealth, u.updated_at AS user_updated_at,
-         COALESCE(f.remark, '') AS remark, COALESCE(f.muted, 0) AS muted,
-         m.id AS m_id, m.from_id AS m_from_id, m.to_id AS m_to_id, m.type AS m_type,
-         m.content AS m_content, m.meta AS m_meta, m.duration AS m_duration,
-         m.created_at AS m_created_at
+/** 单聊唯一键：两个用户 ID 排序后拼接，自己和自己也成立 */
+export function directKey(a: string, b: string): string {
+  return a < b ? `${a}:${b}` : `${b}:${a}`;
+}
+
+const THREAD_SELECT = `
+  SELECT
+    t.conversation_id, t.peer_id, t.last_message_at, t.unread,
+    t.last_message_kind, t.last_message_preview, t.last_message_from,
+    c.type AS conversation_type, c.name AS conversation_name,
+    c.avatar AS conversation_avatar, c.announcement, c.owner_id, c.member_count,
+    c.created_at AS conversation_created_at, c.updated_at AS conversation_updated_at,
+    cm.role,
+    CASE WHEN c.type = 'direct' THEN COALESCE(f.muted, 0) ELSE cm.muted END AS muted,
+    p.username AS peer_username, p.display_name AS peer_display_name,
+    p.avatar AS peer_avatar, p.stealth AS peer_stealth, p.updated_at AS peer_updated_at,
+    COALESCE(f.remark, '') AS remark,
+    m.id AS m_id, m.from_id AS m_from_id, m.type AS m_type,
+    m.content AS m_content, m.meta AS m_meta, m.duration AS m_duration,
+    m.created_at AS m_created_at,
+    su.display_name AS m_from_name, su.avatar AS m_from_avatar,
+    su.updated_at AS m_from_updated_at
   FROM chat_thread t
-  JOIN user u ON u.id = t.peer_id
+  JOIN chat_conversation c ON c.id = t.conversation_id
+  JOIN chat_member cm ON cm.conversation_id = t.conversation_id AND cm.user_id = t.user_id
+  LEFT JOIN user p ON p.id = t.peer_id
   LEFT JOIN friendship f ON f.user_id = t.user_id AND f.friend_id = t.peer_id
   LEFT JOIN chat_message m ON m.id = t.last_message_id
+  LEFT JOIN user su ON su.id = m.from_id
 `;
 
-const CONTACT_FILTER = `
+const THREAD_FILTER = `
   WHERE t.user_id = ?
-    AND t.peer_id <> t.user_id
-    AND u.status = 'active'
-    AND f.user_id IS NOT NULL
+    AND (t.peer_id IS NULL OR t.peer_id <> t.user_id)
     AND (
       ? = ''
-      OR u.username LIKE ? ESCAPE '\\'
-      OR u.display_name LIKE ? ESCAPE '\\'
+      OR c.name LIKE ? ESCAPE '\\'
+      OR p.username LIKE ? ESCAPE '\\'
+      OR p.display_name LIKE ? ESCAPE '\\'
       OR COALESCE(f.remark, '') LIKE ? ESCAPE '\\'
     )
 `;
 
 export const chatRepo = {
-  findById(id: string): ChatMessageRow | null {
+  /* ---------------------------- 会话 ---------------------------- */
+
+  findConversation(id: string): ChatConversationRow | null {
+    return (
+      stmt<[string], ChatConversationRow>('SELECT * FROM chat_conversation WHERE id = ?').get(id) ??
+      null
+    );
+  },
+
+  findDirectConversation(userA: string, userB: string): ChatConversationRow | null {
+    return (
+      stmt<[string, string], ChatConversationRow>(
+        'SELECT * FROM chat_conversation WHERE direct_key = ? AND type = ?',
+      ).get(directKey(userA, userB), 'direct') ?? null
+    );
+  },
+
+  insertConversation(input: {
+    id: string;
+    type: ChatConversationType;
+    name: string;
+    avatar: string;
+    announcement: string;
+    ownerId: string | null;
+    directKey: string;
+    memberCount: number;
+    now: number;
+  }): ChatConversationRow {
+    const row = stmt<Record<string, unknown>, ChatConversationRow>(
+      `INSERT INTO chat_conversation
+         (id, type, name, avatar, announcement, owner_id, direct_key, member_count, created_at, updated_at)
+       VALUES (@id, @type, @name, @avatar, @announcement, @ownerId, @directKey, @memberCount, @now, @now)
+       RETURNING *`,
+    ).get({
+      id: input.id,
+      type: input.type,
+      name: input.name,
+      avatar: input.avatar,
+      announcement: input.announcement,
+      ownerId: input.ownerId,
+      directKey: input.directKey,
+      memberCount: input.memberCount,
+      now: input.now,
+    });
+    if (!row) throw new Error('创建会话失败');
+    return row;
+  },
+
+  updateConversation(
+    id: string,
+    patch: {
+      name?: string;
+      avatar?: string;
+      announcement?: string;
+      ownerId?: string | null;
+      memberCount?: number;
+      now?: number;
+    },
+  ): void {
+    const sets: string[] = [];
+    const params: Record<string, unknown> = { id };
+    if (patch.name !== undefined) {
+      sets.push('name = @name');
+      params.name = patch.name;
+    }
+    if (patch.avatar !== undefined) {
+      sets.push('avatar = @avatar');
+      params.avatar = patch.avatar;
+    }
+    if (patch.announcement !== undefined) {
+      sets.push('announcement = @announcement');
+      params.announcement = patch.announcement;
+    }
+    if (patch.ownerId !== undefined) {
+      sets.push('owner_id = @ownerId');
+      params.ownerId = patch.ownerId;
+    }
+    if (patch.memberCount !== undefined) {
+      sets.push('member_count = @memberCount');
+      params.memberCount = patch.memberCount;
+    }
+    sets.push('updated_at = @now');
+    params.now = patch.now ?? Date.now();
+    stmt<Record<string, unknown>, unknown>(
+      `UPDATE chat_conversation SET ${sets.join(', ')} WHERE id = @id`,
+    ).run(params);
+  },
+
+  deleteConversation(id: string): number {
+    return stmt<[string]>('DELETE FROM chat_conversation WHERE id = ?').run(id).changes;
+  },
+
+  /* ---------------------------- 成员 ---------------------------- */
+
+  findMember(conversationId: string, userId: string): ChatMemberRow | null {
+    return (
+      stmt<[string, string], ChatMemberRow>(
+        'SELECT * FROM chat_member WHERE conversation_id = ? AND user_id = ?',
+      ).get(conversationId, userId) ?? null
+    );
+  },
+
+  findActiveMember(conversationId: string, userId: string): ChatMemberRow | null {
+    return (
+      stmt<[string, string], ChatMemberRow>(
+        `SELECT * FROM chat_member
+         WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL`,
+      ).get(conversationId, userId) ?? null
+    );
+  },
+
+  insertMember(input: {
+    conversationId: string;
+    userId: string;
+    role: ChatMemberRole;
+    now: number;
+  }): void {
+    stmt<[string, string, string, number]>(
+      `INSERT INTO chat_member (conversation_id, user_id, role, muted, joined_at)
+       VALUES (?, ?, ?, 0, ?)
+       ON CONFLICT (conversation_id, user_id) DO UPDATE SET
+         role = excluded.role,
+         joined_at = excluded.joined_at,
+         left_at = NULL`,
+    ).run(input.conversationId, input.userId, input.role, input.now);
+  },
+
+  setMemberRole(conversationId: string, userId: string, role: ChatMemberRole): void {
+    stmt<[string, string, string]>(
+      'UPDATE chat_member SET role = ? WHERE conversation_id = ? AND user_id = ?',
+    ).run(role, conversationId, userId);
+  },
+
+  setMemberMuted(conversationId: string, userId: string, muted: boolean): void {
+    stmt<[number, string, string]>(
+      'UPDATE chat_member SET muted = ? WHERE conversation_id = ? AND user_id = ?',
+    ).run(muted ? 1 : 0, conversationId, userId);
+  },
+
+  markMemberLeft(conversationId: string, userId: string, now: number): void {
+    stmt<[number, string, string]>(
+      `UPDATE chat_member SET left_at = ?, role = 'member'
+       WHERE conversation_id = ? AND user_id = ?`,
+    ).run(now, conversationId, userId);
+  },
+
+  listActiveMemberIds(conversationId: string): string[] {
+    return stmt<[string], { user_id: string }>(
+      'SELECT user_id FROM chat_member WHERE conversation_id = ? AND left_at IS NULL',
+    )
+      .all(conversationId)
+      .map((row) => row.user_id);
+  },
+
+  countActiveMembers(conversationId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        'SELECT COUNT(*) AS total FROM chat_member WHERE conversation_id = ? AND left_at IS NULL',
+      ).get(conversationId)?.total ?? 0
+    );
+  },
+
+  listMembers(conversationId: string): ChatMemberUserRow[] {
+    return stmt<[string], ChatMemberUserRow>(
+      `SELECT cm.*, u.username, u.display_name, u.avatar, u.stealth,
+              u.updated_at AS user_updated_at
+       FROM chat_member cm
+       JOIN user u ON u.id = cm.user_id
+       WHERE cm.conversation_id = ? AND cm.left_at IS NULL
+       ORDER BY CASE cm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,
+                cm.joined_at ASC`,
+    ).all(conversationId);
+  },
+
+  /** 用户所在的所有会话（含已退出但会话仍存在的记录，用于清理） */
+  listUserConversationIds(userId: string): string[] {
+    return stmt<[string], { conversation_id: string }>(
+      'SELECT conversation_id FROM chat_member WHERE user_id = ?',
+    )
+      .all(userId)
+      .map((row) => row.conversation_id);
+  },
+
+  /* ---------------------------- 消息 ---------------------------- */
+
+  findMessage(id: string): ChatMessageRow | null {
     return (
       stmt<[string], ChatMessageRow>('SELECT * FROM chat_message WHERE id = ?').get(id) ?? null
     );
   },
 
-  insert(input: {
+  insertMessage(input: {
     id: string;
-    fromId: string;
-    toId: string;
+    conversationId: string;
+    fromId: string | null;
     type: ChatMessageType;
     content: string;
     meta: string;
@@ -122,47 +381,62 @@ export const chatRepo = {
     now: number;
   }): ChatMessageRow {
     const row = stmt<Record<string, unknown>, ChatMessageRow>(
-      `INSERT INTO chat_message (id, from_id, to_id, type, content, meta, duration, created_at)
-       VALUES (@id, @fromId, @toId, @type, @content, @meta, @duration, @now)
+      `INSERT INTO chat_message
+         (id, conversation_id, from_id, type, content, meta, duration, created_at)
+       VALUES (@id, @conversationId, @fromId, @type, @content, @meta, @duration, @now)
        RETURNING *`,
     ).get({
       id: input.id,
+      conversationId: input.conversationId,
       fromId: input.fromId,
-      toId: input.toId,
       type: input.type,
       content: input.content,
       meta: input.meta,
       duration: input.duration,
       now: input.now,
     });
-
     if (!row) throw new Error('发送消息失败');
     return row;
   },
 
-  lastBetween(userId: string, peerId: string): ChatMessageRow | null {
+  deleteMessage(id: string): number {
+    return stmt<[string]>('DELETE FROM chat_message WHERE id = ?').run(id).changes;
+  },
+
+  latestMessage(conversationId: string): ChatMessageRow | null {
     return (
-      stmt<[string, string, string, string], ChatMessageRow>(
-        `SELECT * FROM chat_message
-         WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1`,
-      ).get(userId, peerId, peerId, userId) ?? null
+      stmt<[string], ChatMessageRow>(
+        `SELECT * FROM chat_message WHERE conversation_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      ).get(conversationId) ?? null
     );
   },
 
-  listBetween(userId: string, peerId: string, query: ChatMessageQuery): ChatMessageRow[] {
+  /**
+   * 会话消息分页。
+   * watermark 是「清空聊天」的游标，早于水位线的消息对当前用户不可见。
+   */
+  listMessages(
+    conversationId: string,
+    watermark: ChatWatermark,
+    query: ChatMessageQuery,
+  ): ChatMessageRow[] {
     const keyword = query.q?.trim() ?? '';
     const pattern = `%${escapeLike(keyword)}%`;
+    const clearedAt = watermark.at ?? null;
+    const clearedId = watermark.id ?? '';
 
     return stmt<
       [
         string,
-        string,
-        string,
+        number | null,
+        number | null,
+        number | null,
         string,
         number | null,
         number | null,
+        number | null,
+        string,
         number | null,
         number | null,
         number | null,
@@ -174,20 +448,24 @@ export const chatRepo = {
       ChatMessageRow
     >(
       `SELECT * FROM chat_message
-       WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?))
-         AND (? IS NULL OR created_at < ?)
+       WHERE conversation_id = ?
+         AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
+         AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
          AND (? IS NULL OR created_at >= ?)
          AND (? IS NULL OR created_at <= ?)
          AND (? = '' OR (type = 'text' AND content LIKE ? ESCAPE '\\'))
        ORDER BY created_at DESC, id DESC
        LIMIT ?`,
     ).all(
-      userId,
-      peerId,
-      peerId,
-      userId,
+      conversationId,
+      clearedAt,
+      clearedAt,
+      clearedAt,
+      clearedId,
       query.before ?? null,
       query.before ?? null,
+      query.before ?? null,
+      query.beforeId ?? '',
       query.from ?? null,
       query.from ?? null,
       query.to ?? null,
@@ -199,69 +477,48 @@ export const chatRepo = {
   },
 
   /** 向下翻页：取 after 之后最早的一批，按时间正序返回 */
-  listBetweenAfter(userId: string, peerId: string, after: number, limit: number): ChatMessageRow[] {
-    return stmt<[string, string, string, string, number, number], ChatMessageRow>(
+  listMessagesAfter(
+    conversationId: string,
+    watermark: ChatWatermark,
+    after: number,
+    afterId: string,
+    limit: number,
+  ): ChatMessageRow[] {
+    const clearedAt = watermark.at ?? null;
+    const clearedId = watermark.id ?? '';
+    return stmt<
+      [
+        string,
+        number | null,
+        number | null,
+        number | null,
+        string,
+        number,
+        string,
+        number,
+        string,
+        number,
+      ],
+      ChatMessageRow
+    >(
       `SELECT * FROM chat_message
-       WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?))
-         AND created_at > ?
+       WHERE conversation_id = ?
+         AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
+         AND (created_at > ? OR (? <> '' AND created_at = ? AND id > ?))
        ORDER BY created_at ASC, id ASC
        LIMIT ?`,
-    ).all(userId, peerId, peerId, userId, after, limit);
-  },
-
-  /** 撤回/删除单条消息（调用方负责校验归属与事务） */
-  deleteById(id: string): number {
-    return stmt<[string]>('DELETE FROM chat_message WHERE id = ?').run(id).changes;
-  },
-
-  unreadCount(toId: string, fromId: string): number {
-    return (
-      stmt<[string, string], { total: number }>(
-        `SELECT COUNT(*) AS total FROM chat_message
-         WHERE to_id = ? AND from_id = ? AND read_at IS NULL`,
-      ).get(toId, fromId)?.total ?? 0
+    ).all(
+      conversationId,
+      clearedAt,
+      clearedAt,
+      clearedAt,
+      clearedId,
+      after,
+      afterId,
+      after,
+      afterId,
+      limit,
     );
-  },
-
-  totalUnread(toId: string): number {
-    return (
-      stmt<[string], { total: number }>(
-        `SELECT COUNT(*) AS total FROM chat_message
-         WHERE to_id = ? AND read_at IS NULL AND from_id <> to_id`,
-      ).get(toId)?.total ?? 0
-    );
-  },
-
-  markRead(toId: string, fromId: string, now: number): number {
-    return stmt<[number, string, string]>(
-      `UPDATE chat_message SET read_at = ?
-       WHERE to_id = ? AND from_id = ? AND read_at IS NULL`,
-    ).run(now, toId, fromId).changes;
-  },
-
-  markAllRead(toId: string, now: number): number {
-    return stmt<[number, string]>(
-      'UPDATE chat_message SET read_at = ? WHERE to_id = ? AND read_at IS NULL',
-    ).run(now, toId).changes;
-  },
-
-  /** 删除好友时清空双方全部聊天记录 */
-  deleteBetween(userId: string, peerId: string): number {
-    return stmt<[string, string, string, string]>(
-      `DELETE FROM chat_message
-       WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)`,
-    ).run(userId, peerId, peerId, userId).changes;
-  },
-
-  /** 删除好友前收集双方用过的附件 key，用于清理不再被任何消息引用的文件库 blob */
-  fileContentsBetween(userId: string, peerId: string): string[] {
-    return stmt<[string, string, string, string], { content: string }>(
-      `SELECT DISTINCT content FROM chat_message
-       WHERE type <> 'text'
-         AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?))`,
-    )
-      .all(userId, peerId, peerId, userId)
-      .map((row) => row.content);
   },
 
   /** 还有没有其它聊天消息引用这个附件 */
@@ -273,73 +530,70 @@ export const chatRepo = {
     );
   },
 
-  /** 当前用户是否是这条附件的收发方之一 */
+  fileContentsInConversation(conversationId: string): string[] {
+    return stmt<[string], { content: string }>(
+      `SELECT DISTINCT content FROM chat_message
+       WHERE conversation_id = ? AND type NOT IN ('text', 'system')`,
+    )
+      .all(conversationId)
+      .map((row) => row.content);
+  },
+
+  /** 当前用户是否仍是这条附件所属会话的有效成员 */
   userCanAccessContent(userId: string, content: string): boolean {
     return Boolean(
-      stmt<[string, string, string], { ok: number }>(
-        `SELECT 1 AS ok FROM chat_message
-         WHERE content = ? AND type <> 'text' AND (from_id = ? OR to_id = ?)
+      stmt<[string, string], { ok: number }>(
+        `SELECT 1 AS ok FROM chat_message m
+         JOIN chat_member cm ON cm.conversation_id = m.conversation_id
+         WHERE m.content = ? AND m.type NOT IN ('text', 'system')
+           AND cm.user_id = ? AND cm.left_at IS NULL
          LIMIT 1`,
-      ).get(content, userId, userId),
+      ).get(content, userId),
     );
   },
 
-  getDraft(userId: string, peerId: string): ChatDraftRow | null {
-    return (
-      stmt<[string, string], ChatDraftRow>(
-        'SELECT * FROM chat_draft WHERE user_id = ? AND peer_id = ?',
-      ).get(userId, peerId) ?? null
+  /** 群头像访问：当前用户仍是该群成员 */
+  userCanAccessAvatar(userId: string, content: string): boolean {
+    return Boolean(
+      stmt<[string, string], { ok: number }>(
+        `SELECT 1 AS ok FROM chat_conversation c
+         JOIN chat_member cm ON cm.conversation_id = c.id
+         WHERE c.avatar = ? AND cm.user_id = ? AND cm.left_at IS NULL
+         LIMIT 1`,
+      ).get(content, userId),
     );
-  },
-
-  saveDraft(userId: string, peerId: string, content: string, now: number): void {
-    stmt<[string, string, string, number]>(
-      `INSERT INTO chat_draft (user_id, peer_id, content, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (user_id, peer_id)
-       DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
-    ).run(userId, peerId, content, now);
-  },
-
-  deleteDraft(userId: string, peerId: string): number {
-    return stmt<[string, string]>('DELETE FROM chat_draft WHERE user_id = ? AND peer_id = ?').run(
-      userId,
-      peerId,
-    ).changes;
-  },
-
-  deleteDraftBetween(userId: string, peerId: string): number {
-    return stmt<[string, string, string, string]>(
-      `DELETE FROM chat_draft
-       WHERE (user_id = ? AND peer_id = ?) OR (user_id = ? AND peer_id = ?)`,
-    ).run(userId, peerId, peerId, userId).changes;
   },
 
   /* ---------------------------- 会话摘要 ---------------------------- */
 
-  /** 好友刚建立或文件传输助手首次使用时，补一条空会话 */
-  ensureThread(userId: string, peerId: string, now: number): void {
-    stmt<[string, string, number]>(
+  ensureThread(input: {
+    userId: string;
+    conversationId: string;
+    peerId: string | null;
+    now: number;
+  }): void {
+    stmt<[string, string, string | null, number]>(
       `INSERT OR IGNORE INTO chat_thread
-         (user_id, peer_id, last_message_id, last_message_at, unread, updated_at)
-       VALUES (?, ?, NULL, 0, 0, ?)`,
-    ).run(userId, peerId, now);
+         (user_id, conversation_id, peer_id, last_message_id, last_message_at, unread, updated_at)
+       VALUES (?, ?, ?, NULL, 0, 0, ?)`,
+    ).run(input.userId, input.conversationId, input.peerId, input.now);
   },
 
-  /** 新消息写入后更新发送方 / 接收方各自的会话摘要 */
+  /** 新消息写入后更新所有成员的会话摘要 */
   touchThread(input: {
     userId: string;
-    peerId: string;
+    conversationId: string;
+    peerId: string | null;
     messageId: string;
     at: number;
     unreadDelta: number;
   }): void {
     const delta = Math.max(0, input.unreadDelta);
-    stmt<[string, string, string, number, number, number, number]>(
+    stmt<[string, string, string | null, string, number, number, number, number]>(
       `INSERT INTO chat_thread
-         (user_id, peer_id, last_message_id, last_message_at, unread, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (user_id, peer_id) DO UPDATE SET
+         (user_id, conversation_id, peer_id, last_message_id, last_message_at, unread, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, conversation_id) DO UPDATE SET
          last_message_id = excluded.last_message_id,
          last_message_at = excluded.last_message_at,
          last_message_kind = '',
@@ -347,104 +601,114 @@ export const chatRepo = {
          last_message_from = '',
          unread = chat_thread.unread + ?,
          updated_at = excluded.updated_at`,
-    ).run(input.userId, input.peerId, input.messageId, input.at, delta, input.at, delta);
-  },
-
-  markThreadRead(userId: string, peerId: string, now: number): void {
-    stmt<[number, string, string]>(
-      'UPDATE chat_thread SET unread = 0, updated_at = ? WHERE user_id = ? AND peer_id = ?',
-    ).run(now, userId, peerId);
-  },
-
-  markAllThreadsRead(userId: string, now: number): number {
-    return stmt<[number, string]>(
-      'UPDATE chat_thread SET unread = 0, updated_at = ? WHERE user_id = ? AND unread > 0',
-    ).run(now, userId).changes;
-  },
-
-  /** 清空会话：保留好友关系，但会话回到“未聊过”的状态 */
-  resetThread(userId: string, peerId: string, now: number): void {
-    stmt<[number, string, string]>(
-      `UPDATE chat_thread
-       SET last_message_id = NULL, last_message_at = 0, unread = 0, updated_at = ?
-       WHERE user_id = ? AND peer_id = ?`,
-    ).run(now, userId, peerId);
-  },
-
-  findThread(userId: string, peerId: string): ChatThreadRow | null {
-    return (
-      stmt<[string, string], ChatThreadRow>(
-        'SELECT * FROM chat_thread WHERE user_id = ? AND peer_id = ?',
-      ).get(userId, peerId) ?? null
+    ).run(
+      input.userId,
+      input.conversationId,
+      input.peerId,
+      input.messageId,
+      input.at,
+      delta,
+      input.at,
+      delta,
     );
   },
 
-  /**
-   * 清空会话：保留原来的 last_message_at，好友不会因为清空被排到最后。
-   * 列表里显示“聊天记录已清空”。
-   */
-  markThreadCleared(
-    userId: string,
-    peerId: string,
-    fromId: string,
-    preview: string,
-    now: number,
-  ): void {
-    stmt<[string, string, number, string, string]>(
+  markThreadRead(userId: string, conversationId: string, now: number): void {
+    const thread = this.findThread(userId, conversationId);
+    const latest = this.latestMessage(conversationId);
+    const clearedAt = thread?.cleared_at ?? null;
+    const clearedId = thread?.cleared_id ?? '';
+    const visible =
+      latest &&
+      (clearedAt === null ||
+        latest.created_at > clearedAt ||
+        (latest.created_at === clearedAt && latest.id > clearedId))
+        ? latest
+        : null;
+
+    stmt<[number, string, number, string, string]>(
+      `UPDATE chat_thread
+       SET unread = 0, last_read_at = ?, last_read_id = ?, updated_at = ?
+       WHERE user_id = ? AND conversation_id = ?`,
+    ).run(
+      visible?.created_at ?? now,
+      visible?.id ?? '',
+      now,
+      userId,
+      conversationId,
+    );
+  },
+
+  markAllThreadsRead(userId: string, now: number): number {
+    const rows = stmt<[string], ChatThreadRow>(
+      'SELECT * FROM chat_thread WHERE user_id = ? AND unread > 0',
+    ).all(userId);
+    for (const row of rows) this.markThreadRead(userId, row.conversation_id, now);
+    return rows.length;
+  },
+
+  /** 清空聊天：只设置自己的游标水位，消息本身保留 */
+  clearThread(input: {
+    userId: string;
+    conversationId: string;
+    clearedAt: number;
+    clearedId: string;
+    preview: string;
+    now: number;
+  }): void {
+    stmt<[number, string, number, string, string, string, number, string, string]>(
       `UPDATE chat_thread SET
+         cleared_at = ?,
+         cleared_id = ?,
+         last_read_at = ?,
+         last_read_id = ?,
          last_message_id = NULL,
          last_message_kind = 'cleared',
          last_message_preview = ?,
          last_message_from = ?,
          unread = 0,
          updated_at = ?
-       WHERE user_id = ? AND peer_id = ?`,
-    ).run(preview, fromId, now, userId, peerId);
+       WHERE user_id = ? AND conversation_id = ?`,
+    ).run(
+      input.clearedAt,
+      input.clearedId,
+      input.clearedAt,
+      input.clearedId,
+      input.preview,
+      input.userId,
+      input.now,
+      input.userId,
+      input.conversationId,
+    );
   },
 
-  /** 撤回最后一条消息：保留原时间位置，列表里显示“消息已撤回” */
-  markThreadRecalled(
-    userId: string,
-    peerId: string,
-    fromId: string,
-    preview: string,
-    now: number,
-  ): void {
-    stmt<[string, string, string, string, number, string, string]>(
-      `UPDATE chat_thread SET
-         last_message_id = NULL,
-         last_message_kind = 'recalled',
-         last_message_preview = ?,
-         last_message_from = ?,
-         unread = (
-           SELECT COUNT(*) FROM chat_message
-           WHERE to_id = ? AND from_id = ? AND read_at IS NULL
-         ),
-         updated_at = ?
-       WHERE user_id = ? AND peer_id = ?`,
-    ).run(preview, fromId, userId, peerId, now, userId, peerId);
-  },
+  /** 撤回消息后重算最后一条与未读数（只影响单个用户的视图） */
+  recomputeThread(userId: string, conversationId: string, now: number): void {
+    const thread = this.findThread(userId, conversationId);
+    if (!thread) return;
 
-  removeThreadsBetween(userId: string, peerId: string): number {
-    return stmt<[string, string, string, string]>(
-      `DELETE FROM chat_thread
-       WHERE (user_id = ? AND peer_id = ?) OR (user_id = ? AND peer_id = ?)`,
-    ).run(userId, peerId, peerId, userId).changes;
-  },
+    const clearedAt = thread.cleared_at ?? null;
+    const clearedId = thread.cleared_id ?? '';
+    const readAt = thread.last_read_at ?? null;
+    const readId = thread.last_read_id ?? '';
 
-  /** 撤回消息后重算最后一条与未读数 */
-  recomputeThread(userId: string, peerId: string, now: number): void {
     stmt<
       [
         string,
+        number | null,
+        number | null,
+        number | null,
+        string,
+        string,
+        number | null,
+        number | null,
+        number | null,
         string,
         string,
         string,
-        string,
-        string,
-        string,
-        string,
-        string,
+        number | null,
+        number | null,
+        number | null,
         string,
         number,
         string,
@@ -454,12 +718,14 @@ export const chatRepo = {
       `UPDATE chat_thread SET
          last_message_id = (
            SELECT id FROM chat_message
-           WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)
+           WHERE conversation_id = ?
+             AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
            ORDER BY created_at DESC, id DESC LIMIT 1
          ),
          last_message_at = COALESCE((
            SELECT created_at FROM chat_message
-           WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)
+           WHERE conversation_id = ?
+             AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
            ORDER BY created_at DESC, id DESC LIMIT 1
          ), 0),
          last_message_kind = '',
@@ -467,52 +733,117 @@ export const chatRepo = {
          last_message_from = '',
          unread = (
            SELECT COUNT(*) FROM chat_message
-           WHERE to_id = ? AND from_id = ? AND read_at IS NULL
+           WHERE conversation_id = ?
+             AND from_id IS NOT NULL AND from_id <> ?
+             AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
          ),
          updated_at = ?
-       WHERE user_id = ? AND peer_id = ?`,
+       WHERE user_id = ? AND conversation_id = ?`,
     ).run(
+      conversationId,
+      clearedAt,
+      clearedAt,
+      clearedAt,
+      clearedId,
+      conversationId,
+      clearedAt,
+      clearedAt,
+      clearedAt,
+      clearedId,
+      conversationId,
       userId,
-      peerId,
-      peerId,
-      userId,
-      userId,
-      peerId,
-      peerId,
-      userId,
-      userId,
-      peerId,
+      readAt,
+      readAt,
+      readAt,
+      readId,
       now,
       userId,
-      peerId,
+      conversationId,
     );
   },
 
-  /** 最近聊天优先，其余按账号创建顺序（peer_id 是 ULID，天然递增） */
-  listContacts(
-    userId: string,
-    query: { limit: number; offset: number; keyword: string },
-  ): ChatContactRow[] {
-    const pattern = `%${escapeLike(query.keyword)}%`;
-    return stmt<[string, string, string, string, string, number, number], ChatContactRow>(
-      `${CONTACT_SELECT}${CONTACT_FILTER}
-       ORDER BY t.last_message_at DESC, t.peer_id ASC
-       LIMIT ? OFFSET ?`,
-    ).all(userId, query.keyword, pattern, pattern, pattern, query.limit, query.offset);
+  findThread(userId: string, conversationId: string): ChatThreadRow | null {
+    return (
+      stmt<[string, string], ChatThreadRow>(
+        'SELECT * FROM chat_thread WHERE user_id = ? AND conversation_id = ?',
+      ).get(userId, conversationId) ?? null
+    );
   },
 
-  listContactsAfter(
+  findThreadByPeer(userId: string, peerId: string): ChatThreadRow | null {
+    return (
+      stmt<[string, string], ChatThreadRow>(
+        'SELECT * FROM chat_thread WHERE user_id = ? AND peer_id = ?',
+      ).get(userId, peerId) ?? null
+    );
+  },
+
+  deleteThread(userId: string, conversationId: string): number {
+    return stmt<[string, string]>(
+      'DELETE FROM chat_thread WHERE user_id = ? AND conversation_id = ?',
+    ).run(userId, conversationId).changes;
+  },
+
+  deleteThreadsForConversation(conversationId: string): number {
+    return stmt<[string]>('DELETE FROM chat_thread WHERE conversation_id = ?').run(conversationId)
+      .changes;
+  },
+
+  totalUnread(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        'SELECT COALESCE(SUM(unread), 0) AS total FROM chat_thread WHERE user_id = ?',
+      ).get(userId)?.total ?? 0
+    );
+  },
+
+  listThreads(
     userId: string,
-    query: { limit: number; keyword: string; lastMessageAt: number; peerId: string },
-  ): ChatContactRow[] {
+    query: { limit: number; offset: number; keyword: string },
+  ): ChatConversationListRow[] {
     const pattern = `%${escapeLike(query.keyword)}%`;
     return stmt<
-      [string, string, string, string, string, number, number, string, number],
-      ChatContactRow
+      [string, string, string, string, string, string, number, number],
+      ChatConversationListRow
     >(
-      `${CONTACT_SELECT}${CONTACT_FILTER}
-         AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.peer_id > ?))
-       ORDER BY t.last_message_at DESC, t.peer_id ASC
+      `${THREAD_SELECT}${THREAD_FILTER}
+       ORDER BY t.last_message_at DESC, t.conversation_id ASC
+       LIMIT ? OFFSET ?`,
+    ).all(
+      userId,
+      query.keyword,
+      pattern,
+      pattern,
+      pattern,
+      pattern,
+      query.limit,
+      query.offset,
+    );
+  },
+
+  listThreadsAfter(
+    userId: string,
+    query: { limit: number; keyword: string; lastMessageAt: number; conversationId: string },
+  ): ChatConversationListRow[] {
+    const pattern = `%${escapeLike(query.keyword)}%`;
+    return stmt<
+      [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        number,
+        number,
+        string,
+        number,
+      ],
+      ChatConversationListRow
+    >(
+      `${THREAD_SELECT}${THREAD_FILTER}
+         AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.conversation_id > ?))
+       ORDER BY t.last_message_at DESC, t.conversation_id ASC
        LIMIT ?`,
     ).all(
       userId,
@@ -520,38 +851,79 @@ export const chatRepo = {
       pattern,
       pattern,
       pattern,
+      pattern,
       query.lastMessageAt,
       query.lastMessageAt,
-      query.peerId,
+      query.conversationId,
       query.limit,
     );
   },
 
-  countContacts(userId: string, keyword: string): number {
+  countThreads(userId: string, keyword: string): number {
     const pattern = `%${escapeLike(keyword)}%`;
-    const row = stmt<[string, string, string, string, string], { count: number }>(
+    const row = stmt<[string, string, string, string, string, string], { count: number }>(
       `SELECT COUNT(*) AS count
        FROM chat_thread t
-       JOIN user u ON u.id = t.peer_id
+       JOIN chat_conversation c ON c.id = t.conversation_id
+       JOIN chat_member cm ON cm.conversation_id = t.conversation_id AND cm.user_id = t.user_id
+       LEFT JOIN user p ON p.id = t.peer_id
        LEFT JOIN friendship f ON f.user_id = t.user_id AND f.friend_id = t.peer_id
-       ${CONTACT_FILTER}`,
-    ).get(userId, keyword, pattern, pattern, pattern);
+       ${THREAD_FILTER}`,
+    ).get(userId, keyword, pattern, pattern, pattern, pattern);
     return row?.count ?? 0;
   },
 
-  findContact(userId: string, peerId: string): ChatContactRow | null {
+  findThreadRow(userId: string, conversationId: string): ChatConversationListRow | null {
     return (
-      stmt<[string, string], ChatContactRow>(
-        `${CONTACT_SELECT} WHERE t.user_id = ? AND t.peer_id = ?`,
+      stmt<[string, string], ChatConversationListRow>(
+        `${THREAD_SELECT} WHERE t.user_id = ? AND t.conversation_id = ?`,
+      ).get(userId, conversationId) ?? null
+    );
+  },
+
+  findThreadRowByPeer(userId: string, peerId: string): ChatConversationListRow | null {
+    return (
+      stmt<[string, string], ChatConversationListRow>(
+        `${THREAD_SELECT} WHERE t.user_id = ? AND t.peer_id = ?`,
       ).get(userId, peerId) ?? null
     );
   },
 
-  draftsFor(userId: string, peerIds: string[]): ChatDraftRow[] {
-    if (peerIds.length === 0) return [];
-    const placeholders = peerIds.map(() => '?').join(', ');
+  /* ---------------------------- 草稿 ---------------------------- */
+
+  getDraft(userId: string, conversationId: string): ChatDraftRow | null {
+    return (
+      stmt<[string, string], ChatDraftRow>(
+        'SELECT * FROM chat_draft WHERE user_id = ? AND conversation_id = ?',
+      ).get(userId, conversationId) ?? null
+    );
+  },
+
+  saveDraft(userId: string, conversationId: string, content: string, now: number): void {
+    stmt<[string, string, string, number]>(
+      `INSERT INTO chat_draft (user_id, conversation_id, content, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (user_id, conversation_id)
+       DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
+    ).run(userId, conversationId, content, now);
+  },
+
+  deleteDraft(userId: string, conversationId: string): number {
+    return stmt<[string, string]>(
+      'DELETE FROM chat_draft WHERE user_id = ? AND conversation_id = ?',
+    ).run(userId, conversationId).changes;
+  },
+
+  deleteDraftsForConversation(conversationId: string): number {
+    return stmt<[string]>('DELETE FROM chat_draft WHERE conversation_id = ?').run(conversationId)
+      .changes;
+  },
+
+  draftsFor(userId: string, conversationIds: string[]): ChatDraftRow[] {
+    if (conversationIds.length === 0) return [];
+    const placeholders = conversationIds.map(() => '?').join(', ');
     return stmt<unknown[], ChatDraftRow>(
-      `SELECT * FROM chat_draft WHERE user_id = ? AND peer_id IN (${placeholders})`,
-    ).all(userId, ...peerIds);
+      `SELECT * FROM chat_draft WHERE user_id = ? AND conversation_id IN (${placeholders})`,
+    ).all(userId, ...conversationIds);
   },
 };

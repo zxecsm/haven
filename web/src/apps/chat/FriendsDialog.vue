@@ -12,7 +12,13 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import { chatApi } from '@/api/chat';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
-import type { FriendRequest, FriendRequests, FriendSearchUser, ChatUser } from '@/types/api';
+import type {
+  ChatConversation,
+  FriendRequest,
+  FriendRequests,
+  FriendSearchUser,
+  ChatUser,
+} from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -24,7 +30,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [value: boolean];
-  changed: [friend?: ChatUser];
+  changed: [friend?: ChatUser, conversation?: ChatConversation];
 }>();
 
 const message = useMessage();
@@ -253,9 +259,11 @@ async function addFriend(user: FriendSearchUser): Promise<void> {
   try {
     let relation: FriendSearchUser['relation'];
     let friend: ChatUser | null = null;
+    let conversation: ChatConversation | undefined;
     if (user.relation === 'pending_in' && user.requestId) {
       const result = await chatApi.acceptFriendRequest(user.requestId);
       friend = result.friend;
+      conversation = result.conversation;
       removeIncomingRequest(user.requestId);
       relation = 'friend';
       message.success(`你和 ${user.displayName} 已经是朋友了`);
@@ -263,6 +271,7 @@ async function addFriend(user: FriendSearchUser): Promise<void> {
       const result = await chatApi.sendFriendRequest(user.id);
       if (result.accepted) {
         friend = result.friend;
+        conversation = result.conversation;
         relation = 'friend';
         message.success(`你和 ${user.displayName} 已经是朋友了`);
       } else {
@@ -273,7 +282,7 @@ async function addFriend(user: FriendSearchUser): Promise<void> {
     }
     // 原地更新关系，避免重新拉取第一页把滚动位置拉回顶部
     setUserRelation(user, relation);
-    if (friend) emit('changed', friend);
+    if (friend) emit('changed', friend, conversation);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -291,7 +300,7 @@ async function acceptRequest(request: FriendRequest): Promise<void> {
     message.success(`你和 ${request.user.displayName} 已经是朋友了`);
     removeIncomingRequest(request.id);
     updateSearchRelation(request.user.id, 'friend');
-    emit('changed', result.friend);
+    emit('changed', result.friend, result.conversation);
   } catch (error) {
     message.error((error as Error).message);
   } finally {

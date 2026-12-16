@@ -1,3 +1,4 @@
+import { chatRepo } from '../../db/repos/chat.repo.js';
 import { friendRepo } from '../../db/repos/friend.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser } from '../../realtime/hub.js';
@@ -28,6 +29,7 @@ export function notifyPresence(userId: string, online: boolean): void {
     const remark = friendRepo.getRemark(friend.id, userId);
     // 注意方向：查接收方是否勿扰了上线用户
     const silent = Boolean(friendRepo.isMuted(friend.id, userId));
+    const conversation = chatRepo.findDirectConversation(userId, friend.id);
     notificationService.push({
       userId: friend.id,
       kind: 'presence',
@@ -35,6 +37,7 @@ export function notifyPresence(userId: string, online: boolean): void {
       body: '',
       app: 'chat',
       payload: {
+        conversationId: conversation?.id ?? '',
         peerId: userId,
         online,
         avatar: avatarUrl(user),

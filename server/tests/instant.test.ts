@@ -10,6 +10,7 @@ const PASSWORD = 'instant-pass-123';
 let app: Express;
 let dataDir: string;
 let adminId = '';
+let selfConversationId = '';
 let agent: ReturnType<typeof request.agent>;
 let libraryService: (typeof import('../src/modules/library/service.js'))['libraryService'];
 let blobPath: (typeof import('../src/modules/library/service.js'))['blobPath'];
@@ -47,6 +48,10 @@ beforeAll(async () => {
     .send({ username: 'admin', password: PASSWORD })
     .expect(200);
   adminId = login.body.user.id;
+  const conversations = await agent.get('/api/chat/conversations').expect(200);
+  selfConversationId = (
+    conversations.body.items as Array<{ id: string; self: boolean }>
+  ).find((item) => item.self)!.id;
 });
 
 afterAll(async () => {
@@ -184,7 +189,7 @@ describe('文件库秒传', () => {
     expect(result.body.result.type).toBe('file');
   });
 
-  it('聊天秒传带 peerId 时由服务端直接建消息，且只建一条', async () => {
+  it('聊天秒传带 conversationId 时由服务端直接建消息，且只建一条', async () => {
     const { stored, result } = await instant(
       Buffer.from('chat instant message payload'),
       'text/plain',
@@ -193,7 +198,7 @@ describe('文件库秒传', () => {
         kind: 'file',
         name: 'chat-msg.txt',
         mime: 'text/plain',
-        peerId: adminId,
+        conversationId: selfConversationId,
       },
     );
 
@@ -202,8 +207,8 @@ describe('文件库秒传', () => {
     expect(result.body.result.message.mine).toBe(true);
 
     const list = await agent
-      .get('/api/chat/messages')
-      .query({ peerId: adminId, limit: 50 })
+      .get(`/api/chat/conversations/${selfConversationId}/messages`)
+      .query({ limit: 50 })
       .expect(200);
     const matches = (list.body.items as Array<{ name: string; fileUrl: string }>).filter(
       (item) => item.name === 'chat-msg.txt',

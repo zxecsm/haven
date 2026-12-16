@@ -147,16 +147,46 @@ CREATE TABLE bookmark (
   deleted_at  INTEGER
 ) STRICT;
 
+-- 会话（单聊和群聊统一用一张表）：
+-- - type='direct'：两个成员的私聊，direct_key = '较小用户ID:较大用户ID'
+-- - type='group'：群聊，群名 / 群头像 / 群公告存在这里
+CREATE TABLE chat_conversation (
+  id            TEXT    PRIMARY KEY,           -- ULID
+  type          TEXT    NOT NULL CHECK (type IN ('direct', 'group')),
+  name          TEXT    NOT NULL DEFAULT '',   -- 群名，单聊为空
+  avatar        TEXT    NOT NULL DEFAULT '',   -- 群头像的 blob hash，单聊为空
+  announcement  TEXT    NOT NULL DEFAULT '',   -- 群公告
+  owner_id      TEXT    REFERENCES user (id) ON DELETE SET NULL,  -- 群主
+  direct_key    TEXT    NOT NULL DEFAULT '',   -- 单聊唯一键，群聊为空
+  member_count  INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+) STRICT;
+
+-- 成员关系：joined_at / left_at 记录进出群时间，新成员可以看到入群前的历史
+CREATE TABLE chat_member (
+  conversation_id TEXT    NOT NULL REFERENCES chat_conversation (id) ON DELETE CASCADE,
+  user_id         TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  role            TEXT    NOT NULL DEFAULT 'member'
+                   CHECK (role IN ('owner', 'admin', 'member')),
+  muted           INTEGER NOT NULL DEFAULT 0,
+  joined_at       INTEGER NOT NULL,
+  left_at         INTEGER,
+  last_read_at    INTEGER,
+  last_read_id    TEXT,
+  PRIMARY KEY (conversation_id, user_id)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE chat_message (
-  id         TEXT    PRIMARY KEY,
-  from_id    TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
-  to_id      TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
-  type       TEXT    NOT NULL CHECK (type IN ('text', 'image', 'file', 'voice')),
-  content    TEXT    NOT NULL,       -- 文本内容，或附件 key
-  meta       TEXT    NOT NULL DEFAULT '', -- 附件原始文件名
-  duration   REAL    NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  read_at    INTEGER
+  id              TEXT    PRIMARY KEY,
+  conversation_id TEXT    NOT NULL REFERENCES chat_conversation (id) ON DELETE CASCADE,
+  from_id         TEXT    REFERENCES user (id) ON DELETE SET NULL,
+  type            TEXT    NOT NULL CHECK (type IN ('text', 'image', 'file', 'voice', 'system')),
+  content         TEXT    NOT NULL,       -- 文本内容，或附件 key
+  meta            TEXT    NOT NULL DEFAULT '', -- 附件原始文件名
+  duration        REAL    NOT NULL DEFAULT 0,
+  created_at      INTEGER NOT NULL,
+  read_at         INTEGER
 ) STRICT;
 
 CREATE TABLE reminder (
@@ -335,11 +365,11 @@ CREATE TABLE notification (
 ) STRICT;
 
 CREATE TABLE chat_draft (
-  user_id    TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
-  peer_id    TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
-  content    TEXT    NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (user_id, peer_id)
+  user_id         TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  conversation_id TEXT    NOT NULL REFERENCES chat_conversation (id) ON DELETE CASCADE,
+  content         TEXT    NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (user_id, conversation_id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE ssh_quick_group (
@@ -490,17 +520,24 @@ CREATE TABLE task (
   finished_at INTEGER
 ) STRICT;
 
+-- 每个用户视角下的会话摘要（列表项）：
+-- cleared_at / cleared_id 是「清空聊天」的游标水位，只清自己的视图
 CREATE TABLE chat_thread (
   user_id              TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
-  peer_id              TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  conversation_id      TEXT    NOT NULL REFERENCES chat_conversation (id) ON DELETE CASCADE,
+  peer_id              TEXT    REFERENCES user (id) ON DELETE SET NULL,
   last_message_id      TEXT,
   last_message_at      INTEGER NOT NULL DEFAULT 0,
   last_message_kind    TEXT    NOT NULL DEFAULT '',
   last_message_preview TEXT    NOT NULL DEFAULT '',
   last_message_from    TEXT    NOT NULL DEFAULT '',
   unread               INTEGER NOT NULL DEFAULT 0,
+  last_read_at         INTEGER,
+  last_read_id         TEXT,
+  cleared_at           INTEGER,
+  cleared_id           TEXT,
   updated_at           INTEGER NOT NULL,
-  PRIMARY KEY (user_id, peer_id)
+  PRIMARY KEY (user_id, conversation_id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE share (
@@ -613,17 +650,36 @@ CREATE INDEX idx_bookmark_user_updated
 CREATE INDEX idx_bookmark_user_deleted
   ON bookmark (user_id, deleted_at DESC);
 
-CREATE INDEX idx_chat_pair
-  ON chat_message (from_id, to_id, created_at DESC, id DESC);
+-- 单聊唯一键：两个人只有一个会话；群聊的 direct_key 为空，不参与唯一约束
+CREATE UNIQUE INDEX idx_chat_conversation_direct
+  ON chat_conversation (direct_key) WHERE direct_key <> '';
 
-CREATE INDEX idx_chat_unread
-  ON chat_message (to_id, read_at, created_at DESC);
+CREATE INDEX idx_chat_conversation_type
+  ON chat_conversation (type, updated_at DESC);
+
+CREATE INDEX idx_chat_member_user
+  ON chat_member (user_id, conversation_id);
+
+CREATE INDEX idx_chat_member_conversation
+  ON chat_member (conversation_id, joined_at);
+
+CREATE INDEX idx_chat_message_page
+  ON chat_message (conversation_id, created_at DESC, id DESC);
+
+CREATE INDEX idx_chat_message_unread
+  ON chat_message (conversation_id, read_at, created_at DESC);
 
 CREATE INDEX idx_chat_draft_user
   ON chat_draft (user_id, updated_at DESC);
 
 CREATE INDEX idx_chat_thread_page
-  ON chat_thread (user_id, last_message_at DESC, peer_id ASC);
+  ON chat_thread (user_id, last_message_at DESC, conversation_id ASC);
+
+CREATE INDEX idx_chat_thread_peer
+  ON chat_thread (user_id, peer_id) WHERE peer_id IS NOT NULL;
+
+CREATE INDEX idx_chat_message_content
+  ON chat_message (content);
 
 CREATE INDEX idx_reminder_pending
   ON reminder (done_at, notified_at, remind_at, due_at);

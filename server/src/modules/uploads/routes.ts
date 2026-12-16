@@ -23,7 +23,7 @@ const InitInput = z.object({
   kind: z.enum(['image', 'voice', 'file']).optional(),
   path: z.string().max(1024).optional(),
   conflict: z.enum(['error', 'overwrite', 'rename', 'skip']).optional(),
-  peerId: z.string().max(64).optional(),
+  conversationId: z.string().max(64).optional(),
   trackId: z.string().max(64).optional(),
   duration: z.number().int().nonnegative().max(3600).optional(),
 });

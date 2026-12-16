@@ -1,16 +1,21 @@
 import { del, get, patch, post } from './http';
 import { uploadWithResume, type UploadProgress } from './uploads';
 import type {
-  ChatContact,
+  ChatConversation,
+  ChatMember,
+  ChatMemberUser,
   ChatMessage,
   FriendRequest,
   FriendRequests,
   FriendSearchUser,
   ChatUser,
+  ChatUserProfile,
+  GroupDetail,
+  GroupMemberCandidate,
 } from '@/types/api';
 
 export interface SendChatInput {
-  peerId: string;
+  conversationId: string;
   type: 'text' | 'image' | 'file' | 'voice';
   text?: string;
   key?: string;
@@ -31,8 +36,10 @@ export interface ChatUploadResult {
 
 export interface ChatMessageQuery {
   before?: number;
+  beforeId?: string;
   /** 向下翻页：取这个时间之后的消息 */
   after?: number;
+  afterId?: string;
   /** 关键词，只搜文本消息 */
   q?: string;
   /** 起始时间（毫秒，含） */
@@ -47,8 +54,8 @@ export interface ChatRecallResult {
   skipped: number;
 }
 
-export interface ChatContactPage {
-  items: ChatContact[];
+export interface ChatConversationPage {
+  items: ChatConversation[];
   total: number;
   page: number;
   pageSize: number;
@@ -63,77 +70,111 @@ export interface FriendSearchPage {
   nextCursor: string | null;
 }
 
-export interface ChatContactsQuery {
+export interface ChatConversationsQuery {
   page?: number;
   pageSize?: number;
   q?: string;
   cursor?: string;
 }
 
+export interface GroupUpdateInput {
+  name?: string;
+  announcement?: string;
+  avatar?: string;
+}
+
+export interface GroupUsersResult {
+  items: GroupMemberCandidate[];
+  total: number;
+  page: number;
+  pageSize: number;
+  nextCursor: string | null;
+}
+
 export const chatApi = {
-  contacts(query: ChatContactsQuery = {}): Promise<ChatContactPage> {
+  conversations(query: ChatConversationsQuery = {}): Promise<ChatConversationPage> {
     const params: Record<string, string | number | undefined> = {
       page: query.page,
       pageSize: query.pageSize,
       cursor: query.cursor,
     };
     if (query.q) params.q = query.q;
-    return get<ChatContactPage>('/chat/contacts', params);
+    return get<ChatConversationPage>('/chat/conversations', params);
   },
 
-  contact(peerId: string): Promise<ChatContact> {
-    return get<ChatContact>(`/chat/contacts/${peerId}`);
+  conversation(conversationId: string): Promise<ChatConversation> {
+    return get<ChatConversation>(`/chat/conversations/${conversationId}`);
   },
 
   unread(): Promise<number> {
     return get<{ count: number }>('/chat/unread').then((result) => result.count);
   },
 
-  messages(peerId: string, query: ChatMessageQuery = {}): Promise<ChatMessage[]> {
-    return get<{ items: ChatMessage[] }>('/chat/messages', { peerId, ...query }).then(
-      (result) => result.items,
-    );
+  messages(conversationId: string, query: ChatMessageQuery = {}): Promise<ChatMessage[]> {
+    return get<{ items: ChatMessage[] }>(
+      `/chat/conversations/${conversationId}/messages`,
+      query as Record<string, string | number | undefined>,
+    ).then((result) => result.items);
   },
 
   /** 撤回自己发的消息，返回真正撤回的 id 和被跳过的数量 */
-  recall(peerId: string, ids: string[]): Promise<ChatRecallResult> {
-    return post<ChatRecallResult>('/chat/messages/recall', { peerId, ids });
+  recall(conversationId: string, ids: string[]): Promise<ChatRecallResult> {
+    return post<ChatRecallResult>(`/chat/conversations/${conversationId}/messages/recall`, { ids });
   },
 
-  /** 清空当前会话（双方） */
-  clear(peerId: string): Promise<{ removed: number }> {
-    return post<{ removed: number }>('/chat/messages/clear', { peerId });
+  /** 清空当前用户自己的会话视图 */
+  clear(conversationId: string): Promise<{ cleared: boolean; clearedAt: number }> {
+    return post<{ cleared: boolean; clearedAt: number }>(
+      `/chat/conversations/${conversationId}/messages/clear`,
+      {},
+    );
   },
 
-  /** 把当前会话的消息转发给另一个联系人 */
+  /** 把当前会话的消息转发到另一个会话 */
   forward(
-    peerId: string,
-    toPeerId: string,
+    conversationId: string,
+    toConversationId: string,
     ids: string[],
   ): Promise<{ forwarded: number; messages: ChatMessage[] }> {
-    return post('/chat/messages/forward', { peerId, toPeerId, ids });
+    return post(`/chat/conversations/${conversationId}/messages/forward`, {
+      toConversationId,
+      ids,
+    });
   },
 
   send(input: SendChatInput): Promise<ChatMessage> {
-    return post<ChatMessage>('/chat/messages', input as unknown as Record<string, unknown>);
+    const { conversationId, ...body } = input;
+    return post<ChatMessage>(
+      `/chat/conversations/${conversationId}/messages`,
+      body as unknown as Record<string, unknown>,
+    );
   },
 
-  read(peerId: string): Promise<{ read: number }> {
-    return post<{ read: number }>('/chat/read', { peerId }, { silent: true });
-  },
-
-  markReadBatch(peerIds: string[]): Promise<{ read: number; conversations: number }> {
-    return post<{ read: number; conversations: number }>(
-      '/chat/read/batch',
-      { peerIds },
+  read(conversationId: string): Promise<{ read: number }> {
+    return post<{ read: number }>(
+      `/chat/conversations/${conversationId}/read`,
+      {},
       { silent: true },
     );
   },
 
-  nudge(peerId: string): Promise<{ online: boolean; limited?: boolean; retryAfterMs?: number }> {
-    return post<{ online: boolean; limited?: boolean; retryAfterMs?: number }>('/chat/nudge', {
-      peerId,
-    });
+  markReadBatch(
+    conversationIds: string[],
+  ): Promise<{ read: number; conversations: number }> {
+    return post<{ read: number; conversations: number }>(
+      '/chat/read/batch',
+      { conversationIds },
+      { silent: true },
+    );
+  },
+
+  nudge(
+    conversationId: string,
+  ): Promise<{ online: boolean; limited?: boolean; retryAfterMs?: number }> {
+    return post<{ online: boolean; limited?: boolean; retryAfterMs?: number }>(
+      `/chat/conversations/${conversationId}/nudge`,
+      {},
+    );
   },
 
   markAllRead(): Promise<{ read: number }> {
@@ -144,19 +185,95 @@ export const chatApi = {
     return patch(`/chat/friends/${peerId}/muted`, { muted });
   },
 
-  draft(peerId: string): Promise<{ content: string; updatedAt: number | null }> {
-    return get(`/chat/drafts/${peerId}`);
+  draft(conversationId: string): Promise<{ content: string; updatedAt: number | null }> {
+    return get(`/chat/conversations/${conversationId}/draft`);
   },
 
   saveDraft(
-    peerId: string,
+    conversationId: string,
     content: string,
   ): Promise<{ content: string; updatedAt: number | null }> {
-    return patch(`/chat/drafts/${peerId}`, { content }, { silent: true });
+    return patch(`/chat/conversations/${conversationId}/draft`, { content }, { silent: true });
   },
+
+  /* ------------------------------ 群聊 ------------------------------ */
+
+  createGroup(input: {
+    name: string;
+    memberIds?: string[];
+    avatar?: string;
+  }): Promise<ChatConversation> {
+    return post<ChatConversation>('/chat/groups', input);
+  },
+
+  groupDetail(conversationId: string): Promise<GroupDetail> {
+    return get<GroupDetail>(`/chat/groups/${conversationId}`);
+  },
+
+  updateGroup(conversationId: string, input: GroupUpdateInput): Promise<ChatConversation> {
+    return patch<ChatConversation>(
+      `/chat/groups/${conversationId}`,
+      input as Record<string, unknown>,
+    );
+  },
+
+  addGroupMembers(
+    conversationId: string,
+    userIds: string[],
+  ): Promise<{ added: number; conversation: ChatConversation }> {
+    return post(`/chat/groups/${conversationId}/members`, { userIds });
+  },
+
+  removeGroupMember(
+    conversationId: string,
+    userId: string,
+  ): Promise<{ removed: boolean; conversation: ChatConversation }> {
+    return del(`/chat/groups/${conversationId}/members/${userId}`);
+  },
+
+  leaveGroup(conversationId: string): Promise<{ left: boolean }> {
+    return post(`/chat/groups/${conversationId}/leave`, {});
+  },
+
+  transferGroup(conversationId: string, userId: string): Promise<ChatConversation> {
+    return post<ChatConversation>(`/chat/groups/${conversationId}/transfer`, { userId });
+  },
+
+  dissolveGroup(conversationId: string): Promise<{ dissolved: boolean }> {
+    return post(`/chat/groups/${conversationId}/dissolve`, {});
+  },
+
+  setGroupMuted(conversationId: string, muted: boolean): Promise<{ conversationId: string; muted: boolean }> {
+    return patch(`/chat/groups/${conversationId}/muted`, { muted });
+  },
+
+  groupCandidates(
+    conversationId: string,
+    q = '',
+    page = 1,
+    limit = 20,
+    cursor?: string,
+  ): Promise<GroupUsersResult> {
+    return get<GroupUsersResult>(`/chat/groups/${conversationId}/candidates`, {
+      q,
+      page,
+      limit,
+      cursor,
+    });
+  },
+
+  searchGroupUsers(q = '', page = 1, limit = 20, cursor?: string): Promise<GroupUsersResult> {
+    return get<GroupUsersResult>('/chat/groups/users', { q, page, limit, cursor });
+  },
+
+  /* ------------------------------ 好友 ------------------------------ */
 
   searchFriends(query: string, page = 1, limit = 20, cursor?: string): Promise<FriendSearchPage> {
     return get<FriendSearchPage>('/chat/friends/search', { q: query, page, limit, cursor });
+  },
+
+  userProfile(userId: string): Promise<ChatUserProfile> {
+    return get<ChatUserProfile>(`/chat/users/${userId}`);
   },
 
   friendRequests(): Promise<FriendRequests> {
@@ -167,11 +284,12 @@ export const chatApi = {
     accepted: boolean;
     request: FriendRequest | null;
     friend: ChatUser | null;
+    conversation?: ChatConversation;
   }> {
     return post('/chat/friends/requests', { userId });
   },
 
-  acceptFriendRequest(requestId: string): Promise<{ friend: ChatUser }> {
+  acceptFriendRequest(requestId: string): Promise<{ friend: ChatUser; conversation?: ChatConversation }> {
     return post(`/chat/friends/requests/${requestId}/accept`);
   },
 
@@ -210,7 +328,7 @@ export const chatApi = {
     kind: 'image' | 'voice' | 'file',
     onProgress?: (progress: UploadProgress) => void,
     signal?: AbortSignal,
-    message?: { peerId: string; duration?: number },
+    message?: { conversationId?: string; duration?: number },
   ): Promise<ChatUploadResult> {
     return uploadWithResume<ChatUploadResult>(
       file,
@@ -219,7 +337,7 @@ export const chatApi = {
         kind,
         name: file.name || `${kind}.bin`,
         mime: file.type,
-        ...(message?.peerId ? { peerId: message.peerId } : {}),
+        ...(message?.conversationId ? { conversationId: message.conversationId } : {}),
         ...(message?.duration ? { duration: message.duration } : {}),
       },
       onProgress,
@@ -244,7 +362,7 @@ export function chatFileDownloadUrl(message: ChatMessage): string {
 
 export function chatPreview(message: ChatMessage | null): string {
   if (!message) return '';
-  if (message.type === 'text') return message.content;
+  if (message.type === 'text' || message.type === 'system') return message.content;
   if (message.type === 'image') return '[图片]';
   if (message.type === 'voice') return '[语音]';
   return `[文件] ${message.name || ''}`;

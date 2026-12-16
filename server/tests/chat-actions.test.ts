@@ -15,6 +15,8 @@ let bobAgent: ReturnType<typeof request.agent>;
 let adminId = '';
 let aliceId = '';
 let bobId = '';
+let aliceConvId = '';
+let bobConvId = '';
 
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'haven-chat-actions-'));
@@ -29,6 +31,7 @@ beforeAll(async () => {
 
   const { userRepo } = await import('../src/db/repos/user.repo.js');
   const { friendRepo } = await import('../src/db/repos/friend.repo.js');
+  const { ensureDirectConversation } = await import('../src/modules/chat/service.js');
   const { hashPassword } = await import('../src/auth/password.js');
   const { ulid } = await import('../src/utils/id.js');
 
@@ -49,16 +52,19 @@ beforeAll(async () => {
     await agent.post('/api/auth/login').send({ username, password: PASSWORD });
     friendRepo.addFriend(adminId, id, Date.now());
     friendRepo.addFriend(id, adminId, Date.now());
-    return { id, agent };
+    const conversation = ensureDirectConversation(adminId, id);
+    return { id, agent, conversationId: conversation.id };
   };
 
   const alice = await makeUser('chat-actions-alice', '爱丽丝');
   aliceId = alice.id;
   aliceAgent = alice.agent;
+  aliceConvId = alice.conversationId;
 
   const bob = await makeUser('chat-actions-bob', '鲍勃');
   bobId = bob.id;
   bobAgent = bob.agent;
+  bobConvId = bob.conversationId;
 });
 
 afterAll(async () => {
@@ -73,11 +79,11 @@ describe('聊天消息搜索与过滤', () => {
     const { ulid } = await import('../src/utils/id.js');
     const base = Date.UTC(2026, 0, 1, 0, 0, 0);
 
-    const add = (fromId: string, toId: string, content: string, offset: number) =>
-      chatRepo.insert({
+    const add = (fromId: string, content: string, offset: number) =>
+      chatRepo.insertMessage({
         id: ulid(),
+        conversationId: aliceConvId,
         fromId,
-        toId,
         type: 'text',
         content,
         meta: '',
@@ -85,13 +91,13 @@ describe('聊天消息搜索与过滤', () => {
         now: base + offset,
       });
 
-    add(aliceId, adminId, '苹果 很好吃', 1000);
-    add(adminId, aliceId, '香蕉也不错', 2000);
-    add(aliceId, adminId, '苹果派更好吃', 3000);
+    add(aliceId, '苹果 很好吃', 1000);
+    add(adminId, '香蕉也不错', 2000);
+    add(aliceId, '苹果派更好吃', 3000);
 
     const keyword = await adminAgent
-      .get('/api/chat/messages')
-      .query({ peerId: aliceId, q: '苹果' })
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .query({ q: '苹果' })
       .expect(200);
     expect(keyword.body.items.map((item: { content: string }) => item.content)).toEqual([
       '苹果 很好吃',
@@ -99,32 +105,32 @@ describe('聊天消息搜索与过滤', () => {
     ]);
 
     const range = await adminAgent
-      .get('/api/chat/messages')
-      .query({ peerId: aliceId, from: base + 2500, to: base + 3500 })
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .query({ from: base + 2500, to: base + 3500 })
       .expect(200);
     expect(range.body.items.map((item: { content: string }) => item.content)).toEqual([
       '苹果派更好吃',
     ]);
 
     const empty = await adminAgent
-      .get('/api/chat/messages')
-      .query({ peerId: aliceId, q: '不存在的内容' })
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .query({ q: '不存在的内容' })
       .expect(200);
     expect(empty.body.items).toHaveLength(0);
   });
 
   it('after 游标从指定时间往后翻页', async () => {
     const all = await adminAgent
-      .get('/api/chat/messages')
-      .query({ peerId: aliceId, limit: 200 })
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .query({ limit: 200 })
       .expect(200);
     const items = all.body.items as Array<{ createdAt: number }>;
     const cut = items[1]?.createdAt ?? 0;
     const expected = items.filter((item) => item.createdAt > cut).length;
 
     const res = await adminAgent
-      .get('/api/chat/messages')
-      .query({ peerId: aliceId, after: cut, limit: 200 })
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .query({ after: cut, limit: 200 })
       .expect(200);
     const newer = res.body.items as Array<{ createdAt: number }>;
     expect(newer).toHaveLength(expected);
@@ -138,31 +144,31 @@ describe('聊天消息搜索与过滤', () => {
 describe('撤回与清空', () => {
   it('只能撤回自己发的消息', async () => {
     const mine = await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: 'alice 要撤回' })
+      .post(`/api/chat/conversations/${aliceConvId}/messages`)
+      .send({ type: 'text', text: 'alice 要撤回' })
       .expect(201);
     const theirs = await adminAgent
-      .post('/api/chat/messages')
-      .send({ peerId: aliceId, type: 'text', text: 'admin 的消息' })
+      .post(`/api/chat/conversations/${aliceConvId}/messages`)
+      .send({ type: 'text', text: 'admin 的消息' })
       .expect(201);
 
     const denied = await adminAgent
-      .post('/api/chat/messages/recall')
-      .send({ peerId: aliceId, ids: [mine.body.id] })
+      .post(`/api/chat/conversations/${aliceConvId}/messages/recall`)
+      .send({ ids: [mine.body.id] })
       .expect(200);
     expect(denied.body.recalled).toEqual([]);
     expect(denied.body.skipped).toBe(1);
 
     const mixed = await aliceAgent
-      .post('/api/chat/messages/recall')
-      .send({ peerId: adminId, ids: [mine.body.id, theirs.body.id] })
+      .post(`/api/chat/conversations/${aliceConvId}/messages/recall`)
+      .send({ ids: [mine.body.id, theirs.body.id] })
       .expect(200);
     expect(mixed.body.recalled).toEqual([mine.body.id]);
     expect(mixed.body.skipped).toBe(1);
 
     const list = await adminAgent
-      .get('/api/chat/messages')
-      .query({ peerId: aliceId, limit: 200 })
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .query({ limit: 200 })
       .expect(200);
     const ids = (list.body.items as Array<{ id: string }>).map((item) => item.id);
     expect(ids).not.toContain(mine.body.id);
@@ -172,42 +178,64 @@ describe('撤回与清空', () => {
   it('一次最多处理 200 条', async () => {
     const { ulid } = await import('../src/utils/id.js');
     const ids = Array.from({ length: 201 }, () => ulid());
-    const res = await aliceAgent.post('/api/chat/messages/recall').send({ peerId: adminId, ids });
+    const res = await aliceAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages/recall`)
+      .send({ ids });
     expect(res.status).toBe(400);
   });
 
-  it('清空当前会话', async () => {
-    await adminAgent.post('/api/chat/messages/clear').send({ peerId: aliceId }).expect(200);
+  it('清空只影响自己的视图', async () => {
+    await adminAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages/clear`)
+      .send({})
+      .expect(200);
 
-    const after = await adminAgent.get('/api/chat/messages').query({ peerId: aliceId }).expect(200);
+    const after = await adminAgent
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .expect(200);
     expect(after.body.items).toHaveLength(0);
 
     const fromAlice = await aliceAgent
-      .get('/api/chat/messages')
-      .query({ peerId: adminId })
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
       .expect(200);
-    expect(fromAlice.body.items).toHaveLength(0);
+    expect(fromAlice.body.items).toHaveLength(4);
+    expect(
+      fromAlice.body.items.some((item: { content: string }) => item.content === 'admin 的消息'),
+    ).toBe(true);
+
+    await aliceAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages`)
+      .send({ type: 'text', text: '清空后的新消息' })
+      .expect(201);
+    const refreshed = await adminAgent
+      .get(`/api/chat/conversations/${aliceConvId}/messages`)
+      .expect(200);
+    expect(refreshed.body.items.map((item: { content: string }) => item.content)).toEqual([
+      '清空后的新消息',
+    ]);
   });
 });
 
 describe('转发消息', () => {
   it('把会话内的消息复制给另一个联系人', async () => {
     const first = await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '第一条要转发的消息' })
+      .post(`/api/chat/conversations/${aliceConvId}/messages`)
+      .send({ type: 'text', text: '第一条要转发的消息' })
       .expect(201);
     const second = await aliceAgent
-      .post('/api/chat/messages')
-      .send({ peerId: adminId, type: 'text', text: '第二条要转发的消息' })
+      .post(`/api/chat/conversations/${aliceConvId}/messages`)
+      .send({ type: 'text', text: '第二条要转发的消息' })
       .expect(201);
 
     const forwarded = await adminAgent
-      .post('/api/chat/messages/forward')
-      .send({ peerId: aliceId, toPeerId: bobId, ids: [first.body.id, second.body.id] })
+      .post(`/api/chat/conversations/${aliceConvId}/messages/forward`)
+      .send({ toConversationId: bobConvId, ids: [first.body.id, second.body.id] })
       .expect(200);
     expect(forwarded.body.forwarded).toBe(2);
 
-    const bobList = await bobAgent.get('/api/chat/messages').query({ peerId: adminId }).expect(200);
+    const bobList = await bobAgent
+      .get(`/api/chat/conversations/${bobConvId}/messages`)
+      .expect(200);
     expect((bobList.body.items as Array<{ content: string }>).map((item) => item.content)).toEqual([
       '第一条要转发的消息',
       '第二条要转发的消息',
@@ -218,13 +246,13 @@ describe('转发消息', () => {
   it('不能转发不属于该会话的消息', async () => {
     // admin 和 bob 之间的消息，不属于 admin 与 alice 的会话
     const outside = await adminAgent
-      .post('/api/chat/messages')
-      .send({ peerId: bobId, type: 'text', text: '别的会话里的消息' })
+      .post(`/api/chat/conversations/${bobConvId}/messages`)
+      .send({ type: 'text', text: '别的会话里的消息' })
       .expect(201);
 
     const res = await adminAgent
-      .post('/api/chat/messages/forward')
-      .send({ peerId: aliceId, toPeerId: bobId, ids: [outside.body.id] });
+      .post(`/api/chat/conversations/${aliceConvId}/messages/forward`)
+      .send({ toConversationId: bobConvId, ids: [outside.body.id] });
     expect(res.status).toBe(400);
   });
 });

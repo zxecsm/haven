@@ -5,7 +5,7 @@ export type ChatIntentTab = 'add' | 'requests';
 
 export interface ChatIntent {
   token: number;
-  peerId?: string;
+  conversationId?: string;
   tab?: ChatIntentTab;
 }
 
@@ -14,9 +14,9 @@ let seq = 0;
 export const useChatIntentStore = defineStore('chat-intent', () => {
   const intent = ref<ChatIntent | null>(null);
 
-  function openPeer(peerId: string): void {
+  function openConversation(conversationId: string): void {
     seq += 1;
-    intent.value = { token: seq, peerId };
+    intent.value = { token: seq, conversationId };
   }
 
   function openTab(tab: ChatIntentTab): void {
@@ -28,7 +28,7 @@ export const useChatIntentStore = defineStore('chat-intent', () => {
     if (intent.value?.token === token) intent.value = null;
   }
 
-  return { intent, openPeer, openTab, consume };
+  return { intent, openConversation, openTab, consume };
 });
 
 if (import.meta.hot) {
