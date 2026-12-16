@@ -8,6 +8,7 @@ import { AppError } from '../../utils/errors.js';
 import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
 import { ensureThumbnail } from '../../utils/thumbnail.js';
 import { blobPath, libraryService } from '../library/service.js';
+import { clearUserAvatarThumbnails } from '../library/thumbnailCleanup.js';
 import { userService } from './service.js';
 
 const MIME_EXT: Record<string, string> = {
@@ -49,7 +50,9 @@ export const avatarService = {
     const mimeType = MIME_EXT[type] ?? (ext === 'jpg' ? 'image/jpeg' : `image/${ext}`);
     const stored = await libraryService.storeBuffer(buffer, mimeType);
     await libraryService.setRef('avatar', userId, userId, stored.hash);
-    return userService.setAvatar(userId, stored.hash);
+    const updated = userService.setAvatar(userId, stored.hash);
+    await clearUserAvatarThumbnails(userId);
+    return updated;
   },
 
   /** 秒传：blob 已有，校验图片后直接设为头像 */
@@ -92,6 +95,8 @@ export const avatarService = {
     if (row.avatar && libraryService.isBlobHash(row.avatar)) {
       await libraryService.removeRef('avatar', userId);
     }
-    return userService.setAvatar(userId, '');
+    const updated = userService.setAvatar(userId, '');
+    await clearUserAvatarThumbnails(userId);
+    return updated;
   },
 };

@@ -40,7 +40,14 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
   sessionRepo.deleteByUser(user.id);
   closeAllUserConnections(user.id, 'account deleted');
 
-  // 头像单独移除引用，其余 library ref 会随用户外键级联；blob 由手动清理文件库回收
+  // 记录该用户的全部文件库引用：删除用户后 ref 会随外键级联消失，需要手动回收 blob
+  const userRefHashes = (
+    db
+      .prepare('SELECT DISTINCT blob_hash FROM library_ref WHERE user_id = ?')
+      .all(user.id) as Array<{ blob_hash: string }>
+  ).map((row) => row.blob_hash);
+
+  // 头像单独移除引用，其余 library ref 会随用户外键级联
   await libraryService.removeRef('avatar', user.id).catch(() => undefined);
   await removeUserDirs(user);
   await clearUserFileThumbnails(user.id);
@@ -89,6 +96,12 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
     if (referenceQuery.get(key, key)) continue;
     await libraryService.removeRef('chat', key).catch(() => undefined);
     await libraryService.gcBlob(key).catch(() => undefined);
+  }
+
+  // 用户级联删除后，回收不再被任何业务数据引用的文件库 blob
+  for (const hash of new Set([...userRefHashes, ...attachmentKeys])) {
+    if (!libraryService.isBlobHash(hash)) continue;
+    await libraryService.gcBlob(hash).catch(() => undefined);
   }
 
   logger.warn({ userId: user.id, username: user.username }, '用户账号已删除');

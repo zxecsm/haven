@@ -17,11 +17,20 @@ import {
   requireConversationMember,
 } from './service.js';
 
-const MAX_GROUP_MEMBERS = 200;
 const AVATAR_PATTERN = /^[a-f0-9]{64}$/;
 const EMPTY_AVATAR = '';
 
 const GROUP_AVATAR_LIMIT = () => getConfig().uploads.chatImage;
+
+/** 群成员上限（含群主），支持管理后台动态配置 */
+function maxGroupMembers(): number {
+  return getConfig().limits.chat.groupMembers;
+}
+
+/** 每个用户作为群主可拥有的群数量；0 表示不限制 */
+function maxOwnedGroups(): number {
+  return getConfig().limits.chat.groups;
+}
 
 export interface GroupMemberPublic {
   userId: string;
@@ -197,11 +206,20 @@ export const groupService = {
     const creator = userRepo.findById(userId);
     if (!creator || creator.status !== 'active') throw AppError.notFound('用户不存在');
 
+    const groupLimit = maxOwnedGroups();
+    if (
+      groupLimit > 0 &&
+      chatRepo.countOwnedGroups(userId) >= groupLimit
+    ) {
+      throw AppError.badRequest(`建群数量已达上限（${groupLimit}）`);
+    }
+
     const memberIds = [
       ...new Set((input.memberIds ?? []).filter((id) => id !== userId && id !== '')),
     ];
-    if (memberIds.length + 1 > MAX_GROUP_MEMBERS) {
-      throw AppError.badRequest(`群成员不能超过 ${MAX_GROUP_MEMBERS} 人`);
+    const memberLimit = maxGroupMembers();
+    if (memberIds.length + 1 > memberLimit) {
+      throw AppError.badRequest(`群成员不能超过 ${memberLimit} 人`);
     }
     for (const memberId of memberIds) {
       const user = userRepo.findById(memberId);
@@ -263,7 +281,7 @@ export const groupService = {
     const members = chatRepo
       .listMembers(conversationId)
       .map((row) => toMemberPublic(row, online, userId));
-    return { conversation, members, maxMembers: MAX_GROUP_MEMBERS };
+    return { conversation, members, maxMembers: maxGroupMembers() };
   },
 
   members(userId: string, conversationId: string, keyword = '') {
@@ -280,7 +298,7 @@ export const groupService = {
           member.displayName.toLowerCase().includes(q) ||
           member.nickname.toLowerCase().includes(q),
       );
-    return { members, maxMembers: MAX_GROUP_MEMBERS };
+    return { members, maxMembers: maxGroupMembers() };
   },
 
   update(
@@ -337,8 +355,9 @@ export const groupService = {
     const existing = new Set(chatRepo.listActiveMemberIds(conversationId));
     const toAdd = uniqueIds.filter((id) => !existing.has(id));
     if (toAdd.length === 0) throw AppError.badRequest('这些用户已经在群里了');
-    if (existing.size + toAdd.length > MAX_GROUP_MEMBERS) {
-      throw AppError.badRequest(`群成员不能超过 ${MAX_GROUP_MEMBERS} 人`);
+    const memberLimit = maxGroupMembers();
+    if (existing.size + toAdd.length > memberLimit) {
+      throw AppError.badRequest(`群成员不能超过 ${memberLimit} 人`);
     }
 
     const names: string[] = [];
@@ -553,15 +572,18 @@ export const groupService = {
     rawCursor?: string,
   ) {
     requireGroup(userId, conversationId);
-    return pageGroupCandidates(
-      userId,
-      conversationId,
-      `chat:group-candidates:${conversationId}:${keyword.trim()}`,
-      keyword,
-      page,
-      limit,
-      rawCursor,
-    );
+    return {
+      ...pageGroupCandidates(
+        userId,
+        conversationId,
+        `chat:group-candidates:${conversationId}:${keyword.trim()}`,
+        keyword,
+        page,
+        limit,
+        rawCursor,
+      ),
+      maxMembers: maxGroupMembers(),
+    };
   },
 
   /** 建群时可搜索的用户（不受群成员限制） */
@@ -572,15 +594,18 @@ export const groupService = {
     limit = 20,
     rawCursor?: string,
   ) {
-    return pageGroupCandidates(
-      userId,
-      null,
-      `chat:group-users:${keyword.trim()}`,
-      keyword,
-      page,
-      limit,
-      rawCursor,
-    );
+    return {
+      ...pageGroupCandidates(
+        userId,
+        null,
+        `chat:group-users:${keyword.trim()}`,
+        keyword,
+        page,
+        limit,
+        rawCursor,
+      ),
+      maxMembers: maxGroupMembers(),
+    };
   },
 
   avatarLimit(): number {

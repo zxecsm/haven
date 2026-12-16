@@ -326,6 +326,7 @@ const DEFAULT_LIMITS: LimitsConfig = {
     quickCommandsTotal: 2_000,
   },
   friends: { max: 5_000 },
+  chat: { groupMembers: 200, groups: 0 },
   search: { engines: 20, history: 100 },
   files: {
     favorites: 200,
@@ -2150,8 +2151,22 @@ function showAvatar(url: string | null | undefined): boolean {
                 /></label>
               </div>
 
-              <h5 class="config-group">社交与其它</h5>
+              <h5 class="config-group">聊天与社交</h5>
               <div class="config-grid">
+                <label class="field"
+                  ><span>群成员上限（含群主）</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.chat.groupMembers"
+                    :min="1"
+                    :max="10000"
+                /></label>
+                <label class="field"
+                  ><span>单用户建群数量（0 为不限）</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.chat.groups"
+                    :min="0"
+                    :max="100000"
+                /></label>
                 <label class="field"
                   ><span>好友数量</span
                   ><NInputNumber

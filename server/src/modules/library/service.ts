@@ -180,6 +180,17 @@ export function blobInUse(hash: string): boolean {
   return Boolean(row);
 }
 
+/** 删除按内容 hash 缓存的缩略图，避免 blob 回收后缩略图目录留下幽灵文件 */
+async function removeBlobThumbnails(hash: string): Promise<void> {
+  const targets = [
+    join(appPath('thumbnails', 'chat'), `${hash}-320.webp`),
+    join(appPath('thumbnails', 'image-host'), `${hash}-320.webp`),
+    join(appPath('thumbnails', 'music'), `${hash}-320.webp`),
+    join(appPath('thumbnails', 'wallpapers'), `${hash}-v3.webp`),
+  ];
+  await Promise.all(targets.map((target) => rm(target, { force: true }).catch(() => undefined)));
+}
+
 async function gcBlob(hash: string): Promise<void> {
   if (blobInUse(hash)) return;
   // 还有 library_ref 指向它时不能删，否则会撞上外键 RESTRICT
@@ -187,6 +198,7 @@ async function gcBlob(hash: string): Promise<void> {
 
   await rm(blobPath(hash), { force: true }).catch(() => undefined);
   libraryBlobRepo.remove(hash);
+  await removeBlobThumbnails(hash);
 }
 
 async function setRef(

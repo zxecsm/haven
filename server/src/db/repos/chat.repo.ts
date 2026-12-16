@@ -37,6 +37,7 @@ export interface ChatMessageRow {
   content: string;
   meta: string;
   duration: number;
+  reply_to_id: string | null;
   created_at: number;
   read_at: number | null;
 }
@@ -105,6 +106,7 @@ export interface ChatConversationListRow {
   m_content: string | null;
   m_meta: string | null;
   m_duration: number | null;
+  m_reply_to_id: string | null;
   m_created_at: number | null;
   m_from_name: string | null;
   m_from_username: string | null;
@@ -167,6 +169,7 @@ const THREAD_SELECT = `
     COALESCE(f.remark, '') AS remark,
     m.id AS m_id, m.from_id AS m_from_id, m.type AS m_type,
     m.content AS m_content, m.meta AS m_meta, m.duration AS m_duration,
+    m.reply_to_id AS m_reply_to_id,
     m.created_at AS m_created_at,
     su.display_name AS m_from_name, su.username AS m_from_username,
     COALESCE(sm.nickname, '') AS m_from_nickname,
@@ -296,6 +299,15 @@ export const chatRepo = {
 
   deleteConversation(id: string): number {
     return stmt<[string]>('DELETE FROM chat_conversation WHERE id = ?').run(id).changes;
+  },
+
+  /** 用户作为群主拥有的群聊数量 */
+  countOwnedGroups(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        "SELECT COUNT(*) AS total FROM chat_conversation WHERE type = 'group' AND owner_id = ?",
+      ).get(userId)?.total ?? 0
+    );
   },
 
   /* ---------------------------- 成员 ---------------------------- */
@@ -438,12 +450,13 @@ export const chatRepo = {
     content: string;
     meta: string;
     duration: number;
+    replyToId?: string | null;
     now: number;
   }): ChatMessageRow {
     const row = stmt<Record<string, unknown>, ChatMessageRow>(
       `INSERT INTO chat_message
-         (id, conversation_id, from_id, type, content, meta, duration, created_at)
-       VALUES (@id, @conversationId, @fromId, @type, @content, @meta, @duration, @now)
+         (id, conversation_id, from_id, type, content, meta, duration, reply_to_id, created_at)
+       VALUES (@id, @conversationId, @fromId, @type, @content, @meta, @duration, @replyToId, @now)
        RETURNING *`,
     ).get({
       id: input.id,
@@ -453,14 +466,81 @@ export const chatRepo = {
       content: input.content,
       meta: input.meta,
       duration: input.duration,
+      replyToId: input.replyToId ?? null,
       now: input.now,
     });
     if (!row) throw new Error('发送消息失败');
     return row;
   },
 
+  findMessagesByIds(ids: string[]): ChatMessageRow[] {
+    const unique = [...new Set(ids)].filter(Boolean);
+    if (unique.length === 0) return [];
+    const placeholders = unique.map(() => '?').join(', ');
+    return stmt<string[], ChatMessageRow>(
+      `SELECT * FROM chat_message WHERE id IN (${placeholders})`,
+    ).all(...unique);
+  },
+
+  /** 引用了指定消息的回复消息（撤回后需要把引用状态同步给在线客户端） */
+  findRepliesTo(messageIds: string[]): ChatMessageRow[] {
+    const unique = [...new Set(messageIds)].filter(Boolean);
+    if (unique.length === 0) return [];
+    const placeholders = unique.map(() => '?').join(', ');
+    return stmt<string[], ChatMessageRow>(
+      `SELECT * FROM chat_message
+       WHERE reply_to_id IN (${placeholders})
+       ORDER BY created_at ASC, id ASC`,
+    ).all(...unique);
+  },
+
   deleteMessage(id: string): number {
     return stmt<[string]>('DELETE FROM chat_message WHERE id = ?').run(id).changes;
+  },
+
+  /** 删除一批消息；回复引用由外键 ON DELETE SET NULL 兜底 */
+  deleteMessagesByIds(ids: string[]): number {
+    const unique = [...new Set(ids)].filter(Boolean);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    return stmt<string[]>(`DELETE FROM chat_message WHERE id IN (${placeholders})`).run(...unique)
+      .changes;
+  },
+
+  /**
+   * 找出对会话内所有当前有效成员都不可见的消息：
+   * 每个有效成员都有清空水位，且消息早于（或等于）该水位；没有有效成员的会话全部可回收。
+   */
+  listFullyClearedMessages(conversationId: string, limit: number): ChatMessageRow[] {
+    return stmt<[string, number], ChatMessageRow>(
+      `SELECT m.* FROM chat_message m
+       WHERE m.conversation_id = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM chat_member cm
+           WHERE cm.conversation_id = m.conversation_id
+             AND cm.left_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM chat_thread t
+               WHERE t.user_id = cm.user_id
+                 AND t.conversation_id = m.conversation_id
+                 AND t.cleared_at IS NOT NULL
+                 AND (
+                   m.created_at < t.cleared_at
+                   OR (m.created_at = t.cleared_at AND m.id <= COALESCE(t.cleared_id, ''))
+                 )
+             )
+         )
+       ORDER BY m.created_at ASC, m.id ASC
+       LIMIT ?`,
+    ).all(conversationId, limit);
+  },
+
+  listConversationIdsWithMessages(): string[] {
+    return stmt<[], { conversation_id: string }>(
+      'SELECT DISTINCT conversation_id FROM chat_message',
+    )
+      .all()
+      .map((row) => row.conversation_id);
   },
 
   /** 撤回：保留原消息行（id / 时间 / 位置不变），原地改成系统提示 */
@@ -599,6 +679,15 @@ export const chatRepo = {
     );
   },
 
+  /** 还有没有群头像引用这个附件 */
+  countByAvatar(content: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        "SELECT COUNT(*) AS total FROM chat_conversation WHERE avatar <> '' AND avatar = ?",
+      ).get(content)?.total ?? 0
+    );
+  },
+
   fileContentsInConversation(conversationId: string): string[] {
     return stmt<[string], { content: string }>(
       `SELECT DISTINCT content FROM chat_message
@@ -699,13 +788,7 @@ export const chatRepo = {
       `UPDATE chat_thread
        SET unread = 0, last_read_at = ?, last_read_id = ?, updated_at = ?
        WHERE user_id = ? AND conversation_id = ?`,
-    ).run(
-      visible?.created_at ?? now,
-      visible?.id ?? '',
-      now,
-      userId,
-      conversationId,
-    );
+    ).run(visible?.created_at ?? now, visible?.id ?? '', now, userId, conversationId);
   },
 
   markAllThreadsRead(userId: string, now: number): number {
@@ -898,19 +981,7 @@ export const chatRepo = {
   ): ChatConversationListRow[] {
     const pattern = `%${escapeLike(query.keyword)}%`;
     return stmt<
-      [
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        number,
-        number,
-        string,
-        number,
-      ],
+      [string, string, string, string, string, string, string, number, number, string, number],
       ChatConversationListRow
     >(
       `${THREAD_SELECT}${THREAD_FILTER}

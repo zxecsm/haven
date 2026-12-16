@@ -55,62 +55,65 @@ import { pinyinSortKey } from '../src/utils/sortKey.js';
 import { ulid } from '../src/utils/id.js';
 
 /**
- * 生成一套覆盖项目主要功能的演示 / 测试数据。
+ * 生成一套覆盖项目主要功能的测试数据。
  *
- * 数据统一带 `虚拟列表演示` / `demo_` / `virtual-list-demo` 前缀，默认只执行一次；
- * 重复执行需要 `--force`，会先清理上一次生成的演示数据再重新生成。
+ * 数据统一带 `测试数据` / `demo_` / `test-data` 前缀，默认只执行一次；
+ * 重复执行需要 `--force`，会先清理上一次生成的测试数据再重新生成。
  * 用法：npm run seed:demo [-- --force]
  */
 
-const FRIEND_COUNT = 260;
-const STRANGER_COUNT = 180;
+const FRIEND_COUNT = 32;
+const STRANGER_COUNT = 32;
 const DEMO_ADMIN_COUNT = 4;
-const MAIN_MESSAGE_COUNT = 820;
-const FRIEND_MESSAGE_CONVERSATIONS = 70;
-const GROUP_COUNT = 16;
-const GROUP_MESSAGE_COUNT = 26;
-const NOTIFICATION_COUNT = 320;
-const NOTEBOOK_ROOT_COUNT = 8;
-const NOTE_COUNT = 360;
-const NOTE_TRASH_COUNT = 36;
-const NOTE_ARCHIVED_COUNT = 18;
-const NESTED_NOTE_PARENT_COUNT = 24;
-const BOOKMARK_GROUP_COUNT = 10;
-const BOOKMARK_COUNT = 360;
-const BOOKMARK_TRASH_COUNT = 45;
-const FILE_COUNT = 420;
-const FILE_SUBDIR_COUNT = 18;
-const FILE_SUBDIR_FILES = 8;
-const FILE_TRASH_COUNT = 24;
-const IMAGE_COUNT = 200;
-const IMAGE_TRASH_COUNT = 24;
-const WALLPAPER_COUNT = 120;
-const WALLPAPER_TRASH_COUNT = 18;
-const TRACK_COUNT = 200;
-const TRACK_TRASH_COUNT = 24;
-const PUBLIC_TRACK_COUNT = 48;
-const TRACK_COVER_COUNT = 60;
-const TRACK_VIDEO_COUNT = 24;
-const OWN_PLAYLIST_COUNT = 30;
-const PUBLIC_PLAYLIST_COUNT = 60;
-const REMINDER_COUNT = 120;
-const SHARE_COUNT = 140;
-const SESSION_COUNT = 80;
-const LOG_COUNT = 1400;
-const SSH_GROUP_COUNT = 10;
-const SSH_HOST_COUNT = 36;
-const SSH_QUICK_GROUP_COUNT = 6;
-const SSH_QUICK_COMMAND_PER_GROUP = 5;
-const SSH_HISTORY_COUNT = 60;
-const TASK_COUNT = 70;
+const MAIN_MESSAGE_COUNT = 140;
+const FRIEND_MESSAGE_CONVERSATIONS = 24;
+const GROUP_COUNT = 6;
+const GROUP_MESSAGE_COUNT = 18;
+const NOTIFICATION_COUNT = 40;
+const NOTEBOOK_ROOT_COUNT = 6;
+const NOTE_COUNT = 90;
+const NOTE_TRASH_COUNT = 10;
+const NOTE_ARCHIVED_COUNT = 8;
+const NESTED_NOTE_PARENT_COUNT = 12;
+const BOOKMARK_GROUP_COUNT = 6;
+const BOOKMARK_COUNT = 80;
+const BOOKMARK_TRASH_COUNT = 12;
+const FILE_COUNT = 90;
+const FILE_SUBDIR_COUNT = 6;
+const FILE_SUBDIR_FILES = 4;
+const FILE_TRASH_COUNT = 8;
+const IMAGE_COUNT = 40;
+const IMAGE_TRASH_COUNT = 6;
+const WALLPAPER_COUNT = 30;
+const WALLPAPER_TRASH_COUNT = 4;
+const TRACK_COUNT = 40;
+const TRACK_TRASH_COUNT = 6;
+const PUBLIC_TRACK_COUNT = 15;
+const TRACK_COVER_COUNT = 16;
+const TRACK_VIDEO_COUNT = 8;
+const OWN_PLAYLIST_COUNT = 8;
+const PUBLIC_PLAYLIST_COUNT = 12;
+const REMINDER_COUNT = 40;
+const SHARE_COUNT = 36;
+const SESSION_COUNT = 12;
+const LOG_COUNT = 160;
+const SSH_GROUP_COUNT = 8;
+const SSH_HOST_COUNT = 12;
+const SSH_QUICK_GROUP_COUNT = 3;
+const SSH_QUICK_COMMAND_PER_GROUP = 4;
+const SSH_HISTORY_COUNT = 20;
+const TASK_COUNT = 18;
 const SEARCH_ENGINE_COUNT = 6;
-const SEARCH_HISTORY_COUNT = 80;
+const SEARCH_HISTORY_COUNT = 24;
 
 const DEMO_PASSWORD = 'demo-pass-1234';
 const DEMO_SHARE_PASSWORD = 'share-pass-1234';
-const DEMO_FILE_DIR = 'virtual-list-demo';
-const DEMO_TAG = '虚拟列表演示';
+const DEMO_FILE_DIR = 'test-data';
+const DEMO_TAG = '测试数据';
 const DEMO_TAG_PREFIX = `${DEMO_TAG}%`;
+/** 兼容早期版本生成的数据，--force 时一并清理 */
+const LEGACY_DEMO_FILE_DIR = 'virtual-list-demo';
+const LEGACY_DEMO_TAG_PREFIX = '虚拟列表演示%';
 const DAY = 24 * 60 * 60 * 1000;
 
 type UserRow = NonNullable<ReturnType<typeof userRepo.findById>>;
@@ -132,9 +135,9 @@ function formatCount(label: string, count: number | string): void {
 }
 
 function pick<T>(items: T[], index: number): T {
-  if (items.length === 0) throw new Error('演示数据列表为空');
+  if (items.length === 0) throw new Error('测试数据列表为空');
   const value = items[index % items.length];
-  if (value === undefined) throw new Error('演示数据列表为空');
+  if (value === undefined) throw new Error('测试数据列表为空');
   return value;
 }
 
@@ -215,10 +218,10 @@ function makeMp4Stub(index: number): Buffer {
 
 function messageContent(index: number): string {
   if (index % 37 === 0) {
-    return `这是一条用于测试虚拟列表不定高的长消息（#${index}）。${'今天也要好好写代码，记录一下虚拟列表滚动位置。'.repeat(5)}`;
+    return `这是一条较长的测试消息（#${index}）。${'今天也要好好写代码，记得整理一下笔记和待办。'.repeat(5)}`;
   }
   if (index % 11 === 0) {
-    return `第 ${index} 条 ${DEMO_TAG}消息：今天也要好好写代码，记录一下虚拟列表滚动位置。`;
+    return `第 ${index} 条 ${DEMO_TAG}消息：今天也要好好写代码，记得整理一下笔记和待办。`;
   }
   if (index % 23 === 0) {
     return `第 ${index} 条消息包含关键词 keyword-${index}，用于聊天记录搜索测试。`;
@@ -232,7 +235,7 @@ function groupMessageContent(index: number, senderName: string): string {
   return `${DEMO_TAG}群消息 #${index}`;
 }
 
-/** 清理上一次由本脚本生成的演示数据，只删除带演示命名空间的内容 */
+/** 清理上一次由本脚本生成的测试数据，只删除带测试命名空间的内容 */
 async function cleanupPreviousDemoData(adminId: string): Promise<void> {
   const refRemovals: Array<[string, string]> = [];
 
@@ -254,7 +257,10 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
     .all() as Array<{ id: string; type: string; name: string; direct_key: string; avatar: string }>;
   const conversationIds = new Set<string>();
   for (const conversation of conversations) {
-    if (conversation.type === 'group' && conversation.name.startsWith(DEMO_TAG)) {
+    if (
+      conversation.type === 'group' &&
+      (conversation.name.startsWith(DEMO_TAG) || conversation.name.startsWith('虚拟列表演示'))
+    ) {
       conversationIds.add(conversation.id);
     }
     if (conversation.direct_key) {
@@ -287,7 +293,7 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
     await libraryService.removeRef('chat', key).catch(() => undefined);
   }
 
-  /* 演示用户（级联清理好友、会话成员、通知、会话等） */
+  /* 测试用户（级联清理好友、会话成员、通知、会话等） */
   const demoOwnerBlobs = db
     .prepare(
       `SELECT DISTINCT r.blob_hash
@@ -310,55 +316,63 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
 
   /* 笔记 / 分类 / 标签 */
   const noteRows = db
-    .prepare('SELECT id FROM note WHERE user_id = ? AND title LIKE ?')
-    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM note WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
+    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteNote = db.prepare('DELETE FROM note WHERE id = ?');
   for (const row of noteRows) deleteNote.run(row.id);
-  db.prepare('DELETE FROM notebook WHERE user_id = ? AND name LIKE ?').run(
-    adminId,
-    DEMO_TAG_PREFIX,
-  );
+  db.prepare(
+    'DELETE FROM notebook WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)',
+  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX);
   db.prepare('DELETE FROM tag WHERE user_id = ? AND id NOT IN (SELECT tag_id FROM note_tag)').run(
     adminId,
   );
 
   /* 书签 / 分组 */
   const bookmarkRows = db
-    .prepare('SELECT id FROM bookmark WHERE user_id = ? AND title LIKE ?')
-    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM bookmark WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
+    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteBookmark = db.prepare('DELETE FROM bookmark WHERE id = ?');
   for (const row of bookmarkRows) {
     deleteBookmark.run(row.id);
     refRemovals.push(['bookmark_icon', row.id]);
   }
-  db.prepare('DELETE FROM bmk_group WHERE user_id = ? AND name LIKE ?').run(
+  db.prepare('DELETE FROM bmk_group WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)').run(
     adminId,
     DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
   );
 
-  /* 文件管理器：演示目录、收藏、历史、草稿、版本和回收站 */
+  /* 文件管理器：测试目录、收藏、历史、草稿、版本和回收站 */
   const trashRows = db
-    .prepare('SELECT id, trash_path FROM file_trash WHERE user_id = ? AND original_path LIKE ?')
-    .all(adminId, `/${DEMO_FILE_DIR}%`) as Array<{ id: string; trash_path: string }>;
+    .prepare(
+      `SELECT id, trash_path FROM file_trash
+       WHERE user_id = ? AND (original_path LIKE ? OR original_path LIKE ?)`,
+    )
+    .all(adminId, `/${DEMO_FILE_DIR}%`, `/${LEGACY_DEMO_FILE_DIR}%`) as Array<{
+    id: string;
+    trash_path: string;
+  }>;
   const trashDir = trashRoot(adminId);
   for (const row of trashRows) {
     rmSync(join(trashDir, row.trash_path), { recursive: true, force: true });
     db.prepare('DELETE FROM file_trash WHERE id = ?').run(row.id);
   }
-  const exactPath = `/${DEMO_FILE_DIR}`;
-  const childPath = `/${DEMO_FILE_DIR}/%`;
-  for (const table of ['file_favorite', 'file_history', 'file_draft', 'file_revision']) {
-    const column = table === 'file_history' ? 'path' : 'path';
-    db.prepare(
-      `DELETE FROM ${table} WHERE user_id = ? AND (${column} = ? OR ${column} LIKE ?)`,
-    ).run(adminId, exactPath, childPath);
+  const userRoot = await ensureUserRoot(adminId);
+  for (const dir of [DEMO_FILE_DIR, LEGACY_DEMO_FILE_DIR]) {
+    const exactPath = `/${dir}`;
+    const childPath = `/${dir}/%`;
+    for (const table of ['file_favorite', 'file_history', 'file_draft', 'file_revision']) {
+      db.prepare(
+        `DELETE FROM ${table} WHERE user_id = ? AND (path = ? OR path LIKE ?)`,
+      ).run(adminId, exactPath, childPath);
+    }
+    rmSync(join(userRoot, dir), { recursive: true, force: true });
   }
-  rmSync(join(await ensureUserRoot(adminId), DEMO_FILE_DIR), { recursive: true, force: true });
 
   /* 图床 */
   const imageRows = db
-    .prepare('SELECT id FROM image_host WHERE user_id = ? AND title LIKE ?')
-    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM image_host WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
+    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteImage = db.prepare('DELETE FROM image_host WHERE id = ?');
   for (const row of imageRows) {
     deleteImage.run(row.id);
@@ -367,8 +381,8 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
 
   /* 壁纸 */
   const wallpaperRows = db
-    .prepare('SELECT id FROM wallpaper WHERE user_id = ? AND title LIKE ?')
-    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM wallpaper WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
+    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const wallpaperIds = new Set(wallpaperRows.map((row) => row.id));
   const owner = userRepo.findById(adminId);
   if (owner?.desktop_wallpaper_id && wallpaperIds.has(owner.desktop_wallpaper_id)) {
@@ -385,57 +399,76 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
 
   /* 音乐 */
   const trackRows = db
-    .prepare('SELECT id FROM music_track WHERE user_id = ? AND title LIKE ?')
-    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM music_track WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
+    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteTrack = db.prepare('DELETE FROM music_track WHERE id = ?');
   for (const row of trackRows) {
     deleteTrack.run(row.id);
     refRemovals.push(['music', row.id], ['music_cover', row.id], ['music_video', row.id]);
   }
-  db.prepare('DELETE FROM music_playlist WHERE user_id = ? AND name LIKE ?').run(
+  db.prepare('DELETE FROM music_playlist WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)').run(
     adminId,
     DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
   );
 
   /* 待办 / 通知 / 分享 */
-  db.prepare('DELETE FROM reminder WHERE user_id = ? AND title LIKE ?').run(
+  db.prepare('DELETE FROM reminder WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
     adminId,
     DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
   );
   db.prepare(
     `DELETE FROM notification
      WHERE user_id = ?
-       AND (title LIKE ? OR title LIKE '演示通知 %' OR payload LIKE ?)`,
-  ).run(adminId, DEMO_TAG_PREFIX, '%"demo":true%');
-  db.prepare('DELETE FROM share WHERE user_id = ? AND title LIKE ?').run(adminId, DEMO_TAG_PREFIX);
+       AND (title LIKE ? OR title LIKE ? OR payload LIKE ?)`,
+  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX, '%"demo":true%');
+  db.prepare('DELETE FROM share WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+    adminId,
+    DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
+  );
 
   /* 终端 */
-  db.prepare('DELETE FROM ssh_host WHERE user_id = ? AND title LIKE ?').run(adminId, DEMO_TAG_PREFIX);
-  db.prepare('DELETE FROM ssh_group WHERE user_id = ? AND name LIKE ?').run(adminId, DEMO_TAG_PREFIX);
-  db.prepare('DELETE FROM ssh_quick_group WHERE user_id = ? AND title LIKE ?').run(
+  db.prepare('DELETE FROM ssh_host WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
     adminId,
     DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
   );
-  db.prepare('DELETE FROM ssh_quick_command WHERE user_id = ? AND title LIKE ?').run(
+  db.prepare('DELETE FROM ssh_group WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)').run(
     adminId,
     DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
   );
+  db.prepare('DELETE FROM ssh_quick_group WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+    adminId,
+    DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
+  );
+  db.prepare(
+    'DELETE FROM ssh_quick_command WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)',
+  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX);
 
   /* 任务 */
-  db.prepare('DELETE FROM task WHERE user_id = ? AND title LIKE ?').run(adminId, DEMO_TAG_PREFIX);
+  db.prepare('DELETE FROM task WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+    adminId,
+    DEMO_TAG_PREFIX,
+    LEGACY_DEMO_TAG_PREFIX,
+  );
 
   /* 搜索 */
   const engineRows = db
-    .prepare('SELECT id FROM search_engine WHERE user_id = ? AND name LIKE ?')
-    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM search_engine WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)')
+    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteEngine = db.prepare('DELETE FROM search_engine WHERE id = ?');
   for (const row of engineRows) {
     deleteEngine.run(row.id);
     refRemovals.push(['search_engine_icon', row.id]);
   }
   db.prepare(
-    'DELETE FROM search_history WHERE user_id = ? AND (query LIKE ? OR query LIKE ?)',
-  ).run(adminId, DEMO_TAG_PREFIX, 'https://example.com/demo/%');
+    `DELETE FROM search_history
+     WHERE user_id = ? AND (query LIKE ? OR query LIKE ? OR query LIKE ?)`,
+  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX, 'https://example.com/demo/%');
   db.prepare('DELETE FROM search_preference WHERE user_id = ?').run(adminId);
 
   /* 会话 */
@@ -448,7 +481,7 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
     await libraryService.removeRef(type, id).catch(() => undefined);
   }
 
-  console.log('已清理上一次生成的演示数据');
+  console.log('已清理上一次生成的测试数据');
 }
 
 function cleanForwardUrl(): string {
@@ -461,7 +494,7 @@ async function main(): Promise<void> {
   const force = process.argv.includes('--force');
   const marker = appPath('demo-seed.json');
   if (existsSync(marker) && !force) {
-    console.log(`演示数据已存在：${marker}`);
+    console.log(`测试数据已存在：${marker}`);
     console.log('如需重新生成，使用：npm run seed:demo -- --force');
     closeDatabase();
     return;
@@ -476,7 +509,7 @@ async function main(): Promise<void> {
   const adminId = admin.id;
   const now = Date.now();
   if (existsSync(marker) && force) {
-    console.log('开始清理旧的演示数据…\n');
+    console.log('开始清理旧的测试数据…\n');
     await cleanupPreviousDemoData(adminId);
   }
 
@@ -484,7 +517,7 @@ async function main(): Promise<void> {
   const sharePasswordHash = await hashPassword(DEMO_SHARE_PASSWORD);
   console.log(`数据目录：${env.dataDir}`);
   console.log(`管理账号：${admin.username} (${admin.display_name})`);
-  console.log('开始生成演示数据…\n');
+  console.log('开始生成测试数据…\n');
 
   /* 0. 管理员资料 / 头像 / 通知设置 */
   await avatarService.save(
@@ -672,7 +705,7 @@ async function main(): Promise<void> {
             : type === 'image'
               ? chatImageStored.hash
               : `${DEMO_TAG}文件传输助手消息 #${index}`,
-        meta: type === 'file' ? '演示附件.txt' : type === 'image' ? '演示图片.png' : '',
+        meta: type === 'file' ? '测试附件.txt' : type === 'image' ? '测试图片.png' : '',
         duration: 0,
         now: at,
       });
@@ -712,7 +745,7 @@ async function main(): Promise<void> {
         if (useAttachment) {
           type = index % 82 === 0 ? 'image' : 'file';
           content = type === 'image' ? chatImageStored.hash : chatFileStored.hash;
-          meta = type === 'image' ? '演示图片.png' : '演示附件.txt';
+          meta = type === 'image' ? '测试图片.png' : '测试附件.txt';
         } else if (useVoice) {
           type = 'voice';
           content = chatVoiceStored.hash;
@@ -803,7 +836,7 @@ async function main(): Promise<void> {
     const ownerIsFriend = index % 4 === 0;
     const owner = ownerIsFriend ? pick(friends, index * 3) : admin;
     const ownerId = owner.id;
-    const memberCount = 6 + ((index * 7) % 34);
+    const memberCount = 5 + ((index * 5) % 12);
     const memberIds: string[] = [];
     if (ownerIsFriend) memberIds.push(adminId);
     for (let offset = 0; offset < memberCount; offset += 1) {
@@ -933,8 +966,8 @@ async function main(): Promise<void> {
       const title = `${DEMO_TAG}通知 ${pad(index)} ${kind}`;
       const body =
         index % 9 === 0
-          ? `${DEMO_TAG}第 ${index} 条长通知：${'用于测试通知面板虚拟列表与换行展示。'.repeat(4)}`
-          : `${DEMO_TAG}第 ${index} 条通知，类型 ${kind}，用于测试筛选和滚动加载。`;
+          ? `${DEMO_TAG}第 ${index} 条长通知：${'用于测试通知面板的换行与详情展示。'.repeat(4)}`
+          : `${DEMO_TAG}第 ${index} 条通知，类型 ${kind}，用于测试筛选和列表展示。`;
       const row = notificationRepo.insert({
         id: ulid(),
         userId: adminId,
@@ -1037,7 +1070,7 @@ async function main(): Promise<void> {
       ...(index % 4 === 0 ? [`标签-${index % 7}`] : []),
     ];
     const contentVariants = [
-      `# ${DEMO_TAG}笔记 ${index}\n\n${'这是一段用于测试搜索和滚动加载的正文。'.repeat(3 + (index % 5))}`,
+      `# ${DEMO_TAG}笔记 ${index}\n\n${'这是一段用于测试搜索和正文展示的内容。'.repeat(3 + (index % 5))}`,
       `# ${DEMO_TAG}笔记 ${index}\n\n## 小节\n\n- 第一项\n- 第二项\n\n\`\`\`ts\nconst demo = ${index};\nconsole.log(demo);\n\`\`\``,
       `# ${DEMO_TAG}笔记 ${index}\n\n> 引用内容\n\n支持 **粗体**、*斜体*、[链接](https://example.com/demo/${index}) 和表格。\n\n| 列 | 值 |\n| --- | --- |\n| 序号 | ${index} |`,
     ];
@@ -1175,7 +1208,7 @@ async function main(): Promise<void> {
       title: `${DEMO_TAG}书签 ${pad(index)}`,
       url: `https://example.com/demo/${index}`,
       groupId: group?.id ?? null,
-      description: `${DEMO_TAG}书签描述 ${index}：用于测试书签虚拟列表、搜索、分组和分享。`,
+      description: `${DEMO_TAG}书签描述 ${index}：用于测试书签搜索、分组和分享。`,
       tags: [DEMO_TAG, `标签${index % 9}`, ...(index % 5 === 0 ? ['置顶测试'] : [])],
       icon,
     });
@@ -1218,16 +1251,16 @@ async function main(): Promise<void> {
     let content: string | Buffer = '';
     if (index % 12 === 10) {
       const sample = pick(binarySamples, index);
-      name = `演示媒体-${pad(index)}.${sample.ext}`;
+      name = `测试媒体-${pad(index)}.${sample.ext}`;
       content = sample.buffer;
     } else if (index % 12 === 11) {
-      name = `演示图片-${pad(index)}.svg`;
+      name = `测试图片-${pad(index)}.svg`;
       content = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="100%" height="100%" fill="hsl(${index % 360},60%,55%)"/><text x="50%" y="50%" text-anchor="middle" dominant-baseline="central" font-size="28" fill="#fff">${index}</text></svg>`;
     } else {
       const kind = index % 10;
       const extMap = ['txt', 'md', 'json', 'js', 'ts', 'html', 'css', 'csv', 'log', 'yml'];
       const ext = extMap[kind] ?? 'txt';
-      name = `演示文件-${pad(index)}.${ext}`;
+      name = `测试文件-${pad(index)}.${ext}`;
       if (ext === 'md') {
         content = `# ${DEMO_TAG} Markdown ${index}\n\n- 列表项 A\n- 列表项 B\n\n\`\`\`js\nconsole.log(${index});\n\`\`\`\n`;
       } else if (ext === 'json') {
@@ -1589,7 +1622,7 @@ async function main(): Promise<void> {
       repeat: 'all',
       shuffle: true,
       deviceId: 'demo-seed-device',
-      deviceName: '演示播放器',
+      deviceName: '测试播放器',
       now,
     });
   }
@@ -1665,7 +1698,7 @@ async function main(): Promise<void> {
       }
       case 'playlist': {
         // 分享只能指向分享者自己的歌单，因此使用管理员的歌单
-        const shareableOwnIds = ownPlaylistIds.slice(0, 10);
+        const shareableOwnIds = ownPlaylistIds.slice(0, Math.max(1, ownPlaylistIds.length - 4));
         targetId = pick(shareableOwnIds, index);
         title = `${DEMO_TAG}歌单分享 ${pad(index)}`;
         break;
@@ -1932,7 +1965,7 @@ async function main(): Promise<void> {
       bytesTotal,
       itemsDone: Math.floor((index % 10) * progress),
       itemsTotal: index % 10,
-      error: status === 'error' ? `演示错误：第 ${index} 个文件处理失败` : '',
+      error: status === 'error' ? `测试错误：第 ${index} 个文件处理失败` : '',
       result: status === 'done' ? JSON.stringify({ demo: true, index, copied: filesTotal }) : null,
       createdAt,
       startedAt: status === 'queued' ? null : createdAt + 1000,
@@ -2032,8 +2065,8 @@ async function main(): Promise<void> {
           ? {
               err: {
                 type: 'Error',
-                message: `演示错误 #${index}`,
-                stack: `Error: 演示错误 #${index}\n    at demo-seed.ts:${index}`,
+                message: `测试错误 #${index}`,
+                stack: `Error: 测试错误 #${index}\n    at demo-seed.ts:${index}`,
               },
             }
           : {}),
@@ -2101,12 +2134,12 @@ async function main(): Promise<void> {
   };
   writeFileSync(marker, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
 
-  console.log(`\n完成。演示数据目录：${env.dataDir}`);
-  console.log(`演示账号密码：${DEMO_PASSWORD}（demo_friend_001、demo_stranger_001 等）`);
+  console.log(`\n完成。测试数据目录：${env.dataDir}`);
+  console.log(`测试账号密码：${DEMO_PASSWORD}（demo_friend_001、demo_stranger_001 等）`);
   console.log(`分享密码：${DEMO_SHARE_PASSWORD}（部分带密码的分享）`);
   console.log(`Subsonic 账号：${admin.username} / ${DEMO_PASSWORD}`);
   console.log(`文件列表测试目录：/${DEMO_FILE_DIR}`);
-  console.log(`原始标记字段已写入：${marker}`);
+  console.log(`种子标记已写入：${marker}`);
   closeDatabase();
 }
 

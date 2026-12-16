@@ -23,9 +23,30 @@ import {
 
 export type FriendRelation = 'friend' | 'pending_out' | 'pending_in' | 'none';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 待处理好友申请超过该天数后静默过期，允许重新发起申请 */
+export const FRIEND_REQUEST_TTL_DAYS = 30;
+/** 已处理（同意 / 拒绝 / 取消）的好友申请记录保留天数 */
+export const FRIEND_REQUEST_RETENTION_DAYS = 90;
+export const FRIEND_REQUEST_TTL_MS = FRIEND_REQUEST_TTL_DAYS * DAY_MS;
+const FRIEND_REQUEST_RETENTION_MS = FRIEND_REQUEST_RETENTION_DAYS * DAY_MS;
+
 /** 好友数量上限 */
 function maxFriends(): number {
   return getConfig().limits.friends.max;
+}
+
+/** 早于该时间创建的待处理申请视为已过期 */
+function pendingCutoff(now = nowMs()): number {
+  return now - FRIEND_REQUEST_TTL_MS;
+}
+
+/** 定时清理：过期未处理的申请静默取消，并删除保留期满的已处理申请记录 */
+export function cleanupFriendRequests(now = nowMs()): { expired: number; removed: number } {
+  const expired = friendRepo.expirePendingBefore(pendingCutoff(now), now);
+  const removed = friendRepo.deleteFinishedBefore(now - FRIEND_REQUEST_RETENTION_MS);
+  return { expired, removed };
 }
 
 export interface FriendUser {
@@ -43,8 +64,7 @@ export interface FriendRequestPublic {
 }
 
 function toFriendUser(row: UserRow, online: Set<string>, viewerId?: string): FriendUser {
-  const remark =
-    viewerId && viewerId !== row.id ? friendRepo.getRemark(viewerId, row.id) : '';
+  const remark = viewerId && viewerId !== row.id ? friendRepo.getRemark(viewerId, row.id) : '';
   const groupNickname =
     viewerId && viewerId !== row.id ? chatRepo.sharedGroupNickname(viewerId, row.id) : '';
   const displayName =
@@ -100,7 +120,7 @@ export const friendService = {
       if (friendRepo.isFriend(userId, targetId)) {
         relation = 'friend';
       } else {
-        const pending = friendRepo.findPendingBetween(userId, targetId);
+        const pending = friendRepo.findPendingBetween(userId, targetId, pendingCutoff());
         if (pending) {
           relation = pending.from_id === userId ? 'pending_out' : 'pending_in';
           requestId = pending.id;
@@ -129,7 +149,7 @@ export const friendService = {
     const mapRows = (rows: UserRow[]) => {
       const ids = rows.map((user) => user.id);
       const pendingMap = new Map<string, FriendRequestRow>();
-      for (const request of friendRepo.pendingAmong(userId, ids)) {
+      for (const request of friendRepo.pendingAmong(userId, ids, pendingCutoff())) {
         const peerId = request.from_id === userId ? request.to_id : request.from_id;
         if (!pendingMap.has(peerId)) pendingMap.set(peerId, request);
       }
@@ -195,24 +215,21 @@ export const friendService = {
     outgoing: FriendRequestPublic[];
   } {
     const online = new Set(onlineUserIds());
+    const cutoff = pendingCutoff();
 
     const incoming = friendRepo
-      .listIncoming(userId)
+      .listIncoming(userId, cutoff)
       .map((request) => {
         const user = userRepo.findById(request.from_id);
-        return user && user.status === 'active'
-          ? toRequest(request, user, online, userId)
-          : null;
+        return user && user.status === 'active' ? toRequest(request, user, online, userId) : null;
       })
       .filter((item): item is FriendRequestPublic => item !== null);
 
     const outgoing = friendRepo
-      .listOutgoing(userId)
+      .listOutgoing(userId, cutoff)
       .map((request) => {
         const user = userRepo.findById(request.to_id);
-        return user && user.status === 'active'
-          ? toRequest(request, user, online, userId)
-          : null;
+        return user && user.status === 'active' ? toRequest(request, user, online, userId) : null;
       })
       .filter((item): item is FriendRequestPublic => item !== null);
 
@@ -230,7 +247,7 @@ export const friendService = {
       throw AppError.conflict('你们已经是朋友了');
     }
 
-    const pending = friendRepo.findPendingBetween(userId, targetId);
+    const pending = friendRepo.findPendingBetween(userId, targetId, pendingCutoff());
     if (pending) {
       if (pending.from_id === userId) {
         throw AppError.conflict('好友申请已发送，等待对方确认');
@@ -276,6 +293,10 @@ export const friendService = {
   accept(userId: string, requestId: string) {
     const request = friendRepo.findRequestById(requestId);
     if (!request || request.to_id !== userId || request.status !== 'pending') {
+      throw AppError.notFound('好友申请不存在或已处理');
+    }
+    if (request.created_at <= pendingCutoff()) {
+      updateStatus(request.id, 'cancelled');
       throw AppError.notFound('好友申请不存在或已处理');
     }
 
@@ -335,6 +356,10 @@ export const friendService = {
     if (!request || request.to_id !== userId || request.status !== 'pending') {
       throw AppError.notFound('好友申请不存在或已处理');
     }
+    if (request.created_at <= pendingCutoff()) {
+      updateStatus(request.id, 'cancelled');
+      throw AppError.notFound('好友申请不存在或已处理');
+    }
 
     updateStatus(request.id, 'rejected');
     const me = requireActiveUser(userId, '用户不存在');
@@ -362,6 +387,10 @@ export const friendService = {
   cancel(userId: string, requestId: string) {
     const request = friendRepo.findRequestById(requestId);
     if (!request || request.from_id !== userId || request.status !== 'pending') {
+      throw AppError.notFound('好友申请不存在或已处理');
+    }
+    if (request.created_at <= pendingCutoff()) {
+      updateStatus(request.id, 'cancelled');
       throw AppError.notFound('好友申请不存在或已处理');
     }
 

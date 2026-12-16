@@ -19,6 +19,8 @@ chatRoutes.use(requireAuth);
 
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
 const IdList = z.array(idString).min(1).max(200);
+/** 群成员 ID 列表：实际上限由 limits.chat.groupMembers 在服务层动态校验 */
+const GroupMemberIdList = z.array(idString).min(1).max(10_000);
 
 /** 群聊用户选择列表：与「添加朋友」搜索同款游标分页参数 */
 const GroupUserQuery = z.object({
@@ -95,6 +97,7 @@ const SendInput = z.object({
   key: z.string().max(100).optional(),
   name: z.string().max(200).optional(),
   duration: z.number().min(0).max(3600).optional(),
+  replyToId: idString.optional(),
 });
 
 chatRoutes.post('/conversations/:id/messages', (req, res) => {
@@ -158,7 +161,7 @@ chatRoutes.post('/read/all', (req, res) => {
 
 const GroupCreateInput = z.object({
   name: z.string().trim().min(1).max(30),
-  memberIds: z.array(idString).max(200).optional(),
+  memberIds: z.array(idString).max(10_000).optional(),
   avatar: z.string().max(100).optional(),
 });
 
@@ -198,7 +201,7 @@ chatRoutes.get('/groups/:id/members', (req, res) => {
 
 chatRoutes.post('/groups/:id/members', (req, res) => {
   const id = idString.parse(req.params.id);
-  const { userIds } = z.object({ userIds: IdList }).parse(req.body ?? {});
+  const { userIds } = z.object({ userIds: GroupMemberIdList }).parse(req.body ?? {});
   res.json(groupService.addMembers(req.user!.id, id, userIds));
 });
 

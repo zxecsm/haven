@@ -131,6 +131,8 @@ interface ChatDisplayCache {
   remarks: Map<string, string>;
   groupNicknames: Map<string, string>;
   sharedGroupNicknames: Map<string, string>;
+  messages: Map<string, ChatMessageRow | null>;
+  watermarks: Map<string, ChatWatermark>;
 }
 
 function createDisplayCache(): ChatDisplayCache {
@@ -139,6 +141,110 @@ function createDisplayCache(): ChatDisplayCache {
     remarks: new Map(),
     groupNicknames: new Map(),
     sharedGroupNicknames: new Map(),
+    messages: new Map(),
+    watermarks: new Map(),
+  };
+}
+
+function cachedMessage(
+  cache: ChatDisplayCache,
+  id: string | null | undefined,
+): ChatMessageRow | null {
+  if (!id) return null;
+  if (cache.messages.has(id)) return cache.messages.get(id) ?? null;
+  const row = chatRepo.findMessage(id);
+  cache.messages.set(id, row);
+  return row;
+}
+
+/** 批量预加载回复目标，避免消息列表逐条查库 */
+function preloadReplyTargets(
+  cache: ChatDisplayCache,
+  rows: Array<{ reply_to_id?: string | null }>,
+): void {
+  const ids = rows
+    .map((row) => row.reply_to_id)
+    .filter((id): id is string => typeof id === 'string' && id !== '' && !cache.messages.has(id));
+  if (ids.length === 0) return;
+  for (const row of chatRepo.findMessagesByIds(ids)) cache.messages.set(row.id, row);
+  for (const id of ids) if (!cache.messages.has(id)) cache.messages.set(id, null);
+}
+
+function cachedWatermark(
+  cache: ChatDisplayCache,
+  userId: string,
+  conversationId: string,
+): ChatWatermark {
+  const key = `${userId}:${conversationId}`;
+  const existing = cache.watermarks.get(key);
+  if (existing) return existing;
+  const watermark = watermarkFor(userId, conversationId);
+  cache.watermarks.set(key, watermark);
+  return watermark;
+}
+
+function isVisibleAfterWatermark(
+  row: Pick<ChatMessageRow, 'created_at' | 'id'>,
+  watermark: ChatWatermark,
+): boolean {
+  if (watermark.at == null) return true;
+  return (
+    row.created_at > watermark.at ||
+    (row.created_at === watermark.at && row.id > (watermark.id ?? ''))
+  );
+}
+
+const REPLY_PREVIEW_MAX = 120;
+
+function replyPreviewFor(row: ChatMessageRow): string {
+  if (row.type === 'system') return '消息已撤回';
+  if (row.type === 'image') return '[图片]';
+  if (row.type === 'voice') return '[语音]';
+  if (row.type === 'file') return `[文件] ${row.meta || '附件'}`;
+  const text = row.content.replace(/\s+/g, ' ').trim();
+  return text.length > REPLY_PREVIEW_MAX ? `${text.slice(0, REPLY_PREVIEW_MAX)}…` : text;
+}
+
+function toPublicReply(
+  row: ChatMessageRow,
+  viewerId: string,
+  cache: ChatDisplayCache,
+  conversation?: Pick<ChatConversationRow, 'id' | 'type'>,
+) {
+  if (!row.reply_to_id) return null;
+  const target = cachedMessage(cache, row.reply_to_id);
+  if (!target) {
+    return {
+      id: row.reply_to_id,
+      fromId: '',
+      fromName: '',
+      fromAvatar: '',
+      type: 'system' as const,
+      preview: '消息已撤回',
+      recalled: true,
+      available: false,
+      createdAt: 0,
+    };
+  }
+  const recalled = target.type === 'system';
+  const available = isVisibleAfterWatermark(
+    target,
+    cachedWatermark(cache, viewerId, row.conversation_id),
+  );
+  const sender = cachedUser(cache, target.from_id);
+  const fromName = target.from_id
+    ? displayNameForUser(cache, viewerId, target.from_id, conversation)
+    : '系统';
+  return {
+    id: target.id,
+    fromId: target.from_id ?? '',
+    fromName,
+    fromAvatar: target.from_id && sender ? avatarUrl(sender) : '',
+    type: target.type,
+    preview: replyPreviewFor(target),
+    recalled,
+    available,
+    createdAt: target.created_at,
   };
 }
 
@@ -275,11 +381,7 @@ function toPublicMessage(
   // 撤回消息保留原行并原地改成系统提示；存储内容使用基础昵称兜底，
   // 展示时再按当前查看者的备注 / 群昵称动态解析。
   const content =
-    isSystem && row.from_id
-      ? `${senderName} 撤回了一条消息`
-      : hasFile
-        ? ''
-        : row.content;
+    isSystem && row.from_id ? `${senderName} 撤回了一条消息` : hasFile ? '' : row.content;
 
   return {
     id: row.id,
@@ -300,6 +402,7 @@ function toPublicMessage(
     size,
     name: row.meta,
     duration: row.duration,
+    replyTo: toPublicReply(row, viewerId, cache, conversation),
     createdAt: row.created_at,
     mine: !isSystem && row.from_id === viewerId,
   };
@@ -339,11 +442,12 @@ function toPublicConversation(
       content: row.m_content ?? '',
       meta: row.m_meta ?? '',
       duration: row.m_duration ?? 0,
+      reply_to_id: row.m_reply_to_id ?? null,
       created_at: row.m_created_at ?? 0,
       read_at: null,
     };
     const sender: UserRow | null = row.m_from_id
-      ? cachedUser(cache, row.m_from_id) ?? {
+      ? (cachedUser(cache, row.m_from_id) ?? {
           id: row.m_from_id,
           username: row.m_from_username ?? row.m_from_name ?? '',
           display_name: row.m_from_name ?? '',
@@ -369,10 +473,9 @@ function toPublicConversation(
           mobile_wallpaper_id: null,
           created_at: 0,
           updated_at: row.m_from_updated_at ?? 0,
-        }
+        })
       : null;
-    const hasFile =
-      message.type === 'image' || message.type === 'file' || message.type === 'voice';
+    const hasFile = message.type === 'image' || message.type === 'file' || message.type === 'voice';
     const blob = hasFile ? libraryBlobRepo.findByHash(message.content) : null;
     const fileUrl = hasFile ? `/api/chat/file/${message.content}` : '';
     const size = blob?.size ?? 0;
@@ -380,9 +483,7 @@ function toPublicConversation(
     const lastSenderName = pickDisplayName({
       remark: row.m_from_remark ?? '',
       groupNickname:
-        direct && row.m_from_id === peerId
-          ? groupNickname
-          : (row.m_from_nickname ?? ''),
+        direct && row.m_from_id === peerId ? groupNickname : (row.m_from_nickname ?? ''),
       displayName: sender?.display_name || row.m_from_name || '',
       username: sender?.username || row.m_from_username || '',
     });
@@ -410,6 +511,10 @@ function toPublicConversation(
       size,
       name: message.meta,
       duration: message.duration,
+      replyTo: toPublicReply(message, viewerId, cache, {
+        id: row.conversation_id,
+        type: row.conversation_type,
+      }),
       createdAt: message.created_at,
       mine: !isSystem && message.from_id === viewerId,
     };
@@ -440,6 +545,7 @@ function toPublicConversation(
       size: 0,
       name: '',
       duration: 0,
+      replyTo: null,
       createdAt: row.last_message_at,
       mine: row.last_message_from === viewerId,
     };
@@ -486,6 +592,29 @@ export interface SendMessageInput {
   key?: string;
   name?: string;
   duration?: number;
+  /** 回复的消息 ID */
+  replyToId?: string;
+}
+
+/** 校验回复目标：必须存在、属于同一会话、未撤回且对发送者可见 */
+function resolveReplyTarget(
+  userId: string,
+  conversationId: string,
+  replyToId?: string,
+): ChatMessageRow | null {
+  if (!replyToId) return null;
+  const target = chatRepo.findMessage(replyToId);
+  if (!target || target.conversation_id !== conversationId) {
+    throw AppError.badRequest('回复的消息不存在');
+  }
+  if (target.type === 'system') {
+    throw AppError.badRequest('该消息不支持回复');
+  }
+  const watermark = watermarkFor(userId, conversationId);
+  if (!isVisibleAfterWatermark(target, watermark)) {
+    throw AppError.badRequest('回复的消息不存在');
+  }
+  return target;
 }
 
 export interface ConversationMemberContext {
@@ -521,15 +650,64 @@ function assertCanChatDirect(conversation: ChatConversationRow, userId: string):
   }
 }
 
-/** 消息删除/撤回后，清掉不再被任何消息引用的聊天附件 */
+/** 消息删除/撤回后，清掉不再被任何消息或群头像引用的聊天附件 */
 export async function dropUnusedAttachments(keys: string[]): Promise<void> {
   await Promise.all(
     [...new Set(keys)].map(async (key) => {
       if (!libraryService.isBlobHash(key)) return;
-      if (chatRepo.countByContent(key) > 0) return;
+      if (chatRepo.countByContent(key) > 0 || chatRepo.countByAvatar(key) > 0) return;
       await libraryService.removeRef('chat', key).catch(() => undefined);
+      // chat 的 library_ref 以 blob hash 为 owner_id，引用行可能已被共享方移除；
+      // 再 GC 一次，避免引用行缺失时无人触发 blob 删除。
+      await libraryService.gcBlob(key).catch(() => undefined);
     }),
   );
+}
+
+const SWEEP_BATCH_SIZE = 500;
+
+export interface ChatSweepResult {
+  removedMessages: number;
+  conversations: number;
+  attachments: number;
+}
+
+/**
+ * 回收不再对任何有效成员可见的聊天消息（例如双方 / 全体成员都清空了会话）。
+ * 这只是存储回收，不改变「清空只影响自己视图」的语义；附件按引用计数清理。
+ */
+export async function sweepClearedMessages(conversationId?: string): Promise<ChatSweepResult> {
+  const conversationIds = conversationId
+    ? [conversationId]
+    : chatRepo.listConversationIdsWithMessages();
+  const attachments = new Set<string>();
+  let removedMessages = 0;
+  let touched = 0;
+
+  for (const id of conversationIds) {
+    let removedHere = false;
+    for (;;) {
+      const batch = transaction(() => {
+        const rows = chatRepo.listFullyClearedMessages(id, SWEEP_BATCH_SIZE);
+        if (rows.length === 0) return [];
+        chatRepo.deleteMessagesByIds(rows.map((row) => row.id));
+        return rows;
+      });
+      if (batch.length === 0) break;
+      removedHere = true;
+      removedMessages += batch.length;
+      for (const row of batch) {
+        if (row.type !== 'text' && row.type !== 'system' && row.content) {
+          attachments.add(row.content);
+        }
+      }
+      if (batch.length < SWEEP_BATCH_SIZE) break;
+    }
+    if (removedHere) touched += 1;
+  }
+
+  if (attachments.size > 0) await dropUnusedAttachments([...attachments]);
+  return { removedMessages, conversations: touched, attachments: attachments.size };
 }
 
 /** 确保文件传输助手会话存在 */
@@ -678,9 +856,9 @@ export function publishConversationEvent(
   data: Record<string, unknown>,
   excludeUserId?: string,
 ): void {
-  const memberIds = chatRepo.listActiveMemberIds(conversationId).filter(
-    (id) => id !== excludeUserId,
-  );
+  const memberIds = chatRepo
+    .listActiveMemberIds(conversationId)
+    .filter((id) => id !== excludeUserId);
   if (memberIds.length === 0) return;
   publishToUsers(memberIds, 'chat', { conversationId, ...data });
 }
@@ -720,6 +898,10 @@ export const chatService = {
     };
 
     const mapRows = (rows: ChatConversationListRow[]) => {
+      preloadReplyTargets(
+        cache,
+        rows.map((row) => ({ reply_to_id: row.m_reply_to_id })),
+      );
       const drafts = new Map(
         chatRepo
           .draftsFor(
@@ -729,13 +911,7 @@ export const chatService = {
           .map((row) => [row.conversation_id, row.content]),
       );
       return rows.map((row) =>
-        toPublicConversation(
-          row,
-          userId,
-          online,
-          drafts.get(row.conversation_id) ?? '',
-          cache,
-        ),
+        toPublicConversation(row, userId, online, drafts.get(row.conversation_id) ?? '', cache),
       );
     };
 
@@ -792,8 +968,7 @@ export const chatService = {
     let row = chatRepo.findThreadRow(userId, conversationId);
     if (!row) {
       const conversation = chatRepo.findConversation(conversationId)!;
-      const peerId =
-        conversation.type === 'direct' ? directPeerId(conversationId, userId) : null;
+      const peerId = conversation.type === 'direct' ? directPeerId(conversationId, userId) : null;
       chatRepo.ensureThread({
         userId,
         conversationId,
@@ -821,24 +996,24 @@ export const chatService = {
     const { conversation } = requireConversationMember(userId, conversationId);
     const watermark = watermarkFor(userId, conversationId);
     const cache = createDisplayCache();
+    cache.watermarks.set(`${userId}:${conversationId}`, watermark);
 
     // 向下翻页：after 之后最早的一批，本身就是正序
     if (query.after != null) {
-      return chatRepo
-        .listMessagesAfter(
-          conversationId,
-          watermark,
-          query.after,
-          query.afterId ?? '',
-          query.limit,
-        )
-        .map((row) => toPublicMessage(row, userId, cache, conversation));
+      const rows = chatRepo.listMessagesAfter(
+        conversationId,
+        watermark,
+        query.after,
+        query.afterId ?? '',
+        query.limit,
+      );
+      preloadReplyTargets(cache, rows);
+      return rows.map((row) => toPublicMessage(row, userId, cache, conversation));
     }
 
-    return chatRepo
-      .listMessages(conversationId, watermark, query)
-      .reverse()
-      .map((row) => toPublicMessage(row, userId, cache, conversation));
+    const rows = chatRepo.listMessages(conversationId, watermark, query).reverse();
+    preloadReplyTargets(cache, rows);
+    return rows.map((row) => toPublicMessage(row, userId, cache, conversation));
   },
 
   /** 撤回自己发的消息：原地改成加入群聊样式的系统提示；别人的消息会被跳过 */
@@ -850,9 +1025,7 @@ export const chatService = {
       .filter((row): row is ChatMessageRow => row !== null)
       .filter(
         (row) =>
-          row.conversation_id === conversationId &&
-          row.from_id === userId &&
-          row.type !== 'system',
+          row.conversation_id === conversationId && row.from_id === userId && row.type !== 'system',
       );
 
     if (rows.length === 0) {
@@ -881,20 +1054,23 @@ export const chatService = {
       for (const memberId of memberIds) {
         chatRepo.recomputeThread(memberId, conversationId, now);
       }
-      return rows
+      const originals = rows
         .map((row) => chatRepo.findMessage(row.id))
         .filter((row): row is ChatMessageRow => row !== null);
+      // 引用了被撤回消息的回复也要重新投影，让引用块变成「消息已撤回」
+      const replies = chatRepo.findRepliesTo(recalled);
+      return [...new Map([...originals, ...replies].map((row) => [row.id, row])).values()];
     });
 
     const cache = createDisplayCache();
+    preloadReplyTargets(cache, updatedRows);
+    cache.watermarks.set(`${userId}:${conversationId}`, watermarkFor(userId, conversationId));
     for (const memberId of memberIds) {
       publishToUser(memberId, 'chat', {
         kind: 'messages-recalled',
         conversationId,
         ids: recalled,
-        messages: updatedRows.map((row) =>
-          toPublicMessage(row, memberId, cache, conversation),
-        ),
+        messages: updatedRows.map((row) => toPublicMessage(row, memberId, cache, conversation)),
       });
     }
 
@@ -939,6 +1115,8 @@ export const chatService = {
     });
 
     publishToUser(userId, 'chat', { kind: 'conversation-cleared', conversationId });
+    // 如果所有成员都已清空，这些消息不再对任何人可见，顺手回收消息与附件
+    void sweepClearedMessages(conversationId).catch(() => undefined);
 
     return { cleared: true, clearedAt };
   },
@@ -987,8 +1165,7 @@ export const chatService = {
           chatRepo.touchThread({
             userId: memberId,
             conversationId: toConversationId,
-            peerId:
-              target.type === 'direct' ? directPeerId(toConversationId, memberId) : null,
+            peerId: target.type === 'direct' ? directPeerId(toConversationId, memberId) : null,
             messageId: last.id,
             at: last.created_at,
             unreadDelta: memberId === userId ? 0 : 1,
@@ -1024,10 +1201,7 @@ export const chatService = {
     if (input.id) {
       const existing = chatRepo.findMessage(input.id);
       if (existing) {
-        if (
-          existing.from_id === userId &&
-          existing.conversation_id === input.conversationId
-        ) {
+        if (existing.from_id === userId && existing.conversation_id === input.conversationId) {
           return toPublicMessage(
             existing,
             userId,
@@ -1041,6 +1215,7 @@ export const chatService = {
 
     const { conversation } = requireConversationMember(userId, input.conversationId);
     assertCanChatDirect(conversation, userId);
+    const replyTarget = resolveReplyTarget(userId, input.conversationId, input.replyToId);
 
     let content = '';
     let meta = '';
@@ -1082,6 +1257,7 @@ export const chatService = {
         content,
         meta,
         duration,
+        replyToId: replyTarget?.id ?? null,
         now,
       });
       chatRepo.deleteDraft(userId, input.conversationId);
@@ -1090,9 +1266,7 @@ export const chatService = {
           userId: memberId,
           conversationId: input.conversationId,
           peerId:
-            conversation.type === 'direct'
-              ? directPeerId(input.conversationId, memberId)
-              : null,
+            conversation.type === 'direct' ? directPeerId(input.conversationId, memberId) : null,
           messageId: inserted.id,
           at: inserted.created_at,
           unreadDelta: memberId === userId ? 0 : 1,

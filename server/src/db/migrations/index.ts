@@ -186,6 +186,7 @@ CREATE TABLE chat_message (
   content         TEXT    NOT NULL,       -- 文本内容，或附件 key
   meta            TEXT    NOT NULL DEFAULT '', -- 附件原始文件名
   duration        REAL    NOT NULL DEFAULT 0,
+  reply_to_id     TEXT    REFERENCES chat_message (id) ON DELETE SET NULL, -- 回复的消息 ID
   created_at      INTEGER NOT NULL,
   read_at         INTEGER
 ) STRICT;
@@ -671,6 +672,9 @@ CREATE INDEX idx_chat_message_page
 
 CREATE INDEX idx_chat_message_unread
   ON chat_message (conversation_id, read_at, created_at DESC);
+
+CREATE INDEX idx_chat_message_reply_to
+  ON chat_message (reply_to_id) WHERE reply_to_id IS NOT NULL;
 
 CREATE INDEX idx_chat_draft_user
   ON chat_draft (user_id, updated_at DESC);

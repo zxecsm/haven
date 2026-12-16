@@ -21,6 +21,7 @@ export interface SendChatInput {
   key?: string;
   name?: string;
   duration?: number;
+  replyToId?: string;
 }
 
 export interface ChatUploadResult {
@@ -98,6 +99,8 @@ export interface GroupUsersResult {
   page: number;
   pageSize: number;
   nextCursor: string | null;
+  /** 当前配置的群成员上限（含群主） */
+  maxMembers: number;
 }
 
 export const chatApi = {
@@ -167,9 +170,7 @@ export const chatApi = {
     );
   },
 
-  markReadBatch(
-    conversationIds: string[],
-  ): Promise<{ read: number; conversations: number }> {
+  markReadBatch(conversationIds: string[]): Promise<{ read: number; conversations: number }> {
     return post<{ read: number; conversations: number }>(
       '/chat/read/batch',
       { conversationIds },
@@ -266,7 +267,10 @@ export const chatApi = {
     return post(`/chat/groups/${conversationId}/dissolve`, {});
   },
 
-  setGroupMuted(conversationId: string, muted: boolean): Promise<{ conversationId: string; muted: boolean }> {
+  setGroupMuted(
+    conversationId: string,
+    muted: boolean,
+  ): Promise<{ conversationId: string; muted: boolean }> {
     return patch(`/chat/groups/${conversationId}/muted`, { muted });
   },
 
@@ -312,7 +316,9 @@ export const chatApi = {
     return post('/chat/friends/requests', { userId });
   },
 
-  acceptFriendRequest(requestId: string): Promise<{ friend: ChatUser; conversation?: ChatConversation }> {
+  acceptFriendRequest(
+    requestId: string,
+  ): Promise<{ friend: ChatUser; conversation?: ChatConversation }> {
     return post(`/chat/friends/requests/${requestId}/accept`);
   },
 
@@ -351,7 +357,7 @@ export const chatApi = {
     kind: 'image' | 'voice' | 'file',
     onProgress?: (progress: UploadProgress) => void,
     signal?: AbortSignal,
-    message?: { conversationId?: string; duration?: number },
+    message?: { conversationId?: string; duration?: number; replyToId?: string },
   ): Promise<ChatUploadResult> {
     return uploadWithResume<ChatUploadResult>(
       file,
@@ -362,6 +368,7 @@ export const chatApi = {
         mime: file.type,
         ...(message?.conversationId ? { conversationId: message.conversationId } : {}),
         ...(message?.duration ? { duration: message.duration } : {}),
+        ...(message?.replyToId ? { replyToId: message.replyToId } : {}),
       },
       onProgress,
       signal,

@@ -25,16 +25,21 @@ export const friendRepo = {
     );
   },
 
-  /** 两个人之间任意方向的待处理申请（正常情况下最多一条） */
-  findPendingBetween(userId: string, peerId: string): FriendRequestRow | null {
+  /** 两个人之间任意方向的待处理申请（正常情况下最多一条），只认 created_at 晚于 createdAfter 的未过期申请 */
+  findPendingBetween(
+    userId: string,
+    peerId: string,
+    createdAfter: number,
+  ): FriendRequestRow | null {
     return (
-      stmt<[string, string, string, string], FriendRequestRow>(
+      stmt<[number, string, string, string, string], FriendRequestRow>(
         `SELECT * FROM friend_request
          WHERE status = 'pending'
+           AND created_at > ?
            AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?))
          ORDER BY created_at DESC
          LIMIT 1`,
-      ).get(userId, peerId, peerId, userId) ?? null
+      ).get(createdAfter, userId, peerId, peerId, userId) ?? null
     );
   },
 
@@ -49,33 +54,34 @@ export const friendRepo = {
       .map((row) => row.friend_id);
   },
 
-  /** 批量取搜索结果里与当前用户相关的待处理申请（按时间倒序） */
-  pendingAmong(userId: string, ids: string[]): FriendRequestRow[] {
+  /** 批量取搜索结果里与当前用户相关的待处理申请（按时间倒序），只认未过期的申请 */
+  pendingAmong(userId: string, ids: string[], createdAfter: number): FriendRequestRow[] {
     if (ids.length === 0) return [];
     const placeholders = ids.map(() => '?').join(', ');
     return stmt<unknown[], FriendRequestRow>(
       `SELECT * FROM friend_request
        WHERE status = 'pending'
+         AND created_at > ?
          AND ((from_id = ? AND to_id IN (${placeholders}))
            OR (to_id = ? AND from_id IN (${placeholders})))
        ORDER BY created_at DESC`,
-    ).all(userId, ...ids, userId, ...ids);
+    ).all(createdAfter, userId, ...ids, userId, ...ids);
   },
 
-  listIncoming(toId: string): FriendRequestRow[] {
-    return stmt<[string], FriendRequestRow>(
+  listIncoming(toId: string, createdAfter: number): FriendRequestRow[] {
+    return stmt<[string, number], FriendRequestRow>(
       `SELECT * FROM friend_request
-       WHERE to_id = ? AND status = 'pending'
+       WHERE to_id = ? AND status = 'pending' AND created_at > ?
        ORDER BY created_at DESC`,
-    ).all(toId);
+    ).all(toId, createdAfter);
   },
 
-  listOutgoing(fromId: string): FriendRequestRow[] {
-    return stmt<[string], FriendRequestRow>(
+  listOutgoing(fromId: string, createdAfter: number): FriendRequestRow[] {
+    return stmt<[string, number], FriendRequestRow>(
       `SELECT * FROM friend_request
-       WHERE from_id = ? AND status = 'pending'
+       WHERE from_id = ? AND status = 'pending' AND created_at > ?
        ORDER BY created_at DESC`,
-    ).all(fromId);
+    ).all(fromId, createdAfter);
   },
 
   createRequest(input: {
@@ -107,6 +113,22 @@ export const friendRepo = {
        WHERE status = 'pending'
          AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?))`,
     ).run(now, userId, peerId, peerId, userId);
+  },
+
+  /** 把 created_at 不晚于 cutoff 的待处理申请静默置为已取消，返回处理条数 */
+  expirePendingBefore(cutoff: number, now: number): number {
+    return stmt<[number, number]>(
+      `UPDATE friend_request SET status = 'cancelled', updated_at = ?
+       WHERE status = 'pending' AND created_at <= ?`,
+    ).run(now, cutoff).changes;
+  },
+
+  /** 删除 updated_at 不晚于 cutoff 的已处理申请记录，返回删除条数 */
+  deleteFinishedBefore(cutoff: number): number {
+    return stmt<[number]>(
+      `DELETE FROM friend_request
+       WHERE status <> 'pending' AND updated_at <= ?`,
+    ).run(cutoff).changes;
   },
 
   isFriend(userId: string, peerId: string): boolean {

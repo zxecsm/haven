@@ -24,6 +24,7 @@ const InitInput = z.object({
   path: z.string().max(1024).optional(),
   conflict: z.enum(['error', 'overwrite', 'rename', 'skip']).optional(),
   conversationId: z.string().max(64).optional(),
+  replyToId: z.string().max(64).optional(),
   trackId: z.string().max(64).optional(),
   duration: z.number().int().nonnegative().max(3600).optional(),
 });

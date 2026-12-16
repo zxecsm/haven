@@ -659,6 +659,20 @@ export interface ChatConversation {
 
 export type ChatContact = ChatConversation;
 
+export interface ChatReplyTo {
+  id: string;
+  fromId: string;
+  fromName: string;
+  fromAvatar: string;
+  type: 'text' | 'image' | 'file' | 'voice' | 'system';
+  preview: string;
+  /** 原消息已被撤回 */
+  recalled: boolean;
+  /** 原消息在当前查看者的可见范围内 */
+  available: boolean;
+  createdAt: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -674,6 +688,7 @@ export interface ChatMessage {
   size: number;
   name: string;
   duration: number;
+  replyTo: ChatReplyTo | null;
   createdAt: number;
   mine: boolean;
 }
@@ -802,6 +817,7 @@ export interface LimitsConfig {
     quickCommandsTotal: number;
   };
   friends: { max: number };
+  chat: { groupMembers: number; groups: number };
   search: { engines: number; history: number };
   files: {
     favorites: number;

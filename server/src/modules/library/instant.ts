@@ -32,6 +32,7 @@ const chatMeta = z.object({
   name: z.string().trim().min(1).max(255),
   mime: z.string().max(200).optional(),
   conversationId: z.string().max(64).optional(),
+  replyToId: z.string().max(64).optional(),
   duration: z.number().int().nonnegative().max(3600).optional(),
 });
 
@@ -123,6 +124,7 @@ export const instantService = {
           key: attachment.key,
           name: attachment.name,
           duration: meta.duration ?? 0,
+          replyToId: meta.replyToId,
         });
         return { matched: true as const, result: { ...attachment, message } };
       }

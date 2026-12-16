@@ -637,7 +637,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 转发：`{ toConversationId, ids }`（最多 200 条）
 - 批量已读：`{ conversationIds }`（最多 200 个）
 - 草稿：`{ content }`
-- 清空：只设置当前用户的清空水位并重置其未读、删除草稿，消息数据不删除，其他成员视图不受影响，也不会向对方或群成员推送事件
+- 清空：只设置当前用户的清空水位并重置其未读、删除草稿，其他成员视图不受影响，也不会向对方或群成员推送事件；当会话内所有当前有效成员的水位都覆盖到某条消息后，该消息及其不再被引用的附件会被后台回收（启动时及每日也会全量回收一次）
 - 展示名优先级：好友备注 > 群昵称 > 用户昵称（`displayName`）> 用户名；单聊会话名、群消息发送者 / 会话预览 / 通知、系统消息和搜索都按当前查看者应用该优先级
 - 抖一抖：单聊有效，群聊返回 400
 - 非会话成员访问会话返回 404
@@ -663,15 +663,15 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 请求要点：
 
-- 创建：`{ name, memberIds?, avatar? }`；创建者为群主
+- 创建：`{ name, memberIds?, avatar? }`；创建者为群主；每个用户作为群主拥有的群数量受管理后台 `limits.chat.groups` 限制（默认 0 表示不限制），达到上限时返回 400
 - 修改：`{ name?, announcement?, avatar? }`（仅群主可改名称 / 公告 / 头像）
-- 邀请：`{ userIds }`（最多 200）；任意在群成员都可邀请，不要求是好友，新成员可看全部历史消息；群成员上限 200
+- 邀请：`{ userIds }`（单次最多 10000，且受群成员上限限制）；任意在群成员都可邀请，不要求是好友，新成员可看全部历史消息；群成员上限由管理后台 `limits.chat.groupMembers` 动态配置（默认 200，含群主）
 - 群昵称：`{ nickname }`（去除首尾空白后最多 32 个字符，留空清除）；活跃成员可改自己的群昵称，群主 / 管理员可改其他成员的群昵称；成员对象含原始 `nickname` 和按查看者解析后的 `displayName`，修改后推 `group-members-changed` 事件
 - 转让：`{ userId }`；群主退出前必须先转让或解散
 - 详情：`{ conversation, members, maxMembers }`；成员含 `role: "owner" | "admin" | "member"`、`nickname`、`displayName`
 - 免打扰：`{ muted }`（仅影响自己）
 - 系统消息：邀请、移除、退群、改名、转让会写入 `type: "system"` 消息（成员名使用群昵称优先）
-- 选人列表：`/groups/users`（建群，排除自己）和 `/groups/:id/candidates`（邀请，排除自己和当前成员）都支持 `q?`、`page`、`limit`、`cursor`，返回 `items / total / page / pageSize / nextCursor`，与「添加朋友」搜索同款游标分页
+- 选人列表：`/groups/users`（建群，排除自己）和 `/groups/:id/candidates`（邀请，排除自己和当前成员）都支持 `q?`、`page`、`limit`、`cursor`，返回 `items / total / page / pageSize / nextCursor / maxMembers`，与「添加朋友」搜索同款游标分页
 
 ### 11.3 好友
 
@@ -695,6 +695,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 可添加的用户：`q?`、`page`、`limit`（排除自己和好友，服务端分页，返回 `items / total / page / pageSize`）
 - 用户资料：`GET /users/:id` 返回 `{ id, username, displayName, avatar, online, relation, requestId, self, conversationId }`；聊天头像点开资料卡时使用，`relation` 为 `friend | pending_out | pending_in | none`，`conversationId` 是双方已有的单聊会话（没有则为 `null`）
 - 好友申请：`{ userId }`；若对方也发过申请则自动接受，返回 `{ accepted: true, request: null, friend, conversation }`
+- 好友申请有效期 30 天：超期未处理的申请自动静默取消（不发送通知），不再出现在申请列表和关系判断中，并允许重新发起申请；已处理（同意 / 拒绝 / 取消）的记录保留 90 天后删除
 - 接受申请：`{ friend, conversation }`，同时创建/恢复单聊会话
 - 删除好友：解除双方好友关系并删除对应单聊会话（同时推送 `conversation-removed`）并同步清理好友关系
 - 批量删除：`{ friendIds }`（最多 200）

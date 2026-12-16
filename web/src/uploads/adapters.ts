@@ -67,6 +67,7 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
         name: file.name,
         mime: file.type,
         conversationId: meta.conversationId,
+        replyToId: meta.replyToId,
         duration: meta.duration,
       },
       context,
@@ -78,6 +79,7 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
           context.signal,
           {
             conversationId: String(meta.conversationId ?? '') || undefined,
+            replyToId: typeof meta.replyToId === 'string' ? meta.replyToId : undefined,
             duration: typeof meta.duration === 'number' ? meta.duration : undefined,
           },
         ),

@@ -10,10 +10,12 @@ import { cleanupLogs } from './modules/admin/logs.service.js';
 import { startMetricsSampler, stopMetricsSampler } from './modules/admin/metrics.js';
 import { startResourceSampler, stopResourceSampler } from './modules/admin/resources.js';
 import { cleanupAllStaleUploads } from './modules/uploads/service.js';
+import { sweepClearedMessages } from './modules/chat/service.js';
 import { initPresenceNotifications } from './modules/presence/service.js';
 import { initReminderScheduler, stopReminderScheduler } from './modules/reminders/scheduler.js';
 import { closeAllSftpSessions } from './modules/ssh/sftp.js';
 import { cleanupRevokedShares } from './modules/shares/service.js';
+import { cleanupFriendRequests } from './modules/chat/friends.js';
 import { attachRealtime, closeRealtime, onlineCount, publish } from './realtime/hub.js';
 import { TOPICS } from './realtime/protocol.js';
 import { attachTerminal, closeTerminal } from './realtime/terminal.js';
@@ -82,6 +84,22 @@ cleanupRevokedShareRows();
 const shareCleanup = setInterval(cleanupRevokedShareRows, 24 * 60 * 60 * 1000);
 shareCleanup.unref();
 
+/** 过期未处理的好友申请静默取消，并清理保留期满的历史申请，避免 friend_request 表无限增长 */
+function cleanupStaleFriendRequests(): void {
+  try {
+    const result = cleanupFriendRequests();
+    if (result.expired > 0 || result.removed > 0) {
+      logger.info(result, '已清理过期的好友申请');
+    }
+  } catch (error) {
+    logger.warn({ err: error }, '清理好友申请失败');
+  }
+}
+
+cleanupStaleFriendRequests();
+const friendRequestCleanup = setInterval(cleanupStaleFriendRequests, 24 * 60 * 60 * 1000);
+friendRequestCleanup.unref();
+
 /** 清理所有用户 7 天前未完成上传留下的 .part/.json/.hash */
 async function cleanupUploadTempFiles(): Promise<void> {
   const uploads = await cleanupAllStaleUploads();
@@ -89,6 +107,32 @@ async function cleanupUploadTempFiles(): Promise<void> {
     logger.info({ uploads }, '清理过期上传分片');
   }
 }
+
+/** 回收所有成员都已清空的聊天消息及不再被引用的附件 */
+async function cleanupClearedChatMessages(): Promise<void> {
+  try {
+    const result = await sweepClearedMessages();
+    if (result.removedMessages > 0 || result.attachments > 0) {
+      logger.info(
+        {
+          removedMessages: result.removedMessages,
+          conversations: result.conversations,
+          attachments: result.attachments,
+        },
+        '已回收全员清空的聊天消息',
+      );
+    }
+  } catch (error) {
+    logger.warn({ err: error }, '回收全员清空的聊天消息失败');
+  }
+}
+
+void cleanupClearedChatMessages();
+const clearedChatCleanup = setInterval(
+  () => void cleanupClearedChatMessages(),
+  24 * 60 * 60 * 1000,
+);
+clearedChatCleanup.unref();
 
 void cleanupUploadTempFiles().catch((error) => {
   logger.warn({ err: error }, '清理过期上传分片失败');

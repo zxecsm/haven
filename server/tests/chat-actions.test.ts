@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { Express } from 'express';
 import request from 'supertest';
@@ -201,7 +201,7 @@ describe('撤回与清空', () => {
     expect(res.status).toBe(400);
   });
 
-  it('清空只影响自己的视图', async () => {
+  it('清空只影响自己的视图，双方都清空后回收消息', async () => {
     await adminAgent
       .post(`/api/chat/conversations/${aliceConvId}/messages/clear`)
       .send({})
@@ -226,7 +226,7 @@ describe('撤回与清空', () => {
       ),
     ).toBe(true);
 
-    await aliceAgent
+    const fresh = await aliceAgent
       .post(`/api/chat/conversations/${aliceConvId}/messages`)
       .send({ type: 'text', text: '清空后的新消息' })
       .expect(201);
@@ -236,6 +236,68 @@ describe('撤回与清空', () => {
     expect(refreshed.body.items.map((item: { content: string }) => item.content)).toEqual([
       '清空后的新消息',
     ]);
+
+    const { chatRepo } = await import('../src/db/repos/chat.repo.js');
+    // 此时 admin 已清空过旧消息，alice 再清空后旧消息对双方都不可见，只保留 admin 仍能看到的新消息
+    await aliceAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages/clear`)
+      .send({})
+      .expect(200);
+    const remaining = chatRepo.listMessages(
+      aliceConvId,
+      { at: null, id: null },
+      { limit: 200 },
+    );
+    expect(remaining.map((row) => row.id)).toEqual([fresh.body.id as string]);
+
+    // admin 也清空新消息后，会话消息全部回收
+    await adminAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages/clear`)
+      .send({})
+      .expect(200);
+    expect(
+      chatRepo.listMessages(aliceConvId, { at: null, id: null }, { limit: 200 }),
+    ).toHaveLength(0);
+    expect(chatRepo.findMessage(fresh.body.id as string)).toBeNull();
+  });
+
+  it('全员清空后回收不再被引用的聊天附件', async () => {
+    const { blobPath, libraryService } = await import('../src/modules/library/service.js');
+    const { appPath } = await import('../src/config/paths.js');
+    const { libraryBlobRepo } = await import('../src/db/repos/library.repo.js');
+    const { chatRepo } = await import('../src/db/repos/chat.repo.js');
+
+    const stored = await libraryService.storeBuffer(Buffer.from('chat-image'), 'image/png');
+    await libraryService.setRef('chat', stored.hash, aliceId, stored.hash);
+    await aliceAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages`)
+      .send({ type: 'image', key: stored.hash, name: 'pic.png' })
+      .expect(201);
+    expect(existsSync(blobPath(stored.hash))).toBe(true);
+    const thumbPath = appPath('thumbnails', 'chat', `${stored.hash}-320.webp`);
+    mkdirSync(dirname(thumbPath), { recursive: true });
+    writeFileSync(thumbPath, 'thumb');
+
+    await aliceAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages/clear`)
+      .send({})
+      .expect(200);
+    await adminAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages/clear`)
+      .send({})
+      .expect(200);
+
+    for (
+      let i = 0;
+      i < 100 && (libraryBlobRepo.findByHash(stored.hash) || existsSync(thumbPath));
+      i += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(libraryBlobRepo.findByHash(stored.hash)).toBeNull();
+    expect(existsSync(blobPath(stored.hash))).toBe(false);
+    expect(existsSync(thumbPath)).toBe(false);
+    expect(chatRepo.countByContent(stored.hash)).toBe(0);
   });
 });
 

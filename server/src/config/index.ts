@@ -136,6 +136,12 @@ const LIMIT_DEFAULTS = {
     quickCommandsTotal: 2_000,
   },
   friends: { max: 5_000 },
+  chat: {
+    /** 单个群聊的成员上限（含群主） */
+    groupMembers: 200,
+    /** 每个用户作为群主可拥有的群数量；0 表示不限制 */
+    groups: 0,
+  },
   search: { engines: 20, history: 100 },
   files: {
     favorites: 200,
@@ -269,6 +275,12 @@ export const ConfigFileSchema = z.object({
       friends: z
         .object({ max: limitedInt(1, 100_000, LIMIT_DEFAULTS.friends.max) })
         .default(LIMIT_DEFAULTS.friends),
+      chat: z
+        .object({
+          groupMembers: limitedInt(1, 10_000, LIMIT_DEFAULTS.chat.groupMembers),
+          groups: limitedInt(0, 100_000, LIMIT_DEFAULTS.chat.groups),
+        })
+        .default(LIMIT_DEFAULTS.chat),
       search: z
         .object({
           engines: limitedInt(1, 1_000, LIMIT_DEFAULTS.search.engines),

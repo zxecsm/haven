@@ -177,9 +177,7 @@ describe('好友', () => {
       .send({ type: 'text', text: '你好' });
     expect(sent.status).toBe(201);
 
-    const messages = await adminAgent.get(
-      `/api/chat/conversations/${conversationId}/messages`,
-    );
+    const messages = await adminAgent.get(`/api/chat/conversations/${conversationId}/messages`);
     expect(messages.status).toBe(200);
     expect(messages.body.items).toHaveLength(1);
   });
@@ -254,9 +252,7 @@ describe('好友', () => {
       .send({ type: 'text', text: '勿扰测试消息' });
     expect(sent.status).toBe(201);
 
-    const messages = await adminAgent.get(
-      `/api/chat/conversations/${conversationId}/messages`,
-    );
+    const messages = await adminAgent.get(`/api/chat/conversations/${conversationId}/messages`);
     expect(
       messages.body.items.some((item: { content: string }) => item.content === '勿扰测试消息'),
     ).toBe(true);
@@ -297,9 +293,7 @@ describe('好友', () => {
     const newConversationId = accepted.body.conversation.id as string;
     expect(newConversationId).not.toBe(conversationId);
 
-    const cleared = await adminAgent.get(
-      `/api/chat/conversations/${newConversationId}/messages`,
-    );
+    const cleared = await adminAgent.get(`/api/chat/conversations/${newConversationId}/messages`);
     expect(cleared.status).toBe(200);
     expect(cleared.body.items).toHaveLength(0);
   });
@@ -331,6 +325,75 @@ describe('好友', () => {
 
     const after = await adminAgent.get('/api/chat/friends/requests');
     expect(after.body.incoming).toHaveLength(0);
+  });
+
+  it('超过期限的申请静默过期，允许重新申请并清理历史记录', async () => {
+    const { db } = await import('../src/db/client.js');
+    const { cleanupFriendRequests, FRIEND_REQUEST_TTL_DAYS } =
+      await import('../src/modules/chat/friends.js');
+    const DAY = 24 * 60 * 60 * 1000;
+    const staleAt = Date.now() - (FRIEND_REQUEST_TTL_DAYS + 1) * DAY;
+
+    const sent = await bobAgent.post('/api/chat/friends/requests').send({ userId: adminId });
+    expect(sent.status).toBe(201);
+    const staleId = sent.body.request.id as string;
+    db.prepare('UPDATE friend_request SET created_at = ? WHERE id = ?').run(staleAt, staleId);
+
+    // 过期申请不再出现在双方的列表中，搜索结果也视为无关系
+    const incoming = await adminAgent.get('/api/chat/friends/requests');
+    expect(incoming.body.incoming).toHaveLength(0);
+    const outgoing = await bobAgent.get('/api/chat/friends/requests');
+    expect(outgoing.body.outgoing).toHaveLength(0);
+    const search = await adminAgent.get('/api/chat/friends/search').query({ q: 'bob' });
+    const bob = search.body.items.find((item: { id: string }) => item.id === bobId);
+    expect(bob.relation).toBe('none');
+    expect(bob.requestId).toBeNull();
+
+    // 直接处理过期申请按不存在处理，并静默置为已取消
+    await adminAgent.post(`/api/chat/friends/requests/${staleId}/accept`).expect(404);
+    const staleRow = db.prepare('SELECT status FROM friend_request WHERE id = ?').get(staleId) as {
+      status: string;
+    };
+    expect(staleRow.status).toBe('cancelled');
+
+    // 允许重新发送申请
+    const again = await bobAgent.post('/api/chat/friends/requests').send({ userId: adminId });
+    expect(again.status).toBe(201);
+    const freshId = again.body.request.id as string;
+    db.prepare('UPDATE friend_request SET created_at = ? WHERE id = ?').run(staleAt, freshId);
+
+    const notesBefore = await adminAgent.get('/api/notifications').query({ limit: 50 });
+    const cleaned = cleanupFriendRequests();
+    expect(cleaned.expired).toBeGreaterThanOrEqual(1);
+    expect(cleaned.removed).toBeGreaterThanOrEqual(0);
+
+    const freshRow = db.prepare('SELECT status FROM friend_request WHERE id = ?').get(freshId) as {
+      status: string;
+    };
+    expect(freshRow.status).toBe('cancelled');
+
+    // 过期过程静默，不产生新通知
+    const notesAfter = await adminAgent.get('/api/notifications').query({ limit: 50 });
+    expect(notesAfter.body.items).toHaveLength(notesBefore.body.items.length);
+
+    // 终态记录超过保留期后被删除
+    db.prepare('UPDATE friend_request SET updated_at = ? WHERE id IN (?, ?)').run(
+      staleAt - 100 * DAY,
+      staleId,
+      freshId,
+    );
+    const pruned = cleanupFriendRequests();
+    expect(pruned.removed).toBeGreaterThanOrEqual(2);
+    const remaining = db
+      .prepare('SELECT COUNT(*) AS total FROM friend_request WHERE id IN (?, ?)')
+      .get(staleId, freshId) as { total: number };
+    expect(remaining.total).toBe(0);
+
+    const afterCleanup = await bobAgent
+      .post('/api/chat/friends/requests')
+      .send({ userId: adminId });
+    expect(afterCleanup.status).toBe(201);
+    await bobAgent.delete(`/api/chat/friends/requests/${afterCleanup.body.request.id}`).expect(200);
   });
 
   it('建群用户列表按游标分页并排除自己', async () => {

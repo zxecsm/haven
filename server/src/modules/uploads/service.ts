@@ -64,6 +64,8 @@ export interface UploadInitInput {
   conflict?: UploadConflict;
   /** 聊天附件完成后在服务端直接创建消息 */
   conversationId?: string;
+  /** 回复的消息 ID */
+  replyToId?: string;
   /** 音乐 MV 对应的歌曲 */
   trackId?: string;
   duration?: number;
@@ -80,6 +82,7 @@ interface UploadMeta {
   path?: string;
   conflict?: UploadConflict;
   conversationId?: string;
+  replyToId?: string;
   trackId?: string;
   duration?: number;
   /** 跨设备落盘时指向后台任务，用于重试幂等复用 */
@@ -299,6 +302,7 @@ export const uploadService = {
     let targetPath = '';
     let kind: ChatUploadKind | undefined;
     let conversationId = '';
+    let replyToId = '';
     let trackId = '';
     let duration = 0;
 
@@ -352,6 +356,11 @@ export const uploadService = {
         requireConversationMember(userId, input.conversationId);
         conversationId = input.conversationId;
       }
+      if (input.replyToId !== undefined) {
+        if (!isUlid(input.replyToId)) throw AppError.badRequest('回复的消息不正确');
+        if (!conversationId) throw AppError.badRequest('回复消息缺少会话');
+        replyToId = input.replyToId;
+      }
       if (input.duration !== undefined) {
         const value = Number(input.duration);
         if (!Number.isFinite(value) || value < 0 || value > 3600) {
@@ -381,6 +390,7 @@ export const uploadService = {
       ...(targetPath ? { path: targetPath } : {}),
       ...(input.purpose === 'file' ? { conflict: input.conflict ?? 'rename' } : {}),
       ...(conversationId ? { conversationId } : {}),
+      ...(replyToId ? { replyToId } : {}),
       ...(trackId ? { trackId } : {}),
       ...(duration ? { duration } : {}),
       createdAt: nowMs(),
@@ -548,6 +558,7 @@ export const uploadService = {
             key: attachment.key,
             name: attachment.name,
             duration: meta.duration ?? 0,
+            replyToId: meta.replyToId,
           });
           result = { ...attachment, message };
         } else {

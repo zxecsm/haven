@@ -71,6 +71,7 @@ import type {
   ChatConversation as ChatContact,
   ChatMember,
   ChatMessage,
+  ChatReplyTo,
   ChatUser,
   ChatUserProfile,
   GroupDetail,
@@ -280,6 +281,7 @@ let applyingDraft = false;
 let selectSeq = 0;
 const emojiOpen = ref(false);
 const sending = ref(false);
+const replyTarget = ref<ChatMessage | null>(null);
 
 /** 附件走断点续传，这里显示当前文件进度 */
 const imageInput = ref<HTMLInputElement>();
@@ -523,6 +525,13 @@ watch(draft, () => {
   scheduleDraftSave();
 });
 
+watch(
+  () => peer.value?.id,
+  () => {
+    replyTarget.value = null;
+  },
+);
+
 async function loadContacts(autoSelect = true, append = false): Promise<void> {
   if (!append && contactReorderTimer) {
     clearTimeout(contactReorderTimer);
@@ -587,7 +596,10 @@ async function refreshContactsInPlace(): Promise<void> {
 
   const seq = contactLoadSeq;
   try {
-    const page = await chatApi.conversations({ pageSize: CONTACTS_PAGE_SIZE, q: contactQuery.value });
+    const page = await chatApi.conversations({
+      pageSize: CONTACTS_PAGE_SIZE,
+      q: contactQuery.value,
+    });
     if (seq !== contactLoadSeq) return;
 
     contactsTotal.value = page.total;
@@ -929,7 +941,9 @@ const profileRelationLabel = computed(() => {
 });
 
 function findDirectContact(userId: string): ChatContact | null {
-  return contacts.value.find((contact) => contact.type === 'direct' && contact.peerId === userId) ?? null;
+  return (
+    contacts.value.find((contact) => contact.type === 'direct' && contact.peerId === userId) ?? null
+  );
 }
 
 /** 用会话列表里的单聊资料先填一份，避免打开资料卡时闪空白 */
@@ -1041,7 +1055,11 @@ async function addFriendFromProfile(): Promise<void> {
         }
         message.success(`你和 ${user.displayName} 已经是朋友了`);
       } else {
-        profileUser.value = { ...user, relation: 'pending_out', requestId: result.request?.id ?? null };
+        profileUser.value = {
+          ...user,
+          relation: 'pending_out',
+          requestId: result.request?.id ?? null,
+        };
         message.success('好友申请已发送，等待对方确认');
       }
     }
@@ -1128,6 +1146,7 @@ const groupCreateAvatarFile = ref<File | null>(null);
 const groupCreateAvatarPreview = ref('');
 const groupCreateAvatarInput = ref<HTMLInputElement>();
 const groupCreateListRef = ref<{ scrollToTop: () => void } | null>(null);
+const groupCreateMaxMembers = ref(0);
 let groupCreateSearchSeq = 0;
 
 const groupInfoOpen = ref(false);
@@ -1152,6 +1171,7 @@ const addMemberLoadingMore = ref(false);
 const addMemberNextCursor = ref<string | null>(null);
 const addMemberBusy = ref(false);
 const addMemberListRef = ref<{ scrollToTop: () => void } | null>(null);
+const addMemberMaxMembers = ref(0);
 let addMemberSearchSeq = 0;
 
 const groupCreatePicked = ref<GroupMemberCandidate[]>([]);
@@ -1198,6 +1218,7 @@ function resetGroupCreate(): void {
   groupCreateLoading.value = false;
   groupCreateLoadingMore.value = false;
   groupCreateBusy.value = false;
+  groupCreateMaxMembers.value = 0;
   revokeGroupCreatePreview();
   if (groupCreateAvatarInput.value) groupCreateAvatarInput.value.value = '';
 }
@@ -1219,6 +1240,7 @@ async function loadGroupCreateUsers(reset = true): Promise<void> {
       reset ? undefined : (groupCreateNextCursor.value ?? undefined),
     );
     if (seq !== groupCreateSearchSeq) return;
+    groupCreateMaxMembers.value = result.maxMembers || 0;
     if (reset) {
       groupCreateUsers.value = result.items;
     } else {
@@ -1256,6 +1278,11 @@ function toggleGroupCreateUser(user: GroupMemberCandidate): void {
   if (groupCreateSelected.value.includes(user.id)) {
     groupCreateSelected.value = groupCreateSelected.value.filter((id) => id !== user.id);
     groupCreatePicked.value = groupCreatePicked.value.filter((item) => item.id !== user.id);
+    return;
+  }
+  const limit = groupCreateMaxMembers.value;
+  if (limit > 0 && groupCreateSelected.value.length + 1 >= limit) {
+    message.warning(`群成员不能超过 ${limit} 人`);
     return;
   }
   groupCreateSelected.value = [...groupCreateSelected.value, user.id];
@@ -1452,6 +1479,7 @@ function resetAddMember(): void {
   addMemberLoading.value = false;
   addMemberLoadingMore.value = false;
   addMemberBusy.value = false;
+  addMemberMaxMembers.value = 0;
 }
 
 /** 加载可邀请用户：reset 时从第一页重新拉取，否则滚动续页 */
@@ -1474,6 +1502,7 @@ async function loadAddMemberUsers(reset = true): Promise<void> {
       reset ? undefined : (addMemberNextCursor.value ?? undefined),
     );
     if (seq !== addMemberSearchSeq || peer.value?.id !== target.id) return;
+    addMemberMaxMembers.value = result.maxMembers || 0;
     if (reset) {
       addMemberUsers.value = result.items;
     } else {
@@ -1510,6 +1539,12 @@ function toggleAddMemberUser(user: GroupMemberCandidate): void {
   if (addMemberSelected.value.includes(user.id)) {
     addMemberSelected.value = addMemberSelected.value.filter((id) => id !== user.id);
     addMemberPicked.value = addMemberPicked.value.filter((item) => item.id !== user.id);
+    return;
+  }
+  const limit = addMemberMaxMembers.value || groupDetail.value?.maxMembers || 0;
+  const existing = groupDetail.value?.members.length ?? 0;
+  if (limit > 0 && existing + addMemberSelected.value.length + 1 > limit) {
+    message.warning(`群成员不能超过 ${limit} 人`);
     return;
   }
   addMemberSelected.value = [...addMemberSelected.value, user.id];
@@ -1826,6 +1861,7 @@ function threadPreviewMessage(
     size: 0,
     name: '',
     duration: 0,
+    replyTo: null,
     createdAt,
     mine: fromId === me.value,
   };
@@ -1981,6 +2017,7 @@ async function selectContact(contact: ChatContact): Promise<void> {
   }
 
   peer.value = contact;
+  if (switching) replyTarget.value = null;
   messages.value = [];
   hasMore.value = false;
   hasNewer.value = false;
@@ -2308,7 +2345,10 @@ async function nudgePeer(): Promise<void> {
 /** 单条消息的更多操作 */
 function messageOptions(msg: ChatMessage): DropdownOption[] {
   if (msg.type === 'system') return [];
-  const options: DropdownOption[] = [{ key: 'forward', label: '转发' }];
+  const options: DropdownOption[] = [
+    { key: 'reply', label: '回复' },
+    { key: 'forward', label: '转发' },
+  ];
   if (msg.fileUrl && (msg.type === 'image' || msg.type === 'file')) {
     options.push({ key: 'download', label: '下载' });
   }
@@ -2321,6 +2361,10 @@ function messageOptions(msg: ChatMessage): DropdownOption[] {
 }
 
 function onMessageAction(msg: ChatMessage, key: string | number): void {
+  if (key === 'reply') {
+    startReply(msg);
+    return;
+  }
   if (key === 'forward') {
     selectedIds.value = [msg.id];
     selectionMode.value = false;
@@ -2352,6 +2396,39 @@ function downloadMessageFile(msg: ChatMessage): void {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+function startReply(msg: ChatMessage): void {
+  if (msg.type === 'system') return;
+  replyTarget.value = msg;
+  void nextTick(() => {
+    composerInput.value?.focus();
+    autoResizeInput();
+  });
+}
+
+function cancelReply(): void {
+  replyTarget.value = null;
+  composerInput.value?.focus();
+}
+
+function replyPreviewLabel(reply: ChatReplyTo): string {
+  if (reply.recalled) return '消息已撤回';
+  if (!reply.available) return '原消息不可查看';
+  return reply.preview || '消息';
+}
+
+function canJumpReply(reply: ChatReplyTo): boolean {
+  return reply.available && !reply.recalled && reply.createdAt > 0;
+}
+
+async function jumpToReply(reply: ChatReplyTo): Promise<void> {
+  if (!canJumpReply(reply)) return;
+  if (messages.value.some((item) => item.id === reply.id)) {
+    await flashMessage(reply.id);
+    return;
+  }
+  await jumpToMessage({ id: reply.id, createdAt: reply.createdAt });
 }
 
 /** 「编辑」只是把消息内容放进输入框，不会修改原消息 */
@@ -2440,8 +2517,25 @@ async function loadMoreSearch(): Promise<void> {
   }
 }
 
-/** 从搜索结果跳回会话里的那条消息，并短暂高亮 */
-async function jumpToMessage(target: ChatMessage): Promise<void> {
+async function flashMessage(id: string): Promise<void> {
+  await nextTick();
+  const list = messagesListRef.value;
+  if (!list) return;
+
+  list.scrollToKey(id);
+  await nextTick();
+  const container = list.getScrollContainer();
+  const el = container?.querySelector<HTMLElement>(`[data-vl-key="${id}"]`);
+  if (container && el) {
+    const delta = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    container.scrollTop += delta - container.clientHeight / 2 + el.offsetHeight / 2;
+    el.classList.add('flash');
+    window.setTimeout(() => el.classList.remove('flash'), 1800);
+  }
+}
+
+/** 从搜索结果 / 回复引用跳回会话里的那条消息，并短暂高亮 */
+async function jumpToMessage(target: { id: string; createdAt: number }): Promise<void> {
   const current = peer.value;
   if (!current) return;
 
@@ -2465,20 +2559,7 @@ async function jumpToMessage(target: ChatMessage): Promise<void> {
     stickToBottom.value = false;
     newMessageCount.value = 0;
 
-    await nextTick();
-    const list = messagesListRef.value;
-    if (!list) return;
-
-    list.scrollToKey(target.id);
-    await nextTick();
-    const container = list.getScrollContainer();
-    const el = container?.querySelector<HTMLElement>(`[data-vl-key="${target.id}"]`);
-    if (container && el) {
-      const delta = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
-      container.scrollTop += delta - container.clientHeight / 2 + el.offsetHeight / 2;
-      el.classList.add('flash');
-      window.setTimeout(() => el.classList.remove('flash'), 1800);
-    }
+    await flashMessage(target.id);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -2587,9 +2668,7 @@ function onFileMessageClick(msg: ChatMessage, event: MouseEvent): void {
 }
 
 const visibleMessagePool = computed(() =>
-  (searchMode.value ? searchResults.value : messages.value).filter(
-    (msg) => msg.type !== 'system',
-  ),
+  (searchMode.value ? searchResults.value : messages.value).filter((msg) => msg.type !== 'system'),
 );
 const allVisibleMessagesSelected = computed(() => {
   const pool = visibleMessagePool.value.slice(0, SELECT_LIMIT);
@@ -2673,6 +2752,7 @@ function clearConversation(): void {
       try {
         await chatApi.clear(target.id);
         messages.value = [];
+        replyTarget.value = null;
         searchResults.value = [];
         hasMore.value = false;
         hasNewer.value = false;
@@ -2816,6 +2896,14 @@ function patchContact(id: string, patch: Partial<ChatContact>): boolean {
 function applyMessageUpdates(conversationId: string, updates: ChatMessage[]): void {
   if (updates.length === 0) return;
   const byId = new Map(updates.map((msg) => [msg.id, msg]));
+  const currentReply = replyTarget.value;
+  if (currentReply && peer.value?.id === conversationId) {
+    const updated = byId.get(currentReply.id);
+    if (updated && updated.type === 'system') {
+      replyTarget.value = null;
+      message.info('回复的消息已撤回');
+    }
+  }
   if (peer.value?.id === conversationId) {
     messages.value = messages.value.map((msg) => byId.get(msg.id) ?? msg);
     searchResults.value = searchResults.value.map((msg) => byId.get(msg.id) ?? msg);
@@ -3028,11 +3116,7 @@ async function handleFriendEvent(data: {
           ? { ...contact, muted }
           : contact,
       );
-      if (
-        peer.value?.type === 'direct' &&
-        peer.value.peerId &&
-        affected.has(peer.value.peerId)
-      ) {
+      if (peer.value?.type === 'direct' && peer.value.peerId && affected.has(peer.value.peerId)) {
         peer.value = { ...peer.value, muted };
       }
       if (
@@ -3065,9 +3149,7 @@ async function handleFriendEvent(data: {
         contacts.value
           .filter(
             (contact) =>
-              contact.type === 'direct' &&
-              contact.peerId &&
-              affected.has(contact.peerId),
+              contact.type === 'direct' && contact.peerId && affected.has(contact.peerId),
           )
           .map((contact) => contact.id),
       );
@@ -3161,9 +3243,7 @@ watch(
                   ...member,
                   username: user.username,
                   displayName:
-                    findDirectContact(user.id)?.remark ||
-                    member.nickname ||
-                    user.displayName,
+                    findDirectContact(user.id)?.remark || member.nickname || user.displayName,
                   avatar: user.avatar,
                 }
               : member,
@@ -3186,8 +3266,8 @@ watch(
       const read = new Set<string>();
       if (data.conversationId) read.add(data.conversationId);
       for (const id of data.conversationIds ?? []) read.add(id);
-      for (const pid of [data.peerId, ...(data.peerIds ?? [])].filter(
-        (id): id is string => Boolean(id),
+      for (const pid of [data.peerId, ...(data.peerIds ?? [])].filter((id): id is string =>
+        Boolean(id),
       )) {
         for (const contact of contacts.value) {
           if (contact.type === 'direct' && contact.peerId === pid) read.add(contact.id);
@@ -3233,6 +3313,7 @@ watch(
       const id = data.conversationId;
       if (id && peer.value?.id === id) {
         messages.value = [];
+        replyTarget.value = null;
         hasMore.value = false;
         hasNewer.value = false;
         newMessageCount.value = 0;
@@ -3255,11 +3336,7 @@ watch(
       );
       if (peerIds.size > 0) {
         for (const contact of contacts.value) {
-          if (
-            contact.type === 'direct' &&
-            contact.peerId &&
-            peerIds.has(contact.peerId)
-          ) {
+          if (contact.type === 'direct' && contact.peerId && peerIds.has(contact.peerId)) {
             removed.add(contact.id);
           }
         }
@@ -3316,19 +3393,39 @@ watch(
   },
 );
 
+function onComposerEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return;
+  event.preventDefault();
+  void sendText();
+}
+
+function onComposerEsc(event: KeyboardEvent): void {
+  if (event.isComposing) return;
+  if (replyTarget.value) {
+    event.preventDefault();
+    cancelReply();
+  }
+}
+
 async function sendText(): Promise<void> {
   const target = peer.value;
   const text = draft.value.trim();
   if (!target || sending.value) return;
   // 空内容点发送：清掉空白字符，把被撑高的输入框收回去
   if (!text) {
-    clearComposer();
+    clearComposer({ keepReply: true });
     return;
   }
 
+  const replyId = replyTarget.value?.id;
   sending.value = true;
   try {
-    const sent = await chatApi.send({ conversationId: target.id, type: 'text', text });
+    const sent = await chatApi.send({
+      conversationId: target.id,
+      type: 'text',
+      text,
+      ...(replyId ? { replyToId: replyId } : {}),
+    });
     void appendMessage(sent);
     touchContact(sent);
 
@@ -3339,6 +3436,7 @@ async function sendText(): Promise<void> {
     pendingDraft = null;
     applyingDraft = true;
     draft.value = '';
+    if (replyId && replyTarget.value?.id === replyId) replyTarget.value = null;
     setContactDraft(target.id, '');
     emojiOpen.value = false;
     void nextTick(autoResizeInput);
@@ -3349,7 +3447,7 @@ async function sendText(): Promise<void> {
   }
 }
 
-function clearComposer(): void {
+function clearComposer(options: { keepReply?: boolean } = {}): void {
   if (draftTimer) {
     clearTimeout(draftTimer);
     draftTimer = null;
@@ -3357,6 +3455,7 @@ function clearComposer(): void {
   pendingDraft = null;
   applyingDraft = true;
   draft.value = '';
+  if (!options.keepReply) replyTarget.value = null;
   if (peer.value) setContactDraft(peer.value.id, '');
   void nextTick(() => {
     autoResizeInput();
@@ -3367,16 +3466,26 @@ function clearComposer(): void {
 function sendAttachment(kind: 'image' | 'file' | 'voice', file: File, duration = 0): void {
   const target = peer.value;
   if (!target) return;
+  const replyId = replyTarget.value?.id;
+  const clearReplyIfMatches = () => {
+    if (replyId && replyTarget.value?.id === replyId) replyTarget.value = null;
+  };
 
   uploads.enqueue({
     target: 'chat',
     file,
-    meta: { kind, conversationId: target.id, duration },
+    meta: {
+      kind,
+      conversationId: target.id,
+      duration,
+      ...(replyId ? { replyToId: replyId } : {}),
+    },
     onSuccess: (result) => {
       const payload = result as ChatUploadResult;
       if (payload.message) {
         if (peer.value?.id === target.id) void appendMessage(payload.message);
         touchContact(payload.message);
+        clearReplyIfMatches();
         return;
       }
 
@@ -3388,10 +3497,12 @@ function sendAttachment(kind: 'image' | 'file' | 'voice', file: File, duration =
           key: payload.key,
           name: payload.name,
           duration,
+          ...(replyId ? { replyToId: replyId } : {}),
         })
         .then((sent) => {
           if (peer.value?.id === target.id) void appendMessage(sent);
           touchContact(sent);
+          clearReplyIfMatches();
         })
         .catch((error: unknown) => message.error((error as Error).message));
     },
@@ -3811,11 +3922,7 @@ onBeforeUnmount(() => {
                     showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
                   "
                   :title="
-                    contact.type === 'group'
-                      ? '查看群聊信息'
-                      : contact.self
-                        ? ''
-                        : '查看好友信息'
+                    contact.type === 'group' ? '查看群聊信息' : contact.self ? '' : '查看好友信息'
                   "
                   @click.stop="openContactAvatar(contact)"
                 >
@@ -3902,7 +4009,8 @@ onBeforeUnmount(() => {
             <MarqueeText class="head-name" mode="hover" :speed="30" :text="peer.displayName" />
             <span class="head-status">
               <template v-if="isGroupChat">
-                {{ peer.memberCount }} 人<template v-if="peer.role === 'owner'"> · 我是群主</template
+                {{ peer.memberCount }} 人<template v-if="peer.role === 'owner'">
+                  · 我是群主</template
                 ><template v-if="peer.muted"> · 勿扰</template>
               </template>
               <template v-else>
@@ -4064,6 +4172,25 @@ onBeforeUnmount(() => {
                   class="bubble"
                   :class="{ self: item.msg.mine, media: item.msg.type !== 'text' }"
                 >
+                  <button
+                    v-if="item.msg.replyTo"
+                    type="button"
+                    class="reply-quote"
+                    :class="{ disabled: !canJumpReply(item.msg.replyTo) }"
+                    :disabled="!canJumpReply(item.msg.replyTo)"
+                    @click.stop="jumpToReply(item.msg.replyTo)"
+                  >
+                    <span
+                      class="reply-quote-name"
+                      :style="{
+                        color: avatarColor(item.msg.replyTo.fromId || item.msg.replyTo.id),
+                      }"
+                    >
+                      {{ item.msg.replyTo.fromName || '某位成员' }}
+                    </span>
+                    <span class="reply-quote-text">{{ replyPreviewLabel(item.msg.replyTo) }}</span>
+                  </button>
+
                   <p v-if="item.msg.type === 'text'" class="text">
                     <template
                       v-for="(segment, segmentIndex) in linkifyText(item.msg.content)"
@@ -4181,13 +4308,7 @@ onBeforeUnmount(() => {
             @click="jumpToMessage(msg)"
           >
             <span class="search-meta">
-              {{
-                msg.mine
-                  ? '我'
-                  : isGroupChat
-                    ? msg.fromName || '系统'
-                    : peer.displayName
-              }}
+              {{ msg.mine ? '我' : isGroupChat ? msg.fromName || '系统' : peer.displayName }}
               · {{ formatTime(msg.createdAt) }}
             </span>
             <span class="search-text">
@@ -4244,6 +4365,22 @@ onBeforeUnmount(() => {
         </SelectionBar>
 
         <footer v-if="!selectionMode" class="composer">
+          <div v-if="replyTarget" class="reply-bar">
+            <div class="reply-bar-main">
+              <span class="reply-bar-title">回复 {{ replyTarget.fromName || '某位成员' }}</span>
+              <span class="reply-bar-text">{{ chatPreview(replyTarget) }}</span>
+            </div>
+            <NButton
+              quaternary
+              size="tiny"
+              class="h-icon-btn"
+              title="取消回复"
+              aria-label="取消回复"
+              @click="cancelReply"
+            >
+              <template #icon><IconX /></template>
+            </NButton>
+          </div>
           <div class="composer-tools">
             <NButton
               class="h-icon-btn"
@@ -4324,7 +4461,8 @@ onBeforeUnmount(() => {
               v-model="draft"
               rows="2"
               placeholder="输入消息，Enter 发送，Shift+Enter 换行，可粘贴图片"
-              @keydown.enter.exact.prevent="sendText"
+              @keydown.enter.exact="onComposerEnter"
+              @keydown.esc="onComposerEsc"
               @paste="onPaste"
               @blur="flushDraft()"
             />
@@ -4335,7 +4473,7 @@ onBeforeUnmount(() => {
               class="composer-clear h-icon-btn"
               title="清空输入"
               aria-label="清空输入"
-              @click="clearComposer"
+              @click="clearComposer()"
             >
               <template #icon><IconX /></template>
             </NButton>
@@ -4455,12 +4593,7 @@ onBeforeUnmount(() => {
             >
               同意好友申请
             </NButton>
-            <NButton
-              size="small"
-              ghost
-              :disabled="profileBusy"
-              @click="rejectFriendFromProfile"
-            >
+            <NButton size="small" ghost :disabled="profileBusy" @click="rejectFriendFromProfile">
               拒绝
             </NButton>
           </template>
@@ -4616,7 +4749,12 @@ onBeforeUnmount(() => {
           @keydown.enter.prevent="submitGroupCreate"
         />
 
-        <label class="field-label">邀请成员</label>
+        <label class="field-label">
+          邀请成员
+          <span v-if="groupCreateMaxMembers" class="field-hint">
+            已选 {{ groupCreateSelected.length }} 人 · 含群主最多 {{ groupCreateMaxMembers }} 人
+          </span>
+        </label>
         <div v-if="groupCreatePicked.length" class="picked-users">
           <button
             v-for="user in groupCreatePicked"
@@ -4713,13 +4851,7 @@ onBeforeUnmount(() => {
       </template>
     </FormDialog>
 
-    <FormDialog
-      v-model:show="groupInfoOpen"
-      title="群聊信息"
-      width="md"
-      mask-closable
-      close-on-esc
-    >
+    <FormDialog v-model:show="groupInfoOpen" title="群聊信息" width="md" mask-closable close-on-esc>
       <p v-if="groupDetailLoading && !groupDetail" class="picker-hint">加载中…</p>
       <div v-else-if="groupDetail" class="group-info">
         <div class="group-info-head">
@@ -4840,11 +4972,7 @@ onBeforeUnmount(() => {
           </NButton>
         </div>
         <div class="member-list">
-          <div
-            v-for="member in groupDetail.members"
-            :key="member.userId"
-            class="member-row"
-          >
+          <div v-for="member in groupDetail.members" :key="member.userId" class="member-row">
             <span
               class="member-avatar"
               :class="{
@@ -4869,8 +4997,7 @@ onBeforeUnmount(() => {
             </span>
             <div class="member-main">
               <span class="member-name">
-                {{ member.displayName
-                }}<template v-if="member.userId === me">（我）</template>
+                {{ member.displayName }}<template v-if="member.userId === me">（我）</template>
               </span>
               <span class="member-username">@{{ member.username }}</span>
             </div>
@@ -4895,13 +5022,7 @@ onBeforeUnmount(() => {
       </div>
       <template #footer>
         <div class="group-info-footer">
-          <NButton
-            v-if="isGroupOwner"
-            size="small"
-            type="error"
-            ghost
-            @click="dissolveGroup"
-          >
+          <NButton v-if="isGroupOwner" size="small" type="error" ghost @click="dissolveGroup">
             <template #icon><IconTrash2 /></template>
             解散群聊
           </NButton>
@@ -4948,15 +5069,12 @@ onBeforeUnmount(() => {
       </template>
     </FormDialog>
 
-    <FormDialog
-      v-model:show="addMemberOpen"
-      title="邀请成员"
-      width="sm"
-      mask-closable
-      close-on-esc
-    >
+    <FormDialog v-model:show="addMemberOpen" title="邀请成员" width="sm" mask-closable close-on-esc>
       <p class="forward-tip">
         选择要邀请的用户（无需是好友），已选 {{ addMemberSelected.length }} 人
+        <template v-if="addMemberMaxMembers || groupDetail?.maxMembers">
+          · 群成员上限 {{ addMemberMaxMembers || groupDetail?.maxMembers }} 人
+        </template>
       </p>
       <div class="forward-search">
         <SearchInput
@@ -5897,6 +6015,55 @@ onBeforeUnmount(() => {
   border-radius: 0.75rem 0.75rem 0.125rem 0.75rem;
 }
 
+.reply-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 0.375rem;
+  padding: 0.1875rem 0.5rem;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: color-mix(in oklab, var(--h-primary) 10%, transparent);
+  border: 0;
+  border-left: 0.1875rem solid var(--h-primary);
+  border-radius: 0.375rem;
+}
+
+.reply-quote.disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.reply-quote-name {
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.reply-quote-text {
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.bubble.self .reply-quote {
+  background: color-mix(in oklab, var(--h-primary) 14%, transparent);
+}
+
+.bubble.media .reply-quote {
+  margin-bottom: 0.25rem;
+}
+
 .bubble .text {
   margin: 0;
   white-space: pre-wrap;
@@ -6032,6 +6199,44 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   padding: 0.375rem 0.75rem 0.625rem;
   border-top: 1px solid var(--h-border);
+}
+
+.reply-bar {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.375rem;
+  padding: 0.25rem 0.375rem 0.25rem 0.5rem;
+  background: var(--h-surface-2);
+  border-left: 0.1875rem solid var(--h-primary);
+  border-radius: 0.375rem;
+}
+
+.reply-bar-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.0625rem;
+  min-width: 0;
+}
+
+.reply-bar-title {
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--h-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.reply-bar-text {
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .composer-tools {
@@ -6189,6 +6394,13 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+}
+
+.field-hint {
+  margin-left: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--h-text-dim);
 }
 
 .field-label {

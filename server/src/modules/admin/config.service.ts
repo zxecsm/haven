@@ -98,6 +98,7 @@ function mergeLimits(
     reminders: nested('reminders'),
     ssh: nested('ssh'),
     friends: nested('friends'),
+    chat: nested('chat'),
     search: nested('search'),
     files: nested('files'),
     shares: nested('shares'),
