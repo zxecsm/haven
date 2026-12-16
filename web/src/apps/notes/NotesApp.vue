@@ -2514,19 +2514,10 @@ useEventListener(window, 'drop', stopDragScroll);
 
 <template>
   <div ref="appRef" class="notes-app" :class="{ compact }">
-    <header class="topbar">
-      <NButton
-        quaternary
-        size="small"
-        class="icon-btn only-mobile h-icon-btn"
-        title="笔记树"
-        aria-label="笔记树"
-        @click="sidebarOpen = !sidebarOpen"
-      >
-        <template #icon><IconPanelLeft /></template>
-      </NButton>
+    <div v-if="sidebarOpen" class="backdrop only-mobile" @click="sidebarOpen = false" />
 
-      <div class="search-wrap">
+    <aside class="sidebar" :class="{ open: sidebarOpen }">
+      <div class="side-search">
         <SearchInput
           v-model="searchQuery"
           placeholder="搜索标题和正文…"
@@ -2535,285 +2526,292 @@ useEventListener(window, 'drop', stopDragScroll);
         />
       </div>
 
-      <NButton
-        size="small"
-        type="primary"
-        class="new-btn"
-        title="新建笔记"
-        aria-label="新建笔记"
-        :loading="creating"
-        :disabled="creating"
-        @click="createNote()"
+      <div class="side-head">
+        <span class="side-title">{{ searchActive ? '搜索结果' : '全部笔记' }}</span>
+        <div class="side-actions">
+          <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
+          <NButton
+            quaternary
+            size="small"
+            class="side-btn h-icon-btn"
+            title="导入 Markdown"
+            aria-label="导入 Markdown"
+            @click="triggerImport"
+          >
+            <template #icon><IconUpload /></template>
+          </NButton>
+          <NButton
+            quaternary
+            size="small"
+            class="side-btn h-icon-btn"
+            title="新建文件夹"
+            aria-label="新建文件夹"
+            @click="openFolderDialog()"
+          >
+            <template #icon><IconFolderPlus /></template>
+          </NButton>
+        </div>
+      </div>
+
+      <SelectionBar
+        v-if="batchSelected.length > 0"
+        :count="batchSelected.length"
+        class="batch-host"
+        @toggle-all="selectAllNotes"
+        @clear="exitBatch"
       >
-        <template #icon><IconPlus /></template>
-        <span v-if="!compact" class="new-text">新建</span>
-      </NButton>
-    </header>
-
-    <div class="layout">
-      <div v-if="sidebarOpen" class="backdrop only-mobile" @click="sidebarOpen = false" />
-
-      <aside class="sidebar" :class="{ open: sidebarOpen }">
-        <div class="side-head">
-          <span class="side-title">{{ searchActive ? '搜索结果' : '全部笔记' }}</span>
-          <div class="side-actions">
-            <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
-            <NButton
-              quaternary
-              size="small"
-              class="side-btn h-icon-btn"
-              title="导入 Markdown"
-              aria-label="导入 Markdown"
-              @click="triggerImport"
-            >
-              <template #icon><IconUpload /></template>
-            </NButton>
-            <NButton
-              quaternary
-              size="small"
-              class="side-btn h-icon-btn"
-              title="新建文件夹"
-              aria-label="新建文件夹"
-              @click="openFolderDialog()"
-            >
-              <template #icon><IconFolderPlus /></template>
-            </NButton>
-          </div>
-        </div>
-
-        <SelectionBar
-          v-if="batchSelected.length > 0"
-          :count="batchSelected.length"
-          class="batch-host"
-          @toggle-all="selectAllNotes"
-          @clear="exitBatch"
+        <NButton size="tiny" :disabled="batchSelected.length === 0" @click="openBatchMove">
+          移动
+        </NButton>
+        <NButton
+          size="tiny"
+          :disabled="batchSelected.length === 0 || batchBusy"
+          @click="batchDownload"
         >
-          <NButton size="tiny" :disabled="batchSelected.length === 0" @click="openBatchMove">
-            移动
-          </NButton>
-          <NButton
-            size="tiny"
-            :disabled="batchSelected.length === 0 || batchBusy"
-            @click="batchDownload"
-          >
-            下载
-          </NButton>
-          <NButton
-            size="tiny"
-            type="error"
-            ghost
-            :disabled="batchSelected.length === 0"
-            @click="batchDelete"
-          >
-            删除
-          </NButton>
-        </SelectionBar>
-
-        <div
-          class="side-scroll"
-          @click="onSideClick"
-          @dragover.prevent="onTreeDragOver"
-          @dragleave="onTreeDragLeave"
-          @dragend="stopDragScroll"
-          @drop.prevent="onRootDrop"
+          下载
+        </NButton>
+        <NButton
+          size="tiny"
+          type="error"
+          ghost
+          :disabled="batchSelected.length === 0"
+          @click="batchDelete"
         >
-          <TopProgress :active="Boolean(treeLoading[ROOT_KEY]) && treeNodes.length > 0" />
-          <template v-if="searchActive">
-            <VirtualList
-              class="search-list"
-              :items="searchResults"
-              :item-size="searchRowSize"
-              item-resizable
-              key-field="id"
-              :has-more="searchHasMore"
-              :loading-more="searchLoadingMore"
-              :load-error="searchError"
-              :padding-bottom="6"
-              @load-more="loadMoreSearch"
-            >
-              <template #default="{ item }">
-                <button class="result" @click="openNote(item.id)">
-                  <span class="result-title">
-                    <HighlightText :text="item.title" :query="searchQuery" />
-                  </span>
-                  <span class="result-snippet">
-                    <NoteSnippet :text="item.snippet || item.excerpt" />
-                  </span>
-                </button>
-              </template>
+          删除
+        </NButton>
+      </SelectionBar>
 
-              <template #empty>
-                <p v-if="searching" class="side-empty">搜索中…</p>
-                <CatEmpty
-                  v-else
-                  size="xs"
-                  text="没有匹配的笔记"
-                  hint="换个关键词，或检查是否在回收站"
-                />
-              </template>
-            </VirtualList>
-          </template>
-
-          <template v-else>
-            <NVirtualList
-              v-if="visibleRows.length > 0"
-              ref="treeListRef"
-              class="tree-list"
-              :style="{ '--tree-row-height': `${treeRowSize}px` }"
-              :items="visibleRows"
-              :item-size="treeRowSize"
-              key-field="key"
-              ignore-item-resize
-              :padding-bottom="8"
-              @scroll="onTreeScroll"
-            >
-              <template #default="{ item: row }">
-                <NoteTreeItem
-                  v-if="row.type === 'node'"
-                  :node="row.node"
-                  :depth="row.depth"
-                  :selected-id="selectedId"
-                  :selected-folder-id="selectedFolderId"
-                  :expanded="expanded"
-                  :batch-mode="batchMode"
-                  :selected-ids="batchSelected"
-                  :renaming="renamingId === row.node.id"
-                  :rename-draft="renameDraft"
-                  @select-note="openNote"
-                  @select-folder="selectFolder"
-                  @toggle="toggleNode"
-                  @create-note="createNote"
-                  @create-folder="openFolderDialog"
-                  @start-rename="startRename"
-                  @update-rename-draft="updateRenameDraft"
-                  @commit-rename="commitRename"
-                  @cancel-rename="cancelRename"
-                  @delete-folder="deleteFolder"
-                  @share-folder="openFolderShare"
-                  @toggle-select="toggleBatchSelect"
-                  @move-node="moveNode"
-                />
-                <TreeAutoLoad
-                  v-else-if="row.type === 'more'"
-                  :loading="Boolean(treeLoading[row.parentKey])"
-                  :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
-                  @load="loadMoreTree(row.parentId)"
-                />
-                <p
-                  v-else
-                  class="tree-loading-row"
-                  :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
-                >
-                  加载中…
-                </p>
-              </template>
-            </NVirtualList>
-            <ListSkeleton
-              v-if="treeLoading[ROOT_KEY] && treeNodes.length === 0"
-              variant="list"
-              :count="6"
-            />
-            <CatEmpty
-              v-if="treeNodes.length === 0"
-              size="sm"
-              text="还没有笔记"
-              hint="点击右上角新建，猫在稿纸上等你"
-            />
-          </template>
-        </div>
-
-        <footer class="side-foot">
-          <span
-            >已加载 {{ treeData.notes.length }} 篇笔记 · {{ treeData.folders.length }} 个分类</span
+      <div
+        class="side-scroll"
+        @click="onSideClick"
+        @dragover.prevent="onTreeDragOver"
+        @dragleave="onTreeDragLeave"
+        @dragend="stopDragScroll"
+        @drop.prevent="onRootDrop"
+      >
+        <TopProgress :active="Boolean(treeLoading[ROOT_KEY]) && treeNodes.length > 0" />
+        <template v-if="searchActive">
+          <VirtualList
+            class="search-list"
+            :items="searchResults"
+            :item-size="searchRowSize"
+            item-resizable
+            key-field="id"
+            :has-more="searchHasMore"
+            :loading-more="searchLoadingMore"
+            :load-error="searchError"
+            :padding-bottom="6"
+            @load-more="loadMoreSearch"
           >
-          <NButton text size="tiny" class="trash-btn" title="笔记回收站" @click="openTrash">
-            <template #icon><TrashIcon /></template>
-            回收站
-          </NButton>
-        </footer>
-      </aside>
+            <template #default="{ item }">
+              <button class="result" @click="openNote(item.id)">
+                <span class="result-title">
+                  <HighlightText :text="item.title" :query="searchQuery" />
+                </span>
+                <span class="result-snippet">
+                  <NoteSnippet :text="item.snippet || item.excerpt" />
+                </span>
+              </button>
+            </template>
 
-      <main class="workspace">
-        <TopProgress :active="Boolean(openingNoteId)" label="正在打开笔记" />
-        <template v-if="current">
-          <div class="doc-head">
-            <input
-              v-model="title"
-              class="title-input"
-              placeholder="无标题笔记"
-              @input="onTitleInput"
-            />
-            <div class="doc-actions">
-              <span class="save-status" :class="{ saving, dirty }">{{ saveStatus }}</span>
-              <NButton
-                class="h-icon-btn"
-                quaternary
-                size="small"
-                type="primary"
-                title="保存 (Ctrl+S)"
-                aria-label="保存"
-                :loading="saving"
-                :disabled="!dirty || saving"
-                @click="save()"
-              >
-                <template #icon><IconSave /></template>
-              </NButton>
-              <NButton
-                class="h-icon-btn"
-                quaternary
-                size="small"
-                title="保存历史"
-                aria-label="保存历史"
-                @click="openHistory"
-              >
-                <template #icon><IconHistory /></template>
-              </NButton>
-              <NButton
-                class="h-icon-btn"
-                quaternary
-                size="small"
-                title="分享笔记"
-                aria-label="分享笔记"
-                @click="openShare"
-              >
-                <template #icon><IconShare2 /></template>
-              </NButton>
-              <NButton
-                class="h-icon-btn"
-                quaternary
-                size="small"
-                type="error"
-                title="删除笔记"
-                aria-label="删除笔记"
-                @click="confirmDeleteNote"
-              >
-                <template #icon><IconTrash2 /></template>
-              </NButton>
-            </div>
-          </div>
-
-          <div class="doc-meta">
-            <span class="meta-time"><IconClock /> 最近修改 {{ updatedText }}</span>
-          </div>
-
-          <NoteEditor
-            ref="editorRef"
-            :key="`${current.id}:${editorSession}`"
-            :model-value="content"
-            @change="onEditorChange"
-            @preview-images="openNoteImagePreview"
-          />
+            <template #empty>
+              <p v-if="searching" class="side-empty">搜索中…</p>
+              <CatEmpty
+                v-else
+                size="xs"
+                text="没有匹配的笔记"
+                hint="换个关键词，或检查是否在回收站"
+              />
+            </template>
+          </VirtualList>
         </template>
 
-        <div v-else class="placeholder">
-          <CatEmpty text="还没有选择笔记" hint="从左侧选一篇，或新建一篇；猫在稿纸上等你">
-            <NButton size="small" :loading="creating" :disabled="creating" @click="createNote()">
-              新建笔记
+        <template v-else>
+          <NVirtualList
+            v-if="visibleRows.length > 0"
+            ref="treeListRef"
+            class="tree-list"
+            :style="{ '--tree-row-height': `${treeRowSize}px` }"
+            :items="visibleRows"
+            :item-size="treeRowSize"
+            key-field="key"
+            ignore-item-resize
+            :padding-bottom="8"
+            @scroll="onTreeScroll"
+          >
+            <template #default="{ item: row }">
+              <NoteTreeItem
+                v-if="row.type === 'node'"
+                :node="row.node"
+                :depth="row.depth"
+                :selected-id="selectedId"
+                :selected-folder-id="selectedFolderId"
+                :expanded="expanded"
+                :batch-mode="batchMode"
+                :selected-ids="batchSelected"
+                :renaming="renamingId === row.node.id"
+                :rename-draft="renameDraft"
+                @select-note="openNote"
+                @select-folder="selectFolder"
+                @toggle="toggleNode"
+                @create-note="createNote"
+                @create-folder="openFolderDialog"
+                @start-rename="startRename"
+                @update-rename-draft="updateRenameDraft"
+                @commit-rename="commitRename"
+                @cancel-rename="cancelRename"
+                @delete-folder="deleteFolder"
+                @share-folder="openFolderShare"
+                @toggle-select="toggleBatchSelect"
+                @move-node="moveNode"
+              />
+              <TreeAutoLoad
+                v-else-if="row.type === 'more'"
+                :loading="Boolean(treeLoading[row.parentKey])"
+                :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
+                @load="loadMoreTree(row.parentId)"
+              />
+              <p
+                v-else
+                class="tree-loading-row"
+                :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
+              >
+                加载中…
+              </p>
+            </template>
+          </NVirtualList>
+          <ListSkeleton
+            v-if="treeLoading[ROOT_KEY] && treeNodes.length === 0"
+            variant="list"
+            :count="6"
+          />
+          <CatEmpty
+            v-if="treeNodes.length === 0"
+            size="sm"
+            text="还没有笔记"
+            hint="点击右上角新建，猫在稿纸上等你"
+          />
+        </template>
+      </div>
+
+      <footer class="side-foot">
+        <span
+          >已加载 {{ treeData.notes.length }} 篇笔记 · {{ treeData.folders.length }} 个分类</span
+        >
+        <NButton text size="tiny" class="trash-btn" title="笔记回收站" @click="openTrash">
+          <template #icon><TrashIcon /></template>
+          回收站
+        </NButton>
+      </footer>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <NButton
+          quaternary
+          size="small"
+          class="icon-btn only-mobile h-icon-btn"
+          title="笔记树"
+          aria-label="笔记树"
+          @click="sidebarOpen = !sidebarOpen"
+        >
+          <template #icon><IconPanelLeft /></template>
+        </NButton>
+
+        <NButton
+          size="small"
+          type="primary"
+          class="new-btn"
+          title="新建笔记"
+          aria-label="新建笔记"
+          :loading="creating"
+          :disabled="creating"
+          @click="createNote()"
+        >
+          <template #icon><IconPlus /></template>
+          <span v-if="!compact" class="new-text">新建</span>
+        </NButton>
+      </header>
+
+      <TopProgress :active="Boolean(openingNoteId)" label="正在打开笔记" />
+      <template v-if="current">
+        <div class="doc-head">
+          <input
+            v-model="title"
+            class="title-input"
+            placeholder="无标题笔记"
+            @input="onTitleInput"
+          />
+          <div class="doc-actions">
+            <span class="save-status" :class="{ saving, dirty }">{{ saveStatus }}</span>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              type="primary"
+              title="保存 (Ctrl+S)"
+              aria-label="保存"
+              :loading="saving"
+              :disabled="!dirty || saving"
+              @click="save()"
+            >
+              <template #icon><IconSave /></template>
             </NButton>
-          </CatEmpty>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="保存历史"
+              aria-label="保存历史"
+              @click="openHistory"
+            >
+              <template #icon><IconHistory /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="分享笔记"
+              aria-label="分享笔记"
+              @click="openShare"
+            >
+              <template #icon><IconShare2 /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              type="error"
+              title="删除笔记"
+              aria-label="删除笔记"
+              @click="confirmDeleteNote"
+            >
+              <template #icon><IconTrash2 /></template>
+            </NButton>
+          </div>
         </div>
-      </main>
-    </div>
+
+        <div class="doc-meta">
+          <span class="meta-time"><IconClock /> 最近修改 {{ updatedText }}</span>
+        </div>
+
+        <NoteEditor
+          ref="editorRef"
+          :key="`${current.id}:${editorSession}`"
+          :model-value="content"
+          @change="onEditorChange"
+          @preview-images="openNoteImagePreview"
+        />
+      </template>
+
+      <div v-else class="placeholder">
+        <CatEmpty text="还没有选择笔记" hint="从左侧选一篇，或新建一篇；猫在稿纸上等你">
+          <NButton size="small" :loading="creating" :disabled="creating" @click="createNote()">
+            新建笔记
+          </NButton>
+        </CatEmpty>
+      </div>
+    </main>
 
     <ShareDialog
       v-if="current"
@@ -3047,7 +3045,6 @@ useEventListener(window, 'drop', stopDragScroll);
 .notes-app {
   position: relative;
   display: flex;
-  flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -3065,81 +3062,6 @@ useEventListener(window, 'drop', stopDragScroll);
   border-bottom: 1px solid var(--h-border);
 }
 
-.search-wrap {
-  flex: 1;
-  min-width: 0;
-}
-
-.search {
-  display: flex;
-  flex: 1;
-  gap: 0.375rem;
-  align-items: center;
-  min-width: 0;
-  height: 2rem;
-  padding: 0 0.625rem;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.5rem;
-}
-
-.search-icon {
-  flex-shrink: 0;
-  font-size: 0.875rem;
-  color: var(--h-text-dim);
-}
-
-.search input {
-  width: 100%;
-  min-width: 0;
-  font-size: 0.8125rem;
-  color: var(--h-text);
-  background: transparent;
-  border: 0;
-  outline: none;
-}
-
-.search input::placeholder {
-  color: var(--h-text-dim);
-}
-
-/* 去掉 WebKit 自带的搜索清除按钮，避免和自定义按钮重复 */
-.search input::-webkit-search-cancel-button,
-.search input::-webkit-search-decoration {
-  display: none;
-}
-
-.clear {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-}
-
-.clear:hover {
-  color: var(--h-text-strong);
-}
-
-.search-go {
-  flex-shrink: 0;
-  height: 1.5rem;
-  padding: 0 0.5rem;
-  font-size: 0.6875rem;
-  color: var(--h-on-primary);
-  cursor: pointer;
-  background: var(--h-primary);
-  border: 0;
-  border-radius: 0.375rem;
-}
-
-.search-go:hover {
-  background: var(--h-primary-hover);
-}
-
 .new-btn {
   display: flex;
   flex-shrink: 0;
@@ -3147,6 +3069,7 @@ useEventListener(window, 'drop', stopDragScroll);
   align-items: center;
   height: 2rem;
   padding: 0 0.75rem;
+  margin-left: auto;
   font-size: 0.8125rem;
   color: var(--h-on-primary);
   cursor: pointer;
@@ -3180,13 +3103,6 @@ useEventListener(window, 'drop', stopDragScroll);
 }
 
 /* ------------------------------- 布局 ------------------------------- */
-.layout {
-  position: relative;
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
 .sidebar {
   display: flex;
   flex-shrink: 0;
@@ -3195,6 +3111,11 @@ useEventListener(window, 'drop', stopDragScroll);
   min-height: 0;
   background: var(--h-surface);
   border-right: 1px solid var(--h-border);
+}
+
+.side-search {
+  flex-shrink: 0;
+  padding: 0.5rem 0.5rem 0.25rem;
 }
 
 .side-head {
@@ -3453,6 +3374,24 @@ useEventListener(window, 'drop', stopDragScroll);
 .trash-btn:hover {
   color: var(--h-text);
   background: var(--h-hover);
+}
+
+/* NButton 默认图标带上下外边距和绝对定位，这里拉平后与文字垂直居中 */
+.trash-btn :deep(.n-button__icon),
+.trash-btn :deep(.n-button__icon .n-icon-slot) {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: 0;
+  line-height: 1;
+  transform: none;
+}
+
+.trash-btn :deep(svg) {
+  display: block;
 }
 
 /* ------------------------------ 搜索结果 ------------------------------ */
