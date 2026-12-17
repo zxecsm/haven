@@ -100,18 +100,57 @@ export function assertCanMoveNotes(
 ): void {
   const depth = targetDepth(userId, notebookId, null);
   const ids = [...new Set(noteIds)];
-  let direct = noteRepo.countDirectActive(userId, notebookId, null);
+  const direct = noteRepo.countDirectActive(userId, notebookId, null);
+  let additions = 0;
 
   for (const id of ids) {
     const existing = noteRepo.findById(userId, id);
     if (!existing) continue;
     assertDepth(depth + noteRepo.subtreeHeight(userId, id));
-    if (existing.notebook_id === notebookId && existing.parent_note_id === null) direct -= 1;
+    if (existing.notebook_id === notebookId && existing.parent_note_id === null) continue;
+    additions += 1;
   }
 
-  if (direct + ids.length > NOTE_LIMITS.directNotes) {
+  if (direct + additions > NOTE_LIMITS.directNotes) {
     throw AppError.badRequest(`目标位置下笔记数量已达上限（${NOTE_LIMITS.directNotes} 篇）`);
   }
+}
+
+/** 恢复回收站笔记前校验层级与目标位置的直接数量上限 */
+export function assertCanRestoreNote(userId: string, noteId: string): void {
+  const row = noteRepo.findAnyById(userId, noteId);
+  if (!row || row.status !== 'trashed') return;
+
+  let targetNotebookId: string | null = null;
+  let targetParentNoteId: string | null = null;
+
+  const parent = row.parent_note_id ? noteRepo.findById(userId, row.parent_note_id) : null;
+  if (parent) {
+    targetNotebookId = parent.notebook_id;
+    targetParentNoteId = parent.id;
+  } else if (row.notebook_id && notebookRepo.findOwned(userId, row.notebook_id)) {
+    targetNotebookId = row.notebook_id;
+  }
+
+  assertDepth(
+    targetDepth(userId, targetNotebookId, targetParentNoteId) +
+      noteRepo.subtreeHeight(userId, noteId),
+  );
+
+  const direct = noteRepo.countDirectActive(userId, targetNotebookId, targetParentNoteId);
+  if (direct + 1 > NOTE_LIMITS.directNotes) {
+    throw AppError.badRequest(`目标位置下笔记数量已达上限（${NOTE_LIMITS.directNotes} 篇）`);
+  }
+}
+
+/** 恢复回收站分类前校验层级上限 */
+export function assertCanRestoreFolder(userId: string, folderId: string): void {
+  const row = notebookRepo.findAnyOwned(userId, folderId);
+  if (!row || row.deleted_at == null) return;
+
+  const parent = row.parent_id ? notebookRepo.findOwned(userId, row.parent_id) : null;
+  const depth = parent ? folderDepth(userId, parent.id) + 1 : 1;
+  assertDepth(depth + notebookRepo.subtreeHeightAny(userId, folderId));
 }
 
 export function assertCanImportNotes(

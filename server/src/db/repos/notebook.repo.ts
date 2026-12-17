@@ -176,6 +176,7 @@ export const notebookRepo = {
 
   update(
     id: string,
+    userId: string,
     patch: { name?: string; parentId?: string | null; sortOrder?: number },
   ): NotebookRow {
     const sets: string[] = [];
@@ -198,8 +199,8 @@ export const notebookRepo = {
     values.push(nowMs());
 
     const row = stmt<unknown[], NotebookRow>(
-      `UPDATE notebook SET ${sets.join(', ')} WHERE id = ? RETURNING *`,
-    ).get(...values, id);
+      `UPDATE notebook SET ${sets.join(', ')} WHERE id = ? AND user_id = ? RETURNING *`,
+    ).get(...values, id, userId);
 
     if (!row) throw new Error('更新笔记本失败');
     return row;
@@ -264,6 +265,66 @@ export const notebookRepo = {
 
       return { folders, notes };
     });
+  },
+
+  /** 彻底删除回收站里的全部分类及其中的笔记 */
+  purgeAllTrashed(userId: string): { folders: number; notes: number } {
+    return transaction(() => {
+      const notes = stmt<[string, string], { changes: number }>(
+        `WITH RECURSIVE sub(id) AS (
+           SELECT id FROM notebook WHERE user_id = ? AND deleted_at IS NOT NULL
+           UNION ALL
+           SELECT n.id FROM notebook n JOIN sub ON n.parent_id = sub.id
+         )
+         DELETE FROM note
+         WHERE user_id = ? AND notebook_id IN (SELECT id FROM sub)`,
+      ).run(userId, userId).changes;
+
+      const folders = stmt<[string]>(
+        'DELETE FROM notebook WHERE user_id = ? AND deleted_at IS NOT NULL',
+      ).run(userId).changes;
+
+      return { folders, notes };
+    });
+  },
+
+  /** 包含已删除分类的分类子树最大相对层级（用于恢复前校验） */
+  subtreeHeightAny(userId: string, id: string): number {
+    return (
+      stmt<[string, string, string, string, string], { depth: number }>(
+        `WITH RECURSIVE nodes(id, kind, depth) AS (
+           SELECT id, 'folder', 0 FROM notebook WHERE id = ? AND user_id = ?
+           UNION ALL
+           SELECT b.id, 'folder', nodes.depth + 1
+           FROM notebook b JOIN nodes ON b.parent_id = nodes.id
+           WHERE nodes.kind = 'folder' AND b.user_id = ?
+           UNION ALL
+           SELECT n.id, 'note', nodes.depth + 1
+           FROM note n JOIN nodes ON n.notebook_id = nodes.id
+           WHERE nodes.kind = 'folder' AND n.user_id = ? AND n.status = 'active'
+           UNION ALL
+           SELECT n.id, 'note', nodes.depth + 1
+           FROM note n JOIN nodes ON n.parent_note_id = nodes.id
+           WHERE nodes.kind = 'note' AND n.user_id = ? AND n.status = 'active'
+         )
+         SELECT COALESCE(MAX(depth), 0) AS depth FROM nodes`,
+      ).get(id, userId, userId, userId, userId)?.depth ?? 0
+    );
+  },
+
+  /** 分类子树全部 id（含已删除后代），用于删除时统一处理分享等附属数据 */
+  subtreeIds(userId: string, id: string): string[] {
+    return stmt<[string, string, string], { id: string }>(
+      `WITH RECURSIVE sub(id) AS (
+         SELECT id FROM notebook WHERE id = ? AND user_id = ?
+         UNION ALL
+         SELECT n.id FROM notebook n JOIN sub ON n.parent_id = sub.id
+         WHERE n.user_id = ?
+       )
+       SELECT id FROM sub`,
+    )
+      .all(id, userId, userId)
+      .map((row) => row.id);
   },
 
   /** 回收站根分类：自己已删除，但父分类没有删除 */

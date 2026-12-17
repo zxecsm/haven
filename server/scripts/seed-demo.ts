@@ -1120,7 +1120,7 @@ async function main(): Promise<void> {
     const note = noteDetails[(index * 19 + 5) % noteDetails.length]!;
     if (!archivedIds.has(note.id)) {
       archivedIds.add(note.id);
-      noteRepo.update(note.id, { status: 'archived', now: now - index * 3_600_000 });
+      noteRepo.update(note.id, adminId, { status: 'archived', now: now - index * 3_600_000 });
     }
   }
   for (let index = 0; index < 12; index += 1) {

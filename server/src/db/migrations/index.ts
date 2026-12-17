@@ -298,6 +298,7 @@ CREATE TABLE note_draft (
   title      TEXT    NOT NULL,
   content    TEXT    NOT NULL,
   tags_text  TEXT    NOT NULL DEFAULT '',
+  base_updated_at INTEGER,              -- 草稿对应的笔记 updated_at，保存时用于冲突检测
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, note_id)
 ) STRICT;

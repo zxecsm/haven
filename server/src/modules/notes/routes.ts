@@ -1,4 +1,4 @@
-import { Router, type Response } from 'express';
+import express, { Router, type Response } from 'express';
 import { z } from 'zod';
 
 import { ZipArchive } from 'archiver';
@@ -20,6 +20,14 @@ export const noteRoutes = Router();
 // 所有笔记接口都需要登录
 noteRoutes.use(requireAuth);
 
+// 正文上限 2,000,000 字符，UTF-8 中文编码后可达约 6MB，默认 5MB 解析限制会直接 413
+const noteJson = express.json({ limit: '16mb' });
+const importJson = express.json({ limit: '48mb' });
+noteRoutes.use((req, res, next) => {
+  if (req.path === '/import') return importJson(req, res, next);
+  return noteJson(req, res, next);
+});
+
 const noteId = z.string().refine(isUlid, 'ID 格式不正确');
 
 const NoteImportInput = z.object({
@@ -33,7 +41,10 @@ const NoteImportInput = z.object({
     )
     .min(1)
     .max(200),
-});
+}).refine(
+  (value) => value.files.reduce((sum, file) => sum + file.content.length, 0) <= 10_000_000,
+  '导入内容总量过大（最多约 1000 万字符）',
+);
 
 /**
  * GET /api/notes
@@ -104,6 +115,7 @@ const NoteDraftInput = z.object({
   title: z.string().trim().max(200).default(''),
   content: z.string().max(2_000_000).default(''),
   tags: z.array(z.string().trim().min(1).max(32)).max(20).default([]),
+  baseUpdatedAt: z.number().int().nonnegative().nullable().optional(),
 });
 
 noteRoutes.get('/:id/draft', (req, res) => {

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 
+import { transaction } from '../../db/client.js';
 import { notebookRepo, type NotebookRow } from '../../db/repos/notebook.repo.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
@@ -8,7 +9,11 @@ import { isUlid, ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { revokeSharesForTarget } from '../shares/cleanup.js';
-import { assertCanCreateFolder, assertCanMoveFolder } from '../notes/limits.js';
+import {
+  assertCanCreateFolder,
+  assertCanMoveFolder,
+  assertCanRestoreFolder,
+} from '../notes/limits.js';
 
 export const notebookRoutes = Router();
 notebookRoutes.use(requireAuth);
@@ -146,7 +151,7 @@ notebookRoutes.patch('/:id', (req, res) => {
     assertCanMoveFolder(userId, id, input.parentId ?? null);
   }
 
-  const row = notebookRepo.update(id, {
+  const row = notebookRepo.update(id, userId, {
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.parentId !== undefined ? { parentId: input.parentId ?? null } : {}),
     ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
@@ -164,20 +169,36 @@ notebookRoutes.post('/restore-batch', (req, res) => {
   const { ids } = z.object({ ids: z.array(idString).min(1).max(200) }).parse(req.body ?? {});
   const userId = req.user!.id;
   let restored = 0;
+  let skipped = 0;
   const restoredIds: string[] = [];
 
-  for (const id of new Set(ids)) {
-    const row = notebookRepo.findAnyOwned(userId, id);
-    if (!row || row.deleted_at == null) continue;
-    notebookRepo.restoreSubtree(id, userId, nowMs());
-    restored += 1;
-    restoredIds.push(id);
-  }
+  transaction(() => {
+    for (const id of new Set(ids)) {
+      const row = notebookRepo.findAnyOwned(userId, id);
+      if (!row || row.deleted_at == null) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        assertCanRestoreFolder(userId, id);
+        notebookRepo.restoreSubtree(id, userId, nowMs());
+      } catch (error) {
+        // 超过层级上限的单条跳过，不影响同批其它分类
+        if (error instanceof AppError && error.status === 400) {
+          skipped += 1;
+          continue;
+        }
+        throw error;
+      }
+      restored += 1;
+      restoredIds.push(id);
+    }
+  });
 
   if (restoredIds.length > 0) {
     publishToUser(userId, 'notes', { kind: 'folder-restored', ids: restoredIds });
   }
-  res.json({ restored });
+  res.json({ restored, skipped });
 });
 
 notebookRoutes.post('/purge', (req, res) => {
@@ -187,14 +208,16 @@ notebookRoutes.post('/purge', (req, res) => {
   let notes = 0;
   const purgedIds: string[] = [];
 
-  for (const id of new Set(ids)) {
-    const row = notebookRepo.findAnyOwned(userId, id);
-    if (!row || row.deleted_at == null) continue;
-    const result = notebookRepo.purgeSubtree(id, userId);
-    folders += result.folders;
-    notes += result.notes;
-    purgedIds.push(id);
-  }
+  transaction(() => {
+    for (const id of new Set(ids)) {
+      const row = notebookRepo.findAnyOwned(userId, id);
+      if (!row || row.deleted_at == null) continue;
+      const result = notebookRepo.purgeSubtree(id, userId);
+      folders += result.folders;
+      notes += result.notes;
+      purgedIds.push(id);
+    }
+  });
 
   if (purgedIds.length > 0) {
     publishToUser(userId, 'notes', { kind: 'folder-purged', ids: purgedIds });
@@ -210,27 +233,15 @@ notebookRoutes.delete('/:id', (req, res) => {
     throw AppError.notFound('文件夹不存在');
   }
 
-  // 整个分类（含子分类和笔记）进回收站；笔记本身不标记删除，恢复分类后自动重新可见
-  const all = notebookRepo.listByUser(userId);
-  const subtree = new Set<string>([id]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const folder of all) {
-      if (folder.parent_id && subtree.has(folder.parent_id) && !subtree.has(folder.id)) {
-        subtree.add(folder.id);
-        grew = true;
-      }
-    }
-  }
-
+  // 整个分类（含子分类和笔记，包括已进回收站的子分类）进回收站；笔记本身不标记删除，恢复分类后自动重新可见
+  const subtree = notebookRepo.subtreeIds(userId, id);
   notebookRepo.softDeleteSubtree(id, userId, nowMs());
   for (const folderId of subtree) {
     revokeSharesForTarget(userId, 'notebook', folderId);
   }
   publishToUser(userId, 'notes', {
     kind: 'folder-deleted',
-    ids: [...subtree],
+    ids: subtree,
     rootId: id,
   });
   res.status(204).end();

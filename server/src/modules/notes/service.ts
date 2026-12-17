@@ -1,3 +1,4 @@
+import { transaction } from '../../db/client.js';
 import { noteRepo } from '../../db/repos/note.repo.js';
 import { noteDraftRepo } from '../../db/repos/note-draft.repo.js';
 import { noteRevisionRepo } from '../../db/repos/note-revision.repo.js';
@@ -13,6 +14,7 @@ import {
   assertCanImportNotes,
   assertCanMoveNote,
   assertCanMoveNotes,
+  assertCanRestoreNote,
 } from './limits.js';
 import type { NoteCreateInput, NoteListQuery, NoteUpdateInput } from './schema.js';
 import type { NoteCursor, NoteDetail, NoteRow, NoteSummary } from './types.js';
@@ -134,6 +136,22 @@ function assertParent(userId: string, noteId: string | null, parentId: string): 
   }
 
   return parent;
+}
+
+/** 草稿标签以 JSON 数组保存，避免标签含空格时被拆碎 */
+function encodeDraftTags(tags: string[]): string {
+  return JSON.stringify(normalizeTags(tags));
+}
+
+function decodeDraftTags(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 function safeFileName(name: string): string {
@@ -504,20 +522,24 @@ export const noteService = {
     const tags = normalizeTags(input.tags);
     const now = nowMs();
 
-    const row = noteRepo.create({
-      id,
-      userId,
-      notebookId,
-      parentNoteId,
-      title: input.title,
-      content: input.content,
-      excerpt: toExcerpt(input.content),
-      tagsText: tags.join(' '),
-      sortOrder: noteRepo.maxSortOrder(userId, notebookId, parentNoteId) + 1024,
-      now,
+    const row = transaction(() => {
+      const created = noteRepo.create({
+        id,
+        userId,
+        notebookId,
+        parentNoteId,
+        title: input.title,
+        content: input.content,
+        excerpt: toExcerpt(input.content),
+        tagsText: tags.join(' '),
+        sortOrder: noteRepo.maxSortOrder(userId, notebookId, parentNoteId) + 1024,
+        now,
+      });
+
+      noteRepo.syncTags(id, userId, tags);
+      return created;
     });
 
-    noteRepo.syncTags(id, userId, tags);
     const detail = toDetail(row, tags);
     if (notify) {
       publishToUser(userId, 'notes', { kind: 'note-created', note: toSummary(row, tags) });
@@ -545,58 +567,73 @@ export const noteService = {
 
     let nextNotebookId =
       input.notebookId !== undefined ? (input.notebookId ?? null) : existing.notebook_id;
+    let nextParentNoteId =
+      input.parentNoteId !== undefined ? (input.parentNoteId ?? null) : existing.parent_note_id;
 
     if (input.parentNoteId !== undefined && input.parentNoteId !== null) {
       const parent = assertParent(userId, id, input.parentNoteId);
       nextNotebookId = parent.notebook_id;
+      nextParentNoteId = parent.id;
+    } else if (
+      input.parentNoteId === undefined &&
+      input.notebookId !== undefined &&
+      nextNotebookId !== existing.notebook_id &&
+      existing.parent_note_id
+    ) {
+      // 只改分类时必须保持「父子在同一分类」不变量：脱离原父笔记成为目标分类根笔记
+      nextParentNoteId = null;
     }
 
     assertNotebook(userId, nextNotebookId);
 
-    const nextParentNoteId =
-      input.parentNoteId !== undefined ? (input.parentNoteId ?? null) : existing.parent_note_id;
-    if (input.notebookId !== undefined || input.parentNoteId !== undefined) {
+    const notebookChanged = nextNotebookId !== existing.notebook_id;
+    const parentChanged = nextParentNoteId !== existing.parent_note_id;
+    if (notebookChanged || parentChanged) {
       assertCanMoveNote(userId, id, nextNotebookId, nextParentNoteId);
     }
 
     const tags = input.tags ? normalizeTags(input.tags) : undefined;
-    const notebookChanged = nextNotebookId !== existing.notebook_id;
     const now = nowMs();
 
     const contentChanged = input.content !== undefined && input.content !== existing.content;
     const titleChanged = input.title !== undefined && input.title !== existing.title;
-    if (contentChanged || titleChanged) {
-      noteRevisionRepo.insert({
-        id: ulid(),
-        userId,
-        noteId: existing.id,
-        title: existing.title,
-        content: existing.content,
-        size: Buffer.byteLength(existing.content, 'utf8'),
+
+    const row = transaction(() => {
+      if (contentChanged || titleChanged) {
+        noteRevisionRepo.insert({
+          id: ulid(),
+          userId,
+          noteId: existing.id,
+          title: existing.title,
+          content: existing.content,
+          size: Buffer.byteLength(existing.content, 'utf8'),
+          now,
+        });
+      }
+
+      const updated = noteRepo.update(id, userId, {
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.content !== undefined
+          ? { content: input.content, excerpt: toExcerpt(input.content) }
+          : {}),
+        ...(notebookChanged ? { notebookId: nextNotebookId } : {}),
+        ...(parentChanged ? { parentNoteId: nextParentNoteId } : {}),
+        ...(tags ? { tagsText: tags.join(' ') } : {}),
         now,
       });
-    }
 
-    const row = noteRepo.update(id, {
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.content !== undefined
-        ? { content: input.content, excerpt: toExcerpt(input.content) }
-        : {}),
-      ...(notebookChanged ? { notebookId: nextNotebookId } : {}),
-      ...(input.parentNoteId !== undefined ? { parentNoteId: input.parentNoteId ?? null } : {}),
-      ...(tags ? { tagsText: tags.join(' ') } : {}),
-      now,
+      // 换文件夹时整棵子树跟着走
+      if (notebookChanged) {
+        noteRepo.moveDescendantsToNotebook(id, nextNotebookId, userId, now);
+      }
+
+      if (tags) noteRepo.syncTags(id, userId, tags);
+
+      // 手动保存成功，清掉自动保存的草稿
+      noteDraftRepo.remove(userId, id);
+
+      return updated;
     });
-
-    // 换文件夹时整棵子树跟着走
-    if (notebookChanged) {
-      noteRepo.moveDescendantsToNotebook(id, nextNotebookId, userId, now);
-    }
-
-    if (tags) noteRepo.syncTags(id, userId, tags);
-
-    // 手动保存成功，清掉自动保存的草稿
-    noteDraftRepo.remove(userId, id);
 
     const updatedTags = tags ?? noteRepo.tagsByNoteIds([id]).get(id) ?? [];
     const changed: string[] = [];
@@ -663,47 +700,51 @@ export const noteService = {
       anchor = null;
     }
 
-    let order = noteRepo
-      .siblings(userId, notebookId, parentNoteId)
-      .filter((item) => item.id !== id);
-    let sortOrder = noteRepo.maxSortOrder(userId, notebookId, parentNoteId) + 1024;
+    const now = nowMs();
+    const row = transaction(() => {
+      let order = noteRepo
+        .siblings(userId, notebookId, parentNoteId)
+        .filter((item) => item.id !== id);
+      let sortOrder = noteRepo.maxSortOrder(userId, notebookId, parentNoteId) + 1024;
 
-    if (anchor) {
-      const insertBefore = Boolean(input.beforeId);
-      let index = order.findIndex((item) => item.id === anchor.id);
-      if (index < 0) index = order.length;
-      if (!insertBefore) index += 1;
+      if (anchor) {
+        const insertBefore = Boolean(input.beforeId);
+        let index = order.findIndex((item) => item.id === anchor.id);
+        if (index < 0) index = order.length;
+        if (!insertBefore) index += 1;
 
-      const prev = order[index - 1];
-      const next = order[index];
+        const prev = order[index - 1];
+        const next = order[index];
 
-      if (prev && next) {
-        if (prev.sort_order - next.sort_order > 1) {
-          sortOrder = next.sort_order + Math.floor((prev.sort_order - next.sort_order) / 2);
-        } else {
-          // 间隔用尽，按当前顺序重新分配
-          order.forEach((item, itemIndex) => {
-            const value = (order.length - itemIndex) * 1024;
-            noteRepo.setSortOrder(item.id, userId, value);
-            item.sort_order = value;
-          });
-          const before = order[index - 1];
-          const after = order[index];
-          sortOrder = after
-            ? after.sort_order + Math.floor(((before?.sort_order ?? 0) - after.sort_order) / 2)
-            : (before?.sort_order ?? 0) - 1024;
+        if (prev && next) {
+          if (prev.sort_order - next.sort_order > 1) {
+            sortOrder = next.sort_order + Math.floor((prev.sort_order - next.sort_order) / 2);
+          } else {
+            // 间隔用尽，按当前顺序重新分配
+            order.forEach((item, itemIndex) => {
+              const value = (order.length - itemIndex) * 1024;
+              noteRepo.setSortOrder(item.id, userId, value);
+              item.sort_order = value;
+            });
+            const before = order[index - 1];
+            const after = order[index];
+            sortOrder = after
+              ? after.sort_order + Math.floor(((before?.sort_order ?? 0) - after.sort_order) / 2)
+              : (before?.sort_order ?? 0) - 1024;
+          }
+        } else if (prev) {
+          sortOrder = prev.sort_order - 1024;
+        } else if (next) {
+          sortOrder = next.sort_order + 1024;
         }
-      } else if (prev) {
-        sortOrder = prev.sort_order - 1024;
-      } else if (next) {
-        sortOrder = next.sort_order + 1024;
       }
-    }
 
-    const row = noteRepo.setPosition(id, userId, { notebookId, parentNoteId, sortOrder });
-    if (notebookId !== existing.notebook_id) {
-      noteRepo.moveDescendantsToNotebook(id, notebookId, userId, nowMs());
-    }
+      const updated = noteRepo.setPosition(id, userId, { notebookId, parentNoteId, sortOrder });
+      if (notebookId !== existing.notebook_id) {
+        noteRepo.moveDescendantsToNotebook(id, notebookId, userId, now);
+      }
+      return updated;
+    });
 
     const tags = noteRepo.tagsByNoteIds([id]).get(id) ?? [];
     const summary = toSummary(row, tags);
@@ -724,7 +765,8 @@ export const noteService = {
     return {
       title: row.title,
       content: row.content,
-      tags: row.tags_text.split(' ').filter(Boolean),
+      tags: decodeDraftTags(row.tags_text),
+      baseUpdatedAt: row.base_updated_at,
       updatedAt: row.updated_at,
     };
   },
@@ -732,7 +774,7 @@ export const noteService = {
   saveDraft(
     userId: string,
     noteId: string,
-    input: { title: string; content: string; tags: string[] },
+    input: { title: string; content: string; tags: string[]; baseUpdatedAt?: number | null },
   ) {
     if (!noteRepo.findById(userId, noteId)) throw AppError.notFound('笔记不存在');
     const now = nowMs();
@@ -741,7 +783,8 @@ export const noteService = {
       noteId,
       title: input.title.slice(0, 200),
       content: input.content,
-      tagsText: normalizeTags(input.tags).join(' '),
+      tagsText: encodeDraftTags(input.tags),
+      baseUpdatedAt: input.baseUpdatedAt ?? null,
       now,
     });
     return { savedAt: now };
@@ -782,9 +825,10 @@ export const noteService = {
 
   /** 导出为一份份 Markdown：带 title/tags frontmatter，文件名就是标题 */
   exportMarkdown(userId: string, ids?: string[]): Array<{ name: string; content: string }> {
-    const all = noteRepo.listAllWithContent(userId);
-    const allowed = ids ? new Set(ids) : null;
-    const rows = allowed ? all.filter((row) => allowed.has(row.id)) : all;
+    // 指定 id 时只查这些笔记的正文，避免批量下载也把整库正文载入内存
+    const rows = ids
+      ? noteRepo.listByIdsWithContent(userId, [...new Set(ids)])
+      : noteRepo.listAllWithContent(userId);
     const tagMap = noteRepo.tagsByNoteIds(rows.map((row) => row.id));
     const used = new Set<string>();
 
@@ -849,9 +893,13 @@ export const noteService = {
   remove(userId: string, id: string): void {
     const existing = noteRepo.findById(userId, id);
     if (!existing) throw AppError.notFound('笔记不存在');
-    noteRepo.softDelete(id, nowMs());
-    noteDraftRepo.remove(userId, id);
-    noteRevisionRepo.removeByNote(userId, id);
+    const now = nowMs();
+    transaction(() => {
+      noteRepo.softDelete(id, userId, now);
+      // 子树里的草稿一起清理，避免隐藏后代残留草稿
+      noteDraftRepo.removeByNotes(userId, noteRepo.subtreeIds(userId, id));
+    });
+    // 历史版本保留到彻底删除，恢复后仍可查看
     revokeSharesForTarget(userId, 'note', id);
     publishToUser(userId, 'notes', { kind: 'note-deleted', ids: [id] });
   },
@@ -859,24 +907,28 @@ export const noteService = {
   /** 批量移入回收站（单次上限由路由校验） */
   removeMany(userId: string, ids: string[]): { removed: number } {
     const now = nowMs();
-    let removed = 0;
     const removedIds: string[] = [];
+    const draftIds = new Set<string>();
 
-    for (const id of [...new Set(ids)]) {
-      const existing = noteRepo.findById(userId, id);
-      if (!existing) continue;
-      noteRepo.softDelete(id, now);
-      noteDraftRepo.remove(userId, id);
-      noteRevisionRepo.removeByNote(userId, id);
+    transaction(() => {
+      for (const id of [...new Set(ids)]) {
+        const existing = noteRepo.findById(userId, id);
+        if (!existing) continue;
+        noteRepo.softDelete(id, userId, now);
+        for (const subId of noteRepo.subtreeIds(userId, id)) draftIds.add(subId);
+        removedIds.push(id);
+      }
+      noteDraftRepo.removeByNotes(userId, [...draftIds]);
+    });
+
+    for (const id of removedIds) {
       revokeSharesForTarget(userId, 'note', id);
-      removed += 1;
-      removedIds.push(id);
     }
 
     if (removedIds.length > 0) {
       publishToUser(userId, 'notes', { kind: 'note-deleted', ids: removedIds });
     }
-    return { removed };
+    return { removed: removedIds.length };
   },
 
   /** 批量移动到文件夹或未分类（根目录）；子笔记跟随移动 */
@@ -885,29 +937,30 @@ export const noteService = {
     ids: string[],
     notebookId: string | null,
   ): { moved: number; notes: NoteSummary[] } {
-    assertNotebook(userId, notebookId);
-    assertCanMoveNotes(userId, ids, notebookId);
     const now = nowMs();
     const ordered = [...new Set(ids)];
-    const base = noteRepo.maxSortOrder(userId, notebookId, null) + 1024;
-    let moved = 0;
     const movedIds: string[] = [];
     const movedRows: NoteRow[] = [];
 
-    ordered.forEach((id, index) => {
-      const existing = noteRepo.findById(userId, id);
-      if (!existing) return;
+    transaction(() => {
+      assertNotebook(userId, notebookId);
+      assertCanMoveNotes(userId, ordered, notebookId);
+      const base = noteRepo.maxSortOrder(userId, notebookId, null) + 1024;
 
-      const row = noteRepo.update(id, {
-        notebookId,
-        parentNoteId: null,
-        sortOrder: base + (ordered.length - index) * 1024,
-        now,
+      ordered.forEach((id, index) => {
+        const existing = noteRepo.findById(userId, id);
+        if (!existing) return;
+
+        const row = noteRepo.update(id, userId, {
+          notebookId,
+          parentNoteId: null,
+          sortOrder: base + (ordered.length - index) * 1024,
+          now,
+        });
+        noteRepo.moveDescendantsToNotebook(id, notebookId, userId, now);
+        movedIds.push(id);
+        movedRows.push(row);
       });
-      noteRepo.moveDescendantsToNotebook(id, notebookId, userId, now);
-      moved += 1;
-      movedIds.push(id);
-      movedRows.push(row);
     });
 
     // 返回被移动笔记的最新摘要，前端可以直接本地落位，不用整树重载
@@ -917,7 +970,7 @@ export const noteService = {
     if (movedIds.length > 0) {
       publishToUser(userId, 'notes', { kind: 'note-moved', ids: movedIds, notebookId, notes });
     }
-    return { moved, notes };
+    return { moved: movedIds.length, notes };
   },
 
   /** 回收站列表：笔记删除根 + 已删除的分类，按删除时间倒序，每页 50 条 */
@@ -978,7 +1031,11 @@ export const noteService = {
   restore(userId: string, id: string): number {
     const row = noteRepo.findAnyById(userId, id);
     if (!row || row.status !== 'trashed') throw AppError.notFound('回收站笔记不存在');
-    const restored = noteRepo.restoreSubtree(id, userId, nowMs());
+    const now = nowMs();
+    const restored = transaction(() => {
+      assertCanRestoreNote(userId, id);
+      return noteRepo.restoreSubtree(id, userId, now);
+    });
     publishToUser(userId, 'notes', { kind: 'note-restored', ids: [id] });
     return restored;
   },
@@ -989,16 +1046,28 @@ export const noteService = {
     let skipped = 0;
     const restoredIds: string[] = [];
 
-    for (const id of [...new Set(ids)]) {
-      const row = noteRepo.findAnyById(userId, id);
-      if (!row || row.status !== 'trashed') {
-        skipped += 1;
-        continue;
+    transaction(() => {
+      for (const id of [...new Set(ids)]) {
+        const row = noteRepo.findAnyById(userId, id);
+        if (!row || row.status !== 'trashed') {
+          skipped += 1;
+          continue;
+        }
+        try {
+          assertCanRestoreNote(userId, id);
+          noteRepo.restoreSubtree(id, userId, nowMs());
+        } catch (error) {
+          // 超过层级/数量上限的单条跳过，不阻断同批其它可恢复笔记
+          if (error instanceof AppError && error.status === 400) {
+            skipped += 1;
+            continue;
+          }
+          throw error;
+        }
+        restored += 1;
+        restoredIds.push(id);
       }
-      noteRepo.restoreSubtree(id, userId, nowMs());
-      restored += 1;
-      restoredIds.push(id);
-    }
+    });
 
     if (restoredIds.length > 0) {
       publishToUser(userId, 'notes', { kind: 'note-restored', ids: restoredIds });
@@ -1010,7 +1079,9 @@ export const noteService = {
   purge(userId: string, id: string): void {
     const row = noteRepo.findAnyById(userId, id);
     if (!row || row.status !== 'trashed') throw AppError.notFound('回收站笔记不存在');
-    noteRepo.purge(id, userId);
+    transaction(() => {
+      noteRepo.purge(id, userId);
+    });
     publishToUser(userId, 'notes', { kind: 'note-purged', ids: [id] });
   },
 
@@ -1020,16 +1091,18 @@ export const noteService = {
     let skipped = 0;
     const purgedIds: string[] = [];
 
-    for (const id of [...new Set(ids)]) {
-      const row = noteRepo.findAnyById(userId, id);
-      if (!row || row.status !== 'trashed') {
-        skipped += 1;
-        continue;
+    transaction(() => {
+      for (const id of [...new Set(ids)]) {
+        const row = noteRepo.findAnyById(userId, id);
+        if (!row || row.status !== 'trashed') {
+          skipped += 1;
+          continue;
+        }
+        noteRepo.purge(id, userId);
+        purged += 1;
+        purgedIds.push(id);
       }
-      noteRepo.purge(id, userId);
-      purged += 1;
-      purgedIds.push(id);
-    }
+    });
 
     if (purgedIds.length > 0) {
       publishToUser(userId, 'notes', { kind: 'note-purged', ids: purgedIds });
@@ -1037,9 +1110,13 @@ export const noteService = {
     return { purged, skipped };
   },
 
-  /** 清空回收站 */
+  /** 清空回收站：笔记和已删除分类（以及分类里的笔记）一起原子清掉 */
   emptyTrash(userId: string): { removed: number } {
-    const removed = noteRepo.purgeAll(userId);
+    const removed = transaction(() => {
+      const noteCount = noteRepo.purgeAll(userId);
+      const folderResult = notebookRepo.purgeAllTrashed(userId);
+      return noteCount + folderResult.notes;
+    });
     publishToUser(userId, 'notes', { kind: 'trash-emptied' });
     return { removed };
   },

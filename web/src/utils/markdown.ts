@@ -195,6 +195,21 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
     node.setAttribute('rel', 'noopener noreferrer');
   }
+  if (node.tagName === 'INPUT') {
+    // 只保留任务列表的只读复选框，其余表单控件/输入框一律移除
+    const type = (node.getAttribute('type') ?? '').toLowerCase();
+    if (type !== 'checkbox' || !node.hasAttribute('disabled')) {
+      node.remove();
+      return;
+    }
+    for (const attr of Array.from(node.attributes)) {
+      if (!['type', 'disabled', 'checked', 'class'].includes(attr.name)) {
+        node.removeAttribute(attr.name);
+      }
+    }
+    node.setAttribute('type', 'checkbox');
+    node.setAttribute('disabled', '');
+  }
   if (node.tagName === 'IMG') {
     const src = node.getAttribute('src') ?? '';
     const thumb = localImageThumb(src);
@@ -222,8 +237,12 @@ export function sanitizeNoteHtml(html: string): string {
       'data-original',
       'data-external',
       'data-line',
+      'type',
+      'disabled',
+      'checked',
     ],
-    FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option'],
+    FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'option'],
+    FORBID_ATTR: ['style'],
   });
 }
 

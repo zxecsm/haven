@@ -130,7 +130,7 @@ export const noteRepo = {
     return row;
   },
 
-  update(id: string, patch: UpdateNoteInput): NoteRow {
+  update(id: string, userId: string, patch: UpdateNoteInput): NoteRow {
     const sets: string[] = [];
     const values: unknown[] = [];
 
@@ -176,24 +176,40 @@ export const noteRepo = {
     values.push(patch.now);
 
     const row = stmt<unknown[], NoteRow>(
-      `UPDATE note SET ${sets.join(', ')} WHERE id = ? RETURNING *`,
-    ).get(...values, id);
+      `UPDATE note SET ${sets.join(', ')} WHERE id = ? AND user_id = ? RETURNING *`,
+    ).get(...values, id, userId);
 
     if (!row) throw new Error('更新笔记失败');
     return row;
   },
 
   /** 软删除：连同子树一起进回收站，避免留下看不见的孤儿笔记 */
-  softDelete(id: string, now: number): void {
-    stmt<[string, number, number]>(
+  softDelete(id: string, userId: string, now: number): void {
+    stmt<[string, string, string, number, number, string]>(
       `WITH RECURSIVE sub(id) AS (
-         SELECT id FROM note WHERE id = ?
+         SELECT id FROM note WHERE id = ? AND user_id = ?
          UNION ALL
          SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
+         WHERE n.user_id = ?
        )
        UPDATE note SET status = 'trashed', deleted_at = ?, updated_at = ?
-       WHERE id IN (SELECT id FROM sub) AND status != 'trashed'`,
-    ).run(id, now, now);
+       WHERE id IN (SELECT id FROM sub) AND user_id = ? AND status != 'trashed'`,
+    ).run(id, userId, userId, now, now, userId);
+  },
+
+  /** 某篇笔记的整棵子树 id（含自己），用于删除时统一清理附属数据 */
+  subtreeIds(userId: string, id: string): string[] {
+    return stmt<[string, string, string], { id: string }>(
+      `WITH RECURSIVE sub(id) AS (
+         SELECT id FROM note WHERE id = ? AND user_id = ?
+         UNION ALL
+         SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
+         WHERE n.user_id = ?
+       )
+       SELECT id FROM sub`,
+    )
+      .all(id, userId, userId)
+      .map((row) => row.id);
   },
 
   /** 回收站根节点：自己处于 trashed，但父节点不是 trashed（或没有父节点） */
@@ -507,6 +523,20 @@ export const noteRepo = {
     ).all(userId);
   },
 
+  /** 导出用：只取指定 id 的未删除笔记，避免全库正文加载 */
+  listByIdsWithContent(userId: string, ids: string[]): NoteRow[] {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(', ');
+    return stmt<unknown[], NoteRow>(
+      `SELECT * FROM note n
+       WHERE user_id = ? AND status = 'active' AND id IN (${placeholders})
+         AND (notebook_id IS NULL OR EXISTS (
+           SELECT 1 FROM notebook b WHERE b.id = n.notebook_id AND b.deleted_at IS NULL
+         ))
+       ORDER BY updated_at DESC, id DESC`,
+    ).all(userId, ...ids);
+  },
+
   /**
    * 笔记换文件夹时，整棵子树跟着换，保证树和 notebook_id 不漂移。
    * 递归 CTE 一条语句完成，避免在 JS 里逐层查询。
@@ -517,15 +547,15 @@ export const noteRepo = {
     userId: string,
     now: number,
   ): number {
-    return stmt<[string, string, string, string | null, number]>(
+    return stmt<[string, string, string, string | null, number, string]>(
       `WITH RECURSIVE sub(id) AS (
          SELECT id FROM note WHERE parent_note_id = ? AND user_id = ?
          UNION ALL
          SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id WHERE n.user_id = ?
        )
        UPDATE note SET notebook_id = ?, updated_at = ?
-       WHERE id IN (SELECT id FROM sub)`,
-    ).run(noteId, userId, userId, notebookId, now).changes;
+       WHERE id IN (SELECT id FROM sub) AND user_id = ?`,
+    ).run(noteId, userId, userId, notebookId, now, userId).changes;
   },
 
   /** 目标位置当前最大的手动顺序，新笔记默认排最前 */
@@ -582,7 +612,11 @@ export const noteRepo = {
       .slice(0, 20);
 
     transaction(() => {
-      stmt<[string]>('DELETE FROM note_tag WHERE note_id = ?').run(noteId);
+      stmt<[string, string, string]>(
+        `DELETE FROM note_tag
+         WHERE note_id = ?
+           AND EXISTS (SELECT 1 FROM note WHERE id = ? AND user_id = ?)`,
+      ).run(noteId, noteId, userId);
 
       for (const name of cleaned) {
         const tag = stmt<Record<string, unknown>, { id: string }>(

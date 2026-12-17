@@ -218,21 +218,34 @@ export const notesApi = {
 
   draft(
     noteId: string,
-  ): Promise<{ title: string; content: string; tags: string[]; updatedAt: number } | null> {
-    return get<{ title: string; content: string; tags: string[]; updatedAt: number } | null>(
-      `/notes/${noteId}/draft`,
-    );
+  ): Promise<{
+    title: string;
+    content: string;
+    tags: string[];
+    baseUpdatedAt: number | null;
+    updatedAt: number;
+  } | null> {
+    return get<{
+      title: string;
+      content: string;
+      tags: string[];
+      baseUpdatedAt: number | null;
+      updatedAt: number;
+    } | null>(`/notes/${noteId}/draft`);
   },
 
   saveDraft(
     noteId: string,
-    input: { title: string; content: string; tags: string[] },
+    input: { title: string; content: string; tags: string[]; baseUpdatedAt?: number | null },
+    options: { keepalive?: boolean; signal?: AbortSignal } = {},
   ): Promise<{ savedAt: number }> {
     return rawClient<{ savedAt: number }>(
       `/notes/${noteId}/draft`,
       {
         method: 'PUT',
         body: input,
+        ...(options.keepalive ? { keepalive: true } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
       },
       { silent: true },
     );

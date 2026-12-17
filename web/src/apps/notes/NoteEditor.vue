@@ -84,7 +84,27 @@ const fontSize = useStorage<number>('haven:editor:font', 14);
 const wrap = useStorage<boolean>('haven:editor:wrap', true);
 const tabSize = useStorage<number>('haven:editor:tab', 2);
 const tabSizeOptions = [2, 4, 8].map((value) => ({ label: `${value}`, value }));
-const splitRatio = useStorage<number>('haven:notes:split', 0.5);
+const storedSplitRatio = useStorage<number>('haven:notes:split', 0.5);
+const clampSplitRatio = (value: number): number => Math.min(0.75, Math.max(0.25, value));
+const splitRatio = ref(clampSplitRatio(Number(storedSplitRatio.value) || 0.5));
+let splitPersistTimer: number | null = null;
+
+/** 拖拽时只更新界面比例，按节流频率落 localStorage，松手时再补一次 */
+function scheduleSplitPersist(): void {
+  if (splitPersistTimer !== null) return;
+  splitPersistTimer = window.setTimeout(() => {
+    splitPersistTimer = null;
+    storedSplitRatio.value = splitRatio.value;
+  }, 150);
+}
+
+function persistSplitRatio(): void {
+  if (splitPersistTimer !== null) {
+    window.clearTimeout(splitPersistTimer);
+    splitPersistTimer = null;
+  }
+  storedSplitRatio.value = splitRatio.value;
+}
 
 const root = ref<HTMLElement>();
 const panes = ref<HTMLElement>();
@@ -292,6 +312,8 @@ const theme = EditorView.theme({
 const settingsCompartment = new Compartment();
 let view: EditorView | null = null;
 let applying = false;
+/** 最近一次与 Vue 同步的文档内容：避免每次 props 变化都 doc.toString() 全量比较 */
+let knownDocValue = '';
 
 function editorSettings(): Extension {
   const tab = Math.min(8, Math.max(2, Number(tabSize.value) || 2));
@@ -432,6 +454,14 @@ async function copyUploadedImage(markdown: string, url: string): Promise<void> {
   }
 }
 
+/** 图片标题写进 Markdown 前转义方括号/反斜杠和换行，避免破坏图片语法 */
+function escapeMarkdownAlt(value: string): string {
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[\\[\]]/g, '\\$&');
+}
+
 function uploadImages(files: File[]): void {
   for (const file of files) {
     const title = file.name.replace(/\.[^.]+$/, '') || '笔记图片';
@@ -441,7 +471,7 @@ function uploadImages(files: File[]): void {
       meta: { title },
       onSuccess: (result) => {
         const image = result as HostedImage;
-        const markdown = `![${image.title}](${image.url})\n`;
+        const markdown = `![${escapeMarkdownAlt(image.title)}](${image.url})\n`;
         if (!insertText(markdown)) void copyUploadedImage(markdown, image.url);
       },
       onError: (error) => message.error(error.message),
@@ -655,16 +685,34 @@ function onPreviewBlockClick(event: MouseEvent): void {
 /* =============================== 渲染调度 =============================== */
 
 let renderTimer: number | null = null;
+let renderMaxTimer: number | null = null;
+let pendingRenderSource = '';
+
+function cancelRender(): void {
+  if (renderTimer !== null) {
+    window.clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+  if (renderMaxTimer !== null) {
+    window.clearTimeout(renderMaxTimer);
+    renderMaxTimer = null;
+  }
+}
+
+function flushRender(): void {
+  cancelRender();
+  renderPreview(pendingRenderSource);
+  void nextTick(() => {
+    if (mode.value !== 'edit' && view) scrollPreviewToLine(editorTopLine());
+  });
+}
 
 function scheduleRender(source: string): void {
+  pendingRenderSource = source;
   if (renderTimer !== null) window.clearTimeout(renderTimer);
-  renderTimer = window.setTimeout(() => {
-    renderTimer = null;
-    renderPreview(source);
-    void nextTick(() => {
-      if (mode.value !== 'edit') scrollPreviewToLine(editorTopLine());
-    });
-  }, 80);
+  renderTimer = window.setTimeout(flushRender, 80);
+  // 连续输入时也保证预览最多 400ms 刷新一次
+  if (renderMaxTimer === null) renderMaxTimer = window.setTimeout(flushRender, 400);
 }
 
 /* =============================== 图片 / 表格 =============================== */
@@ -813,7 +861,8 @@ function onDrag(event: PointerEvent): void {
   const ratio = stacked.value
     ? (event.clientY - rect.top) / rect.height
     : (event.clientX - rect.left) / rect.width;
-  splitRatio.value = Math.min(0.75, Math.max(0.25, ratio));
+  splitRatio.value = clampSplitRatio(ratio);
+  scheduleSplitPersist();
   view?.requestMeasure();
 }
 
@@ -839,6 +888,7 @@ function endDrag(event?: PointerEvent): void {
   window.removeEventListener('pointermove', onDrag);
   window.removeEventListener('pointerup', endDrag);
   window.removeEventListener('pointercancel', endDrag);
+  persistSplitRatio();
   view?.requestMeasure();
   void nextTick(syncFromEditor);
 }
@@ -889,6 +939,7 @@ function createView(): void {
           if (searchOpen.value) refreshSearchCounts();
           if (!update.docChanged || applying) return;
           const value = update.state.doc.toString();
+          knownDocValue = value;
           emit('change', value);
           scheduleRender(value);
         }),
@@ -896,6 +947,7 @@ function createView(): void {
     }),
   });
 
+  knownDocValue = props.modelValue;
   refreshHistoryState();
   view.scrollDOM.addEventListener('scroll', onEditorScroll, { passive: true });
 }
@@ -922,7 +974,11 @@ onMounted(async () => {
 watch(
   () => props.modelValue,
   (value) => {
-    if (!view || value === view.state.doc.toString()) return;
+    if (!view || value === knownDocValue) return;
+    knownDocValue = value;
+    cancelRender();
+    pendingRenderSource = value;
+    // 只有外部真正替换了整篇文档时才重置光标和滚动位置
     applying = true;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: value },
@@ -954,8 +1010,25 @@ watch(fontSize, async () => {
   syncFromEditor();
 });
 
+let searchDebounceTimer: number | null = null;
+
+function scheduleSearchFromInput(): void {
+  if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = window.setTimeout(() => {
+    searchDebounceTimer = null;
+    if (searchOpen.value && !suppressSearchWatch) runSearch(true);
+  }, 120);
+}
+
 watch([searchQuery, searchCaseSensitive], () => {
-  if (searchOpen.value && !suppressSearchWatch) runSearch(true);
+  if (!searchOpen.value || suppressSearchWatch) return;
+  scheduleSearchFromInput();
+});
+
+watch(storedSplitRatio, (value) => {
+  if (splitPersistTimer !== null) return;
+  const next = clampSplitRatio(Number(value) || 0.5);
+  if (next !== splitRatio.value) splitRatio.value = next;
 });
 
 watch([stacked, splitRatio], async () => {
@@ -966,7 +1039,17 @@ watch([stacked, splitRatio], async () => {
 });
 
 onBeforeUnmount(() => {
-  if (renderTimer !== null) window.clearTimeout(renderTimer);
+  if (dragging) endDrag();
+  cancelRender();
+  if (searchDebounceTimer !== null) {
+    window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  if (splitPersistTimer !== null) {
+    window.clearTimeout(splitPersistTimer);
+    splitPersistTimer = null;
+  }
+  persistSplitRatio();
   if (syncTimer !== null) window.clearTimeout(syncTimer);
   if (editorScrollFrame !== null) window.cancelAnimationFrame(editorScrollFrame);
   if (previewScrollFrame !== null) window.cancelAnimationFrame(previewScrollFrame);
@@ -976,6 +1059,8 @@ onBeforeUnmount(() => {
   body?.removeEventListener('load', onPreviewLayoutChange, true);
   body?.removeEventListener('toggle', onPreviewLayoutChange, true);
   window.removeEventListener('pointermove', onDrag);
+  window.removeEventListener('pointerup', endDrag);
+  window.removeEventListener('pointercancel', endDrag);
   view?.scrollDOM.removeEventListener('scroll', onEditorScroll);
   view?.destroy();
   view = null;
