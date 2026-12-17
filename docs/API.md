@@ -139,9 +139,9 @@
 | POST | `/login`                | 账号密码登录，可带两步验证码                                            | 公开 |
 | POST | `/register`             | 注册并直接登录                                                          | 公开 |
 | POST | `/logout`               | 退出当前会话（幂等，返回 204）                                          | 公开 |
-| POST | `/passwordless/request` | 发起免密登录，返回 8 位码                                               | 公开 |
+| POST | `/passwordless/request` | 发起免密登录，返回随机请求令牌和 2 位匹配数字                            | 公开 |
 | POST | `/passwordless/status`  | 轮询免密登录状态                                                        | 公开 |
-| POST | `/passwordless/approve` | 已登录设备批准免密登录                                                  | 登录 |
+| POST | `/passwordless/approve` | 已登录设备选择匹配数字批准免密登录（仅一次机会）                        | 登录 |
 | POST | `/passwordless/deny`    | 已登录设备拒绝免密登录                                                  | 登录 |
 
 请求体：
@@ -149,8 +149,9 @@
 - `POST /login`：`{ "username": string, "password": string, "code"?: string }`
 - `POST /register`：`{ "username": string, "password": string }`（用户名 2-32 位，密码 6-128 位）
 - `POST /passwordless/request`：`{ "username": string }`
-- `POST /passwordless/status`：`{ "username": string, "code": "12345678" }`
-- `POST /passwordless/approve` / `deny`：`{ "code": "12345678" }`
+- `POST /passwordless/status`：`{ "username": string, "requestId": "<22 位随机令牌>" }`
+- `POST /passwordless/approve`：`{ "requestId": "<22 位随机令牌>", "number": "42" }`
+- `POST /passwordless/deny`：`{ "requestId": "<22 位随机令牌>" }`
 
 登录成功返回：
 
@@ -160,6 +161,8 @@
   "expiresAt": 1765000000000
 }
 ```
+
+`passwordless/request` 返回 `{ requestId, number, expiresAt }`，其中 `requestId` 是 22 位随机请求令牌，用于轮询和审批且不在登录页展示；`number` 显示在登录页。已登录设备通过 `auth` 主题收到 `{ kind: "login-request", requestId, choices, ip, userAgent, expiresAt }`，从 `choices` 的 3 个数字中选择后调用 `approve`。选错一次会返回 400（`code: "PASSWORDLESS_MISMATCH"`）并立即作废该请求，需要重新发起。
 
 `passwordless/status` 返回 `{ status: "pending" }` 或 `{ status: "approved", user, expiresAt }`。
 

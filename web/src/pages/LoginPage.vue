@@ -47,7 +47,8 @@ function rememberUsername(name: string): void {
   }
 }
 
-const remoteCode = ref('');
+const remoteRequestId = ref('');
+const remoteNumber = ref('');
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const title = computed(() => {
@@ -144,7 +145,8 @@ async function startRemote(): Promise<void> {
   busy.value = true;
   try {
     const result = await authApi.requestPasswordless(username.value.trim());
-    remoteCode.value = result.code;
+    remoteRequestId.value = result.requestId;
+    remoteNumber.value = result.number;
     mode.value = 'remote';
     startPolling();
   } catch (error) {
@@ -158,7 +160,7 @@ function startPolling(): void {
   stopPolling();
   pollTimer = setInterval(async () => {
     try {
-      const result = await authApi.passwordlessStatus(username.value.trim(), remoteCode.value);
+      const result = await authApi.passwordlessStatus(username.value.trim(), remoteRequestId.value);
       if (result.status !== 'approved') return;
 
       stopPolling();
@@ -176,7 +178,8 @@ function startPolling(): void {
 
 function cancelRemote(): void {
   stopPolling();
-  remoteCode.value = '';
+  remoteRequestId.value = '';
+  remoteNumber.value = '';
   passwordFocused.value = false;
   mode.value = 'login';
 }
@@ -371,11 +374,13 @@ function switchMode(next: 'login' | 'register'): void {
 
       <div v-else class="remote">
         <p class="remote-user">账号：{{ username.trim() }}</p>
-        <p class="remote-code">{{ remoteCode.replace(/(\d{4})(\d{4})/, '$1 $2') }}</p>
-        <p class="remote-tip">请在已登录的设备上批准本次登录；验证码 2 分钟内有效。</p>
+        <p class="remote-number">{{ remoteNumber }}</p>
+        <p class="remote-tip">
+          请在已登录的设备上选择与此相同的数字以批准登录；仅可尝试一次，2 分钟内有效。
+        </p>
         <div class="remote-actions">
           <NButton size="small" @click="cancelRemote">取消</NButton>
-          <NButton size="small" type="primary" @click="startRemote">刷新验证码</NButton>
+          <NButton size="small" type="primary" @click="startRemote">重新发送</NButton>
         </div>
       </div>
 
@@ -600,11 +605,11 @@ function switchMode(next: 'login' | 'register'): void {
   color: var(--h-text-dim);
 }
 
-.remote-code {
+.remote-number {
   margin: 0.25rem 0;
-  font-size: 2rem;
+  font-size: 3rem;
   font-weight: 600;
-  letter-spacing: 0.35em;
+  letter-spacing: 0.15em;
   color: var(--h-primary);
   font-variant-numeric: tabular-nums;
 }

@@ -72,7 +72,11 @@ authRoutes.post('/passwordless/request', loginLimiter, (req, res) => {
     userAgent: req.get('user-agent') ?? '',
     ip: req.ip ?? '',
   });
-  res.json({ code: result.code, expiresAt: result.expiresAt });
+  res.json({
+    requestId: result.requestId,
+    number: result.number,
+    expiresAt: result.expiresAt,
+  });
 });
 
 const passwordlessStatusLimiter = rateLimit({
@@ -80,7 +84,7 @@ const passwordlessStatusLimiter = rateLimit({
   limit: () => getConfig().rateLimits.authPasswordlessPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
-  // 轮询 pending/approved 的 200 不计入；只限制错误的验证码尝试
+  // 轮询 pending/approved 的 200 不计入；只限制错误的请求尝试
   skipSuccessfulRequests: true,
   keyGenerator: (req) => {
     const body = (req.body ?? {}) as { username?: unknown };
@@ -95,7 +99,7 @@ const passwordlessStatusLimiter = rateLimit({
         type: 'about:blank',
         title: '请求过于频繁',
         status: 429,
-        detail: '免密登录验证码尝试次数过多，请稍后再试',
+        detail: '免密登录请求尝试次数过多，请稍后再试',
         code: 'RATE_LIMITED',
         instance: req.originalUrl,
         requestId: (req as { requestId?: string }).requestId,
@@ -103,14 +107,16 @@ const passwordlessStatusLimiter = rateLimit({
   },
 });
 
+const RequestId = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
+
 const RemoteStatus = z.object({
   username: z.string().trim().min(1).max(32),
-  code: z.string().regex(/^\d{8}$/),
+  requestId: RequestId,
 });
 
 authRoutes.post('/passwordless/status', passwordlessStatusLimiter, (req, res) => {
   const input = RemoteStatus.parse(req.body ?? {});
-  const result = passwordlessService.status(input.username, input.code);
+  const result = passwordlessService.status(input.username, input.requestId);
 
   if (result.status === 'approved') {
     res.cookie(SESSION_COOKIE, result.token, sessionCookieOptions(req));
@@ -118,14 +124,15 @@ authRoutes.post('/passwordless/status', passwordlessStatusLimiter, (req, res) =>
   res.json(result);
 });
 
-const RemoteCode = z.object({ code: z.string().regex(/^\d{8}$/) });
+const RemoteRequestId = z.object({ requestId: RequestId });
+const RemoteApprove = RemoteRequestId.extend({ number: z.string().regex(/^\d{2}$/) });
 
 authRoutes.post('/passwordless/approve', requireAuth, (req, res) => {
-  const { code } = RemoteCode.parse(req.body ?? {});
-  res.json(passwordlessService.approve(req.user!.id, code));
+  const { requestId, number } = RemoteApprove.parse(req.body ?? {});
+  res.json(passwordlessService.approve(req.user!.id, requestId, number));
 });
 
 authRoutes.post('/passwordless/deny', requireAuth, (req, res) => {
-  const { code } = RemoteCode.parse(req.body ?? {});
-  res.json(passwordlessService.deny(req.user!.id, code));
+  const { requestId } = RemoteRequestId.parse(req.body ?? {});
+  res.json(passwordlessService.deny(req.user!.id, requestId));
 });

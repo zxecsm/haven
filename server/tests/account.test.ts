@@ -246,28 +246,57 @@ describe('密码与免密登录', () => {
     expect((await alice.get('/api/users/me')).status).toBe(200);
   });
 
-  it('免密登录：请求、批准、轮询拿会话', async () => {
+  it('免密登录：选错数字后请求立即作废', async () => {
     const requester = request.agent(app);
     const requested = await requester
       .post('/api/auth/passwordless/request')
       .send({ username: 'alice2' });
 
     expect(requested.status).toBe(200);
-    expect(requested.body.code).toMatch(/^\d{8}$/);
+    expect(requested.body.requestId).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(requested.body.number).toMatch(/^\d{2}$/);
+
+    const wrongNumber = requested.body.number === '10' ? '11' : '10';
+    const wrong = await alice
+      .post('/api/auth/passwordless/approve')
+      .send({ requestId: requested.body.requestId, number: wrongNumber });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.code).toBe('PASSWORDLESS_MISMATCH');
+
+    const retried = await alice
+      .post('/api/auth/passwordless/approve')
+      .send({ requestId: requested.body.requestId, number: requested.body.number });
+    expect(retried.status).toBe(404);
+
+    const status = await requester
+      .post('/api/auth/passwordless/status')
+      .send({ username: 'alice2', requestId: requested.body.requestId });
+    expect(status.status).toBe(404);
+  });
+
+  it('免密登录：选对数字后批准、轮询拿会话', async () => {
+    const requester = request.agent(app);
+    const requested = await requester
+      .post('/api/auth/passwordless/request')
+      .send({ username: 'alice2' });
+
+    expect(requested.status).toBe(200);
+    expect(requested.body.requestId).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(requested.body.number).toMatch(/^\d{2}$/);
 
     const pending = await requester
       .post('/api/auth/passwordless/status')
-      .send({ username: 'alice2', code: requested.body.code });
+      .send({ username: 'alice2', requestId: requested.body.requestId });
     expect(pending.body.status).toBe('pending');
 
     await alice
       .post('/api/auth/passwordless/approve')
-      .send({ code: requested.body.code })
+      .send({ requestId: requested.body.requestId, number: requested.body.number })
       .expect(200);
 
     const approved = await requester
       .post('/api/auth/passwordless/status')
-      .send({ username: 'alice2', code: requested.body.code });
+      .send({ username: 'alice2', requestId: requested.body.requestId });
 
     expect(approved.status).toBe(200);
     expect(approved.body.status).toBe('approved');

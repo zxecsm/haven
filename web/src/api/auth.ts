@@ -31,27 +31,32 @@ export const authApi = {
     return get<User>('/users/me');
   },
 
-  requestPasswordless(username: string): Promise<{ code: string; expiresAt: number }> {
-    return post<{ code: string; expiresAt: number }>('/auth/passwordless/request', {
-      username,
-    });
+  requestPasswordless(
+    username: string,
+  ): Promise<{ requestId: string; number: string; expiresAt: number }> {
+    return post<{ requestId: string; number: string; expiresAt: number }>(
+      '/auth/passwordless/request',
+      {
+        username,
+      },
+    );
   },
 
   passwordlessStatus(
     username: string,
-    code: string,
+    requestId: string,
   ): Promise<{ status: 'pending' } | (LoginResult & { status: 'approved' })> {
     return post<{ status: 'pending' } | (LoginResult & { status: 'approved' })>(
       '/auth/passwordless/status',
-      { username, code },
+      { username, requestId },
     );
   },
 
-  approvePasswordless(code: string): Promise<{ ok: boolean }> {
-    return post<{ ok: boolean }>('/auth/passwordless/approve', { code });
+  approvePasswordless(requestId: string, number: string): Promise<{ ok: boolean }> {
+    return post<{ ok: boolean }>('/auth/passwordless/approve', { requestId, number });
   },
 
-  denyPasswordless(code: string): Promise<{ ok: boolean }> {
-    return post<{ ok: boolean }>('/auth/passwordless/deny', { code });
+  denyPasswordless(requestId: string): Promise<{ ok: boolean }> {
+    return post<{ ok: boolean }>('/auth/passwordless/deny', { requestId });
   },
 };
