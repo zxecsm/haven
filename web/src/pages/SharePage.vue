@@ -129,6 +129,7 @@ const notebookMore = ref<Record<string, string | null>>({});
 const notebookLoading = ref<Record<string, boolean>>({});
 const notebookLoaded = ref<Record<string, boolean>>({});
 const notebookRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
+const shareListTopInset = computed(() => Math.round(0.25 * BASE_FONT_SIZE * settings.scale));
 /** 与 PublicNoteTreeItem 的行高保持一致，把展开后的树拍平成固定高度行 */
 const notebookRows = computed<FlatNoteRow[]>(() =>
   flattenVisibleNoteTree(
@@ -668,6 +669,7 @@ onMounted(() => {
             <VirtualList
               class="h-share-file-list"
               padding-right="1.5rem"
+              :padding-top="shareListTopInset"
               :items="fileShare.entries"
               :item-size="fileRowSize"
               item-resizable
@@ -875,6 +877,7 @@ onMounted(() => {
           <VirtualList
             class="h-share-bookmark-list"
             padding-right="1.5rem"
+            :padding-top="shareListTopInset"
             :items="bookmarkItems"
             :item-size="bookmarkRowSize"
             item-resizable
@@ -1253,9 +1256,8 @@ onMounted(() => {
 
 .h-share-file-list,
 .h-share-bookmark-list {
-  /* 抵消卡片右内边距，让虚拟列表滚动条贴到卡片最右侧 */
+  /* 抵消卡片右内边距，让虚拟列表滚动条贴到卡片最右侧；顶部留白由列表内边距提供 */
   flex: none;
-  padding-top: 0.25rem;
   margin-right: -1.5rem;
 }
 

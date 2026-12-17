@@ -43,6 +43,7 @@ const visibleRows = computed(() => flattenVisibleGroups(roots.value, props.expan
 /** 虚拟列表行高与界面缩放保持一致，避免半像素导致错位 */
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const treeRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
+const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 let treeScrollTop = 0;
 /** 用户滚动序号：异步刷新回来时如果用户已经滚动过，就不再强行还原 */
 let treeScrollSeq = 0;
@@ -215,7 +216,7 @@ defineExpose({ capturePosition, restorePosition });
         :item-size="treeRowSize"
         key-field="key"
         ignore-item-resize
-        :padding-bottom="8"
+        :padding-bottom="8 + treeBottomInset"
         @scroll="onTreeScroll"
       >
         <template #default="{ item: row }">
@@ -264,8 +265,8 @@ defineExpose({ capturePosition, restorePosition });
   flex-direction: column;
   min-height: 0;
   gap: 0.0625rem;
-  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
-  padding: 0 0 0.5rem;
+  /* 横向与底部不留白，让虚拟列表滚动条贴到侧栏右侧和底部；内容留白由列表内边距提供 */
+  padding: 0;
   overflow: hidden;
 }
 

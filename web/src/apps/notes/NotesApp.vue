@@ -85,6 +85,7 @@ const lastNoteId = useStorage<string | null>('haven:notes:last', null);
 /** 虚拟列表只渲染可见行，行高按当前界面缩放取整，避免半像素抖动 */
 const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const treeRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
+const sideBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 let treeScrollTop = 0;
 
 /** 重命名状态放在这里，避免行被虚拟列表卸载后输入丢失 */
@@ -2942,7 +2943,7 @@ useEventListener(window, 'drop', stopDragScroll);
             :has-more="searchHasMore"
             :loading-more="searchLoadingMore"
             :load-error="searchError"
-            :padding-bottom="6"
+            :padding-bottom="6 + sideBottomInset"
             @load-more="loadMoreSearch"
           >
             <template #default="{ item }">
@@ -2978,7 +2979,7 @@ useEventListener(window, 'drop', stopDragScroll);
             :item-size="treeRowSize"
             key-field="key"
             ignore-item-resize
-            :padding-bottom="8"
+            :padding-bottom="8 + sideBottomInset"
             @scroll="onTreeScroll"
           >
             <template #default="{ item: row }">
@@ -3659,8 +3660,8 @@ useEventListener(window, 'drop', stopDragScroll);
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
-  padding: 0 0 0.5rem;
+  /* 横向与底部不留白，让虚拟列表滚动条贴到侧栏右侧和底部；内容留白由列表内边距提供 */
+  padding: 0;
   overflow: hidden;
 }
 

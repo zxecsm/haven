@@ -156,6 +156,7 @@ const selectionAnchor = ref<string | null>(null);
 const viewMode = useStorage<'list' | 'grid'>('haven:files:view', 'list');
 /** 列表视图虚拟列表行高：与原来的 2.25rem 行高一致，按界面缩放取整 */
 const listRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
+const contentTopInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const gridRef = ref<{
   capturePosition: () => VirtualListAnchor;
@@ -2914,6 +2915,7 @@ onBeforeUnmount(() => {
           :has-more="query ? searchHasMore : Boolean(nextCursor)"
           :loading-more="loadingMore"
           :load-error="listError"
+          :padding-top="contentTopInset"
           :padding-bottom="gridGap"
           padding-x="0.75rem"
           @load-more="loadMoreCurrent"
@@ -3966,15 +3968,14 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
-  padding: 0.5rem 0 0;
+  /* 不留白，让虚拟列表滚动条贴到面板边缘；内容留白由列表内边距提供 */
+  padding: 0;
   overflow: hidden;
 }
 
 .content > :not(.list-scroll) {
   width: auto;
-  margin-right: 0.75rem;
-  margin-left: 0.75rem;
+  margin: 0.5rem 0.75rem 0;
 }
 
 .list-scroll {
@@ -3995,6 +3996,7 @@ onBeforeUnmount(() => {
 .list-scroll.is-list {
   display: flex;
   flex-direction: column;
+  padding-top: 0.5rem;
   overflow: hidden;
 }
 

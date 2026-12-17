@@ -114,6 +114,10 @@ let contactsScrollTop = 0;
 const pendingContactReorder = ref(false);
 /** 虚拟列表 item-size 单位是 px，按当前界面缩放把 rem 行高换算成 px */
 const contactItemSize = computed(() => 3.25 * BASE_FONT_SIZE * settings.scale);
+/** 列表上下 / 底部留白移入滚动内容内部，滚动条贴容器边缘 */
+const contactsBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
+const messagesInsetY = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+const pickerInsetY = computed(() => Math.round(0.25 * BASE_FONT_SIZE * settings.scale));
 const totalUnread = ref(0);
 
 const CONTACTS_PAGE_SIZE = 200;
@@ -2245,17 +2249,8 @@ async function loadNewer(): Promise<void> {
 function scrollToBottom(smooth = false): void {
   stickToBottom.value = true;
   newMessageCount.value = 0;
-
-  const settle = async (): Promise<void> => {
-    await messagesListRef.value?.scrollToBottom(smooth);
-    for (let pass = 0; pass < 2; pass += 1) {
-      await nextFrame();
-      if (!stickToBottom.value) return;
-      const el = messagesListRef.value?.getScrollContainer() ?? null;
-      if (el) el.scrollTop = el.scrollHeight;
-    }
-  };
-  void settle();
+  // VirtualList 会在行高测量/图片加载期间持续贴住底部，直到用户主动滚动
+  void messagesListRef.value?.scrollToBottom(smooth);
 }
 
 /** 接近顶部自动加载更早的，接近底部自动加载更新的 */
@@ -4066,7 +4061,7 @@ onBeforeUnmount(() => {
             :item-size="contactItemSize"
             key-field="id"
             ignore-item-resize
-            :padding-bottom="4"
+            :padding-bottom="4 + contactsBottomInset"
             @scroll="onContactsScroll"
           >
             <template #default="{ item: contact }">
@@ -4273,7 +4268,8 @@ onBeforeUnmount(() => {
           :item-size="messageItemSize"
           item-resizable
           key-field="id"
-          :padding-bottom="4"
+          :padding-top="messagesInsetY"
+          :padding-bottom="4 + messagesInsetY"
           @scroll="onMessagesScroll"
         >
           <template #empty>
@@ -4980,7 +4976,8 @@ onBeforeUnmount(() => {
             :item-size="groupPickerItemSize"
             :has-more="Boolean(groupCreateNextCursor)"
             :loading-more="groupCreateLoadingMore"
-            :padding-bottom="4"
+            :padding-top="pickerInsetY"
+            :padding-bottom="4 + pickerInsetY"
             @load-more="loadGroupCreateUsers(false)"
           >
             <template #default="{ item: user }">
@@ -5304,7 +5301,8 @@ onBeforeUnmount(() => {
           :item-size="groupPickerItemSize"
           :has-more="Boolean(addMemberNextCursor)"
           :loading-more="addMemberLoadingMore"
-          :padding-bottom="4"
+          :padding-top="pickerInsetY"
+          :padding-bottom="4 + pickerInsetY"
           @load-more="loadAddMemberUsers(false)"
         >
           <template #default="{ item: user }">
@@ -5486,8 +5484,8 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
-  padding: 0 0 0.5rem;
+  /* 横向与底部不留白，让虚拟列表滚动条贴到侧栏右侧和底部；内容留白由列表内边距提供 */
+  padding: 0;
   overflow: hidden;
 }
 
@@ -5505,6 +5503,7 @@ onBeforeUnmount(() => {
 .contacts-viewport > :not(.h-vl-inset-x) {
   width: auto;
   margin-right: 0.375rem;
+  margin-bottom: 0.5rem;
   margin-left: 0.375rem;
 }
 
@@ -5814,10 +5813,10 @@ onBeforeUnmount(() => {
 }
 
 .messages {
-  /* 横向不留白，让虚拟列表滚动条贴到聊天区最右侧；内容留白由列表项提供 */
+  /* 不留白，让虚拟列表滚动条贴到聊天区上下和右侧边缘；内容留白由列表内边距提供 */
   flex: 1;
   min-height: 0;
-  padding: 0.75rem 0;
+  padding: 0;
   overflow: hidden;
   background:
     radial-gradient(circle at 20% 0%, var(--h-primary-soft), transparent 45%), var(--h-surface);
@@ -6855,7 +6854,7 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   height: 12rem;
-  padding: 0.25rem 0;
+  padding: 0;
   margin-top: 0.375rem;
   overflow: hidden;
   background: var(--h-surface-2);

@@ -52,6 +52,7 @@ const TREE_PAGE_SIZE = 100;
 /** 虚拟列表行高与当前界面缩放保持一致，避免半像素导致错位 */
 const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const treeRowSize = computed(() => Math.round(1.75 * BASE_FONT_SIZE * settings.scale));
+const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 let treeScrollTop = 0;
 
 const visibleRows = computed(() =>
@@ -275,7 +276,7 @@ watch(
         :item-size="treeRowSize"
         key-field="key"
         ignore-item-resize
-        :padding-bottom="8"
+        :padding-bottom="8 + treeBottomInset"
         @scroll="onTreeScroll"
       >
         <template #default="{ item: row }">
@@ -442,7 +443,7 @@ watch(
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0 0 0.5rem;
+  padding: 0;
   overflow: hidden;
 }
 

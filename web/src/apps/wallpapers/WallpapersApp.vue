@@ -111,6 +111,8 @@ const uploadVisibility = useStorage<WallpaperVisibility>(
 const GRID_INSET_X_REM = 0.75;
 const SCROLLBAR_TRACK_REM = 0.5;
 const gridGap = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+/** 上下留白移入虚拟列表内容内部，滚动条贴面板上下边缘 */
+const gridInsetY = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
 const gridMinWidth = computed(() => Math.round(12 * BASE_FONT_SIZE * settings.scale));
 const gridAvailableWidth = computed(() =>
   Math.max(
@@ -1272,7 +1274,8 @@ function onCoverLoad(id: string): void {
         :has-more="Boolean(nextCursor)"
         :loading-more="loadingMore"
         :load-error="listError"
-        :padding-bottom="gridGap"
+        :padding-top="gridInsetY"
+        :padding-bottom="gridInsetY + gridGap"
         padding-x="0.75rem"
         @load-more="loadMore"
       >
@@ -1761,15 +1764,14 @@ function onCoverLoad(id: string): void {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项 padding-x 提供 */
-  padding: 0.75rem 0;
+  /* 不留白，让虚拟列表滚动条贴到面板边缘；内容留白由列表内边距提供 */
+  padding: 0;
   overflow: hidden;
 }
 
 .content:not(.history-view) > :not(.h-virtual-list) {
   width: auto;
-  margin-right: 0.75rem;
-  margin-left: 0.75rem;
+  margin: 0.75rem;
 }
 
 .content :deep(.h-virtual-list__empty) {

@@ -348,6 +348,9 @@ const sidebarOpen = ref(false);
 
 /** 虚拟列表行高：与原有行高一致，按界面缩放取整，避免半像素抖动 */
 const playlistRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
+/** 列表底部留白移入滚动内容内部，滚动条贴面板底部 */
+const contentBottomInset = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+const sidebarBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 /** 与 .public-playlist 行高保持一致，按缩放取整后通过样式变量同步 */
 const publicPlaylistRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 /** 「加入歌单」弹窗按列表长度收缩，超过上限后滚动 */
@@ -3745,7 +3748,7 @@ function onFileChange(event: Event): void {
           :item-size="playlistRowSize"
           key-field="id"
           ignore-item-resize
-          :padding-bottom="4"
+          :padding-bottom="4 + sidebarBottomInset"
           @scroll="onPlaylistListScroll"
         >
           <template #default="{ item: playlist }">
@@ -3918,7 +3921,7 @@ function onFileChange(event: Event): void {
             :item-size="publicPlaylistRowSize"
             key-field="id"
             ignore-item-resize
-            :padding-bottom="4"
+            :padding-bottom="4 + contentBottomInset"
             @scroll="onPublicPlaylistScroll"
           >
             <template #default="{ item: playlist }">
@@ -3999,7 +4002,7 @@ function onFileChange(event: Event): void {
             :item-size="publicPlaylistRowSize"
             key-field="id"
             ignore-item-resize
-            :padding-bottom="4"
+            :padding-bottom="4 + contentBottomInset"
             @scroll="onFavoritePlaylistScroll"
           >
             <template #default="{ item: playlist }">
@@ -4229,7 +4232,7 @@ function onFileChange(event: Event): void {
               :item-size="mvRowSize"
               item-resizable
               key-field="key"
-              :padding-bottom="8"
+              :padding-bottom="8 + contentBottomInset"
               @scroll="onMvListScroll"
             >
               <template #default="{ item: row }">
@@ -4290,7 +4293,7 @@ function onFileChange(event: Event): void {
               :item-size="trackRowSize"
               key-field="id"
               ignore-item-resize
-              :padding-bottom="8"
+              :padding-bottom="8 + contentBottomInset"
               @scroll="onTrackListScroll"
             >
               <template #default="{ item: track }">
@@ -4813,13 +4816,14 @@ function onFileChange(event: Event): void {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
-  padding: 0 0 0.5rem;
+  /* 横向与底部不留白，让虚拟列表滚动条贴到侧栏右侧和底部；内容留白由列表内边距提供 */
+  padding: 0;
 }
 
 .playlists > :not(.playlist-virtual) {
   width: auto;
   margin-right: 0.375rem;
+  margin-bottom: 0.5rem;
   margin-left: 0.375rem;
 }
 
@@ -5103,8 +5107,8 @@ function onFileChange(event: Event): void {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
-  padding: 0.75rem 0;
+  /* 横向与底部不留白，让虚拟列表滚动条贴到面板右侧和底部；内容留白由列表内边距提供 */
+  padding: 0.75rem 0 0;
   overflow: hidden;
 }
 

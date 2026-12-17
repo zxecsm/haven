@@ -31,6 +31,7 @@ const settings = useSettingsStore();
 const list = ref<InstanceType<typeof NVirtualList> | null>(null);
 /** 虚拟列表行高：和原来的 2.75rem 行高一致，按界面缩放取整 */
 const rowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
+const queueInsetY = computed(() => Math.round(0.25 * BASE_FONT_SIZE * settings.scale));
 const currentIndex = computed(() =>
   props.tracks.findIndex((track) => track.id === props.currentId),
 );
@@ -91,7 +92,8 @@ onMounted(() => {
         :item-size="rowSize"
         key-field="id"
         ignore-item-resize
-        :padding-bottom="4"
+        :padding-top="queueInsetY"
+        :padding-bottom="4 + queueInsetY"
       >
         <template #default="{ item: track }">
           <div
@@ -193,12 +195,13 @@ onMounted(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
-  padding: 0.25rem 0;
+  /* 不留白，让虚拟列表滚动条贴到面板边缘；内容留白由列表内边距提供 */
+  padding: 0;
 }
 
 .queue-list > :not(.queue-virtual) {
   margin-right: 0.25rem;
+  margin-bottom: 0.25rem;
   margin-left: 0.25rem;
 }
 

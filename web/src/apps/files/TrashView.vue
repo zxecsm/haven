@@ -50,6 +50,7 @@ const bodyRef = ref<HTMLElement | null>(null);
 const trashListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 /** 虚拟列表行高：和原来的 32px 行高一致，按界面缩放取整 */
 const trashRowSize = computed(() => Math.round(2 * BASE_FONT_SIZE * settings.scale));
+const trashBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 const propsItem = ref<TrashItem | null>(null);
 const propsOpen = ref(false);
 
@@ -407,7 +408,7 @@ onMounted(load);
           :item-size="trashRowSize"
           key-field="id"
           ignore-item-resize
-          :padding-bottom="4"
+          :padding-bottom="4 + trashBottomInset"
           @scroll="onListScroll"
         >
           <template #default="{ item }">
@@ -598,8 +599,8 @@ onMounted(load);
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
-  padding: 0.5rem 0;
+  /* 横向与底部不留白，让虚拟列表滚动条贴到面板右侧和底部；内容留白由列表内边距提供 */
+  padding: 0.5rem 0 0;
   overflow: hidden;
 }
 

@@ -62,6 +62,8 @@ const nextCursor = ref<string | null>(null);
 const loadingMore = ref(false);
 const listError = ref('');
 const shareRowSize = computed(() => Math.round(3.6 * BASE_FONT_SIZE * settings.scale));
+/** 列表底部留白移入滚动内容内部，滚动条贴面板底部 */
+const shareListBottomInset = computed(() => Math.round(1.25 * BASE_FONT_SIZE * settings.scale));
 const monthly = ref({ used: 0, limit: 0 });
 const listRef = ref<{
   capturePosition: () => VirtualListAnchor;
@@ -496,7 +498,7 @@ onMounted(() => void load());
       :has-more="Boolean(nextCursor)"
       :loading-more="loadingMore"
       :load-error="listError"
-      :padding-bottom="6"
+      :padding-bottom="6 + shareListBottomInset"
       @load-more="loadMore"
     >
       <template #default="{ item }">
@@ -585,8 +587,8 @@ onMounted(() => void load());
   gap: 0.75rem;
   height: 100%;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
-  padding: 1rem 0 1.25rem;
+  /* 横向与底部不留白，让虚拟列表滚动条贴到面板右侧和底部；内容留白由列表内边距提供 */
+  padding: 1rem 0 0;
   overflow: hidden;
 }
 

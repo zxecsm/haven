@@ -231,24 +231,22 @@ svg {
 }
 
 /* ------------------------------------------------------------------
- * 统一滚动条：整条轨道透明，只显示贴在容器外边缘的圆角滑块，
- * 滑块与内容之间留一小段透明间隔，避免紧贴内容。
+ * 统一滚动条：整条轨道透明，只显示圆角滑块。
+ * 间距由容器内容留白提供，不靠加宽轨道再遮挡滑块。
  * Chromium / Safari 走 ::-webkit-scrollbar；Firefox 走 scrollbar-*。
  * ------------------------------------------------------------------ */
 :root {
-  /* 可见滑块宽度 */
+  /* 滚动条宽度 */
   --h-scrollbar-size: 0.3125rem;
-  /* 滑块与内容之间的透明间隔 */
-  --h-scrollbar-gap: 0.1875rem;
-  /* 滚动条总占位宽度（滑块 + 间隔），布局需要对齐时使用 */
-  --h-scrollbar-track: calc(var(--h-scrollbar-size) + var(--h-scrollbar-gap));
+  /* 滚动条占位宽度，布局需要对齐时使用 */
+  --h-scrollbar-track: var(--h-scrollbar-size);
   --h-scrollbar-thumb: color-mix(in oklab, var(--h-text-dim) 50%, transparent);
   --h-scrollbar-thumb-hover: color-mix(in oklab, var(--h-text-dim) 75%, transparent);
 }
 
 ::-webkit-scrollbar {
-  width: var(--h-scrollbar-track);
-  height: var(--h-scrollbar-track);
+  width: var(--h-scrollbar-size);
+  height: var(--h-scrollbar-size);
 }
 
 ::-webkit-scrollbar-track,
@@ -258,19 +256,9 @@ svg {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--h-scrollbar-thumb);
-  background-clip: content-box;
+  background-color: var(--h-scrollbar-thumb);
   border: 0 solid transparent;
   border-radius: 999rem;
-}
-
-/* 纵向滑块贴右边、横向滑块贴下边，间隔留在靠内容的一侧 */
-::-webkit-scrollbar-thumb:vertical {
-  border-left-width: var(--h-scrollbar-gap);
-}
-
-::-webkit-scrollbar-thumb:horizontal {
-  border-top-width: var(--h-scrollbar-gap);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -292,13 +280,27 @@ svg {
   scrollbar-width: auto !important;
   /* 始终预留滚动条宽度，列表从不可滚到可滚时内容不会横向跳动 */
   scrollbar-gutter: stable;
+  /* 虚拟列表只做纵向滚动，避免亚像素宽度触发横向滚动条闪动 */
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
 }
 
 .v-vl:not(.v-vl--show-scrollbar)::-webkit-scrollbar,
 .n-scrollbar-container::-webkit-scrollbar {
   display: block !important;
-  width: var(--h-scrollbar-track) !important;
-  height: var(--h-scrollbar-track) !important;
+  width: var(--h-scrollbar-size) !important;
+  height: var(--h-scrollbar-size) !important;
+}
+
+/* 虚拟列表不再出现横向滚动条，避免亚像素宽度差在滚动时闪出白条 */
+.v-vl:not(.v-vl--show-scrollbar)::-webkit-scrollbar:horizontal {
+  display: none !important;
+  height: 0 !important;
+}
+
+/* 限制滚动内容宽度不超过视口，消除行宽取整产生的横向溢出 */
+.v-vl > .v-vl-items {
+  max-width: 100%;
 }
 
 .v-vl:not(.v-vl--show-scrollbar)::-webkit-scrollbar-track-piece,
@@ -312,8 +314,7 @@ svg {
   display: block !important;
   width: auto !important;
   height: auto !important;
-  background: var(--h-scrollbar-thumb) !important;
-  background-clip: content-box;
+  background-color: var(--h-scrollbar-thumb) !important;
   border-radius: 999rem;
 }
 

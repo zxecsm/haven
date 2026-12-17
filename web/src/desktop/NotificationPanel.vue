@@ -48,6 +48,8 @@ const notifRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.s
  * 否则滚动时底部会少渲染一段空白。
  */
 const notifItemSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
+/** 列表上下留白移入滚动内容内部，滚动条贴面板上下边缘 */
+const notifListInsetY = computed(() => Math.round(0.375 * BASE_FONT_SIZE * settings.scale));
 const notifListHeight = computed(() => {
   // 空列表给一个能放下空状态提示的高度：固定成单行高度会把提示挤到页脚上
   if (notifications.items.length === 0) {
@@ -351,7 +353,8 @@ watch(
             :height="notifListHeight"
             :has-more="notifications.hasMore"
             :loading-more="notifications.loadingMore"
-            :padding-bottom="6"
+            :padding-top="notifListInsetY"
+            :padding-bottom="6 + notifListInsetY"
             @load-more="notifications.loadMore()"
           >
             <template #default="{ item }">
@@ -543,10 +546,9 @@ watch(
 }
 
 .notif-list {
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  /* 不留白，让虚拟列表滚动条贴到面板上下边缘；内容留白由列表内边距提供 */
   flex: 1;
   min-height: 0;
-  padding: 0.375rem 0;
 }
 
 .notif-list :deep(.h-virtual-list__empty) {

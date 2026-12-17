@@ -87,6 +87,8 @@ const compactAdd = computed(() => appWidth.value > 0 && appWidth.value < 420);
 const settings = useSettingsStore();
 /** 一行待办的高度：卡片 3.75rem + 间距 0.375rem，随界面缩放同步 */
 const reminderRowSize = computed(() => 4.125 * BASE_FONT_SIZE * settings.scale);
+/** 列表上下留白移入虚拟列表内容内部，滚动条贴面板上下边缘 */
+const reminderListInsetY = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
 
 function emptyList(): ListState {
   return {
@@ -1191,7 +1193,8 @@ onBeforeUnmount(() => {
         :item-size="reminderRowSize"
         key-field="id"
         ignore-item-resize
-        :padding-bottom="6"
+        :padding-top="reminderListInsetY"
+        :padding-bottom="6 + reminderListInsetY"
         @scroll="onListScroll"
       >
         <template #default="{ item }">
@@ -1333,8 +1336,8 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
-  padding: 0.75rem 0;
+  /* 不留白，让虚拟列表滚动条贴到面板边缘；内容留白由列表内边距提供 */
+  padding: 0;
   overflow: hidden;
 }
 
@@ -1352,7 +1355,7 @@ onBeforeUnmount(() => {
 
 .load-more {
   flex-shrink: 0;
-  padding: 0.25rem 0 0;
+  padding: 0.25rem 0 0.75rem;
   margin: 0;
   font-size: 0.6875rem;
   color: var(--h-text-dim);

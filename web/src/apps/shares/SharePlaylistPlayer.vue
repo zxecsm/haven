@@ -69,9 +69,11 @@ const currentTrack = computed(() => props.tracks[currentIndex.value] ?? null);
 /** 歌单里只要有一首带 MV，就给所有行预留 MV 按钮位，保证时长列对齐 */
 const hasAnyVideo = computed(() => props.tracks.some((track) => track.hasVideo));
 const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
+/** 列表上下留白移入滚动内容内部，滚动条贴卡片上下边缘 */
+const trackInsetY = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
 const trackListHeight = computed(() => {
   const rows = Math.max(1, props.tracks.length);
-  return `min(50vh, ${rows * trackRowSize.value + 4}px)`;
+  return `min(50vh, ${rows * trackRowSize.value + 4 + trackInsetY.value * 2}px)`;
 });
 const hasTranslation = computed(() => lyricsLines.value.some((line) => line.translation));
 const modeLabel = computed(
@@ -445,7 +447,8 @@ onBeforeUnmount(() => {
         :item-size="trackRowSize"
         key-field="id"
         :height="trackListHeight"
-        :padding-bottom="4"
+        :padding-top="trackInsetY"
+        :padding-bottom="4 + trackInsetY"
       >
         <template #default="{ item: track, index }">
           <div class="track" :class="{ active: currentTrack?.id === track.id }">
@@ -853,9 +856,9 @@ onBeforeUnmount(() => {
 
 .track-list {
   position: relative;
-  /* 抵消外层 .h-share-player 的右内边距，让虚拟列表滚动条贴到面板最右侧 */
+  /* 抵消外层 .h-share-player 的右 / 下内边距，让虚拟列表滚动条贴到卡片右侧和底部 */
   margin-right: -0.75rem;
-  padding-top: 0.75rem;
+  margin-bottom: -0.75rem;
 }
 
 .track-virtual {

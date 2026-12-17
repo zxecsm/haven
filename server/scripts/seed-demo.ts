@@ -1184,6 +1184,7 @@ async function main(): Promise<void> {
   for (let index = 1; index <= 12; index += 1) {
     const buffer = await makeImage(64, 64, (index * 31) % 360, `I${pad(index, 2)}`, 'png');
     const stored = await libraryService.storeBuffer(buffer, 'image/png');
+    await libraryService.claimBookmarkIconPreview(adminId, stored.hash);
     iconHashes.push(stored.hash);
   }
 

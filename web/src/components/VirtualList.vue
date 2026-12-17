@@ -1,13 +1,14 @@
 <script setup lang="ts" generic="T extends Record<string, any>">
 import { useElementSize } from '@vueuse/core';
 import { NVirtualList } from 'naive-ui';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import {
   useVirtualListController,
   type VirtualListAnchor,
   type VirtualListHandle,
 } from '@/composables/useVirtualListController';
+import { getRootFontSize } from '@/utils/rem';
 
 const props = withDefaults(
   defineProps<{
@@ -25,8 +26,10 @@ const props = withDefaults(
     loadError?: string;
     /** 距离底部多少行开始触发加载更多 */
     scrollThresholdRows?: number;
-    /** 底部内边距（px） */
-    paddingBottom?: number;
+    /** 顶部内边距；放在滚动内容内部，滚动条仍贴容器顶部 */
+    paddingTop?: number | string;
+    /** 底部内边距；放在滚动内容内部，滚动条仍贴容器底部 */
+    paddingBottom?: number | string;
     /** 内容左右内边距；滚动容器仍铺满外层，滚动条贴外层最右侧 */
     paddingX?: number | string;
     paddingLeft?: number | string;
@@ -43,6 +46,7 @@ const props = withDefaults(
     loadingMore: false,
     loadError: '',
     scrollThresholdRows: 3,
+    paddingTop: 0,
     paddingBottom: 0,
     paddingX: undefined,
     paddingLeft: undefined,
@@ -68,6 +72,22 @@ const listRef = ref<VirtualListHandle | null>(null);
 const renderKey = ref(0);
 let lastLoadAt = 0;
 
+/**
+ * 「贴底」状态：不定高列表刚渲染时只按估算行高算出总高，
+ * 可见行被测量、图片加载后真实高度才补上，内容会继续变高。
+ * 贴底期间监听内容高度变化并继续滚到底部，直到用户主动滚动或列表被清空/替换。
+ */
+let pinId = 0;
+let pinCleanup: (() => void) | null = null;
+
+function cancelBottomPin(): void {
+  pinId += 1;
+  if (pinCleanup) {
+    pinCleanup();
+    pinCleanup = null;
+  }
+}
+
 const controller = useVirtualListController(listRef, {
   items: () => props.items as unknown as Record<string, unknown>[],
   itemSize: () => props.itemSize,
@@ -86,6 +106,18 @@ const rootStyle = computed(() => {
 
 function toCssLength(value: number | string): string {
   return typeof value === 'number' ? `${value}px` : value;
+}
+
+/** vueuc 的 paddingTop / paddingBottom 只接受数值或 px 字符串，这里统一换算成 px */
+function toScrollInsetPx(value: number | string): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const match = /^(-?\d*\.?\d+)\s*(px|rem|em)?$/i.exec(value.trim());
+  if (!match) return 0;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount)) return 0;
+  const unit = match[2]?.toLowerCase();
+  if (unit === 'rem' || unit === 'em') return Math.round(amount * getRootFontSize());
+  return amount;
 }
 
 const hasInsetX = computed(
@@ -154,18 +186,96 @@ onMounted(async () => {
   maybeLoadMore();
 });
 
+watch(
+  () => props.items.length,
+  (length) => {
+    if (length === 0) cancelBottomPin();
+  },
+);
+
+onBeforeUnmount(cancelBottomPin);
+
 defineExpose({
   getScrollContainer: () => controller.element(),
   capturePosition: () => controller.capture(),
   restorePosition: (anchor: VirtualListAnchor) => controller.restore(anchor),
-  scrollToTop: () => controller.scrollToTop(),
-  scrollToKey: (key: string) => controller.scrollToKey(key),
-  scrollToIndex: (index: number) => listRef.value?.scrollTo({ index, debounce: false }),
+  scrollToTop: () => {
+    cancelBottomPin();
+    controller.scrollToTop();
+  },
+  scrollToKey: (key: string) => {
+    cancelBottomPin();
+    return controller.scrollToKey(key);
+  },
+  scrollToIndex: (index: number) => {
+    cancelBottomPin();
+    listRef.value?.scrollTo({ index, debounce: false });
+  },
   scrollToBottom: async (smooth = false) => {
     await nextTick();
     const el = controller.element();
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+
+    cancelBottomPin();
+    const id = pinId;
+
+    const jump = (behavior: ScrollBehavior): void => {
+      if (el.isConnected) el.scrollTo({ top: el.scrollHeight, behavior });
+    };
+    jump(smooth ? 'smooth' : 'auto');
+
+    const content = el.querySelector<HTMLElement>('.v-vl-items');
+    let lastContentHeight = content?.getBoundingClientRect().height ?? 0;
+    let lastViewportHeight = el.clientHeight;
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(() => {
+        if (id !== pinId) return;
+        if (!el.isConnected) {
+          cancelBottomPin();
+          return;
+        }
+        const nextContentHeight = content?.getBoundingClientRect().height ?? 0;
+        const nextViewportHeight = el.clientHeight;
+        // 首次 observe 也会回调，尺寸没变时不要打断 smooth 滚动
+        if (nextContentHeight === lastContentHeight && nextViewportHeight === lastViewportHeight) {
+          return;
+        }
+        lastContentHeight = nextContentHeight;
+        lastViewportHeight = nextViewportHeight;
+        jump('auto');
+      });
+      observer.observe(el);
+      if (content) observer.observe(content);
+    }
+
+    const cancel = (): void => cancelBottomPin();
+    const cancelOnKey = (event: KeyboardEvent): void => {
+      if (
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'PageUp' ||
+        event.key === 'PageDown' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key === ' '
+      ) {
+        cancel();
+      }
+    };
+    el.addEventListener('wheel', cancel, { passive: true });
+    el.addEventListener('touchstart', cancel, { passive: true });
+    el.addEventListener('pointerdown', cancel, { passive: true });
+    window.addEventListener('keydown', cancelOnKey, true);
+
+    pinCleanup = () => {
+      observer?.disconnect();
+      el.removeEventListener('wheel', cancel);
+      el.removeEventListener('touchstart', cancel);
+      el.removeEventListener('pointerdown', cancel);
+      window.removeEventListener('keydown', cancelOnKey, true);
+    };
   },
 });
 </script>
@@ -188,7 +298,8 @@ defineExpose({
       :item-resizable="itemResizable"
       :key-field="keyField"
       :ignore-item-resize="!itemResizable"
-      :padding-bottom="paddingBottom"
+      :padding-top="toScrollInsetPx(paddingTop)"
+      :padding-bottom="toScrollInsetPx(paddingBottom)"
       @scroll="onScroll"
     >
       <template #default="{ item, index }">
