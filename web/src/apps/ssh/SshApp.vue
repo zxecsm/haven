@@ -451,11 +451,28 @@ async function loadTree(): Promise<void> {
     groups.value = result.groups;
     hosts.value = result.hosts;
     clearTreeSelection();
+    syncOpenTabs();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
     loading.value = false;
   }
+}
+
+/** 主机列表刷新后同步标签页：已删除的主机关闭对应标签，存活主机更新标题等信息 */
+function syncOpenTabs(): void {
+  const byId = new Map(hosts.value.map((host) => [host.id, host]));
+  const removed: string[] = [];
+  for (const tab of tabs.value) {
+    const host = byId.get(tab.host.id);
+    if (!host) {
+      removed.push(tab.id);
+      continue;
+    }
+    tab.host = host;
+    tab.title = host.title;
+  }
+  if (removed.length > 0) closeTabsByIds(removed);
 }
 
 async function loadHistory(): Promise<void> {
@@ -791,17 +808,43 @@ interface Session {
   fatal: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   reconnectAttempts: number;
-  /** 最近一次收到服务端消息的时间，用于发现链路假死 */
-  lastMessageAt: number;
-  /** 是否成功连接过，用于重连成功后的提示 */
+  /** 发 ping 后等待响应的定时器；期间收到任何服务端消息都会清除 */
+  probeTimer: ReturnType<typeof setTimeout> | null;
+  /** 是否成功连接过，用于重连后的会话提示 */
   everReady: boolean;
 }
 
-/** 心跳间隔与空闲判定：服务端每 25s 也会发 ping，这里再单向补一份 */
+/** 心跳间隔：服务端每 25s 也会发 ping，这里再补一份主动探活 */
 const TERMINAL_PING_MS = 25_000;
-const TERMINAL_IDLE_TIMEOUT_MS = 80_000;
+/** 常规探活等待时长 */
+const TERMINAL_PING_TIMEOUT_MS = 15_000;
+/** 页面恢复前台时的快速探活时长，超时立即重建连接 */
+const TERMINAL_RESUME_PING_TIMEOUT_MS = 5_000;
 /** 连续重连次数上限，超过后交给用户手动重连 */
 const TERMINAL_RECONNECT_MAX = 10;
+
+/** 与 server/src/realtime/terminal.ts 的关闭码保持一致 */
+const CLOSE_SESSION_INVALID = 4001;
+const CLOSE_HOST_NOT_FOUND = 4004;
+
+function closeReasonText(reason?: string): string | undefined {
+  if (!reason) return undefined;
+  if (
+    reason === 'session expired' ||
+    reason === 'session revoked' ||
+    reason === 'sessions revoked' ||
+    reason === 'account changed' ||
+    reason === 'account disabled' ||
+    reason === 'account deleted' ||
+    reason === 'password changed' ||
+    reason === 'password reset' ||
+    reason === '2fa reset' ||
+    reason === 'role changed'
+  ) {
+    return '登录状态已失效，请重新登录';
+  }
+  return undefined;
+}
 
 const tabs = ref<TerminalTab[]>([]);
 const activeId = ref('');
@@ -1545,7 +1588,7 @@ function spawn(source: TerminalTab): void {
     fatal: false,
     reconnectTimer: null,
     reconnectAttempts: 0,
-    lastMessageAt: Date.now(),
+    probeTimer: null,
     everReady: false,
     observer: new ResizeObserver(() => {
       if (el.clientWidth === 0 || el.clientHeight === 0) return;
@@ -1558,7 +1601,7 @@ function spawn(source: TerminalTab): void {
 
   // 字体加载后单元格尺寸可能变化，再按最终字体度量校准一次
   void document.fonts.ready.then(() => {
-    if (sessions.get(tab.id) === session) scheduleRefit(0);
+    if (sessions.get(tab.id) === session) scheduleRefit();
   });
 
   term.onData((data) => handleTermInput(data, session));
@@ -1573,18 +1616,22 @@ function connectTerminal(session: Session): void {
     clearTimeout(session.reconnectTimer);
     session.reconnectTimer = null;
   }
+  if (session.probeTimer) {
+    clearTimeout(session.probeTimer);
+    session.probeTimer = null;
+  }
 
   const { tab, term } = session;
   session.fatal = false;
-  tab.status = session.reconnectAttempts > 0 ? 'reconnecting' : 'connecting';
-  delete tab.error;
+  const reconnecting = session.reconnectAttempts > 0;
+  tab.status = reconnecting ? 'reconnecting' : 'connecting';
+  if (!reconnecting) delete tab.error;
 
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(
-    `${protocol}//${location.host}/ws/terminal?hostId=${encodeURIComponent(tab.host.id)}`,
+    `${protocol}//${location.host}/ws/terminal?hostId=${encodeURIComponent(tab.host.id)}&key=${encodeURIComponent(tab.id)}`,
   );
   session.ws = ws;
-  session.lastMessageAt = Date.now();
 
   const sendResize = (force = false) => {
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -1601,9 +1648,18 @@ function connectTerminal(session: Session): void {
   };
 
   ws.onmessage = (event) => {
-    session.lastMessageAt = Date.now();
+    if (session.probeTimer) {
+      clearTimeout(session.probeTimer);
+      session.probeTimer = null;
+    }
 
-    let payload: { t?: string; data?: string; message?: string };
+    let payload: {
+      t?: string;
+      data?: string;
+      message?: string;
+      reason?: string;
+      retryable?: boolean;
+    };
     try {
       payload = JSON.parse(String(event.data)) as typeof payload;
     } catch {
@@ -1621,17 +1677,29 @@ function connectTerminal(session: Session): void {
       session.reconnectAttempts = 0;
       tab.status = 'open';
       delete tab.error;
-      if (reconnected) term.write('\r\n\x1b[90m已重新连接\x1b[0m\r\n');
+      if (reconnected) term.write('\r\n\x1b[90m已建立新的终端会话\x1b[0m\r\n');
       sendResize(true);
       term.focus();
     } else if (payload.t === 'error') {
-      session.fatal = true;
-      tab.status = 'error';
-      tab.error = payload.message ?? '连接失败';
-      term.write(`\r\n\x1b[31m${payload.message ?? '连接失败'}\x1b[0m\r\n`);
+      const errorMessage = payload.message ?? '连接失败';
+      if (payload.retryable) {
+        // 并发超限 / 限流等临时错误：只展示原因，onclose 后继续退避重试
+        tab.error = errorMessage;
+      } else {
+        session.fatal = true;
+        tab.status = 'error';
+        tab.error = errorMessage;
+        term.write(`\r\n\x1b[31m${errorMessage}\x1b[0m\r\n`);
+      }
     } else if (payload.t === 'close') {
       session.fatal = true;
-      if (tab.status !== 'error') tab.status = 'closed';
+      const reasonText = closeReasonText(payload.reason);
+      if (reasonText) {
+        tab.status = 'error';
+        tab.error = reasonText;
+      } else if (tab.status !== 'error') {
+        tab.status = 'closed';
+      }
       term.write('\r\n\x1b[90m连接已断开\x1b[0m\r\n');
     }
   };
@@ -1639,21 +1707,32 @@ function connectTerminal(session: Session): void {
   ws.onclose = (event?: Event) => {
     if (session.ws !== ws) return;
     session.ws = null;
+    if (session.probeTimer) {
+      clearTimeout(session.probeTimer);
+      session.probeTimer = null;
+    }
     if (session.disposed) return;
 
-    // 服务端明确结束（shell 退出 / 鉴权失败 / 会话过期）时重连没有意义
+    const code = (event as CloseEvent | undefined)?.code ?? 0;
+
+    // 服务端已给出 error / close 帧（shell 退出、鉴权失败等）时不再自动重连
     if (session.fatal) {
       if (tab.status !== 'error' && tab.status !== 'closed') tab.status = 'closed';
       return;
     }
 
-    // 登录状态失效 / 会话被吊销，重连也会被拒绝
-    if ((event as CloseEvent | undefined)?.code === 4001) {
-      tab.status = 'closed';
+    if (code === CLOSE_SESSION_INVALID) {
+      tab.status = 'error';
       tab.error = '登录状态已失效，请重新登录';
       return;
     }
+    if (code === CLOSE_HOST_NOT_FOUND) {
+      tab.status = 'error';
+      tab.error = 'SSH 配置不存在或已被删除';
+      return;
+    }
 
+    // 1006 网络断开、1012 服务端重启、4029 临时超限等统一走退避重连
     scheduleReconnect(session);
   };
 
@@ -1683,6 +1762,40 @@ function scheduleReconnect(session: Session): void {
 
 let terminalPingTimer: ReturnType<typeof setInterval> | null = null;
 
+/** 发送探活 ping；限定时间内没有收到任何服务端消息就丢弃旧连接并重建 */
+function sendPing(session: Session, timeoutMs = TERMINAL_PING_TIMEOUT_MS): void {
+  const ws = session.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(JSON.stringify({ t: 'ping' }));
+  } catch {
+    return;
+  }
+  if (session.probeTimer) clearTimeout(session.probeTimer);
+  session.probeTimer = setTimeout(() => {
+    session.probeTimer = null;
+    if (session.disposed || session.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    recycleSocket(session);
+  }, timeoutMs);
+}
+
+/** 假死链路可能永远不会触发 onclose，主动丢弃旧连接并立即安排重连 */
+function recycleSocket(session: Session): void {
+  const ws = session.ws;
+  if (!ws) return;
+  session.ws = null;
+  if (session.probeTimer) {
+    clearTimeout(session.probeTimer);
+    session.probeTimer = null;
+  }
+  try {
+    ws.close();
+  } catch {
+    // 忽略
+  }
+  if (!session.disposed && !session.fatal) scheduleReconnect(session);
+}
+
 function startTerminalPing(): void {
   if (terminalPingTimer) return;
 
@@ -1690,26 +1803,11 @@ function startTerminalPing(): void {
     // 后台标签页的定时器会被节流，静默时交给服务端心跳维持连接
     if (document.visibilityState !== 'visible') return;
 
-    const now = Date.now();
     for (const session of sessions.values()) {
+      if (session.disposed) continue;
       const ws = session.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) continue;
-
-      // 连续多个心跳周期没收到任何消息，说明链路已经假死
-      if (now - session.lastMessageAt > TERMINAL_IDLE_TIMEOUT_MS) {
-        try {
-          ws.close();
-        } catch {
-          // 忽略
-        }
-        continue;
-      }
-
-      try {
-        ws.send(JSON.stringify({ t: 'ping' }));
-      } catch {
-        // 忽略
-      }
+      sendPing(session);
     }
   }, TERMINAL_PING_MS);
 }
@@ -1719,7 +1817,7 @@ function stopTerminalPing(): void {
   terminalPingTimer = null;
 }
 
-/** 页面回到前台 / 网络恢复时立刻补心跳或重连，不用等退避定时器 */
+/** 页面回到前台 / 网络恢复时立刻探活或重连；连接还活着时不打断会话 */
 function resumeTerminals(): void {
   if (document.visibilityState !== 'visible') return;
 
@@ -1727,24 +1825,11 @@ function resumeTerminals(): void {
     if (session.disposed) continue;
 
     const ws = session.ws;
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-      if (ws.readyState !== WebSocket.OPEN) continue;
-      if (Date.now() - session.lastMessageAt > TERMINAL_IDLE_TIMEOUT_MS) {
-        // 链路假死时 onclose 可能永远不来，主动关闭触发重连
-        try {
-          ws.close();
-        } catch {
-          // 忽略
-        }
-      } else {
-        try {
-          ws.send(JSON.stringify({ t: 'ping' }));
-        } catch {
-          // 忽略
-        }
-      }
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      sendPing(session, TERMINAL_RESUME_PING_TIMEOUT_MS);
       continue;
     }
+    if (ws && ws.readyState === WebSocket.CONNECTING) continue;
 
     if (session.reconnectTimer) {
       clearTimeout(session.reconnectTimer);
@@ -1790,11 +1875,9 @@ function destroy(id: string): void {
     clearTimeout(session.reconnectTimer);
     session.reconnectTimer = null;
   }
-  if (activeId.value === id) {
-    if (resizeSendTimer) {
-      clearTimeout(resizeSendTimer);
-      resizeSendTimer = null;
-    }
+  if (session.probeTimer) {
+    clearTimeout(session.probeTimer);
+    session.probeTimer = null;
   }
 
   session.cleanupTouch();
@@ -1820,7 +1903,7 @@ function activate(id: string): void {
       } catch {
         // 忽略
       }
-      scheduleResizeSend(session);
+      session.sendResize();
       session.term.focus();
     });
   }
@@ -1840,8 +1923,7 @@ function currentSession(): Session | null {
   return activeId.value ? (sessions.get(activeId.value) ?? null) : null;
 }
 
-let refitTimer: ReturnType<typeof setTimeout> | null = null;
-let resizeSendTimer: ReturnType<typeof setTimeout> | null = null;
+let refitFrame = 0;
 
 function fitActive(): void {
   const session = currentSession();
@@ -1854,21 +1936,13 @@ function fitActive(): void {
   session.sendResize();
 }
 
-function scheduleResizeSend(session: Session, delay = 1000): void {
-  if (resizeSendTimer) clearTimeout(resizeSendTimer);
-  resizeSendTimer = setTimeout(() => {
-    resizeSendTimer = null;
-    if (sessions.get(activeId.value) === session) session.sendResize();
-  }, delay);
-}
-
-/** 窗口/终端容器变化时统一防抖 1 秒，等布局稳定后再重排并同步 PTY 尺寸 */
-function scheduleRefit(delay = 1000): void {
-  if (refitTimer) clearTimeout(refitTimer);
-  refitTimer = setTimeout(() => {
-    refitTimer = null;
+/** 窗口/终端容器变化时按帧合并重排并同步 PTY 尺寸，避免拖动时每个事件都 fit */
+function scheduleRefit(): void {
+  if (refitFrame) return;
+  refitFrame = requestAnimationFrame(() => {
+    refitFrame = 0;
     fitActive();
-  }, delay);
+  });
 }
 
 function resetModifiers(): void {
@@ -2039,7 +2113,7 @@ function stopQuickResize(): void {
   window.removeEventListener('pointermove', onQuickResize);
   resizingQuick = false;
   localStorage.setItem('haven:ssh-quick-percent', String(quickPercent.value));
-  requestAnimationFrame(() => scheduleRefit(0));
+  scheduleRefit();
 }
 
 const STATUS_TEXT: Record<TabStatus, string> = {
@@ -2054,8 +2128,10 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown);
   window.removeEventListener('pointermove', onQuickResize);
   clearTabPressTimer();
-  if (refitTimer) clearTimeout(refitTimer);
-  if (resizeSendTimer) clearTimeout(resizeSendTimer);
+  if (refitFrame) {
+    cancelAnimationFrame(refitFrame);
+    refitFrame = 0;
+  }
   stopRepeat();
   for (const id of [...sessions.keys()]) destroy(id);
 });
@@ -2072,15 +2148,15 @@ watch(
       session.term.options.fontSize = fontSize;
       session.term.refresh(0, session.term.rows - 1);
     }
-    requestAnimationFrame(() => scheduleRefit(0));
+    scheduleRefit();
   },
 );
 
-// 容器尺寸、全宽/全高变化时，等调整结束再重新适配终端
+// 容器尺寸、全宽/全高变化时，下一帧重新适配终端
 watch(
   [height, fullWidth, fullHeight],
   () => {
-    void nextTick(() => requestAnimationFrame(() => scheduleRefit(0)));
+    void nextTick(() => scheduleRefit());
   },
   { immediate: true },
 );
