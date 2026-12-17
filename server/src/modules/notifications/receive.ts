@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
-import { SELF_FORWARD_HEADER, SELF_FORWARD_TOKEN } from './selfForward.js';
+import { SELF_FORWARD_HEADER, selfForwardMarker } from './selfForward.js';
 import { notificationService } from './service.js';
 
 export const notifyReceiveRoutes = Router();
@@ -33,7 +33,7 @@ notifyReceiveRoutes.all('/:token', (req, res) => {
     throw AppError.forbidden('收信接口未开启');
   }
 
-  if (req.get(SELF_FORWARD_HEADER) === SELF_FORWARD_TOKEN) {
+  if (req.get(SELF_FORWARD_HEADER) === selfForwardMarker(user.receive_token)) {
     res.json({ ok: true, ignored: true });
     return;
   }

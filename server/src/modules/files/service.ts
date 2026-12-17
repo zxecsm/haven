@@ -61,6 +61,7 @@ import {
   type ResolvedPath,
 } from './paths.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
+import { revokeFileSharesForPaths } from '../shares/cleanup.js';
 import { bumpFilesRevision, getFilesRevision } from './revision.js';
 
 export type FileKind = 'file' | 'dir';
@@ -1062,6 +1063,7 @@ export const filesService = {
     if (exists) throw AppError.conflict('同名文件已存在');
 
     await movePath(source.abs, target.abs);
+    revokeFileSharesForPaths(userId, [source.rel]);
     bumpFilesRevision(userId);
     const renamed = await describeEntry(userId, target.rel);
     const entry = await toEntry(renamed, newName);
@@ -1105,6 +1107,7 @@ export const filesService = {
         });
       if (target.overwrite) await withOverwrite(target.abs, runMove);
       else await runMove();
+      revokeFileSharesForPaths(userId, [source.rel]);
       moved.push(target.rel);
       bumpFilesRevision(userId);
       ctx.add({ items: 1, detail: `已移动 ${target.name}` });
@@ -1189,6 +1192,7 @@ export const filesService = {
 
       // 直接放在用户根目录的 .h_trash 下，不再套一层 id 目录
       await movePath(source.abs, join(root, trashPath));
+      revokeFileSharesForPaths(userId, [source.rel]);
       trashRepo.insert({
         id,
         userId,
@@ -1245,6 +1249,10 @@ export const filesService = {
         fileRevisionRepo.removeByPathTree(userId, source.rel);
         fileDraftRepo.removeByPathTree(userId, source.rel);
       }
+      revokeFileSharesForPaths(
+        userId,
+        sources.map((source) => source.rel),
+      );
 
       bumpFilesRevision(userId);
       const result = await disposeEntries(targets, ctx);
@@ -1776,12 +1784,18 @@ export const filesService = {
     }
     const root = await this.createDir(destUserId, destRel, targetName, false);
 
-    const copyDirectory = async (sourceAbs: string, targetParent: string): Promise<void> => {
+    const copyDirectory = async (
+      sourceAbs: string,
+      targetParent: string,
+      topLevel = false,
+    ): Promise<void> => {
       throwIfAborted(ctx.signal);
       const dirents = await readdir(sourceAbs, { withFileTypes: true });
       for (const dirent of dirents) {
         throwIfAborted(ctx.signal);
         if (dirent.isSymbolicLink()) continue;
+        // 顶层跳过系统目录（配置、回收站），避免历史根目录分享把数据库/配置复制给接收方
+        if (topLevel && isReservedName(dirent.name)) continue;
         const childAbs = join(sourceAbs, dirent.name);
         if (dirent.isDirectory()) {
           const child = await this.createDir(destUserId, targetParent, dirent.name, false);
@@ -1802,7 +1816,7 @@ export const filesService = {
       }
     };
 
-    await copyDirectory(resolved.real, root.path);
+    await copyDirectory(resolved.real, root.path, true);
     return { kind: 'dir', path: root.path, name: root.name };
   },
 };

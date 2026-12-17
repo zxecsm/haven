@@ -7,7 +7,7 @@ import { AppError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { parseSafeUrl, safeRequest } from '../../utils/net/ssrf.js';
 import { isSuperadmin } from '../user/roles.js';
-import { SELF_FORWARD_HEADER, SELF_FORWARD_TOKEN } from './selfForward.js';
+import { SELF_FORWARD_HEADER, selfForwardMarker } from './selfForward.js';
 
 export type ForwardMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type ForwardContentType =
@@ -318,7 +318,7 @@ function buildRequest(
   for (const key of Object.keys(headers)) {
     if (key.toLowerCase() === SELF_FORWARD_HEADER) delete headers[key];
   }
-  headers[SELF_FORWARD_HEADER] = SELF_FORWARD_TOKEN;
+  headers[SELF_FORWARD_HEADER] = selfForwardMarker(selfToken);
   if (!Object.keys(headers).some((key) => key.toLowerCase() === 'x-haven-event')) {
     headers['x-haven-event'] = context.event;
   }

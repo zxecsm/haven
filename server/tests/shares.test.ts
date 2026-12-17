@@ -838,4 +838,128 @@ describe('统一分享', () => {
       200,
     );
   });
+
+  it('文件或目录改名后自动撤销旧路径的分享', async () => {
+    await admin.post('/api/files/dir').send({ path: '/', name: 'revoke-dir' }).expect(201);
+    await admin.post('/api/files/dir').send({ path: '/revoke-dir', name: 'sub' }).expect(201);
+    await admin
+      .post('/api/files/file')
+      .send({ path: '/revoke-dir/sub', name: 'a.txt', content: 'a' })
+      .expect(201);
+
+    const dirShare = await admin
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/revoke-dir' })
+      .expect(201);
+    const fileShare = await admin
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/revoke-dir/sub/a.txt' })
+      .expect(201);
+
+    await admin
+      .patch('/api/files/rename')
+      .send({ path: '/revoke-dir/sub/a.txt', name: 'b.txt' })
+      .expect(200);
+    expect((await request(app).get(`/api/public/shares/${fileShare.body.token}`)).status).toBe(404);
+    // 目录本身没改名，目录分享仍然有效
+    expect((await request(app).get(`/api/public/shares/${dirShare.body.token}`)).status).toBe(200);
+
+    await admin
+      .patch('/api/files/rename')
+      .send({ path: '/revoke-dir', name: 'revoke-dir2' })
+      .expect(200);
+    expect((await request(app).get(`/api/public/shares/${dirShare.body.token}`)).status).toBe(404);
+
+    const list = await admin.get('/api/shares').query({ kind: 'file', pageSize: 100 }).expect(200);
+    const ids = list.body.items.map((item: { id: string }) => item.id);
+    expect(ids).not.toContain(fileShare.body.id);
+    expect(ids).not.toContain(dirShare.body.id);
+  });
+
+  it('删除父笔记或笔记分类时撤销子树内笔记分享', async () => {
+    const parent = await admin
+      .post('/api/notes')
+      .send({ title: '分享父笔记', content: '父' })
+      .expect(201);
+    const child = await admin
+      .post('/api/notes')
+      .send({ title: '分享子笔记', content: '子', parentNoteId: parent.body.id })
+      .expect(201);
+    const childShare = await admin
+      .post('/api/shares')
+      .send({ kind: 'note', target: child.body.id })
+      .expect(201);
+    await admin.delete(`/api/notes/${parent.body.id}`).expect(204);
+    expect((await request(app).get(`/api/public/shares/${childShare.body.token}`)).status).toBe(
+      404,
+    );
+
+    const folder = await admin.post('/api/notebooks').send({ name: '分享分类' }).expect(201);
+    const note = await admin
+      .post('/api/notes')
+      .send({ title: '分类内笔记', content: '内容', notebookId: folder.body.id })
+      .expect(201);
+    const noteShare = await admin
+      .post('/api/shares')
+      .send({ kind: 'note', target: note.body.id })
+      .expect(201);
+    const notebookShare = await admin
+      .post('/api/shares')
+      .send({ kind: 'notebook', target: folder.body.id })
+      .expect(201);
+    await admin.delete(`/api/notebooks/${folder.body.id}`).expect(204);
+    expect((await request(app).get(`/api/public/shares/${noteShare.body.token}`)).status).toBe(404);
+    expect((await request(app).get(`/api/public/shares/${notebookShare.body.token}`)).status).toBe(
+      404,
+    );
+  });
+
+  it('分享有效期不能超过系统上限，且拒绝分享根目录', async () => {
+    const note = await admin
+      .post('/api/notes')
+      .send({ title: '有效期上限', content: '内容' })
+      .expect(201);
+    await admin
+      .put('/api/admin/config')
+      .send({ limits: { shares: { maxExpireDays: 1 } } })
+      .expect(200);
+    const rejected = await admin
+      .post('/api/shares')
+      .send({ kind: 'note', target: note.body.id, expiresHours: 48 });
+    expect(rejected.status).toBe(400);
+    const ok = await admin
+      .post('/api/shares')
+      .send({ kind: 'note', target: note.body.id, expiresHours: 24 })
+      .expect(201);
+    const limits = await admin.get('/api/shares/limits').expect(200);
+    expect(limits.body.maxExpireDays).toBe(1);
+    await admin.delete(`/api/shares/${ok.body.id}`).expect(204);
+    await admin
+      .put('/api/admin/config')
+      .send({ limits: { shares: { maxExpireDays: 365 } } })
+      .expect(200);
+
+    const root = await admin.post('/api/shares').send({ kind: 'file', target: '/' });
+    expect(root.status).toBe(400);
+  });
+
+  it('密码分享支持通过请求头访问下载接口', async () => {
+    await admin
+      .post('/api/files/file')
+      .send({ path: '/', name: 'header-pass.txt', content: 'header' })
+      .expect(201);
+    const share = await admin
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/header-pass.txt', password: 'header-pass' })
+      .expect(201);
+    const ok = await request(app)
+      .get(`/api/public/shares/${share.body.token}/download`)
+      .set('x-share-password', 'header-pass')
+      .expect(200);
+    expect(ok.text).toBe('header');
+    const bad = await request(app)
+      .get(`/api/public/shares/${share.body.token}/download`)
+      .set('x-share-password', 'wrong');
+    expect(bad.status).toBe(401);
+  });
 });

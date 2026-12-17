@@ -167,7 +167,11 @@ describe('两步验证', () => {
   let secret = '';
 
   it('生成密钥并开启', async () => {
-    const setup = await alice.post('/api/users/2fa/setup');
+    const wrongPassword = await alice
+      .post('/api/users/2fa/setup')
+      .send({ password: 'wrong-password' });
+    expect(wrongPassword.status).toBe(400);
+    const setup = await alice.post('/api/users/2fa/setup').send({ password: PASSWORD });
     expect(setup.status).toBe(200);
     expect(setup.body.qrDataUrl).toContain('data:image/png;base64,');
     secret = setup.body.secret;
@@ -206,7 +210,13 @@ describe('两步验证', () => {
   });
 
   it('关闭两步验证', async () => {
-    const disabled = await alice.post('/api/users/2fa/disable').send({ code: totpCode(secret) });
+    const wrongPassword = await alice
+      .post('/api/users/2fa/disable')
+      .send({ password: 'wrong-password', code: totpCode(secret) });
+    expect(wrongPassword.status).toBe(400);
+    const disabled = await alice
+      .post('/api/users/2fa/disable')
+      .send({ password: PASSWORD, code: totpCode(secret) });
     expect(disabled.status).toBe(200);
     expect(disabled.body.twoFactorEnabled).toBe(false);
   });

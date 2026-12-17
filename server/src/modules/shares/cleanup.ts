@@ -8,3 +8,25 @@ export function revokeSharesForTarget(userId: string, kind: ShareKind, targetId:
   if (removed > 0) publishToUser(userId, 'shares', { type: 'shares' });
   return removed;
 }
+
+function isSameOrInside(path: string, changed: string): boolean {
+  return path === changed || (changed !== '/' && path.startsWith(`${changed}/`));
+}
+
+/** 文件/目录被改名、移动、回收或删除时，撤销指向旧路径及其子路径的分享 */
+export function revokeFileSharesForPaths(userId: string, paths: string[]): number {
+  const changed = [...new Set(paths.filter(Boolean))];
+  if (changed.length === 0) return 0;
+
+  const targets = shareRepo.listActiveFileTargets(userId);
+  if (targets.length === 0) return 0;
+
+  const now = nowMs();
+  let removed = 0;
+  for (const row of targets) {
+    if (!changed.some((path) => isSameOrInside(row.target_id, path))) continue;
+    removed += shareRepo.remove(userId, row.id, now);
+  }
+  if (removed > 0) publishToUser(userId, 'shares', { type: 'shares' });
+  return removed;
+}

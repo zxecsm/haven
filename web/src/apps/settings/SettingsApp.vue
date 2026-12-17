@@ -202,8 +202,14 @@ const avatarViewerImages = ref<ViewerImage[]>([]);
 const passwordForm = reactive({ current: '', next: '', confirm: '' });
 const passwordBusy = ref(false);
 
-const twofa = reactive<{ setup: TwoFactorSetup | null; code: string; busy: boolean }>({
+const twofa = reactive<{
+  setup: TwoFactorSetup | null;
+  password: string;
+  code: string;
+  busy: boolean;
+}>({
   setup: null,
+  password: '',
   code: '',
   busy: false,
 });
@@ -255,6 +261,24 @@ const notify = reactive({
     token: '',
   },
 });
+
+const notifyBaseline = reactive({ forward: '', receive: '' });
+
+function snapshotForward(): string {
+  return JSON.stringify({
+    enabled: notify.forward.enabled,
+    method: notify.forward.method,
+    url: notify.forward.url,
+    headers: notify.forward.headers,
+    body: notify.forward.body,
+    contentType: notify.forward.contentType,
+    kinds: [...notify.forward.kinds],
+  });
+}
+
+function snapshotReceive(): string {
+  return JSON.stringify({ ...notify.receive });
+}
 
 const methodOptions = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((value) => ({
   label: value,
@@ -400,14 +424,35 @@ function syncFromUser(): void {
   profile.displayName = user.displayName;
 }
 
-watch(() => auth.user, syncFromUser, { immediate: true, deep: true });
+// 只在登录用户变化时同步资料表单，避免上传头像/切换设置时冲掉正在编辑的输入
+watch(() => auth.user?.id, syncFromUser, { immediate: true });
 
 watch(
   () => realtime.lastEvent,
   (event) => {
     if (!event || event.topic !== 'user') return;
-    if ((event.data as { kind?: string } | null)?.kind !== 'account-settings') return;
-    void loadNotifySettings();
+    const data = event.data as {
+      kind?: string;
+      settings?: {
+        stealth: boolean;
+        allowRemoteLogin: boolean;
+        forwardEnabled: boolean;
+        forwardUrl: string;
+        twoFactorEnabled: boolean;
+      };
+    } | null;
+    if (data?.kind !== 'account-settings') return;
+    if (data.settings && auth.user) {
+      auth.setUser({
+        ...auth.user,
+        stealth: data.settings.stealth,
+        allowRemoteLogin: data.settings.allowRemoteLogin,
+        forwardEnabled: data.settings.forwardEnabled,
+        forwardUrl: data.settings.forwardUrl,
+        twoFactorEnabled: data.settings.twoFactorEnabled,
+      });
+    }
+    void loadNotifySettings(true);
   },
 );
 
@@ -448,6 +493,8 @@ async function saveProfile(): Promise<void> {
       displayName: profile.displayName.trim(),
     });
     applyUser(updated);
+    profile.username = updated.username;
+    profile.displayName = updated.displayName;
     message.success('资料已保存');
   } catch (error) {
     message.error(errorText(error));
@@ -643,6 +690,7 @@ async function changePassword(): Promise<void> {
     passwordForm.next = '';
     passwordForm.confirm = '';
     message.success('密码已修改，其它设备已退出登录');
+    void loadSessions();
   } catch (error) {
     message.error(errorText(error));
   } finally {
@@ -651,9 +699,14 @@ async function changePassword(): Promise<void> {
 }
 
 async function setupTwoFactor(): Promise<void> {
+  if (!twofa.password) {
+    message.warning('请输入当前密码');
+    return;
+  }
   twofa.busy = true;
   try {
-    twofa.setup = await userApi.setupTwoFactor();
+    twofa.setup = await userApi.setupTwoFactor(twofa.password);
+    twofa.password = '';
     twofa.code = '';
   } catch (error) {
     message.error(errorText(error));
@@ -667,6 +720,7 @@ async function enableTwoFactor(): Promise<void> {
   try {
     applyUser(await userApi.enableTwoFactor(twofa.code));
     twofa.setup = null;
+    twofa.password = '';
     twofa.code = '';
     message.success('两步验证已开启');
   } catch (error) {
@@ -677,9 +731,18 @@ async function enableTwoFactor(): Promise<void> {
 }
 
 async function disableTwoFactor(): Promise<void> {
+  if (!twofa.password) {
+    message.warning('请输入当前密码');
+    return;
+  }
+  if (!/^\d{6}$/.test(twofa.code)) {
+    message.warning('请输入 6 位验证码');
+    return;
+  }
   twofa.busy = true;
   try {
-    applyUser(await userApi.disableTwoFactor(twofa.code));
+    applyUser(await userApi.disableTwoFactor(twofa.password, twofa.code));
+    twofa.password = '';
     twofa.code = '';
     message.success('两步验证已关闭');
   } catch (error) {
@@ -857,7 +920,7 @@ async function toggleStealth(value: boolean): Promise<void> {
   }
 }
 
-function applyNotifySettings(settings: NotificationSettings): void {
+function applyForwardSettings(settings: NotificationSettings): void {
   notify.forward.enabled = settings.forward.enabled;
   notify.forward.method = settings.forward.method;
   notify.forward.url = settings.forward.url;
@@ -867,14 +930,34 @@ function applyNotifySettings(settings: NotificationSettings): void {
   notify.forward.kinds = settings.forward.kinds.length
     ? [...settings.forward.kinds]
     : ['chat', 'presence', 'reminder'];
-  notify.receive.enabled = settings.receive.enabled;
-  notify.receive.token = settings.receive.token;
+  notifyBaseline.forward = snapshotForward();
 }
 
-async function loadNotifySettings(): Promise<void> {
+function applyReceiveSettings(settings: NotificationSettings): void {
+  notify.receive.enabled = settings.receive.enabled;
+  notify.receive.token = settings.receive.token;
+  notifyBaseline.receive = snapshotReceive();
+}
+
+function applyNotifySettings(settings: NotificationSettings): void {
+  applyForwardSettings(settings);
+  applyReceiveSettings(settings);
+}
+
+/**
+ * 拉取通知设置；preserveDirty 用于实时同步：
+ * 已经修改但未保存的区块保留本地草稿，只刷新没有改动的区块。
+ */
+async function loadNotifySettings(preserveDirty = false): Promise<void> {
   notifyLoading.value = true;
   try {
-    applyNotifySettings(await notificationsApi.settings());
+    const settings = await notificationsApi.settings();
+    if (!preserveDirty) {
+      applyNotifySettings(settings);
+      return;
+    }
+    if (snapshotForward() === notifyBaseline.forward) applyForwardSettings(settings);
+    if (snapshotReceive() === notifyBaseline.receive) applyReceiveSettings(settings);
   } catch (error) {
     message.error(errorText(error));
   } finally {
@@ -921,7 +1004,7 @@ async function saveForwarding(): Promise<void> {
 
   forwardSaving.value = true;
   try {
-    applyNotifySettings(
+    applyForwardSettings(
       await notificationsApi.saveSettings({
         forward: { ...forwardDraft(), headers },
       }),
@@ -963,7 +1046,7 @@ async function testForwarding(): Promise<void> {
 async function saveReceive(): Promise<void> {
   receiveSaving.value = true;
   try {
-    applyNotifySettings(
+    applyReceiveSettings(
       await notificationsApi.saveSettings({
         receive: { enabled: notify.receive.enabled },
       }),
@@ -987,6 +1070,7 @@ function rotateReceiveToken(): void {
       try {
         const result = await notificationsApi.rotateReceiveToken();
         notify.receive.token = result.token;
+        notifyBaseline.receive = snapshotReceive();
         message.success('收信地址已更新');
       } catch (error) {
         message.error(errorText(error));
@@ -1151,6 +1235,10 @@ async function loadAdminConfig(): Promise<void> {
 }
 
 async function saveAdminConfig(): Promise<void> {
+  if (configLoading.value || !adminConfig.value) {
+    message.warning('系统配置尚未加载完成，请稍后再试');
+    return;
+  }
   configSaving.value = true;
   try {
     const uploads = Object.fromEntries(
@@ -1196,9 +1284,9 @@ async function saveAdminConfig(): Promise<void> {
 
 function rotateSecretKey(): void {
   dialog.warning({
-    title: '轮换 SSH 加密密钥',
+    title: '轮换敏感字段加密密钥',
     content:
-      '会生成新密钥并重新加密所有已保存的 SSH 密码/私钥。操作期间请不要关闭服务；建议先备份数据目录。',
+      '会生成新密钥并重新加密所有已保存的 SSH 凭据和 Subsonic 密码。操作期间请不要关闭服务；建议先备份数据目录。',
     positiveText: '开始轮换',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1400,8 +1488,15 @@ function showAvatar(url: string | null | undefined): boolean {
           </div>
 
           <template v-if="auth.user?.twoFactorEnabled">
-            <p class="block-tip">关闭需要输入当前动态验证码。</p>
+            <p class="block-tip">关闭需要输入当前密码和动态验证码。</p>
             <div class="inline">
+              <NInput
+                v-model:value="twofa.password"
+                type="password"
+                show-password-on="click"
+                placeholder="当前密码"
+                style="width: 10rem"
+              />
               <NInput
                 v-model:value="twofa.code"
                 maxlength="6"
@@ -1442,11 +1537,22 @@ function showAvatar(url: string | null | undefined): boolean {
           </template>
 
           <template v-else>
-            <p class="block-tip">开启后，登录时需要额外输入身份验证器里的 6 位动态码。</p>
-            <NButton size="small" :loading="twofa.busy" @click="setupTwoFactor">
-              <template #icon><IconShieldCheck /></template>
-              开启两步验证
-            </NButton>
+            <p class="block-tip">
+              开启后，登录时需要额外输入身份验证器里的 6 位动态码；生成密钥前需验证当前密码。
+            </p>
+            <div class="inline">
+              <NInput
+                v-model:value="twofa.password"
+                type="password"
+                show-password-on="click"
+                placeholder="当前密码"
+                style="width: 10rem"
+              />
+              <NButton size="small" :loading="twofa.busy" @click="setupTwoFactor">
+                <template #icon><IconShieldCheck /></template>
+                开启两步验证
+              </NButton>
+            </div>
           </template>
         </article>
 
@@ -2402,7 +2508,13 @@ function showAvatar(url: string | null | undefined): boolean {
             </template>
 
             <div class="actions">
-              <NButton size="small" type="primary" :loading="configSaving" @click="saveAdminConfig">
+              <NButton
+                size="small"
+                type="primary"
+                :loading="configSaving"
+                :disabled="configLoading || !adminConfig || configSaving"
+                @click="saveAdminConfig"
+              >
                 保存动态配置
               </NButton>
             </div>
@@ -2410,10 +2522,10 @@ function showAvatar(url: string | null | undefined): boolean {
 
           <article v-if="isSuper" class="row">
             <div>
-              <h3>SSH 加密密钥</h3>
+              <h3>敏感字段加密密钥</h3>
               <p class="block-tip">
-                当前密钥：{{ adminConfig?.secretKeyId ?? '—' }}。轮换会重新加密所有 SSH
-                凭据，建议先备份数据目录。
+                当前密钥：{{ adminConfig?.secretKeyId ?? '—' }}。轮换会重新加密所有 SSH 凭据和
+                Subsonic 密码，建议先备份数据目录。
               </p>
             </div>
             <NButton

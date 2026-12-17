@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 import { Router } from 'express';
 import { z } from 'zod';
 
@@ -22,6 +24,41 @@ const size = z
   .int()
   .positive()
   .max(100 * 1024 * 1024 * 1024);
+
+/** Trust Proxy 只接受预设关键字、跳数或 IP/CIDR 列表，避免写出无法启动的配置 */
+function isValidTrustProxy(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return false;
+  const presets = [
+    'off',
+    '0',
+    'false',
+    'no',
+    'on',
+    'true',
+    'yes',
+    'all',
+    'proxy',
+    'loopback',
+    'linklocal',
+    'uniquelocal',
+  ];
+  if (presets.includes(normalized)) return true;
+  if (/^\d+$/.test(normalized)) return Number(normalized) <= 100;
+  return normalized.split(',').every((raw) => {
+    const part = raw.trim();
+    if (!part) return false;
+    const [address, prefix, ...rest] = part.split('/');
+    if (rest.length > 0 || !address) return false;
+    const family = isIP(address);
+    if (family === 0) return false;
+    if (prefix === undefined) return true;
+    if (!/^\d+$/.test(prefix)) return false;
+    const max = family === 6 ? 128 : 32;
+    const bits = Number(prefix);
+    return bits >= 0 && bits <= max;
+  });
+}
 const ConfigPatchSchema = z
   .object({
     allowRegister: z.boolean().optional(),
@@ -73,7 +110,11 @@ const ConfigPatchSchema = z
       .object({
         logLevel: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent']).optional(),
         cookieSecure: z.enum(['auto', 'always', 'never']).optional(),
-        trustProxy: z.string().max(200).optional(),
+        trustProxy: z
+          .string()
+          .max(200)
+          .refine(isValidTrustProxy, 'Trust Proxy 配置不合法')
+          .optional(),
       })
       .optional(),
     customHead: z.string().max(100_000).optional(),

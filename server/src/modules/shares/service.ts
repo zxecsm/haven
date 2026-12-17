@@ -29,6 +29,16 @@ import { publishToUser } from '../../realtime/hub.js';
 function maxExpireHours(): number {
   return getConfig().limits.shares.maxExpireDays * 24;
 }
+
+function assertExpireHours(hours: number): void {
+  if (!Number.isFinite(hours) || hours <= 0) {
+    throw AppError.badRequest('有效期不合法');
+  }
+  const max = maxExpireHours();
+  if (hours > max) {
+    throw AppError.badRequest(`有效期不能超过 ${Math.max(1, Math.floor(max / 24))} 天`);
+  }
+}
 const TOKEN_BYTES = 18;
 
 function publishShares(userId: string): void {
@@ -526,6 +536,10 @@ async function publicDirListing(
 }
 
 export const shareService = {
+  options() {
+    return { maxExpireDays: getConfig().limits.shares.maxExpireDays };
+  },
+
   async create(userId: string, input: CreateShareInput) {
     const now = nowMs();
     let kind: ShareKind = input.kind;
@@ -535,6 +549,7 @@ export const shareService = {
     if (input.kind === 'file') {
       const resolved = await resolveExisting(userId, target);
       assertShareablePath(resolved.rel);
+      if (resolved.rel === '/') throw AppError.badRequest('不能分享根目录');
       target = resolved.rel;
       kind = resolved.targetStat?.isDirectory() ? 'dir' : 'file';
       title = baseName(resolved.rel) || '根目录';
@@ -559,9 +574,7 @@ export const shareService = {
     }
 
     const expiresHours = input.expiresHours ?? null;
-    if (expiresHours !== null && (!Number.isFinite(expiresHours) || expiresHours <= 0)) {
-      throw AppError.badRequest('有效期不合法');
-    }
+    if (expiresHours !== null) assertExpireHours(expiresHours);
 
     const password = (input.password ?? '').trim();
     if (password.length > 128) throw AppError.badRequest('密码过长');
@@ -583,8 +596,7 @@ export const shareService = {
       title,
       passwordHash: password ? await hashPassword(password) : '',
       allowPrivateTracks: Boolean(input.allowPrivateTracks),
-      expiresAt:
-        expiresHours === null ? null : now + Math.min(expiresHours, maxExpireHours()) * 3600_000,
+      expiresAt: expiresHours === null ? null : now + expiresHours * 3600_000,
       now,
     });
 
@@ -661,10 +673,8 @@ export const shareService = {
       if (input.expiresHours === null) {
         expiresAt = null;
       } else {
-        if (!Number.isFinite(input.expiresHours) || input.expiresHours <= 0) {
-          throw AppError.badRequest('有效期不合法');
-        }
-        expiresAt = nowMs() + Math.min(input.expiresHours, maxExpireHours()) * 3600_000;
+        assertExpireHours(input.expiresHours);
+        expiresAt = nowMs() + input.expiresHours * 3600_000;
       }
     }
 
@@ -712,6 +722,8 @@ export const shareService = {
     const base = publicShareBase(row, viewerId);
 
     if (row.kind === 'file') {
+      const resolved = await resolveExisting(row.user_id, row.target_id).catch(() => null);
+      if (!resolved?.targetStat?.isFile()) throw AppError.notFound('分享的文件不存在');
       shareRepo.touch(row.id, nowMs());
       return { ...base, path: '', entries: [], total: 0, page, pageSize, nextCursor: null };
     }

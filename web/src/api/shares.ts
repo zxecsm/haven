@@ -33,6 +33,10 @@ export interface UpdateShareOptions {
 }
 
 export const sharesApi = {
+  options(): Promise<{ maxExpireDays: number }> {
+    return get<{ maxExpireDays: number }>('/shares/limits');
+  },
+
   list(options: ListShareOptions = {}): Promise<ShareListResponse> {
     return get<ShareListResponse>('/shares', {
       kind: options.kind,

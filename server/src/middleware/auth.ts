@@ -1,6 +1,6 @@
 import type { RequestHandler } from 'express';
 
-import { SESSION_COOKIE } from '../auth/cookie.js';
+import { SESSION_COOKIE, sessionCookieOptions } from '../auth/cookie.js';
 import { resolveSession } from '../auth/session.js';
 import { isAdmin, isSuperadmin } from '../modules/user/roles.js';
 import { AppError } from '../utils/errors.js';
@@ -9,7 +9,7 @@ import { AppError } from '../utils/errors.js';
  * 从 Cookie 解析会话并挂到 req 上；没有会话就当作匿名请求。
  * requireAuth 负责把匿名请求挡在业务之外。
  */
-export const attachUser: RequestHandler = (req, _res, next) => {
+export const attachUser: RequestHandler = (req, res, next) => {
   const token = req.cookies?.[SESSION_COOKIE] as string | undefined;
   if (!token) return next();
 
@@ -17,6 +17,8 @@ export const attachUser: RequestHandler = (req, _res, next) => {
   if (session) {
     req.user = session.user;
     req.sessionId = session.sessionId;
+    // 数据库会话做滑动续期时同步刷新浏览器 Cookie 的 Max-Age
+    if (session.renewed) res.cookie(SESSION_COOKIE, token, sessionCookieOptions(req));
   }
   next();
 };

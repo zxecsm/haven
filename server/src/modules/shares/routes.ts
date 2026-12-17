@@ -1,9 +1,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
+import { verifyPassword } from '../../auth/password.js';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
@@ -82,6 +83,10 @@ shareRoutes.get('/', (req, res) => {
   );
 });
 
+shareRoutes.get('/limits', (_req, res) => {
+  res.json(shareService.options());
+});
+
 shareRoutes.post('/', async (req, res) => {
   const input = CreateShareInput.parse(req.body ?? {});
   res.status(201).json(await shareService.create(req.user!.id, input));
@@ -132,6 +137,18 @@ function isUnlocked(
 
 const passwordHeader = (req: { get(name: string): string | undefined }) =>
   req.get('x-share-password') || undefined;
+
+/**
+ * 公开分享的统一解锁判断：优先复用 Cookie，其次校验 X-Share-Password 请求头。
+ * 使用请求头校验的接口都必须挂 shareUnlockLimiter，限制失败尝试次数。
+ */
+async function hasUnlockedAccess(req: Request, token: string, row: { password_hash: string }) {
+  if (isUnlocked(req, token, row.password_hash)) return true;
+  if (!row.password_hash) return true;
+  const password = passwordHeader(req);
+  if (!password) return false;
+  return verifyPassword(password, row.password_hash).catch(() => false);
+}
 
 /**
  * 分享密码尝试限流。
@@ -217,22 +234,24 @@ publicShareRoutes.post('/:token/unlock', shareUnlockLimiter, async (req, res) =>
     100,
     req.user?.id,
   );
-  res.cookie(unlockCookieName(token), unlockValue(token, row.password_hash), {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: req.secure,
-    path: `/api/public/shares/${token}`,
-    maxAge: 12 * 3600 * 1000,
-  });
+  if (row.password_hash) {
+    res.cookie(unlockCookieName(token), unlockValue(token, row.password_hash), {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: req.secure,
+      path: `/api/public/shares/${token}`,
+      maxAge: 12 * 3600 * 1000,
+    });
+  }
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Robots-Tag', 'noindex');
   res.json(payload);
 });
 
-publicShareRoutes.get('/:token/owner/avatar', async (req, res) => {
+publicShareRoutes.get('/:token/owner/avatar', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const row = shareService.resolve(token);
-  if (row.password_hash && !isUnlocked(req, token, row.password_hash)) {
+  if (row.password_hash && !(await hasUnlockedAccess(req, token, row))) {
     throw new AppError('SHARE_PASSWORD', '需要访问密码', 401, '请输入分享密码');
   }
 
@@ -319,35 +338,29 @@ publicShareRoutes.post('/:token/save', requireAuth, shareUnlockLimiter, async (r
   res.json(payload);
 });
 
-publicShareRoutes.get('/:token/notebook/notes/:noteId', async (req, res) => {
+publicShareRoutes.get('/:token/notebook/notes/:noteId', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const noteId = idString.parse(req.params.noteId);
   const row = shareService.resolve(token);
 
   if (row.kind !== 'notebook') throw AppError.notFound('分享不是笔记分类');
-  if (row.password_hash && !isUnlocked(req, token, row.password_hash)) {
+  const unlocked = await hasUnlockedAccess(req, token, row);
+  if (row.password_hash && !unlocked) {
     throw new AppError('SHARE_PASSWORD', '需要访问密码', 401, '请输入分享密码');
   }
 
-  const payload = shareService.publicNotebookNote(
-    token,
-    noteId,
-    isUnlocked(req, token, row.password_hash),
-  );
+  const payload = shareService.publicNotebookNote(token, noteId, unlocked);
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Robots-Tag', 'noindex');
   res.json(payload);
 });
 
-publicShareRoutes.get('/:token/download', async (req, res) => {
+publicShareRoutes.get('/:token/download', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const rel = typeof req.query.path === 'string' ? req.query.path : undefined;
   const row = shareService.resolve(token);
-  const file = await shareService.publicDownload(
-    token,
-    rel,
-    isUnlocked(req, token, row.password_hash),
-  );
+  const unlocked = await hasUnlockedAccess(req, token, row);
+  const file = await shareService.publicDownload(token, rel, unlocked);
 
   // 无密码分享可作为公开直链：允许跨站引用并短时缓存；有密码的分享保持同源、不缓存
   const needsPassword = Boolean(row.password_hash);
@@ -369,25 +382,25 @@ publicShareRoutes.get('/:token/download', async (req, res) => {
   });
 });
 
-publicShareRoutes.get('/:token/lyrics/:trackId', (req, res) => {
+publicShareRoutes.get('/:token/lyrics/:trackId', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const trackId = idString.parse(req.params.trackId);
   const row = shareService.resolve(token);
   const payload = shareService.publicTrackLyrics(
     token,
     trackId,
-    isUnlocked(req, token, row.password_hash),
+    await hasUnlockedAccess(req, token, row),
   );
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Robots-Tag', 'noindex');
   res.json(payload);
 });
 
-publicShareRoutes.get('/:token/stream/:trackId', (req, res) => {
+publicShareRoutes.get('/:token/stream/:trackId', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const trackId = idString.parse(req.params.trackId);
   const row = shareService.resolve(token);
-  const file = shareService.publicAudio(token, trackId, isUnlocked(req, token, row.password_hash));
+  const file = shareService.publicAudio(token, trackId, await hasUnlockedAccess(req, token, row));
 
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -395,11 +408,11 @@ publicShareRoutes.get('/:token/stream/:trackId', (req, res) => {
   res.sendFile(file.path, { dotfiles: 'allow' });
 });
 
-publicShareRoutes.get('/:token/video/:trackId', (req, res) => {
+publicShareRoutes.get('/:token/video/:trackId', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const trackId = idString.parse(req.params.trackId);
   const row = shareService.resolve(token);
-  const file = shareService.publicVideo(token, trackId, isUnlocked(req, token, row.password_hash));
+  const file = shareService.publicVideo(token, trackId, await hasUnlockedAccess(req, token, row));
 
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -408,14 +421,14 @@ publicShareRoutes.get('/:token/video/:trackId', (req, res) => {
   res.sendFile(file.path, { dotfiles: 'allow', acceptRanges: true });
 });
 
-publicShareRoutes.get('/:token/cover/:trackId', async (req, res) => {
+publicShareRoutes.get('/:token/cover/:trackId', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const trackId = idString.parse(req.params.trackId);
   const { size } = z
     .object({ size: z.coerce.number().int().min(32).max(1024).optional() })
     .parse(req.query);
   const row = shareService.resolve(token);
-  const unlocked = isUnlocked(req, token, row.password_hash);
+  const unlocked = await hasUnlockedAccess(req, token, row);
 
   if (size) {
     const file = await shareService.publicCoverThumbnail(token, trackId, unlocked);
@@ -435,14 +448,14 @@ publicShareRoutes.get('/:token/cover/:trackId', async (req, res) => {
   });
 });
 
-publicShareRoutes.get('/:token/icon/:bookmarkId', (req, res) => {
+publicShareRoutes.get('/:token/icon/:bookmarkId', shareUnlockLimiter, async (req, res) => {
   const token = shareToken.parse(req.params.token);
   const bookmarkId = idString.parse(req.params.bookmarkId);
   const row = shareService.resolve(token);
   const path = shareService.publicBookmarkIcon(
     token,
     bookmarkId,
-    isUnlocked(req, token, row.password_hash),
+    await hasUnlockedAccess(req, token, row),
   );
 
   const ext = path.split('.').pop()?.toLowerCase() ?? 'png';

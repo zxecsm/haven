@@ -281,10 +281,20 @@ export function queryLogs(query: LogQuery): LogResult {
     .slice(0, query.limit + 1);
 
   const items = filtered.slice(0, query.limit);
-  const nextBefore = items.length > 0 ? (items[items.length - 1]?.time ?? null) : null;
+  let nextBefore = items.length > 0 ? (items[items.length - 1]?.time ?? null) : null;
+  let hasMoreResult = filtered.length > query.limit || hasMore;
+  // 尾部窗口没有命中但文件被截断时，用扫描到的最早时间作为游标，允许继续向前翻页
+  if (hasMoreResult && nextBefore === null) {
+    const oldest = entries.reduce<number | null>(
+      (min, entry) => (min === null || entry.time < min ? entry.time : min),
+      null,
+    );
+    if (oldest !== null) nextBefore = oldest;
+    else hasMoreResult = false;
+  }
   return {
     items,
-    hasMore: filtered.length > query.limit || hasMore,
+    hasMore: hasMoreResult,
     nextBefore,
   };
 }

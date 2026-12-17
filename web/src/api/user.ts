@@ -54,16 +54,16 @@ export const userApi = {
     });
   },
 
-  setupTwoFactor(): Promise<TwoFactorSetup> {
-    return post<TwoFactorSetup>('/users/2fa/setup');
+  setupTwoFactor(password: string): Promise<TwoFactorSetup> {
+    return post<TwoFactorSetup>('/users/2fa/setup', { password });
   },
 
   enableTwoFactor(code: string): Promise<User> {
     return post<User>('/users/2fa/enable', { code });
   },
 
-  disableTwoFactor(code: string): Promise<User> {
-    return post<User>('/users/2fa/disable', { code });
+  disableTwoFactor(password: string, code: string): Promise<User> {
+    return post<User>('/users/2fa/disable', { password, code });
   },
 
   uploadAvatar(

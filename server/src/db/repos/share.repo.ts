@@ -105,6 +105,14 @@ export const shareRepo = {
     );
   },
 
+  /** 当前有效的文件/目录分享目标：路径变更时用于批量撤销 */
+  listActiveFileTargets(userId: string): Array<Pick<ShareRow, 'id' | 'kind' | 'target_id'>> {
+    return stmt<[string], Pick<ShareRow, 'id' | 'kind' | 'target_id'>>(
+      `SELECT id, kind, target_id FROM share
+       WHERE user_id = ? AND revoked_at IS NULL AND kind IN ('file', 'dir')`,
+    ).all(userId);
+  },
+
   findByToken(token: string): ShareRow | null {
     return (
       stmt<[string], ShareRow>('SELECT * FROM share WHERE token = ? AND revoked_at IS NULL').get(

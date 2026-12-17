@@ -30,13 +30,39 @@ const expiresHours = ref(24 * 7);
 const includePrivate = ref(false);
 const created = ref<ShareItem | null>(null);
 
-const expiryOptions = [
+const EXPIRY_PRESETS = [
   { label: '1 小时', value: 1 },
   { label: '1 天', value: 24 },
   { label: '7 天', value: 24 * 7 },
   { label: '30 天', value: 24 * 30 },
   { label: '永久有效', value: 0 },
 ];
+const maxExpireDays = ref(365);
+const expiryOptions = computed(() =>
+  EXPIRY_PRESETS.filter((item) => item.value === 0 || item.value <= maxExpireDays.value * 24),
+);
+
+function isExpiryAllowed(hours: number): boolean {
+  return hours === 0 || hours <= maxExpireDays.value * 24;
+}
+
+function defaultExpiryHours(): number {
+  const maxHours = maxExpireDays.value * 24;
+  if (24 * 7 <= maxHours) return 24 * 7;
+  if (24 <= maxHours) return 24;
+  return 1;
+}
+
+async function loadExpiryLimit(): Promise<void> {
+  try {
+    const limits = await sharesApi.options();
+    maxExpireDays.value = Math.max(1, limits.maxExpireDays);
+  } catch {
+    // 获取失败时保留默认上限
+  }
+  if (!isExpiryAllowed(expiresHours.value)) expiresHours.value = defaultExpiryHours();
+  guard.markClean();
+}
 
 const guard = useDirtyForm(
   () => [expiresHours.value, password.value, includePrivate.value],
@@ -94,6 +120,7 @@ watch(
     includePrivate.value = false;
     created.value = null;
     guard.markClean();
+    void loadExpiryLimit();
   },
 );
 </script>

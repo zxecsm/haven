@@ -197,6 +197,17 @@ export const noteRepo = {
     ).run(id, userId, userId, now, now, userId);
   },
 
+  /** 指定分类（含子分类）内的所有笔记 id，用于分类删除时撤销笔记分享 */
+  idsByNotebookIds(userId: string, notebookIds: string[]): string[] {
+    if (notebookIds.length === 0) return [];
+    const placeholders = notebookIds.map(() => '?').join(', ');
+    return stmt<unknown[], { id: string }>(
+      `SELECT id FROM note WHERE user_id = ? AND notebook_id IN (${placeholders})`,
+    )
+      .all(userId, ...notebookIds)
+      .map((row) => row.id);
+  },
+
   /** 某篇笔记的整棵子树 id（含自己），用于删除时统一清理附属数据 */
   subtreeIds(userId: string, id: string): string[] {
     return stmt<[string, string, string], { id: string }>(

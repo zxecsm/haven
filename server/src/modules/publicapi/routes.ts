@@ -30,13 +30,31 @@ function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+function matchesToken(token: string, storedHash: string): boolean {
+  if (!token || !storedHash) return false;
+  const left = Buffer.from(hashToken(token));
+  const right = Buffer.from(storedHash);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 function isTest(): boolean {
   return process.env.NODE_ENV === 'test';
+}
+
+let lastPruneAt = 0;
+
+function pruneBuckets(now: number): void {
+  if (now - lastPruneAt < 60_000 && buckets.size < 5_000) return;
+  lastPruneAt = now;
+  for (const [key, bucket] of buckets) {
+    if (bucket.resetAt <= now) buckets.delete(key);
+  }
 }
 
 function rateLimit(key: string, limit: number): void {
   if (isTest()) return;
   const now = Date.now();
+  pruneBuckets(now);
   const bucket = buckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
     buckets.set(key, { count: 1, resetAt: now + 60_000 });
@@ -73,21 +91,22 @@ const requirePublicApi =
     }
 
     const token = takeToken(req);
+    const validToken = matchesToken(token, config.tokenHash);
     if (!config.allowAnonymous) {
       if (!token || !config.tokenHash) {
         next(new AppError('PUBLIC_API_AUTH', '需要 API Key', 401, '请提供公开接口 Key'));
         return;
       }
-      const left = Buffer.from(hashToken(token));
-      const right = Buffer.from(config.tokenHash);
-      if (left.length !== right.length || !timingSafeEqual(left, right)) {
+      if (!validToken) {
         next(new AppError('PUBLIC_API_AUTH', 'API Key 不正确', 401, '请检查公开接口 Key'));
         return;
       }
     }
 
     try {
-      rateLimit(token ? `token:${token}` : `ip:${req.ip ?? ''}`, config.rateLimitPerMinute);
+      // 只有校验通过的 Key 才单独配额；伪造的任意 key 不能生成新桶，避免绕过限流和撑爆内存
+      const bucketKey = validToken ? `token:${config.tokenHash}` : `ip:${req.ip ?? ''}`;
+      rateLimit(bucketKey, config.rateLimitPerMinute);
     } catch (error) {
       next(error);
       return;

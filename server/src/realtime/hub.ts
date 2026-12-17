@@ -5,7 +5,7 @@ import { parseCookie } from 'cookie';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { SESSION_COOKIE } from '../auth/cookie.js';
-import { resolveSession, type SessionUser } from '../auth/session.js';
+import { resolveSession, sessionDeadline, type SessionUser } from '../auth/session.js';
 import type { PublicUser } from '../modules/user/types.js';
 import { logger } from '../utils/logger.js';
 import { currentBuildId } from '../web/build.js';
@@ -307,12 +307,15 @@ export function attachRealtime(server: HttpServer): void {
   heartbeat = setInterval(() => {
     const now = Date.now();
     for (const client of clients.values()) {
-      if (client.expiresAt <= now) {
+      // 回查会话行：会话被踢下线、超出设备上限被 trim 或过期后立即断开实时连接
+      const deadline = sessionDeadline(client.sessionId, now);
+      if (deadline === null) {
         send(client.ws, { t: 'bye', reason: 'session expired' });
         client.ws.close(4001, 'session expired');
         dropClient(client.ws);
         continue;
       }
+      client.expiresAt = deadline;
       if (!client.alive) {
         client.ws.terminate();
         dropClient(client.ws);

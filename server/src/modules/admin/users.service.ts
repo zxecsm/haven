@@ -17,11 +17,19 @@ import { toPublicUser, type PublicUser, type UserRow } from '../user/types.js';
 
 const USERNAME = USERNAME_PATTERN;
 
-export interface AdminUserItem extends PublicUser {
+export interface AdminUserItem {
+  id: string;
+  username: string;
+  displayName: string;
+  role: PublicUser['role'];
+  avatar: string;
+  twoFactorEnabled: boolean;
   status: 'active' | 'disabled';
   sessionCount: number;
   lastSeenAt: number | null;
   online: boolean;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface AdminUserListResult {
@@ -53,12 +61,21 @@ function assertPassword(password: string): void {
 }
 
 function toAdminUser(row: AdminUserRow, online: Set<string>): AdminUserItem {
+  const user = toPublicUser(row);
+  // 只返回管理页面需要的字段，不暴露转发地址、免密登录等用户私有设置
   return {
-    ...toPublicUser(row),
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    avatar: user.avatar,
+    twoFactorEnabled: user.twoFactorEnabled,
     status: row.status,
     sessionCount: row.session_count,
     lastSeenAt: row.last_seen_at,
     online: online.has(row.id),
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
   };
 }
 

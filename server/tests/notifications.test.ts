@@ -580,13 +580,13 @@ describe('外部转发与收信', () => {
       .send({ receive: { enabled: true } })
       .expect(200);
     const token = settings.body.receive.token as string;
-    const { SELF_FORWARD_HEADER, SELF_FORWARD_TOKEN } =
+    const { SELF_FORWARD_HEADER, selfForwardMarker } =
       await import('../src/modules/notifications/selfForward.js');
 
     await adminAgent.delete('/api/notifications').expect(204);
     const result = await request(app)
       .post(`/api/s/${token}`)
-      .set(SELF_FORWARD_HEADER, SELF_FORWARD_TOKEN)
+      .set(SELF_FORWARD_HEADER, selfForwardMarker(token))
       .send({ text: '自己转发给自己', title: '循环消息' })
       .expect(200);
     expect(result.body.ignored).toBe(true);
@@ -595,6 +595,15 @@ describe('外部转发与收信', () => {
     expect(list.body.items.some((item: { body: string }) => item.body === '自己转发给自己')).toBe(
       false,
     );
+
+    // 同实例其他用户转发过来时标记不一致，不应被当成自转发忽略
+    const otherUser = await request(app)
+      .post(`/api/s/${token}`)
+      .set(SELF_FORWARD_HEADER, selfForwardMarker('another-user-token'))
+      .send({ text: '其他用户转发', title: '跨用户消息' })
+      .expect(200);
+    expect(otherUser.body.ignored).toBeUndefined();
+    expect(otherUser.body.id).toBeTruthy();
 
     await adminAgent
       .put('/api/notifications/settings')

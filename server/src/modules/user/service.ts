@@ -156,10 +156,12 @@ export const userService = {
     closeOtherUserConnections(userId, sessionId, 'password changed');
   },
 
-  async setupTwoFactor(userId: string) {
+  async setupTwoFactor(userId: string, password: string) {
     const row = userRepo.findById(userId);
     if (!row) throw AppError.notFound('用户不存在');
     if (row.twofa_enabled === 1) throw AppError.badRequest('两步验证已开启，请先关闭');
+    const matched = await verifyPassword(password, row.password_hash).catch(() => false);
+    if (!matched) throw AppError.badRequest('当前密码不正确');
 
     const secret = generateTotpSecret();
     userRepo.setTwoFactor(userId, secret, false);
@@ -182,18 +184,24 @@ export const userService = {
       throw AppError.badRequest('验证码不正确');
     }
 
-    return toPublicUser(userRepo.setTwoFactor(userId, row.twofa_secret, true));
+    const updated = userRepo.setTwoFactor(userId, row.twofa_secret, true);
+    broadcastOwnSettings(updated);
+    return toPublicUser(updated);
   },
 
-  disableTwoFactor(userId: string, code: string): PublicUser {
+  async disableTwoFactor(userId: string, password: string, code: string): Promise<PublicUser> {
     const row = userRepo.findById(userId);
     if (!row) throw AppError.notFound('用户不存在');
     if (row.twofa_enabled !== 1) throw AppError.badRequest('尚未开启两步验证');
+    const matched = await verifyPassword(password, row.password_hash).catch(() => false);
+    if (!matched) throw AppError.badRequest('当前密码不正确');
     if (!verifyTotpOnce(userId, row.twofa_secret, code, '2fa-disable')) {
       throw AppError.badRequest('验证码不正确');
     }
 
-    return toPublicUser(userRepo.setTwoFactor(userId, '', false));
+    const updated = userRepo.setTwoFactor(userId, '', false);
+    broadcastOwnSettings(updated);
+    return toPublicUser(updated);
   },
 
   setAvatar(userId: string, filename: string): PublicUser {

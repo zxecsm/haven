@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import { transaction } from '../../db/client.js';
+import { noteRepo } from '../../db/repos/note.repo.js';
 import { notebookRepo, type NotebookRow } from '../../db/repos/notebook.repo.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
@@ -235,9 +236,13 @@ notebookRoutes.delete('/:id', (req, res) => {
 
   // 整个分类（含子分类和笔记，包括已进回收站的子分类）进回收站；笔记本身不标记删除，恢复分类后自动重新可见
   const subtree = notebookRepo.subtreeIds(userId, id);
+  const noteIds = noteRepo.idsByNotebookIds(userId, subtree);
   notebookRepo.softDeleteSubtree(id, userId, nowMs());
   for (const folderId of subtree) {
     revokeSharesForTarget(userId, 'notebook', folderId);
+  }
+  for (const noteId of noteIds) {
+    revokeSharesForTarget(userId, 'note', noteId);
   }
   publishToUser(userId, 'notes', {
     kind: 'folder-deleted',

@@ -766,7 +766,17 @@ export interface UserSession {
 
 /* ------------------------------ 管理后台 ------------------------------ */
 
-export interface AdminUser extends User {
+export interface AdminUser extends Pick<
+  User,
+  | 'id'
+  | 'username'
+  | 'displayName'
+  | 'role'
+  | 'avatar'
+  | 'twoFactorEnabled'
+  | 'createdAt'
+  | 'updatedAt'
+> {
   status: 'active' | 'disabled';
   sessionCount: number;
   lastSeenAt: number | null;

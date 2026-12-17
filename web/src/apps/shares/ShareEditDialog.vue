@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NCheckbox, NForm, NInput, NSelect, useMessage } from 'naive-ui';
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { sharesApi } from '@/api/shares';
 import { useDirtyForm } from '@/composables/useDirtyForm';
@@ -26,14 +26,18 @@ const password = ref('');
 const removePassword = ref(false);
 const includePrivate = ref(false);
 
-const expiryOptions = [
-  { label: '保持当前有效期', value: 'keep' },
+const EXPIRY_PRESETS = [
   { label: '1 小时', value: 1 },
   { label: '1 天', value: 24 },
   { label: '7 天', value: 24 * 7 },
   { label: '30 天', value: 24 * 30 },
   { label: '永久有效', value: 0 },
 ];
+const maxExpireDays = ref(365);
+const expiryOptions = computed(() => [
+  { label: '保持当前有效期', value: 'keep' },
+  ...EXPIRY_PRESETS.filter((item) => item.value === 0 || item.value <= maxExpireDays.value * 24),
+]);
 
 const guard = useDirtyForm(
   () => [expiresHours.value, password.value, removePassword.value, includePrivate.value],
@@ -52,6 +56,14 @@ watch(
     removePassword.value = false;
     includePrivate.value = props.share?.allowPrivateTracks ?? false;
     guard.markClean();
+    void sharesApi
+      .options()
+      .then((limits) => {
+        maxExpireDays.value = Math.max(1, limits.maxExpireDays);
+      })
+      .catch(() => {
+        // 获取失败时保留默认上限
+      });
   },
 );
 

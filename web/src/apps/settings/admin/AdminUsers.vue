@@ -363,24 +363,35 @@ function roleLabel(role: AdminUser['role']): string {
   return role === 'superadmin' ? '超级管理员' : role === 'admin' ? '管理员' : '成员';
 }
 
-async function changeRole(user: AdminUser): Promise<void> {
+function changeRole(user: AdminUser): void {
   const role = user.role === 'admin' ? 'member' : 'admin';
-  try {
-    await adminApi.setUserRole(user.id, role);
-    message.success(role === 'admin' ? '已设为管理员' : '已降为成员');
-    // 降为成员会清空会话，服务端已同步退出所有设备
-    patchUser(user.id, {
-      role,
-      ...(role === 'member' ? { sessionCount: 0, online: false, lastSeenAt: null } : {}),
-    });
-    adjustSummary({
-      admins: role === 'admin' ? 1 : -1,
-      online: role === 'member' && user.online ? -1 : 0,
-    });
-    if (!matchesQuery({ ...user, role })) dropFromView([user.id]);
-  } catch (error) {
-    message.error((error as Error).message);
-  }
+  const demote = role === 'member';
+  dialog.warning({
+    title: demote ? '降为成员' : '设为管理员',
+    content: demote
+      ? `将「${user.username}」降为成员会立即退出其所有登录设备，确定继续吗？`
+      : `将「${user.username}」设为管理员后，该用户可以访问管理控制台（仍不能操作其他管理员）。`,
+    positiveText: demote ? '降为成员' : '设为管理员',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await adminApi.setUserRole(user.id, role);
+        message.success(demote ? '已降为成员' : '已设为管理员');
+        // 降为成员会清空会话，服务端已同步退出所有设备
+        patchUser(user.id, {
+          role,
+          ...(demote ? { sessionCount: 0, online: false, lastSeenAt: null } : {}),
+        });
+        adjustSummary({
+          admins: demote ? -1 : 1,
+          online: demote && user.online ? -1 : 0,
+        });
+        if (!matchesQuery({ ...user, role })) dropFromView([user.id]);
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
 }
 
 function openTransfer(user: AdminUser): void {
@@ -402,7 +413,7 @@ async function submitTransfer(): Promise<void> {
       transferForm.code.trim() || undefined,
     );
     closeTransferNow();
-    message.success('超级管理员身份已转移，请重新登录');
+    message.success('超级管理员身份已转移');
     await auth.fetchUser();
     patchUser(target.id, { role: 'superadmin' });
     if (auth.user) patchUser(auth.user.id, { role: auth.user.role });
@@ -541,6 +552,8 @@ async function submitPassword(): Promise<void> {
     await adminApi.resetUserPassword(target.id, passwordForm.password);
     closePasswordNow();
     message.success('密码已重置，该用户已退出所有会话');
+    patchUser(target.id, { sessionCount: 0, online: false, lastSeenAt: null });
+    if (target.online) adjustSummary({ online: -1 });
   } catch (error) {
     message.error(errorText(error));
   } finally {

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { getConfig } from '../config/index.js';
 import { sessionRepo, type SessionRow } from '../db/repos/session.repo.js';
+import { closeAllSessionConnections } from '../realtime/closeUser.js';
 import { userRepo } from '../db/repos/user.repo.js';
 import { TOUCH_INTERVAL_MS, nowMs } from '../utils/time.js';
 import { ulid } from '../utils/id.js';
@@ -12,6 +13,8 @@ export interface SessionUser {
   sessionId: string;
   user: PublicUser;
   expiresAt: number;
+  /** 本次请求触发了滑动续期，调用方可以顺便刷新 Cookie 的 Max-Age */
+  renewed: boolean;
 }
 
 export interface CreateSessionMeta {
@@ -61,7 +64,8 @@ export function createSession(
     ip: meta.ip.slice(0, 64),
   });
 
-  sessionRepo.trim(userId, limits.maxPerUser, now);
+  const trimmed = sessionRepo.trim(userId, limits.maxPerUser, now);
+  for (const sessionId of trimmed) closeAllSessionConnections(sessionId, 'session limit');
 
   return { token, expiresAt };
 }
@@ -88,15 +92,27 @@ export function resolveSession(token: string): SessionUser | null {
   const row = userRepo.findById(session.user_id);
   if (!row || row.status !== 'active') return null;
 
+  let renewed = false;
   if (now - session.last_seen_at > TOUCH_INTERVAL_MS) {
     sessionRepo.touch(session.id, now, Math.min(now + limits.ttlMs, maxExpiresAt));
+    renewed = true;
   }
 
   return {
     sessionId: session.id,
     user: toPublicUser(row),
     expiresAt: Math.min(session.expires_at, maxExpiresAt),
+    renewed,
   };
+}
+
+/** 实时连接校验：会话仍存在且未过期时返回截止时间，否则返回 null */
+export function sessionDeadline(sessionId: string, now = nowMs()): number | null {
+  const session = sessionRepo.findById(sessionId);
+  if (!session) return null;
+  const limits = sessionLimits();
+  const deadline = Math.min(session.expires_at, session.created_at + limits.maxLifetimeMs);
+  return deadline > now ? deadline : null;
 }
 
 export function destroySession(token: string): void {

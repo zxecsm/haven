@@ -894,13 +894,15 @@ export const noteService = {
     const existing = noteRepo.findById(userId, id);
     if (!existing) throw AppError.notFound('笔记不存在');
     const now = nowMs();
+    const subtreeIds = noteRepo.subtreeIds(userId, id);
     transaction(() => {
       noteRepo.softDelete(id, userId, now);
       // 子树里的草稿一起清理，避免隐藏后代残留草稿
-      noteDraftRepo.removeByNotes(userId, noteRepo.subtreeIds(userId, id));
+      noteDraftRepo.removeByNotes(userId, subtreeIds);
     });
+    // 子树连同父笔记一起进入回收站，相关分享统一撤销
     // 历史版本保留到彻底删除，恢复后仍可查看
-    revokeSharesForTarget(userId, 'note', id);
+    for (const noteId of subtreeIds) revokeSharesForTarget(userId, 'note', noteId);
     publishToUser(userId, 'notes', { kind: 'note-deleted', ids: [id] });
   },
 
@@ -908,20 +910,20 @@ export const noteService = {
   removeMany(userId: string, ids: string[]): { removed: number } {
     const now = nowMs();
     const removedIds: string[] = [];
-    const draftIds = new Set<string>();
+    const affectedIds = new Set<string>();
 
     transaction(() => {
       for (const id of [...new Set(ids)]) {
         const existing = noteRepo.findById(userId, id);
         if (!existing) continue;
         noteRepo.softDelete(id, userId, now);
-        for (const subId of noteRepo.subtreeIds(userId, id)) draftIds.add(subId);
+        for (const subId of noteRepo.subtreeIds(userId, id)) affectedIds.add(subId);
         removedIds.push(id);
       }
-      noteDraftRepo.removeByNotes(userId, [...draftIds]);
+      noteDraftRepo.removeByNotes(userId, [...affectedIds]);
     });
 
-    for (const id of removedIds) {
+    for (const id of affectedIds) {
       revokeSharesForTarget(userId, 'note', id);
     }
 

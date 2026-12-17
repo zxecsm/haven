@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 
-import { getConfig, updateConfig } from '../../config/index.js';
+import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
+import { adminConfigService } from '../admin/config.service.js';
 import { isAdmin, isSuperadmin } from '../user/roles.js';
 
 export const systemRoutes = Router();
@@ -29,6 +30,6 @@ systemRoutes.patch('/settings', (req, res) => {
   if (input.allowRegister !== undefined && !isSuperadmin(req.user)) {
     throw AppError.forbidden('只有超级管理员可以修改注册开关');
   }
-  const config = updateConfig(input);
+  const config = adminConfigService.update(req.user!.id, input);
   res.json({ allowRegister: config.allowRegister });
 });

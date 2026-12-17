@@ -68,9 +68,11 @@ userRoutes.post('/delete-account', async (req, res) => {
 });
 
 const CodeInput = z.object({ code: z.string().regex(/^\d{6}$/, '请输入 6 位验证码') });
+const TwoFactorPasswordInput = z.object({ password: z.string().min(1).max(128) });
 
 userRoutes.post('/2fa/setup', async (req, res) => {
-  res.json(await userService.setupTwoFactor(req.user!.id));
+  const { password } = TwoFactorPasswordInput.parse(req.body ?? {});
+  res.json(await userService.setupTwoFactor(req.user!.id, password));
 });
 
 userRoutes.post('/2fa/enable', (req, res) => {
@@ -78,9 +80,11 @@ userRoutes.post('/2fa/enable', (req, res) => {
   res.json(userService.enableTwoFactor(req.user!.id, code));
 });
 
-userRoutes.post('/2fa/disable', (req, res) => {
-  const { code } = CodeInput.parse(req.body ?? {});
-  res.json(userService.disableTwoFactor(req.user!.id, code));
+userRoutes.post('/2fa/disable', async (req, res) => {
+  const { password, code } = TwoFactorPasswordInput.extend({
+    code: z.string().regex(/^\d{6}$/, '请输入 6 位验证码'),
+  }).parse(req.body ?? {});
+  res.json(await userService.disableTwoFactor(req.user!.id, password, code));
 });
 
 /* ------------------------------- 登录设备 ------------------------------- */

@@ -377,7 +377,7 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
               <span>24h 错误</span><b>{{ data.logs.errors24h }}</b>
             </div>
           </div>
-          <p class="muted">日志保留 14 天，单文件 10MB 自动切分。</p>
+          <p class="muted">日志保留天数与单文件大小可在「系统设置」中调整。</p>
         </article>
       </div>
     </template>

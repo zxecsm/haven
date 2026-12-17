@@ -45,6 +45,10 @@ export const sessionRepo = {
     );
   },
 
+  findById(id: string): SessionRow | null {
+    return stmt<[string], SessionRow>('SELECT * FROM session WHERE id = ?').get(id) ?? null;
+  },
+
   listByUser(userId: string, now = nowMs()): SessionRow[] {
     return stmt<[string, number], SessionRow>(
       `SELECT * FROM session
@@ -118,19 +122,22 @@ export const sessionRepo = {
     );
   },
 
-  /** 单用户最多保留 keep 个有效会话，优先删除最久未使用的 */
-  trim(userId: string, keep: number, now = nowMs()): number {
+  /** 单用户最多保留 keep 个有效会话，优先删除最久未使用的；返回被删除的会话 id */
+  trim(userId: string, keep: number, now = nowMs()): string[] {
     const excess = sessionRepo.countActiveByUser(userId, now) - keep;
-    if (excess <= 0) return 0;
+    if (excess <= 0) return [];
 
-    return stmt<[string, number, number]>(
-      `DELETE FROM session
-       WHERE id IN (
-         SELECT id FROM session
-         WHERE user_id = ? AND expires_at > ?
-         ORDER BY last_seen_at ASC, created_at ASC
-         LIMIT ?
-       )`,
-    ).run(userId, now, excess).changes;
+    const rows = stmt<[string, number, number], { id: string }>(
+      `SELECT id FROM session
+       WHERE user_id = ? AND expires_at > ?
+       ORDER BY last_seen_at ASC, created_at ASC
+       LIMIT ?`,
+    ).all(userId, now, excess);
+    const ids = rows.map((row) => row.id);
+    if (ids.length === 0) return [];
+
+    const placeholders = ids.map(() => '?').join(', ');
+    stmt<string[], unknown>(`DELETE FROM session WHERE id IN (${placeholders})`).run(...ids);
+    return ids;
   },
 };
