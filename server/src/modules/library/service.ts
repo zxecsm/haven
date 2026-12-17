@@ -407,6 +407,32 @@ function refHash(ownerType: string, ownerId: string): string {
   return libraryRefRepo.find(ownerType, ownerId)?.blob_hash ?? '';
 }
 
+/**
+ * 书签图标预览归属：上传、网站抓取、秒传得到的图标在保存到书签前，
+ * 先以 userId:hash 记录一条临时引用，避免仅凭内容 hash 就能跨用户读取图标。
+ * 预览引用由 sweepLibrary 按宽限期自动清理，保存/更换图标后也会主动释放。
+ */
+const BOOKMARK_ICON_PREVIEW = 'bookmark_icon_preview';
+
+function bookmarkIconPreviewId(userId: string, hash: string): string {
+  return `${userId}:${hash}`;
+}
+
+async function claimBookmarkIconPreview(userId: string, hash: string): Promise<void> {
+  if (!HASH_PATTERN.test(hash)) return;
+  await setRef(BOOKMARK_ICON_PREVIEW, bookmarkIconPreviewId(userId, hash), userId, hash);
+}
+
+function hasBookmarkIconPreview(userId: string, hash: string): boolean {
+  if (!HASH_PATTERN.test(hash)) return false;
+  return refHash(BOOKMARK_ICON_PREVIEW, bookmarkIconPreviewId(userId, hash)) === hash;
+}
+
+async function releaseBookmarkIconPreview(userId: string, hash: string): Promise<void> {
+  if (!HASH_PATTERN.test(hash)) return;
+  await removeRef(BOOKMARK_ICON_PREVIEW, bookmarkIconPreviewId(userId, hash));
+}
+
 export interface LibrarySweepResult {
   removedRefs: number;
   removedChatRefs: number;
@@ -465,6 +491,8 @@ const ORPHAN_REF_SQL: Record<string, string> = {
       SELECT 1 FROM bookmark b
       WHERE b.id = library_ref.owner_id AND b.icon = library_ref.blob_hash
     )`,
+  // 预览引用只用于保存前展示，宽限期后统一清理
+  bookmark_icon_preview: `owner_type = 'bookmark_icon_preview'`,
   search_engine_icon: `owner_type = 'search_engine_icon'
     AND NOT EXISTS (
       SELECT 1 FROM search_engine s
@@ -627,6 +655,9 @@ export const libraryService = {
   removeRef,
   gcBlob,
   refHash,
+  claimBookmarkIconPreview,
+  hasBookmarkIconPreview,
+  releaseBookmarkIconPreview,
   blobMime,
   isBlobHash,
 

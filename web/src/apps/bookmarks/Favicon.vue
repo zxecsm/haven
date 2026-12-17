@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import { bookmarksApi, hostOf } from '@/api/bookmarks';
 
@@ -10,15 +10,31 @@ const props = defineProps<{
   bookmarkId?: string;
 }>();
 
+const MAX_RETRIES = 3;
+const RETRY_DELAYS = [800, 1800, 3500];
+
 const broken = ref(false);
 const loaded = ref(false);
 const useResolver = ref(!props.icon);
+const retryCount = ref(0);
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearRetry(): void {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+}
 
 watch([() => props.icon, () => props.bookmarkId], () => {
+  clearRetry();
   broken.value = false;
   loaded.value = false;
   useResolver.value = !props.icon;
+  retryCount.value = 0;
 });
+
+onBeforeUnmount(clearRetry);
 
 const letter = computed(() => {
   const source = props.title.trim() || hostOf(props.url);
@@ -27,15 +43,38 @@ const letter = computed(() => {
 
 const src = computed(() => {
   if (props.icon && !useResolver.value) return bookmarksApi.iconUrl(props.icon);
-  if (props.bookmarkId) return bookmarksApi.iconResolveUrl(props.bookmarkId);
+  if (props.bookmarkId) {
+    const base = bookmarksApi.iconResolveUrl(props.bookmarkId);
+    return retryCount.value > 0 ? `${base}?retry=${retryCount.value}` : base;
+  }
   return '';
 });
+
+function scheduleRetry(): void {
+  if (!props.bookmarkId || retryCount.value >= MAX_RETRIES) {
+    broken.value = true;
+    return;
+  }
+  const delay = RETRY_DELAYS[retryCount.value] ?? 2000;
+  clearRetry();
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    retryCount.value += 1;
+    loaded.value = false;
+  }, delay);
+}
 
 function onError(): void {
   // 已有图标文件损坏时，改走按需解析接口再试一次
   if (props.icon && !useResolver.value) {
     useResolver.value = true;
+    retryCount.value = 0;
     loaded.value = false;
+    return;
+  }
+  // 懒解析首次请求会触发后台抓取并返回 404，有限重试等待结果，避免永久回退成字母
+  if (useResolver.value && props.bookmarkId) {
+    scheduleRetry();
     return;
   }
   broken.value = true;

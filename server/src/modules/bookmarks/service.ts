@@ -13,6 +13,7 @@ import { publishToUser } from '../../realtime/hub.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { logger } from '../../utils/logger.js';
 import { parseHttpUrl } from '../../utils/net/ssrf.js';
 import { escapeLike, normalizeTags } from '../../utils/text.js';
 import { nowMs } from '../../utils/time.js';
@@ -24,8 +25,10 @@ import {
   BOOKMARK_LIMITS,
   assertCanCreateBookmark,
   assertCanCreateGroup,
+  assertCanFitSubtree,
   assertCanImportBookmarks,
   assertCanMoveGroup,
+  groupRelationsHeight,
 } from './limits.js';
 import { fetchSiteMetadata, saveIconBuffer } from './metadata.js';
 
@@ -101,6 +104,15 @@ export function bookmarkIconPath(icon: string): string {
   return blobPath(icon);
 }
 
+function splitTags(tagsText: string): string[] {
+  return tagsText ? tagsText.split(/\s+/).filter(Boolean) : [];
+}
+
+function normalizeBookmarkTags(tags: string[]): string[] {
+  // 书签标签以空白分隔存储，先把单个标签里的空白拆开，避免存取不一致
+  return normalizeTags(tags.flatMap((tag) => tag.split(/\s+/)));
+}
+
 function toPublic(row: BookmarkRow): PublicBookmark {
   return {
     id: row.id,
@@ -108,7 +120,7 @@ function toPublic(row: BookmarkRow): PublicBookmark {
     url: row.url,
     icon: row.icon,
     description: row.description,
-    tags: row.tags_text ? row.tags_text.split(' ') : [],
+    tags: splitTags(row.tags_text),
     groupId: row.group_id,
     sortOrder: row.sort_order,
     deletedAt: row.deleted_at,
@@ -122,13 +134,19 @@ function normalizeUrl(raw: string): string {
   return parseHttpUrl(raw, false).href;
 }
 
-function normalizeIcon(icon: string | undefined): string {
+function normalizeIcon(userId: string, icon: string | undefined): string {
   if (!icon) return '';
   if (!ICON_HASH.test(icon)) {
     throw AppError.badRequest('图标格式不正确');
   }
   if (!libraryService.blobMime(icon).toLowerCase().startsWith('image/')) {
     throw AppError.badRequest('图标必须是图片');
+  }
+  if (
+    !bookmarkRepo.existsIconForUser(userId, icon) &&
+    !libraryService.hasBookmarkIconPreview(userId, icon)
+  ) {
+    throw AppError.badRequest('图标不存在或无权使用');
   }
   return icon;
 }
@@ -168,6 +186,21 @@ function emit(userId: string, data: Record<string, unknown>): void {
   publishToUser(userId, 'bookmarks', data);
 }
 
+/** 书签行已删除后逐个释放图标引用；单个失败不影响其余清理，残留引用交给 sweep 兜底 */
+async function removeIconRefs(
+  userId: string,
+  rows: Array<Pick<BookmarkRow, 'id' | 'icon'>>,
+): Promise<void> {
+  for (const row of rows) {
+    if (!row.icon) continue;
+    try {
+      await libraryService.removeRef('bookmark_icon', row.id);
+    } catch (error) {
+      logger.warn({ err: error, userId, bookmarkId: row.id }, '释放书签图标引用失败');
+    }
+  }
+}
+
 function likePattern(query: string | undefined): string | undefined {
   const value = query?.trim();
   return value ? `%${escapeLike(value)}%` : undefined;
@@ -199,8 +232,12 @@ function bookmarkCursorValues(row: BookmarkRow, manual: boolean): Array<string |
   return [manual ? row.sort_order : null, row.updated_at, row.id];
 }
 
-function readBookmarkTrashCursor(raw: string): BookmarkTrashCursor {
-  const values = decodeCursor(raw, 'bookmarks:trash');
+function trashCursorScope(q: string | undefined): string {
+  return `bookmarks:trash:${q?.trim() ?? ''}`;
+}
+
+function readBookmarkTrashCursor(raw: string, scope: string): BookmarkTrashCursor {
+  const values = decodeCursor(raw, scope);
   if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
     throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
   }
@@ -325,13 +362,14 @@ export const bookmarkService = {
     const pageSize = Math.min(200, Math.max(1, Math.trunc(input.pageSize)));
     const pattern = likePattern(input.q);
     const total = bookmarkRepo.trashCountFiltered(userId, pattern);
+    const scope = trashCursorScope(input.q);
 
     if (input.cursor) {
-      const cursor = readBookmarkTrashCursor(input.cursor);
+      const cursor = readBookmarkTrashCursor(input.cursor, scope);
       const page = toCursorPage(
         bookmarkRepo.trashAfter(userId, { pattern }, cursor, pageSize + 1),
         pageSize,
-        (row) => encodeCursor('bookmarks:trash', [row.deleted_at, row.id]),
+        (row) => encodeCursor(scope, [row.deleted_at, row.id]),
       );
       return {
         items: page.items.map(toPublic),
@@ -361,7 +399,7 @@ export const bookmarkService = {
       pageSize,
       nextCursor:
         page * pageSize < total && last
-          ? encodeCursor('bookmarks:trash', [last.deleted_at, last.id])
+          ? encodeCursor(scope, [last.deleted_at, last.id])
           : null,
     };
   },
@@ -374,7 +412,9 @@ export const bookmarkService = {
   async metadata(userId: string, url: string) {
     try {
       const allowPrivate = isSuperadmin(userRepo.findById(userId));
-      return await fetchSiteMetadata(url, { allowPrivate });
+      const result = await fetchSiteMetadata(url, { allowPrivate });
+      if (result.icon) await libraryService.claimBookmarkIconPreview(userId, result.icon);
+      return result;
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw AppError.badRequest('无法获取网站信息，请检查地址或稍后重试');
@@ -387,8 +427,8 @@ export const bookmarkService = {
     assertGroup(userId, groupId);
     assertCanCreateBookmark(userId);
 
-    const tags = normalizeTags(input.tags ?? []);
-    const icon = normalizeIcon(input.icon);
+    const tags = normalizeBookmarkTags(input.tags ?? []);
+    const icon = normalizeIcon(userId, input.icon);
 
     const row = bookmarkRepo.create({
       id: ulid(),
@@ -406,6 +446,7 @@ export const bookmarkService = {
 
     if (icon) {
       await libraryService.setRef('bookmark_icon', row.id, userId, icon);
+      await libraryService.releaseBookmarkIconPreview(userId, icon);
     }
 
     const bookmark = toPublic(row);
@@ -433,18 +474,21 @@ export const bookmarkService = {
 
     if (input.groupId !== undefined) assertGroup(userId, input.groupId);
 
+    const nextGroupId = input.groupId !== undefined ? (input.groupId ?? null) : existing.group_id;
+    const groupChanged =
+      input.groupId !== undefined && nextGroupId !== (existing.group_id ?? null);
     const url = input.url !== undefined ? normalizeUrl(input.url) : undefined;
     const title =
       input.title !== undefined
         ? input.title.trim().slice(0, 200) || fallbackTitle(url ?? existing.url)
         : undefined;
-    const tags = input.tags !== undefined ? normalizeTags(input.tags) : undefined;
-    const icon = input.icon !== undefined ? normalizeIcon(input.icon) : undefined;
+    const tags = input.tags !== undefined ? normalizeBookmarkTags(input.tags) : undefined;
+    const icon = input.icon !== undefined ? normalizeIcon(userId, input.icon) : undefined;
 
     const row = bookmarkRepo.update(
       id,
       {
-        ...(input.groupId !== undefined ? { groupId: input.groupId ?? null } : {}),
+        ...(input.groupId !== undefined ? { groupId: nextGroupId } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(url !== undefined ? { url } : {}),
         ...(icon !== undefined ? { icon } : {}),
@@ -452,6 +496,9 @@ export const bookmarkService = {
           ? { description: input.description.trim().slice(0, 2000) }
           : {}),
         ...(tags ? { tagsText: tags.join(' ') } : {}),
+        ...(groupChanged
+          ? { sortOrder: bookmarkRepo.maxSortOrder(userId, nextGroupId) + 1024 }
+          : {}),
       },
       nowMs(),
     );
@@ -459,8 +506,12 @@ export const bookmarkService = {
     if (icon !== undefined) {
       if (icon) {
         await libraryService.setRef('bookmark_icon', id, userId, icon);
+        await libraryService.releaseBookmarkIconPreview(userId, icon);
       } else {
         await libraryService.removeRef('bookmark_icon', id);
+      }
+      if (existing.icon && existing.icon !== icon) {
+        await libraryService.releaseBookmarkIconPreview(userId, existing.icon);
       }
     }
 
@@ -510,11 +561,7 @@ export const bookmarkService = {
       rows.push(row);
     }
     const count = bookmarkRepo.purge(userId, ids);
-    for (const row of rows) {
-      if (row.icon) {
-        await libraryService.removeRef('bookmark_icon', row.id);
-      }
-    }
+    await removeIconRefs(userId, rows);
     emit(userId, { kind: 'bookmark-purged', ids });
     return count;
   },
@@ -522,11 +569,7 @@ export const bookmarkService = {
   async emptyTrash(userId: string): Promise<number> {
     const rows = bookmarkRepo.trashList(userId);
     const count = bookmarkRepo.emptyTrash(userId);
-    for (const row of rows) {
-      if (row.icon) {
-        await libraryService.removeRef('bookmark_icon', row.id);
-      }
-    }
+    await removeIconRefs(userId, rows);
     emit(userId, { kind: 'bookmark-purged', ids: rows.map((row) => row.id) });
     return count;
   },
@@ -537,18 +580,107 @@ export const bookmarkService = {
   ): Promise<{ groups: number; bookmarks: number; skipped: number }> {
     const parsed = flattenImported(parseImportHtml(html));
 
-    // 先异步落图标，再进同步事务写数据库
+    const ROOT_KEY = 'root';
+    const existingKey = (id: string): string => `existing:${id}`;
+    const groupCache = new Map<string, string>();
+    for (const group of bookmarkGroupRepo.listByUser(userId)) {
+      const parentKey = group.parent_id ? existingKey(group.parent_id) : ROOT_KEY;
+      groupCache.set(`${parentKey}\u0000${group.name}`, existingKey(group.id));
+    }
+
+    // 同分组内相同 URL 视为重复，避免重复导入同一个书签文件直接翻倍
+    const seen = new Set(
+      bookmarkRepo.listActiveKeys(userId).map((row) => {
+        const groupKey = row.group_id ? existingKey(row.group_id) : ROOT_KEY;
+        return `${groupKey}\u0000${row.url}`;
+      }),
+    );
+
+    const plannedGroups: Array<{ key: string; name: string; parentKey: string }> = [];
+    const plannedBookmarks: Array<{
+      groupKey: string;
+      title: string;
+      url: string;
+      description: string;
+      icon: string;
+    }> = [];
+    let skipped = 0;
+
+    function resolveGroup(group: ImportedGroup, parentKey: string): string {
+      const cacheKey = `${parentKey}\u0000${group.name}`;
+      const cached = groupCache.get(cacheKey);
+      if (cached) return cached;
+
+      const key = `new:${plannedGroups.length}`;
+      groupCache.set(cacheKey, key);
+      plannedGroups.push({ key, name: group.name, parentKey });
+      return key;
+    }
+
+    function planBookmark(item: ImportedBookmark, groupKey: string): void {
+      let url: string;
+      try {
+        url = normalizeUrl(item.url);
+      } catch {
+        skipped += 1;
+        return;
+      }
+
+      const dedupeKey = `${groupKey}\u0000${url}`;
+      if (seen.has(dedupeKey)) {
+        skipped += 1;
+        return;
+      }
+      seen.add(dedupeKey);
+      plannedBookmarks.push({
+        groupKey,
+        title: item.title,
+        url,
+        description: item.description,
+        icon: item.icon,
+      });
+    }
+
+    function planGroups(list: ImportedGroup[], parentKey: string): void {
+      for (const group of list) {
+        const groupKey = resolveGroup(group, parentKey);
+        for (const bookmark of group.bookmarks) planBookmark(bookmark, groupKey);
+        planGroups(group.groups, groupKey);
+      }
+    }
+
+    for (const bookmark of parsed.bookmarks) planBookmark(bookmark, ROOT_KEY);
+    planGroups(parsed.groups, ROOT_KEY);
+
+    // 先按实际可创建数量校验上限，再为真正会保留的书签解析图标
+    assertCanImportBookmarks(userId, plannedBookmarks.length, plannedGroups.length);
+
+    const MAX_ICON_BYTES = 512 * 1024;
+    const MAX_ICON_DATA_LENGTH = Math.ceil((MAX_ICON_BYTES * 4) / 3) + 256;
     const iconCache = new Map<string, string>();
+    const resolvedIconHashes = new Set<string>();
     async function resolveIcon(raw: string): Promise<string> {
       if (!raw) return '';
       if (iconCache.has(raw)) return iconCache.get(raw) ?? '';
+      if (raw.length > MAX_ICON_DATA_LENGTH) {
+        iconCache.set(raw, '');
+        return '';
+      }
       const match = /^data:([^;,]+)(;base64)?,(.*)$/i.exec(raw.trim());
-      if (!match?.[1] || !match[2] || !match[3]) return '';
+      if (!match?.[1] || !match[2] || !match[3]) {
+        iconCache.set(raw, '');
+        return '';
+      }
+      if (match[3].length > MAX_ICON_DATA_LENGTH) {
+        iconCache.set(raw, '');
+        return '';
+      }
       const buffer = Buffer.from(match[3], 'base64');
       let file = '';
-      if (buffer.length > 0 && buffer.length <= 512 * 1024) {
+      if (buffer.length > 0 && buffer.length <= MAX_ICON_BYTES) {
         try {
           file = await saveIconBuffer(buffer, match[1]);
+          if (file) resolvedIconHashes.add(file);
         } catch {
           file = '';
         }
@@ -557,127 +689,91 @@ export const bookmarkService = {
       return file;
     }
 
-    async function fillIcons(groups: ImportedGroup[]): Promise<void> {
-      for (const group of groups) {
-        for (const bookmark of group.bookmarks) bookmark.icon = await resolveIcon(bookmark.icon);
-        await fillIcons(group.groups);
-      }
-    }
-    for (const bookmark of parsed.bookmarks) bookmark.icon = await resolveIcon(bookmark.icon);
-    await fillIcons(parsed.groups);
-
-    assertCanImportBookmarks(userId, countImportedBookmarks(parsed), 0);
-
-    const existing = bookmarkGroupRepo.listByUser(userId);
-    const cache = new Map<string, string>();
-    for (const group of existing) {
-      cache.set(`${group.parent_id ?? ''}\u0000${group.name}`, group.id);
-    }
-
-    // 同分组内相同 URL 视为重复，避免重复导入同一个书签文件直接翻倍
-    const seen = new Set(
-      bookmarkRepo.listActiveKeys(userId).map((row) => `${row.group_id ?? ''}\u0000${row.url}`),
-    );
+    for (const item of plannedBookmarks) item.icon = await resolveIcon(item.icon);
 
     const now = nowMs();
-    let groupCount = 0;
-    let bookmarkCount = 0;
-    let skipped = 0;
+    const createdGroupIds: string[] = [];
+    const createdBookmarkIds: string[] = [];
     const iconRefs: Array<{ id: string; icon: string }> = [];
 
-    transaction(() => {
-      const totalBase = bookmarkRepo.countAll(userId);
-      const groupBase = bookmarkGroupRepo.countAll(userId);
+    try {
+      // 落图标期间可能有并发写入，提交前按最新数量再校验一次
+      assertCanImportBookmarks(userId, plannedBookmarks.length, plannedGroups.length);
+      transaction(() => {
+        const groupIds = new Map<string, string>();
+        const resolveTarget = (key: string): string | null => {
+          if (key === ROOT_KEY) return null;
+          if (key.startsWith('existing:')) return key.slice('existing:'.length);
+          return groupIds.get(key) ?? null;
+        };
 
-      function ensureGroup(name: string, parentId: string | null): string {
-        const key = `${parentId ?? ''}\u0000${name}`;
-        const existingId = cache.get(key);
-        if (existingId) return existingId;
-
-        if (groupBase + groupCount >= BOOKMARK_LIMITS.groups) {
-          throw AppError.badRequest(
-            `导入后会超过分组数量上限（${BOOKMARK_LIMITS.groups} 个），请先删除旧分组或减少文件`,
-          );
-        }
-
-        const row = bookmarkGroupRepo.create({
-          id: ulid(),
-          userId,
-          parentId,
-          name,
-          sortOrder: now + groupCount,
-          now: now + groupCount,
+        plannedGroups.forEach((group, index) => {
+          const row = bookmarkGroupRepo.create({
+            id: ulid(),
+            userId,
+            parentId: resolveTarget(group.parentKey),
+            name: group.name,
+            sortOrder: now + index,
+            now: now + index,
+          });
+          groupIds.set(group.key, row.id);
+          createdGroupIds.push(row.id);
         });
-        cache.set(key, row.id);
-        groupCount += 1;
-        return row.id;
-      }
 
-      function createBookmarks(list: ImportedBookmark[], groupId: string | null): void {
-        for (const item of list) {
-          let url: string;
-          try {
-            url = normalizeUrl(item.url);
-          } catch {
-            skipped += 1;
-            continue;
-          }
-
-          const dedupeKey = `${groupId ?? ''}\u0000${url}`;
-          if (seen.has(dedupeKey)) {
-            skipped += 1;
-            continue;
-          }
-
-          if (totalBase + bookmarkCount >= BOOKMARK_LIMITS.bookmarks) {
-            throw AppError.badRequest(
-              `导入后会超过书签数量上限（${BOOKMARK_LIMITS.bookmarks} 个），请先清理回收站或减少文件`,
-            );
-          }
-
-          seen.add(dedupeKey);
+        plannedBookmarks.forEach((item, index) => {
           const row = bookmarkRepo.create({
             id: ulid(),
             userId,
-            groupId,
-            title: item.title.trim().slice(0, 200) || fallbackTitle(url),
-            url,
+            groupId: resolveTarget(item.groupKey),
+            title: item.title.trim().slice(0, 200) || fallbackTitle(item.url),
+            url: item.url,
             icon: item.icon,
             description: item.description.trim().slice(0, 2000),
             tagsText: '',
             pinned: false,
-            sortOrder: now + bookmarkCount,
-            now: now + bookmarkCount,
+            sortOrder: now + index,
+            now: now + index,
           });
+          createdBookmarkIds.push(row.id);
           if (row.icon) iconRefs.push({ id: row.id, icon: row.icon });
-          bookmarkCount += 1;
+        });
+      });
+
+      for (const ref of iconRefs) {
+        await libraryService.setRef('bookmark_icon', ref.id, userId, ref.icon);
+      }
+    } catch (error) {
+      for (const ref of iconRefs) {
+        await libraryService.removeRef('bookmark_icon', ref.id).catch(() => undefined);
+      }
+      for (const id of createdBookmarkIds) {
+        try {
+          bookmarkRepo.remove(userId, id);
+        } catch {
+          // 事务已回滚时记录不存在
         }
       }
-
-      function createGroups(list: ImportedGroup[], parentId: string | null): void {
-        for (const group of list) {
-          const id = ensureGroup(group.name, parentId);
-          createBookmarks(group.bookmarks, id);
-          createGroups(group.groups, id);
+      for (const id of [...createdGroupIds].reverse()) {
+        try {
+          bookmarkGroupRepo.remove(userId, id);
+        } catch {
+          // 忽略回滚后的清理失败
         }
       }
-
-      createBookmarks(parsed.bookmarks, null);
-      createGroups(parsed.groups, null);
-    });
-
-    for (const ref of iconRefs) {
-      await libraryService.setRef('bookmark_icon', ref.id, userId, ref.icon);
+      for (const hash of resolvedIconHashes) {
+        await libraryService.gcBlob(hash).catch(() => undefined);
+      }
+      throw error;
     }
 
     emit(userId, {
       kind: 'bookmarks-imported',
-      groups: groupCount,
-      bookmarks: bookmarkCount,
+      groups: plannedGroups.length,
+      bookmarks: plannedBookmarks.length,
       skipped,
     });
 
-    return { groups: groupCount, bookmarks: bookmarkCount, skipped };
+    return { groups: plannedGroups.length, bookmarks: plannedBookmarks.length, skipped };
   },
 
   move(userId: string, ids: string[], groupId: string | null): number {
@@ -776,23 +872,24 @@ export const bookmarkService = {
     return toPublic(updated ?? row);
   },
 
-  async uploadIcon(buffer: Buffer, mime: string): Promise<string> {
-    return saveIconBuffer(buffer, mime);
+  async uploadIcon(userId: string, buffer: Buffer, mime: string): Promise<string> {
+    const file = await saveIconBuffer(buffer, mime);
+    await libraryService.claimBookmarkIconPreview(userId, file);
+    return file;
   },
 
   reorderGroups(userId: string, ids: string[], parentId: string | null): number {
     if (parentId && !bookmarkGroupRepo.findOwned(userId, parentId)) {
       throw AppError.badRequest('父分组不存在');
     }
-    for (const id of ids) {
+    const unique = [...new Set(ids)];
+    for (const id of unique) {
       if (!bookmarkGroupRepo.findOwned(userId, id)) throw AppError.notFound('分组不存在');
-      if (parentId) {
-        assertGroupParent(userId, id, parentId);
-        assertCanMoveGroup(userId, id, parentId);
-      }
+      if (parentId) assertGroupParent(userId, id, parentId);
+      assertCanMoveGroup(userId, id, parentId);
     }
-    const moved = bookmarkGroupRepo.reorder(ids, parentId, nowMs());
-    emit(userId, { kind: 'group-reordered', ids, parentId });
+    const moved = bookmarkGroupRepo.reorder(userId, unique, parentId, nowMs());
+    emit(userId, { kind: 'group-reordered', ids: unique, parentId });
     return moved;
   },
 
@@ -844,60 +941,111 @@ export const bookmarkService = {
     parentId: string | null = null,
   ): { group: PublicBookmarkGroup; bookmarks: number } {
     if (parentId) assertGroup(userId, parentId);
-    assertCanImportBookmarks(userId, input.bookmarks.length, input.groups.length);
+
+    const groupsById = new Map<
+      string,
+      { id: string; parentId: string | null; name: string }
+    >();
+    for (const group of input.groups) {
+      if (!group || typeof group.id !== 'string' || !group.id || groupsById.has(group.id)) {
+        throw AppError.badRequest('分享分组结构不完整');
+      }
+      groupsById.set(group.id, group);
+    }
+    if (!groupsById.has(input.rootId)) throw AppError.badRequest('分享分组结构不完整');
+
+    const children = new Map<string, string[]>();
+    for (const group of input.groups) {
+      if (group.id === input.rootId) continue;
+      if (!group.parentId || !groupsById.has(group.parentId)) {
+        throw AppError.badRequest('分享分组结构不完整');
+      }
+      const list = children.get(group.parentId) ?? [];
+      list.push(group.id);
+      children.set(group.parentId, list);
+    }
+
+    // 校验所有分组都挂在 rootId 下且没有环
+    const visited = new Set<string>();
+    const stack = [input.rootId];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (visited.has(id)) throw AppError.badRequest('分享分组结构不完整');
+      visited.add(id);
+      for (const child of children.get(id) ?? []) stack.push(child);
+    }
+    if (visited.size !== input.groups.length) {
+      throw AppError.badRequest('分享分组结构不完整');
+    }
+
+    const height = groupRelationsHeight(
+      input.groups.map((group) => ({
+        id: group.id,
+        parentId: group.id === input.rootId ? null : group.parentId,
+      })),
+      input.rootId,
+    );
+    assertCanFitSubtree(userId, parentId, height);
+
+    const bookmarks: Array<(typeof input.bookmarks)[number] & { url: string }> = [];
+    for (const bookmark of input.bookmarks) {
+      let url: string;
+      try {
+        url = normalizeUrl(bookmark.url);
+      } catch {
+        continue;
+      }
+      bookmarks.push({ ...bookmark, url });
+    }
+    assertCanImportBookmarks(userId, bookmarks.length, input.groups.length);
 
     const now = nowMs();
     const mapping = new Map<string, string>();
-    const pending = [...input.groups];
     let root: PublicBookmarkGroup | null = null;
 
     transaction(() => {
-      while (pending.length > 0) {
-        let progressed = false;
-        for (let index = pending.length - 1; index >= 0; index -= 1) {
-          const source = pending[index]!;
-          const targetParent =
-            source.id === input.rootId
-              ? parentId
-              : source.parentId
-                ? (mapping.get(source.parentId) ?? null)
-                : null;
-          if (source.id !== input.rootId && source.parentId && !targetParent) continue;
-
-          const name =
-            source.id === input.rootId
-              ? uniqueGroupName(userId, targetParent, input.name)
-              : source.name.trim().slice(0, 64) || '未命名分组';
-          const row = bookmarkGroupRepo.create({
-            id: ulid(),
-            userId,
-            parentId: targetParent,
-            name,
-            sortOrder: now + pending.length,
-            now,
-          });
-          mapping.set(source.id, row.id);
-          if (source.id === input.rootId) {
-            root = {
-              id: row.id,
-              name: row.name,
-              parentId: row.parent_id,
-              icon: row.icon,
-              sortOrder: row.sort_order,
-            };
-          }
-          pending.splice(index, 1);
-          progressed = true;
-        }
-        if (!progressed) throw AppError.badRequest('分享分组结构不完整');
+      if (parentId && !bookmarkGroupRepo.findOwned(userId, parentId)) {
+        throw AppError.badRequest('父分组不存在');
       }
 
+      let groupSeq = 0;
+      const createSubtree = (sourceId: string, targetParent: string | null): void => {
+        const source = groupsById.get(sourceId);
+        if (!source) throw AppError.badRequest('分享分组结构不完整');
+
+        const name =
+          sourceId === input.rootId
+            ? uniqueGroupName(userId, targetParent, input.name)
+            : source.name.trim().slice(0, 64) || '未命名分组';
+        const row = bookmarkGroupRepo.create({
+          id: ulid(),
+          userId,
+          parentId: targetParent,
+          name,
+          sortOrder: now + groupSeq,
+          now,
+        });
+        groupSeq += 1;
+        mapping.set(sourceId, row.id);
+        if (sourceId === input.rootId) {
+          root = {
+            id: row.id,
+            name: row.name,
+            parentId: row.parent_id,
+            icon: row.icon,
+            sortOrder: row.sort_order,
+          };
+        }
+        for (const childId of children.get(sourceId) ?? []) createSubtree(childId, row.id);
+      };
+      createSubtree(input.rootId, parentId);
+
       const counters = new Map<string, number>();
-      for (const bookmark of input.bookmarks) {
+      for (const bookmark of bookmarks) {
         const groupId = bookmark.groupId ? (mapping.get(bookmark.groupId) ?? null) : null;
         const order = counters.get(groupId ?? '') ?? 0;
         counters.set(groupId ?? '', order + 1);
-        const tags = normalizeTags(bookmark.tags);
+        const tags = normalizeBookmarkTags(bookmark.tags);
         bookmarkRepo.create({
           id: ulid(),
           userId,
@@ -918,10 +1066,10 @@ export const bookmarkService = {
     emit(userId, {
       kind: 'bookmarks-imported',
       groups: input.groups.length,
-      bookmarks: input.bookmarks.length,
-      skipped: 0,
+      bookmarks: bookmarks.length,
+      skipped: input.bookmarks.length - bookmarks.length,
     });
-    return { group: root, bookmarks: input.bookmarks.length };
+    return { group: root, bookmarks: bookmarks.length };
   },
 
   updateGroup(
@@ -1131,10 +1279,27 @@ interface ImportedRoot {
   groups: ImportedGroup[];
 }
 
+function decodeCodePoint(raw: string, radix: number): string {
+  const code = parseInt(raw, radix);
+  if (
+    !Number.isFinite(code) ||
+    code < 0 ||
+    code > 0x10ffff ||
+    (code >= 0xd800 && code <= 0xdfff)
+  ) {
+    return '\uFFFD';
+  }
+  try {
+    return String.fromCodePoint(code);
+  } catch {
+    return '\uFFFD';
+  }
+}
+
 function decodeEntities(value: string): string {
   return value
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => decodeCodePoint(hex, 16))
+    .replace(/&#(\d+);/g, (_, code: string) => decodeCodePoint(code, 10))
     .replaceAll('&nbsp;', ' ')
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'")
@@ -1153,18 +1318,6 @@ function readAttribute(attributes: string, name: string): string {
   const pattern = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
   const match = pattern.exec(attributes);
   return decodeEntities(match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim();
-}
-
-function countImportedBookmarks(root: ImportedRoot): number {
-  let count = root.bookmarks.length;
-  function walk(groups: ImportedGroup[]): void {
-    for (const group of groups) {
-      count += group.bookmarks.length;
-      walk(group.groups);
-    }
-  }
-  walk(root.groups);
-  return count;
 }
 
 /** 超过层级上限的深层分组压平到第 8 层，避免整次导入失败 */

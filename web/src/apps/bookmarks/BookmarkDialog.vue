@@ -49,20 +49,25 @@ const baseUpdatedAt = ref<number | undefined>();
 let session = 0;
 /** 元数据抓取请求序号，后发请求覆盖先发请求 */
 let fetchSeq = 0;
+/** 本次打开表单时的网址，用于判断编辑时用户是否改过网址 */
+let openedUrl = '';
 
 const isEditing = computed(() => Boolean(props.bookmark));
 
 const UNGROUPED = '__ungrouped__';
 
-const { markClean, closeNow, confirmMaskClose } = useDirtyForm(
+const { isDirty, markClean, closeNow, confirmMaskClose } = useDirtyForm(
   () => [url.value, title.value, description.value, tagsText.value, groupId.value, icon.value],
   () => emit('update:show', false),
   '书签内容已经修改，关闭后不会保留。',
 );
 
 function reset(): void {
+  // 让上一次打开表单遗留的抓取请求失效，避免旧响应或 finally 影响新表单
+  fetchSeq += 1;
   const bookmark = props.bookmark;
   url.value = bookmark?.url ?? props.initialUrl?.trim() ?? '';
+  openedUrl = url.value.trim();
   title.value = bookmark?.title ?? '';
   description.value = bookmark?.description ?? '';
   tagsText.value = bookmark?.tags.join(', ') ?? '';
@@ -80,7 +85,8 @@ async function prefetchInitial(): Promise<void> {
   if (props.bookmark || !props.initialUrl || !validUrl(url.value)) return;
   const token = session;
   const applied = await fetchInfo({ silent: true });
-  if (applied && token === session) markClean();
+  // 抓取期间用户改过任何字段时不能把当前表单标记为干净
+  if (applied && token === session && !isDirty()) markClean();
 }
 
 watch(
@@ -139,7 +145,11 @@ async function fetchInfo(options: { silent?: boolean } = {}): Promise<boolean> {
   const token = session;
   const seq = ++fetchSeq;
   const requestUrl = url.value.trim();
-  const titleWasEmpty = !title.value.trim();
+  const before = {
+    title: title.value,
+    description: description.value,
+    icon: icon.value,
+  };
   /** 请求返回时仍属于当前表单、仍是同一个网址才允许回填 */
   const isCurrent = () =>
     props.show && token === session && seq === fetchSeq && url.value.trim() === requestUrl;
@@ -148,12 +158,14 @@ async function fetchInfo(options: { silent?: boolean } = {}): Promise<boolean> {
   try {
     const meta = await bookmarksApi.fetchMetadata(requestUrl);
     if (!isCurrent()) return false;
-    // 抓取期间用户已经自己填了标题，不要覆盖
-    if (titleWasEmpty && title.value.trim()) return false;
     url.value = meta.url;
-    title.value = meta.title;
-    description.value = meta.description;
-    icon.value = meta.icon;
+    openedUrl = meta.url.trim();
+    // 逐字段比较请求前后的值：用户请求期间改过的字段保留用户输入，其余字段照常回填
+    if (title.value === before.title) title.value = meta.title || title.value;
+    if (description.value === before.description && meta.description) {
+      description.value = meta.description;
+    }
+    if (icon.value === before.icon && meta.icon) icon.value = meta.icon;
     siteName.value = meta.siteName;
     if (!options.silent) {
       message.success(meta.icon ? '已获取标题、描述和图标' : '已获取标题和描述');
@@ -168,10 +180,12 @@ async function fetchInfo(options: { silent?: boolean } = {}): Promise<boolean> {
   }
 }
 
-/** 编辑时已有标题就不自动抓取；新建时失焦自动补全 */
+/** 新建时标题为空，或编辑时网址发生变化，失焦自动抓取 */
 function onUrlBlur(): void {
-  if (fetching.value || title.value.trim()) return;
-  if (validUrl(url.value)) void fetchInfo();
+  if (fetching.value) return;
+  if (!validUrl(url.value)) return;
+  const changed = url.value.trim() !== openedUrl;
+  if (!title.value.trim() || changed) void fetchInfo();
 }
 
 async function save(): Promise<void> {
@@ -212,8 +226,16 @@ async function save(): Promise<void> {
     if (props.bookmark && error instanceof ApiError && error.code === 'BOOKMARK_CONFLICT') {
       try {
         const latest = await bookmarksApi.get(props.bookmark.id);
+        url.value = latest.url;
+        openedUrl = latest.url.trim();
+        title.value = latest.title;
+        description.value = latest.description;
+        tagsText.value = latest.tags.join(', ');
+        groupId.value = latest.groupId ?? UNGROUPED;
+        icon.value = latest.icon;
         baseUpdatedAt.value = latest.updatedAt;
-        message.warning('该书签已在其他设备修改，已同步最新版本，请确认内容后再次保存');
+        markClean();
+        message.warning('该书签已在其他设备修改，已载入最新版本，请确认内容后再次保存');
         return;
       } catch {
         // 取不到最新版本时退回普通错误提示

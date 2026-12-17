@@ -2,6 +2,7 @@ import { access } from 'node:fs/promises';
 
 import { bookmarkRepo } from '../../db/repos/bookmark.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
+import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { fetchBuffer } from '../../utils/net/ssrf.js';
 import { blobPath, libraryService } from '../library/service.js';
@@ -36,7 +37,8 @@ const waiters: Array<() => void> = [];
 
 function hostOf(url: string): string {
   try {
-    return new URL(url).hostname.toLowerCase();
+    // 保留非默认端口，否则自定义端口站点会去抓 80/443 上的 favicon
+    return new URL(url).host.toLowerCase();
   } catch {
     return '';
   }
@@ -172,6 +174,8 @@ async function applyIcon(
 
   bookmarkRepo.setIcon(id, icon);
   await libraryService.setRef('bookmark_icon', id, userId, icon);
+  await libraryService.releaseBookmarkIconPreview(userId, icon);
+  publishToUser(userId, 'bookmarks', { kind: 'bookmark-icon', id, icon });
   return icon;
 }
 

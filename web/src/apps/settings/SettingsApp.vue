@@ -350,6 +350,7 @@ const DEFAULT_RATE_LIMITS: RateLimitsConfig = {
   apiPerMinute: 600,
   authPasswordlessPerMinute: 20,
   bookmarkMetadataPerMinute: 20,
+  bookmarkIconPerMinute: 60,
   searchIconPerMinute: 20,
   shareUnlockPerMinute: 10,
   sshTestPerMinute: 5,
@@ -2324,6 +2325,13 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><span>书签元数据抓取</span
                   ><NInputNumber
                     v-model:value="configForm.rateLimits.bookmarkMetadataPerMinute"
+                    :min="1"
+                    :max="100000"
+                /></label>
+                <label class="field"
+                  ><span>书签图标处理</span
+                  ><NInputNumber
+                    v-model:value="configForm.rateLimits.bookmarkIconPerMinute"
                     :min="1"
                     :max="100000"
                 /></label>

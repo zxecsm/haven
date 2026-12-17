@@ -111,6 +111,31 @@ const metadataLimiter = rateLimit({
   },
 });
 
+const iconLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: () => getConfig().rateLimits.bookmarkIconPerMinute,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
+  // 已有图标的懒加载请求直接返回，不占用抓取额度，避免列表一次加载大量图标被误伤
+  skip: (req) => {
+    if (req.method !== 'GET') return false;
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    const row = req.user && id ? bookmarkRepo.findOwned(req.user.id, id) : null;
+    return Boolean(row?.icon);
+  },
+  handler: (req, res) => {
+    res.status(429).json({
+      type: 'about:blank',
+      title: '请求过于频繁',
+      status: 429,
+      detail: `操作书签图标每分钟最多 ${getConfig().rateLimits.bookmarkIconPerMinute} 次`,
+      code: 'RATE_LIMITED',
+      requestId: req.requestId,
+    });
+  },
+});
+
 /* ---------------------------------- 查询 ---------------------------------- */
 
 bookmarkRoutes.get('/tree', (req, res) => {
@@ -161,7 +186,11 @@ bookmarkRoutes.post('/fetch', metadataLimiter, async (req, res) => {
 
 bookmarkRoutes.get('/icons/:file', async (req, res) => {
   const { file } = IconParams.parse(req.params);
-  if (!bookmarkRepo.existsIconForUser(req.user!.id, file)) {
+  const userId = req.user!.id;
+  if (
+    !bookmarkRepo.existsIconForUser(userId, file) &&
+    !libraryService.hasBookmarkIconPreview(userId, file)
+  ) {
     throw AppError.notFound('图标不存在');
   }
   const path = bookmarkIconPath(file);
@@ -180,7 +209,7 @@ bookmarkRoutes.get('/icons/:file', async (req, res) => {
   res.sendFile(path, { dotfiles: 'allow' });
 });
 
-bookmarkRoutes.post('/icon', async (req, res) => {
+bookmarkRoutes.post('/icon', iconLimiter, async (req, res) => {
   const input = IconUploadInput.parse(req.body ?? {});
   let buffer: Buffer;
   try {
@@ -191,7 +220,7 @@ bookmarkRoutes.post('/icon', async (req, res) => {
   if (buffer.length === 0) throw AppError.badRequest('图标数据为空');
   if (buffer.length > 512 * 1024) throw AppError.badRequest('图标不能超过 512KB');
 
-  const file = await bookmarkService.uploadIcon(buffer, input.mime);
+  const file = await bookmarkService.uploadIcon(req.user!.id, buffer, input.mime);
   res.status(201).json({ file });
 });
 
@@ -271,7 +300,7 @@ bookmarkRoutes.patch('/:id/position', (req, res) => {
   );
 });
 
-bookmarkRoutes.get('/:id/icon', async (req, res) => {
+bookmarkRoutes.get('/:id/icon', iconLimiter, async (req, res) => {
   const id = idString.parse(req.params.id);
   res.setHeader('Cache-Control', 'no-store');
   const icon = await bookmarkService.requestIcon(req.user!.id, id);
@@ -282,7 +311,7 @@ bookmarkRoutes.get('/:id/icon', async (req, res) => {
   res.redirect(302, `/api/bookmarks/icons/${icon}`);
 });
 
-bookmarkRoutes.post('/:id/icon', async (req, res) => {
+bookmarkRoutes.post('/:id/icon', iconLimiter, async (req, res) => {
   const id = idString.parse(req.params.id);
   res.json(await bookmarkService.fetchIcon(req.user!.id, id));
 });

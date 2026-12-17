@@ -85,12 +85,44 @@ export function assertCanCreateGroup(userId: string, parentId: string | null): v
   }
 }
 
+/** 传入的父子关系（例如分享子树）中 rootId 的高度：叶子为 1 */
+export function groupRelationsHeight(
+  groups: ReadonlyArray<{ id: string; parentId: string | null }>,
+  rootId: string,
+): number {
+  const children = new Map<string, string[]>();
+  for (const group of groups) {
+    if (!group.parentId || group.id === rootId) continue;
+    const list = children.get(group.parentId) ?? [];
+    list.push(group.id);
+    children.set(group.parentId, list);
+  }
+
+  function height(id: string, seen: Set<string>): number {
+    if (seen.has(id)) return 1;
+    seen.add(id);
+    let max = 0;
+    for (const child of children.get(id) ?? []) max = Math.max(max, height(child, seen));
+    seen.delete(id);
+    return max + 1;
+  }
+
+  return height(rootId, new Set());
+}
+
+/** 校验把指定高度的子树挂到 parentId 下不会超过层级上限 */
+export function assertCanFitSubtree(
+  userId: string,
+  parentId: string | null,
+  subtreeHeight: number,
+): void {
+  const parentDepth = parentId ? groupDepth(userId, parentId) : 0;
+  if (parentDepth + subtreeHeight > BOOKMARK_LIMITS.depth) throw depthError();
+}
+
 /** 移动分组时校验目标位置深度，子树不能超过上限 */
 export function assertCanMoveGroup(userId: string, groupId: string, parentId: string | null): void {
-  const parentDepth = parentId ? groupDepth(userId, parentId) : 0;
-  if (parentDepth + groupSubtreeHeight(userId, groupId) > BOOKMARK_LIMITS.depth) {
-    throw depthError();
-  }
+  assertCanFitSubtree(userId, parentId, groupSubtreeHeight(userId, groupId));
 }
 
 export function assertCanImportBookmarks(

@@ -843,6 +843,7 @@ export interface RateLimitsConfig {
   apiPerMinute: number;
   authPasswordlessPerMinute: number;
   bookmarkMetadataPerMinute: number;
+  bookmarkIconPerMinute: number;
   searchIconPerMinute: number;
   shareUnlockPerMinute: number;
   sshTestPerMinute: number;

@@ -190,13 +190,17 @@ function bookmarkGroupContext(row: ShareRow) {
   };
 }
 
+function splitBookmarkTags(tagsText: string): string[] {
+  return tagsText ? tagsText.split(/\s+/).filter(Boolean) : [];
+}
+
 function publicBookmark(row: ShareRow, item: BookmarkRow) {
   return {
     id: item.id,
     title: item.title,
     url: item.url,
     description: item.description,
-    tags: item.tags_text ? item.tags_text.split(' ') : [],
+    tags: splitBookmarkTags(item.tags_text),
     iconUrl: item.icon ? `/api/public/shares/${row.token}/icon/${item.id}` : '',
     createdAt: item.created_at,
   };
@@ -330,7 +334,7 @@ async function saveSharedBookmarks(row: ShareRow, userId: string, bookmarkId?: s
       title: source.title,
       url: source.url,
       description: source.description,
-      tags: source.tags_text ? source.tags_text.split(' ') : [],
+      tags: splitBookmarkTags(source.tags_text),
       icon: '',
       groupId: null,
     });
@@ -355,7 +359,7 @@ async function saveSharedBookmarks(row: ShareRow, userId: string, bookmarkId?: s
         title: item.title,
         url: item.url,
         description: item.description,
-        tags: item.tags_text ? item.tags_text.split(' ') : [],
+        tags: splitBookmarkTags(item.tags_text),
         createdAt: item.created_at,
       })),
     },

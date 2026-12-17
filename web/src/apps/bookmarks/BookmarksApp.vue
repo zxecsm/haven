@@ -304,6 +304,12 @@ const draggingIds = computed(() =>
   dragging.value?.type === 'bookmark' ? (dragging.value.ids ?? [dragging.value.id]) : [],
 );
 const isMultiDrag = computed(() => draggingIds.value.length > 1);
+/** 多选拖到卡片的行为只在具体分组 / 未分类视图里启用，全部 / 搜索视图语义不清晰 */
+const canDropMultiOnCard = computed(() => {
+  if (!isMultiDrag.value || query.value.trim()) return false;
+  const key = currentGroupKey.value;
+  return key !== 'all' && key !== 'trash';
+});
 
 async function loadTree(): Promise<void> {
   const result = await bookmarksApi.tree();
@@ -501,11 +507,21 @@ function applyMoveLocally(ids: string[], targetGroupId: string | null): void {
   }
   if (isTrash.value) return;
 
+  const updated = new Map<string, Bookmark>();
+  for (const item of items.value) {
+    if (idSet.has(item.id)) updated.set(item.id, { ...item, groupId: targetGroupId });
+  }
+  if (updated.size === 0) return;
+
   const key = currentGroupKey.value;
   if (query.value.trim() || key === 'all') {
-    items.value = items.value.map((item) =>
-      idSet.has(item.id) ? { ...item, groupId: targetGroupId } : item,
-    );
+    // 全部 / 搜索按最近更新排序：move 会刷新 updated_at，把移动项放到最前面
+    const moved = ids
+      .map((id) => updated.get(id))
+      .filter((item): item is Bookmark => Boolean(item))
+      .map((item) => ({ ...item, updatedAt: Date.now() }))
+      .sort((a, b) => b.id.localeCompare(a.id));
+    items.value = [...moved, ...items.value.filter((item) => !idSet.has(item.id))];
     return;
   }
 
@@ -514,9 +530,11 @@ function applyMoveLocally(ids: string[], targetGroupId: string | null): void {
     removeLocalItems(ids);
     return;
   }
-  items.value = items.value.map((item) =>
-    idSet.has(item.id) ? { ...item, groupId: targetGroupId } : item,
-  );
+  // 手动排序视图与服务端 move 一致：按传入顺序追加到目标分组末尾
+  const moved = ids
+    .map((id) => updated.get(id))
+    .filter((item): item is Bookmark => Boolean(item));
+  items.value = [...items.value.filter((item) => !idSet.has(item.id)), ...moved];
 }
 
 /** 单条移动（拖到分组 / 分组内排序）：更新计数，必要时从当前视图移除或挪到末尾 */
@@ -526,11 +544,13 @@ function applySingleMoveLocally(id: string, targetGroupId: string | null): void 
   if (item.groupId !== targetGroupId) shiftGroupCounts(item.groupId, targetGroupId, 1);
   if (isTrash.value) return;
 
+  const updated: Bookmark = { ...item, groupId: targetGroupId };
   const key = currentGroupKey.value;
   if (query.value.trim() || key === 'all') {
-    items.value = items.value.map((entry) =>
-      entry.id === id ? { ...entry, groupId: targetGroupId } : entry,
-    );
+    items.value = [
+      { ...updated, updatedAt: Date.now() },
+      ...items.value.filter((entry) => entry.id !== id),
+    ];
     return;
   }
 
@@ -539,7 +559,8 @@ function applySingleMoveLocally(id: string, targetGroupId: string | null): void 
     removeLocalItems([id]);
     return;
   }
-  reorderLocally(id, null, 'end');
+  // 无锚点 position 在服务端是追加到分组末尾
+  items.value = [...items.value.filter((entry) => entry.id !== id), updated];
 }
 
 /** 收集分组及其全部后代 id */
@@ -557,38 +578,79 @@ function collectGroupIds(ids: Iterable<string>): Set<string> {
 /** 删除分组后的本地更新：移除节点，其书签计数并入未分类 */
 function removeLocalGroups(ids: Set<string>): void {
   if (ids.size === 0) return;
+  // 只统计本地仍存在的分组，重复调用时不会重复把计数并入未分类
+  const targetIds = new Set([...ids].filter((id) => groups.value.some((group) => group.id === id)));
+  if (targetIds.size === 0) return;
+
+  const byGroup: Record<string, number> = {};
   let moved = 0;
-  for (const id of ids) {
+  for (const id of targetIds) {
     const count = counts.value.byGroup[id] ?? 0;
     if (count > 0) {
       moved += count;
-      shiftGroupCounts(id, null, count);
+      byGroup[id] = -count;
     }
   }
-  groups.value = groups.value.filter((group) => !ids.has(group.id));
+  adjustCounts({ byGroup, ungrouped: moved });
+  groups.value = groups.value.filter((group) => !targetIds.has(group.id));
 
-  // 已加载的卡片如果属于被删分组，服务端会把它移到未分类
-  items.value = items.value.map((item) =>
-    item.groupId && ids.has(item.groupId) ? { ...item, groupId: null } : item,
-  );
-  // 未分类视图：这些书签归入未分类，但条目还没加载，先只对齐数量
-  if (!query.value.trim() && selected.value === 'ungrouped') total.value += moved;
+  const queryActive = Boolean(query.value.trim());
+  const key = currentGroupKey.value;
+  const reassign = (item: Bookmark): Bookmark =>
+    item.groupId && targetIds.has(item.groupId) ? { ...item, groupId: null } : item;
+
+  if (queryActive || key === 'all' || key === null) {
+    // 已加载的卡片如果属于被删分组，服务端会把它移到未分类
+    let changedLoaded = 0;
+    items.value = items.value.map((item) => {
+      const next = reassign(item);
+      if (next !== item) changedLoaded += 1;
+      return next;
+    });
+    // 未分类视图：未加载的迁移书签也归入未分类，先对齐总数
+    if (!queryActive && key === null) {
+      total.value += Math.max(0, moved - changedLoaded);
+    }
+  } else {
+    // 当前具体分组被删时会切回全部并重新加载；这里先过滤掉属于被删分组的条目
+    items.value = items.value.filter(
+      (item) => !(item.groupId && targetIds.has(item.groupId)),
+    );
+  }
 
   if (groupSelection.value.size > 0) {
-    groupSelection.value = new Set([...groupSelection.value].filter((id) => !ids.has(id)));
-    if (groupAnchor.value && ids.has(groupAnchor.value)) groupAnchor.value = null;
+    groupSelection.value = new Set(
+      [...groupSelection.value].filter((id) => !targetIds.has(id)),
+    );
+    if (groupAnchor.value && targetIds.has(groupAnchor.value)) groupAnchor.value = null;
   }
-  if (batchGroupParent.value !== '__root__' && ids.has(batchGroupParent.value)) {
+  if (batchGroupParent.value !== '__root__' && targetIds.has(batchGroupParent.value)) {
     batchGroupParent.value = '__root__';
   }
 
   // 正在查看的分组不存在了，回到全部（属于显式视图变化的重新加载）
-  if (ids.has(selected.value)) selected.value = 'all';
+  if (targetIds.has(selected.value)) selected.value = 'all';
 }
 
-/** 分组拖拽 / 批量移动后的本地顺序（与服务端一致：按传入顺序 0..n-1） */
+/**
+ * 分组拖拽 / 批量移动后的本地顺序，与服务端一致：
+ * - ids 是目标父级下完整顺序时按传入顺序写 0..n-1；
+ * - 部分移动时保留目标父级已有分组顺序，把 ids 追加到末尾。
+ */
 function applyGroupOrder(ids: string[], parentId: string | null): void {
-  const order = new Map(ids.map((id, index) => [id, index]));
+  const unique = [...new Set(ids)];
+  const passed = new Set(unique);
+  const remaining = groups.value
+    .filter((group) => group.parentId === parentId && !passed.has(group.id))
+    .sort(
+      (a, b) =>
+        a.sortOrder - b.sortOrder || a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+    );
+  const base = remaining.reduce((max, group) => Math.max(max, group.sortOrder), 0);
+  const order = new Map<string, number>();
+  unique.forEach((id, index) => {
+    order.set(id, remaining.length === 0 ? index : base + (index + 1) * 1024);
+  });
   groups.value = groups.value.map((group) =>
     order.has(group.id)
       ? { ...group, parentId, sortOrder: order.get(group.id) ?? group.sortOrder }
@@ -653,9 +715,12 @@ async function loadList(options: { reset?: boolean; silent?: boolean } = {}): Pr
   } catch (error) {
     if (seq !== listSeq) return;
     message.error((error as Error).message);
-    items.value = [];
-    total.value = 0;
-    nextCursor.value = null;
+    // 静默刷新失败时保留现有列表，避免网络抖动把正在浏览的内容清空
+    if (!silent) {
+      items.value = [];
+      total.value = 0;
+      nextCursor.value = null;
+    }
   } finally {
     if (!silent) {
       listLoadingCount = Math.max(0, listLoadingCount - 1);
@@ -718,6 +783,7 @@ async function load(options: { silent?: boolean; resetList?: boolean } = {}): Pr
     message.error((error as Error).message);
     items.value = [];
     total.value = 0;
+    nextCursor.value = null;
   } finally {
     if (!silent) loading.value = false;
   }
@@ -754,15 +820,66 @@ function submitSearch(): void {
 
 const realtime = useRealtimeStore();
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-/** 本地增删改后短暂忽略自己触发的实时刷新，避免整表重拉 */
-let suppressRealtimeUntil = 0;
+/** 本地写入产生的事件按 id / kind 短暂抑制，只忽略自己刚做的操作，不吞掉其他端事件 */
+const selfWriteExpiries = new Map<string, number>();
+const SELF_WRITE_TTL = 3000;
 
-function markSelfWrite(): void {
-  suppressRealtimeUntil = Date.now() + 1500;
-  if (refreshTimer) {
-    clearTimeout(refreshTimer);
-    refreshTimer = null;
+interface BookmarkRealtimeEvent {
+  kind?: string;
+  id?: string;
+  icon?: string;
+  bookmark?: Bookmark;
+  ids?: string[];
+  group?: { id?: string };
+}
+
+function markSelfWrite(keys?: string | Iterable<string>): void {
+  if (!keys) return;
+  const expiresAt = Date.now() + SELF_WRITE_TTL;
+  const list = typeof keys === 'string' ? [keys] : keys;
+  for (const key of list) {
+    if (key) selfWriteExpiries.set(key, expiresAt);
   }
+}
+
+function realtimeEventKeys(data: BookmarkRealtimeEvent): string[] {
+  if (data.bookmark?.id) return [data.bookmark.id];
+  if (Array.isArray(data.ids) && data.ids.length > 0) {
+    return data.ids.filter((id): id is string => typeof id === 'string');
+  }
+  if (typeof data.id === 'string') return [data.id];
+  if (typeof data.group?.id === 'string') return [data.group.id];
+  if (data.kind) return [`kind:${data.kind}`];
+  return [];
+}
+
+function isSelfWriteEvent(data: BookmarkRealtimeEvent): boolean {
+  const keys = realtimeEventKeys(data);
+  if (keys.length === 0) return false;
+  const now = Date.now();
+  let matched = true;
+  for (const key of keys) {
+    const expiresAt = selfWriteExpiries.get(key) ?? 0;
+    if (expiresAt <= now) {
+      selfWriteExpiries.delete(key);
+      matched = false;
+    }
+  }
+  return matched;
+}
+
+function applyRealtimeIcon(id: string, icon: string): boolean {
+  const index = items.value.findIndex((item) => item.id === id);
+  if (index < 0) return false;
+  const current = items.value[index]!;
+  if (current.icon === icon) return true;
+  items.value = items.value.map((item, itemIndex) =>
+    itemIndex === index ? { ...item, icon } : item,
+  );
+  if (!isTrash.value && (current.icon === '') !== (icon === '')) {
+    adjustCounts({ missingIcons: current.icon === '' ? -1 : 1 });
+  }
+  return true;
 }
 
 function scheduleRealtimeRefresh(): void {
@@ -777,7 +894,23 @@ watch(
   () => realtime.lastEvent,
   (event) => {
     if (!event || event.topic !== 'bookmarks') return;
-    if (Date.now() < suppressRealtimeUntil) return;
+    const data = (event.data ?? {}) as BookmarkRealtimeEvent;
+    if (
+      data.kind === 'bookmark-icon' &&
+      typeof data.id === 'string' &&
+      typeof data.icon === 'string' &&
+      applyRealtimeIcon(data.id, data.icon)
+    ) {
+      return;
+    }
+    if (data.kind === 'bookmark-updated' && data.bookmark) {
+      const updated = data.bookmark;
+      const index = items.value.findIndex((item) => item.id === updated.id);
+      if (index >= 0) {
+        applyRealtimeIcon(updated.id, updated.icon);
+      }
+    }
+    if (isSelfWriteEvent(data)) return;
     scheduleRealtimeRefresh();
   },
 );
@@ -876,7 +1009,9 @@ function toggleGroup(id: string, open: boolean): void {
 function addBookmark(): void {
   editing.value = null;
   defaultGroupId.value =
-    selected.value !== 'all' && selected.value !== 'ungrouped' ? selected.value : null;
+    selected.value !== 'all' && selected.value !== 'ungrouped' && selected.value !== 'trash'
+      ? selected.value
+      : null;
   bookmarkDialog.value = true;
 }
 
@@ -893,7 +1028,6 @@ function openBookmark(bookmark: Bookmark): void {
 
 /** 新建书签后对话框只发 saved、不带数据：取全库最新一条合并进当前视图 */
 async function mergeCreatedBookmark(): Promise<void> {
-  markSelfWrite();
   try {
     // 只请求 1 条（updated_at 倒序的最新记录），不替换已加载的分页和分组树
     const result = await bookmarksApi.list({ scope: 'all', page: 1, pageSize: 1 });
@@ -911,6 +1045,7 @@ async function mergeCreatedBookmark(): Promise<void> {
 
     items.value = key === 'all' ? [fresh, ...items.value] : [...items.value, fresh];
     total.value += 1;
+    markSelfWrite([fresh.id]);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -923,7 +1058,7 @@ async function onBookmarkSaved(): Promise<void> {
     await mergeCreatedBookmark();
     return;
   }
-  markSelfWrite();
+  markSelfWrite([edited.id]);
 
   try {
     const updated = await bookmarksApi.get(edited.id);
@@ -940,21 +1075,31 @@ async function onBookmarkSaved(): Promise<void> {
       removeLocalItems([updated.id]);
       return;
     }
-    items.value[index] = updated;
+    if (query.value.trim() || currentGroupKey.value === 'all') {
+      // 全部 / 搜索结果按 updated_at 倒序，编辑后应移到最前面
+      items.value = [updated, ...items.value.filter((item) => item.id !== updated.id)];
+      return;
+    }
+    items.value = items.value.map((item, itemIndex) => (itemIndex === index ? updated : item));
   } catch (error) {
     message.error((error as Error).message);
   }
 }
 
 async function fetchIcon(bookmark: Bookmark): Promise<void> {
-  markSelfWrite();
   try {
     const updated = await bookmarksApi.fetchIcon(bookmark.id);
     const index = items.value.findIndex((item) => item.id === bookmark.id);
-    if (index >= 0) items.value[index] = updated;
-    // 分组树只展示分组本身，没有书签图标；只同步缺少图标计数
-    if (bookmark.icon === '' && updated.icon !== '') adjustCounts({ missingIcons: -1 });
-    else if (bookmark.icon !== '' && updated.icon === '') adjustCounts({ missingIcons: 1 });
+    if (index >= 0) {
+      const current = items.value[index]!;
+      // 实时事件可能已经先更新过图标，这里按当前本地状态比较避免重复调整计数
+      if (!isTrash.value && (current.icon === '') !== (updated.icon === '')) {
+        adjustCounts({ missingIcons: current.icon === '' ? -1 : 1 });
+      }
+      items.value = items.value.map((item, itemIndex) =>
+        itemIndex === index ? updated : item,
+      );
+    }
     message.success('图标已更新');
   } catch (error) {
     message.error((error as Error).message);
@@ -969,7 +1114,7 @@ function deleteBookmark(bookmark: Bookmark): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        markSelfWrite();
+        markSelfWrite([bookmark.id]);
         await bookmarksApi.remove(bookmark.id);
         const removed = removeLocalItems([bookmark.id]);
         applyTrashedCounts(removed);
@@ -991,7 +1136,7 @@ function cardMenuOptions(bookmark: Bookmark): DropdownOption[] {
   }
 
   const options: DropdownOption[] = [];
-  if (!bookmark.icon) options.push({ key: 'icon', label: '重新获取图标' });
+  options.push({ key: 'icon', label: bookmark.icon ? '重新获取图标' : '获取图标' });
   options.push({ key: 'edit', label: '编辑' });
   options.push(dividerOption('card-divider'), dangerOption('移入回收站', 'trash'));
   return options;
@@ -1115,7 +1260,7 @@ async function batchMove(): Promise<void> {
   const groupId = batchGroupId.value === '__root__' ? null : batchGroupId.value;
 
   batchBusy.value = 'move';
-  markSelfWrite();
+  markSelfWrite(ids);
   try {
     await bookmarksApi.move(ids, groupId);
     clearSelection();
@@ -1138,7 +1283,7 @@ function batchTrash(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        markSelfWrite();
+        markSelfWrite(ids);
         await bookmarksApi.trash(ids);
         clearSelection();
         const removed = removeLocalItems(ids);
@@ -1155,7 +1300,7 @@ async function restoreBookmarks(ids: string[]): Promise<void> {
   if (ids.length === 0 || batchBusy.value) return;
 
   batchBusy.value = 'restore';
-  markSelfWrite();
+  markSelfWrite(ids);
   try {
     await bookmarksApi.restore(ids);
     clearSelection();
@@ -1180,7 +1325,7 @@ function restoreOne(bookmark: Bookmark): void {
 
 async function purgeBookmarks(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
-  markSelfWrite();
+  markSelfWrite(ids);
   try {
     await bookmarksApi.purge(ids);
     clearSelection();
@@ -1227,7 +1372,6 @@ function confirmEmptyTrash(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        markSelfWrite();
         const result = await bookmarksApi.emptyTrash();
         clearSelection();
         items.value = [];
@@ -1260,7 +1404,6 @@ async function submitGroup(): Promise<void> {
   }
 
   groupSaving.value = true;
-  markSelfWrite();
   try {
     const group = await bookmarksApi.createGroup(name, groupParentId.value);
     groupName.value = '';
@@ -1276,7 +1419,7 @@ async function submitGroup(): Promise<void> {
 }
 
 async function renameGroup(id: string, name: string): Promise<void> {
-  markSelfWrite();
+  markSelfWrite([id]);
   try {
     const updated = await bookmarksApi.updateGroup(id, { name });
     groups.value = groups.value.map((group) => (group.id === id ? updated : group));
@@ -1296,9 +1439,10 @@ function deleteGroup(id: string): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        markSelfWrite();
+        const ids = collectGroupIds([id]);
+        markSelfWrite(ids);
         await bookmarksApi.removeGroup(id);
-        removeLocalGroups(collectGroupIds([id]));
+        removeLocalGroups(ids);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -1314,7 +1458,7 @@ async function batchMoveGroups(): Promise<void> {
   const parentId = batchGroupParent.value === '__root__' ? null : batchGroupParent.value;
 
   batchBusy.value = 'moveGroups';
-  markSelfWrite();
+  markSelfWrite(ids);
   try {
     await bookmarksApi.reorderGroups(ids, parentId);
     message.success(`已移动 ${ids.length} 个分组`);
@@ -1339,10 +1483,11 @@ function confirmBatchDeleteGroups(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        markSelfWrite();
+        const removedIds = collectGroupIds(ids);
+        markSelfWrite(removedIds);
         const result = await bookmarksApi.removeGroups(ids);
         message.success(`已删除 ${result.removed} 个分组`);
-        removeLocalGroups(collectGroupIds(ids));
+        removeLocalGroups(removedIds);
         clearGroupSelection();
       } catch (error) {
         message.error((error as Error).message);
@@ -1384,7 +1529,7 @@ function endDrag(): void {
 function onCardDragOver(bookmark: Bookmark, event: DragEvent): void {
   if (dragging.value?.type !== 'bookmark' || isTrash.value) return;
   if (dragging.value.id === bookmark.id) return;
-  if (!canReorder.value && !isMultiDrag.value) return;
+  if (isMultiDrag.value ? !canDropMultiOnCard.value : !canReorder.value) return;
   event.preventDefault();
   event.stopPropagation();
   cardDropId.value = bookmark.id;
@@ -1397,6 +1542,7 @@ function onCardDragLeave(bookmark: Bookmark): void {
 async function onCardDrop(bookmark: Bookmark): Promise<void> {
   const drag = dragging.value;
   const group = currentGroupKey.value;
+  const multiAllowed = canDropMultiOnCard.value;
   cardDropId.value = null;
   dragging.value = null;
   if (drag?.type !== 'bookmark' || isTrash.value) return;
@@ -1404,13 +1550,15 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
 
   const ids = drag.ids ?? [drag.id];
 
-  markSelfWrite();
   try {
     if (ids.length > 1) {
+      // 多选拖到卡片只在具体分组里移动，全部 / 搜索 / 未分类视图不启用
+      if (!multiAllowed) return;
       const targetGroup = bookmark.groupId ?? null;
       const sameGroup = targetGroup === (group === 'all' || group === 'trash' ? undefined : group);
       if (sameGroup) return;
 
+      markSelfWrite(ids);
       await bookmarksApi.move(ids, targetGroup);
       clearSelection();
       applyMoveLocally(ids, targetGroup);
@@ -1420,6 +1568,7 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
 
     if (!canReorder.value || group === 'all' || group === 'trash') return;
 
+    markSelfWrite([drag.id]);
     await bookmarksApi.position(drag.id, {
       groupId: group === null ? null : group,
       beforeId: bookmark.id,
@@ -1432,8 +1581,11 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
 
 function onGridDragOver(event: DragEvent): void {
   if (dragging.value?.type !== 'bookmark' || isTrash.value) return;
-  if (!canReorder.value && !isMultiDrag.value) return;
-  if (isMultiDrag.value && currentGroupKey.value === 'all') return;
+  if (isMultiDrag.value) {
+    if (!canDropMultiOnCard.value) return;
+  } else if (!canReorder.value) {
+    return;
+  }
   event.preventDefault();
 }
 
@@ -1445,10 +1597,10 @@ async function onGridDrop(): Promise<void> {
 
   const ids = drag.ids ?? [drag.id];
 
-  markSelfWrite();
   try {
     if (ids.length > 1) {
-      if (group === 'all' || group === 'trash') return;
+      if (query.value.trim() || group === 'all' || group === 'trash') return;
+      markSelfWrite(ids);
       await bookmarksApi.move(ids, group === null ? null : group);
       clearSelection();
       applyMoveLocally(ids, group === null ? null : group);
@@ -1458,10 +1610,13 @@ async function onGridDrop(): Promise<void> {
 
     if (!canReorder.value || group === 'all' || group === 'trash') return;
 
+    markSelfWrite([drag.id]);
     const last = items.value.filter((item) => item.id !== drag.id).at(-1);
+    // 还有未加载分页时最后一张卡片不是真正末尾，发送无锚点让服务端追加到分组末尾
+    const afterId = nextCursor.value ? null : (last?.id ?? null);
     await bookmarksApi.position(drag.id, {
       groupId: group === null ? null : group,
-      afterId: last?.id ?? null,
+      afterId,
     });
     reorderLocally(drag.id, null, 'end');
   } catch (error) {
@@ -1475,11 +1630,11 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
   cardDropId.value = null;
   if (!drag) return;
 
-  markSelfWrite();
   try {
     if (drag.type === 'bookmark') {
       const ids = drag.ids ?? [drag.id];
       if (ids.length > 1) {
+        markSelfWrite(ids);
         await bookmarksApi.move(ids, targetId);
         clearSelection();
         applyMoveLocally(ids, targetId);
@@ -1487,6 +1642,7 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
         return;
       }
 
+      markSelfWrite([drag.id]);
       await bookmarksApi.position(drag.id, { groupId: targetId });
       applySingleMoveLocally(drag.id, targetId);
       return;
@@ -1513,6 +1669,7 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
       ids.splice(position === 'before' ? index : index + 1, 0, drag.id);
     }
 
+    markSelfWrite(ids);
     await bookmarksApi.reorderGroups(ids, parentId);
     applyGroupOrder(ids, parentId);
   } catch (error) {
@@ -1535,6 +1692,7 @@ async function onImportChange(event: Event): Promise<void> {
   importing.value = true;
   try {
     const text = await file.text();
+    markSelfWrite('kind:bookmarks-imported');
     const result = await bookmarksApi.importHtml(text);
     // 导入接口只返回数量、不回传条目，无法本地补数据，这里保留一次刷新（静默刷新也会保留树/列表滚动位置）
     await load();

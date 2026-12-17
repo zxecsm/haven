@@ -175,15 +175,28 @@ export const bookmarkGroupRepo = {
     ).changes;
   },
 
-  /** 按传入顺序写入父分组与排序，用于拖拽分组 */
-  reorder(ids: string[], parentId: string | null, now: number): number {
-    const run = stmt<[string | null, number, number, string]>(
-      'UPDATE bmk_group SET parent_id = ?, sort_order = ?, updated_at = ? WHERE id = ?',
+  /**
+   * 拖动分组：ids 为目标父级下的完整顺序时按传入顺序重排（0..n-1）；
+   * 批量只移动部分分组时保留目标父级已有分组顺序，把传入分组追加到末尾。
+   * 只更新传入 ids 的 parent_id / sort_order，不改动同父级的其他分组。
+   */
+  reorder(userId: string, ids: string[], parentId: string | null, now: number): number {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return 0;
+
+    const passed = new Set(unique);
+    const remaining = this.listByUser(userId).filter(
+      (group) => group.parent_id === parentId && !passed.has(group.id),
+    );
+    const base = remaining.reduce((max, group) => Math.max(max, group.sort_order), 0);
+    const run = stmt<[string | null, number, number, string, string]>(
+      'UPDATE bmk_group SET parent_id = ?, sort_order = ?, updated_at = ? WHERE id = ? AND user_id = ?',
     );
 
     let count = 0;
-    ids.forEach((id, index) => {
-      count += run.run(parentId, index, now, id).changes;
+    unique.forEach((id, index) => {
+      const sortOrder = remaining.length === 0 ? index : base + (index + 1) * 1024;
+      count += run.run(parentId, sortOrder, now, id, userId).changes;
     });
     return count;
   },
@@ -507,7 +520,9 @@ export const bookmarkRepo = {
   existsIconForUser(userId: string, icon: string): boolean {
     return Boolean(
       stmt<[string, string], { ok: number }>(
-        'SELECT 1 AS ok FROM bookmark WHERE user_id = ? AND icon = ? LIMIT 1',
+        `SELECT 1 AS ok FROM bookmark
+         WHERE user_id = ? AND icon = ? AND deleted_at IS NULL
+         LIMIT 1`,
       ).get(userId, icon),
     );
   },

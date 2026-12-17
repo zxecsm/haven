@@ -176,6 +176,7 @@ export const instantService = {
           throw AppError.badRequest('图标必须是图片');
         }
         if (blob.size > 512 * 1024) throw AppError.badRequest('图标不能超过 512KB');
+        await libraryService.claimBookmarkIconPreview(userId, blob.hash);
         return { matched: true as const, result: { file: blob.hash } };
       }
 

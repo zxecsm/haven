@@ -1,4 +1,4 @@
-import { del, get, patch as httpPatch, post } from './http';
+import { del, get, patch as httpPatch, post, rawClient } from './http';
 import type {
   Bookmark,
   BookmarkGroup,
@@ -122,37 +122,16 @@ export const bookmarksApi = {
     return post<{ purged: number }>('/bookmarks/trash/purge', { ids });
   },
 
-  async emptyTrash(): Promise<{ purged: number }> {
-    const response = await fetch('/api/bookmarks/trash', {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    if (!response.ok) throw new Error('清空回收站失败');
-    return response.json();
+  emptyTrash(): Promise<{ purged: number }> {
+    return del<{ purged: number }>('/bookmarks/trash');
   },
 
-  async importHtml(html: string): Promise<{ groups: number; bookmarks: number; skipped: number }> {
-    const response = await fetch('/api/bookmarks/import', {
+  importHtml(html: string): Promise<{ groups: number; bookmarks: number; skipped: number }> {
+    return rawClient<{ groups: number; bookmarks: number; skipped: number }>('/bookmarks/import', {
       method: 'POST',
-      credentials: 'include',
       headers: { 'content-type': 'text/html' },
       body: html,
     });
-    if (!response.ok) {
-      let message = '导入失败，请检查书签文件';
-      try {
-        const problem = (await response.json()) as { detail?: string; title?: string };
-        message = problem.detail || problem.title || message;
-      } catch {
-        // 保留默认提示
-      }
-      throw new Error(message);
-    }
-    return response.json() as Promise<{
-      groups: number;
-      bookmarks: number;
-      skipped: number;
-    }>;
   },
 
   move(ids: string[], groupId: string | null): Promise<{ moved: number }> {
@@ -192,10 +171,11 @@ export const bookmarksApi = {
     return post<{ file: string }>('/bookmarks/icon', { data, mime });
   },
 
-  async exportHtml(): Promise<Blob> {
-    const response = await fetch('/api/bookmarks/export', { credentials: 'include' });
-    if (!response.ok) throw new Error('导出失败，请稍后重试');
-    return response.blob();
+  exportHtml(): Promise<Blob> {
+    return rawClient<Blob, 'blob'>('/bookmarks/export', {
+      method: 'GET',
+      responseType: 'blob',
+    });
   },
 
   reorderGroups(ids: string[], parentId: string | null): Promise<{ moved: number }> {
