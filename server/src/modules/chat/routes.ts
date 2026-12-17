@@ -165,9 +165,9 @@ const GroupCreateInput = z.object({
   avatar: z.string().max(100).optional(),
 });
 
-chatRoutes.post('/groups', (req, res) => {
+chatRoutes.post('/groups', async (req, res) => {
   const input = GroupCreateInput.parse(req.body ?? {});
-  res.status(201).json(groupService.create(req.user!.id, input));
+  res.status(201).json(await groupService.create(req.user!.id, input));
 });
 
 chatRoutes.get('/groups/users', (req, res) => {
@@ -180,7 +180,7 @@ chatRoutes.get('/groups/:id', (req, res) => {
   res.json(groupService.detail(req.user!.id, id));
 });
 
-chatRoutes.patch('/groups/:id', (req, res) => {
+chatRoutes.patch('/groups/:id', async (req, res) => {
   const id = idString.parse(req.params.id);
   const input = z
     .object({
@@ -190,7 +190,7 @@ chatRoutes.patch('/groups/:id', (req, res) => {
     })
     .refine((value) => Object.keys(value).length > 0, '至少提供一个字段')
     .parse(req.body ?? {});
-  res.json(groupService.update(req.user!.id, id, input));
+  res.json(await groupService.update(req.user!.id, id, input));
 });
 
 chatRoutes.get('/groups/:id/members', (req, res) => {

@@ -163,7 +163,8 @@ CREATE TABLE chat_conversation (
   updated_at    INTEGER NOT NULL
 ) STRICT;
 
--- 成员关系：joined_at / left_at 记录进出群时间，新成员可以看到入群前的历史
+-- 成员关系：joined_at / left_at 记录进出群时间；joined_rowid 是入群时的最大消息 rowid，
+-- 新成员只能看到 rowid 大于该值的消息（入群前的历史消息与附件不可见）
 CREATE TABLE chat_member (
   conversation_id TEXT    NOT NULL REFERENCES chat_conversation (id) ON DELETE CASCADE,
   user_id         TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
@@ -172,6 +173,7 @@ CREATE TABLE chat_member (
   muted           INTEGER NOT NULL DEFAULT 0,
   nickname        TEXT    NOT NULL DEFAULT '',  -- 群昵称，为空表示使用用户昵称 / 用户名
   joined_at       INTEGER NOT NULL,
+  joined_rowid    INTEGER NOT NULL DEFAULT 0,
   left_at         INTEGER,
   last_read_at    INTEGER,
   last_read_id    TEXT,
@@ -242,6 +244,15 @@ CREATE TABLE ssh_host (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 ) STRICT;
+
+CREATE TABLE ssh_known_host (
+  user_id     TEXT    NOT NULL,
+  host        TEXT    NOT NULL,
+  port        INTEGER NOT NULL,
+  fingerprint TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, host, port)
+);
 
 CREATE TABLE file_favorite (
   id         TEXT    PRIMARY KEY,
@@ -877,20 +888,6 @@ WHEN OLD.is_superadmin = 1 AND NEW.status != 'active'
 BEGIN
   SELECT RAISE(ABORT, 'superadmin cannot be disabled');
 END;
-`,
-  },
-  {
-    version: 2,
-    name: 'ssh_known_host',
-    sql: `
-CREATE TABLE ssh_known_host (
-  user_id     TEXT    NOT NULL,
-  host        TEXT    NOT NULL,
-  port        INTEGER NOT NULL,
-  fingerprint TEXT    NOT NULL,
-  created_at  INTEGER NOT NULL,
-  PRIMARY KEY (user_id, host, port)
-);
 `,
   },
 ];

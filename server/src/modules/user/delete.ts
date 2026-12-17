@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 
 import { appPath, memberFilesRoot } from '../../config/paths.js';
 import { db, transaction } from '../../db/client.js';
+import { libraryRefRepo } from '../../db/repos/library.repo.js';
 import { sessionRepo } from '../../db/repos/session.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { closeAllUserConnections } from '../../realtime/closeUser.js';
@@ -95,7 +96,7 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
   for (const key of attachmentKeys) {
     if (!libraryService.isBlobHash(key)) continue;
     if (referenceQuery.get(key, key)) continue;
-    await libraryService.removeRef('chat', key).catch(() => undefined);
+    libraryRefRepo.removeByBlob('chat', key);
     await libraryService.gcBlob(key).catch(() => undefined);
   }
 

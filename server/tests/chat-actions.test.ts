@@ -266,9 +266,15 @@ describe('撤回与清空', () => {
     const { appPath } = await import('../src/config/paths.js');
     const { libraryBlobRepo } = await import('../src/db/repos/library.repo.js');
     const { chatRepo } = await import('../src/db/repos/chat.repo.js');
+    const { chatUploadOwnerId } = await import('../src/modules/chat/service.js');
 
     const stored = await libraryService.storeBuffer(Buffer.from('chat-image'), 'image/png');
-    await libraryService.setRef('chat', stored.hash, aliceId, stored.hash);
+    await libraryService.setRef(
+      'chat',
+      chatUploadOwnerId(aliceId, stored.hash),
+      aliceId,
+      stored.hash,
+    );
     await aliceAgent
       .post(`/api/chat/conversations/${aliceConvId}/messages`)
       .send({ type: 'image', key: stored.hash, name: 'pic.png' })

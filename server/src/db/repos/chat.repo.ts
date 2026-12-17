@@ -24,12 +24,15 @@ export interface ChatMemberRow {
   muted: number;
   nickname: string;
   joined_at: number;
+  joined_rowid: number;
   left_at: number | null;
   last_read_at: number | null;
   last_read_id: string | null;
 }
 
 export interface ChatMessageRow {
+  /** SQLite 隐式 rowid，用于按入群时间点过滤历史消息 */
+  rowid: number;
   id: string;
   conversation_id: string;
   from_id: string | null;
@@ -336,13 +339,14 @@ export const chatRepo = {
     now: number;
   }): void {
     stmt<[string, string, string, number]>(
-      `INSERT INTO chat_member (conversation_id, user_id, role, muted, joined_at)
-       VALUES (?, ?, ?, 0, ?)
+      `INSERT INTO chat_member (conversation_id, user_id, role, muted, joined_at, joined_rowid)
+       VALUES (?, ?, ?, 0, ?, (SELECT COALESCE(MAX(rowid), 0) FROM chat_message))
        ON CONFLICT (conversation_id, user_id) DO UPDATE SET
          role = excluded.role,
          muted = 0,
          nickname = '',
          joined_at = excluded.joined_at,
+         joined_rowid = excluded.joined_rowid,
          left_at = NULL`,
     ).run(input.conversationId, input.userId, input.role, input.now);
   },
@@ -438,7 +442,9 @@ export const chatRepo = {
 
   findMessage(id: string): ChatMessageRow | null {
     return (
-      stmt<[string], ChatMessageRow>('SELECT * FROM chat_message WHERE id = ?').get(id) ?? null
+      stmt<[string], ChatMessageRow>('SELECT rowid AS rowid, * FROM chat_message WHERE id = ?').get(
+        id,
+      ) ?? null
     );
   },
 
@@ -478,7 +484,7 @@ export const chatRepo = {
     if (unique.length === 0) return [];
     const placeholders = unique.map(() => '?').join(', ');
     return stmt<string[], ChatMessageRow>(
-      `SELECT * FROM chat_message WHERE id IN (${placeholders})`,
+      `SELECT rowid AS rowid, * FROM chat_message WHERE id IN (${placeholders})`,
     ).all(...unique);
   },
 
@@ -513,12 +519,13 @@ export const chatRepo = {
    */
   listFullyClearedMessages(conversationId: string, limit: number): ChatMessageRow[] {
     return stmt<[string, number], ChatMessageRow>(
-      `SELECT m.* FROM chat_message m
+      `SELECT m.rowid AS rowid, m.* FROM chat_message m
        WHERE m.conversation_id = ?
          AND NOT EXISTS (
            SELECT 1 FROM chat_member cm
            WHERE cm.conversation_id = m.conversation_id
              AND cm.left_at IS NULL
+             AND m.rowid > cm.joined_rowid
              AND NOT EXISTS (
                SELECT 1 FROM chat_thread t
                WHERE t.user_id = cm.user_id
@@ -555,9 +562,22 @@ export const chatRepo = {
   latestMessage(conversationId: string): ChatMessageRow | null {
     return (
       stmt<[string], ChatMessageRow>(
-        `SELECT * FROM chat_message WHERE conversation_id = ?
+        `SELECT rowid AS rowid, * FROM chat_message WHERE conversation_id = ?
          ORDER BY created_at DESC, id DESC LIMIT 1`,
       ).get(conversationId) ?? null
+    );
+  },
+
+  /** 某成员在当前会话里可见的最新一条消息（跳过入群前的历史消息） */
+  latestVisibleMessage(userId: string, conversationId: string): ChatMessageRow | null {
+    return (
+      stmt<[string, string], ChatMessageRow>(
+        `SELECT m.rowid AS rowid, m.* FROM chat_message m
+         JOIN chat_member cm ON cm.conversation_id = m.conversation_id
+           AND cm.user_id = ? AND cm.left_at IS NULL
+         WHERE m.conversation_id = ? AND m.rowid > cm.joined_rowid
+         ORDER BY m.created_at DESC, m.id DESC LIMIT 1`,
+      ).get(userId, conversationId) ?? null
     );
   },
 
@@ -569,60 +589,37 @@ export const chatRepo = {
     conversationId: string,
     watermark: ChatWatermark,
     query: ChatMessageQuery,
+    minRowid = 0,
   ): ChatMessageRow[] {
     const keyword = query.q?.trim() ?? '';
     const pattern = `%${escapeLike(keyword)}%`;
     const clearedAt = watermark.at ?? null;
     const clearedId = watermark.id ?? '';
 
-    return stmt<
-      [
-        string,
-        number | null,
-        number | null,
-        number | null,
-        string,
-        number | null,
-        number | null,
-        number | null,
-        string,
-        number | null,
-        number | null,
-        number | null,
-        number | null,
-        string,
-        string,
-        number,
-      ],
-      ChatMessageRow
-    >(
-      `SELECT * FROM chat_message
-       WHERE conversation_id = ?
-         AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
-         AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
-         AND (? IS NULL OR created_at >= ?)
-         AND (? IS NULL OR created_at <= ?)
-         AND (? = '' OR (type = 'text' AND content LIKE ? ESCAPE '\\'))
+    return stmt<Record<string, unknown>, ChatMessageRow>(
+      `SELECT rowid AS rowid, * FROM chat_message
+       WHERE conversation_id = @conversationId
+         AND rowid > @minRowid
+         AND (@clearedAt IS NULL OR created_at > @clearedAt OR (created_at = @clearedAt AND id > @clearedId))
+         AND (@before IS NULL OR created_at < @before OR (created_at = @before AND id < @beforeId))
+         AND (@from IS NULL OR created_at >= @from)
+         AND (@to IS NULL OR created_at <= @to)
+         AND (@keyword = '' OR (type = 'text' AND content LIKE @pattern ESCAPE '\\'))
        ORDER BY created_at DESC, id DESC
-       LIMIT ?`,
-    ).all(
+       LIMIT @limit`,
+    ).all({
       conversationId,
-      clearedAt,
-      clearedAt,
+      minRowid,
       clearedAt,
       clearedId,
-      query.before ?? null,
-      query.before ?? null,
-      query.before ?? null,
-      query.beforeId ?? '',
-      query.from ?? null,
-      query.from ?? null,
-      query.to ?? null,
-      query.to ?? null,
+      before: query.before ?? null,
+      beforeId: query.beforeId ?? '',
+      from: query.from ?? null,
+      to: query.to ?? null,
       keyword,
       pattern,
-      query.limit,
-    );
+      limit: query.limit,
+    });
   },
 
   /** 向下翻页：取 after 之后最早的一批，按时间正序返回 */
@@ -632,42 +629,27 @@ export const chatRepo = {
     after: number,
     afterId: string,
     limit: number,
+    minRowid = 0,
   ): ChatMessageRow[] {
     const clearedAt = watermark.at ?? null;
     const clearedId = watermark.id ?? '';
-    return stmt<
-      [
-        string,
-        number | null,
-        number | null,
-        number | null,
-        string,
-        number,
-        string,
-        number,
-        string,
-        number,
-      ],
-      ChatMessageRow
-    >(
-      `SELECT * FROM chat_message
-       WHERE conversation_id = ?
-         AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
-         AND (created_at > ? OR (? <> '' AND created_at = ? AND id > ?))
+    return stmt<Record<string, unknown>, ChatMessageRow>(
+      `SELECT rowid AS rowid, * FROM chat_message
+       WHERE conversation_id = @conversationId
+         AND rowid > @minRowid
+         AND (@clearedAt IS NULL OR created_at > @clearedAt OR (created_at = @clearedAt AND id > @clearedId))
+         AND (created_at > @after OR (@afterId <> '' AND created_at = @after AND id > @afterId))
        ORDER BY created_at ASC, id ASC
-       LIMIT ?`,
-    ).all(
+       LIMIT @limit`,
+    ).all({
       conversationId,
-      clearedAt,
-      clearedAt,
+      minRowid,
       clearedAt,
       clearedId,
       after,
       afterId,
-      after,
-      afterId,
       limit,
-    );
+    });
   },
 
   /** 还有没有其它聊天消息引用这个附件 */
@@ -697,7 +679,7 @@ export const chatRepo = {
       .map((row) => row.content);
   },
 
-  /** 当前用户是否仍是这条附件所属会话的有效成员 */
+  /** 当前用户是否仍是这条附件所属会话的有效成员，且附件在入群后可见 */
   userCanAccessContent(userId: string, content: string): boolean {
     return Boolean(
       stmt<[string, string], { ok: number }>(
@@ -705,6 +687,7 @@ export const chatRepo = {
          JOIN chat_member cm ON cm.conversation_id = m.conversation_id
          WHERE m.content = ? AND m.type NOT IN ('text', 'system')
            AND cm.user_id = ? AND cm.left_at IS NULL
+           AND m.rowid > cm.joined_rowid
          LIMIT 1`,
       ).get(content, userId),
     );
@@ -773,7 +756,7 @@ export const chatRepo = {
 
   markThreadRead(userId: string, conversationId: string, now: number): void {
     const thread = this.findThread(userId, conversationId);
-    const latest = this.latestMessage(conversationId);
+    const latest = this.latestVisibleMessage(userId, conversationId);
     const clearedAt = thread?.cleared_at ?? null;
     const clearedId = thread?.cleared_id ?? '';
     const visible =
@@ -839,45 +822,25 @@ export const chatRepo = {
     const thread = this.findThread(userId, conversationId);
     if (!thread) return;
 
+    const member = this.findMember(conversationId, userId);
+    const minRowid = member?.joined_rowid ?? 0;
     const clearedAt = thread.cleared_at ?? null;
     const clearedId = thread.cleared_id ?? '';
     const readAt = thread.last_read_at ?? null;
     const readId = thread.last_read_id ?? '';
 
-    stmt<
-      [
-        string,
-        number | null,
-        number | null,
-        number | null,
-        string,
-        string,
-        number | null,
-        number | null,
-        number | null,
-        string,
-        string,
-        string,
-        number | null,
-        number | null,
-        number | null,
-        string,
-        number,
-        string,
-        string,
-      ]
-    >(
+    stmt<Record<string, unknown>, unknown>(
       `UPDATE chat_thread SET
          last_message_id = (
            SELECT id FROM chat_message
-           WHERE conversation_id = ?
-             AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
+           WHERE conversation_id = @conversationId AND rowid > @minRowid
+             AND (@clearedAt IS NULL OR created_at > @clearedAt OR (created_at = @clearedAt AND id > @clearedId))
            ORDER BY created_at DESC, id DESC LIMIT 1
          ),
          last_message_at = COALESCE((
            SELECT created_at FROM chat_message
-           WHERE conversation_id = ?
-             AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
+           WHERE conversation_id = @conversationId AND rowid > @minRowid
+             AND (@clearedAt IS NULL OR created_at > @clearedAt OR (created_at = @clearedAt AND id > @clearedId))
            ORDER BY created_at DESC, id DESC LIMIT 1
          ), 0),
          last_message_kind = '',
@@ -885,34 +848,23 @@ export const chatRepo = {
          last_message_from = '',
          unread = (
            SELECT COUNT(*) FROM chat_message
-           WHERE conversation_id = ?
+           WHERE conversation_id = @conversationId AND rowid > @minRowid
              AND type <> 'system'
-             AND from_id IS NOT NULL AND from_id <> ?
-             AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
+             AND from_id IS NOT NULL AND from_id <> @userId
+             AND (@readAt IS NULL OR created_at > @readAt OR (created_at = @readAt AND id > @readId))
          ),
-         updated_at = ?
-       WHERE user_id = ? AND conversation_id = ?`,
-    ).run(
+         updated_at = @now
+       WHERE user_id = @userId AND conversation_id = @conversationId`,
+    ).run({
       conversationId,
-      clearedAt,
-      clearedAt,
+      minRowid,
       clearedAt,
       clearedId,
-      conversationId,
-      clearedAt,
-      clearedAt,
-      clearedAt,
-      clearedId,
-      conversationId,
-      userId,
-      readAt,
-      readAt,
       readAt,
       readId,
       now,
       userId,
-      conversationId,
-    );
+    });
   },
 
   findThread(userId: string, conversationId: string): ChatThreadRow | null {

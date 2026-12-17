@@ -92,6 +92,15 @@ export interface ChatAttachmentSpec {
   name: string;
 }
 
+/**
+ * 聊天附件上传归属引用 ID。
+ * library_ref 的主键是 (owner_type, owner_id)，这里把 userId 拼进 owner_id，
+ * 让同一份内容被不同用户上传时各自保留上传归属，而不是互相覆盖。
+ */
+export function chatUploadOwnerId(userId: string, blobHash: string): string {
+  return `${userId}:${blobHash}`;
+}
+
 /** 根据附件类型校验 MIME 并推导扩展名，供上传初始化和完成时共用 */
 export function attachmentSpec(
   kind: ChatUploadKind,
@@ -133,6 +142,7 @@ interface ChatDisplayCache {
   sharedGroupNicknames: Map<string, string>;
   messages: Map<string, ChatMessageRow | null>;
   watermarks: Map<string, ChatWatermark>;
+  joinedRowids: Map<string, number>;
 }
 
 function createDisplayCache(): ChatDisplayCache {
@@ -143,7 +153,21 @@ function createDisplayCache(): ChatDisplayCache {
     sharedGroupNicknames: new Map(),
     messages: new Map(),
     watermarks: new Map(),
+    joinedRowids: new Map(),
   };
+}
+
+/** 当前查看者在该会话里的入群消息边界，用于隐藏入群前历史 */
+function cachedJoinedRowid(
+  cache: ChatDisplayCache,
+  userId: string,
+  conversationId: string,
+): number {
+  const key = `${userId}:${conversationId}`;
+  if (cache.joinedRowids.has(key)) return cache.joinedRowids.get(key) ?? 0;
+  const rowid = chatRepo.findActiveMember(conversationId, userId)?.joined_rowid ?? 0;
+  cache.joinedRowids.set(key, rowid);
+  return rowid;
 }
 
 function cachedMessage(
@@ -194,6 +218,16 @@ function isVisibleAfterWatermark(
   );
 }
 
+/** 消息对当前查看者是否可见：必须晚于入群边界，且在清空水位之后 */
+function isMessageVisibleToMember(
+  row: Pick<ChatMessageRow, 'created_at' | 'id' | 'rowid'>,
+  watermark: ChatWatermark,
+  joinedRowid: number,
+): boolean {
+  if (joinedRowid > 0 && row.rowid <= joinedRowid) return false;
+  return isVisibleAfterWatermark(row, watermark);
+}
+
 const REPLY_PREVIEW_MAX = 120;
 
 function replyPreviewFor(row: ChatMessageRow): string {
@@ -222,6 +256,21 @@ function toPublicReply(
       type: 'system' as const,
       preview: '消息已撤回',
       recalled: true,
+      available: false,
+      createdAt: 0,
+    };
+  }
+  // 入群前的历史消息即使被新消息引用，也不能把内容泄露给新成员
+  const joinedRowid = cachedJoinedRowid(cache, viewerId, row.conversation_id);
+  if (joinedRowid > 0 && target.rowid <= joinedRowid) {
+    return {
+      id: row.reply_to_id,
+      fromId: '',
+      fromName: '',
+      fromAvatar: '',
+      type: 'system' as const,
+      preview: '消息不可见',
+      recalled: false,
       available: false,
       createdAt: 0,
     };
@@ -435,6 +484,7 @@ function toPublicConversation(
   let lastMessage = null;
   if (row.m_id) {
     const message: ChatMessageRow = {
+      rowid: 0,
       id: row.m_id,
       conversation_id: row.conversation_id,
       from_id: row.m_from_id,
@@ -600,6 +650,7 @@ export interface SendMessageInput {
 function resolveReplyTarget(
   userId: string,
   conversationId: string,
+  joinedRowid: number,
   replyToId?: string,
 ): ChatMessageRow | null {
   if (!replyToId) return null;
@@ -611,7 +662,7 @@ function resolveReplyTarget(
     throw AppError.badRequest('该消息不支持回复');
   }
   const watermark = watermarkFor(userId, conversationId);
-  if (!isVisibleAfterWatermark(target, watermark)) {
+  if (!isMessageVisibleToMember(target, watermark, joinedRowid)) {
     throw AppError.badRequest('回复的消息不存在');
   }
   return target;
@@ -656,9 +707,9 @@ export async function dropUnusedAttachments(keys: string[]): Promise<void> {
     [...new Set(keys)].map(async (key) => {
       if (!libraryService.isBlobHash(key)) return;
       if (chatRepo.countByContent(key) > 0 || chatRepo.countByAvatar(key) > 0) return;
-      await libraryService.removeRef('chat', key).catch(() => undefined);
-      // chat 的 library_ref 以 blob hash 为 owner_id，引用行可能已被共享方移除；
-      // 再 GC 一次，避免引用行缺失时无人触发 blob 删除。
+      // 聊天上传引用按用户拆分，清理时删除该 blob 的全部聊天上传引用
+      libraryRefRepo.removeByBlob('chat', key);
+      // 引用行可能已被共享方/用户删除移除；再 GC 一次，避免无人触发 blob 删除。
       await libraryService.gcBlob(key).catch(() => undefined);
     }),
   );
@@ -727,7 +778,7 @@ export function ensureSelfConversation(userId: string): ChatConversationRow {
       now,
     });
   }
-  if (!chatRepo.findMember(conversation.id, userId)) {
+  if (!chatRepo.findActiveMember(conversation.id, userId)) {
     chatRepo.insertMember({
       conversationId: conversation.id,
       userId,
@@ -763,12 +814,15 @@ export function ensureDirectConversation(userA: string, userB: string): ChatConv
   }
   const members = userA === userB ? [userA] : [userA, userB];
   for (const memberId of members) {
-    chatRepo.insertMember({
-      conversationId: conversation.id,
-      userId: memberId,
-      role: 'member',
-      now,
-    });
+    // 已存在的活跃成员不重写 joined_at / joined_rowid，否则会误隐藏历史消息
+    if (!chatRepo.findActiveMember(conversation.id, memberId)) {
+      chatRepo.insertMember({
+        conversationId: conversation.id,
+        userId: memberId,
+        role: 'member',
+        now,
+      });
+    }
     chatRepo.ensureThread({
       userId: memberId,
       conversationId: conversation.id,
@@ -993,10 +1047,11 @@ export const chatService = {
   },
 
   messages(userId: string, conversationId: string, query: ChatMessageQuery) {
-    const { conversation } = requireConversationMember(userId, conversationId);
+    const { conversation, member } = requireConversationMember(userId, conversationId);
     const watermark = watermarkFor(userId, conversationId);
     const cache = createDisplayCache();
     cache.watermarks.set(`${userId}:${conversationId}`, watermark);
+    cache.joinedRowids.set(`${userId}:${conversationId}`, member.joined_rowid);
 
     // 向下翻页：after 之后最早的一批，本身就是正序
     if (query.after != null) {
@@ -1006,26 +1061,32 @@ export const chatService = {
         query.after,
         query.afterId ?? '',
         query.limit,
+        member.joined_rowid,
       );
       preloadReplyTargets(cache, rows);
       return rows.map((row) => toPublicMessage(row, userId, cache, conversation));
     }
 
-    const rows = chatRepo.listMessages(conversationId, watermark, query).reverse();
+    const rows = chatRepo
+      .listMessages(conversationId, watermark, query, member.joined_rowid)
+      .reverse();
     preloadReplyTargets(cache, rows);
     return rows.map((row) => toPublicMessage(row, userId, cache, conversation));
   },
 
   /** 撤回自己发的消息：原地改成加入群聊样式的系统提示；别人的消息会被跳过 */
   recall(userId: string, conversationId: string, ids: string[]) {
-    const { conversation } = requireConversationMember(userId, conversationId);
+    const { conversation, member } = requireConversationMember(userId, conversationId);
 
     const rows = [...new Set(ids)]
       .map((id) => chatRepo.findMessage(id))
       .filter((row): row is ChatMessageRow => row !== null)
       .filter(
         (row) =>
-          row.conversation_id === conversationId && row.from_id === userId && row.type !== 'system',
+          row.conversation_id === conversationId &&
+          row.from_id === userId &&
+          row.type !== 'system' &&
+          (member.joined_rowid <= 0 || row.rowid > member.joined_rowid),
       );
 
     if (rows.length === 0) {
@@ -1087,7 +1148,7 @@ export const chatService = {
   clear(userId: string, conversationId: string) {
     requireConversationMember(userId, conversationId);
 
-    const latest = chatRepo.latestMessage(conversationId);
+    const latest = chatRepo.latestVisibleMessage(userId, conversationId);
     const now = nowMs();
     const clearedAt = latest?.created_at ?? now;
     const clearedId = latest?.id ?? '';
@@ -1123,7 +1184,7 @@ export const chatService = {
 
   /** 把当前会话里的消息转发到另一个会话 */
   forward(userId: string, conversationId: string, ids: string[], toConversationId: string) {
-    requireConversationMember(userId, conversationId);
+    const { member } = requireConversationMember(userId, conversationId);
     const { conversation: target } = requireConversationMember(userId, toConversationId);
     assertCanChatDirect(target, userId);
 
@@ -1132,13 +1193,7 @@ export const chatService = {
       .map((id) => chatRepo.findMessage(id))
       .filter((row): row is ChatMessageRow => row !== null)
       .filter((row) => row.conversation_id === conversationId)
-      .filter((row) => {
-        if (watermark.at == null) return true;
-        return (
-          row.created_at > watermark.at ||
-          (row.created_at === watermark.at && row.id > (watermark.id ?? ''))
-        );
-      })
+      .filter((row) => isMessageVisibleToMember(row, watermark, member.joined_rowid))
       .filter((row) => row.type !== 'system')
       .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
     if (sourceRows.length === 0) throw AppError.badRequest('没有可转发的消息');
@@ -1199,20 +1254,29 @@ export const chatService = {
 
   send(userId: string, input: SendMessageInput) {
     // 先完成会话成员与单聊权限校验，不能让幂等快路径绕过鉴权
-    const { conversation } = requireConversationMember(userId, input.conversationId);
+    const { conversation, member } = requireConversationMember(userId, input.conversationId);
     assertCanChatDirect(conversation, userId);
 
     if (input.id) {
       const existing = chatRepo.findMessage(input.id);
       if (existing) {
-        if (existing.from_id === userId && existing.conversation_id === input.conversationId) {
+        if (
+          existing.from_id === userId &&
+          existing.conversation_id === input.conversationId &&
+          (member.joined_rowid <= 0 || existing.rowid > member.joined_rowid)
+        ) {
           return toPublicMessage(existing, userId, createDisplayCache(), conversation);
         }
         throw AppError.conflict('消息 ID 冲突');
       }
     }
 
-    const replyTarget = resolveReplyTarget(userId, input.conversationId, input.replyToId);
+    const replyTarget = resolveReplyTarget(
+      userId,
+      input.conversationId,
+      member.joined_rowid,
+      input.replyToId,
+    );
 
     let content = '';
     let meta = '';
@@ -1227,7 +1291,7 @@ export const chatService = {
       const blob = libraryBlobRepo.findByHash(input.key);
       if (!blob) throw AppError.badRequest('附件不存在');
       // 只能引用自己通过聊天上传 / 秒传登记过的附件，不能拿任意 blob hash 越权引用
-      const ref = libraryRefRepo.find('chat', input.key);
+      const ref = libraryRefRepo.find('chat', chatUploadOwnerId(userId, input.key));
       if (!ref || ref.user_id !== userId || ref.blob_hash !== input.key) {
         throw AppError.badRequest('附件不存在');
       }
@@ -1370,6 +1434,9 @@ export const chatService = {
     const row = chatRepo.findMessage(id);
     if (!row || row.type === 'text' || row.type === 'system') return null;
     if (row.from_id !== userId) return null;
+    const member = chatRepo.findActiveMember(row.conversation_id, userId);
+    if (!member) return null;
+    if (member.joined_rowid > 0 && row.rowid <= member.joined_rowid) return null;
 
     const message = toPublicMessage(
       row,
@@ -1485,7 +1552,7 @@ export const chatService = {
           hashes.quickHash,
         )
       : await libraryService.storeTemp(partPath, spec.mime);
-    await libraryService.setRef('chat', stored.hash, userId, stored.hash);
+    await libraryService.setRef('chat', chatUploadOwnerId(userId, stored.hash), userId, stored.hash);
 
     return {
       key: stored.hash,
@@ -1515,7 +1582,7 @@ export const chatService = {
       );
     }
 
-    await libraryService.setRef('chat', blob.hash, userId, blob.hash);
+    await libraryService.setRef('chat', chatUploadOwnerId(userId, blob.hash), userId, blob.hash);
 
     return {
       key: blob.hash,

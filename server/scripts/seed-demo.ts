@@ -19,6 +19,7 @@ import {
   fileRevisionRepo,
 } from '../src/db/repos/file-extra.repo.js';
 import { friendRepo } from '../src/db/repos/friend.repo.js';
+import { libraryRefRepo } from '../src/db/repos/library.repo.js';
 import { musicRepo } from '../src/db/repos/music.repo.js';
 import { noteRevisionRepo } from '../src/db/repos/note-revision.repo.js';
 import { noteRepo } from '../src/db/repos/note.repo.js';
@@ -39,7 +40,12 @@ import { taskRepo } from '../src/db/repos/task.repo.js';
 import { userRepo } from '../src/db/repos/user.repo.js';
 import { avatarService } from '../src/modules/user/avatar.js';
 import { bookmarkService } from '../src/modules/bookmarks/service.js';
-import { chatService, ensureDirectConversation, ensureSelfConversation } from '../src/modules/chat/service.js';
+import {
+  chatService,
+  chatUploadOwnerId,
+  ensureDirectConversation,
+  ensureSelfConversation,
+} from '../src/modules/chat/service.js';
 import { groupService } from '../src/modules/chat/groups.js';
 import { filesService } from '../src/modules/files/service.js';
 import { ensureUserRoot, trashRoot } from '../src/modules/files/paths.js';
@@ -287,7 +293,8 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
   for (const key of attachmentKeys) {
     if (!libraryService.isBlobHash(key)) continue;
     if (chatRefInUse.get(key, key)) continue;
-    await libraryService.removeRef('chat', key).catch(() => undefined);
+    libraryRefRepo.removeByBlob('chat', key);
+    await libraryService.gcBlob(key).catch(() => undefined);
   }
 
   /* 测试用户（级联清理好友、会话成员、通知、会话等） */
@@ -658,21 +665,41 @@ async function main(): Promise<void> {
   /* 2. 聊天：文件传输助手 / 单聊 / 群聊 / 附件 / 草稿 / 清空 / 撤回 */
   const chatImageBuffer = await makeImage(640, 420, 24, 'CHAT IMG', 'png');
   const chatImageStored = await libraryService.storeBuffer(chatImageBuffer, 'image/png');
-  await libraryService.setRef('chat', chatImageStored.hash, adminId, chatImageStored.hash);
+  await libraryService.setRef(
+    'chat',
+    chatUploadOwnerId(adminId, chatImageStored.hash),
+    adminId,
+    chatImageStored.hash,
+  );
 
   const chatFileStored = await libraryService.storeBuffer(
     Buffer.from(`${DEMO_TAG}聊天附件\n这是一段用于测试文件消息的文本内容。\n`, 'utf8'),
     'text/plain',
   );
-  await libraryService.setRef('chat', chatFileStored.hash, adminId, chatFileStored.hash);
+  await libraryService.setRef(
+    'chat',
+    chatUploadOwnerId(adminId, chatFileStored.hash),
+    adminId,
+    chatFileStored.hash,
+  );
 
   const chatVoiceBuffer = makeWav(440, 1.2);
   const chatVoiceStored = await libraryService.storeBuffer(chatVoiceBuffer, 'audio/wav');
-  await libraryService.setRef('chat', chatVoiceStored.hash, adminId, chatVoiceStored.hash);
+  await libraryService.setRef(
+    'chat',
+    chatUploadOwnerId(adminId, chatVoiceStored.hash),
+    adminId,
+    chatVoiceStored.hash,
+  );
 
   const groupAvatarBuffer = await makeImage(256, 256, 330, 'GROUP', 'png');
   const groupAvatarStored = await libraryService.storeBuffer(groupAvatarBuffer, 'image/png');
-  await libraryService.setRef('chat', groupAvatarStored.hash, adminId, groupAvatarStored.hash);
+  await libraryService.setRef(
+    'chat',
+    chatUploadOwnerId(adminId, groupAvatarStored.hash),
+    adminId,
+    groupAvatarStored.hash,
+  );
 
   const selfConversation = ensureSelfConversation(adminId);
   transaction(() => {
@@ -834,13 +861,13 @@ async function main(): Promise<void> {
       }
     }
     const name = `${DEMO_TAG}群聊 ${pad(index)}`;
-    const created = groupService.create(ownerId, { name, memberIds });
+    const created = await groupService.create(ownerId, { name, memberIds });
     const groupId = created.id;
     groupIds.push(groupId);
     groupNames.push(name);
 
     if (index === 1) {
-      groupService.update(adminId, groupId, {
+      await groupService.update(adminId, groupId, {
         announcement: `${DEMO_TAG}群公告：欢迎测试群聊、群昵称、群文件和消息搜索。`,
         avatar: groupAvatarStored.hash,
       });

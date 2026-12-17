@@ -46,6 +46,13 @@ export const libraryRefRepo = {
     ).run(ownerType, ownerId).changes;
   },
 
+  /** 删除某一类业务对指定 blob 的全部引用（例如聊天附件按用户拆分的上传引用） */
+  removeByBlob(ownerType: string, blobHash: string): number {
+    return stmt<[string, string]>(
+      'DELETE FROM library_ref WHERE owner_type = ? AND blob_hash = ?',
+    ).run(ownerType, blobHash).changes;
+  },
+
   count(hash: string): number {
     const row = stmt<[string], { count: number }>(
       'SELECT COUNT(*) AS count FROM library_ref WHERE blob_hash = ?',

@@ -1,17 +1,22 @@
+import { open } from 'node:fs/promises';
+
 import { getConfig } from '../../config/index.js';
 import { transaction } from '../../db/client.js';
 import { chatRepo, type ChatConversationRow } from '../../db/repos/chat.repo.js';
 import { friendRepo } from '../../db/repos/friend.repo.js';
-import { libraryBlobRepo } from '../../db/repos/library.repo.js';
+import { libraryBlobRepo, libraryRefRepo } from '../../db/repos/library.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser, publishToUsers } from '../../realtime/hub.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { sniffImageType } from '../../utils/imageSniff.js';
 import { nowMs } from '../../utils/time.js';
+import { blobPath } from '../library/service.js';
 import { avatarUrl, type UserRow } from '../user/types.js';
 import {
   chatService,
+  chatUploadOwnerId,
   dropUnusedAttachments,
   pickDisplayName,
   publishConversationEvent,
@@ -72,14 +77,43 @@ function validAnnouncement(value: string): string {
   return text;
 }
 
-function validAvatar(value: string): string {
+async function validAvatar(
+  userId: string,
+  value: string,
+  currentAvatar = '',
+): Promise<string> {
   const key = value.trim();
   if (!key) return EMPTY_AVATAR;
   if (!AVATAR_PATTERN.test(key)) throw AppError.badRequest('群头像无效');
   const blob = libraryBlobRepo.findByHash(key);
   if (!blob) throw AppError.badRequest('群头像不存在');
-  const mime = blob.mime.split(';')[0]?.trim().toLowerCase() ?? '';
-  if (!SAFE_AVATAR_MIME.has(mime)) throw AppError.badRequest('群头像只支持常见图片格式');
+
+  // 只能使用自己通过聊天上传的图片作为群头像（保留当前头像时除外）
+  if (key !== currentAvatar) {
+    const ref = libraryRefRepo.find('chat', chatUploadOwnerId(userId, key));
+    if (!ref || ref.user_id !== userId || ref.blob_hash !== key) {
+      throw AppError.badRequest('群头像无效');
+    }
+  }
+
+  // 按真实文件内容校验图片类型，明确拒绝 SVG / HTML 等伪装内容
+  let head: Buffer;
+  try {
+    const handle = await open(blobPath(key), 'r');
+    try {
+      const buffer = Buffer.alloc(4096);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      head = buffer.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    throw AppError.badRequest('群头像不存在');
+  }
+  const sniffed = sniffImageType(head);
+  if (!sniffed || !SAFE_AVATAR_MIME.has(sniffed.mime)) {
+    throw AppError.badRequest('群头像只支持常见图片格式');
+  }
   return key;
 }
 
@@ -218,12 +252,12 @@ function pageGroupCandidates(
 }
 
 export const groupService = {
-  create(
+  async create(
     userId: string,
     input: { name: string; memberIds?: string[]; avatar?: string },
   ) {
     const name = validName(input.name);
-    const avatar = validAvatar(input.avatar ?? '');
+    const avatar = await validAvatar(userId, input.avatar ?? '');
     const creator = userRepo.findById(userId);
     if (!creator || creator.status !== 'active') throw AppError.notFound('用户不存在');
 
@@ -322,7 +356,7 @@ export const groupService = {
     return { members, maxMembers: maxGroupMembers() };
   },
 
-  update(
+  async update(
     userId: string,
     conversationId: string,
     input: { name?: string; announcement?: string; avatar?: string },
@@ -350,7 +384,7 @@ export const groupService = {
       patch.announcement = validAnnouncement(input.announcement);
     }
     if (input.avatar !== undefined) {
-      const avatar = validAvatar(input.avatar);
+      const avatar = await validAvatar(userId, input.avatar, conversation.avatar);
       if (avatar !== conversation.avatar) {
         patch.avatar = avatar;
         if (conversation.avatar) removedAvatar = conversation.avatar;
