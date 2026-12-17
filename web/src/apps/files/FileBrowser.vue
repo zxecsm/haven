@@ -298,13 +298,15 @@ function isFinishedTask(status: TaskStatus): boolean {
 async function submitTask(
   request: Promise<{ task: TaskView }>,
   mutation?: PendingTaskMutation,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const { task } = await request;
     if (mutation) pendingTaskMutations.set(task.id, mutation);
     tasks.receive(task);
+    return true;
   } catch (error) {
     message.error((error as Error).message);
+    return false;
   }
 }
 
@@ -1365,8 +1367,13 @@ function onCheckboxClick(path: string, event: MouseEvent): void {
 }
 
 function onRowClick(entry: FileEntry, event: MouseEvent): void {
-  if (event.ctrlKey || event.metaKey || event.shiftKey) {
+  if (event.shiftKey) {
     selectRange(entry.path);
+    return;
+  }
+  // Ctrl/Cmd 点击：逐项切换选中，不改变区间锚点
+  if (event.ctrlKey || event.metaKey) {
+    toggleSelect(entry.path);
     return;
   }
   open(entry);
@@ -2073,7 +2080,14 @@ async function paste(): Promise<void> {
   if (!confirmed) return;
 
   const names = [...new Set(clip.paths.map((path) => path.slice(path.lastIndexOf('/') + 1)))];
-  const existing = new Set(await filesApi.exists(props.path, names).catch(() => []));
+  let existing: Set<string>;
+  try {
+    existing = new Set(await filesApi.exists(props.path, names));
+  } catch (error) {
+    // 冲突预检失败时不要静默按重命名提交，避免用户以为会覆盖
+    message.error(`检查同名项失败：${(error as Error).message}`);
+    return;
+  }
   const conflicts = names.filter((name) => existing.has(name));
 
   let conflict: FileConflict = 'rename';
@@ -2086,11 +2100,12 @@ async function paste(): Promise<void> {
   if (clip.mode === 'copy') {
     await submitTask(filesApi.copy(clip.paths, props.path, conflict), { to: props.path });
   } else {
-    await submitTask(filesApi.move(clip.paths, props.path, conflict), {
+    const ok = await submitTask(filesApi.move(clip.paths, props.path, conflict), {
       paths: clip.paths,
       to: props.path,
     });
-    emit('set-clipboard', null);
+    // 只有移动任务提交成功才清空剪贴板；失败时保留，方便重试
+    if (ok) emit('set-clipboard', null);
   }
 }
 
@@ -2550,9 +2565,10 @@ onBeforeUnmount(() => {
   }
   if (completionTimer) clearTimeout(completionTimer);
   if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
-  const current = searchScanTaskId.value;
+  // 冲突弹窗还开着时解析为取消，避免 paste() 里的 Promise 永久挂起
+  chooseConflict(null);
+  // 搜索扫描交给服务端继续跑完并写入快照缓存；这里只解除关联，下次搜索可直接命中缓存
   searchScanTaskId.value = null;
-  if (current) void tasks.cancel(current);
   window.removeEventListener('keydown', onKeyboard);
   window.removeEventListener('paste', onPaste);
 });

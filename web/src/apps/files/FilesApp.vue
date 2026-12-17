@@ -172,9 +172,9 @@ function leaveGuard(action: () => void): void {
   const tab = activeTab.value;
   if (tab?.kind === 'file' && tab.dirty) {
     dialog.warning({
-      title: '放弃未保存的修改？',
-      content: `「${tab.title}」还有未保存的改动。`,
-      positiveText: '放弃修改',
+      title: '有未保存的修改',
+      content: `「${tab.title}」还有未保存的改动，继续操作会关闭该标签并保存草稿。`,
+      positiveText: '继续',
       negativeText: '取消',
       onPositiveClick: action,
     });
@@ -292,9 +292,9 @@ async function openFile(entry: FileEntry): Promise<void> {
   const current = activeTab.value;
   if (current?.kind === 'file' && current.dirty) {
     dialog.warning({
-      title: '放弃未保存的修改？',
-      content: `「${current.title}」还有未保存的改动。`,
-      positiveText: '放弃修改',
+      title: '有未保存的修改',
+      content: `「${current.title}」还有未保存的改动，打开新文件会关闭该标签并保存草稿。`,
+      positiveText: '继续',
       negativeText: '取消',
       onPositiveClick: () => void doOpenFile(entry),
     });
@@ -412,9 +412,9 @@ function closeTab(id: string): void {
 
   if (tab.kind === 'file' && tab.dirty) {
     dialog.warning({
-      title: '放弃未保存的修改？',
-      content: `「${tab.title}」还有未保存的改动。`,
-      positiveText: '放弃修改',
+      title: '关闭未保存的文件？',
+      content: `「${tab.title}」还有未保存的改动，关闭后可从草稿恢复。`,
+      positiveText: '关闭',
       negativeText: '取消',
       onPositiveClick: () => removeTab(id),
     });

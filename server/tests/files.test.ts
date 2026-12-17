@@ -592,6 +592,59 @@ describe('文件 CRUD', () => {
     expect(afterMove.body.content).toBe('moved-over');
   });
 
+  it('覆盖模式拒绝用文件覆盖同名目录，成功后不残留隐藏备份', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'ow-src' }).expect(201);
+    await api().post('/api/files/dir').send({ path: '/', name: 'ow-dest' }).expect(201);
+    await api().post('/api/files/dir').send({ path: '/ow-dest', name: 'same' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/ow-dest/same', name: 'keep.txt', content: 'keep' })
+      .expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/ow-src', name: 'same', content: 'file-content' })
+      .expect(201);
+
+    // 文件覆盖同名目录：应报错且目录内容完好
+    const copyRes = await api()
+      .post('/api/files/copy')
+      .send({ paths: ['/ow-src/same'], to: '/ow-dest', conflict: 'overwrite' });
+    const copyOp = await waitOperation(copyRes.body.task.id);
+    expect(copyOp.status).toBe('error');
+    expect(copyOp.error).toContain('文件夹');
+    const movedRes = await api()
+      .post('/api/files/move')
+      .send({ paths: ['/ow-src/same'], to: '/ow-dest', conflict: 'overwrite' });
+    const moveOp = await waitOperation(movedRes.body.task.id);
+    expect(moveOp.status).toBe('error');
+    expect(moveOp.error).toContain('文件夹');
+
+    const keep = await api().get('/api/files/text').query({ path: '/ow-dest/same/keep.txt' });
+    expect(keep.status).toBe(200);
+    expect(keep.body.content).toBe('keep');
+    const src = await api().get('/api/files/text').query({ path: '/ow-src/same' });
+    expect(src.status).toBe(200);
+
+    // 文件覆盖同名文件：正常完成，且目标目录不残留备份文件
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/ow-dest', name: 'same.txt', content: 'old' })
+      .expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/ow-src', name: 'same.txt', content: 'new' })
+      .expect(201);
+    const overRes = await api()
+      .post('/api/files/copy')
+      .send({ paths: ['/ow-src/same.txt'], to: '/ow-dest', conflict: 'overwrite' });
+    const overOp = await waitOperation(overRes.body.task.id);
+    expect(overOp.status).toBe('done');
+    const dirAbs = join(dataDir, 'ow-dest');
+    expect(readdirSync(dirAbs).filter((name) => name.startsWith('.haven-ow-'))).toEqual([]);
+    const after = await api().get('/api/files/text').query({ path: '/ow-dest/same.txt' });
+    expect(after.body.content).toBe('new');
+  });
+
   it('断点续传上传文件', async () => {
     const content = 'uploaded content';
     const init = await api()
@@ -1241,6 +1294,29 @@ describe('回收站', () => {
     expect(text.body.content).toBe('old');
   });
 
+  it('原父目录已删除时恢复文件会自动重建目录', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'restore-parent' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/restore-parent', name: 'nested.txt', content: 'nested' })
+      .expect(201);
+    await trashPaths(['/restore-parent/nested.txt']);
+    await trashPaths(['/restore-parent']);
+
+    const item = (await api().get('/api/files/trash')).body.items.find(
+      (entry: { name: string }) => entry.name === 'nested.txt',
+    );
+    expect(item).toBeTruthy();
+
+    const restored = await api().post('/api/files/trash/restore').send({ id: item.id });
+    expect(restored.status).toBe(200);
+    expect(restored.body.path).toBe('/restore-parent/nested.txt');
+
+    const text = await api().get('/api/files/text').query({ path: '/restore-parent/nested.txt' });
+    expect(text.status).toBe(200);
+    expect(text.body.content).toBe('nested');
+  });
+
   it('清空回收站', async () => {
     await api().post('/api/files/file').send({ path: '/', name: 'temp.txt', content: 'x' });
     await trashPaths(['/temp.txt']);
@@ -1458,6 +1534,42 @@ describe('大目录分页', () => {
       'file-116.txt',
       'file-115.txt',
     ]);
+
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('按名称游标分页遇到指向目录的软链接不会重复或空页', async () => {
+    const dir = join(dataDir, 'paging-link');
+    mkdirSync(join(dir, 'target'), { recursive: true });
+    writeFileSync(join(dir, 'a.txt'), 'a');
+    writeFileSync(join(dir, 'z.txt'), 'z');
+    try {
+      if (!makeDirLink(join(dir, 'target'), join(dir, 'linkdir'))) return;
+    } catch {
+      return;
+    }
+
+    const first = await api()
+      .get('/api/files/list')
+      .query({ path: '/paging-link', pageSize: 3, sort: 'name', dir: 'asc' });
+    expect(first.status).toBe(200);
+    expect(first.body.entries.map((entry: { name: string }) => entry.name)).toEqual([
+      'target',
+      'a.txt',
+      'linkdir',
+    ]);
+    expect(first.body.nextCursor).toBeTruthy();
+
+    const second = await api().get('/api/files/list').query({
+      path: '/paging-link',
+      pageSize: 3,
+      sort: 'name',
+      dir: 'asc',
+      cursor: first.body.nextCursor,
+    });
+    expect(second.status).toBe(200);
+    expect(second.body.entries.map((entry: { name: string }) => entry.name)).toEqual(['z.txt']);
+    expect(second.body.nextCursor).toBeNull();
 
     rmSync(dir, { recursive: true, force: true });
   });

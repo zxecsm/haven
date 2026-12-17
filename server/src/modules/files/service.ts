@@ -9,6 +9,7 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
   rm,
   stat,
   symlink,
@@ -60,7 +61,7 @@ import {
   type ResolvedPath,
 } from './paths.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
-import { bumpFilesRevision } from './revision.js';
+import { bumpFilesRevision, getFilesRevision } from './revision.js';
 
 export type FileKind = 'file' | 'dir';
 
@@ -239,7 +240,9 @@ const LIST_CACHE_TTL = 30_000;
 const listCache = new Map<string, CachedListing>();
 
 function cacheKey(userId: string, rel: string, rev: string): string {
-  return `${userId}\u0000${rel}\u0000${rev}`;
+  // 纳入用户文件修订号：任何写操作 bump 后旧缓存立即失效，
+  // 避免子文件内容/大小/时间变化后（父目录 mtime 不变）30 秒内仍返回陈旧数据
+  return `${userId}\u0000${rel}\u0000${rev}\u0000${getFilesRevision(userId)}`;
 }
 
 function pruneListCache(): void {
@@ -443,6 +446,29 @@ async function uniqueTrashName(root: string, name: string): Promise<string> {
 export type ConflictMode = 'error' | 'overwrite' | 'rename';
 export type UploadConflictMode = ConflictMode | 'skip';
 
+function isRealDirectory(resolved: ResolvedPath): boolean {
+  return Boolean(resolved.stat?.isDirectory() && !resolved.stat?.isSymbolicLink());
+}
+
+/**
+ * 覆盖写：先把旧目标在同目录内原子改名为隐藏备份，再执行写入动作。
+ * - 动作失败时删除写了一半的新目标并还原备份，避免「先删后写」导致原数据丢失；
+ * - 动作成功后清理备份（清理失败只会留下隐藏备份，不影响新目标）。
+ */
+async function withOverwrite<T>(targetAbs: string, action: () => Promise<T>): Promise<T> {
+  const backupAbs = join(dirname(targetAbs), `.haven-ow-${ulid()}`);
+  await rename(targetAbs, backupAbs);
+  try {
+    const result = await action();
+    await rm(backupAbs, { recursive: true, force: true }).catch(() => undefined);
+    return result;
+  } catch (error) {
+    await rm(targetAbs, { recursive: true, force: true }).catch(() => undefined);
+    await rename(backupAbs, targetAbs).catch(() => undefined);
+    throw error;
+  }
+}
+
 /** 复制/移动的目标：按策略处理同名项 */
 async function transferTarget(
   userId: string,
@@ -450,13 +476,13 @@ async function transferTarget(
   source: ResolvedPath,
   desiredName: string,
   conflict: ConflictMode,
-): Promise<{ name: string; rel: string; abs: string }> {
+): Promise<{ name: string; rel: string; abs: string; overwrite: boolean }> {
   let name = desiredName;
   let rel = joinRelRead(dest.rel, name);
   let target = await resolveNewTargetRead(userId, rel);
   const exists = await lstat(target.abs).catch(() => null);
 
-  if (!exists) return { name, rel, abs: target.abs };
+  if (!exists) return { name, rel, abs: target.abs, overwrite: false };
 
   if (conflict === 'error') {
     throw AppError.conflict(`目标已存在同名项：${name}`);
@@ -466,15 +492,43 @@ async function transferTarget(
     name = await uniqueNameIn(dest.abs, name);
     rel = joinRelRead(dest.rel, name);
     target = await resolveNewTargetRead(userId, rel);
-    return { name, rel, abs: target.abs };
+    return { name, rel, abs: target.abs, overwrite: false };
   }
 
   if (target.abs === source.abs) {
     throw AppError.badRequest('源和目标是同一个文件');
   }
 
-  await rm(target.abs, { recursive: true, force: true });
-  return { name, rel, abs: target.abs };
+  // 文件/软链接不能覆盖真实目录，避免整个目录树被替换（与秒传复制保持一致）
+  if (exists.isDirectory() && !isRealDirectory(source)) {
+    throw AppError.conflict('同名文件夹已存在，无法覆盖');
+  }
+
+  return { name, rel, abs: target.abs, overwrite: true };
+}
+
+/**
+ * 逐级补建缺失目录（从回收站恢复时父目录可能已被删除）。
+ * 每一级都走沙箱解析：已存在的必须是可访问目录，越界/失效的软链接不会跟随。
+ */
+async function ensureDirChain(userId: string, relDir: string): Promise<void> {
+  const normalized = normalizeRelRead(relDir);
+  const segments = normalized.split('/').filter(Boolean);
+  let current = '/';
+  for (const segment of segments) {
+    current = joinRelRead(current, segment);
+    const resolved = await resolveNewTargetRead(userId, current);
+    if (resolved.stat) {
+      if (!resolved.targetStat?.isDirectory()) {
+        throw AppError.badRequest('路径中包含非目录');
+      }
+      continue;
+    }
+    if (resolved.external) {
+      throw AppError.forbidden('符号链接指向可访问目录之外或已失效');
+    }
+    await mkdir(resolved.abs);
+  }
 }
 
 interface PreparedCopyTarget {
@@ -666,9 +720,12 @@ export const filesService = {
 
       entries = entries.slice(0, pageSize);
       const last = entries[entries.length - 1];
+      // 游标必须用与排序相同的判定（dirent 的 isDirectory，软链接指向目录算文件），
+      // 否则 toEntry 把软链接目录标成 dir，下一页比较时会被当成已越过而重复/空页
+      const lastDirent = last ? ordered.find((dirent) => dirent.name === last.name) : undefined;
       nextCursor =
-        last && start + entries.length < ordered.length
-          ? encodeFileCursor(cursorScope, last)
+        last && lastDirent && start + entries.length < ordered.length
+          ? encodeFileCursor(cursorScope, direntForCompare(lastDirent))
           : null;
     } else {
       // 按大小/时间排序需要完整元数据：构建目录索引并缓存
@@ -1041,10 +1098,13 @@ export const filesService = {
       }
 
       const target = await transferTarget(userId, dest, source, name, conflict);
-      // 同盘走原子 rename；跨盘自动退化为复制 + 删除，复制过程带进度、可取消
-      await movePath(source.abs, target.abs, {
-        copy: (from, to) => copyPath(from, to, ctx, target.name),
-      });
+      const runMove = (): Promise<void> =>
+        // 同盘走原子 rename；跨盘自动退化为复制 + 删除，复制过程带进度、可取消
+        movePath(source.abs, target.abs, {
+          copy: (from, to) => copyPath(from, to, ctx, target.name),
+        });
+      if (target.overwrite) await withOverwrite(target.abs, runMove);
+      else await runMove();
       moved.push(target.rel);
       bumpFilesRevision(userId);
       ctx.add({ items: 1, detail: `已移动 ${target.name}` });
@@ -1082,13 +1142,19 @@ export const filesService = {
 
       const target = await transferTarget(userId, dest, source, name, conflict);
       ctx.set({ detail: `正在复制 ${target.name}` });
-
-      try {
+      const runCopy = (): Promise<void> =>
         // 用逻辑路径复制：软链接在 copyPath 里按链接本身重建
-        await copyPath(source.abs, target.abs, ctx, target.name);
-      } catch (error) {
-        await rm(target.abs, { recursive: true, force: true }).catch(() => undefined);
-        throw error;
+        copyPath(source.abs, target.abs, ctx, target.name);
+
+      if (target.overwrite) {
+        await withOverwrite(target.abs, runCopy);
+      } else {
+        try {
+          await runCopy();
+        } catch (error) {
+          await rm(target.abs, { recursive: true, force: true }).catch(() => undefined);
+          throw error;
+        }
       }
       copied.push(target.rel);
       bumpFilesRevision(userId);
@@ -1259,22 +1325,30 @@ export const filesService = {
       throw AppError.notFound('回收站文件已丢失');
     }
 
+    const parentRelPath = parentRel(row.original_path);
+    // 原目录可能已在删除后不存在，逐级补建后再解析目标（原来的 mkdir 在解析失败时无法执行到）
+    await ensureDirChain(userId, parentRelPath);
     let target = await resolveNewTargetRead(userId, row.original_path);
-    await mkdir(dirname(target.abs), { recursive: true });
     const exists = await lstat(target.abs).catch(() => null);
+    let overwrite = false;
 
     if (exists) {
       if (conflict === 'error') throw AppError.conflict('原位置已有同名文件');
       if (conflict === 'rename') {
         const name = await uniqueNameIn(dirname(target.abs), row.name);
-        const parentRelPath = parentRel(row.original_path);
         target = await resolveNewTargetRead(userId, joinRelRead(parentRelPath, name));
       } else {
-        await rm(target.abs, { recursive: true, force: true });
+        const sourceIsRealDir = source.isDirectory() && !source.isSymbolicLink();
+        if (exists.isDirectory() && !sourceIsRealDir) {
+          throw AppError.conflict('原位置已有同名文件夹，无法覆盖');
+        }
+        overwrite = true;
       }
     }
 
-    await movePath(sourceAbs, target.abs);
+    const runMove = (): Promise<void> => movePath(sourceAbs, target.abs);
+    if (overwrite) await withOverwrite(target.abs, runMove);
+    else await runMove();
     trashRepo.deleteById(userId, id);
     bumpFilesRevision(userId);
     return target.rel;

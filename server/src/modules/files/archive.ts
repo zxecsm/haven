@@ -32,6 +32,10 @@ function safeEntrySegments(entryPath: string): string[] {
   if (segments.some((segment) => segment === '..')) {
     throw AppError.badRequest('压缩包包含路径穿越');
   }
+  // Windows 盘符段（如 C:）或带盘符前缀的条目会造出非法文件名，直接拒绝
+  if (segments.some((segment) => /^[A-Za-z]:/.test(segment))) {
+    throw AppError.badRequest('压缩包包含非法路径');
+  }
   if (segments[0] && isReservedName(segments[0])) {
     throw AppError.badRequest('压缩包包含系统保留目录');
   }
