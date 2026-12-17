@@ -1118,10 +1118,9 @@ GET /api/public/...?key=<token>
 
 - `GET /wallpapers/random`：
   - `type=desktop|mobile`：壁纸类型，不传则不限。
-  - `format=image|json|redirect`，默认 `image`。
+  - `format=image|json`，默认 `image`。
     - `image`：直接返回图片文件（`Content-Type: image/*`，`Cache-Control: no-store`）。
     - `json`：返回 `{ id, title, type, width, height, size, url }`，`url` 指向图片地址。
-    - `redirect`：返回 302 跳转到图片地址，并透传 `?key=`（兼容旧用法）。
 - `GET /wallpapers/:id/file`：路径参数 `id` 为公开壁纸 ID（ULID），只允许读取公开壁纸；
   图片长缓存（`max-age=31536000, immutable`）。
 - `GET /favicon`：

@@ -219,7 +219,7 @@ defineExpose({ capturePosition, restorePosition });
       <NVirtualList
         v-else
         ref="listRef"
-        class="trash-list trash-virtual"
+        class="trash-list trash-virtual h-vl-inset-x"
         :style="{ height: virtualListHeight, '--trash-row-height': `${virtualRowSize}px` }"
         :items="items"
         :item-size="virtualRowSize"
@@ -287,11 +287,15 @@ defineExpose({ capturePosition, restorePosition });
 }
 
 .trash-virtual {
+  /* 抵消 FormDialog 卡片右内边距，让虚拟列表滚动条贴到弹窗最右侧 */
+  --h-vl-padding-right: 1.5rem;
   display: block;
   flex: none;
   gap: 0;
+  width: calc(100% + 1.5rem);
   max-height: none;
   min-height: 0;
+  margin-right: -1.5rem;
   overflow: visible;
 }
 

@@ -2934,6 +2934,7 @@ useEventListener(window, 'drop', stopDragScroll);
         <template v-if="searchActive">
           <VirtualList
             class="search-list"
+            padding-x="0.375rem"
             :items="searchResults"
             :item-size="searchRowSize"
             item-resizable
@@ -2971,7 +2972,7 @@ useEventListener(window, 'drop', stopDragScroll);
           <NVirtualList
             v-if="visibleRows.length > 0"
             ref="treeListRef"
-            class="tree-list"
+            class="tree-list h-vl-inset-x"
             :style="{ '--tree-row-height': `${treeRowSize}px` }"
             :items="visibleRows"
             :item-size="treeRowSize"
@@ -3237,7 +3238,7 @@ useEventListener(window, 'drop', stopDragScroll);
 
         <NVirtualList
           ref="trashListRef"
-          class="trash-list"
+          class="trash-list h-vl-inset-x"
           :style="{ height: trashListHeight, '--trash-row-height': `${trashRowSize}px` }"
           :items="trashListRows"
           :item-size="trashRowSize"
@@ -3539,8 +3540,12 @@ useEventListener(window, 'drop', stopDragScroll);
 }
 
 .trash-list {
+  /* 抵消 FormDialog 卡片右内边距，让虚拟列表滚动条贴到弹窗最右侧 */
+  --h-vl-padding-right: 1.5rem;
   flex: none;
+  width: calc(100% + 1.5rem);
   min-height: 0;
+  margin-right: -1.5rem;
 }
 
 .trash-row {
@@ -3654,18 +3659,32 @@ useEventListener(window, 'drop', stopDragScroll);
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0 0.375rem 0.5rem;
+  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
+  padding: 0 0 0.5rem;
   overflow: hidden;
 }
 
+.side-scroll > :not(.h-virtual-list):not(.tree-list):not(.top-progress) {
+  width: auto;
+  margin-right: 0.375rem;
+  margin-left: 0.375rem;
+}
+
 .tree-list {
+  --h-vl-padding-x: 0.375rem;
   flex: 1;
   min-height: 0;
 }
 
 .search-list {
+  --h-vl-padding-x: 0.375rem;
   flex: 1;
   min-height: 0;
+}
+
+.search-list :deep(.h-virtual-list__empty) {
+  padding-right: 0.375rem;
+  padding-left: 0.375rem;
 }
 
 /* “加载中”行必须和树节点一样高，虚拟列表才不会错位 */

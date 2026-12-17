@@ -209,7 +209,7 @@ defineExpose({ capturePosition, restorePosition });
       <NVirtualList
         v-if="visibleRows.length > 0"
         ref="listRef"
-        class="tree-list"
+        class="tree-list h-vl-inset-x"
         :style="{ '--tree-row-height': `${treeRowSize}px` }"
         :items="visibleRows"
         :item-size="treeRowSize"
@@ -264,7 +264,8 @@ defineExpose({ capturePosition, restorePosition });
   flex-direction: column;
   min-height: 0;
   gap: 0.0625rem;
-  padding: 0 0.375rem 0.5rem;
+  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
+  padding: 0 0 0.5rem;
   overflow: hidden;
 }
 
@@ -273,11 +274,17 @@ defineExpose({ capturePosition, restorePosition });
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding-right: 0.125rem;
   overflow: hidden;
 }
 
+.tree-scroll > :not(.tree-list) {
+  width: auto;
+  margin-right: 0.375rem;
+  margin-left: 0.375rem;
+}
+
 .tree-list {
+  --h-vl-padding-x: 0.375rem;
   flex: 1;
   min-height: 0;
 }
@@ -287,9 +294,9 @@ defineExpose({ capturePosition, restorePosition });
   flex-shrink: 0;
   gap: 0.4375rem;
   align-items: center;
-  width: 100%;
   height: 1.875rem;
   padding: 0 0.5rem;
+  margin: 0 0.375rem;
   font-size: 0.8125rem;
   color: var(--h-text-dim);
   cursor: pointer;

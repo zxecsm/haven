@@ -84,10 +84,20 @@ const previewOpen = ref(false);
 const previewStart = ref(0);
 
 /** 网格卡片按 11rem 最小宽度自动分列，虚拟列表按行渲染 */
+const GRID_INSET_X_REM = 0.75;
+const SCROLLBAR_TRACK_REM = 0.5;
 const gridGap = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
 const gridMinWidth = computed(() => Math.round(11 * BASE_FONT_SIZE * settings.scale));
+const gridAvailableWidth = computed(() =>
+  Math.max(
+    0,
+    contentWidth.value -
+      Math.round(GRID_INSET_X_REM * BASE_FONT_SIZE * settings.scale) * 2 -
+      Math.round(SCROLLBAR_TRACK_REM * BASE_FONT_SIZE * settings.scale),
+  ),
+);
 const gridColumns = computed(() => {
-  const available = contentWidth.value;
+  const available = gridAvailableWidth.value;
   if (available <= 0) return 1;
   return Math.max(
     1,
@@ -97,13 +107,13 @@ const gridColumns = computed(() => {
 const gridRowSize = computed(() => {
   const columns = gridColumns.value;
   const cell =
-    (Math.max(1, contentWidth.value) - gridGap.value * Math.max(0, columns - 1)) /
+    (Math.max(1, gridAvailableWidth.value) - gridGap.value * Math.max(0, columns - 1)) /
     Math.max(1, columns);
   const thumb = (cell * 10) / 16;
   return Math.round(thumb + 4.5 * BASE_FONT_SIZE * settings.scale + gridGap.value);
 });
 const gridResetKey = computed(
-  () => `${gridColumns.value}:${Math.round(contentWidth.value / 40)}:${settings.scale}`,
+  () => `${gridColumns.value}:${Math.round(gridAvailableWidth.value / 40)}:${settings.scale}`,
 );
 const gridRows = computed(() => {
   const columns = gridColumns.value;
@@ -698,6 +708,7 @@ function sizeText(item: HostedImage): string {
         :loading-more="loadingMore"
         :load-error="listError"
         :padding-bottom="gridGap"
+        padding-x="0.75rem"
         @load-more="loadMore"
       >
         <template #default="{ item: row }">
@@ -934,8 +945,20 @@ function sizeText(item: HostedImage): string {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0.75rem;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项 padding-x 提供 */
+  padding: 0.75rem 0;
   overflow: hidden;
+}
+
+.content > :not(.h-virtual-list) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
+}
+
+.content :deep(.h-virtual-list__empty) {
+  padding-right: 0.75rem;
+  padding-left: 0.75rem;
 }
 
 .image-grid {

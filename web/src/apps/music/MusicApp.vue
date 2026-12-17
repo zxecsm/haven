@@ -358,19 +358,31 @@ const trackRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.sca
 /** MV 网格：按容器宽度算列数，行高固定后交给 NVirtualList 做行虚拟化 */
 const mvHostRef = ref<HTMLElement | null>(null);
 const { width: mvHostWidth } = useElementSize(mvHostRef);
-const mvCardMin = computed(() => Math.round(12 * BASE_FONT_SIZE * settings.scale));
+const MV_INSET_X_REM = 0.75;
+const SCROLLBAR_TRACK_REM = 0.5;
 const mvGap = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+const mvCardMin = computed(() => Math.round(12 * BASE_FONT_SIZE * settings.scale));
+const mvAvailableWidth = computed(() =>
+  Math.max(
+    0,
+    mvHostWidth.value -
+      Math.round(MV_INSET_X_REM * BASE_FONT_SIZE * settings.scale) * 2 -
+      Math.round(SCROLLBAR_TRACK_REM * BASE_FONT_SIZE * settings.scale),
+  ),
+);
 const mvColumns = computed(() => {
   if (mvHostWidth.value <= 0) return 2;
   return Math.max(
     1,
-    Math.floor((mvHostWidth.value + mvGap.value) / (mvCardMin.value + mvGap.value)),
+    Math.floor(
+      (mvAvailableWidth.value + mvGap.value) / (mvCardMin.value + mvGap.value),
+    ),
   );
 });
 const mvCardWidth = computed(() => {
   if (mvHostWidth.value <= 0) return mvCardMin.value;
   const totalGap = (mvColumns.value - 1) * mvGap.value;
-  return Math.max(0, (mvHostWidth.value - totalGap) / mvColumns.value);
+  return Math.max(0, (mvAvailableWidth.value - totalGap) / mvColumns.value);
 });
 /**
  * 行高估算：封面 16:9 + 封面与信息间距 0.375rem + 标题 / 副标题两行（按约 1.32 倍行高）
@@ -3727,7 +3739,7 @@ function onFileChange(event: Event): void {
         <NVirtualList
           v-if="playlists.length > 0"
           ref="playlistListRef"
-          class="playlist-virtual"
+          class="playlist-virtual h-vl-inset-x"
           :style="{ '--playlist-row-height': `${playlistRowSize}px` }"
           :items="playlists"
           :item-size="playlistRowSize"
@@ -3900,7 +3912,7 @@ function onFileChange(event: Event): void {
           <NVirtualList
             v-else
             ref="publicPlaylistListRef"
-            class="public-playlist-list"
+            class="public-playlist-list h-vl-inset-x"
             :style="{ '--public-playlist-row-height': `${publicPlaylistRowSize}px` }"
             :items="visiblePublicPlaylists"
             :item-size="publicPlaylistRowSize"
@@ -3981,7 +3993,7 @@ function onFileChange(event: Event): void {
           <NVirtualList
             v-else
             ref="favoritePlaylistListRef"
-            class="public-playlist-list"
+            class="public-playlist-list h-vl-inset-x"
             :style="{ '--public-playlist-row-height': `${publicPlaylistRowSize}px` }"
             :items="visibleFavoritePlaylists"
             :item-size="publicPlaylistRowSize"
@@ -4212,7 +4224,7 @@ function onFileChange(event: Event): void {
             <NVirtualList
               ref="mvListRef"
               :key="`mv-${mvColumns}`"
-              class="mv-virtual"
+              class="mv-virtual h-vl-inset-x"
               :items="mvRows"
               :item-size="mvRowSize"
               item-resizable
@@ -4272,7 +4284,7 @@ function onFileChange(event: Event): void {
           <div v-else class="track-list">
             <NVirtualList
               ref="trackListRef"
-              class="track-virtual"
+              class="track-virtual h-vl-inset-x"
               :style="{ '--track-row-height': `${trackRowSize}px` }"
               :items="visibleTracks"
               :item-size="trackRowSize"
@@ -4573,6 +4585,7 @@ function onFileChange(event: Event): void {
       <VirtualList
         v-if="playlists.length > 0"
         class="playlist-options"
+        padding-right="1.5rem"
         :style="{ '--playlist-row-height': `${playlistRowSize}px` }"
         :items="playlists"
         :item-size="playlistRowSize"
@@ -4800,10 +4813,18 @@ function onFileChange(event: Event): void {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0 0.375rem 0.5rem;
+  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
+  padding: 0 0 0.5rem;
+}
+
+.playlists > :not(.playlist-virtual) {
+  width: auto;
+  margin-right: 0.375rem;
+  margin-left: 0.375rem;
 }
 
 .playlist-virtual {
+  --h-vl-padding-x: 0.375rem;
   flex: 1;
   min-height: 0;
 }
@@ -5082,8 +5103,20 @@ function onFileChange(event: Event): void {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0.75rem;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  padding: 0.75rem 0;
   overflow: hidden;
+}
+
+.content > :not(.library):not(.track-list):not(.mv-list):not(.h-virtual-list) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
+}
+
+.content :deep(.h-virtual-list__empty) {
+  padding-right: 0.75rem;
+  padding-left: 0.75rem;
 }
 
 .library {
@@ -5091,6 +5124,12 @@ function onFileChange(event: Event): void {
   flex: 1;
   flex-direction: column;
   min-height: 0;
+}
+
+.library > :not(.h-virtual-list):not(.track-list):not(.mv-list):not(.public-playlist-list) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
 }
 
 .favorites-tabs {
@@ -5276,6 +5315,7 @@ function onFileChange(event: Event): void {
 }
 
 .public-playlist-list {
+  --h-vl-padding-x: 0.75rem;
   flex: 1;
   min-height: 0;
 }
@@ -5386,6 +5426,7 @@ function onFileChange(event: Event): void {
 }
 
 .track-virtual {
+  --h-vl-padding-x: 0.75rem;
   flex: 1;
   min-height: 0;
 }
@@ -5399,6 +5440,7 @@ function onFileChange(event: Event): void {
 }
 
 .mv-virtual {
+  --h-vl-padding-x: 0.75rem;
   flex: 1;
   min-height: 0;
 }
@@ -5755,7 +5797,9 @@ function onFileChange(event: Event): void {
 }
 
 .playlist-options {
-  width: 100%;
+  /* 抵消 FormDialog 卡片右内边距，让虚拟列表滚动条贴到弹窗最右侧 */
+  width: auto;
+  margin-right: -1.5rem;
 }
 
 .playlist-option {

@@ -667,6 +667,7 @@ onMounted(() => {
 
             <VirtualList
               class="h-share-file-list"
+              padding-right="1.5rem"
               :items="fileShare.entries"
               :item-size="fileRowSize"
               item-resizable
@@ -750,6 +751,7 @@ onMounted(() => {
               <VirtualList
                 v-if="notebookRows.length > 0"
                 class="nb-tree-list"
+                padding-right="0.5rem"
                 :style="{ '--nb-row-height': `${notebookRowSize}px` }"
                 :items="notebookRows"
                 :item-size="notebookRowSize"
@@ -872,6 +874,7 @@ onMounted(() => {
 
           <VirtualList
             class="h-share-bookmark-list"
+            padding-right="1.5rem"
             :items="bookmarkItems"
             :item-size="bookmarkRowSize"
             item-resizable
@@ -1250,8 +1253,10 @@ onMounted(() => {
 
 .h-share-file-list,
 .h-share-bookmark-list {
+  /* 抵消卡片右内边距，让虚拟列表滚动条贴到卡片最右侧 */
   flex: none;
   padding-top: 0.25rem;
+  margin-right: -1.5rem;
 }
 
 .row {
@@ -1650,7 +1655,6 @@ onMounted(() => {
 
 .nb-side {
   max-height: 68vh;
-  padding-right: 0.5rem;
   overflow: hidden;
   border-right: 1px solid var(--h-border);
 }

@@ -1,7 +1,6 @@
-// 加载 API 配置（兼容旧版 Hello 的配置键）
-chrome.storage.sync.get(['havenApi', 'helloApi'], (res) => {
-  const saved = res.havenApi ?? res.helloApi;
-  if (saved) document.getElementById('api').value = saved;
+// 加载 API 配置
+chrome.storage.sync.get(['havenApi'], (res) => {
+  if (res.havenApi) document.getElementById('api').value = res.havenApi;
 });
 
 // 保存 API 地址

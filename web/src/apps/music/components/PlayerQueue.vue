@@ -85,7 +85,7 @@ onMounted(() => {
       <NVirtualList
         v-else
         ref="list"
-        class="queue-virtual"
+        class="queue-virtual h-vl-inset-x"
         :style="{ '--queue-row-height': `${rowSize}px` }"
         :items="tracks"
         :item-size="rowSize"
@@ -193,10 +193,17 @@ onMounted(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0.25rem;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  padding: 0.25rem 0;
+}
+
+.queue-list > :not(.queue-virtual) {
+  margin-right: 0.25rem;
+  margin-left: 0.25rem;
 }
 
 .queue-virtual {
+  --h-vl-padding-x: 0.25rem;
   flex: 1;
   min-height: 0;
 }

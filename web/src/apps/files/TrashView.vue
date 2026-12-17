@@ -401,7 +401,7 @@ onMounted(load);
 
         <NVirtualList
           ref="trashListRef"
-          class="list-virtual"
+          class="list-virtual h-vl-inset-x"
           :style="{ '--trash-row-height': `${trashRowSize}px` }"
           :items="items"
           :item-size="trashRowSize"
@@ -598,8 +598,15 @@ onMounted(load);
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0.5rem 0.75rem;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  padding: 0.5rem 0;
   overflow: hidden;
+}
+
+.body > :not(.list) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
 }
 
 .hint {
@@ -628,6 +635,8 @@ onMounted(load);
 
 .list-head {
   flex: none;
+  padding-right: calc(0.75rem + var(--h-scrollbar-track));
+  padding-left: 0.75rem;
   border-bottom: 1px solid var(--h-border);
 }
 
@@ -655,6 +664,7 @@ onMounted(load);
 }
 
 .list-virtual {
+  --h-vl-padding-x: 0.75rem;
   flex: 1;
   min-height: 0;
 }

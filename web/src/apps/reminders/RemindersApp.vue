@@ -1186,7 +1186,7 @@ onBeforeUnmount(() => {
       <NVirtualList
         v-else
         ref="listRef"
-        class="reminder-list"
+        class="reminder-list h-vl-inset-x"
         :items="activeList.items"
         :item-size="reminderRowSize"
         key-field="id"
@@ -1333,11 +1333,19 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0.75rem;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  padding: 0.75rem 0;
   overflow: hidden;
 }
 
+.content > :not(.reminder-list):not(.top-progress) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
+}
+
 .reminder-list {
+  --h-vl-padding-x: 0.75rem;
   flex: 1;
   min-height: 0;
 }

@@ -269,7 +269,7 @@ watch(
     <div v-if="tab === 'tree'" class="tree-scroll">
       <NVirtualList
         ref="treeListRef"
-        class="tree-list"
+        class="tree-list h-vl-inset-x"
         :style="{ '--tree-row-height': `${treeRowSize}px` }"
         :items="visibleRows"
         :item-size="treeRowSize"
@@ -442,11 +442,12 @@ watch(
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0 0.375rem 0.5rem;
+  padding: 0 0 0.5rem;
   overflow: hidden;
 }
 
 .tree-list {
+  --h-vl-padding-x: 0.375rem;
   flex: 1;
   min-height: 0;
 }

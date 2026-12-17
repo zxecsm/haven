@@ -221,28 +221,23 @@ function trackScope(scope: string, sort: MusicTrackSort, q?: string, videosOnly 
 
 function readTrackCursor(raw: string, scope: string): MusicTrackCursor {
   const values = decodeCursor(raw, scope);
-  if (!values) {
-    throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
-  }
-  // 兼容旧版 6 字段游标（首位是 favorite，已不再参与排序），统一为
-  // [createdAt, titleSort, artistSort, albumSort, id] 5 字段。
-  const cursor = values.length === 6 ? values.slice(1) : values;
   if (
-    cursor.length !== 5 ||
-    typeof cursor[0] !== 'number' ||
-    typeof cursor[1] !== 'string' ||
-    typeof cursor[2] !== 'string' ||
-    typeof cursor[3] !== 'string' ||
-    typeof cursor[4] !== 'string'
+    !values ||
+    values.length !== 5 ||
+    typeof values[0] !== 'number' ||
+    typeof values[1] !== 'string' ||
+    typeof values[2] !== 'string' ||
+    typeof values[3] !== 'string' ||
+    typeof values[4] !== 'string'
   ) {
     throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
   }
   return {
-    createdAt: cursor[0],
-    titleSort: cursor[1],
-    artistSort: cursor[2],
-    albumSort: cursor[3],
-    id: cursor[4],
+    createdAt: values[0],
+    titleSort: values[1],
+    artistSort: values[2],
+    albumSort: values[3],
+    id: values[4],
   };
 }
 

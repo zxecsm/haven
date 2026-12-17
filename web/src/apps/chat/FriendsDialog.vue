@@ -423,6 +423,7 @@ onBeforeUnmount(() => {
           <NVirtualList
             v-else
             ref="listRef"
+            class="friends-virtual h-vl-inset-x"
             :items="results"
             :item-size="userItemSize"
             key-field="id"
@@ -704,7 +705,15 @@ onBeforeUnmount(() => {
 .panel-body.add-body {
   display: flex;
   flex-direction: column;
+  /* 横向不留白，让虚拟列表滚动条贴到弹窗最右侧；内容留白由列表项提供 */
+  padding: 0.75rem 0 0;
   overflow: hidden;
+}
+
+.panel-body.add-body > :not(.add-viewport) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
 }
 
 .add-search {
@@ -715,6 +724,16 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   margin-top: 0.5rem;
+}
+
+.add-viewport > :not(.h-vl-inset-x) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
+}
+
+.friends-virtual {
+  --h-vl-padding-x: 0.75rem;
 }
 
 .user-list {

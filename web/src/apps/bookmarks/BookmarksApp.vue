@@ -153,8 +153,18 @@ const gridMinWidth = computed(() =>
       settings.scale,
   ),
 );
+const CONTENT_INSET_X_REM = 1;
+const SCROLLBAR_TRACK_REM = 0.5;
+const gridAvailableWidth = computed(() =>
+  Math.max(
+    0,
+    contentWidth.value -
+      Math.round(CONTENT_INSET_X_REM * BASE_FONT_SIZE * settings.scale) * 2 -
+      Math.round(SCROLLBAR_TRACK_REM * BASE_FONT_SIZE * settings.scale),
+  ),
+);
 const gridColumns = computed(() => {
-  const width = contentWidth.value;
+  const width = gridAvailableWidth.value;
   if (width <= 0) return 1;
   return Math.max(1, Math.floor((width + gridGap.value) / (gridMinWidth.value + gridGap.value)));
 });
@@ -2022,7 +2032,7 @@ async function exportBookmarksFile(): Promise<void> {
         <template v-else>
           <NVirtualList
             ref="contentListRef"
-            class="card-list"
+            class="card-list h-vl-inset-x"
             :items="cardRows"
             :item-size="contentRowSize"
             item-resizable
@@ -2522,11 +2532,19 @@ async function exportBookmarksFile(): Promise<void> {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0.625rem 1rem 1rem;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  padding: 0.625rem 0 1rem;
   overflow: hidden;
 }
 
+.content > :not(.card-list) {
+  width: auto;
+  margin-right: 1rem;
+  margin-left: 1rem;
+}
+
 .card-list {
+  --h-vl-padding-x: 1rem;
   flex: 1;
   min-height: 0;
 }

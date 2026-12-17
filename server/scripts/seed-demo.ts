@@ -111,9 +111,6 @@ const DEMO_SHARE_PASSWORD = 'share-pass-1234';
 const DEMO_FILE_DIR = 'test-data';
 const DEMO_TAG = '测试数据';
 const DEMO_TAG_PREFIX = `${DEMO_TAG}%`;
-/** 兼容早期版本生成的数据，--force 时一并清理 */
-const LEGACY_DEMO_FILE_DIR = 'virtual-list-demo';
-const LEGACY_DEMO_TAG_PREFIX = '虚拟列表演示%';
 const DAY = 24 * 60 * 60 * 1000;
 
 type UserRow = NonNullable<ReturnType<typeof userRepo.findById>>;
@@ -316,39 +313,39 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
 
   /* 笔记 / 分类 / 标签 */
   const noteRows = db
-    .prepare('SELECT id FROM note WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
-    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM note WHERE user_id = ? AND title LIKE ?')
+    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteNote = db.prepare('DELETE FROM note WHERE id = ?');
   for (const row of noteRows) deleteNote.run(row.id);
-  db.prepare(
-    'DELETE FROM notebook WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)',
-  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX);
+  db.prepare('DELETE FROM notebook WHERE user_id = ? AND name LIKE ?').run(
+    adminId,
+    DEMO_TAG_PREFIX,
+  );
   db.prepare('DELETE FROM tag WHERE user_id = ? AND id NOT IN (SELECT tag_id FROM note_tag)').run(
     adminId,
   );
 
   /* 书签 / 分组 */
   const bookmarkRows = db
-    .prepare('SELECT id FROM bookmark WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
-    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM bookmark WHERE user_id = ? AND title LIKE ?')
+    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteBookmark = db.prepare('DELETE FROM bookmark WHERE id = ?');
   for (const row of bookmarkRows) {
     deleteBookmark.run(row.id);
     refRemovals.push(['bookmark_icon', row.id]);
   }
-  db.prepare('DELETE FROM bmk_group WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)').run(
+  db.prepare('DELETE FROM bmk_group WHERE user_id = ? AND name LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
 
   /* 文件管理器：测试目录、收藏、历史、草稿、版本和回收站 */
   const trashRows = db
     .prepare(
       `SELECT id, trash_path FROM file_trash
-       WHERE user_id = ? AND (original_path LIKE ? OR original_path LIKE ?)`,
+       WHERE user_id = ? AND original_path LIKE ?`,
     )
-    .all(adminId, `/${DEMO_FILE_DIR}%`, `/${LEGACY_DEMO_FILE_DIR}%`) as Array<{
+    .all(adminId, `/${DEMO_FILE_DIR}%`) as Array<{
     id: string;
     trash_path: string;
   }>;
@@ -358,21 +355,19 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
     db.prepare('DELETE FROM file_trash WHERE id = ?').run(row.id);
   }
   const userRoot = await ensureUserRoot(adminId);
-  for (const dir of [DEMO_FILE_DIR, LEGACY_DEMO_FILE_DIR]) {
-    const exactPath = `/${dir}`;
-    const childPath = `/${dir}/%`;
-    for (const table of ['file_favorite', 'file_history', 'file_draft', 'file_revision']) {
-      db.prepare(
-        `DELETE FROM ${table} WHERE user_id = ? AND (path = ? OR path LIKE ?)`,
-      ).run(adminId, exactPath, childPath);
-    }
-    rmSync(join(userRoot, dir), { recursive: true, force: true });
+  const exactPath = `/${DEMO_FILE_DIR}`;
+  const childPath = `/${DEMO_FILE_DIR}/%`;
+  for (const table of ['file_favorite', 'file_history', 'file_draft', 'file_revision']) {
+    db.prepare(
+      `DELETE FROM ${table} WHERE user_id = ? AND (path = ? OR path LIKE ?)`,
+    ).run(adminId, exactPath, childPath);
   }
+  rmSync(join(userRoot, DEMO_FILE_DIR), { recursive: true, force: true });
 
   /* 图床 */
   const imageRows = db
-    .prepare('SELECT id FROM image_host WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
-    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM image_host WHERE user_id = ? AND title LIKE ?')
+    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteImage = db.prepare('DELETE FROM image_host WHERE id = ?');
   for (const row of imageRows) {
     deleteImage.run(row.id);
@@ -381,8 +376,8 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
 
   /* 壁纸 */
   const wallpaperRows = db
-    .prepare('SELECT id FROM wallpaper WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
-    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM wallpaper WHERE user_id = ? AND title LIKE ?')
+    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const wallpaperIds = new Set(wallpaperRows.map((row) => row.id));
   const owner = userRepo.findById(adminId);
   if (owner?.desktop_wallpaper_id && wallpaperIds.has(owner.desktop_wallpaper_id)) {
@@ -399,67 +394,60 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
 
   /* 音乐 */
   const trackRows = db
-    .prepare('SELECT id FROM music_track WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)')
-    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM music_track WHERE user_id = ? AND title LIKE ?')
+    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteTrack = db.prepare('DELETE FROM music_track WHERE id = ?');
   for (const row of trackRows) {
     deleteTrack.run(row.id);
     refRemovals.push(['music', row.id], ['music_cover', row.id], ['music_video', row.id]);
   }
-  db.prepare('DELETE FROM music_playlist WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)').run(
+  db.prepare('DELETE FROM music_playlist WHERE user_id = ? AND name LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
 
   /* 待办 / 通知 / 分享 */
-  db.prepare('DELETE FROM reminder WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+  db.prepare('DELETE FROM reminder WHERE user_id = ? AND title LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
   db.prepare(
     `DELETE FROM notification
      WHERE user_id = ?
-       AND (title LIKE ? OR title LIKE ? OR payload LIKE ?)`,
-  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX, '%"demo":true%');
-  db.prepare('DELETE FROM share WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+       AND (title LIKE ? OR payload LIKE ?)`,
+  ).run(adminId, DEMO_TAG_PREFIX, '%"demo":true%');
+  db.prepare('DELETE FROM share WHERE user_id = ? AND title LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
 
   /* 终端 */
-  db.prepare('DELETE FROM ssh_host WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+  db.prepare('DELETE FROM ssh_host WHERE user_id = ? AND title LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
-  db.prepare('DELETE FROM ssh_group WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)').run(
+  db.prepare('DELETE FROM ssh_group WHERE user_id = ? AND name LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
-  db.prepare('DELETE FROM ssh_quick_group WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+  db.prepare('DELETE FROM ssh_quick_group WHERE user_id = ? AND title LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
   db.prepare(
-    'DELETE FROM ssh_quick_command WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)',
-  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX);
+    'DELETE FROM ssh_quick_command WHERE user_id = ? AND title LIKE ?',
+  ).run(adminId, DEMO_TAG_PREFIX);
 
   /* 任务 */
-  db.prepare('DELETE FROM task WHERE user_id = ? AND (title LIKE ? OR title LIKE ?)').run(
+  db.prepare('DELETE FROM task WHERE user_id = ? AND title LIKE ?').run(
     adminId,
     DEMO_TAG_PREFIX,
-    LEGACY_DEMO_TAG_PREFIX,
   );
 
   /* 搜索 */
   const engineRows = db
-    .prepare('SELECT id FROM search_engine WHERE user_id = ? AND (name LIKE ? OR name LIKE ?)')
-    .all(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX) as Array<{ id: string }>;
+    .prepare('SELECT id FROM search_engine WHERE user_id = ? AND name LIKE ?')
+    .all(adminId, DEMO_TAG_PREFIX) as Array<{ id: string }>;
   const deleteEngine = db.prepare('DELETE FROM search_engine WHERE id = ?');
   for (const row of engineRows) {
     deleteEngine.run(row.id);
@@ -467,8 +455,8 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
   }
   db.prepare(
     `DELETE FROM search_history
-     WHERE user_id = ? AND (query LIKE ? OR query LIKE ? OR query LIKE ?)`,
-  ).run(adminId, DEMO_TAG_PREFIX, LEGACY_DEMO_TAG_PREFIX, 'https://example.com/demo/%');
+     WHERE user_id = ? AND (query LIKE ? OR query LIKE ?)`,
+  ).run(adminId, DEMO_TAG_PREFIX, 'https://example.com/demo/%');
   db.prepare('DELETE FROM search_preference WHERE user_id = ?').run(adminId);
 
   /* 会话 */

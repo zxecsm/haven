@@ -6,8 +6,6 @@ import { appConfigDir, appConfigFile } from './paths.js';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
-/** 配置结构版本，用于一次性迁移旧默认值 */
-const CONFIG_VERSION = 2;
 
 const UPLOAD_DEFAULTS = {
   fileManager: 10 * GB,
@@ -177,8 +175,6 @@ const RATE_LIMIT_DEFAULTS = {
 } as const;
 
 export const ConfigFileSchema = z.object({
-  /** 配置结构版本，仅内部使用 */
-  configVersion: z.number().int().default(CONFIG_VERSION),
   /** 是否开放注册；默认关闭，首次创建管理员后由超级管理员按需开启 */
   allowRegister: z.boolean().default(false),
   /** 文件管理器行为 */
@@ -424,52 +420,6 @@ export const RateLimitsPatchSchema = z.object(patchShapeOf(ConfigFileSchema.shap
 
 const configPath = appConfigFile();
 
-/** 旧默认值：只升级仍然等于这些值的配置，避免覆盖管理员手动设置 */
-const LEGACY_DEFAULTS = {
-  chatVoice: 50 * MB,
-  music: 200 * MB,
-  logsMaxFileMb: 20,
-  textFileMb: 2,
-  offlineDownloadGb: 4,
-  clipboardMaxMb: 1,
-};
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function migrateConfig(raw: unknown): unknown {
-  const root = asRecord(raw);
-  if (!root) return raw;
-  const version = typeof root.configVersion === 'number' ? root.configVersion : 0;
-  if (version >= CONFIG_VERSION) return raw;
-
-  const uploads = asRecord(root.uploads);
-  if (uploads) {
-    if (uploads.chatVoice === LEGACY_DEFAULTS.chatVoice) uploads.chatVoice = 10 * MB;
-    if (uploads.music === LEGACY_DEFAULTS.music) uploads.music = 50 * MB;
-    // 文件库不再是独立配置，内部统一取各上传类型的最大上限
-    delete uploads.library;
-  }
-
-  const logs = asRecord(root.logs);
-  if (logs && logs.maxFileMb === LEGACY_DEFAULTS.logsMaxFileMb) logs.maxFileMb = 10;
-
-  const limits = asRecord(root.limits);
-  const files = asRecord(limits?.files);
-  if (files) {
-    if (files.textFileMb === LEGACY_DEFAULTS.textFileMb) files.textFileMb = 10;
-    if (files.offlineDownloadGb === LEGACY_DEFAULTS.offlineDownloadGb) files.offlineDownloadGb = 10;
-  }
-  const clipboard = asRecord(limits?.clipboard);
-  if (clipboard && clipboard.maxMb === LEGACY_DEFAULTS.clipboardMaxMb) clipboard.maxMb = 2;
-
-  root.configVersion = CONFIG_VERSION;
-  return root;
-}
-
 function load(): AppConfig {
   mkdirSync(appConfigDir(), { recursive: true });
 
@@ -479,7 +429,6 @@ function load(): AppConfig {
   } catch {
     // 不存在或损坏时使用默认值，下面会写回一份
   }
-  raw = migrateConfig(raw);
 
   const parsed = ConfigFileSchema.safeParse(raw);
   if (!parsed.success) {

@@ -27,6 +27,10 @@ const props = withDefaults(
     scrollThresholdRows?: number;
     /** 底部内边距（px） */
     paddingBottom?: number;
+    /** 内容左右内边距；滚动容器仍铺满外层，滚动条贴外层最右侧 */
+    paddingX?: number | string;
+    paddingLeft?: number | string;
+    paddingRight?: number | string;
     /** 不传时由父级 flex 布局撑满 */
     height?: number | string;
     /** 变化时重建虚拟列表（用于列数/宽度变化后重新测量行高） */
@@ -40,6 +44,9 @@ const props = withDefaults(
     loadError: '',
     scrollThresholdRows: 3,
     paddingBottom: 0,
+    paddingX: undefined,
+    paddingLeft: undefined,
+    paddingRight: undefined,
     height: undefined,
     resetKey: 0,
   },
@@ -77,7 +84,25 @@ const rootStyle = computed(() => {
   };
 });
 
-const listStyle = computed(() => ({ height: `${Math.max(0, rootHeight.value)}px` }));
+function toCssLength(value: number | string): string {
+  return typeof value === 'number' ? `${value}px` : value;
+}
+
+const hasInsetX = computed(
+  () => props.paddingX !== undefined || props.paddingLeft !== undefined || props.paddingRight !== undefined,
+);
+
+const listStyle = computed(() => {
+  const style: Record<string, string> = { height: `${Math.max(0, rootHeight.value)}px` };
+  if (props.paddingX !== undefined) style['--h-vl-padding-x'] = toCssLength(props.paddingX);
+  if (props.paddingLeft !== undefined) {
+    style['--h-vl-padding-left'] = toCssLength(props.paddingLeft);
+  }
+  if (props.paddingRight !== undefined) {
+    style['--h-vl-padding-right'] = toCssLength(props.paddingRight);
+  }
+  return style;
+});
 
 function maybeLoadMore(): void {
   if (!props.hasMore || props.loadingMore || props.loadError) return;
@@ -156,6 +181,7 @@ defineExpose({
       :key="renderKey"
       ref="listRef"
       class="h-virtual-list__list"
+      :class="{ 'h-vl-inset-x': hasInsetX }"
       :style="listStyle"
       :items="items"
       :item-size="itemSize"

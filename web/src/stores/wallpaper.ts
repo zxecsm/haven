@@ -25,13 +25,6 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
     undefined,
     { serializer: StorageSerializers.object },
   );
-  /** 老版本壁纸只存在本地，首次连上服务端时迁移一次 */
-  const migrated = useStorage<Record<string, boolean>>(
-    'haven:wallpaper:migrated:v1',
-    {},
-    undefined,
-    { serializer: StorageSerializers.object },
-  );
   const loaded = ref<Record<string, boolean>>({});
   const loading = new Map<string, Promise<void>>();
   const switching = ref(false);
@@ -43,33 +36,7 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
     undefined,
     { serializer: StorageSerializers.object },
   );
-  const legacyHistory = useStorage<Record<string, Wallpaper[]>>(
-    'haven:wallpaper:history:v1',
-    {},
-    undefined,
-    { serializer: StorageSerializers.object },
-  );
-  const historyMigrated = useStorage<Record<string, boolean>>(
-    'haven:wallpaper:history:migrated:v1',
-    {},
-    undefined,
-    { serializer: StorageSerializers.object },
-  );
-
   function recent(userId: string): WallpaperHistoryEntry[] {
-    if (!historyMigrated.value[userId]) {
-      const old = legacyHistory.value[userId];
-      if (old?.length && !history.value[userId]) {
-        const now = Date.now();
-        history.value = {
-          ...history.value,
-          [userId]: old
-            .slice(0, HISTORY_LIMIT)
-            .map((wallpaper, index) => ({ wallpaper, appliedAt: now - index * 1000 })),
-        };
-      }
-      historyMigrated.value = { ...historyMigrated.value, [userId]: true };
-    }
     return history.value[userId] ?? [];
   }
 
@@ -130,29 +97,7 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
 
     const request = (async () => {
       try {
-        const local = slots(userId);
-        let next = await wallpapersApi.slots();
-
-        // 升级后首次加载：把本地已有的壁纸选择迁移到服务端
-        if (!migrated.value[userId]) {
-          if (!next.desktop && local.desktop) {
-            try {
-              next = await wallpapersApi.setSlot('desktop', local.desktop.id);
-            } catch {
-              // 壁纸可能已被删除，保留服务端结果
-            }
-          }
-          if (!next.mobile && local.mobile) {
-            try {
-              next = await wallpapersApi.setSlot('mobile', local.mobile.id);
-            } catch {
-              // 壁纸可能已被删除，保留服务端结果
-            }
-          }
-          migrated.value = { ...migrated.value, [userId]: true };
-        }
-
-        applySlots(userId, next);
+        applySlots(userId, await wallpapersApi.slots());
       } catch {
         // 网络失败时继续使用本地缓存，避免桌面空白
         loaded.value = { ...loaded.value, [userId]: true };

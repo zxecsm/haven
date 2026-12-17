@@ -1662,6 +1662,7 @@ function showAvatar(url: string | null | undefined): boolean {
 
             <VirtualList
               class="session-list"
+              padding-right="0.75rem"
               :items="pagedSessions"
               :item-size="sessionRowSize"
               item-resizable
@@ -3065,7 +3066,9 @@ function showAvatar(url: string | null | undefined): boolean {
 }
 
 .session-list {
+  /* 抵消 .block 右内边距，让虚拟列表滚动条贴到卡片最右侧 */
   flex: none;
+  margin-right: -0.75rem;
 }
 
 .session-selection {

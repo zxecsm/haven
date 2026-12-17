@@ -222,10 +222,9 @@ onMounted(() => void load());
               <tr>
                 <td><code>format</code></td>
                 <td>否</td>
-                <td><code>image</code> / <code>json</code> / <code>redirect</code></td>
+                <td><code>image</code> / <code>json</code></td>
                 <td>
-                  默认 <code>image</code>：直接返回图片文件；<code>json</code>：返回元数据；
-                  <code>redirect</code>：302 跳转到图片地址（兼容旧用法）
+                  默认 <code>image</code>：直接返回图片文件；<code>json</code>：返回元数据
                 </td>
               </tr>
               <tr>

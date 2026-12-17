@@ -195,10 +195,20 @@ const renderedPath = ref('');
 const rootRef = ref<HTMLElement>();
 const { width: contentWidth } = useElementSize(contentRef);
 /** 网格按 7.5rem 最小宽度分列，虚拟列表按行渲染 */
+const GRID_INSET_X_REM = 0.75;
+const SCROLLBAR_TRACK_REM = 0.5;
 const gridGap = computed(() => Math.round(0.625 * BASE_FONT_SIZE * settings.scale));
 const gridMinWidth = computed(() => Math.round(7.5 * BASE_FONT_SIZE * settings.scale));
+const gridAvailableWidth = computed(() =>
+  Math.max(
+    0,
+    contentWidth.value -
+      Math.round(GRID_INSET_X_REM * BASE_FONT_SIZE * settings.scale) * 2 -
+      Math.round(SCROLLBAR_TRACK_REM * BASE_FONT_SIZE * settings.scale),
+  ),
+);
 const gridColumns = computed(() => {
-  const available = contentWidth.value;
+  const available = gridAvailableWidth.value;
   if (available <= 0) return 1;
   return Math.max(
     1,
@@ -208,12 +218,12 @@ const gridColumns = computed(() => {
 const gridRowSize = computed(() => {
   const columns = gridColumns.value;
   const cell =
-    (Math.max(1, contentWidth.value) - gridGap.value * Math.max(0, columns - 1)) /
+    (Math.max(1, gridAvailableWidth.value) - gridGap.value * Math.max(0, columns - 1)) /
     Math.max(1, columns);
   return Math.round((cell * 3) / 4 + 4.6 * BASE_FONT_SIZE * settings.scale + gridGap.value);
 });
 const gridResetKey = computed(
-  () => `${gridColumns.value}:${Math.round(contentWidth.value / 40)}:${settings.scale}`,
+  () => `${gridColumns.value}:${Math.round(gridAvailableWidth.value / 40)}:${settings.scale}`,
 );
 const dragging = ref(false);
 const uploadConflict = useStorage<UploadConflict>('haven:files:uploadConflict', 'rename');
@@ -2905,6 +2915,7 @@ onBeforeUnmount(() => {
           :loading-more="loadingMore"
           :load-error="listError"
           :padding-bottom="gridGap"
+          padding-x="0.75rem"
           @load-more="loadMoreCurrent"
         >
           <template #default="{ item: row }">
@@ -3038,7 +3049,7 @@ onBeforeUnmount(() => {
 
           <NVirtualList
             ref="listRef"
-            class="list-virtual"
+            class="list-virtual h-vl-inset-x"
             :style="{ '--files-row-height': `${listRowSize}px` }"
             :items="visibleEntries"
             :item-size="listRowSize"
@@ -3955,8 +3966,15 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0.5rem 0.75rem 0;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  padding: 0.5rem 0 0;
   overflow: hidden;
+}
+
+.content > :not(.list-scroll) {
+  width: auto;
+  margin-right: 0.75rem;
+  margin-left: 0.75rem;
 }
 
 .list-scroll {
@@ -4035,6 +4053,8 @@ onBeforeUnmount(() => {
 
 .list-head {
   flex: none;
+  padding-right: calc(0.75rem + var(--h-scrollbar-track));
+  padding-left: 0.75rem;
   background: var(--h-surface);
   border-bottom: 1px solid var(--h-border);
 }
@@ -4068,6 +4088,7 @@ onBeforeUnmount(() => {
 }
 
 .list-virtual {
+  --h-vl-padding-x: 0.75rem;
   flex: 1;
   min-height: 0;
 }

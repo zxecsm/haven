@@ -144,7 +144,7 @@ publicApiRoutes.get('/wallpapers/random', requirePublicApi('randomWallpaper'), a
   const query = z
     .object({
       type: wallType.optional(),
-      format: z.enum(['image', 'json', 'redirect']).default('image'),
+      format: z.enum(['image', 'json']).default('image'),
     })
     .parse(req.query);
   const item = wallpaperService.publicRandom(query.type);
@@ -154,13 +154,6 @@ publicApiRoutes.get('/wallpapers/random', requirePublicApi('randomWallpaper'), a
     // 默认直接给图片文件：`<img src=".../wallpapers/random?key=...">` 拿来就能用。
     // 随机结果不能进缓存，否则每次刷新都是同一张。
     await sendWallpaperFile(item.id, res, 'no-store');
-    return;
-  }
-
-  if (query.format === 'redirect') {
-    const key = typeof req.query.key === 'string' ? req.query.key : '';
-    res.setHeader('Cache-Control', 'no-store');
-    res.redirect(302, key ? `${item.url}?key=${encodeURIComponent(key)}` : item.url);
     return;
   }
 

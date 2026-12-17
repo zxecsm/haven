@@ -2,7 +2,7 @@
  * 初始数据库结构。
  *
  * 全新项目，没有需要兼容的历史部署：所有表、索引、触发器和 FTS 结构都在 v1 一次建好，
- * 不含任何数据回填。当前 v1 已合并原 V1~V8 的结构变更。
+ * 不含任何数据回填或历史数据清理。
  */
 export interface Migration {
   version: number;
@@ -689,6 +689,9 @@ CREATE INDEX idx_chat_thread_peer
 CREATE INDEX idx_chat_message_content
   ON chat_message (content);
 
+CREATE INDEX idx_reminder_user
+  ON reminder (user_id, done_at, due_at, remind_at);
+
 CREATE INDEX idx_reminder_pending
   ON reminder (done_at, notified_at, remind_at, due_at);
 
@@ -811,7 +814,7 @@ CREATE INDEX idx_wallpaper_visibility_type
 CREATE INDEX idx_wallpaper_favorite_wallpaper
   ON wallpaper_favorite (wallpaper_id, created_at DESC);
 
-CREATE INDEX idx_image_host_owner_path
+CREATE UNIQUE INDEX idx_image_host_owner_path
   ON image_host (user_id, path);
 
 CREATE INDEX idx_image_host_deleted
@@ -874,39 +877,6 @@ WHEN OLD.is_superadmin = 1 AND NEW.status != 'active'
 BEGIN
   SELECT RAISE(ABORT, 'superadmin cannot be disabled');
 END;
-`,
-  },
-  {
-    version: 2,
-    name: 'reminder-user-index',
-    sql: `
-CREATE INDEX idx_reminder_user
-  ON reminder (user_id, done_at, due_at, remind_at);
-`,
-  },
-  {
-    version: 3,
-    name: 'image-host-unique-owner-path',
-    sql: `
-DELETE FROM image_host
-WHERE id IN (
-  SELECT id FROM (
-    SELECT id,
-      ROW_NUMBER() OVER (
-        PARTITION BY user_id, path
-        ORDER BY (deleted_at IS NULL) DESC, created_at ASC, id ASC
-      ) AS rn
-    FROM image_host
-  ) WHERE rn > 1
-);
-
-DELETE FROM library_ref
-WHERE owner_type = 'image'
-  AND owner_id NOT IN (SELECT id FROM image_host);
-
-DROP INDEX IF EXISTS idx_image_host_owner_path;
-CREATE UNIQUE INDEX idx_image_host_owner_path
-  ON image_host (user_id, path);
 `,
   },
 ];

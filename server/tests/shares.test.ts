@@ -577,15 +577,6 @@ describe('统一分享', () => {
     expect(image.headers['content-type']).toContain('image/');
     expect(image.headers['cross-origin-resource-policy']).toBe('cross-origin');
 
-    // 兼容老的 format=redirect：302 到图片地址并带上 Key，方便 `<img>` 直接引用
-    const redirect = await request(app)
-      .get('/api/public/wallpapers/random')
-      .query({ format: 'redirect', key: token })
-      .expect(302);
-    expect(redirect.headers.location).toMatch(
-      new RegExp(`^/api/public/wallpapers/[0-9A-Z]+/file\\?key=${token}$`),
-    );
-
     // 关闭接口后匿名也不会暴露
     await admin
       .put('/api/admin/config')

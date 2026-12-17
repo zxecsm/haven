@@ -1115,6 +1115,8 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
 }
 
 .table-head {
+  /* 和虚拟列表行对齐：右侧多留出滚动条槽宽度 */
+  padding-right: calc(0.625rem + var(--h-scrollbar-track));
   font-size: 0.5625rem;
   color: var(--h-text-dim);
   background: var(--h-surface-2);

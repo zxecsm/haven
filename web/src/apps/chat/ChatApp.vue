@@ -3538,30 +3538,11 @@ function sendAttachment(kind: 'image' | 'file' | 'voice', file: File, duration =
       ...(replyId ? { replyToId: replyId } : {}),
     },
     onSuccess: (result) => {
-      const payload = result as ChatUploadResult;
-      if (payload.message) {
-        if (peer.value?.id === target.id) void appendMessage(payload.message);
-        touchContact(payload.message);
-        clearReplyIfMatches();
-        return;
-      }
-
-      // 兼容没有服务端建消息的旧版本
-      void chatApi
-        .send({
-          conversationId: target.id,
-          type: kind,
-          key: payload.key,
-          name: payload.name,
-          duration,
-          ...(replyId ? { replyToId: replyId } : {}),
-        })
-        .then((sent) => {
-          if (peer.value?.id === target.id) void appendMessage(sent);
-          touchContact(sent);
-          clearReplyIfMatches();
-        })
-        .catch((error: unknown) => message.error((error as Error).message));
+      const sent = (result as ChatUploadResult).message;
+      if (!sent) return;
+      if (peer.value?.id === target.id) void appendMessage(sent);
+      touchContact(sent);
+      clearReplyIfMatches();
     },
     onError: (error) => message.error(error.message),
   });
@@ -4080,6 +4061,7 @@ onBeforeUnmount(() => {
           <NVirtualList
             v-else
             ref="contactsListRef"
+            class="contacts-virtual h-vl-inset-x"
             :items="contacts"
             :item-size="contactItemSize"
             key-field="id"
@@ -4286,6 +4268,7 @@ onBeforeUnmount(() => {
           v-if="!searchMode"
           ref="messagesListRef"
           class="messages"
+          padding-x="1rem"
           :items="messageListItems"
           :item-size="messageItemSize"
           item-resizable
@@ -4850,6 +4833,7 @@ onBeforeUnmount(() => {
         <NVirtualList
           v-else
           ref="forwardListRef"
+          class="forward-virtual h-vl-inset-x"
           :style="{ '--forward-row-height': `${forwardItemSize}px` }"
           :items="forwardResults"
           :item-size="forwardItemSize"
@@ -4991,6 +4975,7 @@ onBeforeUnmount(() => {
         <div class="user-picker-body">
           <VirtualList
             ref="groupCreateListRef"
+            padding-x="0.25rem"
             :items="groupCreateUsers"
             :item-size="groupPickerItemSize"
             :has-more="Boolean(groupCreateNextCursor)"
@@ -5314,6 +5299,7 @@ onBeforeUnmount(() => {
       <div class="user-picker-body">
         <VirtualList
           ref="addMemberListRef"
+          padding-x="0.25rem"
           :items="addMemberUsers"
           :item-size="groupPickerItemSize"
           :has-more="Boolean(addMemberNextCursor)"
@@ -5500,13 +5486,30 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 0 0.375rem 0.5rem;
+  /* 横向不留白，让虚拟列表滚动条贴到侧栏最右侧；内容留白由列表项提供 */
+  padding: 0 0 0.5rem;
   overflow: hidden;
+}
+
+.contacts > :not(.contacts-viewport) {
+  width: auto;
+  margin-right: 0.375rem;
+  margin-left: 0.375rem;
 }
 
 .contacts-viewport {
   flex: 1;
   min-height: 0;
+}
+
+.contacts-viewport > :not(.h-vl-inset-x) {
+  width: auto;
+  margin-right: 0.375rem;
+  margin-left: 0.375rem;
+}
+
+.contacts-virtual {
+  --h-vl-padding-x: 0.375rem;
 }
 
 .contacts-loading {
@@ -5811,12 +5814,18 @@ onBeforeUnmount(() => {
 }
 
 .messages {
+  /* 横向不留白，让虚拟列表滚动条贴到聊天区最右侧；内容留白由列表项提供 */
   flex: 1;
   min-height: 0;
-  padding: 0.75rem 1rem;
-  overflow-y: auto;
+  padding: 0.75rem 0;
+  overflow: hidden;
   background:
     radial-gradient(circle at 20% 0%, var(--h-primary-soft), transparent 45%), var(--h-surface);
+}
+
+.messages :deep(.h-virtual-list__empty) {
+  padding-right: 1rem;
+  padding-left: 1rem;
 }
 
 .new-message-jump {
@@ -5955,6 +5964,13 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 16rem;
+}
+
+.forward-virtual {
+  /* 抵消 FormDialog 卡片右内边距，让虚拟列表滚动条贴到弹窗最右侧 */
+  --h-vl-padding-right: 1.5rem;
+  width: calc(100% + 1.5rem);
+  margin-right: -1.5rem;
 }
 
 .forward-body :deep(.cat-empty) {
@@ -6839,11 +6855,18 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   height: 12rem;
-  padding: 0.25rem;
+  padding: 0.25rem 0;
   margin-top: 0.375rem;
+  overflow: hidden;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.5rem;
+}
+
+.user-picker-body > :not(.h-virtual-list) {
+  width: auto;
+  margin-right: 0.25rem;
+  margin-left: 0.25rem;
 }
 
 .picker-hint {

@@ -343,6 +343,7 @@ watch(
 
           <VirtualList
             class="notif-list"
+            padding-x="0.375rem"
             :items="notifications.items"
             :item-size="notifItemSize"
             item-resizable
@@ -542,9 +543,15 @@ watch(
 }
 
 .notif-list {
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
   flex: 1;
   min-height: 0;
-  padding: 0.375rem;
+  padding: 0.375rem 0;
+}
+
+.notif-list :deep(.h-virtual-list__empty) {
+  padding-right: 0.375rem;
+  padding-left: 0.375rem;
 }
 
 .notif-row {

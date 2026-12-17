@@ -4,8 +4,8 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-describe('配置兼容', () => {
-  it('旧的 limits.music.queue 配置会被读入后移除', async () => {
+describe('配置校验', () => {
+  it('未声明的字段会被丢弃且保留合法配置', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'haven-cfg-'));
 
     try {
@@ -14,7 +14,6 @@ describe('配置兼容', () => {
       writeFileSync(
         join(dir, '.h_config', 'config.json'),
         JSON.stringify({
-          configVersion: 999,
           limits: { music: { playlistTracks: 1234, queue: 777 } },
         }),
       );

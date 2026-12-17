@@ -231,20 +231,24 @@ svg {
 }
 
 /* ------------------------------------------------------------------
- * 统一滚动条：整条轨道透明，只显示中间圆角滑块。
+ * 统一滚动条：整条轨道透明，只显示贴在容器外边缘的圆角滑块，
+ * 滑块与内容之间留一小段透明间隔，避免紧贴内容。
  * Chromium / Safari 走 ::-webkit-scrollbar；Firefox 走 scrollbar-*。
  * ------------------------------------------------------------------ */
 :root {
-  /* 回到最初全局设置的细滚动条宽度，虚拟列表也使用同一宽度 */
+  /* 可见滑块宽度 */
   --h-scrollbar-size: 0.3125rem;
-  --h-scrollbar-inset: 0;
+  /* 滑块与内容之间的透明间隔 */
+  --h-scrollbar-gap: 0.1875rem;
+  /* 滚动条总占位宽度（滑块 + 间隔），布局需要对齐时使用 */
+  --h-scrollbar-track: calc(var(--h-scrollbar-size) + var(--h-scrollbar-gap));
   --h-scrollbar-thumb: color-mix(in oklab, var(--h-text-dim) 50%, transparent);
   --h-scrollbar-thumb-hover: color-mix(in oklab, var(--h-text-dim) 75%, transparent);
 }
 
 ::-webkit-scrollbar {
-  width: var(--h-scrollbar-size);
-  height: var(--h-scrollbar-size);
+  width: var(--h-scrollbar-track);
+  height: var(--h-scrollbar-track);
 }
 
 ::-webkit-scrollbar-track,
@@ -256,8 +260,17 @@ svg {
 ::-webkit-scrollbar-thumb {
   background: var(--h-scrollbar-thumb);
   background-clip: content-box;
-  border: var(--h-scrollbar-inset) solid transparent;
+  border: 0 solid transparent;
   border-radius: 999rem;
+}
+
+/* 纵向滑块贴右边、横向滑块贴下边，间隔留在靠内容的一侧 */
+::-webkit-scrollbar-thumb:vertical {
+  border-left-width: var(--h-scrollbar-gap);
+}
+
+::-webkit-scrollbar-thumb:horizontal {
+  border-top-width: var(--h-scrollbar-gap);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -284,8 +297,8 @@ svg {
 .v-vl:not(.v-vl--show-scrollbar)::-webkit-scrollbar,
 .n-scrollbar-container::-webkit-scrollbar {
   display: block !important;
-  width: var(--h-scrollbar-size) !important;
-  height: var(--h-scrollbar-size) !important;
+  width: var(--h-scrollbar-track) !important;
+  height: var(--h-scrollbar-track) !important;
 }
 
 .v-vl:not(.v-vl--show-scrollbar)::-webkit-scrollbar-track-piece,
@@ -301,7 +314,6 @@ svg {
   height: auto !important;
   background: var(--h-scrollbar-thumb) !important;
   background-clip: content-box;
-  border: var(--h-scrollbar-inset) solid transparent;
   border-radius: 999rem;
 }
 
@@ -320,6 +332,16 @@ svg {
 .n-scrollbar > .n-scrollbar-rail,
 .n-scrollbar:has(.v-vl) > .n-scrollbar-rail {
   display: none !important;
+}
+
+/*
+ * 虚拟列表贴边滚动：列表容器铺满面板，内容通过内边距留在里面，
+ * 这样原生滚动条贴面板外边缘，同时内容与滑块之间仍有留白。
+ */
+.h-vl-inset-x .v-vl .v-vl-visible-items {
+  box-sizing: border-box;
+  padding-right: var(--h-vl-padding-right, var(--h-vl-padding-x, 0px));
+  padding-left: var(--h-vl-padding-left, var(--h-vl-padding-x, 0px));
 }
 
 /* Firefox：和最初全局设置一样使用最细的滚动条 */

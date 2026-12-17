@@ -235,7 +235,7 @@ haven.example.com {
 
 | 接口                                    | 说明                                                                                     |
 | --------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `GET /api/public/wallpapers/random`     | 随机公开壁纸，默认直接返回图片（`type=desktop\|mobile`、`format=image\|json\|redirect`） |
+| `GET /api/public/wallpapers/random`     | 随机公开壁纸，默认直接返回图片（`type=desktop\|mobile`、`format=image\|json`） |
 | `GET /api/public/wallpapers/:id/file`   | 公开壁纸原图                                                                             |
 | `GET /api/public/favicon`               | 获取网站图标，默认直接返回图片（`url`、`format=image\|json`）                            |
 | `GET /api/s/:token`                     | 接收外部推送消息（`text`、`title?`、`silent?`）                                          |

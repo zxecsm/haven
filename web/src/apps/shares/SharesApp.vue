@@ -488,6 +488,7 @@ onMounted(() => void load());
       v-else
       ref="listRef"
       class="h-share-list"
+      padding-x="1.125rem"
       :items="items"
       :item-size="shareRowSize"
       item-resizable
@@ -584,11 +585,19 @@ onMounted(() => void load());
   gap: 0.75rem;
   height: 100%;
   min-height: 0;
-  padding: 1rem 1.125rem 1.25rem;
+  /* 横向不留白，让虚拟列表滚动条贴到面板最右侧；内容留白由列表项提供 */
+  padding: 1rem 0 1.25rem;
   overflow: hidden;
 }
 
+.shares-app > :not(.h-share-list):not(.top-progress) {
+  width: auto;
+  margin-right: 1.125rem;
+  margin-left: 1.125rem;
+}
+
 .h-share-list {
+  --h-vl-padding-x: 1.125rem;
   flex: 1;
   min-height: 0;
 }

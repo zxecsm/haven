@@ -439,6 +439,7 @@ onBeforeUnmount(() => {
     <div class="track-list">
       <VirtualList
         class="track-virtual"
+        padding-right="0.75rem"
         :style="{ '--track-row-height': `${trackRowSize}px` }"
         :items="tracks"
         :item-size="trackRowSize"
@@ -852,6 +853,8 @@ onBeforeUnmount(() => {
 
 .track-list {
   position: relative;
+  /* 抵消外层 .h-share-player 的右内边距，让虚拟列表滚动条贴到面板最右侧 */
+  margin-right: -0.75rem;
   padding-top: 0.75rem;
 }
 
