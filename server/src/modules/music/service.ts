@@ -55,6 +55,19 @@ const MIME_EXT: Record<string, string> = {
   'audio/opus': 'opus',
 };
 
+const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  flac: 'audio/flac',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  opus: 'audio/opus',
+  webm: 'audio/webm',
+};
+
+const SAFE_AUDIO_MIME = new Set(Object.values(AUDIO_MIME_BY_EXT));
+
 export interface MusicTrackChanges {
   title?: string;
   artist?: string;
@@ -586,7 +599,13 @@ async function createTrackFromBlob(
   visibility: MusicVisibility,
   options: { publishLibrary?: boolean } = {},
 ) {
-  extensionFor(filename, blob.mime);
+  const audioExt = extensionFor(filename, blob.mime);
+  const safeAudioMime = AUDIO_MIME_BY_EXT[audioExt] ?? 'audio/mpeg';
+  // blob 的 MIME 来自首次入库方（可能是聊天附件等），挂成音频前统一规范为音频类型，
+  // 避免秒传把 HTML/SVG 等内容按危险 Content-Type 直接内联播放。
+  if (libraryService.blobMime(blob.hash) !== safeAudioMime) {
+    libraryBlobRepo.updateMime(blob.hash, safeAudioMime);
+  }
 
   const id = ulid();
   const now = nowMs();
@@ -1045,10 +1064,11 @@ export const musicService = {
   audio(userId: string, id: string): { path: string; filename: string; mime?: string } {
     const row = requireTrackAccess(userId, id);
     if (!libraryService.isBlobHash(row.path)) throw AppError.notFound('音频不存在');
+    const mime = libraryService.blobMime(row.path).toLowerCase();
     return {
       path: blobPath(row.path),
       filename: row.path,
-      mime: libraryService.blobMime(row.path),
+      mime: SAFE_AUDIO_MIME.has(mime) ? mime : 'application/octet-stream',
     };
   },
 
@@ -1077,11 +1097,12 @@ export const musicService = {
     if (!row.video_path || !libraryService.isBlobHash(row.video_path)) {
       throw AppError.notFound('MV 不存在');
     }
-    const mime = libraryService.blobMime(row.video_path);
+    const mime = libraryService.blobMime(row.video_path).toLowerCase();
+    const safeMime = mime === 'video/webm' ? 'video/webm' : 'video/mp4';
     return {
       path: blobPath(row.video_path),
-      filename: `${row.title || 'mv'}.${mime.includes('webm') ? 'webm' : 'mp4'}`,
-      mime,
+      filename: `${row.title || 'mv'}.${safeMime === 'video/webm' ? 'webm' : 'mp4'}`,
+      mime: safeMime,
     };
   },
 

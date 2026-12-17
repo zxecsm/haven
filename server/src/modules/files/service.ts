@@ -197,7 +197,7 @@ export async function toEntry(
     nlink: Number(info.nlink ?? 1),
     isSymlink,
     hardLink: !isSymlink && info.isFile() && Number(info.nlink ?? 1) > 1,
-    ...(resolved.linkTarget ? { linkTarget: resolved.linkTarget } : {}),
+    ...(resolved.linkTarget && !external ? { linkTarget: resolved.linkTarget } : {}),
     linkTargetType: !external && target ? (target.isDirectory() ? 'dir' : 'file') : 'unknown',
     linkExternal: external,
   };
@@ -625,6 +625,7 @@ function runBlobCopy(
   prepared: PreparedCopyTarget,
 ): Promise<FileEntry> {
   return (async () => {
+    if (prepared.overwrite) revokeFileSharesForPaths(userId, [prepared.targetRel]);
     await copyBlobIntoPlace(userId, sourceAbs, prepared.targetAbs, prepared.overwrite);
     bumpFilesRevision(userId);
     const saved = await describeEntry(userId, prepared.targetRel);
@@ -1100,6 +1101,7 @@ export const filesService = {
       }
 
       const target = await transferTarget(userId, dest, source, name, conflict);
+      if (target.overwrite) revokeFileSharesForPaths(userId, [target.rel]);
       const runMove = (): Promise<void> =>
         // 同盘走原子 rename；跨盘自动退化为复制 + 删除，复制过程带进度、可取消
         movePath(source.abs, target.abs, {
@@ -1144,6 +1146,7 @@ export const filesService = {
       }
 
       const target = await transferTarget(userId, dest, source, name, conflict);
+      if (target.overwrite) revokeFileSharesForPaths(userId, [target.rel]);
       ctx.set({ detail: `正在复制 ${target.name}` });
       const runCopy = (): Promise<void> =>
         // 用逻辑路径复制：软链接在 copyPath 里按链接本身重建
@@ -1354,6 +1357,7 @@ export const filesService = {
       }
     }
 
+    if (overwrite) revokeFileSharesForPaths(userId, [target.rel]);
     const runMove = (): Promise<void> => movePath(sourceAbs, target.abs);
     if (overwrite) await withOverwrite(target.abs, runMove);
     else await runMove();
@@ -1699,6 +1703,7 @@ export const filesService = {
         target = await resolveNewTarget(userId, targetRel);
       } else {
         if (exists.isDirectory()) throw AppError.conflict('同名文件夹已存在，无法覆盖');
+        revokeFileSharesForPaths(userId, [targetRel]);
         await rm(target.abs, { force: true });
       }
     }

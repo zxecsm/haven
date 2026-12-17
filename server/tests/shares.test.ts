@@ -876,6 +876,40 @@ describe('统一分享', () => {
     expect(ids).not.toContain(dirShare.body.id);
   });
 
+  it('覆盖已有文件时撤销目标路径的分享', async () => {
+    await admin.post('/api/files/dir').send({ path: '/', name: 'ow-share-src' }).expect(201);
+    await admin.post('/api/files/dir').send({ path: '/', name: 'ow-share-dst' }).expect(201);
+    await admin
+      .post('/api/files/file')
+      .send({ path: '/ow-share-src', name: 'same.txt', content: 'new content' })
+      .expect(201);
+    await admin
+      .post('/api/files/file')
+      .send({ path: '/ow-share-dst', name: 'same.txt', content: 'old content' })
+      .expect(201);
+
+    const share = await admin
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/ow-share-dst/same.txt' })
+      .expect(201);
+    expect((await request(app).get(`/api/public/shares/${share.body.token}`)).status).toBe(200);
+
+    const copied = await admin
+      .post('/api/files/copy')
+      .send({ paths: ['/ow-share-src/same.txt'], to: '/ow-share-dst', conflict: 'overwrite' })
+      .expect(202);
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const task = await admin.get(`/api/tasks/${copied.body.task.id}`).expect(200);
+      if (task.body.status !== 'queued' && task.body.status !== 'running') {
+        expect(task.body.status).toBe('done');
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    expect((await request(app).get(`/api/public/shares/${share.body.token}`)).status).toBe(404);
+  });
+
   it('删除父笔记或笔记分类时撤销子树内笔记分享', async () => {
     const parent = await admin
       .post('/api/notes')

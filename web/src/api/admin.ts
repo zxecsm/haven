@@ -60,13 +60,6 @@ export const adminApi = {
     return patch<AdminUser>(`/admin/users/${id}/role`, { role });
   },
 
-  transferSuperadmin(id: string, password: string, code?: string): Promise<{ ok: boolean }> {
-    return post(`/admin/users/${id}/transfer-superadmin`, {
-      password,
-      ...(code ? { code } : {}),
-    });
-  },
-
   resetUserPassword(id: string, password: string): Promise<{ ok: boolean }> {
     return post(`/admin/users/${id}/password`, { password });
   },

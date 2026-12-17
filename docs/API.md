@@ -1076,7 +1076,6 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | POST   | `/batch`                   | 批量操作 `{ action: "disable"                          | "enable"    | "reset2fa" | "delete", ids }` |
 | PATCH  | `/:id/status`              | 启用 / 停用 `{ status }`                               |
 | PATCH  | `/:id/role`                | 设置角色 `{ role: "admin"                              | "member" }` |
-| POST   | `/:id/transfer-superadmin` | 转移超级管理员 `{ password, code? }`                   |
 | POST   | `/:id/password`            | 重置密码 `{ password }`                                |
 | POST   | `/:id/2fa/reset`           | 重置两步验证                                           |
 | GET    | `/:id/sessions`            | 用户会话列表                                           |

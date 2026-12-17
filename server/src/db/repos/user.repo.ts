@@ -284,16 +284,6 @@ export const userRepo = {
     return stmt<[], UserRow>('SELECT * FROM user WHERE is_superadmin = 1 LIMIT 1').get() ?? null;
   },
 
-  /** 转移超级管理员：先降旧再升新，保证唯一索引不冲突 */
-  transferSuperadmin(fromId: string, toId: string): void {
-    stmt<[number, string]>(
-      'UPDATE user SET is_superadmin = 0, updated_at = ? WHERE id = ? AND is_superadmin = 1',
-    ).run(nowMs(), fromId);
-    stmt<[number, string]>(
-      "UPDATE user SET is_superadmin = 1, role = 'admin', updated_at = ? WHERE id = ? AND is_superadmin = 0",
-    ).run(nowMs(), toId);
-  },
-
   setRole(id: string, role: 'admin' | 'member'): UserRow {
     const row = stmt<[string, number, string], UserRow>(
       'UPDATE user SET role = ?, updated_at = ? WHERE id = ? RETURNING *',

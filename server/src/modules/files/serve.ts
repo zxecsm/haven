@@ -41,7 +41,12 @@ export function sendFileResponse(
   res: Response,
   abs: string,
   name: string,
-  options: { inline?: boolean; mime?: string; cacheControl?: string } = {},
+  options: {
+    inline?: boolean;
+    mime?: string;
+    cacheControl?: string;
+    acceptRanges?: boolean;
+  } = {},
 ): void {
   const mime = options.mime || mimeOf(name);
   const inline = Boolean(options.inline) && canInline(name, mime);
@@ -60,8 +65,12 @@ export function sendFileResponse(
     res.setHeader('Content-Security-Policy', 'sandbox');
   }
 
-  res.sendFile(abs, { dotfiles: 'allow' }, (error) => {
-    if (!error || res.headersSent) return;
-    res.status(404).end();
-  });
+  res.sendFile(
+    abs,
+    { dotfiles: 'allow', ...(options.acceptRanges ? { acceptRanges: true } : {}) },
+    (error) => {
+      if (!error || res.headersSent) return;
+      res.status(404).end();
+    },
+  );
 }

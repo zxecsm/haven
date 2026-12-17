@@ -176,14 +176,14 @@ adminRoutes.put('/config', (req, res) => {
   );
 });
 
-adminRoutes.get('/runtime', (_req, res) => {
+adminRoutes.get('/runtime', (req, res) => {
   const uptime = Math.round(process.uptime());
   res.json({
     node: process.version,
     nodeEnv: env.nodeEnv,
     host: env.host,
     port: env.port,
-    dataDir: env.dataDir,
+    ...(isSuperadmin(req.user) ? { dataDir: env.dataDir } : {}),
     publicDir: env.publicDir,
     pid: process.pid,
     uptime,

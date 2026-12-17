@@ -110,6 +110,24 @@ describe('文件库', () => {
     expect(verified.body.passed).toBe(false);
   });
 
+  it('物理文件缺失时探测不会命中，也不会返回 500', async () => {
+    const { libraryService, blobPath } = await import('../src/modules/library/service.js');
+    const { rm } = await import('node:fs/promises');
+    const { quickHashFile } = await import('../src/modules/library/hash.js');
+    const content = Buffer.from('missing-physical-file');
+    const source = join(dataDir, 'missing-physical.bin');
+    writeFileSync(source, content);
+    const stored = await libraryService.storeBuffer(content, 'text/plain');
+    const quickHash = await quickHashFile(source);
+    await rm(blobPath(stored.hash));
+
+    const probe = await agent
+      .post('/api/library/probe')
+      .send({ size: content.length, quickHash })
+      .expect(200);
+    expect(probe.body.match).toBe(false);
+  });
+
   it('清理文件库会把无引用文件移入临时目录', async () => {
     const { libraryService, blobPath, sweepLibrary } =
       await import('../src/modules/library/service.js');
@@ -261,10 +279,7 @@ describe('文件库', () => {
       Buffer.from('ghost-chat-attachment'),
       'application/octet-stream',
     );
-    const avatar = await libraryService.storeBuffer(
-      Buffer.from('ghost-group-avatar'),
-      'image/png',
-    );
+    const avatar = await libraryService.storeBuffer(Buffer.from('ghost-group-avatar'), 'image/png');
     db.prepare('UPDATE library_blob SET created_at = ? WHERE hash IN (?, ?)').run(
       old,
       attachment.hash,
@@ -303,10 +318,9 @@ describe('文件库', () => {
     expect(existsSync(blobPath(attachment.hash))).toBe(false);
     expect(existsSync(blobPath(avatar.hash))).toBe(false);
     expect(
-      db.prepare('SELECT 1 FROM library_blob WHERE hash IN (?, ?)').get(
-        attachment.hash,
-        avatar.hash,
-      ),
+      db
+        .prepare('SELECT 1 FROM library_blob WHERE hash IN (?, ?)')
+        .get(attachment.hash, avatar.hash),
     ).toBeUndefined();
   });
 });

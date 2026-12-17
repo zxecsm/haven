@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 
+import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { USERNAME_PATTERN, USERNAME_RULE } from '../../utils/username.js';
 import { adminUserService } from './users.service.js';
@@ -69,19 +70,8 @@ adminUserRoutes.patch('/:id/role', (req, res) => {
   res.json(adminUserService.setRole(req.user!.id, id, role));
 });
 
-adminUserRoutes.post('/:id/transfer-superadmin', async (req, res) => {
-  const id = idString.parse(req.params.id);
-  const input = z
-    .object({
-      password: z.string().min(1).max(128),
-      code: z
-        .string()
-        .regex(/^\d{6}$/)
-        .optional(),
-    })
-    .parse(req.body ?? {});
-  await adminUserService.transferSuperadmin(req.user!.id, id, input.password, input.code);
-  res.json({ ok: true });
+adminUserRoutes.post('/:id/transfer-superadmin', (_req, _res, next) => {
+  next(AppError.forbidden('超级管理员不允许转移'));
 });
 
 adminUserRoutes.post('/:id/password', async (req, res) => {

@@ -175,23 +175,14 @@ describe('超级管理员与角色权限', () => {
       .expect(403);
   });
 
-  it('转移超级管理员需要密码，转移后权限互换', async () => {
+  it('超级管理员不允许转移', async () => {
     await superAgent
       .post(`/api/admin/users/${adminId}/transfer-superadmin`)
-      .send({ password: 'wrong-password' })
-      .expect(401);
+      .send({ password: PASSWORD })
+      .expect(403);
 
-    const transferred = await superAgent
-      .post(`/api/admin/users/${adminId}/transfer-superadmin`)
-      .send({ password: PASSWORD });
-    expect(transferred.status).toBe(200);
-
-    expect((await superAgent.get('/api/users/me')).body.role).toBe('admin');
-    expect((await adminAgent.get('/api/users/me')).body.role).toBe('superadmin');
-
-    // 新超级管理员可以把旧超级管理员降为成员
-    const old = (await superAgent.get('/api/users/me')).body;
-    await adminAgent.patch(`/api/admin/users/${old.id}/role`).send({ role: 'member' }).expect(200);
+    expect((await superAgent.get('/api/users/me')).body.role).toBe('superadmin');
+    expect((await adminAgent.get('/api/users/me')).body.role).toBe('admin');
   });
 });
 
@@ -271,8 +262,12 @@ describe('外部转发重试', () => {
       .put('/api/admin/config')
       .send({ notifications: { forwardRetries: 4 } })
       .expect(403);
+    await adminAgent
+      .put('/api/admin/config')
+      .send({ notifications: { forwardRetries: 4 } })
+      .expect(403);
 
-    const updated = await adminAgent
+    const updated = await superAgent
       .put('/api/admin/config')
       .send({ notifications: { forwardRetries: 4 } })
       .expect(200);

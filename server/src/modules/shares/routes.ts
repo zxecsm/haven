@@ -402,10 +402,12 @@ publicShareRoutes.get('/:token/stream/:trackId', shareUnlockLimiter, async (req,
   const row = shareService.resolve(token);
   const file = shareService.publicAudio(token, trackId, await hasUnlockedAccess(req, token, row));
 
-  res.setHeader('Cache-Control', 'private, max-age=3600');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.type(file.mime ?? 'application/octet-stream');
-  res.sendFile(file.path, { dotfiles: 'allow' });
+  sendFileResponse(res, file.path, `${trackId}.audio`, {
+    inline: true,
+    mime: file.mime ?? 'application/octet-stream',
+    cacheControl: 'private, max-age=3600',
+    acceptRanges: true,
+  });
 });
 
 publicShareRoutes.get('/:token/video/:trackId', shareUnlockLimiter, async (req, res) => {
@@ -414,11 +416,12 @@ publicShareRoutes.get('/:token/video/:trackId', shareUnlockLimiter, async (req, 
   const row = shareService.resolve(token);
   const file = shareService.publicVideo(token, trackId, await hasUnlockedAccess(req, token, row));
 
-  res.setHeader('Cache-Control', 'private, max-age=3600');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.type(file.mime ?? 'video/mp4');
-  res.sendFile(file.path, { dotfiles: 'allow', acceptRanges: true });
+  sendFileResponse(res, file.path, `${trackId}.mp4`, {
+    inline: true,
+    mime: file.mime ?? 'video/mp4',
+    cacheControl: 'private, max-age=3600',
+    acceptRanges: true,
+  });
 });
 
 publicShareRoutes.get('/:token/cover/:trackId', shareUnlockLimiter, async (req, res) => {

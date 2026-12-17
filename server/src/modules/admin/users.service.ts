@@ -1,5 +1,4 @@
-import { transaction } from '../../db/client.js';
-import { hashPassword, verifyPassword } from '../../auth/password.js';
+import { hashPassword } from '../../auth/password.js';
 import { userRepo, type AdminUserQuery, type AdminUserRow } from '../../db/repos/user.repo.js';
 import { sessionRepo } from '../../db/repos/session.repo.js';
 import { onlineUserIds } from '../../realtime/hub.js';
@@ -9,7 +8,6 @@ import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { logger } from '../../utils/logger.js';
 import { USERNAME_PATTERN, USERNAME_RULE } from '../../utils/username.js';
-import { verifyTotpOnce } from '../../utils/totp.js';
 import { deleteUserAccount } from '../user/delete.js';
 import { isSuperadmin } from '../user/roles.js';
 import { userSessionService } from '../user/sessions.js';
@@ -278,36 +276,6 @@ export const adminUserService = {
     }
     audit(actorId, 'user.role', [targetId], { role });
     return row;
-  },
-
-  async transferSuperadmin(
-    actorId: string,
-    targetId: string,
-    password: string,
-    code?: string,
-  ): Promise<void> {
-    const actor = requireActor(actorId);
-    if (!isSuperadmin(actor)) throw AppError.forbidden('只有超级管理员可以转移身份');
-    if (targetId === actorId) throw AppError.badRequest('不能转移给自己');
-
-    const target = requireTarget(targetId);
-    if (isSuperadmin(target)) throw AppError.badRequest('目标已经是超级管理员');
-    if (target.role !== 'admin' || target.status !== 'active') {
-      throw AppError.badRequest('目标必须是启用状态的管理员');
-    }
-
-    const matched = password
-      ? await verifyPassword(password, actor.password_hash).catch(() => false)
-      : false;
-    if (!matched) throw new AppError('AUTH_INVALID', '验证失败', 401, '密码不正确');
-    if (actor.twofa_enabled === 1) {
-      if (!code || !verifyTotpOnce(actorId, actor.twofa_secret, code, 'transfer-superadmin')) {
-        throw new AppError('AUTH_2FA_INVALID', '两步验证失败', 401, '验证码不正确');
-      }
-    }
-
-    transaction(() => userRepo.transferSuperadmin(actorId, targetId));
-    audit(actorId, 'superadmin.transfer', [targetId]);
   },
 
   async batch(

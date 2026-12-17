@@ -51,7 +51,8 @@ export interface ConfigPatch {
 }
 
 function publicConfig(config = getConfig()): PublicConfig {
-  return {
+  // 深拷贝返回，避免调用方（例如按角色裁剪字段的管理接口）误改全局配置对象
+  return structuredClone({
     allowRegister: config.allowRegister,
     files: config.files,
     uploads: config.uploads,
@@ -75,7 +76,7 @@ function publicConfig(config = getConfig()): PublicConfig {
       favicon: config.publicApi.favicon,
     },
     secretKeyId: config.secretKeys.current,
-  };
+  });
 }
 
 function mergeLimits(

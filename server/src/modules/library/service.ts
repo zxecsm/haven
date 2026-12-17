@@ -17,6 +17,7 @@ import { getConfig } from '../../config/index.js';
 import { appPath } from '../../config/paths.js';
 import { db } from '../../db/client.js';
 import { libraryBlobRepo, libraryRefRepo } from '../../db/repos/library.repo.js';
+import { BLOB_IN_USE_PARAMS, BLOB_IN_USE_SQL, ORPHAN_REF_SQL } from './blobRefs.js';
 import { AppError } from '../../utils/errors.js';
 import { movePath } from '../../utils/fs.js';
 import { ulid } from '../../utils/id.js';
@@ -79,8 +80,24 @@ export interface LibraryTrashCleanupResult {
   freedBytes: number;
 }
 
+/** 文件库维护任务（清理 / 清空临时目录）串行执行，避免互相删除正在使用的隔离目录 */
+let maintenanceTail: Promise<unknown> = Promise.resolve();
+
+function runLibraryMaintenance<T>(task: () => Promise<T>): Promise<T> {
+  const run = maintenanceTail.then(task, task);
+  maintenanceTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /** 手动彻底删除文件库清理临时目录，不保留任何宽限期 */
-export async function emptyLibraryTrash(context: TaskContext): Promise<LibraryTrashCleanupResult> {
+export function emptyLibraryTrash(context: TaskContext): Promise<LibraryTrashCleanupResult> {
+  return runLibraryMaintenance(() => emptyLibraryTrashUnlocked(context));
+}
+
+async function emptyLibraryTrashUnlocked(context: TaskContext): Promise<LibraryTrashCleanupResult> {
   const root = libraryTrashRoot();
   const result: LibraryTrashCleanupResult = {
     removedDirs: 0,
@@ -153,30 +170,8 @@ export function isBlobHash(value: string): boolean {
  */
 export function blobInUse(hash: string): boolean {
   const row = db
-    .prepare(
-      `
-      SELECT 1 FROM library_ref   WHERE blob_hash = ?
-      UNION ALL SELECT 1 FROM chat_message m
-        WHERE m.type NOT IN ('text', 'system') AND m.content = ?
-          AND EXISTS (
-            SELECT 1 FROM chat_member cm
-            WHERE cm.conversation_id = m.conversation_id AND cm.left_at IS NULL
-          )
-      UNION ALL SELECT 1 FROM chat_conversation c
-        WHERE c.avatar = ?
-          AND EXISTS (
-            SELECT 1 FROM chat_member cm
-            WHERE cm.conversation_id = c.id AND cm.left_at IS NULL
-          )
-      UNION ALL SELECT 1 FROM music_track   WHERE path = ? OR cover = ? OR video_path = ?
-      UNION ALL SELECT 1 FROM wallpaper     WHERE path = ?
-      UNION ALL SELECT 1 FROM image_host    WHERE path = ?
-      UNION ALL SELECT 1 FROM user          WHERE avatar = ?
-      UNION ALL SELECT 1 FROM bookmark      WHERE icon = ?
-      UNION ALL SELECT 1 FROM search_engine WHERE icon = ?
-      `,
-    )
-    .get(hash, hash, hash, hash, hash, hash, hash, hash, hash, hash, hash);
+    .prepare(BLOB_IN_USE_SQL)
+    .get(...(Array.from({ length: BLOB_IN_USE_PARAMS }, () => hash) as string[]));
   return Boolean(row);
 }
 
@@ -196,8 +191,18 @@ async function gcBlob(hash: string): Promise<void> {
   // 还有 library_ref 指向它时不能删，否则会撞上外键 RESTRICT
   if (libraryRefRepo.count(hash) > 0) return;
 
+  // 先同步删数据库行：单进程里这一步与 setRef 的「查 blob + 写 ref」不会交错。
+  // 删行成功后新的 setRef 会因 blob 不存在而失败，不可能再出现指向已删文件的引用；
+  // 若期间已产生引用，外键 RESTRICT 会让这里失败，此时保留文件不动。
+  try {
+    libraryBlobRepo.remove(hash);
+  } catch (error) {
+    const code = (error as { code?: string }).code ?? '';
+    if (code === 'SQLITE_CONSTRAINT_FOREIGNKEY') return;
+    throw error;
+  }
+
   await rm(blobPath(hash), { force: true }).catch(() => undefined);
-  libraryBlobRepo.remove(hash);
   await removeBlobThumbnails(hash);
 }
 
@@ -229,6 +234,21 @@ async function blobFileExists(path: string): Promise<boolean> {
     () => true,
     () => false,
   );
+}
+
+/** 同目录临时文件 + 原子替换，修复缺失 blob 时避免并发读到半截文件 */
+async function replaceFileAtomically(
+  target: string,
+  write: (temp: string) => Promise<void>,
+): Promise<void> {
+  const temp = `${target}.repair-${randomBytes(6).toString('hex')}`;
+  try {
+    await write(temp);
+    await movePath(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** 只计算哈希，不写入文件库；用于查重和配额判断，避免超限请求留下孤儿 blob */
@@ -275,8 +295,8 @@ async function storeBuffer(
         if (!blob) throw error;
       }
     } else {
-      // 数据库有记录但物理文件丢失：用本次内容补回
-      await writeFile(target, buffer);
+      // 数据库有记录但物理文件丢失：用本次内容原子补回
+      await replaceFileAtomically(target, (temp) => writeFile(temp, buffer));
     }
   }
 
@@ -325,12 +345,8 @@ async function storePathWithHashes(
         if (!blob) throw error;
       }
     } else {
-      // 数据库有记录但物理文件丢失：用这次上传的内容补回
-      try {
-        await link(tempPath, target);
-      } catch {
-        await copyFile(tempPath, target);
-      }
+      // 数据库有记录但物理文件丢失：用这次上传的内容原子补回
+      await replaceFileAtomically(target, (temp) => copyFile(tempPath, temp));
     }
   }
 
@@ -376,8 +392,8 @@ async function storeFile(
         if (!blob) throw error;
       }
     } else {
-      // 数据库有记录但物理文件丢失：用源文件补回
-      await copyFile(sourcePath, target);
+      // 数据库有记录但物理文件丢失：用源文件原子补回
+      await replaceFileAtomically(target, (temp) => copyFile(sourcePath, temp));
     }
   }
 
@@ -454,62 +470,6 @@ export interface LibrarySweepResult {
   trashDir: string;
 }
 
-const ORPHAN_REF_SQL: Record<string, string> = {
-  chat: `owner_type = 'chat'
-    AND NOT EXISTS (
-      SELECT 1 FROM chat_message m
-      JOIN chat_member cm ON cm.conversation_id = m.conversation_id AND cm.left_at IS NULL
-      WHERE m.type NOT IN ('text', 'system') AND m.content = library_ref.blob_hash
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM chat_conversation c
-      JOIN chat_member cm ON cm.conversation_id = c.id AND cm.left_at IS NULL
-      WHERE c.avatar <> '' AND c.avatar = library_ref.blob_hash
-    )`,
-  music: `owner_type = 'music'
-    AND NOT EXISTS (
-      SELECT 1 FROM music_track t
-      WHERE t.id = library_ref.owner_id AND t.path = library_ref.blob_hash
-    )`,
-  music_cover: `owner_type = 'music_cover'
-    AND NOT EXISTS (
-      SELECT 1 FROM music_track t
-      WHERE t.id = library_ref.owner_id AND t.cover = library_ref.blob_hash
-    )`,
-  music_video: `owner_type = 'music_video'
-    AND NOT EXISTS (
-      SELECT 1 FROM music_track t
-      WHERE t.id = library_ref.owner_id AND t.video_path = library_ref.blob_hash
-    )`,
-  wallpaper: `owner_type = 'wallpaper'
-    AND NOT EXISTS (
-      SELECT 1 FROM wallpaper w
-      WHERE w.id = library_ref.owner_id AND w.path = library_ref.blob_hash
-    )`,
-  image: `owner_type = 'image'
-    AND NOT EXISTS (
-      SELECT 1 FROM image_host i
-      WHERE i.id = library_ref.owner_id AND i.path = library_ref.blob_hash
-    )`,
-  avatar: `owner_type = 'avatar'
-    AND NOT EXISTS (
-      SELECT 1 FROM user u
-      WHERE u.id = library_ref.owner_id AND u.avatar = library_ref.blob_hash
-    )`,
-  bookmark_icon: `owner_type = 'bookmark_icon'
-    AND NOT EXISTS (
-      SELECT 1 FROM bookmark b
-      WHERE b.id = library_ref.owner_id AND b.icon = library_ref.blob_hash
-    )`,
-  // 预览引用只用于保存前展示，宽限期后统一清理
-  bookmark_icon_preview: `owner_type = 'bookmark_icon_preview'`,
-  search_engine_icon: `owner_type = 'search_engine_icon'
-    AND NOT EXISTS (
-      SELECT 1 FROM search_engine s
-      WHERE s.id = library_ref.owner_id AND s.icon = library_ref.blob_hash
-    )`,
-};
-
 /**
  * 自底向上删除空目录；只删超过宽限期的目录，避免和正在写入的 blob 抢跑。
  * 返回目录是否为空，以及删除数量。
@@ -550,7 +510,11 @@ async function pruneEmptyDirs(
 }
 
 /** 清理文件库：失效引用、无引用 blob、孤儿文件、空目录、旧版临时文件 */
-export async function sweepLibrary(context: TaskContext): Promise<LibrarySweepResult> {
+export function sweepLibrary(context: TaskContext): Promise<LibrarySweepResult> {
+  return runLibraryMaintenance(() => sweepLibraryUnlocked(context));
+}
+
+async function sweepLibraryUnlocked(context: TaskContext): Promise<LibrarySweepResult> {
   const result: LibrarySweepResult = {
     removedRefs: 0,
     removedChatRefs: 0,
@@ -591,13 +555,30 @@ export async function sweepLibrary(context: TaskContext): Promise<LibrarySweepRe
   for (const blob of zero) {
     throwIfAborted(context.signal);
     // 选择和移动之间可能有新的秒传/引用写入，移动前再确认一次
-    if (blobInUse(blob.hash)) continue;
+    if (blobInUse(blob.hash) || libraryRefRepo.count(blob.hash) > 0) continue;
     context.set({ detail: `移动无引用文件 ${blob.hash.slice(0, 12)}` });
     const source = blobPath(blob.hash);
-    const moved = await moveToQuarantine(source, relative(libraryRoot(), source), runDir());
+    const relativePath = relative(libraryRoot(), source);
+    const moved = await moveToQuarantine(source, relativePath, runDir());
     if (!moved) continue;
 
-    libraryBlobRepo.remove(blob.hash);
+    // 移动期间可能有新的引用写入：再次同步确认；有引用就移回原处，避免丢文件
+    if (blobInUse(blob.hash) || libraryRefRepo.count(blob.hash) > 0) {
+      await movePath(join(runDir(), relativePath), source).catch(() => undefined);
+      continue;
+    }
+
+    try {
+      libraryBlobRepo.remove(blob.hash);
+    } catch (error) {
+      // 删除 DB 行失败（例如并发写入引用触发外键约束）时把文件移回，保持库一致
+      await movePath(join(runDir(), relativePath), source).catch(() => undefined);
+      const code = (error as { code?: string }).code ?? '';
+      if (code === 'SQLITE_CONSTRAINT_FOREIGNKEY') continue;
+      throw error;
+    }
+
+    await removeBlobThumbnails(blob.hash);
     result.removedBlobs += 1;
     result.movedBytes += Number(blob.size ?? 0);
     context.add({
@@ -680,7 +661,7 @@ export const libraryService = {
     if (!HASH_PATTERN.test(quickHash)) throw AppError.badRequest('简单哈希格式不正确');
 
     const blob = libraryBlobRepo.findByQuick(quickHash, size);
-    if (!blob) return { match: false as const };
+    if (!blob || !(await blobFileExists(blobPath(blob.hash)))) return { match: false as const };
 
     const total = blockCount(blob.size);
     const wanted = Math.min(CHALLENGE_BLOCK_COUNT, total);
@@ -746,7 +727,13 @@ export const libraryService = {
     const path = blobPath(blob.hash);
 
     for (const index of challenge.indices) {
-      const actual = await blockChallengeHash(path, index, CHALLENGE_BLOCK_BYTES, challenge.nonce);
+      let actual = '';
+      try {
+        actual = await blockChallengeHash(path, index, CHALLENGE_BLOCK_BYTES, challenge.nonce);
+      } catch {
+        challenges.delete(challengeId);
+        return false;
+      }
       if (actual !== received.get(index)) {
         challenges.delete(challengeId);
         return false;

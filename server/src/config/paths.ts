@@ -22,7 +22,7 @@ export function databaseFile(): string {
   return appPath('db', 'haven.db');
 }
 
-/** 普通用户的文件根目录；管理员直接用挂载目录 */
+/** 成员和管理员的文件根目录（仅超级管理员直接使用挂载目录） */
 export function memberFilesRoot(userId: string): string {
   return appPath('userFiles', userId);
 }

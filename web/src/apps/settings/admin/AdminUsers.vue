@@ -63,11 +63,6 @@ const selectionAnchor = ref<string | null>(null);
 const busy = ref(false);
 const isSuper = computed(() => auth.user?.role === 'superadmin');
 
-const transferOpen = ref(false);
-const transferTarget = ref<AdminUser | null>(null);
-const transferForm = reactive({ password: '', code: '' });
-const transferring = ref(false);
-
 const query = reactive({
   q: '',
   status: '' as '' | 'active' | 'disabled',
@@ -116,15 +111,6 @@ const passwordGuard = useDirtyForm(
   '密码已经填写，关闭后不会保留。',
 );
 const { closeNow: closePasswordNow, confirmMaskClose: confirmPasswordMask } = passwordGuard;
-
-const transferGuard = useDirtyForm(
-  () => [transferForm.password, transferForm.code],
-  () => {
-    transferOpen.value = false;
-  },
-  '转移信息已经填写，关闭后不会保留。',
-);
-const { closeNow: closeTransferNow, confirmMaskClose: confirmTransferMask } = transferGuard;
 
 const sessionsOpen = ref(false);
 const sessionTarget = ref<AdminUser | null>(null);
@@ -262,7 +248,6 @@ function removeUsers(ids: string[]): void {
   const removed = new Set(ids);
   if (sessionTarget.value && removed.has(sessionTarget.value.id)) sessionTarget.value = null;
   if (passwordTarget.value && removed.has(passwordTarget.value.id)) passwordTarget.value = null;
-  if (transferTarget.value && removed.has(transferTarget.value.id)) transferTarget.value = null;
 }
 
 /** 局部调整顶部概览计数，避免 CRUD 后统计失真 */
@@ -392,36 +377,6 @@ function changeRole(user: AdminUser): void {
       }
     },
   });
-}
-
-function openTransfer(user: AdminUser): void {
-  transferTarget.value = user;
-  transferForm.password = '';
-  transferForm.code = '';
-  transferOpen.value = true;
-  transferGuard.markClean();
-}
-
-async function submitTransfer(): Promise<void> {
-  const target = transferTarget.value;
-  if (!target) return;
-  transferring.value = true;
-  try {
-    await adminApi.transferSuperadmin(
-      target.id,
-      transferForm.password,
-      transferForm.code.trim() || undefined,
-    );
-    closeTransferNow();
-    message.success('超级管理员身份已转移');
-    await auth.fetchUser();
-    patchUser(target.id, { role: 'superadmin' });
-    if (auth.user) patchUser(auth.user.id, { role: auth.user.role });
-  } catch (error) {
-    message.error((error as Error).message);
-  } finally {
-    transferring.value = false;
-  }
 }
 
 function initial(name: string): string {
@@ -924,14 +879,6 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
                     {{ user.role === 'admin' ? '降为成员' : '设为管理员' }}
                   </NButton>
                   <NButton
-                    v-if="isSuper && user.role === 'admin' && !isSelf(user)"
-                    text
-                    size="tiny"
-                    @click="openTransfer(user)"
-                  >
-                    移交
-                  </NButton>
-                  <NButton
                     text
                     size="tiny"
                     type="error"
@@ -1074,38 +1021,6 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
             全部下线
           </NButton>
         </div>
-      </template>
-    </FormDialog>
-
-    <FormDialog
-      :show="transferOpen"
-      title="转移超级管理员"
-      width="sm"
-      @mask-click="confirmTransferMask"
-      @esc="closeTransferNow"
-      @update:show="(value) => !value && closeTransferNow()"
-    >
-      <NForm label-placement="top" size="small">
-        <FormField
-          label="转移对象"
-          :hint="`你之后会降为管理员。需要验证当前密码${auth.user?.twoFactorEnabled ? '和两步验证码' : ''}。`"
-        >
-          <NInput :value="transferTarget?.displayName || transferTarget?.username || ''" readonly />
-        </FormField>
-        <FormField label="当前密码" required>
-          <NInput v-model:value="transferForm.password" type="password" />
-        </FormField>
-        <FormField v-if="auth.user?.twoFactorEnabled" label="两步验证码">
-          <NInput v-model:value="transferForm.code" maxlength="6" placeholder="6 位数字" />
-        </FormField>
-      </NForm>
-      <template #footer>
-        <FormActions
-          submit-text="确认转移"
-          :loading="transferring"
-          @cancel="closeTransferNow()"
-          @submit="submitTransfer"
-        />
       </template>
     </FormDialog>
   </div>

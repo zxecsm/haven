@@ -90,7 +90,10 @@ export function resolveSession(token: string): SessionUser | null {
   }
 
   const row = userRepo.findById(session.user_id);
-  if (!row || row.status !== 'active') return null;
+  if (!row || row.status !== 'active') {
+    sessionRepo.deleteByTokenHash(tokenHash);
+    return null;
+  }
 
   let renewed = false;
   if (now - session.last_seen_at > TOUCH_INTERVAL_MS) {

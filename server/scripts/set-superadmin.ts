@@ -1,4 +1,4 @@
-import { closeDatabase, transaction } from '../src/db/client.js';
+import { closeDatabase } from '../src/db/client.js';
 import { initDatabase } from '../src/db/index.js';
 import { userRepo } from '../src/db/repos/user.repo.js';
 
@@ -30,11 +30,13 @@ if (target.is_superadmin === 1) {
 }
 
 const current = userRepo.findSuperadmin();
-transaction(() => {
-  if (current) userRepo.transferSuperadmin(current.id, target.id);
-  else userRepo.setSuperadmin(target.id);
-});
+if (current) {
+  console.error(`已存在超级管理员 ${current.username}，超级管理员不允许转移`);
+  closeDatabase();
+  process.exit(1);
+}
+
+userRepo.setSuperadmin(target.id);
 
 console.log(`已将 ${target.username} 设为超级管理员`);
-if (current) console.log(`原超级管理员 ${current.username} 已降为管理员`);
 closeDatabase();

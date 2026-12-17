@@ -3,6 +3,7 @@ import { createWriteStream } from 'node:fs';
 import { lstat, mkdir, readdir, readlink, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
+import { Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 
 import { ZipArchive, type ProgressData } from 'archiver';
@@ -10,6 +11,7 @@ import { AppError } from '../../utils/errors.js';
 import { movePath } from '../../utils/fs.js';
 import {
   assertCanCreateAt,
+  assertReadableName,
   assertValidName,
   baseName,
   describeEntry,
@@ -25,6 +27,10 @@ import { bumpFilesRevision } from './revision.js';
 
 const { Open } = createRequire(import.meta.url)('unzipper') as typeof import('unzipper');
 
+/** 解压保护：限制条目数与总解压字节数，避免 zip 炸弹占满磁盘 */
+const MAX_UNZIP_FILES = 20_000;
+const MAX_UNZIP_BYTES = 20 * 1024 * 1024 * 1024;
+
 function safeEntrySegments(entryPath: string): string[] {
   const raw = entryPath.replace(/\\/g, '/');
   if (raw.includes('\0')) throw AppError.badRequest('压缩包内包含非法路径');
@@ -38,6 +44,13 @@ function safeEntrySegments(entryPath: string): string[] {
   }
   if (segments[0] && isReservedName(segments[0])) {
     throw AppError.badRequest('压缩包包含系统保留目录');
+  }
+  for (const segment of segments) {
+    try {
+      assertReadableName(segment);
+    } catch {
+      throw AppError.badRequest('压缩包内包含非法文件名');
+    }
   }
   return segments;
 }
@@ -180,7 +193,20 @@ export async function unzipFile(
   try {
     const directory = await Open.file(source.real);
     const files = directory.files;
+    if (files.length > MAX_UNZIP_FILES) {
+      throw AppError.badRequest(`压缩包内文件数量超过上限（${MAX_UNZIP_FILES}）`);
+    }
+    const declaredBytes = files.reduce(
+      (sum, item) =>
+        sum + Math.max(0, Number((item as { uncompressedSize?: number }).uncompressedSize ?? 0)),
+      0,
+    );
+    if (declaredBytes > MAX_UNZIP_BYTES) {
+      throw AppError.badRequest('压缩包解压后体积超过上限');
+    }
+
     let processed = 0;
+    let totalBytes = 0;
 
     for (const entry of files) {
       throwIfAborted(context.signal);
@@ -192,7 +218,17 @@ export async function unzipFile(
         await mkdir(destination, { recursive: true });
       } else {
         await mkdir(dirname(destination), { recursive: true });
-        await pipeline(entry.stream(), createWriteStream(destination), {
+        const guard = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_UNZIP_BYTES) {
+              callback(AppError.badRequest('压缩包解压后体积超过上限'));
+              return;
+            }
+            callback(null, chunk);
+          },
+        });
+        await pipeline(entry.stream(), guard, createWriteStream(destination), {
           signal: context.signal,
         });
       }

@@ -86,6 +86,10 @@ export const libraryBlobRepo = {
     return row;
   },
 
+  updateMime(hash: string, mime: string): void {
+    stmt<[string, string]>('UPDATE library_blob SET mime = ? WHERE hash = ?').run(mime, hash);
+  },
+
   remove(hash: string): void {
     stmt<[string]>('DELETE FROM library_blob WHERE hash = ?').run(hash);
   },

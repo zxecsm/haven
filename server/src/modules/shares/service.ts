@@ -906,7 +906,11 @@ export const shareService = {
   publicAudio(token: string, trackId: string, unlocked = false) {
     const track = shareService.publicTrack(token, trackId, unlocked);
     if (!libraryService.isBlobHash(track.path)) throw AppError.notFound('音频不存在');
-    return { path: blobPath(track.path), mime: libraryService.blobMime(track.path) };
+    const mime = libraryService.blobMime(track.path).toLowerCase();
+    return {
+      path: blobPath(track.path),
+      mime: /^audio\/[a-z0-9.+-]+$/i.test(mime) ? mime : 'application/octet-stream',
+    };
   },
 
   publicVideo(token: string, trackId: string, unlocked = false) {
@@ -914,7 +918,11 @@ export const shareService = {
     if (!track.video_path || !libraryService.isBlobHash(track.video_path)) {
       throw AppError.notFound('MV 不存在');
     }
-    return { path: blobPath(track.video_path), mime: libraryService.blobMime(track.video_path) };
+    const mime = libraryService.blobMime(track.video_path).toLowerCase();
+    return {
+      path: blobPath(track.video_path),
+      mime: mime === 'video/webm' ? 'video/webm' : 'video/mp4',
+    };
   },
 
   publicCover(token: string, trackId: string, unlocked = false) {

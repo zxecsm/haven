@@ -37,6 +37,8 @@ async function removeUserDirs(user: UserRow): Promise<void> {
  * 调用方负责权限校验（不能删除自己 / 最后一个管理员等）。
  */
 export async function deleteUserAccount(user: UserRow): Promise<void> {
+  // 先停用并断开会话，阻止删除期间重新登录或新建数据；用户行删除失败时仍保留可恢复状态
+  if (!isSuperadmin(user)) userRepo.setStatus(user.id, 'disabled');
   sessionRepo.deleteByUser(user.id);
   closeAllUserConnections(user.id, 'account deleted');
 
@@ -47,12 +49,7 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
       .all(user.id) as Array<{ blob_hash: string }>
   ).map((row) => row.blob_hash);
 
-  // 头像单独移除引用，其余 library ref 会随用户外键级联
-  await libraryService.removeRef('avatar', user.id).catch(() => undefined);
-  await removeUserDirs(user);
-  await clearUserFileThumbnails(user.id);
-  await clearUserAvatarThumbnails(user.id);
-
+  // 先删数据库行（外键级联引用），失败时用户目录和文件仍完整保留
   userRepo.remove(user.id);
 
   // 用户删除后可能留下没有任何活跃成员的会话（例如文件传输助手 / 只有自己退出的群），
@@ -83,6 +80,10 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
       }
     });
   }
+
+  await removeUserDirs(user);
+  await clearUserFileThumbnails(user.id);
+  await clearUserAvatarThumbnails(user.id);
 
   const referenceQuery = db.prepare(
     `SELECT 1 FROM chat_message
