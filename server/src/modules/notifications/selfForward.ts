@@ -9,6 +9,10 @@ import { createHmac, randomBytes } from 'node:crypto';
 export const SELF_FORWARD_HEADER = `x-haven-forward-${randomBytes(12).toString('hex')}`;
 export const SELF_FORWARD_TOKEN = randomBytes(32).toString('base64url');
 
+/** 跨实例转发链路计数头：达到上限后不再继续转发，防止 A↔B 之间形成无限循环 */
+export const FORWARD_HOP_HEADER = 'x-haven-forward-hop';
+export const MAX_FORWARD_HOPS = 3;
+
 export function selfForwardMarker(receiveToken: string): string {
   return createHmac('sha256', SELF_FORWARD_TOKEN).update(receiveToken).digest('base64url');
 }

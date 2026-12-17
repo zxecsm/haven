@@ -25,6 +25,8 @@ export interface NotificationInput {
   refId?: string;
   /** 实时推送时跳过这条连接（发送方自己的连接不需要再收一遍） */
   excludeConnId?: string;
+  /** 跨实例转发跳数（仅收信接口内部使用，不落库） */
+  forwardHop?: number;
 }
 
 export interface NotificationPublic {
@@ -141,7 +143,14 @@ export const notificationService = {
     // 聊天/待办通知按用户配置转发到外部；失败只记日志，不影响站内通知
     try {
       const target = userRepo.findById(input.userId);
-      if (target) forwardNotification(notification, target);
+      if (target) {
+        forwardNotification(
+          input.forwardHop !== undefined
+            ? { ...notification, forwardHop: input.forwardHop }
+            : notification,
+          target,
+        );
+      }
     } catch (error) {
       logger.debug({ err: error, userId: input.userId }, '外部通知转发准备失败');
     }

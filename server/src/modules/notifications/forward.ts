@@ -7,7 +7,12 @@ import { AppError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { parseSafeUrl, safeRequest } from '../../utils/net/ssrf.js';
 import { isSuperadmin } from '../user/roles.js';
-import { SELF_FORWARD_HEADER, selfForwardMarker } from './selfForward.js';
+import {
+  FORWARD_HOP_HEADER,
+  MAX_FORWARD_HOPS,
+  SELF_FORWARD_HEADER,
+  selfForwardMarker,
+} from './selfForward.js';
 
 export type ForwardMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type ForwardContentType =
@@ -53,6 +58,7 @@ export interface ForwardContext {
   refType: string;
   refId: string;
   payload: Record<string, unknown>;
+  hop?: number;
 }
 
 export interface ForwardResult {
@@ -74,6 +80,8 @@ export interface NotificationLike {
   createdAt: number;
   /** 合并更新的未读通知使用最近一次更新时间作为转发时间 */
   updatedAt?: number;
+  /** 跨实例转发跳数，用于防止 A↔B 循环转发 */
+  forwardHop?: number;
 }
 
 const MAX_URL = 2000;
@@ -233,6 +241,7 @@ export function buildForwardContext(notification: NotificationLike): ForwardCont
     refType: notification.refType,
     refId: notification.refId,
     payload: notification.payload,
+    hop: notification.forwardHop ?? 0,
   };
 }
 
@@ -310,17 +319,23 @@ function buildRequest(
     throw AppError.badRequest('不能转发到自己的收信接口');
   }
 
+  // 通知内容可能包含换行（例如外部收信正文），渲染进请求头后必须压平，避免 CRLF 注入
+  const headerValue = (value: string): string =>
+    value.replace(/[\r\n]+/g, ' ').slice(0, 2000);
+
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(config.headers)) {
-    headers[key] = renderTemplate(value, context, false);
+    headers[key] = headerValue(renderTemplate(value, context, false));
   }
   // 固定带上当前实例的随机标记，收信接口据此识别并忽略本实例自己转发给自己的请求
   for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === SELF_FORWARD_HEADER) delete headers[key];
+    const lower = key.toLowerCase();
+    if (lower === SELF_FORWARD_HEADER || lower === FORWARD_HOP_HEADER) delete headers[key];
   }
   headers[SELF_FORWARD_HEADER] = selfForwardMarker(selfToken);
+  headers[FORWARD_HOP_HEADER] = String((context.hop ?? 0) + 1);
   if (!Object.keys(headers).some((key) => key.toLowerCase() === 'x-haven-event')) {
-    headers['x-haven-event'] = context.event;
+    headers['x-haven-event'] = headerValue(context.event);
   }
 
   let body: string | undefined;
@@ -467,9 +482,37 @@ function mergeChatForwardBatch(pending: PendingChatForward): NotificationLike {
   };
 }
 
+/** 外部转发并发保护：避免大量通知同时触发外连把出口打满 */
+const MAX_ACTIVE_FORWARDS = 20;
+const MAX_ACTIVE_FORWARDS_PER_USER = 3;
+let activeForwards = 0;
+const activeForwardsByUser = new Map<string, number>();
+
+function claimForwardSlot(userId: string): boolean {
+  if (activeForwards >= MAX_ACTIVE_FORWARDS) return false;
+  const mine = activeForwardsByUser.get(userId) ?? 0;
+  if (mine >= MAX_ACTIVE_FORWARDS_PER_USER) return false;
+  activeForwards += 1;
+  activeForwardsByUser.set(userId, mine + 1);
+  return true;
+}
+
+function releaseForwardSlot(userId: string): void {
+  activeForwards = Math.max(0, activeForwards - 1);
+  const left = (activeForwardsByUser.get(userId) ?? 1) - 1;
+  if (left <= 0) activeForwardsByUser.delete(userId);
+  else activeForwardsByUser.set(userId, left);
+}
+
 function dispatchForward(notification: NotificationLike, user: UserRow): void {
   const config = forwardConfigFromUser(user);
   if (!config.kinds.includes(notification.kind as ForwardKind)) return;
+  if ((notification.forwardHop ?? 0) >= MAX_FORWARD_HOPS) return;
+
+  if (!claimForwardSlot(user.id)) {
+    logger.debug({ userId: user.id, kind: notification.kind }, '外部通知转发并发已达上限，跳过本次转发');
+    return;
+  }
 
   try {
     const context = buildForwardContext(notification);
@@ -487,8 +530,10 @@ function dispatchForward(notification: NotificationLike, user: UserRow): void {
           { err: error.message, userId: user.id, kind: notification.kind },
           '外部通知转发失败',
         );
-      });
+      })
+      .finally(() => releaseForwardSlot(user.id));
   } catch (error) {
+    releaseForwardSlot(user.id);
     logger.debug({ err: (error as Error).message, userId: user.id }, '外部通知配置无效');
   }
 }

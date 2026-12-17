@@ -20,12 +20,14 @@ import {
   isProbablyText,
   listDir,
   mkdirPath,
+  MAX_SFTP_READ_BYTES,
   normalizePath,
   readFile,
   realpath,
   removePaths,
   renamePath,
   sanitizeName,
+  SftpFileTooLargeError,
   statPath,
   writeFile,
 } from './sftp.js';
@@ -148,14 +150,17 @@ sshRoutes.get('/tree', (req, res) => {
 });
 
 sshRoutes.get('/export', (req, res) => {
-  const { scope } = z
-    .object({ scope: z.enum(['hosts', 'quick', 'all']).default('all') })
+  const { scope, includeSecrets } = z
+    .object({
+      scope: z.enum(['hosts', 'quick', 'all']).default('all'),
+      includeSecrets: z.enum(['true', 'false']).default('false'),
+    })
     .parse(req.query);
   const date = new Date().toISOString().slice(0, 10);
   const suffix = scope === 'all' ? 'all' : scope === 'hosts' ? 'hosts' : 'quick';
   res.setHeader('Content-Disposition', `attachment; filename="haven-ssh-${suffix}-${date}.json"`);
   res.setHeader('Cache-Control', 'no-store');
-  res.json(sshService.exportConfig(req.user!.id, scope));
+  res.json(sshService.exportConfig(req.user!.id, scope, includeSecrets === 'true'));
 });
 
 sshRoutes.post('/import', (req, res) => {
@@ -212,7 +217,7 @@ sshRoutes.post('/hosts/:id/test', sshTestLimiter, async (req, res) => {
 
 sshRoutes.post('/test', sshTestLimiter, async (req, res) => {
   const input = HostInput.parse(req.body ?? {});
-  res.json(await sshService.testInput(input));
+  res.json(await sshService.testInput(req.user!.id, input));
 });
 
 const GroupInput = z.object({
@@ -480,9 +485,15 @@ sshRoutes.get('/sftp/read', async (req, res) => {
   const target = normalizePath(path);
   const info = await statPath(session.sftp, target);
   if (info.isDirectory()) throw AppError.badRequest('目录不能读取为文件');
-  if (info.size > 1_000_000) return res.json({ type: 'other' });
+  if (info.size > MAX_SFTP_READ_BYTES) return res.json({ type: 'other' });
 
-  const buffer = await readFile(session.sftp, target);
+  let buffer: Buffer;
+  try {
+    buffer = await readFile(session.sftp, target, MAX_SFTP_READ_BYTES);
+  } catch (error) {
+    if (error instanceof SftpFileTooLargeError) return res.json({ type: 'other' });
+    throw error;
+  }
   if (!isProbablyText(buffer)) return res.json({ type: 'other' });
   res.json({ type: 'text', data: buffer.toString('utf8') });
 });

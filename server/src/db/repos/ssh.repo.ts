@@ -117,6 +117,44 @@ export const sshGroupRepo = {
   },
 };
 
+export interface SshKnownHostRow {
+  user_id: string;
+  host: string;
+  port: number;
+  fingerprint: string;
+  created_at: number;
+}
+
+/** SSH 主机密钥 TOFU 记录：按用户 + 主机 + 端口保存首次见到的 SHA256 指纹 */
+export const sshKnownHostRepo = {
+  find(userId: string, host: string, port: number): SshKnownHostRow | null {
+    return (
+      stmt<[string, string, number], SshKnownHostRow>(
+        'SELECT * FROM ssh_known_host WHERE user_id = ? AND host = ? AND port = ?',
+      ).get(userId, host, port) ?? null
+    );
+  },
+
+  create(input: {
+    userId: string;
+    host: string;
+    port: number;
+    fingerprint: string;
+    now: number;
+  }): void {
+    stmt<Record<string, unknown>, unknown>(
+      `INSERT OR IGNORE INTO ssh_known_host (user_id, host, port, fingerprint, created_at)
+       VALUES (@userId, @host, @port, @fingerprint, @now)`,
+    ).run(input);
+  },
+
+  removeHost(userId: string, host: string, port: number): number {
+    return stmt<[string, string, number]>(
+      'DELETE FROM ssh_known_host WHERE user_id = ? AND host = ? AND port = ?',
+    ).run(userId, host, port).changes;
+  },
+};
+
 export const sshHostRepo = {
   listByUser(userId: string): SshHostRow[] {
     return stmt<[string], SshHostRow>(

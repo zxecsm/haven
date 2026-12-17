@@ -258,6 +258,8 @@ export async function deleteTree(abs: string, options: DeleteTreeOptions): Promi
     const rel = relative(abs, path).split(sep).join('/');
     return rel ? `${label}/${rel}` : label;
   };
+  // 失败信息面向用户，不能带出服务器上的绝对路径
+  const safeMessage = (error: unknown): string => messageOf(error).split(abs).join(label);
 
   const record = (bytes: number, path: string): void => {
     stats.files += 1;
@@ -287,13 +289,13 @@ export async function deleteTree(abs: string, options: DeleteTreeOptions): Promi
       if (code === 'ENOENT') return;
       // Windows 只读属性 / 特殊挂载会拒绝 unlink：交给 rm 兜底
       if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EISDIR') {
-        stats.failed.push({ path, error: messageOf(error) });
+        stats.failed.push({ path: display(path), error: safeMessage(error) });
         return;
       }
       try {
         await rm(path, { recursive: true, force: true });
       } catch (fallback) {
-        stats.failed.push({ path, error: messageOf(fallback) });
+        stats.failed.push({ path: display(path), error: safeMessage(fallback) });
         return;
       }
     }
@@ -323,7 +325,7 @@ export async function deleteTree(abs: string, options: DeleteTreeOptions): Promi
       } catch {
         // 子项删除失败（权限 / 被占用）时整目录兜底，至少不留半棵死树
         await rm(frame.path, { recursive: true, force: true }).catch((error) => {
-          stats.failed.push({ path: frame.path, error: messageOf(error) });
+          stats.failed.push({ path: display(frame.path), error: safeMessage(error) });
         });
       }
       stats.dirs += 1;

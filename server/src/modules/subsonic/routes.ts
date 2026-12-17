@@ -1,7 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 
-import { env } from '../../config/env.js';
 import { getConfig } from '../../config/index.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
@@ -241,7 +240,11 @@ function handleBinary(req: Request, res: Response, method: string, params: Subso
 
     if (method === 'getavatar') {
       const username = params.get('username') ?? session.username;
-      const row = userRepo.findByUsername(username);
+      // 只允许读取自己的头像，避免通过用户名枚举账号或越权查看他人头像
+      if (username.toLowerCase() !== session.username.toLowerCase()) {
+        throw new SubsonicError(SUBSONIC_ERROR.notFound, 'User not found');
+      }
+      const row = userRepo.findById(session.userId);
       if (!row) throw new SubsonicError(SUBSONIC_ERROR.notFound, 'User not found');
       sendFile(res, avatarService.file(row.id), 'inline');
       return;
@@ -280,7 +283,6 @@ const subsonicLimiter = rateLimit({
   limit: () => getConfig().rateLimits.apiPerMinute,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
-  skip: () => env.nodeEnv === 'test',
   handler: (req, res) => {
     const params = new SubsonicParams(req.query, req.body);
     sendEnvelope(

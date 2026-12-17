@@ -188,6 +188,7 @@ userRoutes.get('/avatar/:userId', async (req, res) => {
     const file = avatarService.file(userId);
     res.setHeader('Cache-Control', 'private, max-age=86400');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     if (file.mime) res.type(file.mime);
     res.sendFile(file.path, { dotfiles: 'allow' });
     return;
@@ -207,6 +208,7 @@ userRoutes.get('/avatar/:userId', async (req, res) => {
   const file = avatarService.file(userId);
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
   if (file.mime) res.type(file.mime);
   res.sendFile(file.path, { dotfiles: 'allow' });
 });

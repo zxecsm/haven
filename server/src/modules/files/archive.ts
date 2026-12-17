@@ -8,10 +8,9 @@ import { finished, pipeline } from 'node:stream/promises';
 
 import { ZipArchive, type ProgressData } from 'archiver';
 import { AppError } from '../../utils/errors.js';
-import { movePath } from '../../utils/fs.js';
+import { moveFileExclusive } from '../../utils/fs.js';
 import {
   assertCanCreateAt,
-  assertReadableName,
   assertValidName,
   baseName,
   describeEntry,
@@ -27,13 +26,26 @@ import { bumpFilesRevision } from './revision.js';
 
 const { Open } = createRequire(import.meta.url)('unzipper') as typeof import('unzipper');
 
-/** 解压保护：限制条目数与总解压字节数，避免 zip 炸弹占满磁盘 */
+/** 解压保护：限制条目数、总解压字节数与压缩比，避免 zip 炸弹占满磁盘 */
 const MAX_UNZIP_FILES = 20_000;
 const MAX_UNZIP_BYTES = 20 * 1024 * 1024 * 1024;
+const MAX_UNZIP_RATIO = 200;
+const MAX_UNZIP_RATIO_SLACK = 32 * 1024 * 1024;
 
 function safeEntrySegments(entryPath: string): string[] {
+  if (!entryPath || entryPath.includes('\0')) {
+    throw AppError.badRequest('压缩包内包含非法路径');
+  }
   const raw = entryPath.replace(/\\/g, '/');
-  if (raw.includes('\0')) throw AppError.badRequest('压缩包内包含非法路径');
+  // 绝对路径 / UNC 路径（/foo、\\server\share、C:foo）直接拒绝
+  if (
+    entryPath.startsWith('/') ||
+    entryPath.startsWith('\\') ||
+    raw.startsWith('/') ||
+    /^[A-Za-z]:/.test(entryPath)
+  ) {
+    throw AppError.badRequest('压缩包包含非法路径');
+  }
   const segments = raw.split('/').filter((segment) => segment.length > 0 && segment !== '.');
   if (segments.some((segment) => segment === '..')) {
     throw AppError.badRequest('压缩包包含路径穿越');
@@ -47,12 +59,44 @@ function safeEntrySegments(entryPath: string): string[] {
   }
   for (const segment of segments) {
     try {
-      assertReadableName(segment);
+      assertValidName(segment);
     } catch {
       throw AppError.badRequest('压缩包内包含非法文件名');
     }
   }
   return segments;
+}
+
+/**
+ * 识别 zip 中的特殊文件条目（Unix mode 存在 externalFileAttributes 高 16 位）。
+ * 软链接条目（0o120000）解压时不会被创建成符号链接，而是像普通文件一样写出其目标路径文本，
+ * 因此不会产生越界链接；FIFO / 设备节点 / socket 等特殊类型直接拒绝。
+ */
+function isSpecialEntry(entry: {
+  type?: string;
+  externalFileAttributes?: number;
+}): boolean {
+  if (entry.type !== 'File' && entry.type !== 'Directory') return true;
+  const attrs = typeof entry.externalFileAttributes === 'number' ? entry.externalFileAttributes : 0;
+  const fileType = (attrs >>> 16) & 0o170000;
+  if (fileType === 0 || fileType === 0o100000 || fileType === 0o040000) return false;
+  if (fileType === 0o120000) return entry.type !== 'File';
+  return true;
+}
+
+async function placeZipTarget(
+  temp: string,
+  target: string,
+  name: string,
+): Promise<void> {
+  try {
+    await moveFileExclusive(temp, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw AppError.conflict(`同名文件已存在：${name}`);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -146,7 +190,7 @@ export async function zipPaths(
     await archive.finalize();
     await finished(output);
     throwIfAborted(context.signal);
-    await movePath(temp, target.abs);
+    await placeZipTarget(temp, target.abs, name);
     bumpFilesRevision(userId);
     context.set({ filesDone: 1, filesTotal: 1, detail: '压缩完成' });
     return { path: target.rel };
@@ -188,9 +232,23 @@ export async function unzipFile(
   const existing = await stat(target.abs).catch(() => null);
   if (existing) throw AppError.conflict('目标文件夹已存在');
 
-  await mkdir(target.abs, { recursive: true });
+  // 不用 recursive，避免检查后目标被并发创建时悄悄合并进已有目录
+  try {
+    await mkdir(target.abs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw AppError.conflict('目标文件夹已存在');
+    }
+    throw error;
+  }
+  let created = true;
 
   try {
+    const archiveSize = Math.max(0, Number(source.targetStat.size ?? 0));
+    const ratioLimit = Math.min(
+      MAX_UNZIP_BYTES,
+      archiveSize * MAX_UNZIP_RATIO + MAX_UNZIP_RATIO_SLACK,
+    );
     const directory = await Open.file(source.real);
     const files = directory.files;
     if (files.length > MAX_UNZIP_FILES) {
@@ -204,6 +262,9 @@ export async function unzipFile(
     if (declaredBytes > MAX_UNZIP_BYTES) {
       throw AppError.badRequest('压缩包解压后体积超过上限');
     }
+    if (declaredBytes > ratioLimit) {
+      throw AppError.badRequest('压缩包压缩比异常，已拒绝解压');
+    }
 
     let processed = 0;
     let totalBytes = 0;
@@ -212,12 +273,17 @@ export async function unzipFile(
       throwIfAborted(context.signal);
       const segments = safeEntrySegments(entry.path);
       if (segments.length === 0) continue;
+      if (isSpecialEntry(entry as { type?: string; externalFileAttributes?: number })) {
+        throw AppError.badRequest('压缩包包含不支持的文件类型（如符号链接）');
+      }
       const destination = join(target.abs, ...segments);
 
       if (entry.type === 'Directory') {
         await mkdir(destination, { recursive: true });
       } else {
         await mkdir(dirname(destination), { recursive: true });
+        // 防止重复条目或并发写入覆盖已有内容
+        const output = createWriteStream(destination, { flags: 'wx' });
         const guard = new Transform({
           transform(chunk: Buffer, _encoding, callback) {
             totalBytes += chunk.length;
@@ -225,10 +291,14 @@ export async function unzipFile(
               callback(AppError.badRequest('压缩包解压后体积超过上限'));
               return;
             }
+            if (totalBytes > ratioLimit) {
+              callback(AppError.badRequest('压缩包压缩比异常，已拒绝解压'));
+              return;
+            }
             callback(null, chunk);
           },
         });
-        await pipeline(entry.stream(), guard, createWriteStream(destination), {
+        await pipeline(entry.stream(), guard, output, {
           signal: context.signal,
         });
       }
@@ -245,8 +315,11 @@ export async function unzipFile(
     bumpFilesRevision(userId);
     return { path: target.rel };
   } catch (error) {
-    // 取消或失败时删除本次创建的目标目录，避免留下半个文件夹
-    await rm(target.abs, { recursive: true, force: true }).catch(() => undefined);
+    // 只清理本次创建的目标目录，绝不误删并发出现的已有目录
+    if (created) {
+      await rm(target.abs, { recursive: true, force: true }).catch(() => undefined);
+      created = false;
+    }
     throw error;
   }
 }

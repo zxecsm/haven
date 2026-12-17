@@ -1,3 +1,4 @@
+import { env } from '../../config/env.js';
 import { getConfig } from '../../config/index.js';
 import { nowMs } from '../../utils/time.js';
 import { isUlid, ulid } from '../../utils/id.js';
@@ -9,8 +10,10 @@ import { notificationService } from '../notifications/service.js';
 export type TaskStatus = TaskRowStatus;
 export type TaskApp = 'files' | 'library' | 'system' | string;
 
-/** 每个用户最多同时跑几个任务，其余排队 */
+/** 每个用户最多同时跑几个重任务，其余排队 */
 const MAX_CONCURRENT = 3;
+/** 搜索 / 文件夹大小等轻任务同样要有上限，避免被当作压垮磁盘的入口 */
+const MAX_LIGHT_CONCURRENT = 2;
 /** 内存里保留完成任务的时间；持久化任务另有数据库历史 */
 const MEMORY_RETENTION_MS = 10 * 60 * 1000;
 /** 搜索、文件夹大小这类临时任务完成后保留一小段时间供前端取结果 */
@@ -324,13 +327,23 @@ function schedule(userId: string): void {
   const queue = queues.get(userId) ?? [];
 
   while (queue.length > 0) {
-    const heavyRunning = [...active].filter((id) => {
-      const task = tasks.get(id);
-      return task?.status === 'running' && !task.lightweight;
-    }).length;
-    if (heavyRunning >= MAX_CONCURRENT) break;
+    const runningTasks = [...active]
+      .map((id) => tasks.get(id))
+      .filter((task): task is InternalTask => task?.status === 'running');
+    const heavyRunning = runningTasks.filter((task) => !task.lightweight).length;
+    const lightRunning = runningTasks.filter((task) => task.lightweight).length;
 
-    const id = queue.shift();
+    // 找到第一个当前有空闲名额的任务类型，避免队首轻任务堵住后面可执行的重任务
+    const index = queue.findIndex((id) => {
+      const task = tasks.get(id);
+      if (!task || task.status !== 'queued') return true;
+      return task.lightweight
+        ? lightRunning < MAX_LIGHT_CONCURRENT
+        : heavyRunning < MAX_CONCURRENT;
+    });
+    if (index < 0) break;
+
+    const [id] = queue.splice(index, 1);
     if (!id) break;
     const task = tasks.get(id);
     if (!task || task.status !== 'queued') continue;
@@ -382,7 +395,9 @@ async function start(task: InternalTask, active: Set<string>): Promise<void> {
       task.status = 'cancelled';
     } else {
       task.status = 'error';
-      task.error = error instanceof Error ? error.message : String(error);
+      const raw = error instanceof Error ? error.message : String(error);
+      // 不把服务器数据目录的绝对路径暴露给前端
+      task.error = raw.split(env.dataDir).join('[data]').slice(0, 1000);
       notifyFailure(task);
     }
   } finally {
@@ -438,17 +453,11 @@ export function startTask(
     }
   }
 
+  // 轻任务不占用重任务名额，但同样受轻任务并发上限约束；统一走队列调度
   const queue = queues.get(userId) ?? [];
-  if (lightweight) {
-    // 搜索、文件夹大小是交互型轻任务，不占用 3 个重任务的名额，避免排队到“没反应”
-    const active = running.get(userId) ?? new Set<string>();
-    running.set(userId, active);
-    void start(task, active);
-  } else {
-    queue.push(task.id);
-    queues.set(userId, queue);
-    schedule(userId);
-  }
+  queue.push(task.id);
+  queues.set(userId, queue);
+  schedule(userId);
 
   flushEmit(task);
   return toView(task);

@@ -363,6 +363,8 @@ chatRoutes.get('/avatar/:key', async (req, res) => {
   }
   res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  // 即使内容被伪装成图片也禁止执行脚本，兜底防存储型 XSS
+  res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
   res.type(file.mime);
   res.sendFile(file.path, { dotfiles: 'allow' });
 });

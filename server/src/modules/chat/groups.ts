@@ -2,6 +2,7 @@ import { getConfig } from '../../config/index.js';
 import { transaction } from '../../db/client.js';
 import { chatRepo, type ChatConversationRow } from '../../db/repos/chat.repo.js';
 import { friendRepo } from '../../db/repos/friend.repo.js';
+import { libraryBlobRepo } from '../../db/repos/library.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser, publishToUsers } from '../../realtime/hub.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
@@ -19,6 +20,15 @@ import {
 
 const AVATAR_PATTERN = /^[a-f0-9]{64}$/;
 const EMPTY_AVATAR = '';
+/** 群头像只允许常见位图格式，明确拒绝 SVG / HTML 等可执行脚本的内容 */
+const SAFE_AVATAR_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+]);
 
 const GROUP_AVATAR_LIMIT = () => getConfig().uploads.chatImage;
 
@@ -66,6 +76,10 @@ function validAvatar(value: string): string {
   const key = value.trim();
   if (!key) return EMPTY_AVATAR;
   if (!AVATAR_PATTERN.test(key)) throw AppError.badRequest('群头像无效');
+  const blob = libraryBlobRepo.findByHash(key);
+  if (!blob) throw AppError.badRequest('群头像不存在');
+  const mime = blob.mime.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (!SAFE_AVATAR_MIME.has(mime)) throw AppError.badRequest('群头像只支持常见图片格式');
   return key;
 }
 
@@ -113,7 +127,11 @@ function toMemberPublic(
       avatar: row.avatar,
       updated_at: row.user_updated_at,
     }),
-    online: online.has(row.user_id) && row.stealth !== 1,
+    // 在线状态只对本人和好友展示，避免向非好友泄露
+    online:
+      (row.user_id === viewerId || friendRepo.isFriend(viewerId, row.user_id)) &&
+      online.has(row.user_id) &&
+      row.stealth !== 1,
     role: row.role,
     joinedAt: row.joined_at,
   };
@@ -143,7 +161,10 @@ function pageGroupCandidates(
       username: user.username,
       displayName: user.display_name || user.username,
       avatar: avatarUrl(user),
-      online: online.has(user.id) && user.stealth !== 1,
+      online:
+        (user.id === userId || friendRepo.isFriend(userId, user.id)) &&
+        online.has(user.id) &&
+        user.stealth !== 1,
     }));
   };
 
@@ -347,7 +368,10 @@ export const groupService = {
   },
 
   addMembers(userId: string, conversationId: string, userIds: string[]) {
-    requireGroup(userId, conversationId);
+    const { member } = requireGroup(userId, conversationId);
+    if (member.role !== 'owner' && member.role !== 'admin') {
+      throw AppError.forbidden('只有群主或管理员可以邀请成员');
+    }
     const now = nowMs();
     const uniqueIds = [...new Set(userIds)].filter((id) => id !== '');
     if (uniqueIds.length === 0) throw AppError.badRequest('请选择要邀请的成员');

@@ -1,4 +1,5 @@
-import { cp, rename, rm, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, cp, link, rename, rm, stat } from 'node:fs/promises';
 
 /**
  * rename 在跨文件系统（不同挂载点）时会抛出这些错误码。
@@ -55,6 +56,42 @@ export async function movePath(
 
 async function defaultCopy(source: string, target: string): Promise<void> {
   await cp(source, target, { recursive: true, force: true });
+}
+
+/**
+ * 把临时文件落位到目标位置，且绝不覆盖已存在的目标。
+ *
+ * 优先用硬链接：目标已存在时原子返回 EEXIST，避免「先 stat 再 rename」的 TOCTOU 覆盖；
+ * 文件系统不支持硬链接时退化为 COPYFILE_EXCL 独占复制，仍然不会覆盖已有文件。
+ * 调用方负责在 EEXIST 时给用户返回冲突错误。
+ */
+export async function moveFileExclusive(source: string, target: string): Promise<void> {
+  let placed = false;
+  try {
+    await link(source, target);
+    placed = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') throw error;
+    if (
+      code !== 'EXDEV' &&
+      code !== 'EPERM' &&
+      code !== 'ENOSYS' &&
+      code !== 'ENOTSUP' &&
+      code !== 'EOPNOTSUPP' &&
+      code !== 'EACCES'
+    ) {
+      throw error;
+    }
+    try {
+      await copyFile(source, target, constants.COPYFILE_EXCL);
+      placed = true;
+    } catch (copyError) {
+      throw copyError;
+    }
+  }
+
+  if (placed) await rm(source, { force: true });
 }
 
 /**

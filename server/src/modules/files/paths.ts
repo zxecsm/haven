@@ -69,28 +69,6 @@ export function assertReadableName(
   }
 }
 
-/** 把任意输入规范成 /a/b 形式；写入接口使用，名字必须是跨平台安全名 */
-export function normalizeRel(input: string | undefined | null): string {
-  const raw = (input ?? '').toString();
-
-  if (raw.length > 1024) throw AppError.badRequest('路径过长');
-  if (raw.includes('\0')) throw AppError.badRequest('路径不合法');
-  if (raw.includes('\\')) throw AppError.badRequest('路径不能包含反斜杠');
-
-  const segments = raw.split('/').filter((segment) => segment.length > 0);
-  for (const segment of segments) {
-    if (segment === '.' || segment === '..') throw AppError.badRequest('路径不合法');
-    assertValidName(segment);
-  }
-
-  // .h_trash 仍然禁止直接访问；.h_config 允许管理员通过“配置”入口浏览
-  if (segments[0] && segments[0].toLowerCase() === TRASH_DIR_NAME) {
-    throw AppError.badRequest('回收站请通过回收站页面访问');
-  }
-
-  return `/${segments.join('/')}`;
-}
-
 /** 读取已有路径时使用：允许其它系统/应用创建的合法文件名 */
 export function normalizeRelRead(
   input: string | undefined | null,

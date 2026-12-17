@@ -22,8 +22,8 @@ function takeToken(req: Request) {
   if (header?.toLowerCase().startsWith('bearer ')) return header.slice(7).trim();
   const key = req.get('x-api-key');
   if (key) return key;
-  const query = req.query.key;
-  return typeof query === 'string' ? query : '';
+  // 不接受 URL query 传递 Key：查询参数会进入访问日志、浏览器历史和 Referer
+  return '';
 }
 
 function hashToken(token: string): string {
@@ -37,10 +37,6 @@ function matchesToken(token: string, storedHash: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function isTest(): boolean {
-  return process.env.NODE_ENV === 'test';
-}
-
 let lastPruneAt = 0;
 
 function pruneBuckets(now: number): void {
@@ -52,7 +48,6 @@ function pruneBuckets(now: number): void {
 }
 
 function rateLimit(key: string, limit: number): void {
-  if (isTest()) return;
   const now = Date.now();
   pruneBuckets(now);
   const bucket = buckets.get(key);
@@ -284,7 +279,9 @@ async function loadIcon(rawUrl: string): Promise<{ data: Buffer; mime: string }>
     const data = await readFile(path);
     // 库里的 blob 可能来自旧数据：响应前再确认一次内容真的是图片，MIME 以内容为准
     const sniffed = sniffImageType(data);
-    if (!sniffed) throw AppError.notFound('没有找到网站图标');
+    if (!sniffed || sniffed.mime === 'image/svg+xml') {
+      throw AppError.notFound('没有找到网站图标');
+    }
 
     writeIconCache(key, data, sniffed.mime);
     return { data, mime: sniffed.mime };

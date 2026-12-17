@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { getConfig } from '../../config/index.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
-import { movePath } from '../../utils/fs.js';
+import { moveFileExclusive } from '../../utils/fs.js';
 import { safeRequest } from '../../utils/net/ssrf.js';
 import {
   assertCanCreateAt,
@@ -103,7 +103,14 @@ export async function offlineDownload(
       signal: context.signal,
     });
     throwIfAborted(context.signal);
-    await movePath(temp, target.abs);
+    try {
+      await moveFileExclusive(temp, target.abs);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw AppError.conflict(`同名文件已存在：${name}`);
+      }
+      throw error;
+    }
     bumpFilesRevision(userId);
     context.set({ filesDone: 1, filesTotal: 1, bytesDone: received, detail: '下载完成' });
     return { path: target.rel, size: received };

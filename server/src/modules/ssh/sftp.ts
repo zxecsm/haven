@@ -60,78 +60,102 @@ export async function createSftpSession(
   hostId: string,
   sessionId: string,
 ): Promise<string> {
-  if ((userCount.get(userId) ?? 0) >= MAX_SESSIONS_PER_USER) {
+  // 同步预留会话名额，避免并发创建时都通过上限检查
+  const current = userCount.get(userId) ?? 0;
+  if (current >= MAX_SESSIONS_PER_USER) {
     throw AppError.badRequest('SFTP 会话过多，请先关闭旧文件管理器');
   }
+  userCount.set(userId, current + 1);
+  let reserved = true;
+  const releaseSlot = () => {
+    const count = (userCount.get(userId) ?? 1) - 1;
+    if (count <= 0) userCount.delete(userId);
+    else userCount.set(userId, count);
+  };
 
-  const config = sshService.connectionForUser(userId, hostId);
-  const client = new SshClient();
-  const id = ulid();
+  try {
+    const config = await sshService.resolveConnectConfig(userId, hostId);
+    const client = new SshClient();
+    const id = ulid();
 
-  const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
     let settled = false;
-    const finish = (error: Error | null, channel?: SFTPWrapper) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      client.removeListener('error', onError);
-      client.removeListener('ready', onReady);
-      if (error) {
-        try {
-          client.end();
-        } catch {
-          // 忽略关闭异常
-        }
-        reject(error);
-      } else if (channel) {
-        resolve(channel);
+    let finish!: (error: Error | null, channel?: SFTPWrapper) => void;
+    let sessionRef: SftpSession | null = null;
+    // 持久 error 监听：连接阶段用于失败回调，建立后用于清理会话，绝不移除
+    const onClientError = (error: Error) => {
+      if (!settled) {
+        finish(error);
+      } else if (sessionRef) {
+        logger.debug({ err: error, userId, hostId }, 'sftp client error');
+        cleanup(sessionRef);
       }
     };
 
-    const timer = setTimeout(() => finish(new Error('SFTP 连接超时')), 12_000);
-    timer.unref();
+    const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
+      const onReady = () => {
+        client.sftp((error, channel) => {
+          if (error) finish(error);
+          else finish(null, channel);
+        });
+      };
 
-    const onError = (error: Error) => finish(error);
-    const onReady = () => {
-      client.sftp((error, channel) => {
-        if (error) finish(error);
-        else finish(null, channel);
-      });
+      const timer = setTimeout(() => finish(new Error('SFTP 连接超时')), 12_000);
+      timer.unref();
+
+      finish = (error: Error | null, channel?: SFTPWrapper) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        client.removeListener('ready', onReady);
+        if (error) {
+          try {
+            client.end();
+          } catch {
+            // 忽略关闭异常
+          }
+          reject(error);
+        } else if (channel) {
+          resolve(channel);
+        }
+      };
+
+      client.on('error', onClientError);
+      client.once('ready', onReady);
+
+      try {
+        client.connect(config);
+      } catch (error) {
+        finish(error as Error);
+      }
+    });
+
+    const session: SftpSession = {
+      id,
+      userId,
+      sessionId,
+      hostId,
+      client,
+      sftp,
+      timer: setTimeout(() => undefined, IDLE_TIMEOUT_MS),
+      closed: false,
     };
+    sessionRef = session;
+    reserved = false;
+    sessions.set(id, session);
+    touch(session);
 
-    client.once('error', onError);
-    client.once('ready', onReady);
+    sftp.on('close', () => cleanup(session));
+    sftp.on('error', (error: Error) => {
+      logger.debug({ err: error, userId, hostId }, 'sftp channel error');
+      cleanup(session);
+    });
+    client.on('close', () => cleanup(session));
 
-    try {
-      client.connect(config);
-    } catch (error) {
-      finish(error as Error);
-    }
-  });
-
-  const session: SftpSession = {
-    id,
-    userId,
-    sessionId,
-    hostId,
-    client,
-    sftp,
-    timer: setTimeout(() => undefined, IDLE_TIMEOUT_MS),
-    closed: false,
-  };
-  sessions.set(id, session);
-  userCount.set(userId, (userCount.get(userId) ?? 0) + 1);
-  touch(session);
-
-  sftp.on('close', () => cleanup(session));
-  sftp.on('error', (error: Error) => {
-    logger.debug({ err: error, userId, hostId }, 'sftp channel error');
-    cleanup(session);
-  });
-  client.on('close', () => cleanup(session));
-  client.on('error', () => cleanup(session));
-
-  return id;
+    return id;
+  } catch (error) {
+    if (reserved) releaseSlot();
+    throw error;
+  }
 }
 
 export function getSftpSession(userId: string, id: string): SftpSession {
@@ -309,8 +333,53 @@ export async function mkdirPath(sftp: SFTPWrapper, path: string): Promise<void> 
   await callVoid((callback) => sftp.mkdir(normalizePath(path), callback));
 }
 
-export async function readFile(sftp: SFTPWrapper, path: string): Promise<Buffer> {
-  return call<Buffer>((callback) => sftp.readFile(normalizePath(path), callback));
+/** 文本预览读取上限；真实读取层也按字节数硬限制，防止 /dev/zero 等特殊文件撑爆内存 */
+export const MAX_SFTP_READ_BYTES = 1_000_000;
+
+export class SftpFileTooLargeError extends Error {
+  constructor() {
+    super('文件过大');
+    this.name = 'SftpFileTooLargeError';
+  }
+}
+
+export async function readFile(
+  sftp: SFTPWrapper,
+  path: string,
+  maxBytes = MAX_SFTP_READ_BYTES,
+): Promise<Buffer> {
+  const handle = await call<Buffer>((callback) => sftp.open(normalizePath(path), 'r', callback));
+  try {
+    const info = await call<Stats>((callback) => sftp.fstat(handle, callback));
+    if (info.isDirectory()) throw AppError.badRequest('目录不能读取为文件');
+    if (Number(info.size) > maxBytes) throw new SftpFileTooLargeError();
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let position = 0;
+    const chunkSize = 64 * 1024;
+
+    while (true) {
+      const size = Math.min(chunkSize, maxBytes - total + 1);
+      if (size <= 0) throw new SftpFileTooLargeError();
+      const buffer = Buffer.alloc(size);
+      const bytesRead = await new Promise<number>((resolve, reject) => {
+        sftp.read(handle, buffer, 0, size, position, (error, read) => {
+          if (error) reject(error);
+          else resolve(read);
+        });
+      });
+      if (bytesRead <= 0) break;
+      total += bytesRead;
+      if (total > maxBytes) throw new SftpFileTooLargeError();
+      chunks.push(buffer.subarray(0, bytesRead));
+      position += bytesRead;
+    }
+
+    return Buffer.concat(chunks, total);
+  } finally {
+    await callVoid((callback) => sftp.close(handle, callback)).catch(() => undefined);
+  }
 }
 
 export async function writeFile(

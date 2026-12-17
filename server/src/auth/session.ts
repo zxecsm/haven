@@ -109,17 +109,24 @@ export function resolveSession(token: string): SessionUser | null {
   };
 }
 
-/** 实时连接校验：会话仍存在且未过期时返回截止时间，否则返回 null */
+/** 实时连接校验：会话仍存在、未过期且账号仍为可用状态时返回截止时间，否则返回 null */
 export function sessionDeadline(sessionId: string, now = nowMs()): number | null {
   const session = sessionRepo.findById(sessionId);
   if (!session) return null;
   const limits = sessionLimits();
   const deadline = Math.min(session.expires_at, session.created_at + limits.maxLifetimeMs);
-  return deadline > now ? deadline : null;
+  if (deadline <= now) return null;
+  const user = userRepo.findById(session.user_id);
+  if (!user || user.status !== 'active') return null;
+  return deadline;
 }
 
 export function destroySession(token: string): void {
-  sessionRepo.deleteByTokenHash(hashToken(token));
+  const tokenHash = hashToken(token);
+  const session = sessionRepo.findByTokenHash(tokenHash);
+  sessionRepo.deleteByTokenHash(tokenHash);
+  // 登出时同步关闭该会话对应的实时连接、SSH 终端与 SFTP 会话
+  if (session) closeAllSessionConnections(session.id, 'logout');
 }
 
 export function purgeExpiredSessions(): number {

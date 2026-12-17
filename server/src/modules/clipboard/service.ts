@@ -1,7 +1,7 @@
 import { getConfig } from '../../config/index.js';
 import { clipboardRepo, type ClipboardRow } from '../../db/repos/clipboard.repo.js';
 import { notificationRepo } from '../../db/repos/notification.repo.js';
-import { publishToUser } from '../../realtime/hub.js';
+import { isUserConnection, publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { nowMs } from '../../utils/time.js';
 import { notificationService } from '../notifications/service.js';
@@ -55,9 +55,11 @@ export const clipboardService = {
     const now = nowMs();
     const row = clipboardRepo.save({ userId, text, source, now });
     const data = toPublic(row);
-    const excludeConnId = clientConnId || undefined;
+    // clientConnId 只能是自己当前真实的 WS 连接，防止伪造他人连接 ID
+    const verifiedConnId = isUserConnection(userId, clientConnId) ? clientConnId : '';
+    const excludeConnId = verifiedConnId || undefined;
 
-    publishToUser(userId, 'clipboard', { ...data, fromConnId: clientConnId }, excludeConnId);
+    publishToUser(userId, 'clipboard', { ...data, fromConnId: verifiedConnId }, excludeConnId);
 
     // 剪贴板只保留最新一条，通知中心也同步只留最新记录
     notificationRepo.clearKind(userId, 'clipboard');
@@ -67,7 +69,7 @@ export const clipboardService = {
       title: source ? `剪贴板（${source}）` : '剪贴板',
       body: preview(text),
       app: '',
-      payload: { source, fromConnId: clientConnId },
+      payload: { source, fromConnId: verifiedConnId },
       excludeConnId,
     });
 

@@ -554,7 +554,7 @@ describe('统一分享', () => {
     // 默认直接返回图片文件，`<img src>` 拿来就能用
     const direct = await request(app)
       .get('/api/public/wallpapers/random')
-      .query({ key: token })
+      .set('X-API-Key', token)
       .expect(200);
     expect(direct.headers['content-type']).toContain('image/');
     expect(direct.headers['cache-control']).toBe('no-store');
@@ -573,7 +573,7 @@ describe('统一分享', () => {
     expect(random.headers['access-control-allow-origin']).toBe('*');
     expect(random.headers['cross-origin-resource-policy']).toBe('cross-origin');
 
-    const image = await request(app).get(random.body.url).query({ key: token }).expect(200);
+    const image = await request(app).get(random.body.url).set('X-API-Key', token).expect(200);
     expect(image.headers['content-type']).toContain('image/');
     expect(image.headers['cross-origin-resource-policy']).toBe('cross-origin');
 

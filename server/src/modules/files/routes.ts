@@ -216,8 +216,18 @@ fileRoutes.post('/copy', (req, res) => {
 
 /* ---------------------------- 文件夹大小 / 权限 ---------------------------- */
 
+const activeSizeRequests = new Map<string, number>();
+const MAX_SIZE_REQUESTS_PER_USER = 2;
+
 fileRoutes.get('/size', async (req, res) => {
   const { path } = textReadSchema.parse(req.query);
+  const userId = req.user!.id;
+  const current = activeSizeRequests.get(userId) ?? 0;
+  if (current >= MAX_SIZE_REQUESTS_PER_USER) {
+    throw AppError.badRequest('正在统计的目录过多，请等待当前统计完成');
+  }
+  activeSizeRequests.set(userId, current + 1);
+
   const controller = new AbortController();
   const onClose = (): void => {
     if (!res.writableEnded) controller.abort();
@@ -225,13 +235,16 @@ fileRoutes.get('/size', async (req, res) => {
   res.on('close', onClose);
 
   try {
-    const result = await filesService.directorySize(req.user!.id, path, controller.signal);
+    const result = await filesService.directorySize(userId, path, controller.signal);
     if (!res.writableEnded) res.json(result);
   } catch (err) {
     if (controller.signal.aborted) return;
     throw err;
   } finally {
     res.off('close', onClose);
+    const left = (activeSizeRequests.get(userId) ?? 1) - 1;
+    if (left <= 0) activeSizeRequests.delete(userId);
+    else activeSizeRequests.set(userId, left);
   }
 });
 

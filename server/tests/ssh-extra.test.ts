@@ -238,9 +238,16 @@ describe('SSH 快捷命令与历史', () => {
     expect(exported.body.format).toBe('haven-ssh');
     expect(exported.body.version).toBe(1);
     expect(exported.body.hosts.items).toHaveLength(1);
-    expect(exported.body.hosts.items[0].password).toBe('secret-password');
+    // 默认导出不包含明文密钥
+    expect(exported.body.hosts.items[0].password).toBeUndefined();
     expect(exported.body.hosts.items[0].groupPath).toEqual(['导出分组']);
     expect(exported.body.quickCommands.groups[0].commands[0].command).toBe('uptime');
+
+    const exportedWithSecrets = await source
+      .get('/api/ssh/export')
+      .query({ includeSecrets: 'true' })
+      .expect(200);
+    expect(exportedWithSecrets.body.hosts.items[0].password).toBe('secret-password');
 
     const hostsOnly = await source.get('/api/ssh/export').query({ scope: 'hosts' }).expect(200);
     expect(hostsOnly.body.hosts.items).toHaveLength(1);
@@ -254,7 +261,10 @@ describe('SSH 快捷命令与历史', () => {
       .post('/api/auth/register')
       .send({ username: 'ssh_import_target', password: 'target-pass-123' })
       .expect(201);
-    const imported = await target.post('/api/ssh/import').send(exported.body).expect(200);
+    const imported = await target
+      .post('/api/ssh/import')
+      .send(exportedWithSecrets.body)
+      .expect(200);
     expect(imported.body.hostsImported).toBe(1);
     expect(imported.body.groupsCreated).toBe(1);
     expect(imported.body.commandsImported).toBe(1);
@@ -265,7 +275,7 @@ describe('SSH 快捷命令与历史', () => {
     const quick = await target.get('/api/ssh/quick').expect(200);
     expect(quick.body.groups[0].commands[0].command).toBe('uptime');
 
-    // 没有凭据的主机会被跳过
+    // 没有凭据的主机会被跳过（默认导出的脱敏配置本身不含密码）
     const noSecret = JSON.parse(JSON.stringify(exported.body)) as typeof exported.body;
     delete noSecret.hosts.items[0].password;
     const skipTarget = request.agent(app);

@@ -879,4 +879,18 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 2,
+    name: 'ssh_known_host',
+    sql: `
+CREATE TABLE ssh_known_host (
+  user_id     TEXT    NOT NULL,
+  host        TEXT    NOT NULL,
+  port        INTEGER NOT NULL,
+  fingerprint TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, host, port)
+);
+`,
+  },
 ];

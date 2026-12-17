@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { AppError } from './errors.js';
 
 /**
@@ -37,16 +39,24 @@ function isCursorValue(value: unknown): value is CursorValue {
   return typeof value === 'string' && value.length <= MAX_VALUE_LENGTH;
 }
 
+/**
+ * 规范化 scope：超长 scope（比如很长的搜索关键词）用 SHA256 摘要代替，
+ * 编码与解码走同一规则，避免长 scope 直接抛 500。
+ */
+function normalizeScope(scope: string): string {
+  if (!scope) throw new Error('游标 scope 不合法');
+  if (scope.length <= MAX_SCOPE_LENGTH) return scope;
+  return `sha256:${createHash('sha256').update(scope).digest('hex')}`;
+}
+
 /** 把排序键元组编码成不透明游标 */
 export function encodeCursor(scope: string, values: CursorValue[]): string {
-  if (!scope || scope.length > MAX_SCOPE_LENGTH) {
-    throw new Error('游标 scope 不合法');
-  }
+  const normalized = normalizeScope(scope);
   if (values.length === 0 || !values.every(isCursorValue)) {
     throw new Error('游标值不合法');
   }
 
-  const payload: CursorPayload = { v: CURSOR_VERSION, s: scope, k: values };
+  const payload: CursorPayload = { v: CURSOR_VERSION, s: normalized, k: values };
   return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
 }
 
@@ -73,7 +83,13 @@ export function decodeCursor(raw: string | null | undefined, scope: string): Cur
   }
 
   const cursor = payload as CursorPayload;
-  if (cursor.s !== scope) throw invalidCursor();
+  let expected: string;
+  try {
+    expected = normalizeScope(scope);
+  } catch {
+    throw invalidCursor();
+  }
+  if (cursor.s !== expected) throw invalidCursor();
   if (cursor.k.length === 0 || !cursor.k.every(isCursorValue)) throw invalidCursor();
 
   return cursor.k;

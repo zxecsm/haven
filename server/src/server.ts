@@ -10,6 +10,8 @@ import { cleanupLogs } from './modules/admin/logs.service.js';
 import { startMetricsSampler, stopMetricsSampler } from './modules/admin/metrics.js';
 import { startResourceSampler, stopResourceSampler } from './modules/admin/resources.js';
 import { cleanupAllStaleUploads } from './modules/uploads/service.js';
+import { sweepLibrary } from './modules/library/service.js';
+import type { TaskContext } from './modules/tasks/service.js';
 import { sweepClearedMessages } from './modules/chat/service.js';
 import { initPresenceNotifications } from './modules/presence/service.js';
 import { initReminderScheduler, stopReminderScheduler } from './modules/reminders/scheduler.js';
@@ -99,6 +101,37 @@ function cleanupStaleFriendRequests(): void {
 cleanupStaleFriendRequests();
 const friendRequestCleanup = setInterval(cleanupStaleFriendRequests, 24 * 60 * 60 * 1000);
 friendRequestCleanup.unref();
+
+/** 定时清理文件库中已无业务引用的 blob（包括公开 favicon 抓取产生的临时 blob） */
+async function cleanupLibraryBlobs(): Promise<void> {
+  const context: TaskContext = {
+    signal: new AbortController().signal,
+    set: () => undefined,
+    add: () => undefined,
+  };
+  try {
+    const result = await sweepLibrary(context);
+    if (result.removedBlobs > 0 || result.removedRefs > 0 || result.orphanFiles > 0) {
+      logger.info(
+        {
+          removedRefs: result.removedRefs,
+          removedBlobs: result.removedBlobs,
+          orphanFiles: result.orphanFiles,
+        },
+        '已清理文件库无引用文件',
+      );
+    }
+  } catch (error) {
+    logger.warn({ err: error }, '清理文件库无引用文件失败');
+  }
+}
+
+void cleanupLibraryBlobs();
+const libraryBlobCleanup = setInterval(
+  () => void cleanupLibraryBlobs(),
+  60 * 60 * 1000,
+);
+libraryBlobCleanup.unref();
 
 /** 清理所有用户 7 天前未完成上传留下的 .part/.json/.hash */
 async function cleanupUploadTempFiles(): Promise<void> {

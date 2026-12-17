@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import busboy from 'busboy';
 import { z } from 'zod';
 
@@ -161,6 +162,30 @@ imageRoutes.post('/upload', (req, res, next) => {
 
 /** 公开图床访问，不走登录 */
 export const publicImageRoutes = Router();
+
+/** /i 独立限流：互联网图片直链可能被高频抓取，不能只依赖已登录 API 的限流 */
+const publicImageLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: () => Math.max(120, getConfig().rateLimits.apiPerMinute),
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? ''),
+  handler: (req, res) => {
+    res
+      .status(429)
+      .type('application/problem+json')
+      .json({
+        type: 'about:blank',
+        title: '请求过于频繁',
+        status: 429,
+        detail: '图片请求过于频繁，请稍后再试',
+        code: 'RATE_LIMITED',
+        instance: req.originalUrl,
+        requestId: req.requestId,
+      });
+  },
+});
+publicImageRoutes.use(publicImageLimiter);
 // 公开图床就是拿来外链的：helmet 默认的 CORP: same-origin 会让别的站点引用时
 // 报 net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin，这里显式放开
 publicImageRoutes.use((_req, res, next) => {

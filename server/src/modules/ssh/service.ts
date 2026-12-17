@@ -5,6 +5,7 @@ import type { ConnectConfig } from 'ssh2';
 import {
   sshGroupRepo,
   sshHostRepo,
+  sshKnownHostRepo,
   type SshGroupRow,
   type SshHostRow,
 } from '../../db/repos/ssh.repo.js';
@@ -17,6 +18,7 @@ import {
 import { transaction } from '../../db/client.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { mapNetworkError, safeLookup } from '../../utils/net/ssrf.js';
 import { decryptSecret, encryptSecret } from '../../utils/security/secret.js';
 import { nowMs } from '../../utils/time.js';
 import { SSH_LIMITS, assertBatchSize } from './limits.js';
@@ -192,18 +194,49 @@ function buildSecret(input: SshHostInput): string {
   } satisfies SshSecret);
 }
 
-function connectionConfig(host: {
-  host: string;
-  port: number;
-  username: string;
-  secret: string;
-}): ConnectConfig {
+/**
+ * 主机密钥校验（TOFU）：
+ * 首次连接某用户 + 主机 + 端口时记录服务端公钥的 SHA256 指纹，之后指纹变化直接拒绝，
+ * 防止中间人攻击。指纹按原始主机名 + 端口保存（连接可能使用解析后的 IP）。
+ */
+function hostVerifierFor(userId: string, host: string, port: number) {
+  const hostKey = host.trim().toLowerCase();
+  return (fingerprint: string): boolean => {
+    if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/i.test(fingerprint)) return false;
+    const normalized = fingerprint.toLowerCase();
+    const known = sshKnownHostRepo.find(userId, hostKey, port);
+    if (!known) {
+      sshKnownHostRepo.create({
+        userId,
+        host: hostKey,
+        port,
+        fingerprint: normalized,
+        now: nowMs(),
+      });
+      const stored = sshKnownHostRepo.find(userId, hostKey, port);
+      return stored ? stored.fingerprint === normalized : true;
+    }
+    return known.fingerprint === normalized;
+  };
+}
+
+function connectionConfig(
+  userId: string,
+  host: {
+    host: string;
+    port: number;
+    username: string;
+    secret: string;
+  },
+): ConnectConfig {
   const secret = decryptSecret<SshSecret>(host.secret);
 
   return {
     host: host.host,
     port: host.port,
     username: host.username,
+    hostHash: 'sha256',
+    hostVerifier: hostVerifierFor(userId, host.host, host.port),
     ...(secret.password ? { password: secret.password } : {}),
     ...(secret.privateKey
       ? {
@@ -215,6 +248,23 @@ function connectionConfig(host: {
     keepaliveInterval: 15_000,
     keepaliveCountMax: 3,
   };
+}
+
+/** 解析并校验目标主机地址，阻止连接内网/回环等敏感地址（测试环境放行回环） */
+function resolveHostAddress(host: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    safeLookup(host, {}, (error, address) => {
+      if (error) {
+        reject(mapNetworkError(error));
+        return;
+      }
+      if (typeof address !== 'string') {
+        reject(AppError.badRequest('无法解析目标主机'));
+        return;
+      }
+      resolve(address);
+    });
+  });
 }
 
 function assertGroup(userId: string, groupId: string | null | undefined): void {
@@ -300,8 +350,12 @@ export async function testSshConnection(config: ConnectConfig): Promise<{ messag
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
-      client.removeAllListeners();
-      client.end();
+      // 不能移除 error 监听：client.end() 之后仍可能触发 error 事件，没有监听会直接崩进程
+      try {
+        client.end();
+      } catch {
+        // 忽略关闭异常
+      }
       if (error) reject(AppError.badRequest(`连接失败：${error.message}`));
       else resolve({ message: '连接成功' });
     };
@@ -369,22 +423,36 @@ export const sshService = {
     };
   },
 
-  /** 终端服务用：返回解密后的连接配置 */
+  /** 返回解密后的连接配置（不解析 DNS；真实连接请用 resolveConnectConfig） */
   connectionForUser(userId: string, hostId: string): ConnectConfig {
     const row = sshHostRepo.findOwned(userId, hostId);
     if (!row) throw AppError.notFound('SSH 配置不存在');
     try {
-      return connectionConfig(row);
+      return connectionConfig(userId, row);
     } catch {
       throw AppError.badRequest('SSH 凭据解密失败，请重新保存');
     }
   },
 
-  async test(userId: string, hostId: string) {
-    return testSshConnection(this.connectionForUser(userId, hostId));
+  /** 终端 / SFTP / 测试连接用：先做 SSRF 校验解析出真实 IP，再返回连接配置 */
+  async resolveConnectConfig(userId: string, hostId: string): Promise<ConnectConfig> {
+    const row = sshHostRepo.findOwned(userId, hostId);
+    if (!row) throw AppError.notFound('SSH 配置不存在');
+    let config: ConnectConfig;
+    try {
+      config = connectionConfig(userId, row);
+    } catch {
+      throw AppError.badRequest('SSH 凭据解密失败，请重新保存');
+    }
+    const address = await resolveHostAddress(row.host);
+    return { ...config, host: address };
   },
 
-  async testInput(input: SshHostInput) {
+  async test(userId: string, hostId: string) {
+    return testSshConnection(await this.resolveConnectConfig(userId, hostId));
+  },
+
+  async testInput(userId: string, input: SshHostInput) {
     const base = validateHost(input);
     const secret =
       input.authType === 'password'
@@ -398,10 +466,13 @@ export const sshService = {
       throw AppError.badRequest('请粘贴私钥');
     }
 
+    const address = await resolveHostAddress(base.host);
     return testSshConnection({
-      host: base.host,
+      host: address,
       port: base.port,
       username: base.username,
+      hostHash: 'sha256',
+      hostVerifier: hostVerifierFor(userId, base.host, base.port),
       ...(secret.password ? { password: secret.password } : {}),
       ...(secret.privateKey
         ? { privateKey: secret.privateKey, passphrase: secret.passphrase }
@@ -485,17 +556,24 @@ export const sshService = {
   },
 
   removeHost(userId: string, id: string): void {
-    if (!sshHostRepo.findOwned(userId, id)) throw AppError.notFound('SSH 配置不存在');
+    const existing = sshHostRepo.findOwned(userId, id);
+    if (!existing) throw AppError.notFound('SSH 配置不存在');
     sshHostRepo.remove(userId, id);
+    sshKnownHostRepo.removeHost(userId, existing.host.trim().toLowerCase(), existing.port);
   },
 
   removeHosts(userId: string, ids: string[]): { removed: number } {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    for (const id of unique) {
-      if (!sshHostRepo.findOwned(userId, id)) throw AppError.notFound('SSH 配置不存在');
-    }
+    const existing = unique.map((id) => {
+      const row = sshHostRepo.findOwned(userId, id);
+      if (!row) throw AppError.notFound('SSH 配置不存在');
+      return row;
+    });
     for (const id of unique) sshHostRepo.remove(userId, id);
+    for (const row of existing) {
+      sshKnownHostRepo.removeHost(userId, row.host.trim().toLowerCase(), row.port);
+    }
     return { removed: unique.length };
   },
 
@@ -629,7 +707,11 @@ export const sshService = {
     return { ok: true };
   },
 
-  exportConfig(userId: string, scope: 'hosts' | 'quick' | 'all' = 'all'): SshExportConfig {
+  exportConfig(
+    userId: string,
+    scope: 'hosts' | 'quick' | 'all' = 'all',
+    includeSecrets = false,
+  ): SshExportConfig {
     const groups = sshGroupRepo.listByUser(userId);
     const groupPaths = buildGroupPathMap(groups);
     const hosts = sshHostRepo.listByUser(userId);
@@ -651,10 +733,12 @@ export const sshService = {
         })),
         items: hosts.map((row) => {
           let secret: SshSecret = {};
-          try {
-            secret = decryptSecret<SshSecret>(row.secret);
-          } catch {
-            // 凭据损坏时仍然导出主机信息，导入时会因为没有凭据跳过
+          if (includeSecrets) {
+            try {
+              secret = decryptSecret<SshSecret>(row.secret);
+            } catch {
+              // 凭据损坏时仍然导出主机信息，导入时会因为没有凭据跳过
+            }
           }
           return {
             title: row.title,

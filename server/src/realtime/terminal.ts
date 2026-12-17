@@ -50,6 +50,10 @@ interface TerminalSession {
 const MAX_SESSIONS_PER_USER = 20;
 /** 每用户每分钟最多发起多少次终端升级，防止异常循环反复新建 SSH 连接（20 个标签同时重连也不受限） */
 const MAX_UPGRADES_PER_MINUTE = 240;
+/** 升级握手/认证阶段的超时，防止未认证 socket 长期占用资源 */
+const UPGRADE_TIMEOUT_MS = 10_000;
+/** Node 定时器最大可设置延时（2^31 - 1 毫秒），超过会溢出成 1ms 立即触发 */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * 心跳间隔。必须小于常见反向代理的空闲超时（Nginx 默认 60s、Cloudflare 约 100s），
@@ -279,6 +283,33 @@ function failUpgrade(
   }
 }
 
+/** 按会话截止时间安排过期定时器；超出 Node 定时器上限时分段重排 */
+function scheduleExpiry(ws: WebSocket, session: TerminalSession): void {
+  if (session.expiryTimer) {
+    clearTimeout(session.expiryTimer);
+    session.expiryTimer = null;
+  }
+  if (session.closed || !Number.isFinite(session.expiresAt)) return;
+  const remaining = session.expiresAt - Date.now();
+  if (remaining <= 0) {
+    endSession(ws, session, CLOSE_SESSION_INVALID, 'session expired');
+    cleanup(ws);
+    return;
+  }
+  const delay = Math.min(remaining, MAX_TIMER_DELAY_MS);
+  session.expiryTimer = setTimeout(() => {
+    session.expiryTimer = null;
+    if (session.closed) return;
+    if (Date.now() >= session.expiresAt) {
+      endSession(ws, session, CLOSE_SESSION_INVALID, 'session expired');
+      cleanup(ws);
+      return;
+    }
+    scheduleExpiry(ws, session);
+  }, delay);
+  session.expiryTimer.unref();
+}
+
 export function attachTerminal(server: HttpServer): void {
   wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 
@@ -290,6 +321,12 @@ export function attachTerminal(server: HttpServer): void {
       socket.destroy();
       return;
     }
+
+    // 认证/握手阶段设置超时，避免未认证连接长期挂起占用 socket
+    const upgradeTimer = setTimeout(() => socket.destroy(), UPGRADE_TIMEOUT_MS);
+    upgradeTimer.unref();
+    const clearUpgradeTimer = () => clearTimeout(upgradeTimer);
+    socket.once('close', clearUpgradeTimer);
 
     void (async () => {
       const sessionUser = await authorize(req);
@@ -365,8 +402,9 @@ export function attachTerminal(server: HttpServer): void {
 
       let config;
       try {
-        config = sshService.connectionForUser(user.id, hostId);
+        config = await sshService.resolveConnectConfig(user.id, hostId);
       } catch (error) {
+        clearUpgradeTimer();
         failUpgrade(
           req,
           socket,
@@ -381,11 +419,13 @@ export function attachTerminal(server: HttpServer): void {
 
       const target = wss;
       if (!target) {
+        clearUpgradeTimer();
         socket.destroy();
         return;
       }
 
       target.handleUpgrade(req, socket, head, (ws) => {
+        clearUpgradeTimer();
         userCount.set(user.id, (userCount.get(user.id) ?? 0) + 1);
         if (key) sessionKeys.set(keyOf(user.id, key), ws);
 
@@ -406,16 +446,7 @@ export function attachTerminal(server: HttpServer): void {
         };
         sessions.set(ws, session);
 
-        if (Number.isFinite(session.expiresAt)) {
-          session.expiryTimer = setTimeout(
-            () => {
-              endSession(ws, session, CLOSE_SESSION_INVALID, 'session expired');
-              cleanup(ws);
-            },
-            Math.max(0, session.expiresAt - Date.now()),
-          );
-          session.expiryTimer.unref();
-        }
+        scheduleExpiry(ws, session);
 
         ws.on('close', () => cleanup(ws));
         ws.on('error', () => cleanup(ws));
@@ -423,12 +454,20 @@ export function attachTerminal(server: HttpServer): void {
           session.lastSeenAt = Date.now();
         });
         ws.on('message', (raw) => {
-          let message: { t?: string; data?: string; cols?: number; rows?: number };
+          let parsed: unknown;
           try {
-            message = JSON.parse(raw.toString()) as typeof message;
+            parsed = JSON.parse(raw.toString());
           } catch {
             return;
           }
+          // null / 数组 / 原始值帧直接忽略，避免属性访问抛异常崩掉进程
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+          const message = parsed as {
+            t?: string;
+            data?: string;
+            cols?: number;
+            rows?: number;
+          };
 
           session.lastSeenAt = Date.now();
 

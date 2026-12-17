@@ -38,6 +38,11 @@ export interface OnlineDevice {
 const HISTORY_SIZE = 500;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
 const MAX_CONNECTIONS_PER_USER = 10;
+const MAX_TOPICS_PER_CLIENT = 50;
+const MAX_TOPICS_PER_MESSAGE = 20;
+const MAX_REPLAY_EVENTS = 200;
+const MAX_TOPIC_LENGTH = 128;
+const UPGRADE_TIMEOUT_MS = 10_000;
 const HEARTBEAT_MS = 30_000;
 
 const clients = new Map<WebSocket, Client>();
@@ -128,7 +133,7 @@ function send(ws: WebSocket, message: ServerMessage): void {
   ws.send(JSON.stringify(message));
 }
 
-function replay(ws: WebSocket, topic: string, since: number): void {
+function replay(ws: WebSocket, topic: string, since: number, budget: { left: number }): void {
   const list = history.get(topic);
   if (!list || list.length === 0) return;
 
@@ -142,8 +147,23 @@ function replay(ws: WebSocket, topic: string, since: number): void {
   }
 
   for (const event of list) {
-    if (event.seq > since) send(ws, event);
+    if (event.seq <= since) continue;
+    if (budget.left <= 0) return;
+    budget.left -= 1;
+    send(ws, event);
   }
+}
+
+function normalizeTopics(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const result: string[] = [];
+  for (const item of raw.slice(0, MAX_TOPICS_PER_MESSAGE)) {
+    if (typeof item !== 'string') continue;
+    const topic = item.trim();
+    if (!topic || topic.length > MAX_TOPIC_LENGTH) continue;
+    if (!result.includes(topic)) result.push(topic);
+  }
+  return result;
 }
 
 function authenticate(req: IncomingMessage): SessionUser | null {
@@ -169,16 +189,23 @@ function isSameOrigin(req: IncomingMessage): boolean {
 }
 
 function handleMessage(client: Client, raw: WebSocket.RawData): void {
-  let message: ClientMessage;
+  let parsed: unknown;
   try {
-    message = JSON.parse(raw.toString()) as ClientMessage;
+    parsed = JSON.parse(raw.toString());
   } catch {
     return;
   }
+  // 畸形帧（null / 数组 / 原始值）直接丢弃，不能让后续属性访问抛异常崩掉进程
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+  const message = parsed as ClientMessage;
 
   switch (message.t) {
     case 'sub': {
-      for (const topic of message.topics.slice(0, 20)) client.topics.add(topic);
+      const topics = normalizeTopics(message.topics);
+      for (const topic of topics) {
+        if (client.topics.size >= MAX_TOPICS_PER_CLIENT && !client.topics.has(topic)) break;
+        client.topics.add(topic);
+      }
       send(client.ws, {
         t: 'haven',
         connId: client.id,
@@ -186,13 +213,17 @@ function handleMessage(client: Client, raw: WebSocket.RawData): void {
         topics: [...client.topics],
         buildId: currentBuildId(),
       });
-      if (typeof message.seq === 'number') {
-        for (const topic of message.topics) replay(client.ws, topic, message.seq);
+      if (typeof message.seq === 'number' && Number.isFinite(message.seq)) {
+        const budget = { left: MAX_REPLAY_EVENTS };
+        for (const topic of topics) {
+          if (budget.left <= 0) break;
+          replay(client.ws, topic, message.seq, budget);
+        }
       }
       break;
     }
     case 'unsub': {
-      for (const topic of message.topics) client.topics.delete(topic);
+      for (const topic of normalizeTopics(message.topics)) client.topics.delete(topic);
       break;
     }
     case 'device': {
@@ -204,7 +235,10 @@ function handleMessage(client: Client, raw: WebSocket.RawData): void {
       }
       client.device = {
         id,
-        name: (message.deviceName ?? '').trim().slice(0, 64) || '未命名客户端',
+        name:
+          (typeof message.deviceName === 'string' ? message.deviceName : '')
+            .trim()
+            .slice(0, 64) || '未命名客户端',
         volume:
           typeof message.volume === 'number' && Number.isFinite(message.volume)
             ? Math.max(0, Math.min(1, message.volume))
@@ -214,7 +248,13 @@ function handleMessage(client: Client, raw: WebSocket.RawData): void {
       break;
     }
     case 'ping': {
-      send(client.ws, { t: 'pong', id: message.id });
+      const id =
+        typeof message.id === 'string'
+          ? message.id.slice(0, 128)
+          : typeof message.id === 'number' && Number.isFinite(message.id)
+            ? message.id
+            : undefined;
+      send(client.ws, { t: 'pong', id });
       break;
     }
     default:
@@ -253,21 +293,47 @@ export function attachRealtime(server: HttpServer): void {
       return;
     }
 
+    // 未认证/握手阶段连接不能永久悬挂，超时直接销毁
+    const handshakeTimer = setTimeout(() => socket.destroy(), UPGRADE_TIMEOUT_MS);
+    handshakeTimer.unref();
+    const clearHandshakeTimer = () => clearTimeout(handshakeTimer);
+    socket.once('close', clearHandshakeTimer);
+
     const session = authenticate(req);
     if (!session) {
+      clearHandshakeTimer();
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;
     }
     const user = session.user;
 
-    const existing = byUser.get(user.id) ?? new Set<WebSocket>();
-    if (existing.size >= MAX_CONNECTIONS_PER_USER) {
-      const oldest = existing.values().next().value;
-      if (oldest) oldest.close(1008, 'too many connections');
-    }
-
     wss?.handleUpgrade(req, socket, head, (ws) => {
+      clearHandshakeTimer();
+
+      // 在 upgrade 回调内基于最新集合同步淘汰旧连接，避免并发握手绕过上限
+      const sockets = byUser.get(user.id) ?? new Set<WebSocket>();
+      while (sockets.size >= MAX_CONNECTIONS_PER_USER) {
+        const oldest = sockets.values().next().value;
+        if (!oldest) break;
+        const oldClient = clients.get(oldest);
+        if (oldClient) {
+          send(oldest, { t: 'bye', reason: 'too many connections' });
+          try {
+            oldest.close(1008, 'too many connections');
+          } catch {
+            // 忽略
+          }
+        }
+        sockets.delete(oldest);
+        dropClient(oldest);
+        try {
+          oldest.terminate();
+        } catch {
+          // 忽略
+        }
+      }
+
       const client: Client = {
         id: randomUUID(),
         user,
@@ -279,10 +345,10 @@ export function attachRealtime(server: HttpServer): void {
         device: null,
       };
 
-      const firstDevice = existing.size === 0;
+      const firstDevice = sockets.size === 0;
       clients.set(ws, client);
-      existing.add(ws);
-      byUser.set(user.id, existing);
+      sockets.add(ws);
+      byUser.set(user.id, sockets);
 
       if (firstDevice) emitPresenceChange(user.id, true);
 
@@ -341,6 +407,17 @@ export function onlineUserIds(): string[] {
 
 export function onlineCount(): number {
   return clients.size;
+}
+
+/** 校验某个 WS 连接 ID 是否属于指定用户，避免客户端伪造连接 ID 干扰推送 */
+export function isUserConnection(userId: string, connId: string): boolean {
+  if (!connId) return false;
+  for (const [ws, client] of clients) {
+    if (client.id === connId && client.user.id === userId && ws.readyState === WebSocket.OPEN) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** 管理员停用 / 删除 / 重置账号后，立即断开该用户所有实时连接 */

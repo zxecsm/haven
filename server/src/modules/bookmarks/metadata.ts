@@ -136,7 +136,7 @@ async function saveIcon(buffer: Buffer, contentType: string): Promise<string> {
   // Content-Type 和 URL 后缀都不可信：站点经常用 image/x-icon 返回 HTML 错误页，
   // 所以按文件头判断真实格式，认不出来就当它不是图片
   const sniffed = sniffImageType(buffer);
-  if (!sniffed) {
+  if (!sniffed || sniffed.mime === 'image/svg+xml') {
     const declared = normalizeImageMime(contentType);
     throw AppError.badRequest(declared.startsWith('image/') ? '图标内容不是图片' : '不支持的图标格式');
   }

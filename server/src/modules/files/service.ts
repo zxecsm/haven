@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+import { env } from '../../config/env.js';
 import { appPath } from '../../config/paths.js';
 import { trashRepo } from '../../db/repos/trash.repo.js';
 import { fileDraftRepo, fileRevisionRepo } from '../../db/repos/file-extra.repo.js';
@@ -48,6 +49,7 @@ import {
   extensionOf,
   isProbablyTextFile,
   isReservedName,
+  isWithinRoot,
   joinRel,
   joinRelRead,
   mimeOf,
@@ -449,6 +451,12 @@ export type UploadConflictMode = ConflictMode | 'skip';
 
 function isRealDirectory(resolved: ResolvedPath): boolean {
   return Boolean(resolved.stat?.isDirectory() && !resolved.stat?.isSymbolicLink());
+}
+
+/** 返回给前端的失败原因不能带服务器数据目录的绝对路径 */
+function redactPathError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.split(env.dataDir).join('[data]').slice(0, 1000);
 }
 
 /**
@@ -1093,9 +1101,13 @@ export const filesService = {
       }
       assertCanCreateAt(dest.rel, name);
 
-      // 不能把真实目录移动到自身或后代里；软链接移动时不递归，没有这个问题
+      // 不能把真实目录移动到自身或后代里（同时校验逻辑路径和真实路径）
       if (source.stat?.isDirectory() && !source.stat.isSymbolicLink()) {
-        if (dest.rel === source.rel || dest.rel.startsWith(`${source.rel}/`)) {
+        if (
+          dest.rel === source.rel ||
+          dest.rel.startsWith(`${source.rel}/`) ||
+          isWithinRoot(source.real, dest.real)
+        ) {
           throw AppError.badRequest('不能把目录移动到自身内部');
         }
       }
@@ -1140,7 +1152,11 @@ export const filesService = {
       assertCanCreateAt(dest.rel, name);
 
       if (source.stat?.isDirectory() && !source.stat.isSymbolicLink()) {
-        if (dest.rel === source.rel || dest.rel.startsWith(`${source.rel}/`)) {
+        if (
+          dest.rel === source.rel ||
+          dest.rel.startsWith(`${source.rel}/`) ||
+          isWithinRoot(source.real, dest.real)
+        ) {
           throw AppError.badRequest('不能把目录复制到自身内部');
         }
       }
@@ -1417,7 +1433,7 @@ export const filesService = {
         restored.push(path);
         ctx.add({ items: 1, detail: `恢复 ${baseName(path)}` });
       } catch (error) {
-        failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+        failed.push({ id, error: redactPathError(error) });
       }
     }
 
@@ -1454,7 +1470,7 @@ export const filesService = {
           fileDraftRepo.removeByPathTree(userId, row.original_path);
           purged.push(id);
         } catch (error) {
-          failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+          failed.push({ id, error: redactPathError(error) });
         }
       }
 
@@ -1543,6 +1559,10 @@ export const filesService = {
     }
 
     const stack = [start.abs];
+    const MAX_ENTRIES = 200_000;
+    const TIME_BUDGET_MS = 30_000;
+    const startedAt = Date.now();
+    let visited = 0;
 
     while (stack.length > 0) {
       throwIfAborted(abort);
@@ -1551,6 +1571,10 @@ export const filesService = {
       const dirents = await readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const dirent of dirents) {
         throwIfAborted(abort);
+        visited += 1;
+        if (visited > MAX_ENTRIES || Date.now() - startedAt > TIME_BUDGET_MS) {
+          throw AppError.badRequest('目录层级或文件数量过多，无法在限定时间内完成统计');
+        }
         const abs = join(dir, dirent.name);
         const info = await lstat(abs).catch(() => null);
         if (!info) continue;

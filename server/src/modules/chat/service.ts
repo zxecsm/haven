@@ -12,7 +12,7 @@ import {
   type ChatWatermark,
 } from '../../db/repos/chat.repo.js';
 import { friendRepo } from '../../db/repos/friend.repo.js';
-import { libraryBlobRepo } from '../../db/repos/library.repo.js';
+import { libraryBlobRepo, libraryRefRepo } from '../../db/repos/library.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { onlineUserIds, publishToUser, publishToUsers } from '../../realtime/hub.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
@@ -1198,23 +1198,20 @@ export const chatService = {
   },
 
   send(userId: string, input: SendMessageInput) {
+    // 先完成会话成员与单聊权限校验，不能让幂等快路径绕过鉴权
+    const { conversation } = requireConversationMember(userId, input.conversationId);
+    assertCanChatDirect(conversation, userId);
+
     if (input.id) {
       const existing = chatRepo.findMessage(input.id);
       if (existing) {
         if (existing.from_id === userId && existing.conversation_id === input.conversationId) {
-          return toPublicMessage(
-            existing,
-            userId,
-            createDisplayCache(),
-            chatRepo.findConversation(existing.conversation_id) ?? undefined,
-          );
+          return toPublicMessage(existing, userId, createDisplayCache(), conversation);
         }
         throw AppError.conflict('消息 ID 冲突');
       }
     }
 
-    const { conversation } = requireConversationMember(userId, input.conversationId);
-    assertCanChatDirect(conversation, userId);
     const replyTarget = resolveReplyTarget(userId, input.conversationId, input.replyToId);
 
     let content = '';
@@ -1229,6 +1226,11 @@ export const chatService = {
       if (!input.key || !KEY_PATTERN.test(input.key)) throw AppError.badRequest('附件无效');
       const blob = libraryBlobRepo.findByHash(input.key);
       if (!blob) throw AppError.badRequest('附件不存在');
+      // 只能引用自己通过聊天上传 / 秒传登记过的附件，不能拿任意 blob hash 越权引用
+      const ref = libraryRefRepo.find('chat', input.key);
+      if (!ref || ref.user_id !== userId || ref.blob_hash !== input.key) {
+        throw AppError.badRequest('附件不存在');
+      }
       const limit = chatUploadLimits()[input.type];
       if (blob.size > limit) throw AppError.badRequest('附件大小超过限制');
 

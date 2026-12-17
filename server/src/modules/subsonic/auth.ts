@@ -25,12 +25,26 @@ const failures = new Map<string, AuthFailureBucket>();
 const FAILURE_WINDOW = 10 * 60 * 1000;
 const FAILURE_LIMIT = 20;
 
-function isTest(): boolean {
-  return process.env.NODE_ENV === 'test';
+/** 防止同一个 md5(secret+salt) token 被重复重放 */
+const usedTokens = new Map<string, number>();
+const USED_TOKEN_TTL = 24 * 60 * 60 * 1000;
+const MAX_USED_TOKENS = 50_000;
+let lastTokenPrune = 0;
+
+function pruneUsedTokens(now: number): void {
+  if (now - lastTokenPrune < 60_000 && usedTokens.size < MAX_USED_TOKENS) return;
+  lastTokenPrune = now;
+  for (const [key, expiresAt] of usedTokens) {
+    if (expiresAt <= now) usedTokens.delete(key);
+  }
+  while (usedTokens.size >= MAX_USED_TOKENS) {
+    const oldest = usedTokens.keys().next().value;
+    if (oldest === undefined) break;
+    usedTokens.delete(oldest);
+  }
 }
 
 function checkFailureLimit(key: string): void {
-  if (isTest()) return;
   const bucket = failures.get(key);
   if (!bucket || bucket.resetAt <= Date.now()) {
     failures.delete(key);
@@ -42,7 +56,6 @@ function checkFailureLimit(key: string): void {
 }
 
 function recordFailure(key: string): void {
-  if (isTest()) return;
   const now = Date.now();
   const bucket = failures.get(key);
   if (!bucket || bucket.resetAt <= now) {
@@ -143,6 +156,10 @@ export function authenticate(params: SubsonicParams, ip = ''): SubsonicSession {
   } else {
     if (token === null) throw missing('t');
     if (salt === null) throw missing('s');
+    if (!salt || salt.length > 128) {
+      recordFailure(authKey);
+      throw wrongCredentials();
+    }
     const expected = createHash('md5').update(`${secret}${salt}`).digest('hex');
     matched = sameSecret(token.toLowerCase(), expected);
   }
@@ -150,6 +167,19 @@ export function authenticate(params: SubsonicParams, ip = ''): SubsonicSession {
   if (!matched) {
     recordFailure(authKey);
     throw wrongCredentials();
+  }
+
+  // 校验通过后，token 模式的 salt 在有效期内不允许重复使用，防止抓包重放
+  if (token !== null && salt !== null) {
+    const now = Date.now();
+    pruneUsedTokens(now);
+    const replayKey = `${row.id}:${salt}`;
+    const usedUntil = usedTokens.get(replayKey);
+    if (usedUntil !== undefined && usedUntil > now) {
+      recordFailure(authKey);
+      throw wrongCredentials();
+    }
+    usedTokens.set(replayKey, now + USED_TOKEN_TTL);
   }
 
   clearFailure(authKey);

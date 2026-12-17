@@ -26,6 +26,8 @@ interface PendingLogin {
 
 const pending = new Map<string, PendingLogin>();
 const TTL_MS = 2 * 60 * 1000;
+/** 单用户同时最多保留的待批准请求数，避免被恶意刷屏推送 */
+const MAX_PENDING_PER_USER = 3;
 
 function keyOf(userId: string, code: string): string {
   return `${userId}:${code}`;
@@ -54,15 +56,36 @@ export const passwordlessService = {
       throw AppError.forbidden('该账号未开启免密登录');
     }
 
+    const now = nowMs();
+    const userAgent = meta.userAgent.slice(0, 255);
+    let activeForUser = 0;
+    for (const item of pending.values()) {
+      if (item.userId !== row.id) continue;
+      if (item.expiresAt <= now) continue;
+      // 同一设备重复发起时复用已有码，不重复推送刷屏
+      if (item.status === 'pending' && item.ip === meta.ip && item.userAgent === userAgent) {
+        return { code: item.code, expiresAt: item.expiresAt };
+      }
+      activeForUser += 1;
+    }
+    if (activeForUser >= MAX_PENDING_PER_USER) {
+      throw new AppError(
+        'RATE_LIMITED',
+        '请求过于频繁',
+        429,
+        '等待批准的登录请求过多，请稍后再试',
+      );
+    }
+
     const code = newCode(row.id);
-    const expiresAt = nowMs() + TTL_MS;
+    const expiresAt = now + TTL_MS;
 
     pending.set(keyOf(row.id, code), {
       userId: row.id,
       username: row.username,
       code,
       ip: meta.ip,
-      userAgent: meta.userAgent.slice(0, 255),
+      userAgent,
       expiresAt,
       status: 'pending',
     });
@@ -71,7 +94,7 @@ export const passwordlessService = {
       kind: 'login-request',
       code,
       ip: meta.ip,
-      userAgent: meta.userAgent.slice(0, 255),
+      userAgent,
       expiresAt,
     });
 
@@ -82,9 +105,8 @@ export const passwordlessService = {
   status(username: string, code: string) {
     cleanup();
     const row = userRepo.findByUsername(username);
-    if (!row) throw AppError.notFound('登录请求不存在');
-    if (row.status !== 'active' || row.allow_remote_login !== 1) {
-      throw AppError.forbidden('该账号未开启免密登录');
+    if (!row || row.status !== 'active' || row.allow_remote_login !== 1) {
+      throw AppError.notFound('登录请求已过期，请重新发起');
     }
 
     const item = pending.get(keyOf(row.id, code));

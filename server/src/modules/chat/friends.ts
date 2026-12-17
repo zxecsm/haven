@@ -63,7 +63,12 @@ export interface FriendRequestPublic {
   createdAt: number;
 }
 
-function toFriendUser(row: UserRow, online: Set<string>, viewerId?: string): FriendUser {
+function toFriendUser(
+  row: UserRow,
+  online: Set<string>,
+  viewerId?: string,
+  showOnline = false,
+): FriendUser {
   const remark = viewerId && viewerId !== row.id ? friendRepo.getRemark(viewerId, row.id) : '';
   const groupNickname =
     viewerId && viewerId !== row.id ? chatRepo.sharedGroupNickname(viewerId, row.id) : '';
@@ -79,8 +84,8 @@ function toFriendUser(row: UserRow, online: Set<string>, viewerId?: string): Fri
     username: row.username,
     displayName,
     avatar: avatarUrl(row),
-    // 隐身用户对别人显示离线
-    online: online.has(row.id) && row.stealth !== 1,
+    // 在线状态只对本人 / 好友展示，避免向陌生人泄露在线情况；隐身用户对别人显示离线
+    online: showOnline && online.has(row.id) && row.stealth !== 1,
   };
 }
 
@@ -92,7 +97,7 @@ function toRequest(
 ): FriendRequestPublic {
   return {
     id: row.id,
-    user: toFriendUser(user, online, viewerId),
+    user: toFriendUser(user, online, viewerId, false),
     createdAt: row.created_at,
   };
 }
@@ -130,7 +135,7 @@ export const friendService = {
 
     const conversation = self ? null : chatRepo.findDirectConversation(userId, targetId);
     return {
-      ...toFriendUser(target, online, userId),
+      ...toFriendUser(target, online, userId, self || relation === 'friend'),
       relation,
       requestId,
       self,
@@ -164,7 +169,7 @@ export const friendService = {
           requestId = pending.id;
         }
 
-        return { ...toFriendUser(user, online, userId), relation, requestId };
+        return { ...toFriendUser(user, online, userId, false), relation, requestId };
       });
     };
 
@@ -271,7 +276,7 @@ export const friendService = {
 
     const sender = requireActiveUser(userId, '用户不存在');
     const online = new Set(onlineUserIds());
-    const senderPublic = toFriendUser(sender, online, targetId);
+    const senderPublic = toFriendUser(sender, online, targetId, false);
     const request = toRequest(row, sender, online, targetId);
 
     notificationService.push({
@@ -323,8 +328,8 @@ export const friendService = {
     const online = new Set(onlineUserIds());
     const myConversation = chatService.conversation(userId, conversationId);
     const requesterConversation = chatService.conversation(requester.id, conversationId);
-    const meForRequester = toFriendUser(me, online, requester.id);
-    const requesterForMe = toFriendUser(requester, online, userId);
+    const meForRequester = toFriendUser(me, online, requester.id, true);
+    const requesterForMe = toFriendUser(requester, online, userId, true);
     notificationService.markRef(userId, 'friend', requester.id);
     notificationService.push({
       userId: requester.id,
@@ -363,7 +368,7 @@ export const friendService = {
 
     updateStatus(request.id, 'rejected');
     const me = requireActiveUser(userId, '用户不存在');
-    const meForRequester = toFriendUser(me, new Set(onlineUserIds()), request.from_id);
+    const meForRequester = toFriendUser(me, new Set(onlineUserIds()), request.from_id, false);
     notificationService.markRef(userId, 'friend', request.from_id);
     notificationService.push({
       userId: request.from_id,
@@ -396,7 +401,7 @@ export const friendService = {
 
     updateStatus(request.id, 'cancelled');
     const sender = requireActiveUser(userId, '用户不存在');
-    const senderForTarget = toFriendUser(sender, new Set(onlineUserIds()), request.to_id);
+    const senderForTarget = toFriendUser(sender, new Set(onlineUserIds()), request.to_id, false);
     notificationService.markRef(request.to_id, 'friend', sender.id);
     notificationService.push({
       userId: request.to_id,
