@@ -876,6 +876,23 @@ describe('音乐', () => {
     });
     expect(paused.body.playing).toBe(false);
     expect(paused.body.deviceId).toBe('device-b');
+
+    // 设备异常退出后长时间没有心跳，读取时按暂停处理而不是无限“幽灵播放”
+    const { musicRepo } = await import('../src/db/repos/music.repo.js');
+    musicRepo.savePlayback({
+      userId: adminId,
+      trackId,
+      queue: JSON.stringify([trackId]),
+      position: 5,
+      playing: true,
+      repeat: 'all',
+      shuffle: false,
+      deviceId: 'stale-device',
+      deviceName: 'stale',
+      now: Date.now() - 10 * 60 * 1000,
+    });
+    const stale = await agent.get('/api/music/playback').expect(200);
+    expect(stale.body.playing).toBe(false);
   });
 
   it('远程控制目标不在线时返回冲突', async () => {
@@ -1083,6 +1100,7 @@ describe('音乐', () => {
     expect(again.status).toBe(201);
     expect(again.body.id).toBe(id);
     expect(again.body.duplicate).toBe(true);
+    expect(again.body.restored).toBe(true);
     expect(
       (await agent.get('/api/music/tracks').query({ scope: 'mine' })).body.items.some(
         (item: { id: string }) => item.id === id,
@@ -1294,6 +1312,19 @@ describe('音乐批量与排序', () => {
     expect(favorites.body.items.map((track: { id: string }) => track.id).sort()).toEqual(
       [firstId, secondId].sort(),
     );
+
+    const firstPage = await agent
+      .get('/api/music/tracks')
+      .query({ scope: 'favorites', limit: 1 })
+      .expect(200);
+    expect(firstPage.body.items).toHaveLength(1);
+    expect(firstPage.body.nextCursor).toBeTruthy();
+    const secondPage = await agent
+      .get('/api/music/tracks')
+      .query({ scope: 'favorites', limit: 1, cursor: firstPage.body.nextCursor })
+      .expect(200);
+    expect(secondPage.body.items).toHaveLength(1);
+    expect(secondPage.body.items[0].id).not.toBe(firstPage.body.items[0].id);
 
     const removed = await agent
       .post(`/api/music/playlists/${listId}/tracks/batch-remove`)

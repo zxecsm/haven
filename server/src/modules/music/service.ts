@@ -66,11 +66,20 @@ export interface MusicTrackChanges {
 
 export type MusicRemoteCommand =
   | { type: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'sync' }
-  | { type: 'playTrack'; trackId: string; queue?: string[] }
+  | {
+      type: 'playTrack';
+      trackId: string;
+      queue?: string[];
+      /** 服务端按 queue 解析好的完整曲目，目标端无需再猜/逐首拉取 */
+      queueTracks?: ReturnType<typeof toPublic>[];
+    }
   | { type: 'seek'; position: number }
   | { type: 'volume'; volume: number }
   | { type: 'repeat'; repeat: MusicRepeat }
   | { type: 'shuffle'; shuffle: boolean };
+
+/** 播放端心跳间隔 5 秒；留足后台标签页定时器被节流的余量，超时后视为会话已失联 */
+const PLAYBACK_STALE_MS = 120_000;
 
 function extensionFor(filename: string, mime: string): string {
   const fromName = filename.split('.').pop()?.toLowerCase() ?? '';
@@ -180,7 +189,8 @@ function toPublicPlaylist(
     trackCount,
     favorite: extras.favorite ?? row.favorite === 1,
     favoriteCount: extras.favoriteCount ?? row.favorite_count ?? 0,
-    coverUrl: cover && firstTrackId ? `/api/music/cover/${firstTrackId}?v=${row.updated_at}` : '',
+    // 封面版本直接用内容哈希：歌单内第一首歌换封面后 URL 必然变化，不会命中旧缓存
+    coverUrl: cover && firstTrackId ? `/api/music/cover/${firstTrackId}?v=${cover}` : '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -302,6 +312,17 @@ function requireTrackAccess(userId: string, id: string): MusicTrackRow {
   const row = musicRepo.findTrackForViewer(userId, id);
   if (!row || !canViewTrack(row, userId)) throw AppError.notFound('音乐不存在');
   return row;
+}
+
+/** 批量按顺序解析当前用户可见的曲目，过滤掉已删除/不可见/不存在的 id */
+function resolveTracksForViewer(userId: string, ids: string[]): MusicTrackRow[] {
+  if (ids.length === 0) return [];
+  const byId = new Map(
+    musicRepo.findTracksForViewer(userId, ids).map((row) => [row.id, row] as const),
+  );
+  return ids
+    .map((id) => byId.get(id))
+    .filter((row): row is MusicTrackRow => Boolean(row && canViewTrack(row, userId)));
 }
 
 /** 封面允许歌曲所有者在回收站中继续读取，音频流仍然只允许正常歌曲 */
@@ -429,17 +450,17 @@ function toPublicPlayback(row: MusicPlaybackRow | null, userId: string) {
     };
   }
 
-  const queue = parseQueue(row.queue)
-    .map((id) => musicRepo.findTrackForViewer(userId, id))
-    .filter((track): track is MusicTrackRow => track !== null && canViewTrack(track, userId))
-    .map((track) => toPublic(track));
+  const queueRows = resolveTracksForViewer(userId, parseQueue(row.queue));
+  const queue = queueRows.map((track) => toPublic(track));
   const current = row.track_id ? musicRepo.findTrackForViewer(userId, row.track_id) : null;
+  // 设备异常退出后不再有 5 秒心跳；超时后按暂停处理，避免其它设备看到无限外推的“幽灵播放”
+  const playing = row.playing === 1 && serverNow - row.updated_at <= PLAYBACK_STALE_MS;
 
   return {
     track: current && canViewTrack(current, userId) ? toPublic(current, true) : null,
     queue,
     position: row.position,
-    playing: row.playing === 1,
+    playing,
     repeat: row.repeat,
     shuffle: row.shuffle === 1,
     deviceId: row.device_id,
@@ -449,7 +470,50 @@ function toPublicPlayback(row: MusicPlaybackRow | null, userId: string) {
   };
 }
 
+/** 歌曲可见性变化后，清理受影响播放队列里的不可见项并广播最新状态 */
+function refreshPlaybackAccess(userId: string): void {
+  const row = musicRepo.findPlayback(userId);
+  if (!row) return;
+
+  const now = nowMs();
+  const queueIds = parseQueue(row.queue);
+  const queue = resolveTracksForViewer(userId, queueIds).map((track) => track.id);
+  const current = row.track_id ? musicRepo.findTrackForViewer(userId, row.track_id) : null;
+  const trackAccessible = !row.track_id || Boolean(current && canViewTrack(current, userId));
+  const nextTrackId = trackAccessible ? row.track_id : null;
+  const freshPlaying = row.playing === 1 && now - row.updated_at <= PLAYBACK_STALE_MS;
+  const nextPlaying = trackAccessible && freshPlaying;
+
+  if (queue.length !== queueIds.length || nextTrackId !== row.track_id) {
+    musicRepo.savePlayback({
+      userId,
+      trackId: nextTrackId,
+      queue: JSON.stringify(queue),
+      position: row.position,
+      playing: nextPlaying,
+      repeat: row.repeat,
+      shuffle: row.shuffle === 1,
+      deviceId: row.device_id,
+      deviceName: row.device_name,
+      now,
+    });
+  }
+
+  const state = toPublicPlayback(musicRepo.findPlayback(userId), userId);
+  publishToUser(userId, 'music', { type: 'playback', state });
+}
+
+function refreshPlaybackAccessForTracks(trackIds: string[]): void {
+  for (const userId of musicRepo.listPlaybackUsersByTrackIds(trackIds)) {
+    refreshPlaybackAccess(userId);
+  }
+}
+
 function playlistTracksForViewer(playlist: MusicPlaylistRow, viewerId: string) {
+  // 超级管理员查看他人歌单时与歌单所有者视图一致，包含其私密曲目
+  if (userIsSuperadmin(viewerId) && playlist.user_id !== viewerId) {
+    return musicRepo.listPlaylistTracks(playlist.id, playlist.user_id);
+  }
   return musicRepo.listPlaylistTracks(playlist.id, viewerId);
 }
 
@@ -543,7 +607,7 @@ async function createTrackFromBlob(
   const existing = musicRepo.findByOwnerAndPath(userId, blob.hash);
   if (existing) {
     const current = musicRepo.findTrackForViewer(userId, existing.id) ?? existing;
-    return { ...toPublic(current, true), duplicate: true };
+    return { ...toPublic(current, true), duplicate: true, restored: false };
   }
 
   // 同内容曲目可能还在回收站，恢复旧记录并更新元数据
@@ -566,7 +630,7 @@ async function createTrackFromBlob(
     );
     if (options.publishLibrary !== false) publishLibrary(userId);
     const row = musicRepo.findTrackForViewer(userId, trashed.id) ?? trashed;
-    return { ...toPublic(row, true), duplicate: true };
+    return { ...toPublic(row, true), duplicate: true, restored: true };
   }
 
   assertCanCreateTrack(userId);
@@ -605,7 +669,7 @@ async function createTrackFromBlob(
 
   const row = musicRepo.findTrackForViewer(userId, id);
   if (!row) throw new Error('保存音乐失败');
-  return { ...toPublic(row, true), duplicate: false };
+  return { ...toPublic(row, true), duplicate: false, restored: false };
 }
 
 export const musicService = {
@@ -622,27 +686,12 @@ export const musicService = {
     const includeAll = userIsSuperadmin(userId);
     const scopeKey = trackScope(scope, sort, q, videosOnly);
 
-    if (scope === 'favorites') {
-      const rows = musicRepo.listTracks(userId, {
-        includeAll,
-        favoritesOnly: true,
-        videosOnly,
-        q,
-        sort,
-      });
-      return {
-        items: rows.map((row) => toPublic(row)),
-        total: rows.length,
-        page: 1,
-        pageSize: rows.length,
-        nextCursor: null,
-      };
-    }
-
     const options =
       scope === 'mine'
         ? { ownerId: userId, includeAll: true, videosOnly, q, sort }
-        : { includeAll, videosOnly, q, sort };
+        : scope === 'favorites'
+          ? { includeAll, favoritesOnly: true, videosOnly, q, sort }
+          : { includeAll, videosOnly, q, sort };
     const total = musicRepo.countTracks(userId, options);
     const safePageSize = Math.max(1, Math.min(200, Math.trunc(pageSize)));
     const safePage = Math.max(1, Math.trunc(page));
@@ -752,12 +801,14 @@ export const musicService = {
 
     const trackId = input.trackId === undefined ? (existing?.track_id ?? null) : input.trackId;
     const queue = input.queue
-      ? [...new Set(input.queue)]
-          .filter((id) => {
-            const track = musicRepo.findTrackForViewer(userId, id);
-            return track ? canViewTrack(track, userId) : false;
-          })
-          .slice(0, MUSIC_LIMITS.queue)
+      ? Array.from(
+          new Set(
+            resolveTracksForViewer(
+              userId,
+              [...new Set(input.queue)].slice(0, MUSIC_LIMITS.queue),
+            ).map((track) => track.id),
+          ),
+        ).slice(0, MUSIC_LIMITS.queue)
       : parseQueue(existing?.queue ?? '[]');
 
     const row = musicRepo.savePlayback({
@@ -796,16 +847,16 @@ export const musicService = {
     }
 
     if (input.command.type === 'playTrack') {
-      requireTrackAccess(userId, input.command.trackId);
+      const current = requireTrackAccess(userId, input.command.trackId);
       if (input.command.queue) {
+        const ids = [...new Set(input.command.queue)].slice(0, MUSIC_LIMITS.queue);
+        const rows = resolveTracksForViewer(userId, ids);
+        // 确保当前曲目在队列里，目标端可以直接按 queueTracks 恢复完整播放列表
+        if (!rows.some((row) => row.id === current.id)) rows.unshift(current);
         input.command = {
           ...input.command,
-          queue: [...new Set(input.command.queue)]
-            .filter((id) => {
-              const track = musicRepo.findTrackForViewer(userId, id);
-              return track ? canViewTrack(track, userId) : false;
-            })
-            .slice(0, MUSIC_LIMITS.queue),
+          queue: rows.map((row) => row.id),
+          queueTracks: rows.map((row) => toPublic(row)),
         };
       }
     }
@@ -911,6 +962,9 @@ export const musicService = {
       nowMs(),
     );
     publishLibrary(userId);
+    if (changes.visibility !== undefined && changes.visibility !== track.visibility) {
+      refreshPlaybackAccessForTracks([id]);
+    }
     const updated = musicRepo.findTrackForViewer(userId, id);
     if (!updated) throw AppError.notFound('音乐不存在');
     return toPublic(updated, true);
@@ -953,6 +1007,9 @@ export const musicService = {
       nowMs(),
     );
     publishLibrary(userId);
+    if (changes.visibility !== undefined && changes.visibility !== track.visibility) {
+      refreshPlaybackAccessForTracks([id]);
+    }
     const updated = musicRepo.findTrackForViewer(userId, id);
     if (!updated) throw AppError.notFound('音乐不存在');
     return toPublic(updated, true);
@@ -1007,12 +1064,12 @@ export const musicService = {
     };
   },
 
-  async coverThumbnail(userId: string, id: string): Promise<string> {
+  async coverThumbnail(userId: string, id: string, size = 320): Promise<string> {
     const row = requireTrackCoverAccess(userId, id);
     if (!row.cover || !libraryService.isBlobHash(row.cover)) {
       throw AppError.notFound('封面不存在');
     }
-    return musicCoverThumbnail(row.cover);
+    return musicCoverThumbnail(row.cover, size);
   },
 
   video(userId: string, id: string): { path: string; filename: string; mime?: string } {
@@ -1465,13 +1522,18 @@ export const musicService = {
     assertBatchSize(unique.length);
     let restored = 0;
     const now = nowMs();
+    const owners = new Set<string>();
     for (const id of unique) {
       const row = musicRepo.findAnyPlaylistById(id);
       if (!row || row.deleted_at == null) continue;
       if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
       restored += musicRepo.restorePlaylist(row.user_id, id, now);
+      if (restored > 0) owners.add(row.user_id);
     }
-    if (restored > 0) publishPlaylists(userId);
+    if (restored > 0) {
+      owners.add(userId);
+      for (const owner of owners) publishPlaylists(owner);
+    }
     return { restored };
   },
 
@@ -1538,6 +1600,7 @@ export const musicService = {
       .some((item) => item.track_id === trackId);
     if (!exists) assertCanAddPlaylistTracks(playlistId, 1);
     const added = musicRepo.addPlaylistTracks(playlistId, [trackId]);
+    if (added > 0) musicRepo.touchPlaylist(playlistId, nowMs());
     if (options.publish !== false) publishPlaylists(userId);
     return { added };
   },
@@ -1552,6 +1615,7 @@ export const musicService = {
     const fresh = ids.filter((id) => !existing.has(id));
     assertCanAddPlaylistTracks(playlistId, fresh.length);
     const added = musicRepo.addPlaylistTracks(playlistId, fresh);
+    if (added > 0) musicRepo.touchPlaylist(playlistId, nowMs());
     publishPlaylists(userId);
     return { added, skipped: ids.length - added };
   },
@@ -1560,6 +1624,7 @@ export const musicService = {
     const playlist = musicRepo.findPlaylist(userId, playlistId);
     if (!playlist) throw AppError.notFound('歌单不存在');
     musicRepo.removePlaylistTrack(playlistId, trackId);
+    musicRepo.touchPlaylist(playlistId, nowMs());
     publishPlaylists(userId);
     return { ok: true };
   },
@@ -1570,6 +1635,7 @@ export const musicService = {
     const playlist = musicRepo.findPlaylist(userId, playlistId);
     if (!playlist) throw AppError.notFound('歌单不存在');
     const removed = musicRepo.removePlaylistTracks(playlistId, ids);
+    if (removed > 0) musicRepo.touchPlaylist(playlistId, nowMs());
     publishPlaylists(userId);
     return { removed };
   },
@@ -1626,6 +1692,7 @@ export const musicService = {
     }
 
     musicRepo.setPlaylistItemSortOrder(playlistId, trackId, sortOrder);
+    musicRepo.touchPlaylist(playlistId, nowMs());
     publishPlaylists(userId);
     return { ok: true };
   },
@@ -1652,6 +1719,7 @@ export const musicService = {
     const now = nowMs();
     let updated = 0;
     let skipped = 0;
+    const updatedIds: string[] = [];
     for (const id of unique) {
       const track = musicRepo.findTrack(id);
       if (!track || track.user_id !== userId) {
@@ -1659,9 +1727,13 @@ export const musicService = {
         continue;
       }
       musicRepo.updateTrack(id, { visibility }, now);
+      updatedIds.push(id);
       updated += 1;
     }
-    if (updated > 0) publishLibrary(userId);
+    if (updated > 0) {
+      publishLibrary(userId);
+      refreshPlaybackAccessForTracks(updatedIds);
+    }
     return { updated, skipped };
   },
 
@@ -1850,6 +1922,9 @@ export const musicService = {
       if (tracks.length > MUSIC_LIMITS.playlistTracks) {
         throw AppError.badRequest(`单个歌单最多 ${MUSIC_LIMITS.playlistTracks} 首歌曲`);
       }
+    } else {
+      // 先校验容量再克隆，避免目标歌单已满时把歌曲复制进用户曲库后才报错
+      assertCanAddPlaylistTracks(target.id, tracks.length);
     }
 
     const targetIds: string[] = [];

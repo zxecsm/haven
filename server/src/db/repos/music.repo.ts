@@ -371,6 +371,16 @@ export const musicRepo = {
     );
   },
 
+  /** 批量读取曲目：用于播放队列/远程命令，避免逐首查询造成 N+1 */
+  findTracksForViewer(viewerId: string, ids: string[]): MusicTrackRow[] {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return [];
+    const placeholders = unique.map(() => '?').join(', ');
+    return stmt<unknown[], MusicTrackRow>(
+      `${TRACK_SELECT} WHERE t.id IN (${placeholders}) AND t.deleted_at IS NULL`,
+    ).all(viewerId, ...unique);
+  },
+
   findByOwnerAndPath(userId: string, path: string): MusicTrackRow | null {
     return (
       stmt<[string, string], MusicTrackRow>(
@@ -856,6 +866,11 @@ export const musicRepo = {
     ).changes;
   },
 
+  /** 歌单内歌曲变化时刷新 updated_at，用于封面版本与排序 */
+  touchPlaylist(id: string, now: number): void {
+    stmt<[number, string]>('UPDATE music_playlist SET updated_at = ? WHERE id = ?').run(now, id);
+  },
+
   softDeletePlaylist(userId: string, id: string, now: number): number {
     return stmt<[number, number, string, string]>(
       'UPDATE music_playlist SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id = ? AND deleted_at IS NULL',
@@ -1175,6 +1190,22 @@ export const musicRepo = {
       'SELECT user_id FROM music_playback WHERE track_id = ?',
     )
       .all(trackId)
+      .map((row) => row.user_id);
+  },
+
+  /** 当前播放或队列中包含这些歌曲的播放状态所属用户 */
+  listPlaybackUsersByTrackIds(trackIds: string[]): string[] {
+    const unique = [...new Set(trackIds)];
+    if (unique.length === 0) return [];
+    const clauses = unique.map(() => '(track_id = ? OR queue LIKE ?)').join(' OR ');
+    const params: unknown[] = [];
+    for (const id of unique) {
+      params.push(id, `%"${id}"%`);
+    }
+    return stmt<unknown[], { user_id: string }>(
+      `SELECT DISTINCT user_id FROM music_playback WHERE ${clauses}`,
+    )
+      .all(...params)
       .map((row) => row.user_id);
   },
 };

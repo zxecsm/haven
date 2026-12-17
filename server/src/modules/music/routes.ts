@@ -205,7 +205,7 @@ musicRoutes.get('/cover/:id', async (req, res) => {
     .parse(req.query);
 
   if (size) {
-    const file = await musicService.coverThumbnail(req.user!.id, id);
+    const file = await musicService.coverThumbnail(req.user!.id, id, size);
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.type('image/webp');
@@ -564,8 +564,23 @@ musicRoutes.post('/upload', (req, res, next) => {
   let fileInfo: { filename: string; mime: string; size: number } | null = null;
   let lyrics = '';
   let trackVisibility: 'public' | 'private' = 'private';
+  let writeStream: ReturnType<typeof createWriteStream> | null = null;
   let writeDone: Promise<void> | null = null;
+  let uploadError: AppError | null = null;
   let aborted = false;
+  let settled = false;
+
+  function cleanupTemp(): Promise<void> {
+    if (!tempCreated) return Promise.resolve();
+    tempCreated = false;
+    return unlink(tempPath).catch(() => undefined);
+  }
+
+  async function discardWrite(): Promise<void> {
+    writeStream?.destroy();
+    if (writeDone) await writeDone.catch(() => undefined);
+    await cleanupTemp();
+  }
 
   // 客户端取消上传时清理临时文件，不能把半截音频存成曲目
   req.on('aborted', () => {
@@ -591,18 +606,25 @@ musicRoutes.post('/upload', (req, res, next) => {
 
   parser.on('file', (_name, stream, info) => {
     if (!/^audio\//i.test(info.mimeType ?? '')) {
+      if (!uploadError) uploadError = AppError.badRequest('只支持音频文件');
       stream.resume();
-      next(AppError.badRequest('只支持音频文件'));
+      return;
+    }
+    if (fileInfo) {
+      stream.resume();
       return;
     }
 
     fileInfo = { filename: info.filename ?? 'audio', mime: info.mimeType ?? '', size: 0 };
     const write = createWriteStream(tempPath);
+    writeStream = write;
     tempCreated = true;
     writeDone = new Promise<void>((resolve, reject) => {
       write.on('finish', resolve);
       write.on('error', reject);
     });
+    // 提前挂一个兜底，避免写流先报错时产生未处理的 Promise 拒绝
+    void writeDone.catch(() => undefined);
 
     stream.on('data', (chunk: Buffer) => {
       if (fileInfo) fileInfo.size += chunk.length;
@@ -614,19 +636,30 @@ musicRoutes.post('/upload', (req, res, next) => {
   });
 
   parser.on('error', (error) => {
-    if (tempCreated) void unlink(tempPath).catch(() => undefined);
-    next(error);
+    if (settled) return;
+    settled = true;
+    void (async () => {
+      await discardWrite();
+      if (!aborted) next(error);
+    })();
   });
 
   parser.on('close', () => {
     void (async () => {
+      if (settled) return;
       if (aborted) {
-        if (tempCreated) await unlink(tempPath).catch(() => undefined);
+        settled = true;
+        await discardWrite();
         return;
       }
 
       try {
-        if (exceeded) throw AppError.badRequest('音频大小超过系统限制');
+        if (uploadError) throw uploadError;
+        if (exceeded) {
+          writeStream?.destroy();
+          if (writeDone) await writeDone.catch(() => undefined);
+          throw AppError.badRequest('音频大小超过系统限制');
+        }
         if (!fileInfo) throw AppError.badRequest('请选择音频文件');
         if (writeDone) await writeDone;
 
@@ -640,11 +673,13 @@ musicRoutes.post('/upload', (req, res, next) => {
           trackVisibility,
         );
         tempCreated = false;
+        settled = true;
         res.status(201).json(item);
       } catch (error) {
+        settled = true;
         next(error);
       } finally {
-        if (tempCreated) await unlink(tempPath).catch(() => undefined);
+        await cleanupTemp();
       }
     })();
   });

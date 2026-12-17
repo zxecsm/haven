@@ -579,7 +579,13 @@ export interface MusicDevice {
 
 export type MusicRemoteCommand =
   | { type: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'sync' }
-  | { type: 'playTrack'; trackId: string; queue?: string[] }
+  | {
+      type: 'playTrack';
+      trackId: string;
+      queue?: string[];
+      /** 服务端下发到目标端时附带的完整队列曲目 */
+      queueTracks?: MusicTrack[];
+    }
   | { type: 'seek'; position: number }
   | { type: 'volume'; volume: number }
   | { type: 'repeat'; repeat: MusicRepeat }

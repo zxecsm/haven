@@ -88,6 +88,8 @@ function createDeviceId(): string {
 
 const deviceId = useStorage('haven:music:client', createDeviceId(), sessionStorage);
 const deviceName = useStorage('haven:music:device', deviceLabel());
+const PLAYBACK_HEARTBEAT_MS = 5000;
+const REMOTE_TICK_MS = 500;
 const deviceDisplayName = computed(() => {
   const suffix = deviceId.value.slice(0, 4);
   return deviceName.value.includes(suffix) ? deviceName.value : `${deviceName.value} · ${suffix}`;
@@ -218,15 +220,51 @@ const remoteAnchor = ref({ position: 0, at: 0, playing: false });
 const pendingSeek = ref<number | null>(null);
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let filterLoadSeq = 0;
+let libraryLoadSeq = 0;
+let publicPlaylistLoadSeq = 0;
+let favoritesLoadSeq = 0;
+let fullLoadSeq = 0;
 let syncTimer: ReturnType<typeof setInterval> | null = null;
+let remoteTickTimer: ReturnType<typeof setInterval> | null = null;
 let deviceUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteSeekTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null;
 let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
+let deferredRealtimeTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingLibraryReload = false;
+let pendingPlaylistsRefresh = false;
+let hasOpenedRealtime = false;
 let musicCommandOff: (() => void) | null = null;
 let suppressPush = false;
-/** 本地增删改后短暂忽略自己触发的实时刷新，避免整表重拉覆盖本地结果 */
+/** 本地增删改后短暂忽略自己触发的实时刷新，避免整表重拉覆盖本地结果；期间错过的其它事件会延后补拉 */
 let suppressRealtimeUntil = 0;
+
+function realtimeBlocked(): boolean {
+  return uploadBusy.value || Date.now() < suppressRealtimeUntil;
+}
+
+function scheduleDeferredRealtimeFlush(): void {
+  if (!pendingLibraryReload && !pendingPlaylistsRefresh) return;
+  if (deferredRealtimeTimer) return;
+  const wait = uploadBusy.value ? 500 : Math.max(50, suppressRealtimeUntil - Date.now());
+  deferredRealtimeTimer = setTimeout(() => {
+    deferredRealtimeTimer = null;
+    if (realtimeBlocked()) {
+      scheduleDeferredRealtimeFlush();
+      return;
+    }
+    const doLibrary = pendingLibraryReload;
+    const doPlaylists = pendingPlaylistsRefresh;
+    pendingLibraryReload = false;
+    pendingPlaylistsRefresh = false;
+    if (doPlaylists) {
+      void refreshPlaylists().catch((error) => message.error((error as Error).message));
+    }
+    if (doLibrary) {
+      void load().catch((error) => message.error((error as Error).message));
+    }
+  }, wait);
+}
 
 function markSelfWrite(): void {
   suppressRealtimeUntil = Date.now() + 2000;
@@ -234,6 +272,7 @@ function markSelfWrite(): void {
     clearTimeout(libraryReloadTimer);
     libraryReloadTimer = null;
   }
+  scheduleDeferredRealtimeFlush();
 }
 
 const devices = ref<MusicDevice[]>([]);
@@ -777,6 +816,7 @@ async function loadMoreServerTracks(): Promise<void> {
   const cursor = libraryNextCursor.value;
   if (!cursor || loading.value || libraryLoadingMore.value) return;
 
+  const seq = libraryLoadSeq;
   libraryLoadingMore.value = true;
   try {
     const page = await musicApi.list(view.value as 'mine' | 'all', {
@@ -786,12 +826,13 @@ async function loadMoreServerTracks(): Promise<void> {
       hasVideo: mvMode.value || undefined,
       cursor,
     });
+    if (seq !== libraryLoadSeq) return;
     const known = new Set(tracks.value.map((track) => track.id));
     tracks.value = [...tracks.value, ...page.items.filter((track) => !known.has(track.id))];
     libraryTotal.value = page.total;
     libraryNextCursor.value = page.nextCursor;
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === libraryLoadSeq) message.error((error as Error).message);
   } finally {
     libraryLoadingMore.value = false;
   }
@@ -899,6 +940,7 @@ async function loadMorePublicPlaylists(): Promise<void> {
   const cursor = publicPlaylistNextCursor.value;
   if (!cursor || publicPlaylistLoadingMore.value) return;
 
+  const seq = publicPlaylistLoadSeq;
   publicPlaylistLoadingMore.value = true;
   try {
     const page = await musicApi.publicPlaylists({
@@ -906,6 +948,7 @@ async function loadMorePublicPlaylists(): Promise<void> {
       pageSize: publicPlaylistPageSize.value,
       cursor,
     });
+    if (seq !== publicPlaylistLoadSeq) return;
     const known = new Set(publicPlaylists.value.map((playlist) => playlist.id));
     publicPlaylists.value = [
       ...publicPlaylists.value,
@@ -914,7 +957,7 @@ async function loadMorePublicPlaylists(): Promise<void> {
     publicPlaylistTotal.value = page.total;
     publicPlaylistNextCursor.value = page.nextCursor;
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === publicPlaylistLoadSeq) message.error((error as Error).message);
   } finally {
     publicPlaylistLoadingMore.value = false;
   }
@@ -932,6 +975,7 @@ async function loadCounts(): Promise<void> {
 async function loadServerTracks(options: { reset?: boolean } = {}): Promise<void> {
   if (!serverManagedView.value) return;
 
+  const seq = ++libraryLoadSeq;
   const reset = options.reset ?? false;
   const depth = reset
     ? libraryPageSize.value
@@ -950,6 +994,7 @@ async function loadServerTracks(options: { reset?: boolean } = {}): Promise<void
       hasVideo: mvMode.value || undefined,
       cursor: cursor ?? undefined,
     });
+    if (seq !== libraryLoadSeq) return;
     total = result.total;
     collected.push(...result.items);
     latestCursor = result.nextCursor;
@@ -957,18 +1002,34 @@ async function loadServerTracks(options: { reset?: boolean } = {}): Promise<void
     cursor = latestCursor;
   }
 
+  if (seq !== libraryLoadSeq) return;
   tracks.value = collected;
   libraryTotal.value = total;
   libraryNextCursor.value = latestCursor;
 }
 
 async function loadFavorites(): Promise<void> {
-  const page = await musicApi.list('favorites', { sort: 'recent' });
-  favoriteTracks.value = page.items;
+  const seq = ++favoritesLoadSeq;
+  const items: MusicTrack[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page += 1) {
+    const result = await musicApi.list('favorites', {
+      sort: 'recent',
+      pageSize: 200,
+      cursor,
+    });
+    if (seq !== favoritesLoadSeq) return;
+    items.push(...result.items);
+    if (!result.nextCursor) break;
+    cursor = result.nextCursor;
+  }
+  if (seq !== favoritesLoadSeq) return;
+  favoriteTracks.value = items;
   favoritesLoaded.value = true;
 }
 
 async function loadPublicPlaylists(options: { reset?: boolean } = {}): Promise<void> {
+  const seq = ++publicPlaylistLoadSeq;
   const top = captureScrollTop(publicPlaylistListRef.value);
   const reset = options.reset ?? false;
   const depth = reset
@@ -986,6 +1047,7 @@ async function loadPublicPlaylists(options: { reset?: boolean } = {}): Promise<v
       pageSize: publicPlaylistPageSize.value,
       cursor: cursor ?? undefined,
     });
+    if (seq !== publicPlaylistLoadSeq) return;
     total = result.total;
     collected.push(...result.items);
     latestCursor = result.nextCursor;
@@ -993,6 +1055,7 @@ async function loadPublicPlaylists(options: { reset?: boolean } = {}): Promise<v
     cursor = latestCursor;
   }
 
+  if (seq !== publicPlaylistLoadSeq) return;
   publicPlaylists.value = collected;
   publicPlaylistTotal.value = total;
   publicPlaylistNextCursor.value = latestCursor;
@@ -1265,14 +1328,18 @@ function selectFavoritesTab(tab: 'tracks' | 'playlists'): void {
 }
 
 async function load(): Promise<void> {
+  const seq = ++fullLoadSeq;
   const startView = view.value;
   const playlistTop = captureScrollTop(playlistListRef.value);
   const trackTop = captureScrollTop(activeTrackList());
   loading.value = true;
   try {
     await loadCounts();
+    if (seq !== fullLoadSeq) return;
     await loadPlaylists({ reset: true });
+    if (seq !== fullLoadSeq) return;
     await loadPublicPlaylists();
+    if (seq !== fullLoadSeq) return;
 
     if (serverManagedView.value) {
       await loadServerTracks();
@@ -1280,10 +1347,12 @@ async function load(): Promise<void> {
       if (favoritesTab.value === 'playlists') await loadFavoritePlaylists({ reset: true });
       else await loadFavorites();
     }
+    if (seq !== fullLoadSeq) return;
 
     if (view.value.startsWith('playlist:')) {
       const id = view.value.slice('playlist:'.length);
       const detail = await musicApi.playlist(id).catch(() => null);
+      if (seq !== fullLoadSeq) return;
       if (!detail) {
         view.value = 'mine';
         currentPlaylistMeta.value = null;
@@ -1297,6 +1366,7 @@ async function load(): Promise<void> {
     if (view.value.startsWith('public-playlist:')) {
       const id = view.value.slice('public-playlist:'.length);
       const detail = await musicApi.playlist(id).catch(() => null);
+      if (seq !== fullLoadSeq) return;
       if (!detail) {
         view.value = 'public';
         publicPlaylistDetail.value = null;
@@ -1316,19 +1386,23 @@ async function load(): Promise<void> {
           ...publicPlaylistTracks.value,
         ].find((track) => track.id === lastTrackId.value) ??
         (await musicApi.get(lastTrackId.value).catch(() => null));
+      if (seq !== fullLoadSeq) return;
       if (last) {
         await setCurrent(last, false, false);
+        if (seq !== fullLoadSeq) return;
         queue.value = [...visibleTracks.value];
       }
     }
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === fullLoadSeq) message.error((error as Error).message);
   } finally {
-    loading.value = false;
-    // 只在视图没变时还原滚动位置，避免删掉当前歌单后跳到其他视图的旧位置
-    if (view.value === startView) {
-      await restoreScrollTop(playlistListRef.value, playlistTop);
-      await restoreScrollTop(activeTrackList(), trackTop);
+    if (seq === fullLoadSeq) {
+      loading.value = false;
+      // 只在视图没变时还原滚动位置，避免删掉当前歌单后跳到其他视图的旧位置
+      if (view.value === startView) {
+        await restoreScrollTop(playlistListRef.value, playlistTop);
+        await restoreScrollTop(activeTrackList(), trackTop);
+      }
     }
   }
 }
@@ -1549,19 +1623,29 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 
 useEventListener(window, 'keydown', onGlobalKeydown);
 
-async function remotePlayTrack(trackId: string, queueIds?: string[]): Promise<void> {
-  const ids = queueIds?.length ? queueIds : queue.value.map((track) => track.id);
-  let nextQueue = ids
-    .map(
-      (id) =>
-        tracks.value.find((track) => track.id === id) ??
-        queue.value.find((track) => track.id === id),
-    )
-    .filter((track): track is MusicTrack => Boolean(track));
+async function remotePlayTrack(
+  trackId: string,
+  queueIds?: string[],
+  queueTracks?: MusicTrack[],
+): Promise<void> {
+  let nextQueue: MusicTrack[];
+  if (queueTracks?.length) {
+    nextQueue = queueTracks;
+  } else {
+    const ids = queueIds?.length ? queueIds : queue.value.map((track) => track.id);
+    nextQueue = ids
+      .map(
+        (id) =>
+          tracks.value.find((track) => track.id === id) ??
+          queue.value.find((track) => track.id === id),
+      )
+      .filter((track): track is MusicTrack => Boolean(track));
+  }
 
   const track =
     nextQueue.find((item) => item.id === trackId) ??
     tracks.value.find((item) => item.id === trackId) ??
+    queue.value.find((item) => item.id === trackId) ??
     (await musicApi.get(trackId).catch(() => null));
   if (!track) return;
   if (!nextQueue.some((item) => item.id === track.id)) nextQueue = [track, ...nextQueue];
@@ -1636,7 +1720,7 @@ async function applyRemoteCommand(command: MusicRemoteCommand, fromName: string)
       step(-1);
       break;
     case 'playTrack':
-      await remotePlayTrack(command.trackId, command.queue);
+      await remotePlayTrack(command.trackId, command.queue, command.queueTracks);
       break;
     case 'seek':
       await remoteSeekTo(command.position);
@@ -1663,6 +1747,7 @@ onMounted(async () => {
   await load();
   await loadPlayback();
   musicCommandOff = onMusicCommand(handleMusicCommand);
+  if (realtime.status === 'open') hasOpenedRealtime = true;
   registerOwnDevice();
   void loadDevices();
   if (audio.value) audio.value.volume = volume.value;
@@ -1672,17 +1757,33 @@ onMounted(async () => {
     if (isActiveDevice.value && current.value && playing.value) {
       void pushPlaybackState();
     }
-  }, 5000);
+  }, PLAYBACK_HEARTBEAT_MS);
+
+  // 远程控制/被同步端用本地锚点平滑推进进度，避免只能等目标每 5 秒心跳才跳一次
+  remoteTickTimer = setInterval(() => {
+    if (isActiveDevice.value || !current.value || !remotePlaying.value) return;
+    const next = remotePositionNow();
+    currentTime.value = next;
+    syncMediaSessionPosition();
+  }, REMOTE_TICK_MS);
+
+  window.addEventListener('pagehide', releasePlaybackOnLeave);
+  document.addEventListener('visibilitychange', onDocumentVisibilityChange);
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', releasePlaybackOnLeave);
+  document.removeEventListener('visibilitychange', onDocumentVisibilityChange);
   if (syncTimer) clearInterval(syncTimer);
+  if (remoteTickTimer) clearInterval(remoteTickTimer);
   if (pushTimer) clearTimeout(pushTimer);
   if (deviceUpdateTimer) clearTimeout(deviceUpdateTimer);
   if (remoteSeekTimer) clearTimeout(remoteSeekTimer);
   if (remoteVolumeTimer) clearTimeout(remoteVolumeTimer);
   if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+  if (deferredRealtimeTimer) clearTimeout(deferredRealtimeTimer);
   musicCommandOff?.();
+  releasePlaybackOnLeave();
   realtime.unregisterDevice();
   if (isRemoteControlling.value) exitRemoteControl(false);
 });
@@ -1712,17 +1813,25 @@ watch(
       return;
     }
     if (data?.type === 'playlists') {
-      if (uploadBusy.value || Date.now() < suppressRealtimeUntil) return;
+      if (realtimeBlocked()) {
+        pendingPlaylistsRefresh = true;
+        scheduleDeferredRealtimeFlush();
+        return;
+      }
       void refreshPlaylists();
       return;
     }
     if (data?.type === 'library') {
-      if (uploadBusy.value || Date.now() < suppressRealtimeUntil) return;
+      if (realtimeBlocked()) {
+        pendingLibraryReload = true;
+        scheduleDeferredRealtimeFlush();
+        return;
+      }
       // 导入/批量操作可能连续触发多次 library，合并成一次列表刷新
       if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
       libraryReloadTimer = setTimeout(() => {
         libraryReloadTimer = null;
-        void load();
+        void load().catch((error) => message.error((error as Error).message));
       }, 400);
       return;
     }
@@ -1731,7 +1840,11 @@ watch(
       Array.isArray(data.ids) &&
       typeof data.favorite === 'boolean'
     ) {
-      if (Date.now() < suppressRealtimeUntil) return;
+      if (realtimeBlocked()) {
+        pendingLibraryReload = true;
+        scheduleDeferredRealtimeFlush();
+        return;
+      }
       applyTrackPatch(data.ids, { favorite: data.favorite });
       if (view.value === 'favorites') {
         if (data.favorite) {
@@ -1760,8 +1873,16 @@ watch(
   () => realtime.status,
   (status) => {
     if (status !== 'open') return;
+    const reconnected = hasOpenedRealtime;
+    hasOpenedRealtime = true;
     registerOwnDevice();
     void loadDevices();
+    if (reconnected) {
+      // 断线期间可能错过曲库/歌单事件，重连后补拉一次
+      pendingLibraryReload = true;
+      pendingPlaylistsRefresh = true;
+      scheduleDeferredRealtimeFlush();
+    }
     if (isActiveDevice.value && current.value && playing.value) {
       void pushPlaybackState();
     } else {
@@ -1778,21 +1899,31 @@ async function selectView(next: string): Promise<void> {
   clearTrackSelection();
   if (next.startsWith('playlist:')) {
     const id = next.slice('playlist:'.length);
+    currentPlaylistMeta.value = null;
+    playlistTracks.value = [];
     try {
       const detail = await musicApi.playlist(id);
+      if (view.value !== next) return;
       currentPlaylistMeta.value = detail.playlist;
       playlistTracks.value = detail.tracks;
     } catch (error) {
+      if (view.value !== next) return;
       message.error((error as Error).message);
+      view.value = 'mine';
     }
   } else if (next.startsWith('public-playlist:')) {
     const id = next.slice('public-playlist:'.length);
+    publicPlaylistDetail.value = null;
+    publicPlaylistTracks.value = [];
     try {
       const detail = await musicApi.playlist(id);
+      if (view.value !== next) return;
       publicPlaylistDetail.value = detail.playlist;
       publicPlaylistTracks.value = detail.tracks;
     } catch (error) {
+      if (view.value !== next) return;
       message.error((error as Error).message);
+      view.value = 'public';
     }
   }
   if (compact.value) sidebarOpen.value = false;
@@ -1803,15 +1934,20 @@ function setLyrics(track: MusicTrack | null): void {
   lyricsLines.value = parseLyrics(lyricsText.value);
 }
 
+function clampPosition(position: number, total: number): number {
+  const value = Math.max(0, position);
+  return total > 0 ? Math.min(value, total) : value;
+}
+
 function playbackPositionNow(state: MusicPlaybackState): number {
   const elapsed = state.playing ? Math.max(0, (state.serverNow - state.updatedAt) / 1000) : 0;
-  return Math.max(0, state.position + elapsed);
+  return clampPosition(state.position + elapsed, state.track?.duration ?? 0);
 }
 
 function remotePositionNow(): number {
   const anchor = remoteAnchor.value;
   const elapsed = anchor.playing ? Math.max(0, (Date.now() - anchor.at) / 1000) : 0;
-  return Math.max(0, anchor.position + elapsed);
+  return clampPosition(anchor.position + elapsed, duration.value);
 }
 
 async function loadPlayback(): Promise<void> {
@@ -1932,6 +2068,45 @@ async function pushPlaybackState(claim = false): Promise<void> {
     }
   } catch {
     // 同步失败不影响本地播放
+  }
+}
+
+function releasePlaybackOnLeave(): void {
+  if (audio.value && !audio.value.paused) {
+    suppressPush = true;
+    audio.value.pause();
+  }
+  if (!isActiveDevice.value || !current.value) return;
+  const body = {
+    trackId: current.value.id,
+    queue: queue.value.map((track) => track.id),
+    position: audio.value?.currentTime ?? currentTime.value,
+    playing: false,
+    repeat: repeat.value,
+    shuffle: shuffle.value,
+    deviceId: deviceId.value,
+    deviceName: deviceDisplayName.value,
+    claim: false,
+  };
+  try {
+    void fetch('/api/music/playback', {
+      method: 'PUT',
+      credentials: 'include',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    // 页面正在关闭时尽力而为
+  }
+}
+
+function onDocumentVisibilityChange(): void {
+  if (document.visibilityState !== 'visible') return;
+  if (isActiveDevice.value && current.value) {
+    void pushPlaybackState();
+  } else if (current.value) {
+    void loadPlayback();
   }
 }
 
@@ -2240,7 +2415,19 @@ function cyclePlayMode(): void {
 }
 
 function playQueueTrack(track: MusicTrack): void {
-  void playTrack(track);
+  if (isRemoteControlling.value) {
+    void sendRemote({
+      type: 'playTrack',
+      trackId: track.id,
+      queue: queue.value.map((item) => item.id),
+    });
+    return;
+  }
+  if (current.value?.id === track.id) {
+    togglePlay();
+    return;
+  }
+  void setCurrent(track, true);
 }
 
 function removeQueueTrack(trackId: string): void {
@@ -2524,6 +2711,7 @@ function lookupLocalTracks(ids: string[]): MusicTrack[] {
 function insertLibraryTrack(track: MusicTrack): void {
   if (!serverManagedView.value) return;
   if (!track.id || tracks.value.some((item) => item.id === track.id)) return;
+  if (mvMode.value && !track.hasVideo) return;
   if (view.value === 'mine' && track.ownerId !== auth.user?.id) return;
   if (
     view.value === 'all' &&
@@ -3402,8 +3590,9 @@ async function upload(files: File[]): Promise<void> {
         file,
         meta: { visibility: uploadVisibility.value },
         onSuccess: (result) => {
-          const track = result as MusicTrack & { duplicate?: boolean };
-          if (!track?.id || track.duplicate) return;
+          const track = result as MusicTrack & { duplicate?: boolean; restored?: boolean };
+          if (!track?.id) return;
+          if (track.duplicate && !track.restored) return;
           insertLibraryTrack(track);
         },
       }),
@@ -3419,8 +3608,8 @@ async function upload(files: File[]): Promise<void> {
         if (outcome.error) errors.push(outcome.error.message);
         continue;
       }
-      const track = outcome.result as MusicTrack & { duplicate?: boolean };
-      if (track.duplicate) {
+      const track = outcome.result as MusicTrack & { duplicate?: boolean; restored?: boolean };
+      if (track.duplicate && !track.restored) {
         skipped += 1;
       } else {
         added += 1;
