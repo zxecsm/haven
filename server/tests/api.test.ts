@@ -918,6 +918,7 @@ describe('搜索窗口', () => {
     expect(list.body.items).toHaveLength(1);
     expect(list.body.items[0].name).toBe('Bing');
     expect(list.body.currentEngineId).toBe(list.body.items[0].id);
+    expect(list.body.limits).toEqual({ engines: 20, history: 100 });
 
     await request(app)
       .delete(`/api/search/engines/${list.body.items[0].id}`)
@@ -983,6 +984,19 @@ describe('搜索窗口', () => {
       .set('Cookie', cookie);
     expect(icon.status).toBe(200);
     expect(icon.headers['content-type']).toContain('image/png');
+
+    const engine = (
+      await request(app).get('/api/search/engines').set('Cookie', cookie)
+    ).body.items.find((item: { name: string }) => item.name === '图标测试');
+    await request(app)
+      .patch(`/api/search/engines/${engine.id}`)
+      .set('Cookie', cookie)
+      .send({ icon: '' })
+      .expect(200);
+    await request(app)
+      .get(`/api/search/icons/${upload.body.file}`)
+      .set('Cookie', cookie)
+      .expect(404);
   });
 
   it('搜索历史去重并支持清空', async () => {
@@ -1012,6 +1026,67 @@ describe('搜索窗口', () => {
     await request(app).delete('/api/search/history').set('Cookie', cookie).expect(204);
     const empty = await request(app).get('/api/search/history').set('Cookie', cookie);
     expect(empty.body.items).toHaveLength(0);
+  });
+
+  it('搜索历史读取上限跟随配置，默认返回 50 条', async () => {
+    await request(app).delete('/api/search/history').set('Cookie', cookie).expect(204);
+    for (let index = 0; index < 55; index += 1) {
+      await request(app)
+        .post('/api/search/history')
+        .set('Cookie', cookie)
+        .send({ query: `批量历史 ${index}` })
+        .expect(204);
+    }
+
+    const page = await request(app).get('/api/search/history').set('Cookie', cookie).expect(200);
+    expect(page.body.items).toHaveLength(50);
+    expect(page.body.items[0].query).toBe('批量历史 54');
+
+    const more = await request(app)
+      .get('/api/search/history?limit=100')
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(more.body.items).toHaveLength(55);
+
+    await request(app).get('/api/search/history?limit=101').set('Cookie', cookie).expect(400);
+
+    await request(app)
+      .post('/api/search/history')
+      .set('Cookie', cookie)
+      .send({ query: '长'.repeat(201) })
+      .expect(400);
+    await request(app).delete('/api/search/history').set('Cookie', cookie).expect(204);
+  });
+
+  it('书签搜索支持 limit 和最长 100 字关键词', async () => {
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const created = await request(app)
+        .post('/api/bookmarks')
+        .set('Cookie', cookie)
+        .send({ url: `https://limit-search.example/${index}`, title: `limit-search-${index}` });
+      expect(created.status).toBe(201);
+      ids.push(created.body.id as string);
+    }
+
+    const limited = await request(app)
+      .get('/api/bookmarks/search?q=limit-search&limit=2')
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(limited.body).toHaveLength(2);
+
+    await request(app).post('/api/bookmarks/trash').set('Cookie', cookie).send({ ids }).expect(200);
+    await request(app)
+      .post('/api/bookmarks/trash/purge')
+      .set('Cookie', cookie)
+      .send({ ids })
+      .expect(200);
+
+    await request(app)
+      .get('/api/bookmarks/search')
+      .query({ q: '长'.repeat(101) })
+      .set('Cookie', cookie)
+      .expect(400);
   });
 
   it('书签打开历史只显示仍存在的书签', async () => {

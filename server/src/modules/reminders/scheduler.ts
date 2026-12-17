@@ -28,7 +28,7 @@ export function processDueReminders(now = nowMs()): number {
   for (const row of rows) {
     if (!reminderRepo.claimNotification(row.id, now)) continue;
 
-    const target = row.remind_at ?? row.due_at ?? now;
+    const target = row.due_at ?? row.remind_at ?? now;
     // 长时间停机后不补发太旧的提醒，避免一开机刷一屏
     if (now - target > STALE_MS) continue;
 
@@ -46,10 +46,12 @@ export function processDueReminders(now = nowMs()): number {
         },
         refType: 'reminder',
         refId: row.id,
-        dedupeKey: `reminder:${row.id}:${row.remind_at ?? row.due_at ?? 0}`,
+        dedupeKey: `reminder:${row.id}:${row.due_at ?? row.remind_at ?? 0}`,
       });
       sent += 1;
     } catch (error) {
+      // 推送失败时释放抢占，下一轮调度还能重试
+      reminderRepo.releaseNotification(row.id, now);
       logger.error({ err: error, reminderId: row.id }, '待办通知发送失败');
     }
   }

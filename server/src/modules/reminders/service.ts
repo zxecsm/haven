@@ -60,6 +60,9 @@ export const reminderService = {
     options: { cursor?: string; group?: PendingGroup; page?: number } = {},
   ) {
     const size = Math.min(100, Math.max(1, Math.trunc(limit) || 50));
+    if (options.cursor && options.page !== undefined) {
+      throw AppError.badRequest('cursor 与 page 不能同时使用', 'INVALID_CURSOR');
+    }
     const cursor = options.cursor ? decodeReminderCursor(options.cursor) : null;
     const group = scope === 'pending' ? options.group : undefined;
 
@@ -136,6 +139,13 @@ export const reminderService = {
       rows = reminderRepo.completeMany(userId, unique, now);
       doneAt = now;
     } else if (action === 'uncomplete') {
+      const restoring = reminderRepo.countDoneOwned(userId, unique);
+      const current = reminderRepo.counts(userId);
+      if (restoring > 0 && current.pending + restoring > REMINDER_LIMITS.pending) {
+        throw AppError.badRequest(
+          `未完成待办已达上限（${REMINDER_LIMITS.pending} 条），无法恢复 ${restoring} 条待办`,
+        );
+      }
       rows = reminderRepo.uncompleteMany(userId, unique, now);
       doneAt = null;
     } else if (action === 'pin') {
@@ -202,9 +212,11 @@ export const reminderService = {
 
     const dueAt = input.dueAt !== undefined ? normalizeDue(input.dueAt) : undefined;
     const remindAt = input.remindAt !== undefined ? normalizeDue(input.remindAt) : undefined;
-    const timeChanged =
-      (dueAt !== undefined && dueAt !== existing.due_at) ||
-      (remindAt !== undefined && remindAt !== existing.remind_at);
+    // 时间语义统一为 due_at ?? remind_at：只有实际生效时间变化才重置提醒状态
+    const previousEffective = existing.due_at ?? existing.remind_at;
+    const nextDue = dueAt !== undefined ? dueAt : existing.due_at;
+    const nextRemind = remindAt !== undefined ? remindAt : existing.remind_at;
+    const timeChanged = previousEffective !== (nextDue ?? nextRemind);
 
     const row = reminderRepo.update(
       id,
@@ -230,8 +242,26 @@ export const reminderService = {
     if (!existing) throw AppError.notFound('提醒不存在');
 
     const now = nowMs();
+    const completing = existing.done_at === null;
+    if (!completing) {
+      const current = reminderRepo.counts(userId);
+      if (current.pending >= REMINDER_LIMITS.pending) {
+        throw AppError.badRequest(
+          `未完成待办已达上限（${REMINDER_LIMITS.pending} 条），请先完成或删除部分待办`,
+        );
+      }
+    }
+
     const updated = toPublic(
-      reminderRepo.update(id, { doneAt: existing.done_at === null ? now : null }, now),
+      reminderRepo.update(
+        id,
+        {
+          doneAt: completing ? now : null,
+          // 恢复为未完成时清除已通知标记，让到点提醒按规则重新生效
+          ...(completing ? {} : { notifiedAt: null }),
+        },
+        now,
+      ),
     );
     publishReminderChange(userId, { kind: 'reminder-updated', reminder: updated });
     return updated;

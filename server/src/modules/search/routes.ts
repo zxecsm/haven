@@ -34,7 +34,7 @@ const iconLimiter = rateLimit({
       type: 'about:blank',
       title: '请求过于频繁',
       status: 429,
-      detail: `获取搜索引擎图标每分钟最多 ${getConfig().rateLimits.searchIconPerMinute} 次`,
+      detail: `操作搜索引擎图标每分钟最多 ${getConfig().rateLimits.searchIconPerMinute} 次`,
       code: 'RATE_LIMITED',
       requestId: req.requestId,
     });
@@ -74,7 +74,7 @@ searchRoutes.put('/current-engine', (req, res) => {
 
 /* -------------------------------- 图标 -------------------------------- */
 
-searchRoutes.post('/icons', async (req, res) => {
+searchRoutes.post('/icons', iconLimiter, async (req, res) => {
   const input = SearchIconUploadInput.parse(req.body ?? {});
   let buffer: Buffer;
   try {
@@ -88,7 +88,7 @@ searchRoutes.post('/icons', async (req, res) => {
 
 searchRoutes.post('/icons/fetch', iconLimiter, async (req, res) => {
   const input = SearchIconFetchInput.parse(req.body ?? {});
-  res.json({ file: await searchService.fetchIcon(req.user!.id, input.url) });
+  res.json(await searchService.fetchIcon(req.user!.id, input.url));
 });
 
 searchRoutes.get('/icons/:file', async (req, res) => {
@@ -113,8 +113,9 @@ searchRoutes.get('/icons/:file', async (req, res) => {
 /* ------------------------------ 搜索历史 ------------------------------ */
 
 searchRoutes.get('/history', (req, res) => {
+  const max = Math.max(1, getConfig().limits.search.history);
   const query = z
-    .object({ limit: z.coerce.number().int().min(1).max(50).default(50) })
+    .object({ limit: z.coerce.number().int().min(1).max(max).default(Math.min(50, max)) })
     .parse(req.query);
   res.json({ items: searchService.history(req.user!.id, query.limit) });
 });
@@ -133,8 +134,9 @@ searchRoutes.delete('/history', (req, res) => {
 /* ---------------------------- 书签打开历史 ---------------------------- */
 
 searchRoutes.get('/bookmark-history', (req, res) => {
+  const max = Math.max(1, getConfig().limits.search.history);
   const query = z
-    .object({ limit: z.coerce.number().int().min(1).max(100).default(20) })
+    .object({ limit: z.coerce.number().int().min(1).max(max).default(Math.min(20, max)) })
     .parse(req.query);
   res.json({ items: searchService.bookmarkHistory(req.user!.id, query.limit) });
 });

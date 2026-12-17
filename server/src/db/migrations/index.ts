@@ -876,4 +876,12 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 2,
+    name: 'reminder-user-index',
+    sql: `
+CREATE INDEX idx_reminder_user
+  ON reminder (user_id, done_at, due_at, remind_at);
+`,
+  },
 ];

@@ -5,6 +5,7 @@ import IconPin from '~icons/lucide/pin';
 import { NDropdown, type DropdownOption } from 'naive-ui';
 import { computed, inject, type Ref } from 'vue';
 
+import { REMINDER_SOON_MS } from '@/api/reminders';
 import type { Reminder } from '@/types/api';
 import { dangerOption } from '@/utils/dropdown';
 
@@ -28,9 +29,14 @@ const emit = defineEmits<{
 
 const now = inject<Ref<Date>>('reminderNow');
 
+/** 有效时间与后端保持一致：截止时间优先，没有截止时间时使用提醒时间 */
+function effectiveAt(item: Reminder): number | null {
+  return item.dueAt ?? item.remindAt;
+}
+
 const dueTitle = computed(() => {
-  const at = props.item.dueAt ?? props.item.remindAt;
-  if (!at) return '';
+  const at = effectiveAt(props.item);
+  if (at == null) return '';
   return new Date(at).toLocaleString('zh-CN', {
     year: 'numeric',
     month: '2-digit',
@@ -41,8 +47,10 @@ const dueTitle = computed(() => {
 });
 
 const remaining = computed<Remaining | null>(() => {
-  const at = props.item.dueAt ?? props.item.remindAt;
-  if (!at) return null;
+  // 已完成的待办不再计算逾期 / 快到期
+  if (props.item.doneAt) return null;
+  const at = effectiveAt(props.item);
+  if (at == null) return null;
   const diff = at - (now?.value ?? new Date()).getTime();
 
   if (diff <= 0) {
@@ -60,7 +68,7 @@ const remaining = computed<Remaining | null>(() => {
   const hours = Math.floor((diff % 86_400_000) / 3_600_000);
   const minutes = Math.floor((diff % 3_600_000) / 60_000);
   const seconds = Math.floor((diff % 60_000) / 1000);
-  const tone = diff <= 86_400_000 ? 'soon' : 'normal';
+  const tone = diff < REMINDER_SOON_MS ? 'soon' : 'normal';
 
   if (days > 0) {
     return { text: `还有 ${days} 天${hours ? ` ${hours} 小时` : ''}`, tone };
@@ -124,7 +132,13 @@ function onMenu(key: string | number): void {
     </span>
 
     <div class="actions">
-      <button class="act" :class="{ on: item.pinned }" title="置顶" @click.stop="emit('pin', item)">
+      <button
+        v-if="!item.doneAt"
+        class="act"
+        :class="{ on: item.pinned }"
+        title="置顶"
+        @click.stop="emit('pin', item)"
+      >
         <IconPin />
       </button>
       <NDropdown trigger="click" placement="bottom-end" :options="options" @select="onMenu">

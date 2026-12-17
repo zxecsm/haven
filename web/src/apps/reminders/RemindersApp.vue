@@ -38,6 +38,7 @@ interface ListState {
   loadingMore: boolean;
   loaded: boolean;
   stale: boolean;
+  error: string;
   selected: string[];
   anchorId: string | null;
 }
@@ -97,6 +98,7 @@ function emptyList(): ListState {
     loadingMore: false,
     loaded: false,
     stale: false,
+    error: '',
     selected: [],
     anchorId: null,
   };
@@ -113,12 +115,14 @@ const batchBusy = ref<ReminderBatchAction | ''>('');
 
 const quickText = ref('');
 const quickDue = ref<number | null>(null);
+const quickBusy = ref(false);
 
 const editOpen = ref(false);
 const editing = ref<Reminder | null>(null);
 const editTitle = ref('');
 const editNote = ref('');
 const editDue = ref<number | null>(null);
+const savingEdit = ref(false);
 
 const editGuard = useDirtyForm(
   () => [editTitle.value, editNote.value, editDue.value],
@@ -132,7 +136,10 @@ const { closeNow: closeReminderNow, confirmMaskClose: confirmReminderMask } = ed
 const highlightId = ref<string | null>(null);
 let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 let focusing = false;
+let focusPending = false;
 let savingEditId: string | null = null;
+const togglingIds = new Set<string>();
+const pinningIds = new Set<string>();
 
 const batchActions = computed(() => {
   if (activeTab.value === 'done') {
@@ -154,7 +161,12 @@ const pendingGroup = useStorage<PendingGroup | null>('haven:reminders:group', nu
 
 /** 有截止时间（含提醒时间）的待办归入「有期限」 */
 function hasDue(item: Reminder): boolean {
-  return Boolean(item.dueAt ?? item.remindAt);
+  return item.dueAt != null || item.remindAt != null;
+}
+
+/** 实际生效时间与后端保持一致：截止时间优先，没有截止时间时使用提醒时间 */
+function effectiveAt(item: Reminder): number | null {
+  return item.dueAt ?? item.remindAt;
 }
 
 const dueCount = computed(() => counts.pendingDue);
@@ -187,17 +199,36 @@ function scrollListTop(): void {
   void nextTick(() => listRef.value?.scrollTo({ position: 'top' }));
 }
 
+/** 当前视图匹配时，把指定条目滚动到可见区域（位于未加载的后续页时会追加在末尾） */
+function scrollToReminderIfActive(key: ListKey, id: string): void {
+  if (activeKey.value !== key) return;
+  void nextTick(() => {
+    if (activeKey.value !== key) return;
+    const index = lists[key].items.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const container = listRef.value?.getScrollContainer();
+    if (!container) return;
+    const rowSize = reminderRowSize.value;
+    const top = index * rowSize;
+    if (
+      top >= container.scrollTop &&
+      top + rowSize <= container.scrollTop + container.clientHeight
+    ) {
+      return;
+    }
+    container.scrollTop = Math.max(0, top - (container.clientHeight - rowSize) / 2);
+  });
+}
+
 function setGroup(group: PendingGroup): void {
   if (activeGroup.value === group) return;
   pendingGroup.value = group;
-  lists[group].selected = [];
-  lists[group].anchorId = null;
 }
 
 function comparePending(a: Reminder, b: Reminder): number {
   if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-  const dueA = a.dueAt ?? a.remindAt ?? Number.MAX_SAFE_INTEGER;
-  const dueB = b.dueAt ?? b.remindAt ?? Number.MAX_SAFE_INTEGER;
+  const dueA = effectiveAt(a) ?? Number.MAX_SAFE_INTEGER;
+  const dueB = effectiveAt(b) ?? Number.MAX_SAFE_INTEGER;
   if (dueA !== dueB) return dueA - dueB;
   if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -237,10 +268,9 @@ function insertSorted(key: ListKey, item: Reminder): void {
     else high = mid;
   }
 
-  // 已经加载到底，或者落点还在已加载范围内，才直接插入；否则等滚动加载
-  if (low < state.items.length || !state.hasMore) {
-    state.items.splice(low, 0, item);
-  }
+  // 落点可能位于尚未加载的后续页：先追加到已加载列表末尾保证可见，
+  // 后续页面加载时会通过 sortList 重新整理成正确顺序。
+  state.items.splice(low, 0, item);
 }
 
 function removeFromList(key: ListKey, id: string): void {
@@ -284,13 +314,13 @@ function syncEditingFromRemote(reminder: Reminder): void {
   const untouched =
     editTitle.value === editingItem.title &&
     editNote.value === editingItem.note &&
-    editDue.value === editingItem.dueAt;
+    editDue.value === effectiveAt(editingItem);
 
   editing.value = reminder;
   if (untouched) {
     editTitle.value = reminder.title;
     editNote.value = reminder.note;
-    editDue.value = reminder.dueAt;
+    editDue.value = effectiveAt(reminder);
   } else {
     message.info('该待办已在其他设备更新，保存会覆盖远端修改');
   }
@@ -305,8 +335,16 @@ function removeSelection(ids: Set<string>): void {
 }
 
 function relocateReminder(reminder: Reminder): void {
-  for (const key of LIST_KEYS) removeFromList(key, reminder.id);
-  insertSorted(listKeyOf(reminder), reminder);
+  const targetKey = listKeyOf(reminder);
+  for (const key of LIST_KEYS) {
+    if (key !== targetKey) removeFromList(key, reminder.id);
+  }
+  const target = lists[targetKey];
+  if (target.loaded) {
+    const index = target.items.findIndex((entry) => entry.id === reminder.id);
+    if (index >= 0) target.items.splice(index, 1);
+  }
+  insertSorted(targetKey, reminder);
 }
 
 function removeReminders(ids: string[]): void {
@@ -472,10 +510,12 @@ async function loadSummary(): Promise<void> {
 }
 
 const inflight: Partial<Record<ListKey, Promise<void> | null>> = {};
+const queuedReset: Partial<Record<ListKey, Promise<void> | null>> = {};
 
 /** 拉取一页 50 条；reset=true 时从第一页重新开始 */
 async function runLoad(key: ListKey, reset: boolean): Promise<void> {
   const state = lists[key];
+  state.error = '';
   if (reset || !state.loaded) state.loading = true;
   else state.loadingMore = true;
 
@@ -496,21 +536,26 @@ async function runLoad(key: ListKey, reset: boolean): Promise<void> {
       if (state.anchorId && !ids.has(state.anchorId)) state.anchorId = null;
     } else {
       const seen = new Set(state.items.map((item) => item.id));
+      let added = false;
       for (const item of page.items) {
         if (seen.has(item.id)) continue;
         state.items.push(item);
         seen.add(item.id);
+        added = true;
       }
+      // 本地新增但超出已加载范围的条目也在列表里，加载新一页后重新排序
+      if (added) sortList(key);
     }
 
     state.cursor = page.nextCursor;
     state.hasMore = Boolean(page.nextCursor);
   } catch (error) {
-    message.error((error as Error).message);
+    const text = (error as Error).message;
+    state.error = text;
+    if (state.items.length > 0) message.error(text);
   } finally {
     state.loading = false;
     state.loadingMore = false;
-    inflight[key] = null;
   }
 
   await nextTick();
@@ -519,13 +564,28 @@ async function runLoad(key: ListKey, reset: boolean): Promise<void> {
 
 function loadList(key: ListKey, reset = false): Promise<void> {
   const current = inflight[key];
-  if (current) return current;
+  if (current) {
+    if (!reset) return current;
+    const queued = queuedReset[key];
+    if (queued) return queued;
+    // 正在加载时收到 reset：等当前请求结束再强制从第一页重新拉取
+    const task = current.then(() => {
+      queuedReset[key] = null;
+      return loadList(key, true);
+    });
+    queuedReset[key] = task;
+    return task;
+  }
 
   const state = lists[key];
   if (!reset && state.loaded && !state.hasMore) return Promise.resolve();
 
   const task = runLoad(key, reset);
   inflight[key] = task;
+  const clear = () => {
+    if (inflight[key] === task) inflight[key] = null;
+  };
+  void task.then(clear, clear);
   return task;
 }
 
@@ -556,16 +616,22 @@ function onListScroll(event: Event): void {
   }
 }
 
-/** 切视图时按需加载，并把列表回到顶部 */
+/** 切视图时按需加载，清空选择状态，并把列表回到顶部 */
 watch(
   activeKey,
   (key) => {
     const state = lists[key];
+    state.selected = [];
+    state.anchorId = null;
     if (!state.loaded || state.stale) void loadList(key, true);
     scrollListTop();
   },
   { immediate: true },
 );
+
+function retryLoad(): void {
+  void loadList(activeKey.value, true);
+}
 
 function switchTab(scope: ReminderScope): void {
   if (activeTab.value === scope) return;
@@ -664,6 +730,9 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
 }
 
 async function toggle(item: Reminder): Promise<void> {
+  if (togglingIds.has(item.id)) return;
+  togglingIds.add(item.id);
+
   const optimistic: Reminder = {
     ...item,
     doneAt: item.doneAt ? null : Date.now(),
@@ -673,23 +742,32 @@ async function toggle(item: Reminder): Promise<void> {
   relocateReminder(optimistic);
 
   try {
-    await remindersApi.toggle(item.id);
+    const updated = await remindersApi.toggle(item.id);
+    relocateReminder(updated);
     void loadSummary();
   } catch (error) {
     relocateReminder(item);
     message.error((error as Error).message);
+  } finally {
+    togglingIds.delete(item.id);
   }
 }
 
 async function togglePin(item: Reminder): Promise<void> {
+  if (item.doneAt || pinningIds.has(item.id)) return;
+  pinningIds.add(item.id);
+
   const optimistic: Reminder = { ...item, pinned: !item.pinned, updatedAt: Date.now() };
   relocateReminder(optimistic);
 
   try {
-    await remindersApi.update(item.id, { pinned: !item.pinned });
+    const updated = await remindersApi.update(item.id, { pinned: !item.pinned });
+    relocateReminder(updated);
   } catch (error) {
     relocateReminder(item);
     message.error((error as Error).message);
+  } finally {
+    pinningIds.delete(item.id);
   }
 }
 
@@ -714,21 +792,27 @@ function splitQuickText(input: string): { title: string; note: string } | null {
 }
 
 async function quickAdd(): Promise<void> {
+  if (quickBusy.value) return;
   const content = splitQuickText(quickText.value);
   if (!content) {
     message.warning('请输入内容');
     return;
   }
 
+  const submittedText = quickText.value;
+  const submittedDue = quickDue.value;
+  quickBusy.value = true;
+
   try {
     const created = await remindersApi.create({
       title: content.title,
       note: content.note,
-      dueAt: quickDue.value,
+      dueAt: submittedDue,
     });
 
-    quickText.value = '';
-    quickDue.value = null;
+    // 请求期间如果用户继续输入或改了时间，只清掉本次提交的内容
+    if (quickText.value === submittedText) quickText.value = '';
+    if (quickDue.value === submittedDue) quickDue.value = null;
 
     // 新待办落在另一个视图时切过去，避免“添加后看不见”
     if (activeTab.value !== 'pending') activeTab.value = 'pending';
@@ -737,9 +821,11 @@ async function quickAdd(): Promise<void> {
 
     insertSorted(group, created);
     void loadSummary();
-    scrollListTop();
+    scrollToReminderIfActive(group, created.id);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    quickBusy.value = false;
   }
 }
 
@@ -747,9 +833,19 @@ function openEdit(item: Reminder): void {
   editing.value = item;
   editTitle.value = item.title;
   editNote.value = item.note;
-  editDue.value = item.dueAt;
+  editDue.value = effectiveAt(item);
   editOpen.value = true;
   editGuard.markClean();
+}
+
+function closeEditSafe(): void {
+  if (savingEdit.value) return;
+  closeReminderNow();
+}
+
+function maskCloseEdit(): void {
+  if (savingEdit.value) return;
+  confirmReminderMask();
 }
 
 function clearCompleted(): void {
@@ -774,7 +870,7 @@ function clearCompleted(): void {
 
 async function saveEdit(): Promise<void> {
   const item = editing.value;
-  if (!item) return;
+  if (!item || savingEdit.value) return;
 
   const title = editTitle.value.trim();
   if (!title) {
@@ -784,31 +880,37 @@ async function saveEdit(): Promise<void> {
 
   const note = editNote.value;
   const dueAt = editDue.value;
-  const optimistic: Reminder = { ...item, title, note, dueAt, updatedAt: Date.now() };
 
+  savingEdit.value = true;
   savingEditId = item.id;
-  closeReminderNow();
-  relocateReminder(optimistic);
-  editing.value = optimistic;
-
-  // 改了截止时间可能换了视图，切到新视图避免条目“消失”
-  if (!optimistic.doneAt) {
-    if (activeTab.value !== 'pending') activeTab.value = 'pending';
-    const group: PendingGroup = hasDue(optimistic) ? 'due' : 'plain';
-    if (activeGroup.value !== group) pendingGroup.value = group;
-  }
 
   try {
-    const updated = await remindersApi.update(item.id, { title, note, dueAt });
+    // 编辑弹窗只维护一个实际生效时间：保存时清掉旧的提醒时间，避免清除截止时间后又冒出来
+    const updated = await remindersApi.update(item.id, {
+      title,
+      note,
+      dueAt,
+      remindAt: null,
+    });
     relocateReminder(updated);
     editing.value = updated;
+
+    // 改了时间可能换了视图，成功后再切到新视图避免条目“消失”
+    if (!updated.doneAt) {
+      if (activeTab.value !== 'pending') activeTab.value = 'pending';
+      const group: PendingGroup = hasDue(updated) ? 'due' : 'plain';
+      if (activeGroup.value !== group) pendingGroup.value = group;
+    }
+
+    closeReminderNow();
+    scrollToReminderIfActive(listKeyOf(updated), updated.id);
     void loadSummary();
   } catch (error) {
-    relocateReminder(item);
-    editing.value = item;
+    // 保存失败时保持弹窗、输入内容和当前视图不变，便于用户重试
     message.error((error as Error).message);
   } finally {
     savingEditId = null;
+    savingEdit.value = false;
   }
 }
 
@@ -838,68 +940,104 @@ function onMenu(item: Reminder, key: string | number): void {
   else if (key === 'uncomplete') void toggle(item);
 }
 
+/** 在指定列表中按页查找某条待办，返回下标；找不到返回 -1 */
+async function findInList(key: ListKey, id: string): Promise<number> {
+  let state = lists[key];
+  if (!state.loaded || state.stale) await loadList(key, true);
+  state = lists[key];
+  let index = state.items.findIndex((item) => item.id === id);
+
+  let scanned = 0;
+  while (index < 0 && state.hasMore && scanned < MAX_SCAN_PAGES) {
+    await loadList(key);
+    state = lists[key];
+    index = state.items.findIndex((item) => item.id === id);
+    scanned += 1;
+  }
+  return index;
+}
+
 /** 在未完成的两个视图里按页查找某条待办，返回所在视图和下标 */
 async function locateReminder(id: string): Promise<{ key: PendingGroup; index: number } | null> {
   const order: PendingGroup[] = activeGroup.value === 'due' ? ['due', 'plain'] : ['plain', 'due'];
 
   for (const key of order) {
-    let state = lists[key];
-    let index = state.items.findIndex((item) => item.id === id);
-    if (index >= 0) return { key, index };
-
-    if (!state.loaded) await loadList(key, true);
-    state = lists[key];
-    index = state.items.findIndex((item) => item.id === id);
-
-    let scanned = 0;
-    while (index < 0 && state.hasMore && scanned < MAX_SCAN_PAGES) {
-      await loadList(key);
-      state = lists[key];
-      index = state.items.findIndex((item) => item.id === id);
-      scanned += 1;
-    }
+    const index = await findInList(key, id);
     if (index >= 0) return { key, index };
   }
   return null;
 }
 
+/** 切到目标视图，高亮并滚动到指定条目 */
+async function scrollToLocated(key: ListKey, index: number, id: string): Promise<void> {
+  if (key === 'done') {
+    if (activeTab.value !== 'done') activeTab.value = 'done';
+  } else {
+    if (activeTab.value !== 'pending') activeTab.value = 'pending';
+    if (activeGroup.value !== key) pendingGroup.value = key;
+  }
+
+  // 等视图切换触发的回到顶部执行完，再滚到目标位置
+  await nextTick();
+  await nextTick();
+
+  highlightId.value = id;
+  if (highlightTimer) clearTimeout(highlightTimer);
+  highlightTimer = setTimeout(() => {
+    highlightId.value = null;
+    highlightTimer = null;
+  }, 2200);
+
+  await nextTick();
+  const container = listRef.value?.getScrollContainer();
+  if (container) {
+    const top = index * reminderRowSize.value;
+    container.scrollTop = Math.max(
+      0,
+      top - (container.clientHeight - reminderRowSize.value) / 2,
+    );
+  }
+}
+
+async function focusSingleIntent(id: string): Promise<void> {
+  const pending = await locateReminder(id);
+  if (pending) {
+    await scrollToLocated(pending.key, pending.index, id);
+    return;
+  }
+
+  const doneIndex = await findInList('done', id);
+  if (doneIndex >= 0) {
+    message.info('该待办已完成，已在已完成列表定位');
+    await scrollToLocated('done', doneIndex, id);
+    return;
+  }
+
+  message.warning('未找到该待办，可能已被删除');
+}
+
 /** 从通知中心点开待办：切到对应视图并滚动到该条目，高亮它 */
 async function focusIntent(): Promise<void> {
-  const intent = intentStore.intent;
-  if (!intent?.id || focusing) return;
+  if (focusing) {
+    focusPending = true;
+    return;
+  }
 
   focusing = true;
   try {
-    if (activeTab.value !== 'pending') activeTab.value = 'pending';
+    do {
+      focusPending = false;
+      const intent = intentStore.intent;
+      if (!intent?.id) break;
 
-    const found = await locateReminder(intent.id);
-    if (found) {
-      if (activeGroup.value !== found.key) {
-        pendingGroup.value = found.key;
-        // 等视图切换触发的回到顶部执行完，再滚到目标位置
-        await nextTick();
-        await nextTick();
+      try {
+        await focusSingleIntent(intent.id);
+      } catch (error) {
+        message.error((error as Error).message);
+      } finally {
+        intentStore.consume(intent.token);
       }
-
-      highlightId.value = intent.id;
-      if (highlightTimer) clearTimeout(highlightTimer);
-      highlightTimer = setTimeout(() => {
-        highlightId.value = null;
-        highlightTimer = null;
-      }, 2200);
-
-      await nextTick();
-      const container = listRef.value?.getScrollContainer();
-      if (container) {
-        const top = found.index * reminderRowSize.value;
-        container.scrollTop = Math.max(
-          0,
-          top - (container.clientHeight - reminderRowSize.value) / 2,
-        );
-      }
-    }
-
-    intentStore.consume(intent.token);
+    } while (focusPending || intentStore.intent?.id);
   } finally {
     focusing = false;
   }
@@ -999,6 +1137,8 @@ onBeforeUnmount(() => {
             class="add-btn"
             :class="{ compact: compactAdd }"
             title="添加待办"
+            :loading="quickBusy"
+            :disabled="quickBusy"
             @click="quickAdd"
           >
             <template #icon><IconPlus /></template>
@@ -1038,6 +1178,10 @@ onBeforeUnmount(() => {
         variant="list"
         :count="8"
       />
+      <div v-else-if="activeList.error && !activeList.items.length" class="load-error">
+        <p>加载失败：{{ activeList.error }}</p>
+        <NButton size="small" @click="retryLoad">重试</NButton>
+      </div>
       <CatEmpty v-else-if="activeList.items.length === 0" :text="emptyText" :hint="emptyHint" />
       <NVirtualList
         v-else
@@ -1063,15 +1207,19 @@ onBeforeUnmount(() => {
         </template>
       </NVirtualList>
       <p v-if="activeList.loadingMore" class="load-more">加载中…</p>
+      <p v-else-if="activeList.error && activeList.items.length" class="load-more load-error-inline">
+        <span>加载失败：{{ activeList.error }}</span>
+        <button type="button" @click="retryLoad">重试</button>
+      </p>
     </div>
 
     <FormDialog
       :show="editOpen"
       title="编辑待办"
       width="md"
-      @mask-click="confirmReminderMask"
-      @esc="closeReminderNow"
-      @update:show="(value) => !value && closeReminderNow()"
+      @mask-click="maskCloseEdit"
+      @esc="closeEditSafe"
+      @update:show="(value) => !value && closeEditSafe()"
     >
       <NForm label-placement="top" size="small">
         <FormField label="标题">
@@ -1086,8 +1234,8 @@ onBeforeUnmount(() => {
           />
         </FormField>
         <FormField
-          label="截止时间（可选）"
-          hint="有截止时间的待办会在到点时收到通知；完成或删除后不再提醒。"
+          label="时间（可选）"
+          hint="待办会按这个时间排序，到点后通知；清除后归入无期限。"
         >
           <NDatePicker
             v-model:value="editDue"
@@ -1099,7 +1247,12 @@ onBeforeUnmount(() => {
         </FormField>
       </NForm>
       <template #footer>
-        <FormActions @cancel="closeReminderNow()" @submit="saveEdit" />
+        <FormActions
+          :loading="savingEdit"
+          :disabled="savingEdit"
+          @cancel="closeEditSafe"
+          @submit="saveEdit"
+        />
       </template>
     </FormDialog>
   </div>
@@ -1539,5 +1692,39 @@ onBeforeUnmount(() => {
 
 .batch-host {
   margin: 0 0.75rem 0.5rem;
+}
+
+.load-error {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
+}
+
+.load-error p {
+  margin: 0;
+}
+
+.load-error-inline button {
+  padding: 0.0625rem 0.375rem;
+  margin-left: 0.375rem;
+  font-family: inherit;
+  font-size: 0.625rem;
+  color: var(--h-primary);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-primary-border);
+  border-radius: 0.3125rem;
+}
+
+.load-error-inline button:hover {
+  background: var(--h-primary-soft);
 }
 </style>

@@ -65,16 +65,21 @@ export const searchApi = {
     return result.file;
   },
 
-  fetchIcon(url: string): Promise<{ file: string }> {
-    return post<{ file: string }>('/search/icons/fetch', { url });
+  fetchIcon(url: string): Promise<{ file: string; preview: string }> {
+    return post<{ file: string; preview?: string }>('/search/icons/fetch', { url }).then(
+      (result) => ({ file: result.file, preview: result.preview ?? '' }),
+    );
   },
 
   iconUrl(file: string): string {
     return `/api/search/icons/${file}`;
   },
 
-  history(limit = 50): Promise<{ items: SearchHistoryEntry[] }> {
-    return get<{ items: SearchHistoryEntry[] }>('/search/history', { limit });
+  history(limit?: number): Promise<{ items: SearchHistoryEntry[] }> {
+    return get<{ items: SearchHistoryEntry[] }>(
+      '/search/history',
+      limit === undefined ? undefined : { limit },
+    );
   },
 
   recordHistory(query: string, engineId: string): Promise<void> {

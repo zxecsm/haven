@@ -191,7 +191,10 @@ export const searchHistoryRepo = {
     engineName: string;
     kind: 'search' | 'url';
     now: number;
+    /** 每个用户保留的最近记录条数 */
+    retention?: number;
   }): SearchHistoryRow {
+    const retention = Math.max(1, Math.trunc(input.retention ?? 100));
     const row = stmt<Record<string, unknown>, SearchHistoryRow>(
       `INSERT INTO search_history (id, user_id, query, engine_id, engine_name, kind, searched_at)
        VALUES (@id, @userId, @query, @engineId, @engineName, @kind, @now)
@@ -210,7 +213,7 @@ export const searchHistoryRepo = {
          AND id NOT IN (
            SELECT id FROM search_history WHERE user_id = ? ORDER BY searched_at DESC, id DESC LIMIT ?
          )`,
-    ).run(input.userId, input.userId, 100);
+    ).run(input.userId, input.userId, retention);
 
     if (!row) throw new Error('保存搜索历史失败');
     return row;
@@ -233,7 +236,8 @@ export const bookmarkHistoryRepo = {
     ).all(userId, limit);
   },
 
-  upsert(input: { userId: string; bookmarkId: string; now: number }): void {
+  upsert(input: { userId: string; bookmarkId: string; now: number; retention?: number }): void {
+    const retention = Math.max(1, Math.trunc(input.retention ?? 100));
     stmt<Record<string, unknown>>(
       `INSERT INTO bookmark_history (user_id, bookmark_id, opened_at)
        VALUES (@userId, @bookmarkId, @now)
@@ -250,7 +254,7 @@ export const bookmarkHistoryRepo = {
            ORDER BY opened_at DESC, bookmark_id DESC
            LIMIT ?
          )`,
-    ).run(input.userId, input.userId, 100);
+    ).run(input.userId, input.userId, retention);
   },
 
   clear(userId: string): number {

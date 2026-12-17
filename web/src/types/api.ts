@@ -469,6 +469,8 @@ export interface SearchEngine {
 export interface SearchEngineListResult {
   items: SearchEngine[];
   currentEngineId: string | null;
+  /** 服务端当前配置的数量上限 */
+  limits?: { engines: number; history: number };
 }
 
 export interface SearchHistoryEntry {

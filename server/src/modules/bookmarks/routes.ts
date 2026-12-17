@@ -132,8 +132,13 @@ bookmarkRoutes.get('/list', (req, res) => {
 });
 
 bookmarkRoutes.get('/search', (req, res) => {
-  const query = z.object({ q: z.string().trim().min(1).max(100) }).parse(req.query);
-  res.json(bookmarkService.search(req.user!.id, query.q));
+  const query = z
+    .object({
+      q: z.string().trim().min(1).max(100),
+      limit: z.coerce.number().int().min(1).max(200).default(50),
+    })
+    .parse(req.query);
+  res.json(bookmarkService.search(req.user!.id, query.q, query.limit));
 });
 
 /* --------------------------------- 导出 ---------------------------------- */

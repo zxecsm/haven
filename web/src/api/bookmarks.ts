@@ -48,8 +48,8 @@ export const bookmarksApi = {
     return get<Bookmark>(`/bookmarks/${id}`);
   },
 
-  search(q: string): Promise<Bookmark[]> {
-    return get<Bookmark[]>('/bookmarks/search', { q });
+  search(q: string, limit = 50): Promise<Bookmark[]> {
+    return get<Bookmark[]>('/bookmarks/search', { q, limit });
   },
 
   fetchMetadata(url: string): Promise<SiteMetadata> {

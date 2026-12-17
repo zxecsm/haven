@@ -6,7 +6,7 @@ import { sniffImageType } from '../../utils/imageSniff.js';
 import { fetchBuffer, fetchText, parseSafeUrl } from '../../utils/net/ssrf.js';
 import { libraryService } from '../library/service.js';
 
-const MAX_ICON_BYTES = 512 * 1024;
+export const MAX_ICON_BYTES = 512 * 1024;
 const MAX_PAGE_BYTES = 1024 * 1024;
 
 /** 只抓 HTML 文档；XML/XHTML 是为了兼容用 XML 输出的页面 */

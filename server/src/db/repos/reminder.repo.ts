@@ -32,7 +32,6 @@ export const reminderRepo = {
       userId,
       limit,
       offset,
-      maxTime: Number.MAX_SAFE_INTEGER,
     };
 
     const groupWhere =
@@ -56,7 +55,7 @@ export const reminderRepo = {
 
     return stmt<Record<string, unknown>, ReminderRow>(
       `WITH pending AS (
-         SELECT *, COALESCE(due_at, remind_at, @maxTime) AS sort_at
+         SELECT *, COALESCE(due_at, remind_at, 9007199254740991) AS sort_at
          FROM reminder
          WHERE user_id = @userId AND done_at IS NULL
          ${groupWhere}
@@ -154,15 +153,26 @@ export const reminderRepo = {
     ).all(now, now, userId, ...ids);
   },
 
-  /** 批量恢复为未完成 */
+  /** 批量恢复为未完成，同时清除已通知标记以便恢复后按规则重新提醒 */
   uncompleteMany(userId: string, ids: string[], now: number): ReminderRow[] {
     if (ids.length === 0) return [];
     const placeholders = ids.map(() => '?').join(',');
     return stmt<unknown[], ReminderRow>(
-      `UPDATE reminder SET done_at = NULL, updated_at = ?
+      `UPDATE reminder SET done_at = NULL, notified_at = NULL, updated_at = ?
        WHERE user_id = ? AND done_at IS NOT NULL AND id IN (${placeholders})
        RETURNING *`,
     ).all(now, userId, ...ids);
+  },
+
+  /** 统计给定 id 中属于该用户且已完成的条数 */
+  countDoneOwned(userId: string, ids: string[]): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(',');
+    const row = stmt<unknown[], { count: number }>(
+      `SELECT COUNT(*) AS count FROM reminder
+       WHERE user_id = ? AND done_at IS NOT NULL AND id IN (${placeholders})`,
+    ).get(userId, ...ids);
+    return row?.count ?? 0;
   },
 
   /** 批量置顶 / 取消置顶 */
@@ -191,9 +201,9 @@ export const reminderRepo = {
       `SELECT * FROM reminder
        WHERE done_at IS NULL
          AND notified_at IS NULL
-         AND COALESCE(remind_at, due_at) IS NOT NULL
-         AND COALESCE(remind_at, due_at) <= ?
-       ORDER BY COALESCE(remind_at, due_at) ASC
+         AND COALESCE(due_at, remind_at) IS NOT NULL
+         AND COALESCE(due_at, remind_at) <= ?
+       ORDER BY COALESCE(due_at, remind_at) ASC
        LIMIT ?`,
     ).all(now, limit);
   },
@@ -206,6 +216,14 @@ export const reminderRepo = {
          WHERE id = ? AND notified_at IS NULL AND done_at IS NULL`,
       ).run(now, id).changes > 0
     );
+  },
+
+  /** 发送通知失败时释放本次抢占，让下一轮调度可以重试 */
+  releaseNotification(id: string, claimedAt: number): void {
+    stmt<[string, number]>(
+      `UPDATE reminder SET notified_at = NULL
+       WHERE id = ? AND notified_at = ? AND done_at IS NULL`,
+    ).run(id, claimedAt);
   },
 
   findOwned(userId: string, id: string): ReminderRow | null {

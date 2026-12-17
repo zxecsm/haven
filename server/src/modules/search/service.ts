@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+
 import { getConfig } from '../../config/index.js';
 import { bookmarkRepo } from '../../db/repos/bookmark.repo.js';
 import {
@@ -14,8 +16,8 @@ import { ulid } from '../../utils/id.js';
 import { parseHttpUrl } from '../../utils/net/ssrf.js';
 import { nowMs } from '../../utils/time.js';
 import { fetchHostIcon } from '../bookmarks/icons.js';
-import { saveIconBuffer } from '../bookmarks/metadata.js';
-import { libraryService } from '../library/service.js';
+import { saveIconBuffer, MAX_ICON_BYTES } from '../bookmarks/metadata.js';
+import { blobPath, libraryService } from '../library/service.js';
 import { isSuperadmin } from '../user/roles.js';
 
 const ICON_HASH = /^[a-f0-9]{64}$/;
@@ -148,8 +150,13 @@ function enginesView(userId: string): {
 }
 
 export const searchService = {
-  engines(userId: string): { items: PublicSearchEngine[]; currentEngineId: string | null } {
-    return enginesView(userId);
+  engines(userId: string): {
+    items: PublicSearchEngine[];
+    currentEngineId: string | null;
+    limits: { engines: number; history: number };
+  } {
+    const limits = getConfig().limits.search;
+    return { ...enginesView(userId), limits: { engines: limits.engines, history: limits.history } };
   },
 
   async createEngine(
@@ -259,15 +266,26 @@ export const searchService = {
 
   async uploadIcon(buffer: Buffer, mime: string): Promise<string> {
     if (buffer.length === 0) throw AppError.badRequest('图标数据为空');
-    if (buffer.length > 512 * 1024) throw AppError.badRequest('图标不能超过 512KB');
+    if (buffer.length > MAX_ICON_BYTES) throw AppError.badRequest('图标不能超过 512KB');
     return saveIconBuffer(buffer, mime);
   },
 
-  async fetchIcon(userId: string, url: string): Promise<string> {
+  async fetchIcon(userId: string, url: string): Promise<{ file: string; preview: string }> {
     const host = hostOfTemplate(url);
-    const icon = await fetchHostIcon(host, isSuperadmin(userRepo.findById(userId)));
-    if (!icon) throw AppError.notFound('没有获取到网站图标，可以手动上传');
-    return icon;
+    const file = await fetchHostIcon(host, isSuperadmin(userRepo.findById(userId)));
+    if (!file) throw AppError.notFound('没有获取到网站图标，可以手动上传');
+
+    // 草稿状态下的图标还没有被任何搜索引擎引用，图标读取接口会拒绝访问；
+    // 这里直接返回一份 data URL 供表单预览。
+    let preview = '';
+    try {
+      const buffer = await readFile(blobPath(file));
+      const mime = libraryService.blobMime(file) || 'image/png';
+      preview = `data:${mime};base64,${buffer.toString('base64')}`;
+    } catch {
+      // 预览失败不影响主流程
+    }
+    return { file, preview };
   },
 
   history(userId: string, limit: number): PublicSearchHistory[] {
@@ -281,6 +299,7 @@ export const searchService = {
     input: { query: string; engineId?: string | null; kind?: 'search' | 'url' },
   ): PublicSearchHistory | null {
     const kind: 'search' | 'url' = input.kind === 'url' ? 'url' : 'search';
+    const retention = getConfig().limits.search.history;
 
     // 直接打开的网址不关联搜索引擎：历史里显示「直接访问」，换引擎也不影响它
     if (kind === 'url') {
@@ -293,6 +312,7 @@ export const searchService = {
         engineName: '',
         kind,
         now: nowMs(),
+        retention,
       });
       const item = toHistory(row);
       emit(userId, { kind: 'history', item });
@@ -317,6 +337,7 @@ export const searchService = {
       engineName: engine.name,
       kind,
       now: nowMs(),
+      retention,
     });
 
     const item = toHistory(row);
@@ -347,7 +368,12 @@ export const searchService = {
       throw AppError.notFound('书签不存在');
     }
     const now = nowMs();
-    bookmarkHistoryRepo.upsert({ userId, bookmarkId, now });
+    bookmarkHistoryRepo.upsert({
+      userId,
+      bookmarkId,
+      now,
+      retention: getConfig().limits.search.history,
+    });
     emit(userId, {
       kind: 'bookmark-history',
       item: {

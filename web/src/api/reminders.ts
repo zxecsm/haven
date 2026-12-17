@@ -16,6 +16,9 @@ export type PendingGroup = 'due' | 'plain';
 
 export type ReminderBatchAction = 'complete' | 'uncomplete' | 'pin' | 'unpin' | 'delete';
 
+/** 快到期阈值：已到期或剩余不到 2 天，与后端摘要保持一致 */
+export const REMINDER_SOON_MS = 2 * 24 * 60 * 60 * 1000;
+
 export interface ReminderPage {
   items: Reminder[];
   nextCursor: string | null;

@@ -1,3 +1,8 @@
+<script lang="ts">
+/** 同一页面会话内同一用户只提示一次，重新挂载桌面时避免重复弹窗 */
+let pendingTodoPromptedFor: string | null = null;
+</script>
+
 <script setup lang="ts">
 import { useDebounceFn, useEventListener, useWindowSize } from '@vueuse/core';
 import { useSafeDialog } from '@/composables/useSafeDialog';
@@ -43,6 +48,8 @@ const dialog = useSafeDialog();
 
 /** 切到别的浏览器标签页再回来时，记住并恢复各窗口的滚动位置 */
 let disposeScrollMemory: (() => void) | null = null;
+let pendingTodoTimer: number | null = null;
+let checkingPendingTodos = false;
 
 useDesktopShortcuts();
 
@@ -191,12 +198,19 @@ watch(
 
 /** 进入桌面时提示需要处理的待办：无期限的，或已到期 / 剩余不到 2 天的 */
 async function checkPendingTodos(): Promise<void> {
+  const userId = auth.user?.id ?? '';
+  if (checkingPendingTodos) return;
+  if (userId && pendingTodoPromptedFor === userId) return;
+  checkingPendingTodos = true;
+
   try {
     const counts = await remindersApi.summary();
     const plain = counts.pendingPlain ?? 0;
     const soon = counts.pendingSoon ?? 0;
     // 普通有期限的待办不打扰，只有无期限或快到期时才进入页面弹窗
     if (plain === 0 && soon === 0) return;
+
+    if (userId) pendingTodoPromptedFor = userId;
 
     let content: string;
     if (plain > 0 && soon > 0) {
@@ -218,6 +232,8 @@ async function checkPendingTodos(): Promise<void> {
     });
   } catch {
     // 待办加载失败不影响进入桌面
+  } finally {
+    checkingPendingTodos = false;
   }
 }
 
@@ -322,10 +338,17 @@ onMounted(() => {
   document.body.classList.add('has-desktop-taskbar');
   realtime.connect();
   disposeScrollMemory = installWindowScrollMemory();
-  setTimeout(() => void checkPendingTodos(), 900);
+  pendingTodoTimer = window.setTimeout(() => {
+    pendingTodoTimer = null;
+    void checkPendingTodos();
+  }, 900);
 });
 
 onBeforeUnmount(() => {
+  if (pendingTodoTimer !== null) {
+    window.clearTimeout(pendingTodoTimer);
+    pendingTodoTimer = null;
+  }
   document.body.classList.remove('has-desktop-taskbar');
   stopKeepAwake();
   disposeScrollMemory?.();

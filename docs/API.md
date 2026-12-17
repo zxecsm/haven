@@ -70,7 +70,7 @@
 | 登录失败（按账号）                          | 递增延迟，最高约 3 秒；不锁定账号            |
 | 免密登录验证码（按账号 + IP）               | 每分钟最多 20 次错误尝试                     |
 | 书签元信息抓取 `POST /bookmarks/fetch`      | 20 次 / 分钟 / 用户                          |
-| 搜索引擎图标抓取 `POST /search/icons/fetch` | 20 次 / 分钟 / 用户                          |
+| 搜索引擎图标操作（`POST /search/icons`、`/icons/fetch`） | 20 次 / 分钟 / 用户                          |
 | 公开 API                                    | 由管理后台配置，默认 60 次 / 分钟            |
 
 ### 1.5 分页
@@ -444,6 +444,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 请求要点：
 
 - 列表：`scope=all|ungrouped|group`、`groupId?`、`q?`、`page`、`pageSize`
+- 搜索：`q`（最长 100 字）、`limit`（1–200，默认 50）
 - 创建：`{ url, title?, groupId?, icon?, description?, tags? }`
 - 更新：任意字段 + `baseUpdatedAt?`（乐观锁，冲突错误码 `BOOKMARK_CONFLICT`）
 - 定位：`{ groupId?, beforeId?, afterId? }`
@@ -786,6 +787,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 列表：`scope=pending|done`、`limit`、`cursor`
 - 摘要：`{ pending, done, pendingDue, pendingPlain, pendingSoon }`；`pendingSoon` 为已到期或剩余不到 2 天的未完成待办
 - 新建 / 更新：`{ title, note?, dueAt?, remindAt?, pinned? }`
+- 生效时间统一为 `dueAt ?? remindAt`：同时存在时以 `dueAt` 为准，排序、分页、提醒与通知去重都使用该时间
 - 批量：`{ action: "complete" | "uncomplete" | "pin" | "unpin" | "delete", ids }`
 - 返回 `{ affected }`
 
@@ -797,12 +799,12 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 | 方法   | 路径                | 说明                            |
 | ------ | ------------------- | ------------------------------- |
-| GET    | `/engines`          | 搜索引擎列表 + 当前引擎         |
+| GET    | `/engines`          | 搜索引擎列表 + 当前引擎 + 数量上限 |
 | POST   | `/engines`          | 新建搜索引擎                    |
 | PATCH  | `/engines/:id`      | 更新搜索引擎                    |
 | DELETE | `/engines/:id`      | 删除搜索引擎                    |
 | PUT    | `/current-engine`   | 设置当前引擎                    |
-| POST   | `/icons`            | 上传图标（base64）              |
+| POST   | `/icons`            | 上传图标（base64，限流 20 次/分钟） |
 | POST   | `/icons/fetch`      | 抓取网站图标（限流 20 次/分钟） |
 | GET    | `/icons/:file`      | 读取图标                        |
 | GET    | `/history`          | 搜索历史                        |
@@ -812,12 +814,14 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | POST   | `/bookmark-history` | 记录书签打开                    |
 | DELETE | `/bookmark-history` | 清空书签历史                    |
 
+- 引擎列表：返回 `{ items, currentEngineId, limits: { engines, history } }`；`history` 同时决定历史保留条数与读取上限
 - 引擎：`{ name, letter?, color?, url, icon? }`
 - 当前引擎：`{ engineId }`
 - 图标上传：`{ data: base64, mime }`
-- 图标抓取：`{ url }`；默认拦截内网 / 回环 / 元数据地址，超级管理员可以抓取内网地址
-- 搜索历史：`{ query, engineId?, kind? }`；`kind` 为 `search`（默认，走搜索引擎）或 `url`（直接打开的网址，不关联引擎，历史里显示「直接访问」）
+- 图标抓取：`{ url }`，返回 `{ file, preview }`（`preview` 为草稿预览用 data URL）；默认拦截内网 / 回环 / 元数据地址，超级管理员可以抓取内网地址
+- 搜索历史：`{ query, engineId?, kind? }`；`kind` 为 `search`（默认，走搜索引擎）或 `url`（直接打开的网址，不关联引擎，历史里显示「直接访问」）；`search` 关键词最长 200 字
 - 书签历史：`{ bookmarkId }`
+- 历史读取：`GET /history` 默认 50 条，`GET /bookmark-history` 默认 20 条，最大均为配置的 `limits.search.history`
 
 ---
 

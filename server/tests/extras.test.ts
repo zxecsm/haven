@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import type { Express } from 'express';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const PASSWORD = 'extras-pass-123';
 const PEER_PASSWORD = 'extras-peer-123';
@@ -318,6 +318,170 @@ describe('待办', () => {
 
     const summary = await agent.get('/api/reminders/summary');
     expect(summary.body.done).toBe(0);
+  });
+
+  it('同时设置截止与提醒时间时按截止时间生效', async () => {
+    const now = Date.now();
+    const pastDue = await agent
+      .post('/api/reminders')
+      .send({ title: '截止优先-已到点', dueAt: now - 1000, remindAt: now + 3_600_000 });
+    const pastRemind = await agent
+      .post('/api/reminders')
+      .send({ title: '截止优先-未到点', dueAt: now + 3_600_000, remindAt: now - 1000 });
+
+    const { processDueReminders } = await import('../src/modules/reminders/scheduler.js');
+    processDueReminders(now);
+
+    const notices = await agent.get('/api/notifications');
+    const refs = notices.body.items
+      .filter((item: { kind: string }) => item.kind === 'reminder')
+      .map((item: { refId: string }) => item.refId);
+    expect(refs).toContain(pastDue.body.id);
+    expect(refs).not.toContain(pastRemind.body.id);
+
+    await agent.delete(`/api/reminders/${pastDue.body.id}`).expect(204);
+    await agent.delete(`/api/reminders/${pastRemind.body.id}`).expect(204);
+    await agent.delete('/api/notifications').expect(204);
+  });
+
+  it('编辑待办只在生效时间变化时重置提醒状态', async () => {
+    const due = Date.now() - 1000;
+    const created = await agent
+      .post('/api/reminders')
+      .send({ title: '统一时间', remindAt: due });
+    const id = created.body.id as string;
+    const { processDueReminders } = await import('../src/modules/reminders/scheduler.js');
+    const { reminderRepo } = await import('../src/db/repos/reminder.repo.js');
+
+    expect(processDueReminders()).toBeGreaterThanOrEqual(1);
+    expect(reminderRepo.findOwned(adminId, id)?.notified_at).toBeTypeOf('number');
+
+    // 仅把旧的 remind_at 归一化到 due_at，生效时间未变，不重复提醒
+    await agent
+      .patch(`/api/reminders/${id}`)
+      .send({ dueAt: due, remindAt: null, title: '统一时间-改名' })
+      .expect(200);
+    expect(reminderRepo.findOwned(adminId, id)?.notified_at).toBeTypeOf('number');
+
+    // 真正修改生效时间后才重置提醒状态
+    await agent
+      .patch(`/api/reminders/${id}`)
+      .send({ dueAt: due - 1000 })
+      .expect(200);
+    expect(reminderRepo.findOwned(adminId, id)?.notified_at).toBeNull();
+
+    await agent.delete(`/api/reminders/${id}`).expect(204);
+    await agent.delete('/api/notifications').expect(204);
+  });
+
+  it('通知发送失败会释放抢占并在下轮重试', async () => {
+    const created = await agent
+      .post('/api/reminders')
+      .send({ title: '失败重试', dueAt: Date.now() - 1000 });
+    const { processDueReminders } = await import('../src/modules/reminders/scheduler.js');
+    const { notificationService } = await import('../src/modules/notifications/service.js');
+
+    const spy = vi.spyOn(notificationService, 'push').mockImplementationOnce(() => {
+      throw new Error('push failed');
+    });
+    expect(processDueReminders()).toBe(0);
+    spy.mockRestore();
+
+    expect(processDueReminders()).toBeGreaterThanOrEqual(1);
+    const notices = await agent.get('/api/notifications');
+    expect(
+      notices.body.items.some(
+        (item: { kind: string; refId: string }) =>
+          item.kind === 'reminder' && item.refId === created.body.id,
+      ),
+    ).toBe(true);
+
+    await agent.delete(`/api/reminders/${created.body.id}`).expect(204);
+    await agent.delete('/api/notifications').expect(204);
+  });
+
+  it('恢复已完成待办会重置提醒状态并重新提醒', async () => {
+    const created = await agent
+      .post('/api/reminders')
+      .send({ title: '恢复重提醒', dueAt: Date.now() - 1000 });
+    const id = created.body.id as string;
+    const { processDueReminders } = await import('../src/modules/reminders/scheduler.js');
+    const { reminderRepo } = await import('../src/db/repos/reminder.repo.js');
+
+    expect(processDueReminders()).toBeGreaterThanOrEqual(1);
+    expect(reminderRepo.findOwned(adminId, id)?.notified_at).toBeTypeOf('number');
+
+    // 单条切换：完成 → 恢复
+    await agent.post(`/api/reminders/${id}/toggle`).expect(200);
+    await agent.post(`/api/reminders/${id}/toggle`).expect(200);
+    expect(reminderRepo.findOwned(adminId, id)?.notified_at).toBeNull();
+    expect(processDueReminders()).toBeGreaterThanOrEqual(1);
+
+    // 批量恢复同样重置提醒状态
+    await agent.post(`/api/reminders/${id}/toggle`).expect(200);
+    await agent
+      .post('/api/reminders/batch')
+      .send({ action: 'uncomplete', ids: [id] })
+      .expect(200);
+    expect(reminderRepo.findOwned(adminId, id)?.notified_at).toBeNull();
+
+    await agent.delete(`/api/reminders/${id}`).expect(204);
+    await agent.delete('/api/notifications').expect(204);
+  });
+
+  it('批量恢复和单条恢复都受未完成上限限制', async () => {
+    const { getConfig, updateConfig } = await import('../src/config/index.js');
+    const previous = getConfig();
+    updateConfig({
+      limits: {
+        ...previous.limits,
+        reminders: { ...previous.limits.reminders, pending: 1 },
+      },
+    });
+    try {
+      const completed = await agent
+        .post('/api/reminders')
+        .send({ title: '限额-已完成' });
+      const doneId = completed.body.id as string;
+      await agent.post(`/api/reminders/${doneId}/toggle`).expect(200);
+
+      const active = await agent.post('/api/reminders').send({ title: '限额-未完成' });
+      const activeId = active.body.id as string;
+
+      const batchRestore = await agent
+        .post('/api/reminders/batch')
+        .send({ action: 'uncomplete', ids: [doneId] });
+      expect(batchRestore.status).toBe(400);
+
+      await agent.post(`/api/reminders/${doneId}/toggle`).expect(400);
+
+      await agent.delete(`/api/reminders/${doneId}`).expect(204);
+      await agent.delete(`/api/reminders/${activeId}`).expect(204);
+    } finally {
+      updateConfig({ limits: previous.limits });
+    }
+  });
+
+  it('分页 cursor 与 page 不能同时传递', async () => {
+    const created: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const item = await agent.post('/api/reminders').send({ title: `分页冲突 ${i}` });
+      created.push(item.body.id as string);
+    }
+    const first = await agent
+      .get('/api/reminders')
+      .query({ scope: 'pending', limit: 1 });
+    const conflict = await agent.get('/api/reminders').query({
+      scope: 'pending',
+      limit: 1,
+      cursor: first.body.nextCursor,
+      page: 1,
+    });
+    expect(conflict.status).toBe(400);
+
+    for (const id of created) {
+      await agent.delete(`/api/reminders/${id}`).expect(204);
+    }
   });
 });
 

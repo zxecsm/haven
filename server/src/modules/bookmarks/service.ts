@@ -366,9 +366,9 @@ export const bookmarkService = {
     };
   },
 
-  search(userId: string, query: string): PublicBookmark[] {
+  search(userId: string, query: string, limit = 500): PublicBookmark[] {
     const pattern = `%${escapeLike(query.trim())}%`;
-    return bookmarkRepo.search(userId, pattern).map(toPublic);
+    return bookmarkRepo.search(userId, pattern, limit).map(toPublic);
   },
 
   async metadata(userId: string, url: string) {
