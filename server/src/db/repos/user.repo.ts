@@ -215,11 +215,7 @@ export const userRepo = {
     ).all(...filter.values, cursor.username, cursor.username, cursor.id, limit);
   },
 
-  countGroupCandidates(
-    userId: string,
-    conversationId: string | null,
-    query: string,
-  ): number {
+  countGroupCandidates(userId: string, conversationId: string | null, query: string): number {
     const filter = groupCandidateFilter(userId, conversationId, query);
     return (
       stmt<unknown[], { total: number }>(
@@ -424,6 +420,14 @@ export const userRepo = {
 
     if (!row) throw new Error('更新头像失败');
     return row;
+  },
+
+  findSlotUsers(wallpaperId: string): string[] {
+    const rows = stmt<[string, string], { id: string }>(
+      `SELECT DISTINCT id FROM user
+       WHERE desktop_wallpaper_id = ? OR mobile_wallpaper_id = ?`,
+    ).all(wallpaperId, wallpaperId);
+    return rows.map((row) => row.id);
   },
 
   setWallpaperSlot(

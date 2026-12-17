@@ -42,6 +42,16 @@ imageRoutes.get('/thumb/:id', async (req, res) => {
   res.sendFile(file, { dotfiles: 'allow' });
 });
 
+/** 本人原图（含回收站），供预览统一获取原图；公开外链仍走 /i/:id */
+imageRoutes.get('/file/:id', (req, res) => {
+  const id = idString.parse(req.params.id);
+  const file = imageService.file(req.user!.id, id);
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.type(file.mime);
+  res.sendFile(file.path, { dotfiles: 'allow' });
+});
+
 const ImageIdsInput = z.object({ ids: z.array(idString).min(1).max(200) });
 
 imageRoutes.get('/trash', (req, res) => {

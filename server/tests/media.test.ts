@@ -146,9 +146,9 @@ beforeAll(async () => {
   chatConversationId = accepted.body.conversation.id as string;
 
   const conversations = await agent.get('/api/chat/conversations').expect(200);
-  selfConversationId = (
-    conversations.body.items as Array<{ id: string; self: boolean }>
-  ).find((item) => item.self)!.id;
+  selfConversationId = (conversations.body.items as Array<{ id: string; self: boolean }>).find(
+    (item) => item.self,
+  )!.id;
 });
 
 afterAll(async () => {
@@ -503,6 +503,54 @@ describe('壁纸分页与批量', () => {
       .post('/api/wallpapers/trash/purge')
       .send({ ids: [id] })
       .expect(200);
+  });
+
+  it('彻底删除不会删掉活跃壁纸，回收站原图仅本人可预览', async () => {
+    const buffer = Buffer.concat([PNG, Buffer.from('active-purge-guard')]);
+    const upload = await agent
+      .post('/api/wallpapers/upload')
+      .field('type', 'desktop')
+      .field('title', '未进回收站')
+      .attach('file', buffer, { filename: 'guard.png', contentType: 'image/png' });
+    expect(upload.status).toBe(201);
+    const id = upload.body.id as string;
+
+    const skipped = await agent
+      .post('/api/wallpapers/trash/purge')
+      .send({ ids: [id] })
+      .expect(200);
+    expect(skipped.body.purged).toBe(0);
+    expect(
+      (await agent.get('/api/wallpapers').query({ scope: 'mine' })).body.items.some(
+        (item: { id: string }) => item.id === id,
+      ),
+    ).toBe(true);
+
+    await agent.delete(`/api/wallpapers/${id}`).expect(204);
+    // 本人回收站可读原图，供预览使用；其他用户仍不可见
+    await agent.get(`/api/wallpapers/file/${id}`).expect(200);
+    await peerAgent.get(`/api/wallpapers/file/${id}`).expect(404);
+
+    const purged = await agent
+      .post('/api/wallpapers/trash/purge')
+      .send({ ids: [id] })
+      .expect(200);
+    expect(purged.body.purged).toBe(1);
+    await agent.get(`/api/wallpapers/file/${id}`).expect(404);
+  });
+
+  it('按真实内容决定响应 MIME，不信任客户端声明', async () => {
+    const upload = await agent
+      .post('/api/wallpapers/upload')
+      .field('type', 'desktop')
+      .field('title', 'MIME 校验')
+      .attach('file', Buffer.concat([PNG, Buffer.from('mismatch-mime')]), {
+        filename: 'fake.gif',
+        contentType: 'image/gif',
+      });
+    expect(upload.status).toBe(201);
+    const file = await agent.get(upload.body.url).expect(200);
+    expect(file.headers['content-type']).toContain('image/png');
   });
 });
 
@@ -1521,9 +1569,7 @@ describe('聊天', () => {
     expect(contact.unread).toBe(1);
     expect(contact.lastMessage.content).toBe('你好，管理员');
 
-    const messages = await agent.get(
-      `/api/chat/conversations/${chatConversationId}/messages`,
-    );
+    const messages = await agent.get(`/api/chat/conversations/${chatConversationId}/messages`);
     expect(messages.body.items).toHaveLength(1);
     expect(messages.body.items[0].mine).toBe(false);
 
@@ -1617,9 +1663,7 @@ describe('聊天', () => {
     expect(saved.status).toBe(200);
     expect(saved.body.content).toBe('还没发完的草稿');
 
-    const fetched = await peerAgent.get(
-      `/api/chat/conversations/${chatConversationId}/draft`,
-    );
+    const fetched = await peerAgent.get(`/api/chat/conversations/${chatConversationId}/draft`);
     expect(fetched.body.content).toBe('还没发完的草稿');
 
     const contacts = await peerAgent.get('/api/chat/conversations');
@@ -1633,9 +1677,7 @@ describe('聊天', () => {
       .send({ type: 'text', text: '发出去了' })
       .expect(201);
 
-    const cleared = await peerAgent.get(
-      `/api/chat/conversations/${chatConversationId}/draft`,
-    );
+    const cleared = await peerAgent.get(`/api/chat/conversations/${chatConversationId}/draft`);
     expect(cleared.body.content).toBe('');
   });
 });

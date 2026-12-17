@@ -20,15 +20,19 @@ export const imagesApi = {
     title?: string,
     onProgress?: (percent: number) => void,
     signal?: AbortSignal,
-  ): Promise<HostedImage & { duplicate?: boolean }> {
+  ): Promise<HostedImage & { duplicate?: boolean; restored?: boolean }> {
     const form = new FormData();
     form.append('file', file, file.name);
     if (title) form.append('title', title);
 
-    return xhrUpload<HostedImage & { duplicate?: boolean }>('/api/images/upload', form, {
-      signal,
-      onProgress,
-    });
+    return xhrUpload<HostedImage & { duplicate?: boolean; restored?: boolean }>(
+      '/api/images/upload',
+      form,
+      {
+        signal,
+        onProgress,
+      },
+    );
   },
 
   remove(id: string): Promise<void> {

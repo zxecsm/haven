@@ -59,7 +59,6 @@ const dialog = useSafeDialog();
 const wallpaperStore = useWallpaperStore();
 const settings = useSettingsStore();
 const uploads = useUploadStore();
-let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
 const PAGE_SIZE = 60;
 const TRASH_PAGE_SIZE = 50;
@@ -99,7 +98,7 @@ const trashDialogRef = ref<{
 } | null>(null);
 let trashLoadSeq = 0;
 let loadSeq = 0;
-let suppressRealtimeUntil = 0;
+let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
 const previewOpen = ref(false);
 const previewStart = ref(0);
 const loadedCovers = ref<Record<string, boolean>>({});
@@ -383,8 +382,8 @@ async function setWallpaperVisibility(
 ): Promise<void> {
   try {
     const updated = await wallpapersApi.update(item.id, { visibility });
-    markSelfWrite();
     item.visibility = updated.visibility;
+    if (scope.value === 'public' && visibility === 'private') removeLocal([item.id]);
     message.success(visibility === 'public' ? '已设为公开' : '已设为私密');
   } catch (error) {
     message.error((error as Error).message);
@@ -594,10 +593,6 @@ async function reloadLoaded(): Promise<void> {
   }
 }
 
-function markSelfWrite(): void {
-  suppressRealtimeUntil = Date.now() + 1200;
-}
-
 function removeLocal(ids: string[]): void {
   const removed = new Set(ids);
   const before = items.value.length;
@@ -678,7 +673,7 @@ function removeTrashLocal(ids: string[]): void {
   for (const id of ids) trashRecords.delete(id);
 }
 
-/** 恢复的壁纸直接插回当前列表顶部，不重拉 */
+/** 恢复的壁纸按原始创建时间归位，不重拉 */
 function insertRestoredWallpapers(records: Wallpaper[]): void {
   if (scope.value !== 'mine' && scope.value !== 'all') return;
   const known = new Set(items.value.map((item) => item.id));
@@ -688,7 +683,9 @@ function insertRestoredWallpapers(records: Wallpaper[]): void {
   if (candidates.length === 0) return;
 
   const anchor = gridRef.value?.capturePosition() ?? null;
-  items.value = [...candidates, ...items.value];
+  items.value = [...items.value, ...candidates].sort(
+    (a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id),
+  );
   total.value += candidates.length;
   if (anchor) void nextTick().then(() => gridRef.value?.restorePosition(anchor));
 }
@@ -706,7 +703,6 @@ async function restoreTrash(ids: string[]): Promise<void> {
       .map((id) => trashRecords.get(id))
       .filter((record): record is Wallpaper => Boolean(record));
     const result = await wallpapersApi.restore(ids);
-    markSelfWrite();
     message.success(`已恢复 ${result.restored} 张壁纸`);
     removeTrashLocal(ids);
     insertRestoredWallpapers(records);
@@ -718,7 +714,6 @@ async function restoreTrash(ids: string[]): Promise<void> {
 async function purgeTrash(ids: string[]): Promise<void> {
   try {
     const result = await wallpapersApi.purge(ids);
-    markSelfWrite();
     message.success(`已彻底删除 ${result.purged} 张壁纸`);
     removeTrashLocal(ids);
   } catch (error) {
@@ -729,7 +724,6 @@ async function purgeTrash(ids: string[]): Promise<void> {
 async function emptyTrash(): Promise<void> {
   try {
     const result = await wallpapersApi.emptyTrash();
-    markSelfWrite();
     message.success(`已清空回收站，共 ${result.purged} 张壁纸`);
     trashItems.value = [];
     trashRecords.clear();
@@ -743,6 +737,11 @@ async function emptyTrash(): Promise<void> {
 
 onMounted(load);
 watch([scope, type], () => {
+  // 切换范围/分类时先清空旧数据，加载失败也不会把上一个范围的列表留在新范围下
+  items.value = [];
+  total.value = 0;
+  nextCursor.value = null;
+  listError.value = '';
   void load();
 });
 watch(
@@ -751,7 +750,6 @@ watch(
     if (event?.topic !== 'wallpapers' || (event.data as { type?: string })?.type !== 'library') {
       return;
     }
-    if (Date.now() < suppressRealtimeUntil) return;
     // 批量导入可能连续触发多次 library，合并成一次列表刷新
     if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
     libraryReloadTimer = setTimeout(() => {
@@ -767,16 +765,25 @@ watch(isSuperadmin, (admin) => {
   if (!admin && scope.value === 'all') scope.value = 'mine';
 });
 
-/** 上传成功后直接插入列表顶部，不重新拉整页，避免滚动位置被拉回顶部 */
-function insertUploadedWallpaper(result: Wallpaper & { duplicate?: boolean }): void {
-  markSelfWrite();
-  if (result.duplicate) return;
+/** 上传/恢复成功后插入列表，避免滚动位置被拉回顶部 */
+function insertUploadedWallpaper(
+  result: Wallpaper & { duplicate?: boolean; restored?: boolean },
+): void {
   if (result.type !== type.value) return;
   if (scope.value !== 'mine' && scope.value !== 'all') return;
   if (items.value.some((item) => item.id === result.id)) return;
+  // 活跃记录已存在但不在当前已加载页里时，不应重复插入或虚增总数
+  if (result.duplicate && !result.restored) return;
 
   const anchor = gridRef.value?.capturePosition() ?? null;
-  items.value = [result, ...items.value];
+  if (result.restored) {
+    // 从回收站恢复的旧壁纸按原始创建时间归位
+    items.value = [...items.value, result].sort(
+      (a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id),
+    );
+  } else {
+    items.value = [result, ...items.value];
+  }
   total.value += 1;
   if (anchor) {
     void nextTick().then(() => gridRef.value?.restorePosition(anchor));
@@ -798,13 +805,16 @@ async function upload(files: File[]): Promise<void> {
           visibility: uploadVisibility.value,
         },
         onSuccess: (result) => {
-          insertUploadedWallpaper(result as Wallpaper & { duplicate?: boolean });
+          insertUploadedWallpaper(
+            result as Wallpaper & { duplicate?: boolean; restored?: boolean },
+          );
         },
       }),
     );
 
     const outcomes = await Promise.all(started.map((item) => item.done));
     let uploaded = 0;
+    let restored = 0;
     let duplicates = 0;
     const errors: string[] = [];
 
@@ -813,17 +823,18 @@ async function upload(files: File[]): Promise<void> {
         if (outcome.error) errors.push(outcome.error.message);
         continue;
       }
-      const result = outcome.result as Wallpaper & { duplicate?: boolean };
-      if (result.duplicate) duplicates += 1;
+      const result = outcome.result as Wallpaper & { duplicate?: boolean; restored?: boolean };
+      if (result.restored) restored += 1;
+      else if (result.duplicate) duplicates += 1;
       else uploaded += 1;
     }
 
-    if (uploaded > 0 || duplicates > 0) {
-      message.success(
-        duplicates > 0
-          ? `新增 ${uploaded} 张，${duplicates} 张已存在，已跳过`
-          : `已上传 ${uploaded} 张壁纸`,
-      );
+    if (uploaded > 0 || restored > 0 || duplicates > 0) {
+      const parts: string[] = [];
+      if (uploaded > 0) parts.push(`新增 ${uploaded} 张`);
+      if (restored > 0) parts.push(`从回收站恢复 ${restored} 张`);
+      if (duplicates > 0) parts.push(`${duplicates} 张已存在，已跳过`);
+      message.success(parts.join('，'));
     }
     if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
   } finally {
@@ -867,7 +878,11 @@ function apply(item: Wallpaper): void {
         const result = await wallpapersApi.copy(item.id);
         await applyWallpaper(result.wallpaper);
         // 复制出来的壁纸直接插到列表顶部，不重拉
-        insertUploadedWallpaper({ ...result.wallpaper, duplicate: result.duplicate });
+        insertUploadedWallpaper({
+          ...result.wallpaper,
+          duplicate: result.duplicate,
+          restored: result.restored,
+        });
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -881,7 +896,6 @@ function apply(item: Wallpaper): void {
 async function toggleFavorite(item: Wallpaper): Promise<void> {
   try {
     const result = await wallpapersApi.favorite(item.id, !item.favorite);
-    markSelfWrite();
     if (result.copied) {
       message.success('已收藏并添加到你的壁纸库');
     } else {
@@ -924,7 +938,6 @@ function remove(item: Wallpaper): void {
     onPositiveClick: async () => {
       try {
         await wallpapersApi.remove(item.id);
-        markSelfWrite();
         if (userId.value) wallpaperStore.clearItem(userId.value, item.id);
         removeLocal([item.id]);
       } catch (error) {
@@ -944,7 +957,6 @@ async function batchVisibility(value: string | number): Promise<void> {
   const visibility = value === 'public' ? 'public' : 'private';
   try {
     const result = await wallpapersApi.batchVisibility(ids, visibility);
-    markSelfWrite();
     message.success(
       `已将 ${result.updated} 张壁纸设为${visibility === 'public' ? '公开' : '私密'}${
         result.skipped > 0 ? `，跳过 ${result.skipped} 张` : ''
@@ -954,6 +966,7 @@ async function batchVisibility(value: string | number): Promise<void> {
     items.value = items.value.map((item) =>
       changed.has(item.id) ? { ...item, visibility } : item,
     );
+    if (scope.value === 'public' && visibility === 'private') removeLocal(ids);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -966,7 +979,6 @@ async function batchFavorite(favorite: boolean): Promise<void> {
   batchFavoriteBusy.value = true;
   try {
     const result = await wallpapersApi.batchFavorite(ids, favorite);
-    markSelfWrite();
     message.success(
       favorite
         ? result.copied > 0
@@ -999,7 +1011,6 @@ function batchDelete(): void {
     onPositiveClick: async () => {
       try {
         const result = await wallpapersApi.batchRemove(ids);
-        markSelfWrite();
         if (userId.value) {
           for (const id of ids) wallpaperStore.clearItem(userId.value, id);
         }
@@ -1038,7 +1049,6 @@ async function saveEdit(): Promise<void> {
       type: editType.value,
       visibility: editVisibility.value,
     });
-    markSelfWrite();
     closeWallpaperNow();
     if (userId.value) await wallpaperStore.load(userId.value);
     if (updated.type !== type.value) {
@@ -1154,11 +1164,7 @@ function onCoverLoad(id: string): void {
           class="history-row"
           :class="{ applied: appliedId === entry.wallpaper.id }"
         >
-          <span
-            class="history-thumb"
-            title="预览壁纸"
-            @click.stop="openHistoryPreview(entry)"
-          >
+          <span class="history-thumb" title="预览壁纸" @click.stop="openHistoryPreview(entry)">
             <img
               v-if="!failedHistory.has(historyKey(entry))"
               :src="historyThumbSrc(entry)"

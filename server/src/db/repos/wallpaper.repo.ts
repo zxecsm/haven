@@ -327,13 +327,6 @@ export const wallpaperRepo = {
     return row;
   },
 
-  remove(userId: string, id: string): number {
-    return stmt<[string, string]>('DELETE FROM wallpaper WHERE user_id = ? AND id = ?').run(
-      userId,
-      id,
-    ).changes;
-  },
-
   softDelete(ownerUserId: string, id: string, now: number): number {
     return stmt<[number, number, string, string]>(
       'UPDATE wallpaper SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id = ? AND deleted_at IS NULL',
@@ -382,14 +375,27 @@ export const wallpaperRepo = {
     );
   },
 
+  findAllTrash(userId: string): WallpaperRow[] {
+    return stmt<[string], WallpaperRow>(
+      'SELECT * FROM wallpaper WHERE user_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC',
+    ).all(userId);
+  },
+
   emptyTrash(userId: string): WallpaperRow[] {
     return stmt<[string], WallpaperRow>(
       'DELETE FROM wallpaper WHERE user_id = ? AND deleted_at IS NOT NULL RETURNING *',
     ).all(userId);
   },
 
-  removeAny(id: string): number {
-    return stmt<[string]>('DELETE FROM wallpaper WHERE id = ?').run(id).changes;
+  /** 彻底删除：只允许删除已在回收站中的记录，活跃壁纸必须先软删除 */
+  purge(userId: string, id: string): WallpaperRow | null {
+    return (
+      stmt<[string, string], WallpaperRow>(
+        `DELETE FROM wallpaper
+         WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL
+         RETURNING *`,
+      ).get(userId, id) ?? null
+    );
   },
 
   setFavorite(userId: string, wallpaperId: string, favorite: boolean, now: number): void {

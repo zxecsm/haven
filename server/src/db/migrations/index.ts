@@ -884,4 +884,29 @@ CREATE INDEX idx_reminder_user
   ON reminder (user_id, done_at, due_at, remind_at);
 `,
   },
+  {
+    version: 3,
+    name: 'image-host-unique-owner-path',
+    sql: `
+DELETE FROM image_host
+WHERE id IN (
+  SELECT id FROM (
+    SELECT id,
+      ROW_NUMBER() OVER (
+        PARTITION BY user_id, path
+        ORDER BY (deleted_at IS NULL) DESC, created_at ASC, id ASC
+      ) AS rn
+    FROM image_host
+  ) WHERE rn > 1
+);
+
+DELETE FROM library_ref
+WHERE owner_type = 'image'
+  AND owner_id NOT IN (SELECT id FROM image_host);
+
+DROP INDEX IF EXISTS idx_image_host_owner_path;
+CREATE UNIQUE INDEX idx_image_host_owner_path
+  ON image_host (user_id, path);
+`,
+  },
 ];

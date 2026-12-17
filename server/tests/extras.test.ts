@@ -346,9 +346,7 @@ describe('待办', () => {
 
   it('编辑待办只在生效时间变化时重置提醒状态', async () => {
     const due = Date.now() - 1000;
-    const created = await agent
-      .post('/api/reminders')
-      .send({ title: '统一时间', remindAt: due });
+    const created = await agent.post('/api/reminders').send({ title: '统一时间', remindAt: due });
     const id = created.body.id as string;
     const { processDueReminders } = await import('../src/modules/reminders/scheduler.js');
     const { reminderRepo } = await import('../src/db/repos/reminder.repo.js');
@@ -439,9 +437,7 @@ describe('待办', () => {
       },
     });
     try {
-      const completed = await agent
-        .post('/api/reminders')
-        .send({ title: '限额-已完成' });
+      const completed = await agent.post('/api/reminders').send({ title: '限额-已完成' });
       const doneId = completed.body.id as string;
       await agent.post(`/api/reminders/${doneId}/toggle`).expect(200);
 
@@ -468,9 +464,7 @@ describe('待办', () => {
       const item = await agent.post('/api/reminders').send({ title: `分页冲突 ${i}` });
       created.push(item.body.id as string);
     }
-    const first = await agent
-      .get('/api/reminders')
-      .query({ scope: 'pending', limit: 1 });
+    const first = await agent.get('/api/reminders').query({ scope: 'pending', limit: 1 });
     const conflict = await agent.get('/api/reminders').query({
       scope: 'pending',
       limit: 1,
@@ -607,6 +601,9 @@ describe('图床', () => {
     await agent.delete(`/api/images/${id}`).expect(204);
     expect((await agent.get('/api/images')).body.items).toHaveLength(0);
     expect((await request(app).get(`/i/${id}`)).status).toBe(404);
+    // 本人回收站可通过认证接口读取原图预览，其他用户不行
+    expect((await agent.get(`/api/images/file/${id}`)).status).toBe(200);
+    await peerAgent.get(`/api/images/file/${id}`).expect(404);
 
     const trash = await agent.get('/api/images/trash').expect(200);
     expect(trash.body.items.some((item: { id: string }) => item.id === id)).toBe(true);
@@ -674,6 +671,25 @@ describe('图床', () => {
     });
 
     expect(res.status).toBe(400);
+  });
+
+  it('按真实内容决定图床 MIME，不信任客户端声明', async () => {
+    const upload = await agent
+      .post('/api/images/upload')
+      .field('title', 'MIME 校验')
+      .attach('file', Buffer.concat([PNG, Buffer.from('image-mismatch-mime')]), {
+        filename: 'fake.gif',
+        contentType: 'image/gif',
+      })
+      .expect(201);
+    expect(upload.body.mime).toBe('image/png');
+    const file = await request(app).get(upload.body.url).expect(200);
+    expect(file.headers['content-type']).toContain('image/png');
+    await agent.delete(`/api/images/${upload.body.id}`).expect(204);
+    await agent
+      .post('/api/images/trash/purge')
+      .send({ ids: [upload.body.id] })
+      .expect(200);
   });
 });
 

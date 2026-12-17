@@ -109,19 +109,19 @@ publicApiRoutes.use((req, res, next) => {
 });
 
 /** 把一张公开壁纸作为图片文件直接返回 */
-function sendWallpaperFile(
+async function sendWallpaperFile(
   id: string,
   res: Response,
   cacheControl = 'public, max-age=31536000, immutable',
-): void {
-  const file = wallpaperService.publicFile(id);
+): Promise<void> {
+  const file = await wallpaperService.publicFile(id);
   res.setHeader('Cache-Control', cacheControl);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.type(file.mime ?? 'image/jpeg');
   res.sendFile(file.path, { dotfiles: 'allow' });
 }
 
-publicApiRoutes.get('/wallpapers/random', requirePublicApi('randomWallpaper'), (req, res) => {
+publicApiRoutes.get('/wallpapers/random', requirePublicApi('randomWallpaper'), async (req, res) => {
   const query = z
     .object({
       type: wallType.optional(),
@@ -134,7 +134,7 @@ publicApiRoutes.get('/wallpapers/random', requirePublicApi('randomWallpaper'), (
   if (query.format === 'image') {
     // 默认直接给图片文件：`<img src=".../wallpapers/random?key=...">` 拿来就能用。
     // 随机结果不能进缓存，否则每次刷新都是同一张。
-    sendWallpaperFile(item.id, res, 'no-store');
+    await sendWallpaperFile(item.id, res, 'no-store');
     return;
   }
 
@@ -149,10 +149,14 @@ publicApiRoutes.get('/wallpapers/random', requirePublicApi('randomWallpaper'), (
   res.json(item);
 });
 
-publicApiRoutes.get('/wallpapers/:id/file', requirePublicApi('randomWallpaper'), (req, res) => {
-  const id = z.string().refine(isUlid, '壁纸 ID 不正确').parse(req.params.id);
-  sendWallpaperFile(id, res);
-});
+publicApiRoutes.get(
+  '/wallpapers/:id/file',
+  requirePublicApi('randomWallpaper'),
+  async (req, res) => {
+    const id = z.string().refine(isUlid, '壁纸 ID 不正确').parse(req.params.id);
+    await sendWallpaperFile(id, res);
+  },
+);
 
 /* ------------------------------- 网站图标 ------------------------------- */
 

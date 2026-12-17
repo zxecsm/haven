@@ -48,17 +48,21 @@ export const wallpapersApi = {
     visibility: WallpaperVisibility = 'private',
     onProgress?: (percent: number) => void,
     signal?: AbortSignal,
-  ): Promise<Wallpaper & { duplicate?: boolean }> {
+  ): Promise<Wallpaper & { duplicate?: boolean; restored?: boolean }> {
     const form = new FormData();
     form.append('file', file, file.name);
     form.append('type', type);
     form.append('title', title);
     form.append('visibility', visibility);
 
-    return xhrUpload<Wallpaper & { duplicate?: boolean }>('/api/wallpapers/upload', form, {
-      signal,
-      onProgress,
-    });
+    return xhrUpload<Wallpaper & { duplicate?: boolean; restored?: boolean }>(
+      '/api/wallpapers/upload',
+      form,
+      {
+        signal,
+        onProgress,
+      },
+    );
   },
 
   update(
@@ -74,8 +78,10 @@ export const wallpapersApi = {
     });
   },
 
-  copy(id: string): Promise<{ wallpaper: Wallpaper; duplicate: boolean }> {
-    return post<{ wallpaper: Wallpaper; duplicate: boolean }>(`/wallpapers/${id}/copy`);
+  copy(id: string): Promise<{ wallpaper: Wallpaper; duplicate: boolean; restored?: boolean }> {
+    return post<{ wallpaper: Wallpaper; duplicate: boolean; restored?: boolean }>(
+      `/wallpapers/${id}/copy`,
+    );
   },
 
   remove(id: string): Promise<void> {

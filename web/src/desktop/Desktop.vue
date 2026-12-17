@@ -98,7 +98,7 @@ const dateText = computed(() => {
   return `${date} ${weekday}`;
 });
 
-/** 桌面壁纸按视口和 DPR 请求服务端缩放过的版本，加载成功后再淡入 */
+/** 桌面壁纸请求原图，加载成功后再淡入 */
 const displayWallpaperUrl = computed(() => activeWallpaper.value?.url ?? '');
 
 const wallpaperImageUrl = ref('');

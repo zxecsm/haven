@@ -14,7 +14,11 @@ import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js'
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
-import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
+import {
+  detectImageFormatFromFile,
+  formatFromDetectedType,
+  readImageMeta,
+} from '../../utils/imageMeta.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { isSuperadmin } from '../user/roles.js';
@@ -22,36 +26,6 @@ import { WALLPAPER_LIMITS, assertBatchSize, assertCanCreateWallpapers } from './
 import { wallpaperThumbnail } from './thumbnails.js';
 
 export type { WallpaperType } from '../../db/repos/wallpaper.repo.js';
-
-const ALLOWED_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/avif',
-  'image/gif',
-  'image/bmp',
-]);
-
-function extensionFor(contentType: string, detected?: string): string {
-  const type = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
-  const map: Record<string, string> = {
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-    'image/webp': 'webp',
-    'image/avif': 'avif',
-    'image/gif': 'gif',
-    'image/bmp': 'bmp',
-  };
-
-  const fromType = map[type];
-  if (fromType) return fromType;
-
-  const detectedType = (detected ?? '').toLowerCase();
-  if (detectedType === 'jpg' || detectedType === 'jpeg') return 'jpg';
-  if (['png', 'webp', 'avif', 'gif', 'bmp'].includes(detectedType)) return detectedType;
-
-  throw AppError.badRequest('不支持的图片格式');
-}
 
 function userIsSuperadmin(userId: string): boolean {
   return isSuperadmin(userRepo.findById(userId));
@@ -156,11 +130,11 @@ function validateVisibility(value: string): WallpaperVisibility {
 async function copyToOwn(
   userId: string,
   source: WallpaperRow,
-): Promise<{ row: WallpaperRow; duplicate: boolean }> {
+): Promise<{ row: WallpaperRow; duplicate: boolean; restored: boolean }> {
   const existing = wallpaperRepo.findByOwnerAndPath(userId, source.path);
   if (existing) {
     const full = wallpaperRepo.findForViewer(userId, existing.id) ?? existing;
-    return { row: full, duplicate: true };
+    return { row: full, duplicate: true, restored: false };
   }
 
   const trashed = wallpaperRepo.findAnyByOwnerAndPath(userId, source.path);
@@ -172,27 +146,39 @@ async function copyToOwn(
       nowMs(),
     );
     const full = wallpaperRepo.findForViewer(userId, trashed.id) ?? trashed;
-    return { row: full, duplicate: true };
+    return { row: full, duplicate: false, restored: true };
   }
 
   assertCanCreateWallpapers(userId);
 
   const id = ulid();
   await libraryService.setRef('wallpaper', id, userId, source.path);
-  const row = wallpaperRepo.create({
-    id,
-    userId,
-    title: source.title,
-    path: source.path,
-    type: source.type,
-    width: source.width,
-    height: source.height,
-    size: source.size,
-    visibility: 'private',
-    now: nowMs(),
-  });
+  let row: WallpaperRow;
+  try {
+    assertCanCreateWallpapers(userId);
+    row = wallpaperRepo.create({
+      id,
+      userId,
+      title: source.title,
+      path: source.path,
+      type: source.type,
+      width: source.width,
+      height: source.height,
+      size: source.size,
+      visibility: 'private',
+      now: nowMs(),
+    });
+  } catch (error) {
+    await libraryService.removeRef('wallpaper', id).catch(() => undefined);
+    const raced = wallpaperRepo.findByOwnerAndPath(userId, source.path);
+    if (raced) {
+      const full = wallpaperRepo.findForViewer(userId, raced.id) ?? raced;
+      return { row: full, duplicate: true, restored: false };
+    }
+    throw error;
+  }
   const full = wallpaperRepo.findForViewer(userId, id) ?? row;
-  return { row: full, duplicate: false };
+  return { row: full, duplicate: false, restored: false };
 }
 
 export const wallpaperService = {
@@ -261,8 +247,14 @@ export const wallpaperService = {
 
   /** 壁纸删除/修改后，把最新槽位同步给自己 */
   notifySlots(userId: string) {
-    publishToUser(userId, 'user', { kind: 'wallpaper-slots', slots: slotView(userId) });
-    return slotView(userId);
+    const slots = slotView(userId);
+    publishToUser(userId, 'user', { kind: 'wallpaper-slots', slots });
+    return slots;
+  },
+
+  /** 当前把该壁纸设成槽位的用户，用于可见性/类型/删除变化后逐一失效通知 */
+  slotUsers(id: string): string[] {
+    return userRepo.findSlotUsers(id);
   },
 
   random(userId: string, type?: WallpaperType) {
@@ -288,12 +280,14 @@ export const wallpaperService = {
   },
 
   /** 公开接口：只允许读取公开壁纸的原图 */
-  publicFile(id: string): { path: string; mime?: string } {
+  async publicFile(id: string): Promise<{ path: string; mime?: string }> {
     const row = wallpaperRepo.findById(id);
     if (!row || row.visibility !== 'public' || !libraryService.isBlobHash(row.path)) {
       throw AppError.notFound('壁纸不存在');
     }
-    return { path: blobPath(row.path), mime: libraryService.blobMime(row.path) };
+    const path = blobPath(row.path);
+    const detected = await detectImageFormatFromFile(path);
+    return { path, mime: detected?.mime ?? libraryService.blobMime(row.path) };
   },
 
   /**
@@ -312,10 +306,11 @@ export const wallpaperService = {
     if (buffer.length > getConfig().uploads.wallpaper) {
       throw AppError.badRequest('图片大小超过系统限制');
     }
+    const declaredType = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
     if (
-      contentType &&
-      !contentType.startsWith('image/') &&
-      contentType !== 'application/octet-stream'
+      declaredType &&
+      !declaredType.startsWith('image/') &&
+      declaredType !== 'application/octet-stream'
     ) {
       throw AppError.badRequest('只支持图片文件');
     }
@@ -336,35 +331,24 @@ export const wallpaperService = {
       throw AppError.badRequest('图片尺寸过大');
     }
 
+    const format = formatFromDetectedType(dimensions.type);
+    if (!format) throw AppError.badRequest('不支持的图片格式');
+
     const wallpaperType = type
       ? validateType(type)
       : dimensions.width >= dimensions.height
         ? 'desktop'
         : 'mobile';
 
-    const ext = extensionFor(contentType, dimensions.type);
-    if (
-      contentType &&
-      !ALLOWED_TYPES.has(contentType.split(';')[0]?.trim().toLowerCase() ?? '') &&
-      contentType !== 'application/octet-stream'
-    ) {
-      // 扩展名可信时仍允许，兼容部分客户端的非标准 content-type
-    }
-
-    const mimeType = normalizeImageMime(contentType).startsWith('image/')
-      ? normalizeImageMime(contentType)
-      : ext === 'jpg'
-        ? 'image/jpeg'
-        : `image/${ext}`;
-    const stored = await libraryService.storeBuffer(buffer, mimeType);
-    const existing = wallpaperRepo.findByOwnerAndPath(userId, stored.hash);
+    const hashed = await libraryService.hashBuffer(buffer);
+    const existing = wallpaperRepo.findByOwnerAndPath(userId, hashed.hash);
     if (existing) {
       const full = wallpaperRepo.findForViewer(userId, existing.id) ?? existing;
-      return { ...toPublic(full), duplicate: true };
+      return { ...toPublic(full), duplicate: true, restored: false };
     }
 
     // 同内容壁纸可能还在回收站，恢复旧记录而不是插入新行，避免唯一索引冲突
-    const trashed = wallpaperRepo.findAnyByOwnerAndPath(userId, stored.hash);
+    const trashed = wallpaperRepo.findAnyByOwnerAndPath(userId, hashed.hash);
     if (trashed) {
       wallpaperRepo.restore(userId, trashed.id);
       wallpaperRepo.update(
@@ -377,28 +361,42 @@ export const wallpaperService = {
         nowMs(),
       );
       const full = wallpaperRepo.findForViewer(userId, trashed.id) ?? trashed;
-      return { ...toPublic(full), duplicate: true };
+      return { ...toPublic(full), duplicate: true, restored: true };
     }
 
     assertCanCreateWallpapers(userId);
 
+    const stored = await libraryService.storeBuffer(buffer, format.mime);
     const id = ulid();
     const now = nowMs();
     await libraryService.setRef('wallpaper', id, userId, stored.hash);
-    const row = wallpaperRepo.create({
-      id,
-      userId,
-      title: title.trim().slice(0, 100) || '未命名壁纸',
-      path: stored.hash,
-      type: wallpaperType,
-      width: dimensions.width,
-      height: dimensions.height,
-      size: buffer.length,
-      visibility: wallpaperVisibility,
-      now,
-    });
+    let row: WallpaperRow;
+    try {
+      // setRef 有异步让出，并发上传时在真正插入前再校验一次数量上限
+      assertCanCreateWallpapers(userId);
+      row = wallpaperRepo.create({
+        id,
+        userId,
+        title: title.trim().slice(0, 100) || '未命名壁纸',
+        path: stored.hash,
+        type: wallpaperType,
+        width: dimensions.width,
+        height: dimensions.height,
+        size: buffer.length,
+        visibility: wallpaperVisibility,
+        now,
+      });
+    } catch (error) {
+      await libraryService.removeRef('wallpaper', id).catch(() => undefined);
+      const raced = wallpaperRepo.findByOwnerAndPath(userId, stored.hash);
+      if (raced) {
+        const full = wallpaperRepo.findForViewer(userId, raced.id) ?? raced;
+        return { ...toPublic(full), duplicate: true, restored: false };
+      }
+      throw error;
+    }
     const full = wallpaperRepo.findForViewer(userId, id) ?? row;
-    return { ...toPublic(full), duplicate: false };
+    return { ...toPublic(full), duplicate: false, restored: false };
   },
 
   /** 秒传：blob 已有，校验图片后创建当前用户的壁纸条目 */
@@ -435,25 +433,34 @@ export const wallpaperService = {
     return toPublic(full);
   },
 
-  async remove(userId: string, id: string): Promise<void> {
+  async remove(userId: string, id: string): Promise<string> {
     const row = wallpaperRepo.findAnyById(id);
     if (!row) throw AppError.notFound('壁纸不存在');
     if (row.user_id !== userId && !userIsSuperadmin(userId)) {
       throw AppError.forbidden('只能删除自己的壁纸');
     }
     wallpaperRepo.softDelete(row.user_id, id, nowMs());
+    return row.user_id;
   },
 
   async file(
     userId: string,
     id: string,
   ): Promise<{ path: string; filename: string; mime?: string }> {
-    const row = requireVisible(userId, id);
+    let row = wallpaperRepo.findForViewer(userId, id);
+    if (!row || !canView(row, userId)) {
+      // 本人回收站里的壁纸仍可查看原图，供回收站预览使用；其他人始终不可见
+      const any = wallpaperRepo.findAnyById(id);
+      if (!any || any.user_id !== userId) throw AppError.notFound('壁纸不存在');
+      row = any;
+    }
     if (!libraryService.isBlobHash(row.path)) throw AppError.notFound('壁纸文件不存在');
+    const path = blobPath(row.path);
+    const detected = await detectImageFormatFromFile(path);
     return {
-      path: blobPath(row.path),
+      path,
       filename: row.path,
-      mime: libraryService.blobMime(row.path),
+      mime: detected?.mime ?? libraryService.blobMime(row.path),
     };
   },
 
@@ -483,10 +490,14 @@ export const wallpaperService = {
   async copy(userId: string, id: string) {
     const row = requireVisible(userId, id);
     if (row.user_id === userId) {
-      return { wallpaper: toPublic(row), duplicate: true };
+      return { wallpaper: toPublic(row), duplicate: true, restored: false };
     }
     const result = await copyToOwn(userId, row);
-    return { wallpaper: toPublic(result.row), duplicate: result.duplicate };
+    return {
+      wallpaper: toPublic(result.row),
+      duplicate: result.duplicate,
+      restored: result.restored,
+    };
   },
 
   async favoriteMany(userId: string, ids: string[], favorite: boolean) {
@@ -500,7 +511,13 @@ export const wallpaperService = {
       for (const row of rows) {
         if (row.user_id === userId || seen.has(row.path)) continue;
         seen.add(row.path);
-        if (!wallpaperRepo.findByOwnerAndPath(userId, row.path)) needed += 1;
+        // 活跃副本直接复用，回收站副本恢复不增加数量；只有全新路径才占配额
+        if (
+          !wallpaperRepo.findByOwnerAndPath(userId, row.path) &&
+          !wallpaperRepo.findAnyByOwnerAndPath(userId, row.path)
+        ) {
+          needed += 1;
+        }
       }
       assertCanCreateWallpapers(userId, needed);
     }
@@ -516,17 +533,19 @@ export const wallpaperService = {
   async removeMany(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
+    const ownerIds = new Set<string>();
     for (const id of unique) {
       const row = wallpaperRepo.findById(id);
       if (!row) throw AppError.notFound('壁纸不存在');
       if (row.user_id !== userId && !userIsSuperadmin(userId)) {
         throw AppError.forbidden('只能删除自己的壁纸');
       }
+      ownerIds.add(row.user_id);
     }
     for (const id of unique) {
       await wallpaperService.remove(userId, id);
     }
-    return { removed: unique.length };
+    return { removed: unique.length, ownerIds: [...ownerIds] };
   },
 
   trashList(userId: string, page = 1, pageSize = 60, rawCursor?: string) {
@@ -565,41 +584,59 @@ export const wallpaperService = {
   restore(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let restored = 0;
+    const rows: WallpaperRow[] = [];
     for (const id of unique) {
       const row = wallpaperRepo.findAnyById(id);
       if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) {
         throw AppError.notFound('壁纸不存在');
       }
-      restored += wallpaperRepo.restore(row.user_id, id);
+      rows.push(row);
     }
-    return { restored };
+    let restored = 0;
+    const ownerIds = new Set<string>();
+    for (const row of rows) {
+      ownerIds.add(row.user_id);
+      restored += wallpaperRepo.restore(row.user_id, row.id);
+    }
+    return { restored, ownerIds: [...ownerIds] };
   },
 
   async purge(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
     let purged = 0;
+    const ownerIds = new Set<string>();
+    const slotUserIds = new Set<string>();
     for (const id of unique) {
       const row = wallpaperRepo.findAnyById(id);
       if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) continue;
-      wallpaperRepo.removeAny(id);
+      // 只允许彻底删除回收站里的记录，防止绕过软删除直接抹掉活跃壁纸
+      if (row.deleted_at === null) continue;
+      for (const uid of userRepo.findSlotUsers(id)) slotUserIds.add(uid);
+      const removed = wallpaperRepo.purge(row.user_id, id);
+      if (!removed) continue;
+      ownerIds.add(row.user_id);
       if (libraryService.isBlobHash(row.path)) {
         await libraryService.removeRef('wallpaper', id);
       }
       purged += 1;
     }
-    return { purged };
+    return { purged, ownerIds: [...ownerIds], slotUserIds: [...slotUserIds] };
   },
 
   async emptyTrash(userId: string) {
+    const pending = wallpaperRepo.findAllTrash(userId);
+    const slotUserIds = new Set<string>();
+    for (const row of pending) {
+      for (const uid of userRepo.findSlotUsers(row.id)) slotUserIds.add(uid);
+    }
     const rows = wallpaperRepo.emptyTrash(userId);
     for (const row of rows) {
       if (libraryService.isBlobHash(row.path)) {
         await libraryService.removeRef('wallpaper', row.id);
       }
     }
-    return { purged: rows.length };
+    return { purged: rows.length, slotUserIds: [...slotUserIds] };
   },
 
   setVisibilityMany(

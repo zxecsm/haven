@@ -5,7 +5,7 @@ import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconUpload from '~icons/lucide/upload';
 import { NButton, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { imagesApi } from '@/api/images';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -29,7 +29,7 @@ import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { useUploadStore } from '@/uploads/queue';
 
-type UploadResult = HostedImage & { duplicate?: boolean };
+type UploadResult = HostedImage & { duplicate?: boolean; restored?: boolean };
 
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -79,7 +79,7 @@ const trashDialogRef = ref<{
 } | null>(null);
 let trashLoadSeq = 0;
 let loadSeq = 0;
-let suppressRealtimeUntil = 0;
+let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
 const previewOpen = ref(false);
 const previewStart = ref(0);
 
@@ -331,18 +331,23 @@ async function reloadLoaded(): Promise<void> {
   }
 }
 
-function markSelfWrite(): void {
-  suppressRealtimeUntil = Date.now() + 1200;
+function scheduleRealtimeReload(): void {
+  if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+  libraryReloadTimer = setTimeout(() => {
+    libraryReloadTimer = null;
+    void reloadLoaded();
+  }, 300);
 }
 
 function mapTrashItem(item: HostedImage): TrashItem {
+  const originalUrl = `/api/images/file/${item.id}`;
   return {
     id: item.id,
     title: item.title,
     subtitle: `${item.width}×${item.height} · ${sizeText(item)}`,
     thumbUrl: item.thumbUrl,
-    src: item.url,
-    downloadUrl: item.url,
+    src: originalUrl,
+    downloadUrl: originalUrl,
   };
 }
 
@@ -404,14 +409,16 @@ function removeTrashLocal(ids: string[]): void {
   for (const id of ids) trashRecords.delete(id);
 }
 
-/** 恢复的图片直接插回列表顶部，不重拉 */
+/** 恢复的图片按原始创建时间归位，不重拉 */
 function insertRestoredImages(records: HostedImage[]): void {
   const known = new Set(items.value.map((item) => item.id));
   const candidates = records.filter((record) => !known.has(record.id));
   if (candidates.length === 0) return;
 
   const anchor = gridRef.value?.capturePosition() ?? null;
-  items.value = [...candidates, ...items.value];
+  items.value = [...items.value, ...candidates].sort(
+    (a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id),
+  );
   total.value += candidates.length;
   if (anchor) void nextTick().then(() => gridRef.value?.restorePosition(anchor));
 }
@@ -429,7 +436,6 @@ async function restoreTrash(ids: string[]): Promise<void> {
       .map((id) => trashRecords.get(id))
       .filter((record): record is HostedImage => Boolean(record));
     const result = await imagesApi.restore(ids);
-    markSelfWrite();
     message.success(`已恢复 ${result.restored} 张图片`);
     removeTrashLocal(ids);
     insertRestoredImages(records);
@@ -441,7 +447,6 @@ async function restoreTrash(ids: string[]): Promise<void> {
 async function purgeTrash(ids: string[]): Promise<void> {
   try {
     const result = await imagesApi.purge(ids);
-    markSelfWrite();
     message.success(`已彻底删除 ${result.purged} 张图片`);
     removeTrashLocal(ids);
   } catch (error) {
@@ -452,7 +457,6 @@ async function purgeTrash(ids: string[]): Promise<void> {
 async function emptyTrash(): Promise<void> {
   try {
     const result = await imagesApi.emptyTrash();
-    markSelfWrite();
     message.success(`已清空回收站，共 ${result.purged} 张图片`);
     trashItems.value = [];
     trashRecords.clear();
@@ -470,20 +474,33 @@ watch(
   () => realtime.lastEvent,
   (event) => {
     if (event?.topic !== 'images') return;
-    if (Date.now() < suppressRealtimeUntil) return;
-    void reloadLoaded();
+    if ((event.data as { type?: string })?.type !== 'library') return;
+    // 多次变更合并成一次刷新，服务端数据为准，避免本地局部更新与真实状态漂移
+    scheduleRealtimeReload();
   },
 );
 
+onBeforeUnmount(() => {
+  if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+});
+
 /** 上传成功后直接插入列表顶部，不重新拉整页，避免滚动位置被拉回顶部 */
 function insertUploadedImage(result: UploadResult): void {
-  markSelfWrite();
   uploadResults.value = [result, ...uploadResults.value];
   resultOpen.value = true;
   if (items.value.some((item) => item.id === result.id)) return;
+  // 活跃记录已存在但不在当前已加载页里时，不应重复插入或虚增总数
+  if (result.duplicate && !result.restored) return;
 
   const anchor = gridRef.value?.capturePosition() ?? null;
-  items.value = [result, ...items.value];
+  if (result.restored) {
+    // 从回收站恢复的旧图片按原始创建时间归位，而不是一律插到顶部
+    items.value = [...items.value, result].sort(
+      (a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id),
+    );
+  } else {
+    items.value = [result, ...items.value];
+  }
   total.value += 1;
   if (anchor) {
     void nextTick().then(() => gridRef.value?.restorePosition(anchor));
@@ -551,7 +568,8 @@ function escapeHtml(value: string): string {
 }
 
 function markdownFor(item: HostedImage): string {
-  return `![${item.title}](${absoluteUrl(item)})`;
+  const alt = item.title.replace(/([\\\[\]])/g, '\\$1');
+  return `![${alt}](${absoluteUrl(item)})`;
 }
 
 function htmlFor(item: HostedImage): string {
@@ -567,7 +585,6 @@ function remove(item: HostedImage): void {
     onPositiveClick: async () => {
       try {
         await imagesApi.remove(item.id);
-        markSelfWrite();
         removeLocal([item.id]);
       } catch (error) {
         message.error((error as Error).message);
@@ -603,7 +620,6 @@ function batchDelete(): void {
     onPositiveClick: async () => {
       try {
         const result = await imagesApi.batchRemove(ids);
-        markSelfWrite();
         message.success(`已删除 ${result.removed} 张图片`);
         removeLocal(ids);
       } catch (error) {
@@ -784,7 +800,8 @@ function sizeText(item: HostedImage): string {
           <div class="result-info">
             <div class="result-title">
               {{ item.title }}
-              <span v-if="item.duplicate" class="duplicate-badge">已存在，直接复用</span>
+              <span v-if="item.restored" class="duplicate-badge">已从回收站恢复</span>
+              <span v-else-if="item.duplicate" class="duplicate-badge">已存在，直接复用</span>
             </div>
             <div class="result-meta">
               {{ item.width }} × {{ item.height }} · {{ sizeText(item) }} · {{ item.mime }}

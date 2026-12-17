@@ -10,29 +10,11 @@ import {
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
-import { readImageMeta, normalizeImageMime } from '../../utils/imageMeta.js';
+import { formatFromDetectedType, readImageMeta } from '../../utils/imageMeta.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { IMAGE_LIMITS, assertBatchSize, assertCanCreateImages } from './limits.js';
 import { imageHostThumbnail } from './thumbnails.js';
-
-const MIME_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/avif': 'avif',
-  'image/bmp': 'bmp',
-};
-
-const EXT_MIME: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  avif: 'image/avif',
-  bmp: 'image/bmp',
-};
 
 function publicUrl(id: string): string {
   return `/i/${id}`;
@@ -40,6 +22,18 @@ function publicUrl(id: string): string {
 
 function publicThumbUrl(id: string): string {
   return `/api/images/thumb/${id}`;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeMarkdownAlt(value: string): string {
+  return value.replace(/([\\\[\]])/g, '\\$1');
 }
 
 function sourceFor(row: ImageHostRow): { path: string; key: string } {
@@ -58,8 +52,8 @@ function toPublic(row: ImageHostRow) {
     createdAt: row.created_at,
     url: publicUrl(row.id),
     thumbUrl: publicThumbUrl(row.id),
-    markdown: `![${row.title}](${publicUrl(row.id)})`,
-    html: `<img src="${publicUrl(row.id)}" alt="${row.title}" />`,
+    markdown: `![${escapeMarkdownAlt(row.title)}](${publicUrl(row.id)})`,
+    html: `<img src="${publicUrl(row.id)}" alt="${escapeHtml(row.title)}" />`,
   };
 }
 
@@ -118,6 +112,14 @@ export const imageService = {
     if (buffer.length > getConfig().uploads.imageHost) {
       throw AppError.badRequest('图片大小超过系统限制');
     }
+    const declaredType = mime.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (
+      declaredType &&
+      !declaredType.startsWith('image/') &&
+      declaredType !== 'application/octet-stream'
+    ) {
+      throw AppError.badRequest('只支持图片文件');
+    }
 
     let dimensions;
     try {
@@ -131,57 +133,59 @@ export const imageService = {
       throw AppError.badRequest('图片尺寸过大');
     }
 
-    const type = normalizeImageMime(mime);
-    const ext =
-      MIME_EXT[type] ??
-      (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp'].includes(
-        (dimensions.type ?? '').toLowerCase(),
-      )
-        ? (dimensions.type ?? '').toLowerCase().replace('jpeg', 'jpg')
-        : '');
+    const format = formatFromDetectedType(dimensions.type);
+    if (!format) throw AppError.badRequest('只支持 PNG/JPG/GIF/WebP/AVIF 等格式');
 
-    if (!ext || !EXT_MIME[ext]) throw AppError.badRequest('只支持 PNG/JPG/GIF/WebP/AVIF 等格式');
-
-    const mimeType = EXT_MIME[ext] ?? 'application/octet-stream';
-    const stored = await libraryService.storeBuffer(buffer, mimeType);
-    const existing = imageRepo.findByOwnerAndPath(userId, stored.hash);
+    const hashed = await libraryService.hashBuffer(buffer);
+    const existing = imageRepo.findByOwnerAndPath(userId, hashed.hash);
     if (existing) {
-      return { ...toPublic(existing), duplicate: true };
+      return { ...toPublic(existing), duplicate: true, restored: false };
     }
 
-    const itemTitle = title.trim().slice(0, 120) || `${ulid().slice(-6)}.${ext}`;
-    const trashed = imageRepo.findAnyByOwnerAndPath(userId, stored.hash);
+    const itemTitle = title.trim().slice(0, 120) || `${ulid().slice(-6)}.${format.ext}`;
+    const trashed = imageRepo.findAnyByOwnerAndPath(userId, hashed.hash);
     if (trashed) {
       imageRepo.revive(userId, trashed.id, {
         title: itemTitle,
-        mime: mimeType,
+        mime: format.mime,
         width: dimensions.width,
         height: dimensions.height,
         size: buffer.length,
       });
       const row = imageRepo.findOwned(userId, trashed.id) ?? trashed;
-      return { ...toPublic(row), duplicate: true };
+      return { ...toPublic(row), duplicate: true, restored: true };
     }
 
     assertCanCreateImages(userId);
 
+    const stored = await libraryService.storeBuffer(buffer, format.mime);
     const id = ulid();
     const now = nowMs();
     await libraryService.setRef('image', id, userId, stored.hash);
 
-    const row = imageRepo.create({
-      id,
-      userId,
-      title: itemTitle,
-      path: stored.hash,
-      mime: mimeType,
-      width: dimensions.width,
-      height: dimensions.height,
-      size: buffer.length,
-      now,
-    });
+    let row: ImageHostRow;
+    try {
+      // setRef 有异步让出，并发上传时在真正插入前再校验一次数量上限
+      assertCanCreateImages(userId);
+      row = imageRepo.create({
+        id,
+        userId,
+        title: itemTitle,
+        path: stored.hash,
+        mime: format.mime,
+        width: dimensions.width,
+        height: dimensions.height,
+        size: buffer.length,
+        now,
+      });
+    } catch (error) {
+      await libraryService.removeRef('image', id).catch(() => undefined);
+      const raced = imageRepo.findByOwnerAndPath(userId, stored.hash);
+      if (raced) return { ...toPublic(raced), duplicate: true, restored: false };
+      throw error;
+    }
 
-    return { ...toPublic(row), duplicate: false };
+    return { ...toPublic(row), duplicate: false, restored: false };
   },
 
   /** 秒传：blob 已有，校验图片后创建当前用户的图床条目 */
@@ -247,11 +251,11 @@ export const imageService = {
   restore(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let restored = 0;
     for (const id of unique) {
       if (!imageRepo.findAnyOwned(userId, id)) throw AppError.notFound('图片不存在');
-      restored += imageRepo.restore(userId, id);
     }
+    let restored = 0;
+    for (const id of unique) restored += imageRepo.restore(userId, id);
     return { restored };
   },
 
@@ -291,8 +295,17 @@ export const imageService = {
     return imageHostThumbnail(source.path, source.key);
   },
 
+  /** 本人原图（含回收站），供图床窗口和回收站预览统一用原图 */
+  file(userId: string, id: string): { path: string; mime: string } {
+    const row = imageRepo.findAnyOwned(userId, id);
+    if (!row) throw AppError.notFound('图片不存在');
+    const source = sourceFor(row);
+    return { path: source.path, mime: row.mime };
+  },
+
   /** 公开图床缩略图：/i/:id 本来就是公开的，公开笔记预览也需要缩略图 */
   async publicThumbnail(id: string): Promise<string> {
+    if (!/^[0-9A-Za-z]{20,32}$/.test(id)) throw AppError.notFound('图片不存在');
     const row = imageRepo.find(id);
     if (!row) throw AppError.notFound('图片不存在');
     const source = sourceFor(row);

@@ -478,7 +478,6 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | PUT    | `/slots/:type`      | 设置槽位（`type=desktop   | mobile`） |
 | GET    | `/file/:id`         | 原图                      |
 | GET    | `/thumb/:id`        | 缩略图（webp）            |
-| GET    | `/display/:id?w&h`  | 按尺寸生成显示图（webp）  |
 | POST   | `/batch/favorite`   | 批量收藏                  |
 | POST   | `/batch/delete`     | 批量删除（移入回收站）    |
 | POST   | `/batch/visibility` | 批量公开 / 私有           |
@@ -833,6 +832,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | ------ | ---------------- | ---------------------- |
 | GET    | `/`              | 图片列表               |
 | GET    | `/thumb/:id`     | 缩略图（webp）         |
+| GET    | `/file/:id`      | 本人原图（含回收站）   |
 | POST   | `/batch/delete`  | 批量删除（移入回收站） |
 | GET    | `/trash`         | 回收站列表             |
 | POST   | `/trash/restore` | 恢复                   |

@@ -231,6 +231,16 @@ async function blobFileExists(path: string): Promise<boolean> {
   );
 }
 
+/** 只计算哈希，不写入文件库；用于查重和配额判断，避免超限请求留下孤儿 blob */
+async function hashBuffer(
+  buffer: Buffer,
+): Promise<{ hash: string; quickHash: string; size: number }> {
+  if (buffer.length === 0) throw AppError.badRequest('文件为空');
+  const hash = await fullHashBuffer(buffer);
+  const quickHash = await quickHashBuffer(buffer);
+  return { hash, quickHash, size: buffer.length };
+}
+
 async function storeBuffer(
   buffer: Buffer,
   mime: string,
@@ -647,6 +657,7 @@ function blobMime(hash: string): string {
 }
 
 export const libraryService = {
+  hashBuffer,
   storeBuffer,
   storeFile,
   storeTemp,

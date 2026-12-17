@@ -17,6 +17,22 @@ function notifyWallpaperLibrary(userId: string): void {
   publishToUser(userId, 'wallpapers', { type: 'library' });
 }
 
+/**
+ * 壁纸变化后通知所有受影响用户：
+ * - 操作者与拥有者刷新壁纸库（超管代删他人壁纸时拥有者也要收到）
+ * - 把该壁纸当槽位的用户重新校验槽位并推送最新槽位
+ */
+function notifyWallpaperChange(
+  actorId: string,
+  ownerIds: Iterable<string> = [],
+  slotUserIds: Iterable<string> = [],
+): void {
+  const slots = new Set(slotUserIds);
+  const libraryUsers = new Set<string>([actorId, ...ownerIds, ...slots]);
+  for (const userId of libraryUsers) notifyWallpaperLibrary(userId);
+  for (const userId of slots) wallpaperService.notifySlots(userId);
+}
+
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
 const typeSchema = z.enum(['desktop', 'mobile']);
 const visibilitySchema = z.enum(['public', 'private']);
@@ -104,24 +120,28 @@ wallpaperRoutes.get('/trash', (req, res) => {
 wallpaperRoutes.post('/trash/restore', (req, res) => {
   const input = WallpaperIdsInput.parse(req.body ?? {});
   const result = wallpaperService.restore(req.user!.id, input.ids);
-  notifyWallpaperLibrary(req.user!.id);
+  const slotUsers = new Set<string>();
+  for (const id of input.ids) {
+    for (const uid of wallpaperService.slotUsers(id)) slotUsers.add(uid);
+  }
+  notifyWallpaperChange(req.user!.id, result.ownerIds, slotUsers);
   wallpaperService.notifySlots(req.user!.id);
-  res.json(result);
+  res.json({ restored: result.restored });
 });
 
 wallpaperRoutes.post('/trash/purge', async (req, res) => {
   const input = WallpaperIdsInput.parse(req.body ?? {});
   const result = await wallpaperService.purge(req.user!.id, input.ids);
-  notifyWallpaperLibrary(req.user!.id);
+  notifyWallpaperChange(req.user!.id, result.ownerIds, result.slotUserIds);
   wallpaperService.notifySlots(req.user!.id);
-  res.json(result);
+  res.json({ purged: result.purged });
 });
 
 wallpaperRoutes.delete('/trash', async (req, res) => {
   const result = await wallpaperService.emptyTrash(req.user!.id);
-  notifyWallpaperLibrary(req.user!.id);
+  notifyWallpaperChange(req.user!.id, [], result.slotUserIds);
   wallpaperService.notifySlots(req.user!.id);
-  res.json(result);
+  res.json({ purged: result.purged });
 });
 
 wallpaperRoutes.post('/batch/favorite', async (req, res) => {
@@ -134,15 +154,25 @@ wallpaperRoutes.post('/batch/favorite', async (req, res) => {
 wallpaperRoutes.post('/batch/delete', async (req, res) => {
   const input = WallpaperIdsInput.parse(req.body ?? {});
   const result = await wallpaperService.removeMany(req.user!.id, input.ids);
-  notifyWallpaperLibrary(req.user!.id);
+  const slotUsers = new Set<string>();
+  for (const id of input.ids) {
+    for (const uid of wallpaperService.slotUsers(id)) slotUsers.add(uid);
+  }
+  notifyWallpaperChange(req.user!.id, result.ownerIds, slotUsers);
   wallpaperService.notifySlots(req.user!.id);
-  res.json(result);
+  res.json({ removed: result.removed });
 });
 
 wallpaperRoutes.post('/batch/visibility', (req, res) => {
   const input = WallpaperIdsInput.extend({ visibility: visibilitySchema }).parse(req.body ?? {});
   const result = wallpaperService.setVisibilityMany(req.user!.id, input.ids, input.visibility);
-  if (result.updated > 0) notifyWallpaperLibrary(req.user!.id);
+  if (result.updated > 0) {
+    const slotUsers = new Set<string>();
+    for (const id of input.ids) {
+      for (const uid of wallpaperService.slotUsers(id)) slotUsers.add(uid);
+    }
+    notifyWallpaperChange(req.user!.id, [], slotUsers);
+  }
   res.json(result);
 });
 
@@ -158,7 +188,8 @@ wallpaperRoutes.patch('/:id', (req, res) => {
     .parse(req.body ?? {});
 
   const result = wallpaperService.update(req.user!.id, id, input);
-  notifyWallpaperLibrary(req.user!.id);
+  const slotUsers = new Set(wallpaperService.slotUsers(id));
+  notifyWallpaperChange(req.user!.id, [result.ownerId], slotUsers);
   wallpaperService.notifySlots(req.user!.id);
   res.json(result);
 });
@@ -180,8 +211,9 @@ wallpaperRoutes.post('/:id/copy', async (req, res) => {
 
 wallpaperRoutes.delete('/:id', async (req, res) => {
   const { id } = z.object({ id: idString }).parse(req.params);
-  await wallpaperService.remove(req.user!.id, id);
-  notifyWallpaperLibrary(req.user!.id);
+  const ownerId = await wallpaperService.remove(req.user!.id, id);
+  const slotUsers = new Set(wallpaperService.slotUsers(id));
+  notifyWallpaperChange(req.user!.id, [ownerId], slotUsers);
   wallpaperService.notifySlots(req.user!.id);
   res.status(204).end();
 });
@@ -193,7 +225,7 @@ wallpaperRoutes.post('/upload', (req, res, next) => {
     limits: { files: 1, fileSize: getConfig().uploads.wallpaper, fields: 10 },
   });
 
-  let type: WallpaperType = 'desktop';
+  let type: WallpaperType | undefined;
   let title = '';
   let visibility: 'public' | 'private' = 'private';
   let contentType = '';
@@ -220,15 +252,8 @@ wallpaperRoutes.post('/upload', (req, res, next) => {
     contentType = info.mimeType ?? '';
     filename = info.filename ?? '';
     const chunks: Buffer[] = [];
-    let total = 0;
 
     stream.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > 20 * 1024 * 1024) {
-        sizeExceeded = true;
-        stream.resume();
-        return;
-      }
       chunks.push(chunk);
     });
 
@@ -259,7 +284,7 @@ wallpaperRoutes.post('/upload', (req, res, next) => {
           type,
           visibility,
         );
-        notifyWallpaperLibrary(req.user!.id);
+        notifyWallpaperChange(req.user!.id);
         res.status(201).json(item);
       } catch (error) {
         next(error);
