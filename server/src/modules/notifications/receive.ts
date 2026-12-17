@@ -22,7 +22,8 @@ function firstString(value: unknown): string {
  * 外部通知收信接口：/api/s/:token
  * - GET / POST 都支持，text 必填，title 可选；
  * - token 关闭或不存在时统一返回 403，不暴露账号是否存在；
- * - 转发请求会带上当前进程的标记头，命中时直接忽略，避免自己给自己循环。
+ * - 转发请求会带上当前实例的随机标记头，命中时直接忽略，避免本实例自己给自己循环；
+ *   其他实例的请求头名称不同，不会被误判。
  */
 notifyReceiveRoutes.all('/:token', (req, res) => {
   const token = tokenSchema.parse(req.params.token);

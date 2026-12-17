@@ -19,6 +19,7 @@ import { computed, ref, watch } from 'vue';
 
 import { playNotificationSound, unlockNotificationSound } from '@/composables/useNotificationSound';
 import { useChatIntentStore } from '@/stores/chatIntent';
+import { useChatViewingStore } from '@/stores/chatViewing';
 import { useClipboardStore } from '@/stores/clipboard';
 import { useNotificationStore } from '@/stores/notifications';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -33,6 +34,7 @@ const notifications = useNotificationStore();
 const realtime = useRealtimeStore();
 const windows = useWindowStore();
 const chatIntent = useChatIntentStore();
+const chatViewing = useChatViewingStore();
 const remindersIntent = useRemindersIntentStore();
 const clipboard = useClipboardStore();
 const settings = useSettingsStore();
@@ -244,8 +246,23 @@ async function showBrowserNotification(notification: AppNotification): Promise<b
   }
 }
 
+function chatConversationId(notification: AppNotification): string {
+  const payload = notification.payload as { conversationId?: unknown } | null | undefined;
+  if (typeof payload?.conversationId === 'string' && payload.conversationId) {
+    return payload.conversationId;
+  }
+  return notification.kind === 'chat' ? notification.refId : '';
+}
+
+function viewingChatNotification(notification: AppNotification): boolean {
+  if (notification.kind !== 'chat') return false;
+  return chatViewing.isViewing(chatConversationId(notification));
+}
+
 async function handleIncoming(notification: AppNotification): Promise<void> {
   if (notification.payload?.silent === true) return;
+  // 正在最前面查看该会话：已经看过消息，不再响铃或弹浏览器通知
+  if (viewingChatNotification(notification)) return;
 
   if (pageIsHidden()) {
     const shown = await showBrowserNotification(notification);
@@ -260,6 +277,27 @@ watch(
   () => notifications.lastIncoming,
   (notification) => {
     if (notification) void handleIncoming(notification);
+  },
+);
+
+/**
+ * 实时连接断开期间可能漏掉定向通知（服务端不保留历史），
+ * 重连成功后重新拉取第一页通知与未读数。
+ */
+let needsReload = false;
+let hasBeenOpen = realtime.status === 'open';
+watch(
+  () => realtime.status,
+  (status) => {
+    if (status !== 'open') {
+      if (hasBeenOpen) needsReload = true;
+      return;
+    }
+    hasBeenOpen = true;
+    if (needsReload) {
+      needsReload = false;
+      void notifications.load();
+    }
   },
 );
 </script>

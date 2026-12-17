@@ -324,6 +324,43 @@ describe('外部转发与收信', () => {
     expect(payload.text).toBe('转发测试消息');
   });
 
+  it('连续聊天消息合并成一条外部转发', async () => {
+    received = [];
+    await adminAgent
+      .put('/api/notifications/settings')
+      .send({ forward: { ...forwardConfig(), kinds: ['chat'] } })
+      .expect(200);
+
+    await aliceAgent
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '合并第一条' })
+      .expect(201);
+    await aliceAgent
+      .post(`/api/chat/conversations/${conversationId}/messages`)
+      .send({ type: 'text', text: '合并第二条' })
+      .expect(201);
+
+    await waitFor(() => received.length > 0);
+    // 合并窗口结束前不应产生第二条转发请求
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(received).toHaveLength(1);
+
+    const payload = JSON.parse((received[0] as { body: string }).body) as {
+      event: string;
+      text: string;
+    };
+    expect(payload.event).toBe('chat.message');
+    expect(payload.text).toContain('收到 2 条新消息');
+    expect(payload.text).toContain('合并第一条');
+    expect(payload.text).toContain('合并第二条');
+
+    await adminAgent
+      .put('/api/notifications/settings')
+      .send({ forward: { ...forwardConfig(), kinds: ['chat', 'presence', 'reminder'] } })
+      .expect(200);
+    await adminAgent.delete('/api/notifications').expect(204);
+  });
+
   it('勿扰通知不会转发', async () => {
     await adminAgent.patch(`/api/chat/friends/${aliceId}/muted`).send({ muted: true }).expect(200);
     received = [];
@@ -523,9 +560,9 @@ describe('外部转发与收信', () => {
     };
     expect(forwarded.event).toBe('external.receive');
     expect(forwarded.title).toBe('外部标题');
-    expect(
-      (received[0] as { headers: Record<string, unknown> }).headers['x-haven-forward-token'],
-    ).toBeTypeOf('string');
+    const { SELF_FORWARD_HEADER } = await import('../src/modules/notifications/selfForward.js');
+    const forwardRequest = received[0] as { headers: Record<string, unknown> };
+    expect(forwardRequest.headers[SELF_FORWARD_HEADER.toLowerCase()]).toBeTypeOf('string');
 
     await adminAgent
       .put('/api/notifications/settings')

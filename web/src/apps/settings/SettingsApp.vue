@@ -1716,7 +1716,7 @@ function showAvatar(url: string | null | undefined): boolean {
             <NSwitch v-model:value="notify.forward.enabled" />
           </div>
           <p class="block-tip">
-            按下面勾选的通知类型转发到外部应用；设置了勿扰的好友的聊天和上下线不会转发，也不会转发到自己的收信接口。
+            按下面勾选的通知类型转发到外部应用；设置了勿扰的好友的聊天和上下线不会转发，也不会转发到自己的收信接口。勾选「外部收信通知」后，外部收信接口产生的通知也会按此规则再次转发。
           </p>
 
           <div class="grid">
@@ -1820,7 +1820,7 @@ function showAvatar(url: string | null | undefined): boolean {
           <p class="block-tip">
             支持 GET / POST，参数
             <code>text</code
-            >（必填）、<code>title</code>、<code>silent</code>。关闭后旧地址立即失效；外部通知不会再次转发，避免自己给自己循环。
+            >（必填）、<code>title</code>、<code>silent</code>。关闭后旧地址立即失效；请求会携带本实例的随机标记，避免本实例自己转发给自己形成循环。
           </p>
           <div class="actions">
             <NButton size="small" type="primary" :loading="receiveSaving" @click="saveReceive">

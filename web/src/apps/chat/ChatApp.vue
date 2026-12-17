@@ -63,6 +63,7 @@ import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useWindowStore } from '@/stores/window';
 import { useChatIntentStore } from '@/stores/chatIntent';
+import { useChatViewingStore } from '@/stores/chatViewing';
 import { useNotificationStore } from '@/stores/notifications';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
@@ -91,6 +92,7 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const auth = useAuthStore();
 const chatIntent = useChatIntentStore();
+const chatViewing = useChatViewingStore();
 const notifications = useNotificationStore();
 const realtime = useRealtimeStore();
 const settings = useSettingsStore();
@@ -136,6 +138,23 @@ const peer = ref<ChatContact | null>(null);
 const isGroupChat = computed(() => peer.value?.type === 'group');
 const isDirectChat = computed(() => peer.value?.type === 'direct');
 const isSelfChat = computed(() => Boolean(peer.value?.self));
+
+/** 聊天窗口是否处于最前且未最小化（被其他窗口遮挡不算正在查看） */
+const chatWindowActive = computed(() => {
+  const win = windows.windows.find((item) => item.app === 'chat');
+  return Boolean(win && !win.minimized && windows.topId === win.id);
+});
+
+/** 真正在看当前会话：窗口在最前、页面可见且有焦点 */
+function isActivelyViewing(conversationId = peer.value?.id ?? ''): boolean {
+  return Boolean(
+    conversationId &&
+      peer.value?.id === conversationId &&
+      chatWindowActive.value &&
+      document.visibilityState === 'visible' &&
+      document.hasFocus(),
+  );
+}
 // 消息对象是不可变的，用 shallowRef 避免成千上万条消息全部变成深层响应式对象
 const messages = shallowRef<ChatMessage[]>([]);
 const imageViewerOpen = ref(false);
@@ -179,7 +198,7 @@ const hasNewer = ref(false);
  *
  * 它要「略小于常见行高」：估得越小，新行进入视口时被测量后的高度跳变越大（滚动抖动）；
  * 但也不能超过多数行高，否则未测量行的累计高度会偏大，滚到底部时多出一段空白。
- * 单行消息含间距约 2.85rem，时间分隔符约 1.95rem，取 2.5rem 贴近常见行高又留出余量。
+ * 单行消息含间距约 2.85rem，日期分隔符约 2rem，取 2.5rem 贴近常见行高又留出余量。
  */
 const messageItemSize = computed(() => Math.round(2.5 * BASE_FONT_SIZE * settings.scale));
 
@@ -188,16 +207,39 @@ interface MessageListItem {
   kind: 'time' | 'message';
   createdAt: number;
   msg: ChatMessage;
+  /** 群聊中是否需要渲染发送者头像；同人连续消息仅首条显示 */
+  showSenderAvatar: boolean;
 }
 
-/** 把时间分隔符和消息拍平成虚拟列表条目 */
+/** 把日期分隔符和消息拍平成虚拟列表条目 */
 const messageListItems = computed<MessageListItem[]>(() => {
   const items: MessageListItem[] = [];
+  const group = isGroupChat.value;
   messages.value.forEach((msg, index) => {
-    if (showTime(index)) {
-      items.push({ id: `time-${msg.id}`, kind: 'time', createdAt: msg.createdAt, msg });
+    const dayBreak = showDaySeparator(index);
+    if (dayBreak) {
+      items.push({
+        id: `time-${msg.id}`,
+        kind: 'time',
+        createdAt: msg.createdAt,
+        msg,
+        showSenderAvatar: false,
+      });
     }
-    items.push({ id: msg.id, kind: 'message', createdAt: msg.createdAt, msg });
+    const previous = messages.value[index - 1];
+    const continued =
+      !dayBreak &&
+      previous !== undefined &&
+      previous.type !== 'system' &&
+      previous.fromId === msg.fromId &&
+      previous.mine === msg.mine;
+    items.push({
+      id: msg.id,
+      kind: 'message',
+      createdAt: msg.createdAt,
+      msg,
+      showSenderAvatar: group && !msg.mine && msg.type !== 'system' && !continued,
+    });
   });
   return items;
 });
@@ -2051,11 +2093,9 @@ async function selectContact(contact: ChatContact): Promise<void> {
     messages.value = loaded.slice(-WINDOW_SIZE);
     hasMore.value = loaded.length >= 50;
     hasNewer.value = false;
-    await chatApi.read(contact.id).catch(() => undefined);
-    patchContact(contact.id, { unread: 0 });
-    void refreshTotalUnread();
-    void notifications.markRef('chat', contact.id);
     scrollToBottom();
+    if (isActivelyViewing(contact.id)) markConversationRead(contact.id);
+    void refreshTotalUnread();
     void nextTick(autoResizeInput);
   } catch (error) {
     message.error((error as Error).message);
@@ -2252,7 +2292,7 @@ async function reloadLatest(): Promise<void> {
     hasNewer.value = false;
     newMessageCount.value = 0;
     scrollToBottom();
-    await chatApi.read(target.id).catch(() => undefined);
+    if (isActivelyViewing(target.id)) markConversationRead(target.id);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -2965,12 +3005,31 @@ async function ensureContactLoaded(
   }
 }
 
-function touchContact(incoming: ChatMessage): void {
+/** 仅在用户确实正在查看该会话时标记已读；后台/最小化时保留未读 */
+function markConversationRead(id: string): void {
+  if (!peer.value || peer.value.id !== id) return;
+  patchContact(id, { unread: 0 });
+  void notifications.markRef('chat', id);
+  void chatApi
+    .read(id)
+    .catch(() => undefined)
+    .finally(() => {
+      if (peer.value?.id === id) void refreshTotalUnread();
+    });
+}
+
+function markReadIfViewing(): void {
+  const id = peer.value?.id;
+  if (id && isActivelyViewing(id)) markConversationRead(id);
+}
+
+function touchContact(incoming: ChatMessage, readCurrent = false): void {
   const conversationId = incoming.conversationId;
   const isCurrent = peer.value?.id === conversationId;
   const contact = contacts.value.find((item) => item.id === conversationId);
   const own = incoming.mine || incoming.fromId === me.value;
-  const unread = isCurrent || own ? 0 : (contact?.unread ?? 0) + 1;
+  // 只有窗口在最前且正在看当前会话时才清零，最小化/被遮挡时正常累计未读
+  const unread = own || (isCurrent && readCurrent) ? 0 : (contact?.unread ?? 0) + 1;
 
   const found = patchContact(conversationId, { lastMessage: incoming, unread });
 
@@ -3381,14 +3440,12 @@ watch(
     if (!incoming) return;
 
     const isCurrent = peer.value?.id === incoming.conversationId;
-    touchContact(incoming);
+    const viewing = isActivelyViewing(incoming.conversationId);
+    touchContact(incoming, viewing);
 
     if (isCurrent) {
       void appendMessage(incoming);
-      if (!incoming.mine) {
-        void chatApi.read(incoming.conversationId).catch(() => undefined);
-        void notifications.markRef('chat', incoming.conversationId);
-      }
+      if (!incoming.mine && viewing) markConversationRead(incoming.conversationId);
     }
   },
 );
@@ -3681,7 +3738,121 @@ function formatSize(bytes: number): string {
   return `${rounded} ${units[unit]}`;
 }
 
+/* ----------------------------- 文件卡片 ----------------------------- */
+
+const FILE_KIND_BY_EXT: Record<string, string> = (() => {
+  const groups: Record<string, string[]> = {
+    pdf: ['pdf'],
+    doc: ['doc', 'docx', 'rtf', 'odt', 'pages', 'wps'],
+    sheet: ['xls', 'xlsx', 'csv', 'ods', 'numbers', 'et'],
+    slide: ['ppt', 'pptx', 'odp', 'key', 'dps'],
+    archive: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst'],
+    audio: ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'wma'],
+    video: ['mp4', 'm4v', 'webm', 'ogv', 'mov', 'mkv', 'avi', 'wmv', 'flv'],
+    image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'heic', 'avif', 'tif', 'tiff'],
+    code: [
+      'js',
+      'mjs',
+      'cjs',
+      'ts',
+      'tsx',
+      'jsx',
+      'vue',
+      'py',
+      'go',
+      'rs',
+      'java',
+      'kt',
+      'c',
+      'h',
+      'cpp',
+      'hpp',
+      'cs',
+      'php',
+      'rb',
+      'swift',
+      'css',
+      'scss',
+      'less',
+      'html',
+      'htm',
+      'json',
+      'yml',
+      'yaml',
+      'toml',
+      'xml',
+      'sh',
+      'bash',
+      'sql',
+      'md',
+    ],
+  };
+  const map: Record<string, string> = {};
+  for (const [kind, extensions] of Object.entries(groups)) {
+    for (const extension of extensions) map[extension] = kind;
+  }
+  return map;
+})();
+
+const FILE_KIND_LABEL: Record<string, string> = {
+  pdf: 'PDF 文档',
+  doc: 'Word 文档',
+  sheet: '表格',
+  slide: '演示文稿',
+  archive: '压缩包',
+  audio: '音频',
+  video: '视频',
+  image: '图片',
+  code: '代码',
+  file: '文件',
+};
+
+function fileExtension(name: string): string {
+  const base = (name || '').split(/[?#]/)[0] ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return '';
+  return base.slice(dot + 1).toLowerCase();
+}
+
+function fileKind(name: string): string {
+  return FILE_KIND_BY_EXT[fileExtension(name)] ?? 'file';
+}
+
+function fileExtLabel(name: string): string {
+  const extension = fileExtension(name);
+  return extension ? extension.slice(0, 4).toUpperCase() : '';
+}
+
+function fileKindLabel(name: string): string {
+  return FILE_KIND_LABEL[fileKind(name)] ?? '文件';
+}
+
 /* ------------------------------- 展示 ------------------------------- */
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** 气泡内只显示当天的时刻：HH:mm */
+function formatClock(ms: number): string {
+  const date = new Date(ms);
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/** Telegram 风格的日期分隔：今天 / 昨天 / M月D日（跨年时带上年份） */
+function formatDayLabel(ms: number): string {
+  const date = new Date(ms);
+  const now = new Date();
+  const startOfDay = (value: Date): number =>
+    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(date)) / (24 * 60 * 60 * 1000));
+  if (dayDiff === 0) return '今天';
+  if (dayDiff === 1) return '昨天';
+  const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === now.getFullYear()
+    ? monthDay
+    : `${date.getFullYear()}年${monthDay}`;
+}
 
 function formatTime(ms: number): string {
   const date = new Date(ms);
@@ -3701,11 +3872,17 @@ function formatTime(ms: number): string {
       });
 }
 
-function showTime(index: number): boolean {
+function dayKey(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+/** 只在跨自然日（以及第一条消息）时插入日期分隔符 */
+function showDaySeparator(index: number): boolean {
   if (index === 0) return true;
   const current = messages.value[index];
   const previous = messages.value[index - 1];
-  return !current || !previous || current.createdAt - previous.createdAt > 5 * 60 * 1000;
+  return !current || !previous || dayKey(current.createdAt) !== dayKey(previous.createdAt);
 }
 
 function initial(name: string): string {
@@ -3766,6 +3943,21 @@ watch(
   },
 );
 
+// 同步“正在查看”状态给通知模块；切到前台/恢复窗口时把当前会话标为已读
+watch(
+  [() => peer.value?.id ?? '', chatWindowActive],
+  ([id, active]) => {
+    chatViewing.setActive(id, active);
+    if (active && id && isActivelyViewing(id)) markConversationRead(id);
+  },
+  { immediate: true },
+);
+
+useEventListener(document, 'visibilitychange', () => {
+  if (document.visibilityState === 'visible') markReadIfViewing();
+});
+useEventListener(window, 'focus', markReadIfViewing);
+
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange);
   await Promise.all([loadContacts(), loadRequestCount(), refreshTotalUnread()]);
@@ -3775,6 +3967,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  chatViewing.setActive('', false);
   document.removeEventListener('visibilitychange', onVisibilityChange);
   if (recordTimer) clearInterval(recordTimer);
   if (recording.value) {
@@ -4111,7 +4304,7 @@ onBeforeUnmount(() => {
 
           <template #default="{ item }">
             <div v-if="item.kind === 'time'" class="time-sep">
-              {{ formatTime(item.createdAt) }}
+              {{ formatDayLabel(item.createdAt) }}
             </div>
 
             <div v-else-if="item.msg.type === 'system'" class="system-row">
@@ -4137,7 +4330,7 @@ onBeforeUnmount(() => {
                 @pick="toggleMessageSelected(item.msg.id, $event.shiftKey)"
               />
               <span
-                v-if="!item.msg.mine"
+                v-if="item.showSenderAvatar"
                 class="msg-avatar clickable"
                 :class="{
                   'h-avatar-transparent': showAvatar(messageSenderAvatar(item.msg)),
@@ -4163,6 +4356,11 @@ onBeforeUnmount(() => {
                 />
                 <template v-else>{{ initial(messageSenderName(item.msg)) }}</template>
               </span>
+              <span
+                v-else-if="isGroupChat && !item.msg.mine"
+                class="msg-avatar-placeholder"
+                aria-hidden="true"
+              />
 
               <div class="msg-body">
                 <span v-if="isGroupChat && !item.msg.mine" class="msg-sender">
@@ -4214,7 +4412,7 @@ onBeforeUnmount(() => {
                         :query="searchQuery"
                       />
                       <template v-else>{{ segment.text }}</template>
-                    </template>
+                    </template><span class="msg-time">{{ formatClock(item.msg.createdAt) }}</span>
                   </p>
 
                   <div v-else-if="item.msg.type === 'image'" class="image-wrap">
@@ -4230,6 +4428,7 @@ onBeforeUnmount(() => {
                     <span v-if="item.msg.size" class="media-size">{{
                       formatSize(item.msg.size)
                     }}</span>
+                    <span class="media-time">{{ formatClock(item.msg.createdAt) }}</span>
                   </div>
 
                   <button
@@ -4243,22 +4442,36 @@ onBeforeUnmount(() => {
                       ><i v-for="n in 12" :key="n" :style="{ height: `${30 + ((n * 37) % 70)}%` }"
                     /></span>
                     <span class="voice-duration">{{ item.msg.duration || 1 }}″</span>
+                    <span class="msg-time voice-time">{{ formatClock(item.msg.createdAt) }}</span>
                   </button>
 
                   <a
                     v-else
-                    class="file"
+                    class="file-card"
                     :href="chatFileUrl(item.msg)"
                     :download="item.msg.name"
                     @click.stop="onFileMessageClick(item.msg, $event)"
                   >
-                    <IconPlay v-if="isPlayableVideo(item.msg.name)" class="file-icon" />
-                    <IconFile v-else class="file-icon" />
-                    <span class="file-name">{{ item.msg.name || '文件' }}</span>
-                    <span v-if="item.msg.size" class="file-size">{{
-                      formatSize(item.msg.size)
-                    }}</span>
-                    <IconDownload class="file-download" />
+                    <span class="file-card-main">
+                      <span class="file-card-icon">
+                        <IconPlay v-if="isPlayableVideo(item.msg.name)" />
+                        <template v-else-if="fileExtLabel(item.msg.name)">{{
+                          fileExtLabel(item.msg.name)
+                        }}</template>
+                        <IconFile v-else />
+                      </span>
+                      <span class="file-card-info">
+                        <span class="file-card-name">{{ item.msg.name || '文件' }}</span>
+                        <span class="file-card-kind">{{ fileKindLabel(item.msg.name) }}</span>
+                      </span>
+                    </span>
+                    <span class="file-card-foot">
+                      <span class="file-card-size">{{
+                        item.msg.size ? formatSize(item.msg.size) : '未知大小'
+                      }}</span>
+                      <span class="msg-time file-card-time">{{ formatClock(item.msg.createdAt) }}</span>
+                      <span class="file-card-download"><IconDownload /> 下载</span>
+                    </span>
                   </a>
                 </div>
               </div>
@@ -5824,10 +6037,17 @@ onBeforeUnmount(() => {
 }
 
 .time-sep {
-  margin: 0.75rem 0 0.5rem;
-  font-size: 0.5625rem;
+  width: fit-content;
+  margin: 0.75rem auto 0.5rem;
+  padding: 0.1875rem 0.625rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.4;
   color: var(--h-text-dim);
   text-align: center;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 999px;
 }
 
 .system-row {
@@ -5905,6 +6125,11 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: #fff;
   border-radius: 0.5rem;
+}
+
+.msg-avatar-placeholder {
+  flex-shrink: 0;
+  width: 2rem;
 }
 
 .msg-body {
@@ -6076,6 +6301,33 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
+/* Telegram 风格：每条消息自己的时刻，文字消息贴在最后一行右侧，放不下时自动换行 */
+.msg-time {
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  color: inherit;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.55;
+}
+
+.bubble .text .msg-time {
+  float: right;
+  margin: 0.25rem 0 0 0.5rem;
+}
+
+.voice .msg-time {
+  flex-shrink: 0;
+  margin-left: 0.125rem;
+}
+
+.file-card-foot .msg-time {
+  flex-shrink: 0;
+  opacity: 1;
+}
+
 .image {
   display: block;
   width: 100%;
@@ -6100,8 +6352,8 @@ onBeforeUnmount(() => {
 
 .media-size {
   position: absolute;
+  top: 0.375rem;
   right: 0.375rem;
-  bottom: 0.375rem;
   padding: 0.125rem 0.375rem;
   font-size: 0.5625rem;
   line-height: 1.2;
@@ -6111,10 +6363,18 @@ onBeforeUnmount(() => {
   border-radius: 999px;
 }
 
-.file-size {
-  flex-shrink: 0;
-  font-size: 0.625rem;
-  opacity: 0.7;
+.media-time {
+  position: absolute;
+  right: 0.375rem;
+  bottom: 0.375rem;
+  padding: 0.125rem 0.375rem;
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  color: #fff;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 999px;
 }
 
 .voice {
@@ -6156,34 +6416,104 @@ onBeforeUnmount(() => {
   opacity: 0.8;
 }
 
-.file {
+/* 文件消息：保持气泡外观，内部用卡片式排布和语音区分 */
+.file-card {
   display: flex;
-  gap: 0.375rem;
-  align-items: center;
-  min-width: 10rem;
-  max-width: 16rem;
+  flex-direction: column;
+  width: 15rem;
+  max-width: min(15rem, 64vw);
   color: inherit;
   text-decoration: none;
+  cursor: pointer;
 }
 
-.file-icon {
+.file-card-main {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.4375rem 0.5rem;
+}
+
+.file-card-icon {
+  display: flex;
   flex-shrink: 0;
-  font-size: 1.25rem;
-  opacity: 0.8;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  font-size: 0.5625rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--h-primary);
+  background: color-mix(in oklab, var(--h-primary) 16%, transparent);
+  border-radius: 0.5rem;
+  transition: background 0.15s ease;
 }
 
-.file-name {
+.file-card:hover .file-card-icon {
+  background: color-mix(in oklab, var(--h-primary) 26%, transparent);
+}
+
+.file-card-icon svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.file-card-info {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.file-card-name {
+  display: -webkit-box;
   overflow: hidden;
   font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: inherit;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.file-card-kind {
+  overflow: hidden;
+  font-size: 0.625rem;
+  line-height: 1.2;
+  opacity: 0.65;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.file-download {
+.file-card-foot {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.625rem;
+  opacity: 0.75;
+  border-top: 1px solid color-mix(in oklab, currentcolor 14%, transparent);
+}
+
+.file-card-size {
   flex-shrink: 0;
-  font-size: 0.75rem;
-  opacity: 0.7;
+}
+
+.file-card-download {
+  display: inline-flex;
+  gap: 0.1875rem;
+  align-items: center;
+  font-weight: 600;
+  color: var(--h-primary);
+}
+
+.file-card-download svg {
+  width: 0.6875rem;
+  height: 0.6875rem;
 }
 
 .hint {

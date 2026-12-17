@@ -2,6 +2,7 @@ import type { Readable } from 'node:stream';
 
 import type { UserRow } from '../user/types.js';
 import { getConfig } from '../../config/index.js';
+import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { parseSafeUrl, safeRequest } from '../../utils/net/ssrf.js';
@@ -29,14 +30,7 @@ export const FORWARD_KINDS: ForwardKind[] = [
   'clipboard',
   'external',
 ];
-export const DEFAULT_FORWARD_KINDS: ForwardKind[] = [
-  'chat',
-  'presence',
-  'reminder',
-  'friend',
-  'task',
-  'external',
-];
+export const DEFAULT_FORWARD_KINDS: ForwardKind[] = ['chat', 'presence', 'reminder'];
 
 export interface ForwardConfig {
   enabled: boolean;
@@ -78,6 +72,8 @@ export interface NotificationLike {
   refType: string;
   refId: string;
   createdAt: number;
+  /** 合并更新的未读通知使用最近一次更新时间作为转发时间 */
+  updatedAt?: number;
 }
 
 const MAX_URL = 2000;
@@ -233,7 +229,7 @@ export function buildForwardContext(notification: NotificationLike): ForwardCont
     body: notification.body,
     kind: notification.kind,
     app: notification.app,
-    time: new Date(notification.createdAt).toISOString(),
+    time: new Date(notification.updatedAt ?? notification.createdAt).toISOString(),
     refType: notification.refType,
     refId: notification.refId,
     payload: notification.payload,
@@ -318,7 +314,7 @@ function buildRequest(
   for (const [key, value] of Object.entries(config.headers)) {
     headers[key] = renderTemplate(value, context, false);
   }
-  // 固定带上当前进程的标记，收信接口据此识别并忽略自己转发给自己的请求
+  // 固定带上当前实例的随机标记，收信接口据此识别并忽略本实例自己转发给自己的请求
   for (const key of Object.keys(headers)) {
     if (key.toLowerCase() === SELF_FORWARD_HEADER) delete headers[key];
   }
@@ -426,14 +422,52 @@ export async function sendForward(
   throw lastError instanceof Error ? lastError : new Error('转发失败');
 }
 
-/**
- * 通知中心产生的聊天/待办通知，按用户配置转发到外部。
- * 转发失败只记日志，绝不影响站内通知本身。
- */
-export function forwardNotification(notification: NotificationLike, user: UserRow): void {
-  if (user.forward_enabled !== 1 || !user.forward_url) return;
-  if (notification.payload.silent === true) return;
+/** 同一会话短时间内的多条聊天消息合并成一次外部转发（静默 1 秒后发出，最长等 10 秒） */
+const CHAT_FORWARD_QUIET_MS = 1000;
+const CHAT_FORWARD_MAX_WAIT_MS = 10_000;
+const CHAT_FORWARD_MAX_LINES = 10;
+const CHAT_FORWARD_LINE_MAX = 120;
 
+interface PendingChatForward {
+  timer: ReturnType<typeof setTimeout>;
+  firstAt: number;
+  userId: string;
+  conversationId: string;
+  total: number;
+  recent: NotificationLike[];
+}
+
+const pendingChatForwards = new Map<string, PendingChatForward>();
+
+function compactForwardLine(text: string): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '（空消息）';
+  return normalized.length > CHAT_FORWARD_LINE_MAX
+    ? `${normalized.slice(0, CHAT_FORWARD_LINE_MAX)}…`
+    : normalized;
+}
+
+function mergeChatForwardBatch(pending: PendingChatForward): NotificationLike {
+  const latest = pending.recent[pending.recent.length - 1] as NotificationLike;
+  if (pending.total <= 1) return latest;
+
+  const lines = pending.recent.map((item) => `· ${compactForwardLine(item.body)}`);
+  const header = `收到 ${pending.total} 条新消息：`;
+  const omitted = pending.total - pending.recent.length;
+  const footer = omitted > 0 ? `（仅列出最近 ${pending.recent.length} 条）` : '';
+  return {
+    ...latest,
+    body: [header, ...lines, ...(footer ? [footer] : [])].join('\n'),
+    payload: {
+      ...latest.payload,
+      messageCount: pending.total,
+      messages: pending.recent.map((item) => compactForwardLine(item.body)),
+    },
+    updatedAt: latest.updatedAt ?? latest.createdAt,
+  };
+}
+
+function dispatchForward(notification: NotificationLike, user: UserRow): void {
   const config = forwardConfigFromUser(user);
   if (!config.kinds.includes(notification.kind as ForwardKind)) return;
 
@@ -457,4 +491,84 @@ export function forwardNotification(notification: NotificationLike, user: UserRo
   } catch (error) {
     logger.debug({ err: (error as Error).message, userId: user.id }, '外部通知配置无效');
   }
+}
+
+function flushChatForward(key: string): void {
+  const pending = pendingChatForwards.get(key);
+  if (!pending) return;
+  pendingChatForwards.delete(key);
+
+  const user = userRepo.findById(pending.userId);
+  if (!user || user.forward_enabled !== 1 || !user.forward_url) return;
+  const merged = mergeChatForwardBatch(pending);
+  if (merged.payload.silent === true) return;
+  dispatchForward(merged, user);
+}
+
+function scheduleChatForwardFlush(key: string, pending: PendingChatForward, delay: number): void {
+  clearTimeout(pending.timer);
+  pending.timer = setTimeout(() => flushChatForward(key), delay);
+  // 纯内存合批，不阻止进程退出
+  pending.timer.unref();
+}
+
+function enqueueChatForward(
+  notification: NotificationLike,
+  user: UserRow,
+  conversationId: string,
+): void {
+  const key = `${user.id}:${conversationId}`;
+  const existing = pendingChatForwards.get(key);
+  if (existing) {
+    const now = Date.now();
+    existing.total += 1;
+    existing.recent.push(notification);
+    if (existing.recent.length > CHAT_FORWARD_MAX_LINES) {
+      existing.recent.splice(0, existing.recent.length - CHAT_FORWARD_MAX_LINES);
+    }
+    // 连续消息持续合并；首条消息最迟等待 MAX_WAIT 后一定发出
+    const remaining = CHAT_FORWARD_MAX_WAIT_MS - (now - existing.firstAt);
+    if (remaining > 0) {
+      scheduleChatForwardFlush(key, existing, Math.min(CHAT_FORWARD_QUIET_MS, remaining));
+    }
+    return;
+  }
+
+  const now = Date.now();
+  const timer = setTimeout(() => flushChatForward(key), CHAT_FORWARD_QUIET_MS);
+  timer.unref();
+  pendingChatForwards.set(key, {
+    timer,
+    firstAt: now,
+    userId: user.id,
+    conversationId,
+    total: 1,
+    recent: [notification],
+  });
+}
+
+/**
+ * 通知中心产生的聊天/待办通知，按用户配置转发到外部。
+ * 转发失败只记日志，绝不影响站内通知本身。
+ */
+export function forwardNotification(notification: NotificationLike, user: UserRow): void {
+  if (user.forward_enabled !== 1 || !user.forward_url) return;
+  if (notification.payload.silent === true) return;
+
+  const config = forwardConfigFromUser(user);
+  if (!config.kinds.includes(notification.kind as ForwardKind)) return;
+
+  if (notification.kind === 'chat') {
+    const payloadConversation =
+      typeof notification.payload.conversationId === 'string'
+        ? notification.payload.conversationId
+        : '';
+    const conversationId = notification.refId || payloadConversation;
+    if (conversationId) {
+      enqueueChatForward(notification, user, conversationId);
+      return;
+    }
+  }
+
+  dispatchForward(notification, user);
 }

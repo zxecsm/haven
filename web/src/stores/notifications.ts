@@ -5,6 +5,7 @@ import { notificationsApi } from '@/api/notifications';
 import type { AppNotification } from '@/types/api';
 import { notifyPageIcon } from '@/utils/pageIcon';
 import { useAuthStore } from './auth';
+import { useChatViewingStore } from './chatViewing';
 
 const TOAST_MS = 6000;
 const PAGE_SIZE = 30;
@@ -12,6 +13,7 @@ const LOCAL_LIMIT = 1000;
 
 export const useNotificationStore = defineStore('notifications', () => {
   const auth = useAuthStore();
+  const chatViewing = useChatViewingStore();
 
   const items = ref<AppNotification[]>([]);
   const toasts = ref<AppNotification[]>([]);
@@ -82,8 +84,11 @@ export const useNotificationStore = defineStore('notifications', () => {
       nextCursor.value = result.nextCursor;
       if (!loaded.value) {
         loaded.value = true;
-        // 页面打开时如果有未读通知，直接把通知中心弹出来
-        if (result.unread > 0) open.value = true;
+        // 页面打开时如果有需要提醒的未读通知，直接把通知中心弹出来；勿扰静默通知不算
+        const alerting = result.items.some(
+          (item) => item.readAt === null && item.payload?.silent !== true,
+        );
+        if (alerting) open.value = true;
       }
     } catch {
       // 通知失败不阻塞桌面
@@ -161,8 +166,34 @@ export const useNotificationStore = defineStore('notifications', () => {
     scheduleToast(notification.id);
   }
 
+  function chatConversationId(notification: AppNotification): string {
+    const payload = notification.payload as { conversationId?: unknown } | null | undefined;
+    if (typeof payload?.conversationId === 'string' && payload.conversationId) {
+      return payload.conversationId;
+    }
+    return notification.kind === 'chat' ? notification.refId : '';
+  }
+
+  /** 用户正在最前面查看该会话：通知直接记为已读，不弹 toast / 提示音 / 浏览器通知 */
+  function isViewingChat(notification: AppNotification): boolean {
+    if (notification.kind !== 'chat') return false;
+    return chatViewing.isViewing(chatConversationId(notification));
+  }
+
   /** WebSocket 推送到达 */
-  function receive(notification: AppNotification): void {
+  function receive(incoming: AppNotification): void {
+    let notification = incoming;
+    const viewingChat = notification.kind === 'chat' && isViewingChat(notification);
+    if (viewingChat) {
+      const conversationId = chatConversationId(notification);
+      if (notification.readAt === null) {
+        notification = { ...notification, readAt: Date.now() };
+        if (conversationId) {
+          void notificationsApi.readRef('chat', conversationId).catch(() => undefined);
+        }
+      }
+    }
+
     // 剪贴板只保留最新一条：本地列表也同步清掉旧记录
     if (notification.kind === 'clipboard') {
       const removedUnread = items.value.filter(
@@ -181,11 +212,22 @@ export const useNotificationStore = defineStore('notifications', () => {
     const wasUnread = index >= 0 && items.value[index]?.readAt === null;
     if (index >= 0) items.value.splice(index, 1);
     items.value = [notification, ...items.value].slice(0, LOCAL_LIMIT);
-    if (notification.readAt === null && !wasUnread) unreadTotal.value += 1;
+    if (notification.readAt === null) {
+      if (!wasUnread) unreadTotal.value += 1;
+    } else if (wasUnread) {
+      // 已存在的未读通知被“正在查看”等逻辑直接记为已读，同步扣减未读数
+      unreadTotal.value = Math.max(0, unreadTotal.value - 1);
+    }
     lastIncoming.value = notification;
 
     const silent = notification.payload?.silent === true;
-    if (!silent) {
+    if (silent) {
+      // 同一条通知后来合并进来的消息处于勿扰状态：撤掉此前已弹出的 toast
+      [...toasts.value]
+        .filter((item) => item.id === notification.id)
+        .forEach((item) => dismissToast(item.id));
+    }
+    if (!silent && !viewingChat) {
       notifyPageIcon();
       if (!open.value && notification.readAt === null) showToast(notification);
     }
@@ -247,10 +289,15 @@ export const useNotificationStore = defineStore('notifications', () => {
       item.readAt = now;
       dismissToast(item.id);
     });
-    unreadTotal.value = Math.max(0, unreadTotal.value - affected.length);
+    if (affected.length > 0) {
+      unreadTotal.value = Math.max(0, unreadTotal.value - affected.length);
+    }
     try {
       const result = await notificationsApi.readKind(kind);
-      unreadTotal.value = Math.max(0, unreadTotal.value + affected.length - result.updated);
+      unreadTotal.value = Math.max(
+        0,
+        unreadTotal.value - Math.max(0, result.updated - affected.length),
+      );
     } catch {
       affected.forEach((item) => {
         item.readAt = null;
@@ -263,17 +310,22 @@ export const useNotificationStore = defineStore('notifications', () => {
     const affected = items.value.filter(
       (item) => item.kind === kind && item.refId === refId && item.readAt === null,
     );
-    if (affected.length === 0) return;
 
     const now = Date.now();
     affected.forEach((item) => {
       item.readAt = now;
       dismissToast(item.id);
     });
-    unreadTotal.value = Math.max(0, unreadTotal.value - affected.length);
+    if (affected.length > 0) {
+      unreadTotal.value = Math.max(0, unreadTotal.value - affected.length);
+    }
     try {
       const result = await notificationsApi.readRef(kind, refId);
-      unreadTotal.value = Math.max(0, unreadTotal.value + affected.length - result.updated);
+      // 未加载到本地的同类通知也可能被服务端一并标已读，按最新结果校准
+      unreadTotal.value = Math.max(
+        0,
+        unreadTotal.value - Math.max(0, result.updated - affected.length),
+      );
     } catch {
       affected.forEach((item) => {
         item.readAt = null;
