@@ -780,13 +780,9 @@ async function disableTwoFactor(): Promise<void> {
     message.warning('请输入当前密码');
     return;
   }
-  if (!/^\d{6}$/.test(twofa.code)) {
-    message.warning('请输入 6 位验证码');
-    return;
-  }
   twofa.busy = true;
   try {
-    applyUser(await userApi.disableTwoFactor(twofa.password, twofa.code));
+    applyUser(await userApi.disableTwoFactor(twofa.password));
     twofa.password = '';
     twofa.code = '';
     message.success('两步验证已关闭');
@@ -1533,19 +1529,13 @@ function showAvatar(url: string | null | undefined): boolean {
           </div>
 
           <template v-if="auth.user?.twoFactorEnabled">
-            <p class="block-tip">关闭需要输入当前密码和动态验证码。</p>
+            <p class="block-tip">关闭只需要输入当前密码。</p>
             <div class="inline">
               <NInput
                 v-model:value="twofa.password"
                 type="password"
                 show-password-on="click"
                 placeholder="当前密码"
-                style="width: 10rem"
-              />
-              <NInput
-                v-model:value="twofa.code"
-                maxlength="6"
-                placeholder="6 位验证码"
                 style="width: 10rem"
               />
               <NButton size="small" type="error" :loading="twofa.busy" @click="disableTwoFactor">
@@ -1610,7 +1600,7 @@ function showAvatar(url: string | null | undefined): boolean {
             />
           </div>
           <p class="block-tip">
-            开启后，未登录设备可以输入用户名获取 6 位登录码，已登录设备批准后即可登录。
+            开启后，未登录设备输入用户名即可发起登录请求，登录页会显示 2 位数字；已登录设备收到 3 个候选数字，选中相同的数字即可批准，2 分钟内有效。
           </p>
         </article>
 

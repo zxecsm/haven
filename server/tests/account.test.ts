@@ -212,11 +212,11 @@ describe('两步验证', () => {
   it('关闭两步验证', async () => {
     const wrongPassword = await alice
       .post('/api/users/2fa/disable')
-      .send({ password: 'wrong-password', code: totpCode(secret) });
+      .send({ password: 'wrong-password' });
     expect(wrongPassword.status).toBe(400);
     const disabled = await alice
       .post('/api/users/2fa/disable')
-      .send({ password: PASSWORD, code: totpCode(secret) });
+      .send({ password: PASSWORD });
     expect(disabled.status).toBe(200);
     expect(disabled.body.twoFactorEnabled).toBe(false);
   });

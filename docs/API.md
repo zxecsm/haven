@@ -182,7 +182,7 @@
 | POST   | `/delete-account`           | 注销账号                                                         |
 | POST   | `/2fa/setup`                | 生成 TOTP 密钥与二维码，返回 `{ secret, otpauthUrl, qrDataUrl }` |
 | POST   | `/2fa/enable`               | 用验证码开启两步验证                                             |
-| POST   | `/2fa/disable`              | 用验证码关闭两步验证                                             |
+| POST   | `/2fa/disable`              | 验证密码关闭两步验证                                             |
 | GET    | `/sessions`                 | 当前账号的登录设备列表                                           |
 | DELETE | `/sessions?exceptCurrent=1` | 吊销其他设备会话                                                 |
 | DELETE | `/sessions/batch`           | 批量吊销会话                                                     |
@@ -196,7 +196,8 @@
 - `PATCH /me`：`{ username?, displayName?, stealth?, allowRemoteLogin?, forwardEnabled?, forwardUrl? }`
 - `POST /password`：`{ currentPassword, newPassword }`
 - `POST /delete-account`：`{ password, code? }`
-- `POST /2fa/enable` / `disable`：`{ code }`
+- `POST /2fa/enable`：`{ code }`
+- `POST /2fa/disable`：`{ password }`
 - `DELETE /sessions/batch`：`{ ids: string[] }`
 - 头像上传：`multipart/form-data`，字段 `file`，默认上限 5 MB
 

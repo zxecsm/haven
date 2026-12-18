@@ -62,8 +62,8 @@ export const userApi = {
     return post<User>('/users/2fa/enable', { code });
   },
 
-  disableTwoFactor(password: string, code: string): Promise<User> {
-    return post<User>('/users/2fa/disable', { password, code });
+  disableTwoFactor(password: string): Promise<User> {
+    return post<User>('/users/2fa/disable', { password });
   },
 
   uploadAvatar(
