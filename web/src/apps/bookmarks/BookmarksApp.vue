@@ -116,14 +116,15 @@ type DropPosition = 'before' | 'inside' | 'after';
 
 /* ------------------------------ 内容虚拟列表 ------------------------------ */
 
-/** 卡片网格按行虚拟化：行高固定，列数随窗口宽度变化 */
+/** 卡片网格按行虚拟化：行高由内容自适应，列数随窗口宽度变化 */
 const GRID_GAP_REM = 0.875;
 /**
- * 卡片网格使用固定行高：不定高行交给 item-resizable 时，行高估算和实测差距过大
- * 会在滚动（尤其是快速跳转后回滚）时不断修正累计高度，列表一抖一抖的。
- * 固定高度按「两行描述 + 一行标签」的最大内容计算，卡片内容在内部居中并裁剪溢出。
+ * 不定高行只能传「最小行高」：卡片没有描述和标签时约 4rem
+ * （上下 padding 1.75rem + 图标行 2.25rem），加上行间距后就是每行的最小高度。
+ * 实际行高由 ResizeObserver 测量；估大了虚拟列表按 itemSize 计算渲染行数，
+ * 滚动时底部会少渲染一段空白。
  */
-const CARD_HEIGHT_REM = 9.375;
+const CARD_MIN_HEIGHT_REM = 4;
 const GRID_MIN_WIDTH_REM = 16;
 const GRID_MIN_WIDTH_COMPACT_REM = 13;
 /** 每次向服务端请求的条数，滚动到底部继续加载 */
@@ -146,7 +147,7 @@ const gridGap = computed(() => Math.round(GRID_GAP_REM * BASE_FONT_SIZE * settin
 const contentListInsetTop = computed(() => Math.round(0.625 * BASE_FONT_SIZE * settings.scale));
 const contentListInsetBottom = computed(() => Math.round(1 * BASE_FONT_SIZE * settings.scale));
 const contentRowSize = computed(
-  () => Math.round(CARD_HEIGHT_REM * BASE_FONT_SIZE * settings.scale) + gridGap.value,
+  () => Math.round(CARD_MIN_HEIGHT_REM * BASE_FONT_SIZE * settings.scale) + gridGap.value,
 );
 const gridMinWidth = computed(() =>
   Math.round(
@@ -2037,6 +2038,7 @@ async function exportBookmarksFile(): Promise<void> {
             class="card-list h-vl-inset-x"
             :items="cardRows"
             :item-size="contentRowSize"
+            item-resizable
             key-field="key"
             :padding-top="contentListInsetTop"
             :padding-bottom="8 + contentListInsetBottom"
@@ -2048,7 +2050,6 @@ async function exportBookmarksFile(): Promise<void> {
               <div
                 class="grid-row"
                 :style="{
-                  height: `${contentRowSize}px`,
                   gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
                   gap: `${gridGap}px`,
                   paddingBottom: `${gridGap}px`,
@@ -2554,7 +2555,6 @@ async function exportBookmarksFile(): Promise<void> {
 
 .grid-row {
   display: grid;
-  grid-template-rows: minmax(0, 1fr);
   box-sizing: border-box;
 }
 
@@ -2591,7 +2591,6 @@ async function exportBookmarksFile(): Promise<void> {
   position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: center;
   box-sizing: border-box;
   gap: 0.625rem;
   padding: 0.875rem;
@@ -2669,13 +2668,11 @@ async function exportBookmarksFile(): Promise<void> {
 
 .tags {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 0.25rem;
-  overflow: hidden;
 }
 
 .tag {
-  flex-shrink: 0;
   padding: 0.0625rem 0.4375rem;
   font-size: 0.625rem;
   color: var(--h-primary);
