@@ -10,7 +10,7 @@ import { cleanupLogs } from './modules/admin/logs.service.js';
 import { startMetricsSampler, stopMetricsSampler } from './modules/admin/metrics.js';
 import { startResourceSampler, stopResourceSampler } from './modules/admin/resources.js';
 import { cleanupAllStaleUploads } from './modules/uploads/service.js';
-import { sweepLibrary } from './modules/library/service.js';
+import { cleanupOrphanRefs } from './modules/library/service.js';
 import type { TaskContext } from './modules/tasks/service.js';
 import { sweepClearedMessages } from './modules/chat/service.js';
 import { initPresenceNotifications } from './modules/presence/service.js';
@@ -102,36 +102,29 @@ cleanupStaleFriendRequests();
 const friendRequestCleanup = setInterval(cleanupStaleFriendRequests, 24 * 60 * 60 * 1000);
 friendRequestCleanup.unref();
 
-/** 定时清理文件库中已无业务引用的 blob（包括公开 favicon 抓取产生的临时 blob） */
-async function cleanupLibraryBlobs(): Promise<void> {
+/**
+ * 定时清理文件库失效引用：只删数据库里的 library_ref 行，不删除任何 blob 文件。
+ * 文件库的物理文件仅在超级管理员手动清理时移入临时目录，避免自动删除后无法秒传恢复。
+ */
+function cleanupLibraryRefs(): void {
   const context: TaskContext = {
     signal: new AbortController().signal,
     set: () => undefined,
     add: () => undefined,
   };
   try {
-    const result = await sweepLibrary(context);
-    if (result.removedBlobs > 0 || result.removedRefs > 0 || result.orphanFiles > 0) {
-      logger.info(
-        {
-          removedRefs: result.removedRefs,
-          removedBlobs: result.removedBlobs,
-          orphanFiles: result.orphanFiles,
-        },
-        '已清理文件库无引用文件',
-      );
+    const result = cleanupOrphanRefs(context);
+    if (result.removedRefs > 0) {
+      logger.info({ removedRefs: result.removedRefs }, '已清理文件库失效引用');
     }
   } catch (error) {
-    logger.warn({ err: error }, '清理文件库无引用文件失败');
+    logger.warn({ err: error }, '清理文件库失效引用失败');
   }
 }
 
-void cleanupLibraryBlobs();
-const libraryBlobCleanup = setInterval(
-  () => void cleanupLibraryBlobs(),
-  60 * 60 * 1000,
-);
-libraryBlobCleanup.unref();
+cleanupLibraryRefs();
+const libraryRefCleanup = setInterval(cleanupLibraryRefs, 60 * 60 * 1000);
+libraryRefCleanup.unref();
 
 /** 清理所有用户 7 天前未完成上传留下的 .part/.json/.hash */
 async function cleanupUploadTempFiles(): Promise<void> {

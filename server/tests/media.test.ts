@@ -615,7 +615,7 @@ describe('音乐', () => {
     expect(middle.body.length).toBe(100);
   });
 
-  it('MV 走分片上传，支持 Range 播放、替换和删除，并回收旧文件', async () => {
+  it('MV 走分片上传，支持 Range 播放、替换和删除，旧文件保留在文件库', async () => {
     const { musicRepo } = await import('../src/db/repos/music.repo.js');
 
     const first = mp4Buffer(2048, 'A');
@@ -649,13 +649,14 @@ describe('音乐', () => {
 
     const secondRow = musicRepo.findTrack(trackId);
     expect(secondRow?.video_path).not.toBe(firstRow?.video_path);
-    expect(existsSync(libraryFile(firstRow?.video_path ?? ''))).toBe(false);
+    // 替换只更新引用，旧 MV 保留在文件库中，之后仍可秒传复用
+    expect(existsSync(libraryFile(firstRow?.video_path ?? ''))).toBe(true);
 
     const removed = await agent.delete(`/api/music/tracks/${trackId}/video`).expect(200);
     expect(removed.body.hasVideo).toBe(false);
     expect(removed.body.videoSize).toBe(0);
     await agent.get(`/api/music/video/${trackId}`).expect(404);
-    expect(existsSync(libraryFile(secondRow?.video_path ?? ''))).toBe(false);
+    expect(existsSync(libraryFile(secondRow?.video_path ?? ''))).toBe(true);
   });
 
   it('hasVideo 只返回带 MV 的歌曲，并按创建时间倒序分页', async () => {
@@ -1541,7 +1542,8 @@ describe('音乐批量与排序', () => {
       .post('/api/music/tracks/trash/purge')
       .send({ ids: [trashTrackId] })
       .expect(200);
-    expect(existsSync(libraryFile(trashVideoHash))).toBe(false);
+    // 彻底删除只释放引用，文件库文件仍保留，由超级管理员手动清理
+    expect(existsSync(libraryFile(trashVideoHash))).toBe(true);
   });
 
   it('清理批量测试数据', async () => {

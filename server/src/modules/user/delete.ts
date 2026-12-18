@@ -43,13 +43,6 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
   sessionRepo.deleteByUser(user.id);
   closeAllUserConnections(user.id, 'account deleted');
 
-  // 记录该用户的全部文件库引用：删除用户后 ref 会随外键级联消失，需要手动回收 blob
-  const userRefHashes = (
-    db
-      .prepare('SELECT DISTINCT blob_hash FROM library_ref WHERE user_id = ?')
-      .all(user.id) as Array<{ blob_hash: string }>
-  ).map((row) => row.blob_hash);
-
   // 先删数据库行（外键级联引用），失败时用户目录和文件仍完整保留
   userRepo.remove(user.id);
 
@@ -97,14 +90,9 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
     if (!libraryService.isBlobHash(key)) continue;
     if (referenceQuery.get(key, key)) continue;
     libraryRefRepo.removeByBlob('chat', key);
-    await libraryService.gcBlob(key).catch(() => undefined);
   }
 
-  // 用户级联删除后，回收不再被任何业务数据引用的文件库 blob
-  for (const hash of new Set([...userRefHashes, ...attachmentKeys])) {
-    if (!libraryService.isBlobHash(hash)) continue;
-    await libraryService.gcBlob(hash).catch(() => undefined);
-  }
-
+  // 文件库 blob 不随用户删除而回收：保留文件后，同一内容再次上传仍可直接秒传，
+  // 物理文件由超级管理员通过文件库清理手动处理。
   logger.warn({ userId: user.id, username: user.username }, '用户账号已删除');
 }

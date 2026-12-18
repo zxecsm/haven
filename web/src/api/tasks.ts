@@ -33,6 +33,10 @@ export const tasksApi = {
     return post<{ task: TaskView }>('/library/cleanup');
   },
 
+  cleanupPreview(): Promise<{ blobs: number; bytes: number }> {
+    return get<{ blobs: number; bytes: number }>('/library/cleanup-preview');
+  },
+
   cleanupLibraryTrash(): Promise<{ task: TaskView }> {
     return post<{ task: TaskView }>('/library/cleanup-trash');
   },

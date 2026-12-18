@@ -1148,11 +1148,25 @@ async function toggleRegister(value: boolean): Promise<void> {
   }
 }
 
-function cleanupLibrary(): void {
+async function cleanupLibrary(): Promise<void> {
+  libraryBusy.value = true;
+  let preview: { blobs: number; bytes: number };
+  try {
+    preview = await tasksApi.cleanupPreview();
+  } catch (error) {
+    message.error(errorText(error));
+    return;
+  } finally {
+    libraryBusy.value = false;
+  }
+
+  const summary =
+    preview.blobs > 0
+      ? `当前可回收无引用文件 ${preview.blobs} 个，共 ${formatBytes(preview.bytes)}。`
+      : '当前没有可回收的无引用文件。';
   dialog.warning({
     title: '清理文件库',
-    content:
-      '清理失效引用、无引用文件和旧版临时文件，会把对应文件移到临时目录而不是直接删除；仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。',
+    content: `${summary}清理会把失效引用清掉，并把无引用文件移到临时目录而不是直接删除，之后仍可用「彻底删除临时目录」永久删除；仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。已删除业务数据的内容平时只释放引用，不会自动删除文件，方便之后直接秒传恢复。`,
     positiveText: '开始清理',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -2588,7 +2602,7 @@ function showAvatar(url: string | null | undefined): boolean {
               <div>
                 <h3>清理文件库</h3>
                 <p class="block-tip">
-                  清理失效引用、无引用文件和未发送成功的聊天附件；文件会移到临时目录而不是直接删除，仍被使用的内容不会移动。
+                  业务删除平时只释放引用，不会自动删除文件；只有在这里手动清理时，才会把无引用文件移到临时目录（而不是直接删除），仍被使用的内容不会移动。
                 </p>
               </div>
               <NButton size="small" :loading="libraryBusy" @click="cleanupLibrary">

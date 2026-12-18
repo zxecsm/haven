@@ -322,6 +322,12 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
             <div>
               <span>文件库数据</span><b>{{ formatBytes(data.app.libraryBytes) }}</b>
             </div>
+            <div>
+              <span>可回收文件</span><b>{{ data.app.libraryReclaimableBlobs }}</b>
+            </div>
+            <div>
+              <span>可回收空间</span><b>{{ formatBytes(data.app.libraryReclaimableBytes) }}</b>
+            </div>
           </div>
         </article>
 

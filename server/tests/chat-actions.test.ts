@@ -261,20 +261,16 @@ describe('撤回与清空', () => {
     expect(chatRepo.findMessage(fresh.body.id as string)).toBeNull();
   });
 
-  it('全员清空后回收不再被引用的聊天附件', async () => {
+  it('全员清空后只释放聊天附件引用，保留文件库文件', async () => {
     const { blobPath, libraryService } = await import('../src/modules/library/service.js');
     const { appPath } = await import('../src/config/paths.js');
-    const { libraryBlobRepo } = await import('../src/db/repos/library.repo.js');
+    const { libraryBlobRepo, libraryRefRepo } = await import('../src/db/repos/library.repo.js');
     const { chatRepo } = await import('../src/db/repos/chat.repo.js');
     const { chatUploadOwnerId } = await import('../src/modules/chat/service.js');
 
     const stored = await libraryService.storeBuffer(Buffer.from('chat-image'), 'image/png');
-    await libraryService.setRef(
-      'chat',
-      chatUploadOwnerId(aliceId, stored.hash),
-      aliceId,
-      stored.hash,
-    );
+    const uploadKey = chatUploadOwnerId(aliceId, stored.hash);
+    await libraryService.setRef('chat', uploadKey, aliceId, stored.hash);
     await aliceAgent
       .post(`/api/chat/conversations/${aliceConvId}/messages`)
       .send({ type: 'image', key: stored.hash, name: 'pic.png' })
@@ -293,17 +289,15 @@ describe('撤回与清空', () => {
       .send({})
       .expect(200);
 
-    for (
-      let i = 0;
-      i < 100 && (libraryBlobRepo.findByHash(stored.hash) || existsSync(thumbPath));
-      i += 1
-    ) {
+    for (let i = 0; i < 100 && libraryRefRepo.count(stored.hash) > 0; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    expect(libraryBlobRepo.findByHash(stored.hash)).toBeNull();
-    expect(existsSync(blobPath(stored.hash))).toBe(false);
-    expect(existsSync(thumbPath)).toBe(false);
     expect(chatRepo.countByContent(stored.hash)).toBe(0);
+    expect(libraryRefRepo.count(stored.hash)).toBe(0);
+    // 业务删除只释放引用，blob 行、磁盘文件和缩略图保留，供之后秒传复用
+    expect(libraryBlobRepo.findByHash(stored.hash)).not.toBeNull();
+    expect(existsSync(blobPath(stored.hash))).toBe(true);
+    expect(existsSync(thumbPath)).toBe(true);
   });
 });
 

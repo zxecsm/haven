@@ -701,7 +701,10 @@ function assertCanChatDirect(conversation: ChatConversationRow, userId: string):
   }
 }
 
-/** 消息删除/撤回后，清掉不再被任何消息或群头像引用的聊天附件 */
+/**
+ * 消息删除/撤回后，释放不再被任何消息或群头像引用的聊天附件引用。
+ * 只删除引用行，文件库里的 blob 与磁盘文件保留，供之后秒传复用或由超管手动清理。
+ */
 export async function dropUnusedAttachments(keys: string[]): Promise<void> {
   await Promise.all(
     [...new Set(keys)].map(async (key) => {
@@ -709,8 +712,6 @@ export async function dropUnusedAttachments(keys: string[]): Promise<void> {
       if (chatRepo.countByContent(key) > 0 || chatRepo.countByAvatar(key) > 0) return;
       // 聊天上传引用按用户拆分，清理时删除该 blob 的全部聊天上传引用
       libraryRefRepo.removeByBlob('chat', key);
-      // 引用行可能已被共享方/用户删除移除；再 GC 一次，避免无人触发 blob 删除。
-      await libraryService.gcBlob(key).catch(() => undefined);
     }),
   );
 }

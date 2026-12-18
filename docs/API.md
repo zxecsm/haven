@@ -857,14 +857,15 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 ## 17. 资源库 `/api/library`
 
-全部需要登录。资源库是所有上传文件的去重存储层（按内容哈希存储，不做独立条目）。
+全部需要登录。资源库是所有上传文件的去重存储层（按内容哈希存储，不做独立条目）。业务删除只释放引用，不删除磁盘文件；文件仅在超级管理员手动调用 `/cleanup` 时移入临时目录。
 
 | 方法 | 路径                  | 说明                              |
 | ---- | --------------------- | --------------------------------- |
 | POST | `/probe`              | 按大小 + 快速哈希探测是否已有文件 |
 | POST | `/challenge/verify`   | 校验分块挑战                      |
 | POST | `/instant-upload`     | 秒传到具体业务目标                |
-| POST | `/cleanup`            | 清理资源库（管理员，任务）        |
+| GET  | `/cleanup-preview`    | 预览可回收的无引用文件（管理员）  |
+| POST | `/cleanup`            | 手动清理资源库（管理员，任务）    |
 | POST | `/cleanup-trash`      | 彻底删除清理临时目录（管理员）    |
 | POST | `/cleanup-thumbnails` | 清理缩略图（管理员，任务）        |
 

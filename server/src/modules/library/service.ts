@@ -186,26 +186,10 @@ async function removeBlobThumbnails(hash: string): Promise<void> {
   await Promise.all(targets.map((target) => rm(target, { force: true }).catch(() => undefined)));
 }
 
-async function gcBlob(hash: string): Promise<void> {
-  if (blobInUse(hash)) return;
-  // 还有 library_ref 指向它时不能删，否则会撞上外键 RESTRICT
-  if (libraryRefRepo.count(hash) > 0) return;
-
-  // 先同步删数据库行：单进程里这一步与 setRef 的「查 blob + 写 ref」不会交错。
-  // 删行成功后新的 setRef 会因 blob 不存在而失败，不可能再出现指向已删文件的引用；
-  // 若期间已产生引用，外键 RESTRICT 会让这里失败，此时保留文件不动。
-  try {
-    libraryBlobRepo.remove(hash);
-  } catch (error) {
-    const code = (error as { code?: string }).code ?? '';
-    if (code === 'SQLITE_CONSTRAINT_FOREIGNKEY') return;
-    throw error;
-  }
-
-  await rm(blobPath(hash), { force: true }).catch(() => undefined);
-  await removeBlobThumbnails(hash);
-}
-
+/**
+ * 业务删除只释放引用，不删除文件库里的 blob 与磁盘文件。
+ * 这样用户删除后再次上传同一内容仍可直接秒传；真正的文件回收只由超级管理员手动清理触发。
+ */
 async function setRef(
   ownerType: string,
   ownerId: string,
@@ -216,7 +200,6 @@ async function setRef(
     throw AppError.badRequest('文件库内容不存在');
   }
 
-  const previous = libraryRefRepo.find(ownerType, ownerId);
   libraryRefRepo.add({
     ownerType,
     ownerId,
@@ -224,9 +207,6 @@ async function setRef(
     blobHash,
     now: nowMs(),
   });
-  if (previous && previous.blob_hash !== blobHash) {
-    await gcBlob(previous.blob_hash);
-  }
 }
 
 async function blobFileExists(path: string): Promise<boolean> {
@@ -422,11 +402,9 @@ async function storeTempWithHash(
   return storePathWithHashes(tempPath, mime, hash, quickHash);
 }
 
+/** 只删除引用记录；blob 行、磁盘文件与缩略图保留，等待超管手动清理 */
 async function removeRef(ownerType: string, ownerId: string): Promise<void> {
-  const ref = libraryRefRepo.find(ownerType, ownerId);
-  if (!ref) return;
   libraryRefRepo.remove(ownerType, ownerId);
-  await gcBlob(ref.blob_hash);
 }
 
 function refHash(ownerType: string, ownerId: string): string {
@@ -436,7 +414,7 @@ function refHash(ownerType: string, ownerId: string): string {
 /**
  * 书签图标预览归属：上传、网站抓取、秒传得到的图标在保存到书签前，
  * 先以 userId:hash 记录一条临时引用，避免仅凭内容 hash 就能跨用户读取图标。
- * 预览引用由 sweepLibrary 按宽限期自动清理，保存/更换图标后也会主动释放。
+ * 预览引用由定时失效引用清理按宽限期清理，保存/更换图标后也会主动释放。
  */
 const BOOKMARK_ICON_PREVIEW = 'bookmark_icon_preview';
 
@@ -509,7 +487,55 @@ async function pruneEmptyDirs(
   return { empty: true, removed: removed + 1 };
 }
 
-/** 清理文件库：失效引用、无引用 blob、孤儿文件、空目录、旧版临时文件 */
+const LIBRARY_GRACE_MS = 10 * 60 * 1000;
+
+export interface OrphanRefCleanupResult {
+  removedRefs: number;
+  removedChatRefs: number;
+}
+
+/**
+ * 清理失效引用：只删 library_ref 行，不碰磁盘文件。
+ * 可以定时执行，也可以在手动清理文件库前执行。
+ */
+export function cleanupOrphanRefs(context: TaskContext): OrphanRefCleanupResult {
+  const result: OrphanRefCleanupResult = { removedRefs: 0, removedChatRefs: 0 };
+  const graceCutoff = nowMs() - LIBRARY_GRACE_MS;
+
+  for (const [type, where] of Object.entries(ORPHAN_REF_SQL)) {
+    throwIfAborted(context.signal);
+    context.set({ detail: `检查 ${type} 引用` });
+    const removed = db
+      .prepare(`DELETE FROM library_ref WHERE ${where} AND created_at < ?`)
+      .run(graceCutoff).changes;
+    result.removedRefs += removed;
+    if (type === 'chat') result.removedChatRefs += removed;
+    if (removed > 0) context.add({ items: removed, detail: `已清理 ${type} 失效引用` });
+  }
+
+  return result;
+}
+
+/**
+ * 统计当前可回收的无引用 blob（与 sweepLibrary 的筛选条件一致）。
+ * 用于管理端清理前预览，不会删除任何内容。
+ */
+export function reclaimableStats(): { blobs: number; bytes: number } {
+  const graceCutoff = nowMs() - LIBRARY_GRACE_MS;
+  const inUseSql = BLOB_IN_USE_SQL.replaceAll('?', 'b.hash');
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS blobs, COALESCE(SUM(b.size), 0) AS bytes
+       FROM library_blob b
+       WHERE b.created_at < ?
+         AND NOT EXISTS (SELECT 1 FROM library_ref r WHERE r.blob_hash = b.hash)
+         AND NOT EXISTS (${inUseSql})`,
+    )
+    .get(graceCutoff) as { blobs: number; bytes: number } | undefined;
+  return { blobs: Number(row?.blobs ?? 0), bytes: Number(row?.bytes ?? 0) };
+}
+
+/** 手动清理文件库：失效引用、无引用 blob、孤儿文件、空目录（仅超级管理员触发） */
 export function sweepLibrary(context: TaskContext): Promise<LibrarySweepResult> {
   return runLibraryMaintenance(() => sweepLibraryUnlocked(context));
 }
@@ -531,18 +557,11 @@ async function sweepLibraryUnlocked(context: TaskContext): Promise<LibrarySweepR
     return trashDir;
   };
 
-  const graceCutoff = nowMs() - 10 * 60 * 1000;
+  const graceCutoff = nowMs() - LIBRARY_GRACE_MS;
 
-  for (const [type, where] of Object.entries(ORPHAN_REF_SQL)) {
-    throwIfAborted(context.signal);
-    context.set({ detail: `检查 ${type} 引用` });
-    const removed = db
-      .prepare(`DELETE FROM library_ref WHERE ${where} AND created_at < ?`)
-      .run(graceCutoff).changes;
-    result.removedRefs += removed;
-    if (type === 'chat') result.removedChatRefs += removed;
-    if (removed > 0) context.add({ items: removed, detail: `已清理 ${type} 失效引用` });
-  }
+  const orphanRefs = cleanupOrphanRefs(context);
+  result.removedRefs = orphanRefs.removedRefs;
+  result.removedChatRefs = orphanRefs.removedChatRefs;
 
   const zero = db
     .prepare(
@@ -612,7 +631,7 @@ async function sweepLibraryUnlocked(context: TaskContext): Promise<LibrarySweepR
 
       // 给正在落库的 blob 留一点缓冲，避免误删刚写入的文件
       const info = await stat(abs).catch(() => null);
-      if (!info || nowMs() - Number(info.mtimeMs) < 10 * 60 * 1000) continue;
+      if (!info || nowMs() - Number(info.mtimeMs) < LIBRARY_GRACE_MS) continue;
       context.set({ detail: `移动孤儿文件 ${entry.name.slice(0, 12)}` });
       const moved = await moveToQuarantine(abs, relative(libraryRoot(), abs), runDir());
       if (!moved) continue;
@@ -645,11 +664,11 @@ export const libraryService = {
   storeTempWithHash,
   setRef,
   removeRef,
-  gcBlob,
   refHash,
   claimBookmarkIconPreview,
   hasBookmarkIconPreview,
   releaseBookmarkIconPreview,
+  reclaimableStats,
   blobMime,
   isBlobHash,
 

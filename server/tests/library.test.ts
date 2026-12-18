@@ -128,6 +128,42 @@ describe('文件库', () => {
     expect(probe.body.match).toBe(false);
   });
 
+  it('释放引用后保留 blob 文件，仍可秒传命中', async () => {
+    const { libraryService, blobPath, reclaimableStats } = await import(
+      '../src/modules/library/service.js'
+    );
+    const { libraryBlobRepo } = await import('../src/db/repos/library.repo.js');
+    const { db } = await import('../src/db/client.js');
+    const admin = db.prepare("SELECT id FROM user WHERE username = 'admin'").get() as {
+      id: string;
+    };
+    const stored = await libraryService.storeBuffer(Buffer.from('keep-for-instant'), 'text/plain');
+    await libraryService.setRef('image', 'released-owner', admin.id, stored.hash);
+    await libraryService.removeRef('image', 'released-owner');
+
+    const old = Date.now() - 20 * 60 * 1000;
+    db.prepare('UPDATE library_blob SET created_at = ? WHERE hash = ?').run(old, stored.hash);
+    expect(reclaimableStats().blobs).toBeGreaterThanOrEqual(1);
+
+    const probe = await agent
+      .post('/api/library/probe')
+      .send({ size: stored.size, quickHash: stored.quickHash })
+      .expect(200);
+    expect(probe.body.match).toBe(true);
+    expect(libraryBlobRepo.findByHash(stored.hash)).not.toBeNull();
+    expect(existsSync(blobPath(stored.hash))).toBe(true);
+
+    // 只有超管手动清理才会把无引用文件移入临时目录
+    const { sweepLibrary } = await import('../src/modules/library/service.js');
+    await sweepLibrary({
+      signal: new AbortController().signal,
+      set: () => undefined,
+      add: () => undefined,
+    } as unknown as Parameters<typeof sweepLibrary>[0]);
+    expect(existsSync(blobPath(stored.hash))).toBe(false);
+    expect(libraryBlobRepo.findByHash(stored.hash)).toBeNull();
+  });
+
   it('清理文件库会把无引用文件移入临时目录', async () => {
     const { libraryService, blobPath, sweepLibrary } =
       await import('../src/modules/library/service.js');

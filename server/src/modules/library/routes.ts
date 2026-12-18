@@ -4,7 +4,12 @@ import { z } from 'zod';
 import { requireAuth, requireSuperadmin } from '../../middleware/auth.js';
 import { startTask } from '../tasks/service.js';
 import { instantService } from './instant.js';
-import { emptyLibraryTrash, libraryService, sweepLibrary } from './service.js';
+import {
+  emptyLibraryTrash,
+  libraryService,
+  reclaimableStats,
+  sweepLibrary,
+} from './service.js';
 import { cleanupThumbnails } from './thumbnailCleanup.js';
 
 export const libraryRoutes = Router();
@@ -51,6 +56,11 @@ libraryRoutes.post('/challenge/verify', async (req, res) => {
 /** 秒传到具体业务目标（聊天/音乐/壁纸/图床/头像/文件管理器/书签图标） */
 libraryRoutes.post('/instant-upload', async (req, res) => {
   res.json(await instantService.create(req.user!.id, req.body ?? {}));
+});
+
+/** 清理前预览：统计当前无引用、可被手动清理的文件数量和大小，不删除任何内容 */
+libraryRoutes.get('/cleanup-preview', requireSuperadmin, (_req, res) => {
+  res.json(reclaimableStats());
 });
 
 /** 清理文件库：只清理失效引用、无引用 blob、孤儿文件，不动仍被引用的内容 */

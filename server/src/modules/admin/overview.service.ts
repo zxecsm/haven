@@ -23,6 +23,7 @@ import {
 } from './metrics.js';
 import { resourceSnapshot } from './resources.js';
 import { logStats } from './logs.service.js';
+import { reclaimableStats } from '../library/service.js';
 
 export interface Overview {
   generatedAt: number;
@@ -99,6 +100,8 @@ export interface Overview {
     tasksFailed: number;
     libraryBlobs: number;
     libraryBytes: number;
+    libraryReclaimableBlobs: number;
+    libraryReclaimableBytes: number;
   };
   requests: RequestSnapshot;
   series: MetricSample[];
@@ -191,6 +194,7 @@ function counts(): Overview['app'] {
   ).get();
 
   if (!row) throw new Error('概览统计查询失败');
+  const reclaimable = reclaimableStats();
 
   const value: Overview['app'] = {
     users: {
@@ -226,6 +230,8 @@ function counts(): Overview['app'] {
     tasksFailed: row.tasksFailed,
     libraryBlobs: row.libraryBlobs,
     libraryBytes: row.libraryBytes,
+    libraryReclaimableBlobs: reclaimable.blobs,
+    libraryReclaimableBytes: reclaimable.bytes,
   };
   appCache = { at: Date.now(), value };
   return { ...value, users: { ...value.users } };

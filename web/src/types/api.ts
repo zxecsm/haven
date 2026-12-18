@@ -996,6 +996,8 @@ export interface SystemOverview {
     tasksFailed: number;
     libraryBlobs: number;
     libraryBytes: number;
+    libraryReclaimableBlobs: number;
+    libraryReclaimableBytes: number;
   };
   requests: {
     startedAt: number;

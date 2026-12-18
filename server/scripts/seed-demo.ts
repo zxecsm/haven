@@ -294,29 +294,15 @@ async function cleanupPreviousDemoData(adminId: string): Promise<void> {
     if (!libraryService.isBlobHash(key)) continue;
     if (chatRefInUse.get(key, key)) continue;
     libraryRefRepo.removeByBlob('chat', key);
-    await libraryService.gcBlob(key).catch(() => undefined);
   }
 
-  /* 测试用户（级联清理好友、会话成员、通知、会话等） */
-  const demoOwnerBlobs = db
-    .prepare(
-      `SELECT DISTINCT r.blob_hash
-       FROM library_ref r
-       JOIN user u ON u.id = r.user_id
-       WHERE u.username LIKE 'demo_friend_%'
-          OR u.username LIKE 'demo_stranger_%'
-          OR u.username LIKE 'demo_admin_%'`,
-    )
-    .all() as Array<{ blob_hash: string }>;
+  /* 测试用户（级联清理好友、会话成员、通知、会话等）；文件库 blob 保留，由超管手动清理 */
   db.prepare(
     `DELETE FROM user
      WHERE username LIKE 'demo_friend_%'
         OR username LIKE 'demo_stranger_%'
         OR username LIKE 'demo_admin_%'`,
   ).run();
-  for (const row of demoOwnerBlobs) {
-    await libraryService.gcBlob(row.blob_hash).catch(() => undefined);
-  }
 
   /* 笔记 / 分类 / 标签 */
   const noteRows = db

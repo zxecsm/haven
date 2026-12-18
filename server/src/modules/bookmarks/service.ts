@@ -658,7 +658,6 @@ export const bookmarkService = {
     const MAX_ICON_BYTES = 512 * 1024;
     const MAX_ICON_DATA_LENGTH = Math.ceil((MAX_ICON_BYTES * 4) / 3) + 256;
     const iconCache = new Map<string, string>();
-    const resolvedIconHashes = new Set<string>();
     async function resolveIcon(raw: string): Promise<string> {
       if (!raw) return '';
       if (iconCache.has(raw)) return iconCache.get(raw) ?? '';
@@ -680,7 +679,6 @@ export const bookmarkService = {
       if (buffer.length > 0 && buffer.length <= MAX_ICON_BYTES) {
         try {
           file = await saveIconBuffer(buffer, match[1]);
-          if (file) resolvedIconHashes.add(file);
         } catch {
           file = '';
         }
@@ -760,9 +758,7 @@ export const bookmarkService = {
           // 忽略回滚后的清理失败
         }
       }
-      for (const hash of resolvedIconHashes) {
-        await libraryService.gcBlob(hash).catch(() => undefined);
-      }
+      // 图标 blob 保留在文件库中，不随导入回滚删除，之后仍可秒传或由超管手动清理
       throw error;
     }
 
