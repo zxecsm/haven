@@ -25,25 +25,6 @@ const failures = new Map<string, AuthFailureBucket>();
 const FAILURE_WINDOW = 10 * 60 * 1000;
 const FAILURE_LIMIT = 20;
 
-/** 防止同一个 md5(secret+salt) token 被重复重放 */
-const usedTokens = new Map<string, number>();
-const USED_TOKEN_TTL = 24 * 60 * 60 * 1000;
-const MAX_USED_TOKENS = 50_000;
-let lastTokenPrune = 0;
-
-function pruneUsedTokens(now: number): void {
-  if (now - lastTokenPrune < 60_000 && usedTokens.size < MAX_USED_TOKENS) return;
-  lastTokenPrune = now;
-  for (const [key, expiresAt] of usedTokens) {
-    if (expiresAt <= now) usedTokens.delete(key);
-  }
-  while (usedTokens.size >= MAX_USED_TOKENS) {
-    const oldest = usedTokens.keys().next().value;
-    if (oldest === undefined) break;
-    usedTokens.delete(oldest);
-  }
-}
-
 function checkFailureLimit(key: string): void {
   const bucket = failures.get(key);
   if (!bucket || bucket.resetAt <= Date.now()) {
@@ -169,19 +150,8 @@ export function authenticate(params: SubsonicParams, ip = ''): SubsonicSession {
     throw wrongCredentials();
   }
 
-  // 校验通过后，token 模式的 salt 在有效期内不允许重复使用，防止抓包重放
-  if (token !== null && salt !== null) {
-    const now = Date.now();
-    pruneUsedTokens(now);
-    const replayKey = `${row.id}:${salt}`;
-    const usedUntil = usedTokens.get(replayKey);
-    if (usedUntil !== undefined && usedUntil > now) {
-      recordFailure(authKey);
-      throw wrongCredentials();
-    }
-    usedTokens.set(replayKey, now + USED_TOKEN_TTL);
-  }
-
+  // 注意：Subsonic 的 salt 由客户端生成，协议不要求每次请求都唯一，
+  // 很多客户端会缓存同一组 t + s 反复使用，因此这里不能做 salt 去重。
   clearFailure(authKey);
 
   return {

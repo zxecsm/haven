@@ -166,6 +166,24 @@ export const useNotificationStore = defineStore('notifications', () => {
     scheduleToast(notification.id);
   }
 
+  /** 仅本地展示的临时 toast：不进入通知列表、不占未读数、不调用服务端接口 */
+  function showLocalToast(input: { id: string; kind: string; title: string; body?: string }): void {
+    const now = Date.now();
+    showToast({
+      id: input.id,
+      kind: input.kind,
+      title: input.title,
+      body: input.body ?? '',
+      app: '',
+      payload: { local: true },
+      refType: '',
+      refId: '',
+      readAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
   function chatConversationId(notification: AppNotification): string {
     const payload = notification.payload as { conversationId?: unknown } | null | undefined;
     if (typeof payload?.conversationId === 'string' && payload.conversationId) {
@@ -377,6 +395,7 @@ export const useNotificationStore = defineStore('notifications', () => {
     loadMore,
     reset,
     receive,
+    showLocalToast,
     openPanel,
     closePanel,
     toggle,

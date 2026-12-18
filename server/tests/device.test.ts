@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeDevice } from '../src/utils/device.js';
+import { describeClientDevice, describeDevice } from '../src/utils/device.js';
 
 describe('设备标签', () => {
   it('常见桌面浏览器', () => {
@@ -50,5 +50,26 @@ describe('设备标签', () => {
       describeDevice('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'),
     ).toBe('爬虫 / 脚本');
     expect(describeDevice('')).toBe('未知设备');
+  });
+});
+
+describe('登录设备标签', () => {
+  it('返回浏览器、系统与移动端标记', () => {
+    expect(
+      describeClientDevice(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ),
+    ).toEqual({ browser: 'Chrome', os: 'Windows', mobile: false, label: 'Chrome · Windows' });
+    expect(
+      describeClientDevice(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      ),
+    ).toEqual({ browser: 'Safari', os: 'iOS', mobile: true, label: 'Safari · iOS' });
+    expect(describeClientDevice('')).toEqual({
+      browser: '未知浏览器',
+      os: '未知系统',
+      mobile: false,
+      label: '未知浏览器 · 未知系统',
+    });
   });
 });

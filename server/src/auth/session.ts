@@ -50,13 +50,14 @@ export function createSession(
   userId: string,
   meta: CreateSessionMeta,
   now = nowMs(),
-): { token: string; expiresAt: number } {
+): { token: string; expiresAt: number; sessionId: string } {
   const token = newToken();
+  const sessionId = ulid();
   const limits = sessionLimits();
   const expiresAt = Math.min(now + limits.ttlMs, now + limits.maxLifetimeMs);
 
   sessionRepo.insert({
-    id: ulid(),
+    id: sessionId,
     userId,
     tokenHash: hashToken(token),
     expiresAt,
@@ -67,7 +68,7 @@ export function createSession(
   const trimmed = sessionRepo.trim(userId, limits.maxPerUser, now);
   for (const sessionId of trimmed) closeAllSessionConnections(sessionId, 'session limit');
 
-  return { token, expiresAt };
+  return { token, expiresAt, sessionId };
 }
 
 /**

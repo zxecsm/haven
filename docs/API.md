@@ -164,6 +164,8 @@
 
 `passwordless/request` 返回 `{ requestId, number, expiresAt }`，其中 `requestId` 是 22 位随机请求令牌，用于轮询和审批且不在登录页展示；`number` 显示在登录页。已登录设备通过 `auth` 主题收到 `{ kind: "login-request", requestId, choices, ip, userAgent, expiresAt }`，从 `choices` 的 3 个数字中选择后调用 `approve`。选错一次会返回 400（`code: "PASSWORDLESS_MISMATCH"`）并立即作废该请求，需要重新发起。
 
+任一登录方式成功创建会话（密码登录、注册自动登录、免密登录 `passwordless/status` 下发会话）后，同一账号的其他在线连接会在 `auth` 主题收到新设备登录提醒：`{ kind: "login", sessionId, method: "password" | "passwordless" | "register", device: { browser, os, mobile, label }, ip, at }`。新创建的会话本身会被排除；该事件仅实时推送，不写入通知中心。
+
 `passwordless/status` 返回 `{ status: "pending" }` 或 `{ status: "approved", user, expiresAt }`。
 
 ---
@@ -592,6 +594,8 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - `p=<明文密码>`
 - `p=enc:<密码的 UTF-8 十六进制>`
 - `t=md5(<密码> + <salt>)` + `s=<salt>`
+
+同一组 `t` + `s` 可以被客户端缓存并重复使用，服务端不做 salt 唯一性限制。
 
 响应默认 XML，带 `f=json` 时返回 JSON；错误按 Subsonic 约定返回 HTTP 200 + `subsonic-response.status=failed`。
 
@@ -1193,7 +1197,7 @@ GET /api/public/...?key=<token>
 | `notes`      | `note-created`、`note-updated`、`note-deleted`、`note-moved`、`notes-reordered`、`folder-*` |
 | `chat`       | 新消息、撤回、清空、已读、好友申请 / 变更、群资料 / 成员 / 禁言 / 解散变更、抖一抖、在线状态 |
 | `notify`     | 新通知、未读数变化                                                                          |
-| `auth`       | 免密登录请求 / 审批结果                                                                     |
+| `auth`       | 免密登录请求 / 审批结果、新设备登录提醒（仅在线连接）                                       |
 | `user`       | 资料、头像、账号设置变更                                                                    |
 | `files`      | 文件 / 任务相关变更                                                                         |
 | `tasks`      | 任务进度 / 完成                                                                             |

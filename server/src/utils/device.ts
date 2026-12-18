@@ -54,3 +54,33 @@ export function describeDevice(userAgent: string): string {
 
   return `${detectOs(ua)} · ${detectClient(ua)}`;
 }
+
+export interface ClientDeviceInfo {
+  browser: string;
+  os: string;
+  mobile: boolean;
+  /** 「浏览器 · 系统」，与登录设备列表的展示保持一致 */
+  label: string;
+}
+
+/** 浏览器/系统维度的登录设备描述，用于登录会话列表和登录提醒 */
+export function describeClientDevice(userAgent: string): ClientDeviceInfo {
+  const ua = userAgent.trim();
+  const browser = /MicroMessenger/i.test(ua)
+    ? '微信'
+    : /Edg\//i.test(ua)
+      ? 'Edge'
+      : /OPR\//i.test(ua)
+        ? 'Opera'
+        : /Firefox\//i.test(ua)
+          ? 'Firefox'
+          : /Chrome\/|CriOS\//i.test(ua)
+            ? 'Chrome'
+            : /Safari\//i.test(ua)
+              ? 'Safari'
+              : '未知浏览器';
+
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const os = ua ? detectOs(ua) : '未知系统';
+  return { browser, os, mobile, label: `${browser} · ${os}` };
+}

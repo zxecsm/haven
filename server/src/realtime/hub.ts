@@ -65,7 +65,12 @@ export function publishToUsers(
   data: unknown,
   excludeConnId?: string,
 ): EventMessage {
-  return emitEvent(topic, data, new Set(userIds), excludeConnId);
+  return emitEvent(
+    topic,
+    data,
+    new Set(userIds),
+    excludeConnId ? { connId: excludeConnId } : undefined,
+  );
 }
 
 export function publishToUser(
@@ -75,6 +80,16 @@ export function publishToUser(
   excludeConnId?: string,
 ): EventMessage {
   return publishToUsers([userId], topic, data, excludeConnId);
+}
+
+/** 推给同一用户的在线连接，但排除指定会话（例如新登录的会话本身） */
+export function publishToUserExceptSession(
+  userId: string,
+  topic: string,
+  data: unknown,
+  excludeSessionId: string,
+): EventMessage {
+  return emitEvent(topic, data, new Set([userId]), { sessionId: excludeSessionId });
 }
 
 /** 当前用户在线客户端列表（按设备去重） */
@@ -102,7 +117,7 @@ function emitEvent(
   topic: string,
   data: unknown,
   targets?: Set<string>,
-  excludeConnId?: string,
+  exclude?: { connId?: string; sessionId?: string },
 ): EventMessage {
   sequence += 1;
   const event: EventMessage = { t: 'event', topic, seq: sequence, ts: Date.now(), data };
@@ -120,7 +135,9 @@ function emitEvent(
     if (!client.topics.has(topic)) continue;
     if (targets && !targets.has(client.user.id)) continue;
     // 剪贴板等场景：发送方自己的连接不需要再收一遍
-    if (excludeConnId && client.id === excludeConnId) continue;
+    if (exclude?.connId && client.id === exclude.connId) continue;
+    // 新设备登录提醒：不推给刚创建会话自己的连接
+    if (exclude?.sessionId && client.sessionId === exclude.sessionId) continue;
     send(client.ws, event);
   }
   return event;
@@ -236,9 +253,8 @@ function handleMessage(client: Client, raw: WebSocket.RawData): void {
       client.device = {
         id,
         name:
-          (typeof message.deviceName === 'string' ? message.deviceName : '')
-            .trim()
-            .slice(0, 64) || '未命名客户端',
+          (typeof message.deviceName === 'string' ? message.deviceName : '').trim().slice(0, 64) ||
+          '未命名客户端',
         volume:
           typeof message.volume === 'number' && Number.isFinite(message.volume)
             ? Math.max(0, Math.min(1, message.volume))

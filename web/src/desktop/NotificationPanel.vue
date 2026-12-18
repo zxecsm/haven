@@ -5,6 +5,7 @@ import IconCalendarClock from '~icons/lucide/calendar-clock';
 import IconCheckCheck from '~icons/lucide/check-check';
 import IconClipboard from '~icons/lucide/clipboard';
 import IconInbox from '~icons/lucide/inbox';
+import IconLogIn from '~icons/lucide/log-in';
 import IconMessageCircle from '~icons/lucide/message-circle';
 import IconMusic from '~icons/lucide/music';
 import IconTrash2 from '~icons/lucide/trash-2';
@@ -27,6 +28,7 @@ import { useRemindersIntentStore } from '@/stores/remindersIntent';
 import { useSettingsStore } from '@/stores/settings';
 import { useWindowStore } from '@/stores/window';
 import type { AppNotification } from '@/types/api';
+import { notifyPageIcon } from '@/utils/pageIcon';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { appRegistry, type AppKey } from './registry';
 
@@ -40,6 +42,30 @@ const clipboard = useClipboardStore();
 const settings = useSettingsStore();
 const dialog = useSafeDialog();
 
+interface LoginNoticeEvent {
+  kind?: unknown;
+  method?: unknown;
+  device?: { label?: unknown } | null;
+  ip?: unknown;
+}
+
+const LOGIN_METHOD_LABELS: Record<string, string> = {
+  password: '密码登录',
+  passwordless: '免密登录',
+  register: '注册登录',
+};
+
+function loginNoticeText(data: LoginNoticeEvent): { title: string; body: string } {
+  const method =
+    typeof data.method === 'string' ? (LOGIN_METHOD_LABELS[data.method] ?? '登录') : '登录';
+  const device =
+    typeof data.device?.label === 'string' && data.device.label.trim()
+      ? data.device.label.trim()
+      : '未知设备';
+  const ip = typeof data.ip === 'string' && data.ip.trim() ? data.ip.trim() : '未知 IP';
+  return { title: '新设备登录', body: `${device} · IP ${ip} · ${method}` };
+}
+
 /** 名义行高，只用于计算列表容器高度 */
 const notifRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.scale));
 /**
@@ -50,17 +76,20 @@ const notifRowSize = computed(() => Math.round(3.5 * BASE_FONT_SIZE * settings.s
 const notifItemSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 /** 列表上下留白移入滚动内容内部，滚动条贴面板上下边缘 */
 const notifListInsetY = computed(() => Math.round(0.375 * BASE_FONT_SIZE * settings.scale));
+const notifListMaxHeight = computed(() => Math.round(29 * BASE_FONT_SIZE * settings.scale));
+/** 至少容纳一条通知（含列表上下内边距），避免单条时列表过矮 */
+const notifListMinHeight = computed(() => notifRowSize.value + notifListInsetY.value * 2 + 6);
 const notifListHeight = computed(() => {
   // 空列表给一个能放下空状态提示的高度：固定成单行高度会把提示挤到页脚上
   if (notifications.items.length === 0) {
     return Math.round(7 * BASE_FONT_SIZE * settings.scale);
   }
 
-  // 单行实际约 3.3rem（图标 / 一行正文 + 上下 padding），再算上列表底部 padding
-  // 和 item-resizable 的测量误差，正好卡在名义行高上时会出现 1px 滚动条，多留几像素
+  // 只作为测量完成前的初始高度；实际高度由 VirtualList 按内容测量后在
+  // [notifListMinHeight, notifListMaxHeight] 内夹取，短列表不再出现滚动条
   return Math.min(
-    notifications.items.length * notifRowSize.value + 8,
-    Math.round(29 * BASE_FONT_SIZE * settings.scale),
+    notifications.items.length * notifRowSize.value + notifListInsetY.value * 2 + 6,
+    notifListMaxHeight.value,
   );
 });
 
@@ -81,6 +110,25 @@ watch(
   },
 );
 
+watch(
+  () => realtime.lastEvent,
+  (event) => {
+    if (!event || event.topic !== 'auth') return;
+    const data = event.data as LoginNoticeEvent | null | undefined;
+    if (!data || data.kind !== 'login') return;
+
+    const { title, body } = loginNoticeText(data);
+    const id = `local:login:${event.seq}`;
+    notifications.showLocalToast({ id, kind: 'login', title, body });
+
+    if (pageIsHidden()) {
+      notifyPageIcon();
+      void showLoginBrowserNotification(id, title, body);
+      playNotificationSound();
+    }
+  },
+);
+
 useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   if (event.key === 'Escape' && notifications.open) notifications.closePanel();
 });
@@ -93,6 +141,7 @@ function iconFor(kind: string) {
   if (kind === 'clipboard') return IconClipboard;
   if (kind === 'reminder') return IconCalendarClock;
   if (kind === 'external') return IconInbox;
+  if (kind === 'login') return IconLogIn;
   return IconBell;
 }
 
@@ -123,6 +172,11 @@ function formatTime(ms: number): string {
 }
 
 async function activate(notification: AppNotification): Promise<void> {
+  if (notification.payload?.local === true) {
+    notifications.dismissToast(notification.id);
+    return;
+  }
+
   await notifications.markRead(notification.id);
   notifications.closePanel();
 
@@ -248,6 +302,33 @@ async function showBrowserNotification(notification: AppNotification): Promise<b
   }
 }
 
+async function showLoginBrowserNotification(
+  id: string,
+  title: string,
+  body: string,
+): Promise<boolean> {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+
+  try {
+    const native = new Notification(title, {
+      body,
+      tag: id,
+      icon: '/icons/icon-192.png',
+    });
+
+    native.onclick = () => {
+      window.focus();
+      notifications.dismissToast(id);
+      native.close();
+    };
+
+    setTimeout(() => native.close(), 15_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function chatConversationId(notification: AppNotification): string {
   const payload = notification.payload as { conversationId?: unknown } | null | undefined;
   if (typeof payload?.conversationId === 'string' && payload.conversationId) {
@@ -351,6 +432,8 @@ watch(
             item-resizable
             key-field="id"
             :height="notifListHeight"
+            :min-height="notifListMinHeight"
+            :max-height="notifListMaxHeight"
             :has-more="notifications.hasMore"
             :loading-more="notifications.loadingMore"
             :padding-top="notifListInsetY"
@@ -421,6 +504,7 @@ watch(
           v-for="toast in notifications.toasts"
           :key="toast.id"
           class="toast"
+          :data-kind="toast.kind"
           role="button"
           tabindex="0"
           @click="activate(toast)"
@@ -783,6 +867,15 @@ watch(
 .toast-icon[data-kind='music'] {
   color: #a855f7;
   background: color-mix(in oklab, #a855f7 14%, transparent);
+}
+
+.toast[data-kind='login'] {
+  border-left-color: #f59e0b;
+}
+
+.toast-icon[data-kind='login'] {
+  color: #f59e0b;
+  background: color-mix(in oklab, #f59e0b 14%, transparent);
 }
 
 .toast-main {

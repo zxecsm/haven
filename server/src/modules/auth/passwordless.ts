@@ -6,6 +6,7 @@ import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { nowMs } from '../../utils/time.js';
 import { toPublicUser } from '../user/types.js';
+import { notifyLogin } from './loginNotice.js';
 
 /**
  * 免密登录（类似旧版「已登录设备批准」）：
@@ -134,11 +135,10 @@ export const passwordlessService = {
       return { status: 'pending' as const };
     }
 
-    const { token, expiresAt } = createSession(row.id, {
-      ip: item.ip,
-      userAgent: item.userAgent,
-    });
+    const meta = { ip: item.ip, userAgent: item.userAgent };
+    const { token, expiresAt, sessionId } = createSession(row.id, meta);
     pending.delete(keyOf(row.id, requestId));
+    notifyLogin(row.id, sessionId, 'passwordless', meta);
 
     return {
       status: 'approved' as const,

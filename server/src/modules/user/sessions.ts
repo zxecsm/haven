@@ -6,6 +6,7 @@ import {
   closeOtherUserConnections,
 } from '../../realtime/closeUser.js';
 import { AppError } from '../../utils/errors.js';
+import { describeClientDevice } from '../../utils/device.js';
 import { nowMs } from '../../utils/time.js';
 
 export interface UserSessionPublic {
@@ -21,45 +22,14 @@ export interface UserSessionPublic {
   expiresAt: number;
 }
 
-function parseUserAgent(ua: string): { browser: string; os: string; mobile: boolean } {
-  const browser = /MicroMessenger/i.test(ua)
-    ? '微信'
-    : /Edg\//i.test(ua)
-      ? 'Edge'
-      : /OPR\//i.test(ua)
-        ? 'Opera'
-        : /Firefox\//i.test(ua)
-          ? 'Firefox'
-          : /Chrome\//i.test(ua)
-            ? 'Chrome'
-            : /Safari\//i.test(ua)
-              ? 'Safari'
-              : '未知浏览器';
-
-  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-  const os = /Windows NT/i.test(ua)
-    ? 'Windows'
-    : /Android/i.test(ua)
-      ? 'Android'
-      : /iPhone|iPad|iPod/i.test(ua)
-        ? 'iOS'
-        : /Mac OS X/i.test(ua)
-          ? 'macOS'
-          : /Linux/i.test(ua)
-            ? 'Linux'
-            : '未知系统';
-
-  return { browser, os, mobile };
-}
-
 function toPublic(row: SessionRow, currentSessionId: string): UserSessionPublic {
-  const parsed = parseUserAgent(row.user_agent);
+  const parsed = describeClientDevice(row.user_agent);
   return {
     id: row.id,
     current: row.id === currentSessionId,
     browser: parsed.browser,
     os: parsed.os,
-    device: `${parsed.browser} · ${parsed.os}`,
+    device: parsed.label,
     mobile: parsed.mobile,
     ip: row.ip,
     createdAt: row.created_at,

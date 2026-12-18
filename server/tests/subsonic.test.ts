@@ -142,6 +142,14 @@ describe('Subsonic API', () => {
     expect(res.body['subsonic-response'].error.code).toBe(40);
   });
 
+  it('客户端可以重复使用同一组 token + salt，且不会触发失败锁定', async () => {
+    const creds = tokenAuth('reused-salt');
+    for (let i = 0; i < 25; i += 1) {
+      const res = await agent.get('/rest/ping').query(creds);
+      expect(res.body['subsonic-response'].status).toBe('ok');
+    }
+  });
+
   it('音乐文件夹、艺人和专辑层级', async () => {
     const folders = await agent.get('/rest/getMusicFolders').query(auth());
     expect(folders.body['subsonic-response'].musicFolders.musicFolder).toHaveLength(1);
@@ -343,5 +351,23 @@ describe('Subsonic API', () => {
 
     const deleted = await agent.get('/rest/ping').query(auth());
     expect(deleted.body['subsonic-response'].status).toBe('failed');
+  });
+
+  it('连续多次错误密码会触发短时锁定', async () => {
+    const rotated = await agent.post('/api/music/subsonic').expect(200);
+    subsonicPassword = rotated.body.password as string;
+
+    // 先成功认证一次，清空之前测试累计的失败计数。
+    const fresh = await agent.get('/rest/ping').query(auth());
+    expect(fresh.body['subsonic-response'].status).toBe('ok');
+
+    for (let i = 0; i < 20; i += 1) {
+      const res = await agent.get('/rest/ping').query({ ...auth(), p: 'wrong' });
+      expect(res.body['subsonic-response'].status).toBe('failed');
+    }
+
+    const locked = await agent.get('/rest/ping').query(auth());
+    expect(locked.body['subsonic-response'].status).toBe('failed');
+    expect(locked.body['subsonic-response'].error.code).toBe(40);
   });
 });

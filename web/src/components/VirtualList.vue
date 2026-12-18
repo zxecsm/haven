@@ -34,8 +34,12 @@ const props = withDefaults(
     paddingX?: number | string;
     paddingLeft?: number | string;
     paddingRight?: number | string;
-    /** 不传时由父级 flex 布局撑满 */
+    /** 不传时由父级 flex 布局撑满；自适应高度模式下作为初始高度 */
     height?: number | string;
+    /** 自适应高度模式的最小高度（px）；需同时传入 maxHeight */
+    minHeight?: number;
+    /** 自适应高度模式的最大高度（px）；设置后列表高度跟随内容并夹在 [minHeight, maxHeight] 之间 */
+    maxHeight?: number;
     /** 变化时重建虚拟列表（用于列数/宽度变化后重新测量行高） */
     resetKey?: string | number;
   }>(),
@@ -52,6 +56,8 @@ const props = withDefaults(
     paddingLeft: undefined,
     paddingRight: undefined,
     height: undefined,
+    minHeight: undefined,
+    maxHeight: undefined,
     resetKey: 0,
   },
 );
@@ -70,6 +76,54 @@ const rootRef = ref<HTMLElement | null>(null);
 const { height: rootHeight } = useElementSize(rootRef);
 const listRef = ref<VirtualListHandle | null>(null);
 const renderKey = ref(0);
+
+/**
+ * 自适应高度模式：测量 .v-vl-items 的真实内容高度（含 padding 与 item-resizable
+ * 测量后的最小高度），让视口跟着内容长，只有超过 maxHeight 才出现滚动条。
+ */
+const autoHeight = computed(() => props.maxHeight !== undefined);
+const measuredContentHeight = ref(0);
+let contentObserver: ResizeObserver | null = null;
+
+function stopContentObserver(): void {
+  contentObserver?.disconnect();
+  contentObserver = null;
+}
+
+function observeContent(): void {
+  stopContentObserver();
+  if (!autoHeight.value) {
+    measuredContentHeight.value = 0;
+    return;
+  }
+
+  const el = rootRef.value?.querySelector<HTMLElement>('.v-vl-items') ?? null;
+  if (!el) {
+    measuredContentHeight.value = 0;
+    return;
+  }
+
+  // getBoundingClientRect / borderBoxSize 都包含上下内边距（contentRect 只有内容盒）
+  measuredContentHeight.value = el.getBoundingClientRect().height;
+  if (typeof ResizeObserver !== 'function') return;
+
+  contentObserver = new ResizeObserver((entries) => {
+    const entry = entries[entries.length - 1];
+    const height = entry?.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+    measuredContentHeight.value = height;
+  });
+  contentObserver.observe(el);
+}
+
+const resolvedHeight = computed(() => {
+  if (!autoHeight.value) return props.height;
+
+  const min = Math.max(0, props.minHeight ?? 0);
+  const max = Math.max(min, props.maxHeight ?? min);
+  const fallback = typeof props.height === 'number' ? props.height : min;
+  const content = measuredContentHeight.value > 0 ? measuredContentHeight.value : fallback;
+  return Math.ceil(Math.min(Math.max(content, min), max));
+});
 let lastLoadAt = 0;
 
 /**
@@ -96,9 +150,10 @@ const controller = useVirtualListController(listRef, {
 });
 
 const rootStyle = computed(() => {
-  if (props.height === undefined) return undefined;
+  const height = resolvedHeight.value;
+  if (height === undefined) return undefined;
   return {
-    height: typeof props.height === 'number' ? `${props.height}px` : props.height,
+    height: typeof height === 'number' ? `${height}px` : height,
     // 有显式高度时不参与 flex 增长，但允许在窗口变小时收缩；basis auto 让父级能算出正确高度
     flex: '0 1 auto',
   };
@@ -121,7 +176,10 @@ function toScrollInsetPx(value: number | string): number {
 }
 
 const hasInsetX = computed(
-  () => props.paddingX !== undefined || props.paddingLeft !== undefined || props.paddingRight !== undefined,
+  () =>
+    props.paddingX !== undefined ||
+    props.paddingLeft !== undefined ||
+    props.paddingRight !== undefined,
 );
 
 const listStyle = computed(() => {
@@ -181,9 +239,15 @@ watch(
   },
 );
 
+watch([autoHeight, renderKey, () => props.items.length === 0], async () => {
+  await nextTick();
+  observeContent();
+});
+
 onMounted(async () => {
   await nextTick();
   maybeLoadMore();
+  observeContent();
 });
 
 watch(
@@ -193,7 +257,10 @@ watch(
   },
 );
 
-onBeforeUnmount(cancelBottomPin);
+onBeforeUnmount(() => {
+  cancelBottomPin();
+  stopContentObserver();
+});
 
 defineExpose({
   getScrollContainer: () => controller.element(),

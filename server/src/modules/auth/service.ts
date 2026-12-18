@@ -8,6 +8,7 @@ import { ulid } from '../../utils/id.js';
 import { verifyTotpOnce } from '../../utils/totp.js';
 import { USERNAME_PATTERN, USERNAME_RULE } from '../../utils/username.js';
 import { toPublicUser, type PublicUser } from '../user/types.js';
+import { notifyLogin } from './loginNotice.js';
 
 const USERNAME = USERNAME_PATTERN;
 
@@ -61,7 +62,8 @@ export const authService = {
     }
 
     loginGuard.success(username);
-    const { token, expiresAt } = createSession(row.id, meta);
+    const { token, expiresAt, sessionId } = createSession(row.id, meta);
+    notifyLogin(row.id, sessionId, 'password', meta);
 
     return { user: toPublicUser(row), token, expiresAt };
   },
@@ -92,7 +94,8 @@ export const authService = {
       role: 'member',
     });
 
-    const { token, expiresAt } = createSession(row.id, meta);
+    const { token, expiresAt, sessionId } = createSession(row.id, meta);
+    notifyLogin(row.id, sessionId, 'register', meta);
     return { user: toPublicUser(row), token, expiresAt };
   },
 };
