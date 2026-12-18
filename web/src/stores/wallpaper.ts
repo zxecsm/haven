@@ -53,8 +53,28 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
   }
 
   function removeHistory(userId: string, entry: WallpaperHistoryEntry): void {
+    removeHistoryMany(userId, [entry]);
+  }
+
+  function removeHistoryMany(userId: string, entries: WallpaperHistoryEntry[]): void {
+    const removed = new Set(entries.map((entry) => `${entry.wallpaper.id}:${entry.appliedAt}`));
     const list = recent(userId).filter(
-      (item) => item.appliedAt !== entry.appliedAt || item.wallpaper.id !== entry.wallpaper.id,
+      (item) => !removed.has(`${item.wallpaper.id}:${item.appliedAt}`),
+    );
+    history.value = { ...history.value, [userId]: list };
+  }
+
+  /** 批量同步历史条目里壁纸的收藏状态 */
+  function setHistoryFavorite(
+    userId: string,
+    wallpaperIds: Iterable<string>,
+    favorite: boolean,
+  ): void {
+    const ids = new Set(wallpaperIds);
+    const list = recent(userId).map((entry) =>
+      ids.has(entry.wallpaper.id)
+        ? { ...entry, wallpaper: { ...entry.wallpaper, favorite } }
+        : entry,
     );
     history.value = { ...history.value, [userId]: list };
   }
@@ -187,7 +207,9 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
     recent,
     clearHistory,
     removeHistory,
+    removeHistoryMany,
     updateHistoryWallpaper,
+    setHistoryFavorite,
     switching,
     switchingType,
     switchRandom,

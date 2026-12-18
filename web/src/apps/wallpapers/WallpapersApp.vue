@@ -155,6 +155,29 @@ const historyEntries = computed(() => {
   return id ? wallpaperStore.recent(id) : [];
 });
 
+const historySelectedEntries = computed(() =>
+  historyEntries.value.filter((entry) => historySelected.value.has(historyKey(entry))),
+);
+const historySelectedCount = computed(() => historySelectedEntries.value.length);
+const historyAllSelected = computed(
+  () =>
+    historyEntries.value.length > 0 &&
+    historyEntries.value.every((entry) => historySelected.value.has(historyKey(entry))),
+);
+const historySelectedFavorite = computed(
+  () =>
+    historySelectedEntries.value.length > 0 &&
+    historySelectedEntries.value.every((entry) => entry.wallpaper.favorite),
+);
+const historySelectedWallpaperIds = computed(() => [
+  ...new Set(historySelectedEntries.value.map((entry) => entry.wallpaper.id).filter(Boolean)),
+]);
+const canBatchHistoryRemoveWallpaper = computed(
+  () =>
+    historySelectedEntries.value.length > 0 &&
+    historySelectedEntries.value.every((entry) => canDelete(entry.wallpaper)),
+);
+
 function historyTime(ms: number): string {
   return new Date(ms).toLocaleString('zh-CN', {
     month: '2-digit',
@@ -215,6 +238,15 @@ const historyRemoveTarget = ref<WallpaperHistoryEntry | null>(null);
 const historyRemoveWallpaper = ref(false);
 const historyRemoving = ref(false);
 
+/** 历史列表的多选状态，键为 wallpaper.id + appliedAt */
+const historySelecting = ref(false);
+const historySelected = ref<Set<string>>(new Set());
+const historyAnchor = ref<string | null>(null);
+const historyBatchBusy = ref(false);
+const historyBatchRemoveOpen = ref(false);
+const historyBatchRemoveWallpaper = ref(false);
+const historyBatchRemoving = ref(false);
+
 const historyFavoriteBusy = ref<Set<string>>(new Set());
 /** 正在应用 / 随机应用中的壁纸 id，避免重复点击 */
 const applyingId = ref('');
@@ -261,12 +293,88 @@ async function confirmHistoryRemove(): Promise<void> {
       wallpaperStore.clearItem(userId.value, entry.wallpaper.id);
     }
     wallpaperStore.removeHistory(userId.value, entry);
+    const next = new Set(historySelected.value);
+    next.delete(historyKey(entry));
+    historySelected.value = next;
     historyRemoveOpen.value = false;
     message.success(alsoRemove ? '已删除历史，壁纸移入回收站' : '已删除历史记录');
   } catch (error) {
     message.error((error as Error).message);
   } finally {
     historyRemoving.value = false;
+  }
+}
+
+/** 清空历史前先退出多选，避免残留选中的记录 */
+function clearHistory(): void {
+  if (!userId.value) return;
+  clearHistorySelection();
+  historySelecting.value = false;
+  wallpaperStore.clearHistory(userId.value);
+}
+
+async function batchHistoryFavorite(favorite: boolean): Promise<void> {
+  const ids = historySelectedWallpaperIds.value;
+  if (ids.length === 0 || historyBatchBusy.value) return;
+
+  historyBatchBusy.value = true;
+  try {
+    const result = await wallpapersApi.batchFavorite(ids, favorite);
+    if (userId.value) wallpaperStore.setHistoryFavorite(userId.value, ids, favorite);
+    message.success(
+      favorite
+        ? result.copied > 0
+          ? `已收藏 ${result.updated} 张，新增 ${result.copied} 张到壁纸库`
+          : `已收藏 ${result.updated} 张`
+        : `已取消收藏 ${result.updated} 张`,
+    );
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    historyBatchBusy.value = false;
+  }
+}
+
+function openBatchHistoryRemove(): void {
+  if (historySelectedCount.value === 0) return;
+  historyBatchRemoveWallpaper.value = false;
+  historyBatchRemoveOpen.value = true;
+}
+
+async function confirmBatchHistoryRemove(): Promise<void> {
+  const entries = historySelectedEntries.value;
+  if (entries.length === 0 || !userId.value) return;
+
+  const alsoRemove = historyBatchRemoveWallpaper.value && canBatchHistoryRemoveWallpaper.value;
+  const removableIds = alsoRemove
+    ? [
+        ...new Set(
+          entries
+            .filter((entry) => canDelete(entry.wallpaper))
+            .map((entry) => entry.wallpaper.id)
+            .filter(Boolean),
+        ),
+      ]
+    : [];
+
+  historyBatchRemoving.value = true;
+  try {
+    if (removableIds.length > 0) {
+      await wallpapersApi.batchRemove(removableIds);
+      for (const id of removableIds) wallpaperStore.clearItem(userId.value, id);
+    }
+    wallpaperStore.removeHistoryMany(userId.value, entries);
+    clearHistorySelection();
+    historyBatchRemoveOpen.value = false;
+    message.success(
+      alsoRemove
+        ? `已删除 ${entries.length} 条历史，壁纸移入回收站`
+        : `已删除 ${entries.length} 条历史记录`,
+    );
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    historyBatchRemoving.value = false;
   }
 }
 const uploadBusy = ref(false);
@@ -408,11 +516,22 @@ function clearSelection(): void {
 }
 
 function toggleSelectMode(): void {
+  if (scope.value === 'history') {
+    historySelecting.value = !historySelecting.value;
+    if (!historySelecting.value) clearHistorySelection();
+    return;
+  }
   selecting.value = !selecting.value;
   if (!selecting.value) clearSelection();
 }
 
 function exitSelectMode(): void {
+  if (scope.value === 'history') {
+    if (!historySelecting.value) return;
+    clearHistorySelection();
+    historySelecting.value = false;
+    return;
+  }
   if (!selecting.value) return;
   clearSelection();
   selecting.value = false;
@@ -493,6 +612,74 @@ function toggleSelectAll(): void {
   if (items.value.length > BATCH_LIMIT) {
     message.warning(`一次最多选择 ${BATCH_LIMIT} 张壁纸`);
   }
+}
+
+function clearHistorySelection(): void {
+  historyAnchor.value = null;
+  if (historySelected.value.size > 0) historySelected.value = new Set();
+}
+
+function toggleHistorySelected(entry: WallpaperHistoryEntry): void {
+  const key = historyKey(entry);
+  const next = new Set(historySelected.value);
+  if (next.has(key)) {
+    next.delete(key);
+    historyAnchor.value = key;
+    historySelected.value = next;
+    return;
+  }
+  if (next.size >= BATCH_LIMIT) {
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 条记录`);
+    return;
+  }
+  next.add(key);
+  historySelected.value = next;
+  historyAnchor.value = key;
+}
+
+function selectHistoryRange(entry: WallpaperHistoryEntry): void {
+  const keys = historyEntries.value.map(historyKey);
+  const key = historyKey(entry);
+  const to = keys.indexOf(key);
+  if (to < 0) return;
+  const anchor = historyAnchor.value;
+  const from = anchor ? keys.indexOf(anchor) : -1;
+  if (from < 0) {
+    historySelected.value = new Set([key]);
+    historyAnchor.value = key;
+    return;
+  }
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  historySelected.value = new Set(keys.slice(start, end + 1).slice(0, BATCH_LIMIT));
+  historyAnchor.value = key;
+}
+
+function toggleHistorySelectAll(): void {
+  if (historyAllSelected.value) {
+    clearHistorySelection();
+    return;
+  }
+  const keys = historyEntries.value.map(historyKey);
+  historySelected.value = new Set(keys.slice(0, BATCH_LIMIT));
+  historyAnchor.value = keys[0] ?? null;
+}
+
+function onHistoryPick(entry: WallpaperHistoryEntry, event: MouseEvent): void {
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectHistoryRange(entry);
+    return;
+  }
+  toggleHistorySelected(entry);
+}
+
+function onHistoryEntryClick(entry: WallpaperHistoryEntry, event: MouseEvent): void {
+  if (!historySelecting.value) {
+    openHistoryPreview(entry);
+    return;
+  }
+  onHistoryPick(entry, event);
 }
 
 function openPreview(item: Wallpaper): void {
@@ -750,11 +937,21 @@ async function emptyTrash(): Promise<void> {
 onMounted(load);
 watch([scope, type], () => {
   // 切换范围/分类时先清空旧数据，加载失败也不会把上一个范围的列表留在新范围下
+  historySelecting.value = false;
+  clearHistorySelection();
   items.value = [];
   total.value = 0;
   nextCursor.value = null;
   listError.value = '';
   void load();
+});
+// 历史重新应用或删除后，清掉已不存在的选中项
+watch(historyEntries, (entries) => {
+  if (historySelected.value.size === 0) return;
+  const keys = new Set(entries.map(historyKey));
+  const next = new Set([...historySelected.value].filter((key) => keys.has(key)));
+  if (next.size !== historySelected.value.size) historySelected.value = next;
+  if (historyAnchor.value && !keys.has(historyAnchor.value)) historyAnchor.value = null;
 });
 watch(
   () => realtime.lastEvent,
@@ -1097,7 +1294,10 @@ function onCoverLoad(id: string): void {
       </div>
 
       <div class="actions">
-        <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
+        <MultiSelectButton
+          :active="scope === 'history' ? historySelecting : selecting"
+          @toggle="toggleSelectMode"
+        />
         <NButton
           class="h-icon-btn"
           :class="{ 'is-active': uploadVisibility === 'public' }"
@@ -1152,6 +1352,26 @@ function onCoverLoad(id: string): void {
       </button>
     </div>
 
+    <SelectionBar
+      v-if="scope === 'history' && historySelectedCount > 0"
+      :count="historySelectedCount"
+      unit="条"
+      :all-selected="historyAllSelected"
+      class="batch-host"
+      @toggle-all="toggleHistorySelectAll"
+      @clear="exitSelectMode"
+    >
+      <NButton
+        size="tiny"
+        :loading="historyBatchBusy"
+        :disabled="historyBatchBusy"
+        @click="batchHistoryFavorite(!historySelectedFavorite)"
+      >
+        {{ historySelectedFavorite ? '取消收藏' : '收藏' }}
+      </NButton>
+      <NButton size="tiny" type="error" ghost @click="openBatchHistoryRemove"> 删除记录 </NButton>
+    </SelectionBar>
+
     <div v-if="scope === 'history'" ref="contentRef" class="content history-view">
       <div class="history-head">
         <span>最近切换的壁纸，最多保留 100 条</span>
@@ -1159,7 +1379,7 @@ function onCoverLoad(id: string): void {
           v-if="historyEntries.length > 0 && userId"
           size="tiny"
           quaternary
-          @click="wallpaperStore.clearHistory(userId)"
+          @click="clearHistory"
         >
           清空历史
         </NButton>
@@ -1174,9 +1394,20 @@ function onCoverLoad(id: string): void {
           v-for="entry in historyEntries"
           :key="`${entry.wallpaper.id}-${entry.appliedAt}`"
           class="history-row"
-          :class="{ applied: appliedId === entry.wallpaper.id }"
+          :class="{
+            applied: appliedId === entry.wallpaper.id,
+            selected: historySelected.has(historyKey(entry)),
+            selecting: historySelecting,
+          }"
+          @click="onHistoryEntryClick(entry, $event)"
         >
-          <span class="history-thumb" title="预览壁纸" @click.stop="openHistoryPreview(entry)">
+          <SelectionCheck
+            v-if="historySelecting"
+            :checked="historySelected.has(historyKey(entry))"
+            :label="`选择记录 ${entry.wallpaper.title}`"
+            @pick="onHistoryPick(entry, $event)"
+          />
+          <span class="history-thumb" title="预览壁纸">
             <img
               v-if="!failedHistory.has(historyKey(entry))"
               :src="historyThumbSrc(entry)"
@@ -1186,7 +1417,7 @@ function onCoverLoad(id: string): void {
             <IconImage v-else />
             <span class="history-thumb-overlay"><IconEye /></span>
           </span>
-          <div class="history-main" title="预览壁纸" @click.stop="openHistoryPreview(entry)">
+          <div class="history-main" title="预览壁纸">
             <strong :title="entry.wallpaper.title">{{ entry.wallpaper.title }}</strong>
             <span>
               {{ entry.wallpaper.type === 'desktop' ? '桌面' : '手机' }} ·
@@ -1198,7 +1429,7 @@ function onCoverLoad(id: string): void {
             size="tiny"
             :loading="applyingId === entry.wallpaper.id"
             :disabled="Boolean(applyingId)"
-            @click="apply(entry.wallpaper)"
+            @click.stop="apply(entry.wallpaper)"
           >
             使用
           </NButton>
@@ -1210,7 +1441,7 @@ function onCoverLoad(id: string): void {
             :title="entry.wallpaper.favorite ? '取消收藏' : '收藏'"
             :aria-label="entry.wallpaper.favorite ? '取消收藏' : '收藏'"
             :loading="historyFavoriteBusy.has(historyKey(entry))"
-            @click="toggleHistoryFavorite(entry)"
+            @click.stop="toggleHistoryFavorite(entry)"
           >
             <template #icon><IconStar /></template>
           </NButton>
@@ -1220,7 +1451,7 @@ function onCoverLoad(id: string): void {
             class="history-delete h-icon-btn"
             title="删除历史记录"
             aria-label="删除历史记录"
-            @click="openHistoryRemove(entry)"
+            @click.stop="openHistoryRemove(entry)"
           >
             <template #icon><IconTrash2 /></template>
           </NButton>
@@ -1463,6 +1694,30 @@ function onCoverLoad(id: string): void {
       </template>
     </FormDialog>
 
+    <FormDialog
+      v-model:show="historyBatchRemoveOpen"
+      title="删除历史记录"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <div class="history-remove">
+        <p>确定删除选中的 {{ historySelectedCount }} 条切换记录吗？</p>
+        <label v-if="canBatchHistoryRemoveWallpaper" class="history-remove-option">
+          <NCheckbox v-model:checked="historyBatchRemoveWallpaper" />
+          <span>同时删除这些壁纸（移入回收站）</span>
+        </label>
+      </div>
+      <template #footer>
+        <FormActions
+          submit-text="删除"
+          :loading="historyBatchRemoving"
+          @cancel="historyBatchRemoveOpen = false"
+          @submit="confirmBatchHistoryRemove"
+        />
+      </template>
+    </FormDialog>
+
     <TrashDialog
       ref="trashDialogRef"
       v-model:show="trashOpen"
@@ -1558,6 +1813,20 @@ function onCoverLoad(id: string): void {
 .history-row.applied {
   border-color: var(--h-primary);
   background: var(--h-primary-soft);
+}
+
+.history-row.selected {
+  border-color: var(--h-primary);
+  box-shadow: 0 0 0 1px var(--h-primary-border);
+}
+
+.history-row.selecting {
+  cursor: pointer;
+}
+
+.history-row.selecting .history-thumb,
+.history-row.selecting .history-main {
+  cursor: pointer;
 }
 
 .history-thumb {
