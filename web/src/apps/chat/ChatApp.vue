@@ -4568,7 +4568,6 @@ onBeforeUnmount(() => {
                 <NDropdown
                   trigger="click"
                   size="small"
-                  placement="top-start"
                   :show="actionMenuId === item.msg.id"
                   :options="messageOptions(item.msg)"
                   @update:show="(show) => setActionMenu(item.msg.id, show)"
