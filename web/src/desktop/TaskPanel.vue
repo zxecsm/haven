@@ -396,11 +396,10 @@ watch(showDock, (visible) => {
   font-size: 0.6875rem;
   color: var(--h-text);
   cursor: pointer;
-  background: color-mix(in oklab, var(--h-surface) 94%, transparent);
+  background: var(--h-surface);
   border: 1px solid var(--h-border);
   border-radius: 999rem;
   box-shadow: 0 0.75rem 2rem rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(1rem);
 }
 
 .task-pill:hover {
@@ -423,11 +422,10 @@ watch(showDock, (visible) => {
   max-height: min(28rem, calc(100dvh - 6rem));
   overflow: hidden;
   color: var(--h-text);
-  background: color-mix(in oklab, var(--h-surface) 96%, transparent);
+  background: var(--h-surface);
   border: 1px solid var(--h-border);
   border-radius: 0.875rem;
   box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(1.25rem);
 }
 
 .task-head {

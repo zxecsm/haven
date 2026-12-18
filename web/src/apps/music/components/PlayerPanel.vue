@@ -377,8 +377,7 @@ function coverStyle(): Record<string, string> {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  background: color-mix(in oklab, var(--h-surface) 94%, transparent);
-  backdrop-filter: blur(1.25rem);
+  background: var(--h-surface);
   container-type: size;
   container-name: player;
 }

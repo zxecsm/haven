@@ -362,6 +362,8 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 
 文本读取返回 `{ path, content, mtime, size }`。目录列表返回 `FileListResult`（`path`、`parent`、`entries`、`total`、`page`、`pageSize`、`rev`）。
 
+`POST /import-media` 带 `playlistId` 时，扫描导入的歌曲会按扫描顺序整体放到歌单最前。
+
 ---
 
 ## 7. 分享 `/api/shares`
@@ -585,6 +587,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - 新建：`{ name, visibility? }`
 - 更新：`{ name?, visibility? }`
 - 排序：`{ beforeId?, afterId? }`，二者不能同时传
+- 添加歌曲：新加入的歌曲整体放到歌单最前；批量添加时保持传入顺序，原有歌曲顺序不变
 
 ### 10.4 Subsonic 客户端 `/rest`
 

@@ -86,8 +86,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 .clip-dialog-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(2, 6, 16, 0.42);
-  backdrop-filter: blur(2px);
+  background: rgba(2, 6, 16, 0.5);
 }
 
 .clip-dialog {

@@ -1040,7 +1040,6 @@ onMounted(() => {
   border: 1px solid var(--h-border);
   border-radius: var(--h-radius-lg);
   box-shadow: var(--h-shadow);
-  backdrop-filter: blur(1.25rem);
 }
 
 .card.wide {

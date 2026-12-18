@@ -112,9 +112,8 @@ function toggleCase(): void {
 
 .editor-search.h-search :deep(.h-search__shell) {
   height: 2.125rem;
-  background: color-mix(in oklab, var(--h-surface) 94%, transparent);
+  background: var(--h-surface);
   box-shadow: 0 0.75rem 2rem rgba(0, 0, 0, 0.22);
-  backdrop-filter: blur(0.75rem);
 }
 
 .count {

@@ -491,8 +491,7 @@ onBeforeUnmount(clearPoll);
   align-items: center;
   justify-content: center;
   color: var(--h-text);
-  background: color-mix(in oklab, var(--h-bg) 92%, transparent);
-  backdrop-filter: blur(1rem);
+  background: var(--h-bg);
 }
 
 .restart-mask h2 {

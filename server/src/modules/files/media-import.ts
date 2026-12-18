@@ -83,6 +83,10 @@ export const mediaImportService = {
       if (!owned) throw AppError.badRequest('歌单不存在');
     }
     const candidates = await collect(userId, root, input, extensions, context);
+    const playlistSortStart =
+      input.kind === 'music' && input.playlistId
+        ? musicService.playlistHeadSortStart(input.playlistId, candidates.length)
+        : null;
 
     context.set({
       itemsTotal: candidates.length,
@@ -98,7 +102,7 @@ export const mediaImportService = {
     const sizeLimit =
       input.kind === 'music' ? getConfig().uploads.music : getConfig().uploads.wallpaper;
 
-    for (const candidate of candidates) {
+    for (const [candidateIndex, candidate] of candidates.entries()) {
       throwIfAborted(context.signal);
 
       if (candidate.size <= 0 || candidate.size > sizeLimit) {
@@ -120,7 +124,13 @@ export const mediaImportService = {
           if (track.duplicate) duplicates += 1;
           else imported += 1;
           if (input.playlistId) {
-            musicService.addPlaylistTrack(userId, input.playlistId, track.id, { publish: false });
+            musicService.addPlaylistTrack(userId, input.playlistId, track.id, {
+              publish: false,
+              sortOrder:
+                playlistSortStart === null
+                  ? undefined
+                  : playlistSortStart + candidateIndex * 1024,
+            });
           }
         } else {
           const buffer = await readFile(candidate.abs);

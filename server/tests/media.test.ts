@@ -1330,6 +1330,49 @@ describe('音乐批量与排序', () => {
       .expect(200);
   });
 
+  it('新加入歌单的歌曲排在最前且批量保持传入顺序', async () => {
+    const created = await agent
+      .post('/api/music/playlists')
+      .send({ name: '置顶排序歌单' })
+      .expect(201);
+    const id = created.body.id as string;
+
+    await agent.post(`/api/music/playlists/${id}/tracks`).send({ trackId: firstId }).expect(200);
+    let detail = await agent.get(`/api/music/playlists/${id}`).expect(200);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([firstId]);
+    expect(detail.body.playlist.coverUrl).toContain(`/api/music/cover/${firstId}`);
+
+    await agent
+      .post(`/api/music/playlists/${id}/tracks/batch`)
+      .send({ ids: [secondId, thirdId] })
+      .expect(200);
+    detail = await agent.get(`/api/music/playlists/${id}`).expect(200);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([
+      secondId,
+      thirdId,
+      firstId,
+    ]);
+
+    await agent.delete(`/api/music/playlists/${id}/tracks/${secondId}`).expect(200);
+    detail = await agent.get(`/api/music/playlists/${id}`).expect(200);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([thirdId, firstId]);
+    expect(detail.body.playlist.coverUrl).toContain(`/api/music/cover/${thirdId}`);
+
+    await agent.post(`/api/music/playlists/${id}/tracks`).send({ trackId: secondId }).expect(200);
+    detail = await agent.get(`/api/music/playlists/${id}`).expect(200);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([
+      secondId,
+      thirdId,
+      firstId,
+    ]);
+
+    await agent.delete(`/api/music/playlists/${id}`).expect(204);
+    await agent
+      .post('/api/music/playlists/trash/purge')
+      .send({ ids: [id] })
+      .expect(200);
+  });
+
   it('歌单拖拽排序', async () => {
     for (const name of ['排序甲', '排序乙', '排序丙']) {
       const res = await agent.post('/api/music/playlists').send({ name });

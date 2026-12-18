@@ -317,12 +317,12 @@ function requirePlaylist(viewer: Viewer, rawId: string): MusicPlaylistRow {
 }
 
 function addTracksInBatches(userId: string, playlistId: string, ids: string[]): void {
-  for (let index = 0; index < ids.length; index += MUSIC_LIMITS.batch) {
-    musicService.addPlaylistTracks(
-      userId,
-      playlistId,
-      ids.slice(index, index + MUSIC_LIMITS.batch),
-    );
+  const batch = MUSIC_LIMITS.batch;
+  const unique = [...new Set(ids)];
+  // 每次批量添加会整体置顶，从后往前写批次才能保持客户端传入的歌曲顺序
+  for (let end = unique.length; end > 0; end -= batch) {
+    const start = Math.max(0, end - batch);
+    musicService.addPlaylistTracks(userId, playlistId, unique.slice(start, end));
   }
 }
 

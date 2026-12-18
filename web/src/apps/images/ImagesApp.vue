@@ -815,7 +815,7 @@ function sizeText(item: HostedImage): string {
             <div class="result-title">
               {{ item.title }}
               <span v-if="item.restored" class="duplicate-badge">已从回收站恢复</span>
-              <span v-else-if="item.duplicate" class="duplicate-badge">已存在，直接复用</span>
+              <span v-else-if="item.duplicate" class="duplicate-badge">已在图库中</span>
             </div>
             <div class="result-meta">
               {{ item.width }} × {{ item.height }} · {{ sizeText(item) }} · {{ item.mime }}
@@ -1079,15 +1079,14 @@ function sizeText(item: HostedImage): string {
   z-index: 2;
   width: 1.75rem;
   height: 1.75rem;
-  background: color-mix(in oklab, #000 42%, transparent);
+  background: color-mix(in oklab, #000 62%, transparent);
   border: 1px solid color-mix(in oklab, #fff 55%, transparent);
   border-radius: 0.5rem;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
 }
 
 .pick:hover {
-  background: color-mix(in oklab, #000 55%, transparent);
+  background: color-mix(in oklab, #000 72%, transparent);
 }
 
 .pick :deep(.selection-check__box) {

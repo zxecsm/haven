@@ -3672,14 +3672,12 @@ watch(
   align-items: center;
   justify-content: center;
   padding: 1rem;
-  background: color-mix(in oklab, var(--h-bg) 72%, transparent);
-  backdrop-filter: blur(2px);
+  background: var(--h-bg);
 }
 
 .overlay.passive {
   pointer-events: none;
   background: transparent;
-  backdrop-filter: none;
 }
 
 .overlay-card {

@@ -164,8 +164,9 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 .launcher-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(2, 6, 16, 0.32);
-  backdrop-filter: blur(0.25rem);
+  /* 全屏 backdrop-filter 会和背后的壁纸 / 草坪动画叠加，每帧都要重新模糊整屏；
+     这里只用纯色遮罩，避免打开启动器后整页掉帧 */
+  background: rgba(2, 6, 16, 0.36);
 }
 
 .launcher-panel {
@@ -178,11 +179,11 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   max-height: min(38rem, calc(100dvh - var(--h-taskbar) - 1.5rem));
   overflow: hidden;
   color: var(--h-text);
-  background: color-mix(in oklab, var(--h-surface) 94%, transparent);
+  /* 去掉毛玻璃后改用不透明面板底，避免壁纸透出来影响可读性 */
+  background: var(--h-surface);
   border: 1px solid var(--h-border);
   border-radius: 1rem;
   box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(1.25rem);
 }
 
 .launcher-head {
@@ -295,7 +296,9 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 0.625rem;
-  transition: all 0.12s ease;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .app-key {

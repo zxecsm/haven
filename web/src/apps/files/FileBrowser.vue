@@ -3511,7 +3511,9 @@ onBeforeUnmount(() => {
           />
         </FormField>
         <p class="form-tip">
-          会复制文件到文件库，原文件保留；重复内容按哈希跳过。扫描在任务中心进行，可随时取消。
+          会导入到{{
+            mediaKind === 'music' ? '音乐库' : '壁纸库'
+          }}，原文件保留；已导入过的相同文件会跳过。扫描在任务中心进行，可随时取消。
         </p>
       </NForm>
       <template #footer>

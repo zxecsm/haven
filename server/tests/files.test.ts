@@ -1153,6 +1153,43 @@ describe('压缩、分享、收藏与历史', () => {
       .expect(403);
   });
 
+  it('扫描音乐到歌单时新歌按扫描顺序置顶', async () => {
+    const tracks = await api().get('/api/music/tracks').query({ scope: 'mine' }).expect(200);
+    const oldTrack = tracks.body.items.find(
+      (track: { title: string }) => track.title === 'song',
+    ) as { id: string } | undefined;
+    expect(oldTrack).toBeTruthy();
+
+    const playlist = await api()
+      .post('/api/music/playlists')
+      .send({ name: '扫描置顶歌单' })
+      .expect(201);
+    const playlistId = playlist.body.id as string;
+    await api()
+      .post(`/api/music/playlists/${playlistId}/tracks`)
+      .send({ trackId: oldTrack!.id })
+      .expect(200);
+
+    const dir = join(dataDir, 'scan-playlist');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'b.mp3'), Buffer.from('scan playlist b'));
+    writeFileSync(join(dir, 'a.mp3'), Buffer.from('scan playlist a'));
+
+    const scanned = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan-playlist', kind: 'music', playlistId })
+      .expect(202);
+    const done = await waitOperation(scanned.body.task.id);
+    expect(done.status).toBe('done');
+
+    const detail = await api().get(`/api/music/playlists/${playlistId}`).expect(200);
+    expect(detail.body.tracks.map((track: { title: string }) => track.title)).toEqual([
+      'a',
+      'b',
+      'song',
+    ]);
+  });
+
   it('分享文件、文件夹并公开下载', async () => {
     await api()
       .post('/api/files/file')

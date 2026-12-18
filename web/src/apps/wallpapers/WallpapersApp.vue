@@ -1902,15 +1902,14 @@ function onCoverLoad(id: string): void {
   z-index: 2;
   width: 1.75rem;
   height: 1.75rem;
-  background: color-mix(in oklab, #000 42%, transparent);
+  background: color-mix(in oklab, #000 62%, transparent);
   border: 1px solid color-mix(in oklab, #fff 55%, transparent);
   border-radius: 0.5rem;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
 }
 
 .pick:hover {
-  background: color-mix(in oklab, #000 55%, transparent);
+  background: color-mix(in oklab, #000 72%, transparent);
 }
 
 .pick :deep(.selection-check__box) {

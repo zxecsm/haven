@@ -568,10 +568,9 @@ onBeforeUnmount(() => {
   gap: 1.25rem;
   align-items: center;
   padding: 1rem;
-  background: color-mix(in oklab, var(--h-surface) 72%, transparent);
-  border: 1px solid color-mix(in oklab, var(--h-border) 80%, transparent);
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
   border-radius: 0.75rem;
-  backdrop-filter: blur(1rem);
 }
 
 .cover {

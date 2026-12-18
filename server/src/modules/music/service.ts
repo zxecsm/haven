@@ -1602,11 +1602,17 @@ export const musicService = {
     return this.playlist(userId, id).tracks;
   },
 
+  /** 扫描等批量置顶场景：为按顺序写入的 count 首新歌预留排序键起点 */
+  playlistHeadSortStart(playlistId: string, count: number): number {
+    const min = musicRepo.minPlaylistItemSortOrder(playlistId);
+    return (min ?? 1024) - Math.max(0, count) * 1024;
+  },
+
   addPlaylistTrack(
     userId: string,
     playlistId: string,
     trackId: string,
-    options: { publish?: boolean } = {},
+    options: { publish?: boolean; sortOrder?: number } = {},
   ) {
     const playlist = musicRepo.findPlaylist(userId, playlistId);
     if (!playlist) throw AppError.notFound('歌单不存在');
@@ -1615,7 +1621,7 @@ export const musicService = {
       .playlistItemOrder(playlistId)
       .some((item) => item.track_id === trackId);
     if (!exists) assertCanAddPlaylistTracks(playlistId, 1);
-    const added = musicRepo.addPlaylistTracks(playlistId, [trackId]);
+    const added = musicRepo.addPlaylistTrack(playlistId, trackId, options.sortOrder) ? 1 : 0;
     if (added > 0) musicRepo.touchPlaylist(playlistId, nowMs());
     if (options.publish !== false) publishPlaylists(userId);
     return { added };

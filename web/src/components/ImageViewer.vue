@@ -307,8 +307,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: rgba(3, 7, 14, 0.92);
-  backdrop-filter: blur(0.75rem);
+  background: rgb(3 7 14);
 }
 
 .viewer-head {

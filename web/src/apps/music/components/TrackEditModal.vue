@@ -315,7 +315,6 @@ async function save(): Promise<void> {
         </div>
         <div class="cover-side">
           <span class="cover-title">封面</span>
-          <span class="cover-hint">相同封面会自动复用文件库中的内容</span>
           <div class="cover-actions">
             <NButton size="tiny" :disabled="loading" @click="pickCover">
               <template #icon><IconImagePlus /></template>
@@ -453,11 +452,6 @@ async function save(): Promise<void> {
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--h-text-strong);
-}
-
-.cover-hint {
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
 }
 
 .cover-actions {

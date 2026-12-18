@@ -115,9 +115,8 @@ const toggleTitle = computed(() => {
   height: var(--player-bar);
   padding: 0 0.75rem;
   cursor: pointer;
-  background: color-mix(in oklab, var(--h-surface) 92%, transparent);
+  background: var(--h-surface);
   border-top: 1px solid var(--h-border);
-  backdrop-filter: blur(1rem);
 }
 
 .bar-line {

@@ -440,7 +440,9 @@ const paginatedView = computed(() => view.value === 'mine' || view.value === 'al
 /** 「全部音乐」切到 MV 栏：查询带 hasVideo，按歌曲创建时间倒序 */
 const mvMode = computed(() => view.value === 'all' && libraryTab.value === 'mv');
 const effectiveSort = computed<MusicTrackSort>(() => (mvMode.value ? 'created' : sortKey.value));
-const canEditTrack = (track: MusicTrack): boolean => track.ownerId === auth.user?.id;
+/** 是否属于自己的曲目：自己的歌在列表中无需再标注上传者 */
+const isOwnTrack = (track: MusicTrack): boolean => track.ownerId === auth.user?.id;
+const canEditTrack = (track: MusicTrack): boolean => isOwnTrack(track);
 const canDeleteTrack = (track: MusicTrack): boolean => canEditTrack(track) || isSuperadmin.value;
 
 const visibleTracks = computed(() => {
@@ -563,9 +565,11 @@ function formatDateTime(value: number): string {
 }
 
 function trackSubtitle(track: MusicTrack): string {
-  return [track.artist || '未知歌手', track.ownerName || track.ownerUsername || '未知用户']
-    .filter(Boolean)
-    .join(' · ');
+  const parts = [track.artist || '未知歌手'];
+  if (!isOwnTrack(track)) {
+    parts.push(track.ownerName || track.ownerUsername || '未知用户');
+  }
+  return parts.join(' · ');
 }
 
 /** 当前正在展示的曲目列表实例：普通视图是行列表，MV 栏是网格列表 */
@@ -2708,7 +2712,7 @@ function removePlaylistsLocally(ids: string[]): void {
   }
 }
 
-/** 从本地已加载的歌曲里按 id 取曲目，用于把新增歌曲追加进当前歌单 */
+/** 从本地已加载的歌曲里按 id 取曲目，用于把新增歌曲放到当前歌单最前 */
 function lookupLocalTracks(ids: string[]): MusicTrack[] {
   const pool = [
     ...visibleTracks.value,
@@ -3231,7 +3235,7 @@ async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
     if (view.value === `playlist:${playlist.id}`) {
       const existing = new Set(playlistTracks.value.map((track) => track.id));
       const additions = lookupLocalTracks(ids).filter((track) => !existing.has(track.id));
-      if (additions.length > 0) playlistTracks.value = [...playlistTracks.value, ...additions];
+      if (additions.length > 0) playlistTracks.value = [...additions, ...playlistTracks.value];
     }
     clearTrackSelection();
   } catch (error) {
@@ -3438,7 +3442,7 @@ async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
       if (currentPlaylistId.value === playlist.id) {
         const existing = new Set(playlistTracks.value.map((track) => track.id));
         const additions = lookupLocalTracks(trackIds).filter((track) => !existing.has(track.id));
-        if (additions.length > 0) playlistTracks.value = [...playlistTracks.value, ...additions];
+        if (additions.length > 0) playlistTracks.value = [...additions, ...playlistTracks.value];
       }
       return;
     }
@@ -4273,7 +4277,7 @@ function onFileChange(event: Event): void {
                         <HighlightText
                           :text="track.artist || '未知歌手'"
                           :query="search"
-                        /><template v-if="track.ownerName">
+                        /><template v-if="!isOwnTrack(track) && track.ownerName">
                           · <HighlightText :text="track.ownerName" :query="search"
                         /></template>
                       </span>

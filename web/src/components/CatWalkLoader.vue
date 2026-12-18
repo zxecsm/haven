@@ -42,8 +42,7 @@ withDefaults(
   color: var(--h-text-dim);
   background:
     radial-gradient(circle at 50% 42%, var(--h-primary-soft), transparent 60%),
-    color-mix(in oklab, var(--h-surface) 94%, transparent);
-  backdrop-filter: blur(0.5rem);
+    var(--h-surface);
 }
 
 .cat-walk-loader.fullscreen {

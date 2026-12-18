@@ -161,8 +161,7 @@ function shortAgent(agent: string): string {
   align-items: center;
   justify-content: center;
   padding: 1rem;
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(2px);
+  background: rgba(0, 0, 0, 0.55);
 }
 
 .approval-card {

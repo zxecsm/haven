@@ -1059,11 +1059,27 @@ export const musicRepo = {
     ).all(...params);
   },
 
-  addPlaylistTrack(playlistId: string, trackId: string): boolean {
+  minPlaylistItemSortOrder(playlistId: string): number | null {
+    return (
+      stmt<[string], { value: number | null }>(
+        'SELECT MIN(sort_order) AS value FROM music_playlist_item WHERE playlist_id = ?',
+      ).get(playlistId)?.value ?? null
+    );
+  },
+
+  addPlaylistTrack(playlistId: string, trackId: string, sortOrder?: number): boolean {
+    if (sortOrder !== undefined) {
+      return (
+        stmt<[string, string, number]>(
+          `INSERT OR IGNORE INTO music_playlist_item (playlist_id, track_id, sort_order)
+           VALUES (?, ?, ?)`,
+        ).run(playlistId, trackId, sortOrder).changes > 0
+      );
+    }
     return (
       stmt<[string, string, string]>(
         `INSERT OR IGNORE INTO music_playlist_item (playlist_id, track_id, sort_order)
-         VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1024 FROM music_playlist_item WHERE playlist_id = ?))`,
+         VALUES (?, ?, (SELECT COALESCE(MIN(sort_order), 1024) - 1024 FROM music_playlist_item WHERE playlist_id = ?))`,
       ).run(playlistId, trackId, playlistId).changes > 0
     );
   },
@@ -1071,8 +1087,9 @@ export const musicRepo = {
   addPlaylistTracks(playlistId: string, trackIds: string[]): number {
     return transaction(() => {
       let added = 0;
-      for (const trackId of trackIds) {
-        if (this.addPlaylistTrack(playlistId, trackId)) added += 1;
+      // 倒序逐首插到最前面，最终保持传入顺序并整体位于原有歌曲之前
+      for (let index = trackIds.length - 1; index >= 0; index -= 1) {
+        if (this.addPlaylistTrack(playlistId, trackIds[index]!)) added += 1;
       }
       return added;
     });
