@@ -49,6 +49,7 @@ const emit = defineEmits<{
 const dialog = useSafeDialog();
 const settings = useSettingsStore();
 const selectedIds = ref<Set<string>>(new Set());
+const selectionAnchor = ref<string | null>(null);
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 /** 回收站原图预览：只对提供了 src 的行生效 */
 const previewOpen = ref(false);
@@ -78,13 +79,19 @@ watch(
   () => {
     const visible = new Set(props.items.map((item) => item.id));
     selectedIds.value = new Set([...selectedIds.value].filter((id) => visible.has(id)));
+    if (selectionAnchor.value && !visible.has(selectionAnchor.value)) {
+      selectionAnchor.value = null;
+    }
   },
 );
 
 watch(
   () => props.show,
   (show) => {
-    if (!show) selectedIds.value = new Set();
+    if (!show) {
+      selectedIds.value = new Set();
+      selectionAnchor.value = null;
+    }
   },
 );
 
@@ -93,9 +100,39 @@ function toggle(id: string): void {
   if (next.has(id)) next.delete(id);
   else next.add(id);
   selectedIds.value = next;
+  selectionAnchor.value = id;
+}
+
+/** Shift 选择：从锚点到当前项之间的所有项 */
+function selectRange(id: string): void {
+  const list = props.items.map((item) => item.id);
+  const to = list.indexOf(id);
+  if (to < 0) return;
+
+  const anchor = selectionAnchor.value;
+  const from = anchor ? list.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedIds.value = new Set([id]);
+    selectionAnchor.value = id;
+    return;
+  }
+
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  selectedIds.value = new Set(list.slice(start, end + 1));
+}
+
+function onSelect(id: string, event: MouseEvent): void {
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectRange(id);
+    return;
+  }
+  toggle(id);
 }
 
 function toggleAll(): void {
+  selectionAnchor.value = null;
   selectedIds.value = allSelected.value ? new Set() : new Set(props.items.map((item) => item.id));
 }
 
@@ -233,8 +270,8 @@ defineExpose({ capturePosition, restorePosition });
             :item="item"
             :selected="selectedIds.has(item.id)"
             :previewable="Boolean(item.src)"
-            @toggle="toggle(item.id)"
-            @pick="toggle(item.id)"
+            @toggle="onSelect(item.id, $event)"
+            @pick="onSelect(item.id, $event)"
             @preview="openPreview(item)"
           />
         </template>

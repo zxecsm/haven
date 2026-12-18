@@ -13,15 +13,19 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  toggle: [];
-  pick: [];
+  toggle: [event: MouseEvent];
+  pick: [event: MouseEvent];
   preview: [];
 }>();
 </script>
 
 <template>
-  <div class="trash-row" :class="{ picked: selected }" @click="emit('toggle')">
-    <SelectionCheck :checked="selected" :label="`选择 ${item.title}`" @pick="emit('pick')" />
+  <div class="trash-row" :class="{ picked: selected }" @click="emit('toggle', $event)">
+    <SelectionCheck
+      :checked="selected"
+      :label="`选择 ${item.title}`"
+      @pick="emit('pick', $event)"
+    />
     <span
       class="trash-thumb"
       :class="{ previewable }"

@@ -328,6 +328,16 @@ let selectSeq = 0;
 const emojiOpen = ref(false);
 const sending = ref(false);
 const replyTarget = ref<ChatMessage | null>(null);
+/** 当前打开的消息操作菜单所属消息 id，用于在菜单打开期间屏蔽底层内容的触摸命中 */
+const actionMenuId = ref('');
+
+function setActionMenu(id: string, show: boolean): void {
+  if (show) {
+    actionMenuId.value = id;
+  } else if (actionMenuId.value === id) {
+    actionMenuId.value = '';
+  }
+}
 
 /** 附件走断点续传，这里显示当前文件进度 */
 const imageInput = ref<HTMLInputElement>();
@@ -575,6 +585,7 @@ watch(
   () => peer.value?.id,
   () => {
     replyTarget.value = null;
+    actionMenuId.value = '';
   },
 );
 
@@ -1184,6 +1195,7 @@ const groupCreateName = ref('');
 const groupCreateKeyword = ref('');
 const groupCreateUsers = ref<GroupMemberCandidate[]>([]);
 const groupCreateSelected = ref<string[]>([]);
+const groupCreateAnchor = ref<string | null>(null);
 const groupCreateLoading = ref(false);
 const groupCreateLoadingMore = ref(false);
 const groupCreateNextCursor = ref<string | null>(null);
@@ -1212,6 +1224,7 @@ const addMemberOpen = ref(false);
 const addMemberKeyword = ref('');
 const addMemberUsers = ref<GroupMemberCandidate[]>([]);
 const addMemberSelected = ref<string[]>([]);
+const addMemberAnchor = ref<string | null>(null);
 const addMemberLoading = ref(false);
 const addMemberLoadingMore = ref(false);
 const addMemberNextCursor = ref<string | null>(null);
@@ -1258,6 +1271,7 @@ function resetGroupCreate(): void {
   groupCreateUsers.value = [];
   groupCreateSelected.value = [];
   groupCreatePicked.value = [];
+  groupCreateAnchor.value = null;
   groupCreateNextCursor.value = null;
   groupCreateAvatarFile.value = null;
   groupCreateAvatarPreview.value = '';
@@ -1275,6 +1289,7 @@ async function loadGroupCreateUsers(reset = true): Promise<void> {
   if (reset) {
     groupCreateLoading.value = true;
     groupCreateLoadingMore.value = false;
+    groupCreateAnchor.value = null;
   } else {
     groupCreateLoadingMore.value = true;
   }
@@ -1324,6 +1339,7 @@ function toggleGroupCreateUser(user: GroupMemberCandidate): void {
   if (groupCreateSelected.value.includes(user.id)) {
     groupCreateSelected.value = groupCreateSelected.value.filter((id) => id !== user.id);
     groupCreatePicked.value = groupCreatePicked.value.filter((item) => item.id !== user.id);
+    groupCreateAnchor.value = user.id;
     return;
   }
   const limit = groupCreateMaxMembers.value;
@@ -1333,6 +1349,49 @@ function toggleGroupCreateUser(user: GroupMemberCandidate): void {
   }
   groupCreateSelected.value = [...groupCreateSelected.value, user.id];
   groupCreatePicked.value = [...groupCreatePicked.value, user];
+  groupCreateAnchor.value = user.id;
+}
+
+/** Shift 连选：把当前候选列表锚点到目标项之间的人追加进已选（含群主不超过上限） */
+function selectGroupCreateRange(user: GroupMemberCandidate): void {
+  const users = groupCreateUsers.value;
+  const to = users.findIndex((item) => item.id === user.id);
+  const anchor = groupCreateAnchor.value;
+  const from = anchor ? users.findIndex((item) => item.id === anchor) : -1;
+  if (to < 0 || from < 0) {
+    toggleGroupCreateUser(user);
+    return;
+  }
+
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  const limit = groupCreateMaxMembers.value;
+  const maxSelected = limit > 0 ? Math.max(0, limit - 1) : Infinity;
+  const nextIds = [...groupCreateSelected.value];
+  const nextPicked = [...groupCreatePicked.value];
+  let limited = false;
+  for (const candidate of users.slice(start, end + 1)) {
+    if (nextIds.includes(candidate.id)) continue;
+    if (nextIds.length >= maxSelected) {
+      limited = true;
+      break;
+    }
+    nextIds.push(candidate.id);
+    nextPicked.push(candidate);
+  }
+  if (limited) message.warning(`群成员不能超过 ${limit} 人`);
+  groupCreateSelected.value = nextIds;
+  groupCreatePicked.value = nextPicked;
+  groupCreateAnchor.value = user.id;
+}
+
+function onGroupCreateUserClick(user: GroupMemberCandidate, event: MouseEvent): void {
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectGroupCreateRange(user);
+    return;
+  }
+  toggleGroupCreateUser(user);
 }
 
 function removeGroupCreatePicked(userId: string): void {
@@ -1521,6 +1580,7 @@ function resetAddMember(): void {
   addMemberUsers.value = [];
   addMemberSelected.value = [];
   addMemberPicked.value = [];
+  addMemberAnchor.value = null;
   addMemberNextCursor.value = null;
   addMemberLoading.value = false;
   addMemberLoadingMore.value = false;
@@ -1536,6 +1596,7 @@ async function loadAddMemberUsers(reset = true): Promise<void> {
   if (reset) {
     addMemberLoading.value = true;
     addMemberLoadingMore.value = false;
+    addMemberAnchor.value = null;
   } else {
     addMemberLoadingMore.value = true;
   }
@@ -1585,6 +1646,7 @@ function toggleAddMemberUser(user: GroupMemberCandidate): void {
   if (addMemberSelected.value.includes(user.id)) {
     addMemberSelected.value = addMemberSelected.value.filter((id) => id !== user.id);
     addMemberPicked.value = addMemberPicked.value.filter((item) => item.id !== user.id);
+    addMemberAnchor.value = user.id;
     return;
   }
   const limit = addMemberMaxMembers.value || groupDetail.value?.maxMembers || 0;
@@ -1595,6 +1657,50 @@ function toggleAddMemberUser(user: GroupMemberCandidate): void {
   }
   addMemberSelected.value = [...addMemberSelected.value, user.id];
   addMemberPicked.value = [...addMemberPicked.value, user];
+  addMemberAnchor.value = user.id;
+}
+
+/** Shift 连选：把当前候选列表锚点到目标项之间的人追加进已选（含现有成员不超过上限） */
+function selectAddMemberRange(user: GroupMemberCandidate): void {
+  const users = addMemberUsers.value;
+  const to = users.findIndex((item) => item.id === user.id);
+  const anchor = addMemberAnchor.value;
+  const from = anchor ? users.findIndex((item) => item.id === anchor) : -1;
+  if (to < 0 || from < 0) {
+    toggleAddMemberUser(user);
+    return;
+  }
+
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  const limit = addMemberMaxMembers.value || groupDetail.value?.maxMembers || 0;
+  const existing = groupDetail.value?.members.length ?? 0;
+  const maxSelected = limit > 0 ? Math.max(0, limit - existing) : Infinity;
+  const nextIds = [...addMemberSelected.value];
+  const nextPicked = [...addMemberPicked.value];
+  let limited = false;
+  for (const candidate of users.slice(start, end + 1)) {
+    if (nextIds.includes(candidate.id)) continue;
+    if (nextIds.length >= maxSelected) {
+      limited = true;
+      break;
+    }
+    nextIds.push(candidate.id);
+    nextPicked.push(candidate);
+  }
+  if (limited) message.warning(`群成员不能超过 ${limit} 人`);
+  addMemberSelected.value = nextIds;
+  addMemberPicked.value = nextPicked;
+  addMemberAnchor.value = user.id;
+}
+
+function onAddMemberUserClick(user: GroupMemberCandidate, event: MouseEvent): void {
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectAddMemberRange(user);
+    return;
+  }
+  toggleAddMemberUser(user);
 }
 
 function removeAddMemberPicked(userId: string): void {
@@ -2469,10 +2575,9 @@ async function jumpToReply(reply: ChatReplyTo): Promise<void> {
 /** 「编辑」只是把消息内容放进输入框，不会修改原消息 */
 function fillComposerFromMessage(msg: ChatMessage): void {
   draft.value = msg.content;
-  void nextTick(() => {
-    composerInput.value?.focus();
-    autoResizeInput();
-  });
+  // 在点击事件调用栈里同步聚焦，避免移动端把 nextTick 里的 focus 当成非用户触发而拦住键盘
+  composerInput.value?.focus();
+  void nextTick(autoResizeInput);
 }
 
 async function runSearch(): Promise<void> {
@@ -3960,7 +4065,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="chat-app" :class="{ compact }">
+  <div
+    ref="root"
+    class="chat-app"
+    :class="{ compact, 'is-action-menu-open': Boolean(actionMenuId) }"
+  >
     <TopProgress :active="headerRefreshing" />
     <div v-if="contactsOpen" class="backdrop" @click="contactsOpen = false" />
 
@@ -4459,7 +4568,10 @@ onBeforeUnmount(() => {
                 <NDropdown
                   trigger="click"
                   size="small"
+                  placement="top-start"
+                  :show="actionMenuId === item.msg.id"
                   :options="messageOptions(item.msg)"
+                  @update:show="(show) => setActionMenu(item.msg.id, show)"
                   @select="(key) => onMessageAction(item.msg, key)"
                 >
                   <NButton
@@ -4985,12 +5097,12 @@ onBeforeUnmount(() => {
                 :key="user.id"
                 class="user-picker-row"
                 :class="{ picked: groupCreateSelected.includes(user.id) }"
-                @click="toggleGroupCreateUser(user)"
+                @click="onGroupCreateUserClick(user, $event)"
               >
                 <SelectionCheck
                   :checked="groupCreateSelected.includes(user.id)"
                   :label="`选择 ${user.displayName}`"
-                  @pick="toggleGroupCreateUser(user)"
+                  @pick="onGroupCreateUserClick(user, $event)"
                 />
                 <span
                   class="member-avatar small"
@@ -5310,12 +5422,12 @@ onBeforeUnmount(() => {
               :key="user.id"
               class="user-picker-row"
               :class="{ picked: addMemberSelected.includes(user.id) }"
-              @click="toggleAddMemberUser(user)"
+              @click="onAddMemberUserClick(user, $event)"
             >
               <SelectionCheck
                 :checked="addMemberSelected.includes(user.id)"
                 :label="`选择 ${user.displayName}`"
-                @pick="toggleAddMemberUser(user)"
+                @pick="onAddMemberUserClick(user, $event)"
               />
               <span
                 class="member-avatar small"
@@ -5397,6 +5509,16 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   background: var(--h-surface);
+}
+
+/*
+ * 安卓 Chromium 的触摸目标校正（touch adjustment）会在触摸点附近挑选候选节点，
+ * 菜单盖住 composer 时可能把菜单项的点击改派给下面的输入框/工具按钮，导致菜单被
+ * clickoutside 关掉却没触发 select。菜单本身 Teleport 到 body，打开期间让聊天
+ * 内容不参与触摸命中，点击菜单外仍由 clickoutside 正常关闭。
+ */
+.chat-app.is-action-menu-open > * {
+  pointer-events: none;
 }
 
 .sidebar {

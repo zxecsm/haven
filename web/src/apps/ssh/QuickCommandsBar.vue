@@ -593,7 +593,7 @@ function runCommand(command: SshQuickCommand): void {
           class="quick-check"
           :checked="selectedGroupIds.has(group.id)"
           :label="`选择分组 ${group.title}`"
-          @pick="toggleGroupSelection(group.id)"
+          @pick="onGroupClick($event, group)"
         />
         <button class="group-title" @click="onGroupClick($event, group)">{{ group.title }}</button>
         <NDropdown
@@ -684,7 +684,7 @@ function runCommand(command: SshQuickCommand): void {
           class="quick-check command-check"
           :checked="selectedCommandIds.has(command.id)"
           :label="`选择命令 ${command.title}`"
-          @pick="toggleCommandSelection(command.id)"
+          @pick="onCommandClick($event, command)"
         />
         <IconTerminal class="command-icon" />
         <span class="command-title">{{ command.title }}</span>

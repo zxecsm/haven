@@ -107,6 +107,7 @@ const sessions = ref<UserSession[]>([]);
 const sessionsLoading = ref(false);
 const sessionsBusy = ref(false);
 const selectedSessionIds = ref<Set<string>>(new Set());
+const sessionSelectionAnchor = ref<string | null>(null);
 const rootRef = ref<HTMLElement | null>(null);
 
 const TABS: Array<{ key: Tab; label: string; icon: typeof IconUser }> = [
@@ -225,12 +226,16 @@ const otherSessions = computed(() => sessions.value.filter((item) => !item.curre
 const pagedSessions = computed(() => sessions.value);
 /** 卡片高度受文字行高与“当前设备”徽标影响，实际行高交给 item-resizable 测量 */
 const sessionRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * uiSettings.scale));
-/** 与 VirtualList 的 padding-bottom 保持一致，否则最后一行下方的留白会把内容撑出列表高度 */
+/** 与 VirtualList 的 padding-bottom 保持一致，避免最后一行下方的留白被裁掉 */
 const SESSION_LIST_PADDING = 6;
+const sessionListMaxHeight = computed(() => Math.round(22 * BASE_FONT_SIZE * uiSettings.scale));
+/** 至少容纳一张设备卡片（含列表底部内边距），避免单条时列表过矮 */
+const sessionListMinHeight = computed(() => sessionRowSize.value + SESSION_LIST_PADDING);
 const sessionListHeight = computed(() =>
   Math.min(
+    // 只作为测量完成前的初始高度；实际高度由 VirtualList 按内容测量后夹取
     Math.max(1, sessions.value.length) * sessionRowSize.value + SESSION_LIST_PADDING,
-    Math.round(22 * BASE_FONT_SIZE * uiSettings.scale),
+    sessionListMaxHeight.value,
   ),
 );
 const selectableSessions = computed(() => pagedSessions.value.filter((item) => !item.current));
@@ -562,6 +567,7 @@ async function loadSessions(): Promise<void> {
   try {
     sessions.value = (await userApi.sessions()).items;
     selectedSessionIds.value = new Set();
+    sessionSelectionAnchor.value = null;
   } catch (error) {
     message.error(errorText(error));
   } finally {
@@ -571,6 +577,7 @@ async function loadSessions(): Promise<void> {
 
 function clearSessionSelection(): void {
   selectedSessionIds.value = new Set();
+  sessionSelectionAnchor.value = null;
 }
 
 function toggleSession(id: string): void {
@@ -578,9 +585,46 @@ function toggleSession(id: string): void {
   if (next.has(id)) next.delete(id);
   else next.add(id);
   selectedSessionIds.value = next;
+  sessionSelectionAnchor.value = id;
+}
+
+/** Shift 选择：从锚点到当前项之间的所有可操作设备 */
+function selectSessionRange(id: string): void {
+  const list = selectableSessions.value.map((item) => item.id);
+  const to = list.indexOf(id);
+  if (to < 0) return;
+
+  const anchor = sessionSelectionAnchor.value;
+  const from = anchor ? list.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedSessionIds.value = new Set([id]);
+    sessionSelectionAnchor.value = id;
+    return;
+  }
+
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  selectedSessionIds.value = new Set(list.slice(start, end + 1));
+  sessionSelectionAnchor.value = id;
+}
+
+function onSessionCheckClick(id: string, event: MouseEvent): void {
+  if (!event.shiftKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectSessionRange(id);
+}
+
+function onSessionRowClick(item: UserSession, event: MouseEvent): void {
+  if (!event.shiftKey || item.current) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('button, a, input, .session-check-wrap')) return;
+  event.preventDefault();
+  selectSessionRange(item.id);
 }
 
 function toggleAllSessions(): void {
+  sessionSelectionAnchor.value = null;
   if (allSessionsSelected.value) {
     clearSessionSelection();
     return;
@@ -641,6 +685,7 @@ function revokeSession(item: UserSession): void {
         selectedSessionIds.value = new Set(
           [...selectedSessionIds.value].filter((id) => id !== item.id),
         );
+        if (sessionSelectionAnchor.value === item.id) sessionSelectionAnchor.value = null;
       } catch (error) {
         message.error(errorText(error));
       } finally {
@@ -1667,6 +1712,8 @@ function showAvatar(url: string | null | undefined): boolean {
               :item-size="sessionRowSize"
               item-resizable
               :height="sessionListHeight"
+              :min-height="sessionListMinHeight"
+              :max-height="sessionListMaxHeight"
               key-field="id"
               :padding-bottom="SESSION_LIST_PADDING"
             >
@@ -1674,12 +1721,18 @@ function showAvatar(url: string | null | undefined): boolean {
                 <div
                   class="session-row"
                   :class="{ current: item.current, selected: selectedSessionIds.has(item.id) }"
+                  @click="onSessionRowClick(item, $event)"
                 >
-                  <NCheckbox
+                  <span
                     v-if="!item.current"
-                    :checked="selectedSessionIds.has(item.id)"
-                    @update:checked="toggleSession(item.id)"
-                  />
+                    class="session-check-wrap"
+                    @click.capture="onSessionCheckClick(item.id, $event)"
+                  >
+                    <NCheckbox
+                      :checked="selectedSessionIds.has(item.id)"
+                      @update:checked="toggleSession(item.id)"
+                    />
+                  </span>
                   <span v-else class="session-check-placeholder" />
                   <span class="session-icon">
                     <IconSmartphone v-if="item.mobile" />
