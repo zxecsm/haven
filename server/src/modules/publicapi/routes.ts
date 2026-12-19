@@ -12,6 +12,12 @@ import { parseSafeUrl } from '../../utils/net/ssrf.js';
 import { fetchSiteMetadata } from '../bookmarks/metadata.js';
 import { blobPath, libraryService } from '../library/service.js';
 import { wallpaperService } from '../wallpapers/service.js';
+import {
+  isFaviconMissRecent,
+  readFaviconCache,
+  rememberFaviconMiss,
+  writeFaviconCache,
+} from './faviconCache.js';
 
 const wallType = z.enum(['desktop', 'mobile']);
 
@@ -167,79 +173,8 @@ publicApiRoutes.get(
 
 /* ------------------------------- 网站图标 ------------------------------- */
 
-interface IconCache {
-  mime: string;
-  data: Buffer;
-  expiresAt: number;
-}
-
-const iconCache = new Map<string, IconCache>();
-const ICON_TTL = 7 * 24 * 3600_000;
-/** 失败结果也要缓存一小会儿：坏域名 / 无图标站点被反复请求时不必每次都去抓 */
-const ICON_MISS_TTL = 60_000;
-/** 上限兜底：接口是公开的，不限大小的话 Map 会随访问域名无限增长 */
-const ICON_CACHE_MAX = 300;
-const ICON_CACHE_MAX_BYTES = 32 * 1024 * 1024;
-const ICON_MISS_MAX = 1000;
-
-const iconMisses = new Map<string, number>();
-let iconCacheBytes = 0;
-
-/** 读取缓存；命中后挪到队尾，淘汰时优先丢最久没用的 */
-function readIconCache(key: string): IconCache | null {
-  const entry = iconCache.get(key);
-  if (!entry) return null;
-  iconCache.delete(key);
-  if (entry.expiresAt <= Date.now()) {
-    iconCacheBytes -= entry.data.length;
-    return null;
-  }
-  iconCache.set(key, entry);
-  return entry;
-}
-
-function writeIconCache(key: string, data: Buffer, mime: string): void {
-  const previous = iconCache.get(key);
-  if (previous) {
-    iconCache.delete(key);
-    iconCacheBytes -= previous.data.length;
-  }
-  iconCache.set(key, { data, mime, expiresAt: Date.now() + ICON_TTL });
-  iconCacheBytes += data.length;
-
-  const overLimit = () => iconCache.size > ICON_CACHE_MAX || iconCacheBytes > ICON_CACHE_MAX_BYTES;
-
-  const now = Date.now();
-  for (const [oldKey, entry] of iconCache) {
-    if (!overLimit()) break;
-    if (entry.expiresAt <= now) {
-      iconCache.delete(oldKey);
-      iconCacheBytes -= entry.data.length;
-    }
-  }
-  // 过期项不够删就按插入顺序丢最旧的
-  for (const [oldKey, entry] of iconCache) {
-    if (!overLimit()) break;
-    iconCache.delete(oldKey);
-    iconCacheBytes -= entry.data.length;
-  }
-}
-
-function isRecentMiss(key: string): boolean {
-  const until = iconMisses.get(key);
-  if (!until) return false;
-  if (until > Date.now()) return true;
-  iconMisses.delete(key);
-  return false;
-}
-
-function rememberMiss(key: string): void {
-  if (!iconMisses.has(key) && iconMisses.size >= ICON_MISS_MAX) {
-    const oldest = iconMisses.keys().next();
-    if (!oldest.done) iconMisses.delete(oldest.value);
-  }
-  iconMisses.set(key, Date.now() + ICON_MISS_TTL);
-}
+/** 同一域名的并发请求合并成一次抓取；请求结束即移除，不缓存数据 */
+const iconInflight = new Map<string, Promise<{ data: Buffer; mime: string }>>();
 
 /**
  * 解析抓取目标。
@@ -261,14 +196,7 @@ function resolveIconUrl(rawUrl: string): URL {
   return url;
 }
 
-async function loadIcon(rawUrl: string): Promise<{ data: Buffer; mime: string }> {
-  const url = resolveIconUrl(rawUrl);
-  const key = url.hostname.toLowerCase();
-
-  const cached = readIconCache(key);
-  if (cached) return { data: cached.data, mime: cached.mime };
-  if (isRecentMiss(key)) throw AppError.notFound('暂时没有找到网站图标，请稍后重试');
-
+async function fetchAndCacheIcon(url: URL, key: string): Promise<{ data: Buffer; mime: string }> {
   try {
     const meta = await fetchSiteMetadata(url.href);
     if (!meta.icon) throw AppError.notFound('没有找到网站图标');
@@ -283,13 +211,36 @@ async function loadIcon(rawUrl: string): Promise<{ data: Buffer; mime: string }>
       throw AppError.notFound('没有找到网站图标');
     }
 
-    writeIconCache(key, data, sniffed.mime);
+    // 磁盘缓存只是加速手段：写失败不影响本次返回
+    await writeFaviconCache(key, data).catch(() => undefined);
     return { data, mime: sniffed.mime };
   } catch (error) {
     // 只记「地址不可用 / 没图标」这类结果；真正的意外错误照常冒到 500，别被负缓存掩盖
-    if (error instanceof AppError && error.status < 500) rememberMiss(key);
+    if (error instanceof AppError && error.status < 500) {
+      await rememberFaviconMiss(key).catch(() => undefined);
+    }
     throw error;
   }
+}
+
+async function loadIcon(rawUrl: string): Promise<{ data: Buffer; mime: string }> {
+  const url = resolveIconUrl(rawUrl);
+  const key = url.hostname.toLowerCase();
+
+  const cached = await readFaviconCache(key);
+  if (cached) return cached;
+  if (await isFaviconMissRecent(key)) {
+    throw AppError.notFound('暂时没有找到网站图标，请稍后重试');
+  }
+
+  const pending = iconInflight.get(key);
+  if (pending) return pending;
+
+  const task = fetchAndCacheIcon(url, key).finally(() => {
+    iconInflight.delete(key);
+  });
+  iconInflight.set(key, task);
+  return task;
 }
 
 publicApiRoutes.get('/favicon', requirePublicApi('favicon'), async (req, res) => {
