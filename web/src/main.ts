@@ -21,12 +21,22 @@ const pinia = createPinia();
 app.use(pinia);
 app.directive('image-fallback', vImageFallback);
 
+const HAVEN_BANNER = [
+  ' _   _    ___     _______ _   _',
+  '| | | |  / \\ \\   / / ____| \\ | |',
+  '| |_| | / _ \\ \\ / /|  _| |  \\| |',
+  '|  _  |/ ___ \\ V / | |___| |\\  |',
+  '|_| |_/_/   \\_\\_/  |_____|_| \\_|',
+].join('\n');
+
 console.info(
-  `%cHaven v${__APP_VERSION__}%c\n` +
-    '你的数字猫窝已经亮灯，书签、笔记、音乐和文件都在原位。\n\n' +
-    'GitHub: https://github.com/zxecsm/haven',
-  'font-weight:700;color:#22d3ee;font-size:14px',
-  'color:inherit;font-size:inherit;font-weight:normal',
+  `%c${HAVEN_BANNER}\n\n%cHaven v${__APP_VERSION__}%c\n` +
+    '你的数字猫窝已经亮灯，书签、笔记、音乐和文件都在原位。\n' +
+    '%cGitHub: https://github.com/zxecsm/haven',
+  'color:#22d3ee;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.1',
+  'color:#22d3ee;font-weight:700;font-size:14px',
+  'color:#9ca3af;font-size:inherit;font-weight:normal',
+  'color:#22d3ee;text-decoration:underline',
 );
 
 initPageIcon();
