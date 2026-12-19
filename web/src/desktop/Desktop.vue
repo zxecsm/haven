@@ -13,6 +13,7 @@ import PasswordlessApproval from '@/components/PasswordlessApproval.vue';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
 import ScrollDigit from '@/components/ScrollDigit.vue';
 import { useClock } from '@/composables/useClock';
+import { useDesktopGestures } from '@/composables/useDesktopGestures';
 import { useDesktopShortcuts } from '@/composables/useDesktopShortcuts';
 import { useWallpaperTone } from '@/composables/useWallpaperTone';
 import { installWindowScrollMemory } from '@/composables/useWindowScrollMemory';
@@ -51,7 +52,9 @@ let disposeScrollMemory: (() => void) | null = null;
 let pendingTodoTimer: number | null = null;
 let checkingPendingTodos = false;
 
+const wallpaperRef = ref<HTMLElement | null>(null);
 useDesktopShortcuts();
+useDesktopGestures(wallpaperRef);
 
 const now = useClock();
 const { width: viewportWidth } = useWindowSize();
@@ -359,7 +362,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="desktop">
     <!-- 桌面装饰层：壁纸、时钟、图标。独立 stacking context，窗口一定盖在上面 -->
-    <div class="wallpaper" :class="{ 'has-wallpaper': wallpaperImageUrl }">
+    <div ref="wallpaperRef" class="wallpaper" :class="{ 'has-wallpaper': wallpaperImageUrl }">
       <div class="wallpaper-layer" :style="wallpaperEffectStyle">
         <div
           v-if="wallpaperImageUrl"
@@ -412,11 +415,18 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+/* 桌面根节点禁止浏览器自带下拉刷新/边缘滚动 */
+:global(body.has-desktop-taskbar) {
+  overscroll-behavior: none;
+}
+
 .wallpaper {
   position: absolute;
   inset: 0;
   z-index: 0;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
 }
 
 .wallpaper-layer {

@@ -3,6 +3,7 @@ import { useEventListener } from '@vueuse/core';
 import { ref } from 'vue';
 
 import { useSettingsStore } from '@/stores/settings';
+import { isClickEffectSuppressed } from '@/utils/clickGuard';
 
 interface Heart {
   id: number;
@@ -22,6 +23,7 @@ let nextId = 1;
 
 function spawn(event: MouseEvent): void {
   if (!settings.clickHearts) return;
+  if (isClickEffectSuppressed()) return;
   if (event.button !== 0) return;
   // 键盘触发的 click 没有坐标，不在这里生成
   if (event.detail === 0) return;
