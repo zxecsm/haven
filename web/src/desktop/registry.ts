@@ -12,6 +12,7 @@ import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconSearch from '~icons/lucide/search';
 import IconSettings from '~icons/lucide/settings';
 import IconShare2 from '~icons/lucide/share-2';
+import IconSparkles from '~icons/lucide/sparkles';
 import IconTerminal from '~icons/lucide/terminal';
 
 export interface AppDefinition {
@@ -104,6 +105,7 @@ const registry = {
     title: '分享',
     icon: IconShare2,
     desktop: true,
+    shortcut: 'r',
     component: defineAsyncComponent(() => import('@/apps/shares/SharesApp.vue')),
   },
   video: {
@@ -111,6 +113,13 @@ const registry = {
     icon: IconFilm,
     desktop: false,
     component: defineAsyncComponent(() => import('@/apps/video/VideoPlayerApp.vue')),
+  },
+  welcome: {
+    title: '欢迎',
+    icon: IconSparkles,
+    desktop: true,
+    shortcut: 'h',
+    component: defineAsyncComponent(() => import('@/apps/welcome/WelcomeApp.vue')),
   },
   settings: {
     title: '设置',

@@ -1,6 +1,25 @@
 <script lang="ts">
 /** 同一页面会话内同一用户只提示一次，重新挂载桌面时避免重复弹窗 */
 let pendingTodoPromptedFor: string | null = null;
+
+const WELCOME_SEEN_PREFIX = 'haven:welcome-seen:';
+
+/** 首次进入桌面自动打开欢迎页：按用户记录；读不到本地存储时视为已看过，避免反复弹 */
+function hasSeenWelcome(userId: string): boolean {
+  try {
+    return localStorage.getItem(`${WELCOME_SEEN_PREFIX}${userId}`) === '1';
+  } catch {
+    return true;
+  }
+}
+
+function markWelcomeSeen(userId: string): void {
+  try {
+    localStorage.setItem(`${WELCOME_SEEN_PREFIX}${userId}`, '1');
+  } catch {
+    // 隐私模式下无法写入，下次进入仍会提示一次
+  }
+}
 </script>
 
 <script setup lang="ts">
@@ -50,6 +69,7 @@ const dialog = useSafeDialog();
 /** 切到别的浏览器标签页再回来时，记住并恢复各窗口的滚动位置 */
 let disposeScrollMemory: (() => void) | null = null;
 let pendingTodoTimer: number | null = null;
+let welcomeTimer: number | null = null;
 let checkingPendingTodos = false;
 
 const wallpaperRef = ref<HTMLElement | null>(null);
@@ -345,12 +365,27 @@ onMounted(() => {
     pendingTodoTimer = null;
     void checkPendingTodos();
   }, 900);
+
+  const userId = auth.user?.id;
+  if (userId && !hasSeenWelcome(userId)) {
+    welcomeTimer = window.setTimeout(() => {
+      welcomeTimer = null;
+      const currentId = auth.user?.id;
+      if (!currentId || hasSeenWelcome(currentId)) return;
+      markWelcomeSeen(currentId);
+      windows.open('welcome', { singleton: true });
+    }, 450);
+  }
 });
 
 onBeforeUnmount(() => {
   if (pendingTodoTimer !== null) {
     window.clearTimeout(pendingTodoTimer);
     pendingTodoTimer = null;
+  }
+  if (welcomeTimer !== null) {
+    window.clearTimeout(welcomeTimer);
+    welcomeTimer = null;
   }
   document.body.classList.remove('has-desktop-taskbar');
   stopKeepAwake();

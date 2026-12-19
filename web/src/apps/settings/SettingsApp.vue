@@ -37,6 +37,7 @@ import { canInstall, installGuide, isInstalled, promptInstall } from '@/composab
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import { MAX_PINNED_APPS, useSettingsStore } from '@/stores/settings';
+import { useWindowStore } from '@/stores/window';
 import { appRegistry, type AppKey } from '@/desktop/registry';
 import type {
   AdminConfig,
@@ -75,6 +76,7 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const router = useRouter();
 const uiSettings = useSettingsStore();
+const windows = useWindowStore();
 
 type Tab = 'profile' | 'security' | 'desktop' | 'notify' | 'admin';
 type AdminTab = 'overview' | 'users' | 'logs' | 'runtime' | 'settings' | 'api';
@@ -137,6 +139,10 @@ function toggleTaskbarPin(app: AppKey): void {
     return;
   }
   uiSettings.togglePinnedApp(app);
+}
+
+function openWelcome(): void {
+  windows.open('welcome', { singleton: true });
 }
 
 const installLabel = computed(() =>
@@ -1614,7 +1620,8 @@ function showAvatar(url: string | null | undefined): boolean {
             />
           </div>
           <p class="block-tip">
-            开启后，未登录设备输入用户名即可发起登录请求，登录页会显示 2 位数字；已登录设备收到 3 个候选数字，选中相同的数字即可批准，2 分钟内有效。
+            开启后，未登录设备输入用户名即可发起登录请求，登录页会显示 2 位数字；已登录设备收到 3
+            个候选数字，选中相同的数字即可批准，2 分钟内有效。
           </p>
         </article>
 
@@ -1854,6 +1861,18 @@ function showAvatar(url: string | null | undefined): boolean {
             <NButton size="small" :disabled="isInstalled" @click="installApp">
               {{ installLabel }}
             </NButton>
+          </div>
+        </article>
+
+        <article class="block">
+          <div class="block-head">
+            <h3>欢迎页与快捷键</h3>
+          </div>
+          <p class="block-tip">
+            查看 Haven 的功能介绍、应用快捷键、桌面手势和音乐操作说明，也可以按 H 直接打开。
+          </p>
+          <div class="actions">
+            <NButton size="small" @click="openWelcome">打开欢迎页</NButton>
           </div>
         </article>
       </section>
