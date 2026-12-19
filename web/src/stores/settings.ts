@@ -59,7 +59,7 @@ function normalizeScale(value: number): number {
 }
 
 export const useSettingsStore = defineStore('settings', () => {
-  const theme = useStorage<ThemeMode>('haven:theme', 'dark');
+  const theme = useStorage<ThemeMode>('haven:theme', 'auto');
   const accent = useStorage<AccentName>('haven:accent', 'cyan');
   const scale = useStorage<number>('haven:scale', 1);
   const windowStyle = useStorage<WindowStyle>('haven:window-style', 'windows');

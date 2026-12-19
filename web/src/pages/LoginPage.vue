@@ -442,7 +442,14 @@ function switchMode(next: 'login' | 'register'): void {
   border: 1px solid var(--h-border);
   border-radius: var(--h-radius-lg);
   box-shadow: var(--h-shadow);
+  transition: background-color 0.2s ease;
   animation: card-in 0.35s ease both;
+}
+
+@media (hover: hover) {
+  .card:hover {
+    background: var(--h-surface);
+  }
 }
 
 .card.has-mascots {
