@@ -125,7 +125,7 @@ const registry = {
     title: '设置',
     icon: IconSettings,
     desktop: true,
-    shortcut: ',',
+    shortcut: 'o',
     component: defineAsyncComponent(() => import('@/apps/settings/SettingsApp.vue')),
   },
 } satisfies Record<string, AppDefinition>;
