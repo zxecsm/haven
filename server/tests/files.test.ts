@@ -1153,6 +1153,86 @@ describe('压缩、分享、收藏与历史', () => {
       .expect(403);
   });
 
+  it('扫描导入不保留原文件时移动源文件', async () => {
+    const dir = join(dataDir, 'scan-move');
+    mkdirSync(join(dir, 'sub'), { recursive: true });
+    writeFileSync(join(dir, 'kept.mp3'), Buffer.from('scan keep mp3 content'));
+    writeFileSync(join(dir, 'moved.mp3'), Buffer.from('scan move mp3 content'));
+    writeFileSync(join(dir, 'sub', 'moved-pic.png'), PNG);
+    const keptAudio = join(dir, 'kept.mp3');
+    const audio = join(dir, 'moved.mp3');
+    const image = join(dir, 'sub', 'moved-pic.png');
+
+    // 默认保留原文件：复制导入
+    const keep = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan-move', kind: 'music' })
+      .expect(202);
+    const keepDone = await waitOperation(keep.body.task.id);
+    expect(keepDone.status).toBe('done');
+    expect(keepDone.result).toMatchObject({ imported: 2 });
+    expect(existsSync(keptAudio)).toBe(true);
+    expect(existsSync(audio)).toBe(true);
+
+    // 不保留原文件：导入成功后移除源文件；已导入过的重复文件同样移动源文件
+    const music = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan-move', kind: 'music', keepOriginal: false })
+      .expect(202);
+    const musicDone = await waitOperation(music.body.task.id);
+    expect(musicDone.status).toBe('done');
+    expect(musicDone.result).toMatchObject({ duplicates: 2, moved: 2 });
+    expect(existsSync(keptAudio)).toBe(false);
+    expect(existsSync(audio)).toBe(false);
+
+    const wall = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan-move', kind: 'wallpaper' })
+      .expect(202);
+    const wallKeepDone = await waitOperation(wall.body.task.id);
+    expect(wallKeepDone.status).toBe('done');
+    expect(existsSync(image)).toBe(true);
+
+    const wallMove = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan-move', kind: 'wallpaper', keepOriginal: false })
+      .expect(202);
+    const wallDone = await waitOperation(wallMove.body.task.id);
+    expect(wallDone.status).toBe('done');
+    expect(wallDone.result).toMatchObject({ duplicates: 1, moved: 1 });
+    expect(existsSync(image)).toBe(false);
+  });
+
+  it('扫描导入不保留原文件时新音乐和壁纸直接移动入库', async () => {
+    const dir = join(dataDir, 'scan-move-new');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'fresh.mp3'), Buffer.from('fresh moved mp3 content'));
+    const freshPng = await sharp({
+      create: { width: 2, height: 1, channels: 3, background: '#ff0000' },
+    })
+      .png()
+      .toBuffer();
+    writeFileSync(join(dir, 'fresh.png'), freshPng);
+
+    const music = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan-move-new', kind: 'music', keepOriginal: false })
+      .expect(202);
+    const musicDone = await waitOperation(music.body.task.id);
+    expect(musicDone.status).toBe('done');
+    expect(musicDone.result).toMatchObject({ imported: 1, moved: 1 });
+    expect(existsSync(join(dir, 'fresh.mp3'))).toBe(false);
+
+    const wall = await api()
+      .post('/api/files/import-media')
+      .send({ path: '/scan-move-new', kind: 'wallpaper', keepOriginal: false })
+      .expect(202);
+    const wallDone = await waitOperation(wall.body.task.id);
+    expect(wallDone.status).toBe('done');
+    expect(wallDone.result).toMatchObject({ imported: 1, moved: 1 });
+    expect(existsSync(join(dir, 'fresh.png'))).toBe(false);
+  });
+
   it('扫描音乐到歌单时新歌按扫描顺序置顶', async () => {
     const tracks = await api().get('/api/music/tracks').query({ scope: 'mine' }).expect(200);
     const oldTrack = tracks.body.items.find(

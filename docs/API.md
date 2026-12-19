@@ -356,13 +356,14 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - `POST /zip`：`{ paths, dest, name }`
 - `POST /unzip`：`{ path, dest? }`
 - `POST /offline`：`{ url, path, name? }`
-- `POST /import-media`：`{ path, kind: "music" | "wallpaper", recursive, visibility: "private" | "public", wallpaperType: "auto" | "desktop" | "mobile", playlistId? }`
+- `POST /import-media`：`{ path, kind: "music" | "wallpaper", recursive, visibility: "private" | "public", wallpaperType: "auto" | "desktop" | "mobile", playlistId?, keepOriginal? }`
 - `PUT /text`：`{ path, content }`，文本大小受服务端上限约束
 - `GET /thumb?path=...&v=mtime`，`GET /raw?path=...&download=1`，`GET /download?path=...`
 
 文本读取返回 `{ path, content, mtime, size }`。目录列表返回 `FileListResult`（`path`、`parent`、`entries`、`total`、`page`、`pageSize`、`rev`）。
 
 `POST /import-media` 带 `playlistId` 时，扫描导入的歌曲会按扫描顺序整体放到歌单最前。
+`keepOriginal` 默认 `true`，复制导入并保留原文件；设为 `false` 时导入成功后删除原文件（移动导入）。
 
 ---
 

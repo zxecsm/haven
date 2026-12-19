@@ -1,13 +1,16 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 
 import { getConfig } from '../../config/index.js';
+import { fileDraftRepo, fileRevisionRepo } from '../../db/repos/file-extra.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { describeChild, extensionOf, mimeOf, resolveExistingDir } from '../files/paths.js';
 import { musicService } from '../music/service.js';
+import { revokeFileSharesForPaths } from '../shares/cleanup.js';
 import { wallpaperService } from '../wallpapers/service.js';
 import type { TaskContext } from '../tasks/service.js';
 import { throwIfAborted } from '../tasks/service.js';
+import { bumpFilesRevision } from './revision.js';
 
 export type MediaKind = 'music' | 'wallpaper';
 
@@ -18,6 +21,8 @@ export interface MediaImportInput {
   visibility: 'private' | 'public';
   wallpaperType: 'auto' | 'desktop' | 'mobile';
   playlistId?: string;
+  /** true：复制导入并保留原文件；false：导入成功后删除原文件（移动） */
+  keepOriginal: boolean;
 }
 
 interface Candidate {
@@ -98,6 +103,7 @@ export const mediaImportService = {
     let duplicates = 0;
     let skipped = 0;
     let failed = 0;
+    let moved = 0;
     const errors: string[] = [];
     const sizeLimit =
       input.kind === 'music' ? getConfig().uploads.music : getConfig().uploads.wallpaper;
@@ -111,6 +117,7 @@ export const mediaImportService = {
         continue;
       }
 
+      let importedOk = false;
       try {
         if (input.kind === 'music') {
           const track = await musicService.importFile(
@@ -127,9 +134,7 @@ export const mediaImportService = {
             musicService.addPlaylistTrack(userId, input.playlistId, track.id, {
               publish: false,
               sortOrder:
-                playlistSortStart === null
-                  ? undefined
-                  : playlistSortStart + candidateIndex * 1024,
+                playlistSortStart === null ? undefined : playlistSortStart + candidateIndex * 1024,
             });
           }
         } else {
@@ -145,10 +150,22 @@ export const mediaImportService = {
           if (wallpaper.duplicate) duplicates += 1;
           else imported += 1;
         }
+        importedOk = true;
       } catch (error) {
         failed += 1;
         if (errors.length < scanErrorLimit()) {
           errors.push(`${candidate.rel}：${(error as Error).message}`);
+        }
+      }
+
+      if (importedOk && !input.keepOriginal) {
+        try {
+          await removeOriginal(userId, candidate);
+          moved += 1;
+        } catch (error) {
+          if (errors.length < scanErrorLimit()) {
+            errors.push(`移除原文件失败 ${candidate.rel}：${(error as Error).message}`);
+          }
         }
       }
 
@@ -176,10 +193,20 @@ export const mediaImportService = {
       duplicates,
       skipped,
       failed,
+      moved,
       errors,
     };
   },
 };
+
+/** 不保留原文件时，导入成功后移除源文件并同步清理文件管理器的关联状态 */
+async function removeOriginal(userId: string, candidate: Candidate): Promise<void> {
+  await rm(candidate.abs, { force: true });
+  revokeFileSharesForPaths(userId, [candidate.rel]);
+  fileRevisionRepo.removeByPathTree(userId, candidate.rel);
+  fileDraftRepo.removeByPathTree(userId, candidate.rel);
+  bumpFilesRevision(userId);
+}
 
 async function collect(
   userId: string,

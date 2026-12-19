@@ -1676,13 +1676,14 @@ function onCoverLoad(id: string): void {
     >
       <div class="history-remove">
         <p>确定删除「{{ historyRemoveTarget?.wallpaper.title }}」这条切换记录吗？</p>
-        <label
+        <div
           v-if="historyRemoveTarget && canDelete(historyRemoveTarget.wallpaper)"
           class="history-remove-option"
+          @click="historyRemoveWallpaper = !historyRemoveWallpaper"
         >
-          <NCheckbox v-model:checked="historyRemoveWallpaper" />
+          <NCheckbox v-model:checked="historyRemoveWallpaper" @click.stop />
           <span>同时删除壁纸（移入回收站）</span>
-        </label>
+        </div>
       </div>
       <template #footer>
         <FormActions
@@ -1703,10 +1704,14 @@ function onCoverLoad(id: string): void {
     >
       <div class="history-remove">
         <p>确定删除选中的 {{ historySelectedCount }} 条切换记录吗？</p>
-        <label v-if="canBatchHistoryRemoveWallpaper" class="history-remove-option">
-          <NCheckbox v-model:checked="historyBatchRemoveWallpaper" />
+        <div
+          v-if="canBatchHistoryRemoveWallpaper"
+          class="history-remove-option"
+          @click="historyBatchRemoveWallpaper = !historyBatchRemoveWallpaper"
+        >
+          <NCheckbox v-model:checked="historyBatchRemoveWallpaper" @click.stop />
           <span>同时删除这些壁纸（移入回收站）</span>
-        </label>
+        </div>
       </div>
       <template #footer>
         <FormActions

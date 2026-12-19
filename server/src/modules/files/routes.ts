@@ -520,6 +520,7 @@ const MediaImportInput = z.object({
   visibility: z.enum(['private', 'public']).default('private'),
   wallpaperType: z.enum(['auto', 'desktop', 'mobile']).default('auto'),
   playlistId: z.string().refine(isUlid, '歌单 ID 不正确').optional(),
+  keepOriginal: z.boolean().default(true),
 });
 
 fileRoutes.post('/import-media', async (req, res) => {

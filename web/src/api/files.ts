@@ -296,6 +296,7 @@ export const filesApi = {
     visibility: 'private' | 'public';
     wallpaperType: 'auto' | 'desktop' | 'mobile';
     playlistId?: string;
+    keepOriginal: boolean;
   }): Promise<{ task: TaskView }> {
     return post<{ task: TaskView }>('/files/import-media', input);
   },

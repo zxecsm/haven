@@ -517,6 +517,7 @@ const mediaOpen = ref(false);
 const mediaKind = ref<'music' | 'wallpaper'>('music');
 const mediaEntry = ref<FileEntry | null>(null);
 const mediaRecursive = ref(true);
+const mediaKeepOriginal = ref(true);
 const mediaVisibility = ref<'private' | 'public'>('private');
 const mediaWallpaperType = ref<'auto' | 'desktop' | 'mobile'>('auto');
 const mediaPlaylistId = ref<string | null>(null);
@@ -577,6 +578,7 @@ const mediaGuard = useDirtyForm(
   () => [
     mediaKind.value,
     mediaRecursive.value,
+    mediaKeepOriginal.value,
     mediaVisibility.value,
     mediaWallpaperType.value,
     mediaPlaylistId.value,
@@ -2232,6 +2234,7 @@ async function openMediaDialog(entry: FileEntry, kind: 'music' | 'wallpaper'): P
   mediaKind.value = kind;
   mediaEntry.value = entry;
   mediaRecursive.value = true;
+  mediaKeepOriginal.value = true;
   mediaVisibility.value = 'private';
   mediaWallpaperType.value = 'auto';
   mediaPlaylistId.value = null;
@@ -2260,6 +2263,7 @@ async function submitMediaImport(): Promise<void> {
       visibility: mediaVisibility.value,
       wallpaperType: mediaWallpaperType.value,
       playlistId: mediaPlaylistId.value ?? undefined,
+      keepOriginal: mediaKeepOriginal.value,
     });
     tasks.receive(task);
     closeMediaNow();
@@ -3486,6 +3490,9 @@ onBeforeUnmount(() => {
         <FormField label="扫描范围">
           <NCheckbox v-model:checked="mediaRecursive">包含子目录</NCheckbox>
         </FormField>
+        <FormField label="原文件处理">
+          <NCheckbox v-model:checked="mediaKeepOriginal">保留原文件</NCheckbox>
+        </FormField>
         <FormField label="可见性">
           <NSelect
             :virtual-scroll="false"
@@ -3511,9 +3518,12 @@ onBeforeUnmount(() => {
           />
         </FormField>
         <p class="form-tip">
-          会导入到{{
-            mediaKind === 'music' ? '音乐库' : '壁纸库'
-          }}，原文件保留；已导入过的相同文件会跳过。扫描在任务中心进行，可随时取消。
+          {{
+            mediaKeepOriginal
+              ? `会复制导入到${mediaKind === 'music' ? '音乐库' : '壁纸库'}，保留原文件；已导入过的相同文件会跳过。`
+              : `会移动导入到${mediaKind === 'music' ? '音乐库' : '壁纸库'}，导入成功后删除原文件；已导入过的相同文件也会移除原文件。`
+          }}
+          扫描在任务中心进行，可随时取消。
         </p>
       </NForm>
       <template #footer>
