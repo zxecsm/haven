@@ -109,7 +109,7 @@ export const notificationSettingsService = {
     const notification = {
       kind: 'test',
       title: '测试通知',
-      body: '这是一条来自 Haven 的测试消息',
+      body: '猫从 Haven 探出头：这是一条测试消息',
       app: 'system',
       payload: {
         test: true,

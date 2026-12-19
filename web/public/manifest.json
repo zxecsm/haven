@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Haven",
   "short_name": "Haven",
-  "description": "一个集书签管理、笔记、待办、文件、音乐、图床、SSH 终端、聊天和分享于一体的个人门户",
+  "description": "Haven：你的个人门户，也是你的数字猫窝。把书签、笔记、文件、音乐和终端一件件收好。",
   "lang": "zh-CN",
   "categories": ["productivity", "utilities"],
   "start_url": "/",

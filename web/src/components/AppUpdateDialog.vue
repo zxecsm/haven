@@ -37,7 +37,7 @@ function refresh(): void {
     <div class="update-body">
       <span class="update-icon"><IconRefreshCw /></span>
       <div class="update-text">
-        <p>检测到前端已有更新，刷新页面后即可使用最新版本。</p>
+        <p>Haven 已经收拾好了新版本，刷新页面就能用上。</p>
         <p class="update-hint">如果正在编辑内容，请先保存再刷新。</p>
       </div>
     </div>

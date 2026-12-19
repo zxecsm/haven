@@ -23,7 +23,7 @@ app.directive('image-fallback', vImageFallback);
 
 console.info(
   `%cHaven v${__APP_VERSION__}%c\n` +
-    '一个集书签管理、笔记、待办、文件、音乐、图床、SSH 终端、聊天和分享于一体的个人门户。\n\n' +
+    '你的数字猫窝已经亮灯，书签、笔记、音乐和文件都在原位。\n\n' +
     'GitHub: https://github.com/zxecsm/haven',
   'font-weight:700;color:#22d3ee;font-size:14px',
   'color:inherit;font-size:inherit;font-weight:normal',

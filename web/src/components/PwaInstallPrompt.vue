@@ -72,12 +72,12 @@ async function install(): Promise<void> {
   >
     <div class="install-body">
       <span class="install-icon"><IconMonitorDown /></span>
-      <p>像普通应用一样从桌面或开始菜单打开，窗口更干净，也不用每次找浏览器标签页。</p>
+      <p>在桌面留个入口，像普通应用一样打开，不用每次翻标签页。</p>
     </div>
     <template #footer>
       <div class="install-actions">
         <NButton size="small" @click="closeWithDismiss">以后再说</NButton>
-        <NButton size="small" type="primary" @click="install">安装到桌面</NButton>
+        <NButton size="small" type="primary" @click="install">搬到桌面</NButton>
       </div>
     </template>
   </NModal>

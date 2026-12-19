@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Save to Haven",
   "version": "1.0",
-  "description": "Save current page to Haven",
+  "description": "把当前页面叼回 Haven 书签",
 
   "permissions": ["tabs", "storage"],
 
