@@ -3,6 +3,7 @@ import IconArrowDown from '~icons/lucide/arrow-down';
 import IconArrowLeft from '~icons/lucide/arrow-left';
 import IconArrowRight from '~icons/lucide/arrow-right';
 import IconArrowUp from '~icons/lucide/arrow-up';
+import IconGithub from '~icons/lucide/github';
 import IconHeart from '~icons/lucide/heart';
 import IconKeyboard from '~icons/lucide/keyboard';
 import IconLightbulb from '~icons/lucide/lightbulb';
@@ -12,6 +13,7 @@ import IconSparkles from '~icons/lucide/sparkles';
 import IconWind from '~icons/lucide/wind';
 import { computed } from 'vue';
 
+import HavenLogo from '@/components/HavenLogo.vue';
 import { appRegistry, type AppDefinition, type AppKey } from '@/desktop/registry';
 import { useAuthStore } from '@/stores/auth';
 
@@ -62,17 +64,21 @@ const gestures = [
   <div class="welcome-app">
     <div class="welcome-inner">
       <header class="hero">
-        <div class="hero-mark"><IconSparkles /></div>
-        <p class="hero-kicker">欢迎来到 Haven</p>
-        <h1 class="hero-title">你好，{{ greetingName }}</h1>
-        <p class="hero-lead">
-          一个安静、趁手的个人门户——书签、笔记、待办、文件、音乐、图床、终端和分享都收在同一处。把常用的东西留在桌面，剩下的交给快捷键和手势。
-        </p>
-        <div class="hero-badges">
-          <span class="badge"><IconKeyboard /> 单键打开应用</span>
-          <span class="badge"><IconMousePointer2 /> 桌面四向手势</span>
-          <span class="badge"><IconMusic2 /> 媒体键与音乐控制</span>
+        <div class="hero-main">
+          <div class="hero-mark"><IconSparkles /></div>
+          <p class="hero-kicker">欢迎来到 Haven</p>
+          <h1 class="hero-title">你好，{{ greetingName }}</h1>
+          <p class="hero-lead">
+            一个安静、趁手的个人门户——书签、笔记、待办、文件、音乐、图床、终端和分享都收在同一处。把常用的东西留在桌面，剩下的交给快捷键和手势。
+          </p>
+          <p class="hero-tagline">像猫一样，把喜欢的东西一件件叼回窝里。</p>
+          <div class="hero-badges">
+            <span class="badge"><IconKeyboard /> 单键打开应用</span>
+            <span class="badge"><IconMousePointer2 /> 桌面四向手势</span>
+            <span class="badge"><IconMusic2 /> 媒体键与音乐控制</span>
+          </div>
         </div>
+        <HavenLogo class="hero-cat" />
       </header>
 
       <section class="card">
@@ -300,7 +306,16 @@ const gestures = [
       </section>
 
       <footer class="welcome-foot">
-        按 <kbd class="kbd">H</kbd> 或从启动器打开「欢迎」，随时回到这里。
+        <p class="foot-tip">按 <kbd class="kbd">H</kbd> 或从启动器打开「欢迎」，随时回到这里。</p>
+        <a
+          class="foot-repo"
+          href="https://github.com/zxecsm/haven"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <IconGithub />
+          <span>GitHub</span>
+        </a>
       </footer>
     </div>
   </div>
@@ -311,6 +326,7 @@ const gestures = [
   height: 100%;
   overflow: auto;
   background: var(--h-surface);
+  container-type: inline-size;
 }
 
 .welcome-inner {
@@ -325,6 +341,9 @@ const gestures = [
 
 .hero {
   position: relative;
+  display: flex;
+  gap: 1.5rem;
+  align-items: center;
   padding: 1.375rem 1.5rem 1.5rem;
   overflow: hidden;
   background:
@@ -336,6 +355,16 @@ const gestures = [
     var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: var(--h-radius);
+}
+
+.hero-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.hero-cat {
+  width: 8.5rem;
+  opacity: 0.92;
 }
 
 .hero-mark {
@@ -373,6 +402,13 @@ const gestures = [
   font-size: 0.8125rem;
   line-height: 1.65;
   color: var(--h-text);
+}
+
+.hero-tagline {
+  margin: 0.4rem 0 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--h-primary);
 }
 
 .hero-badges {
@@ -663,10 +699,18 @@ const gestures = [
 }
 
 .welcome-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
   padding: 0.25rem 0 0.5rem;
   font-size: 0.6875rem;
   color: var(--h-text-dim);
   text-align: center;
+}
+
+.foot-tip {
+  margin: 0;
 }
 
 .welcome-foot .kbd {
@@ -674,14 +718,50 @@ const gestures = [
   vertical-align: middle;
 }
 
-@media (max-width: 767px) {
+.foot-repo {
+  display: inline-flex;
+  gap: 0.3rem;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  color: var(--h-text-dim);
+  text-decoration: none;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 999px;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.foot-repo:hover {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.foot-repo svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* 根据欢迎窗口自身宽度适配，而不是整个视口 */
+@container (max-width: 767px) {
   .welcome-inner {
     gap: 0.75rem;
     padding: 0.875rem 0.875rem 1.5rem;
   }
 
   .hero {
+    display: block;
     padding: 1rem 1rem 1.125rem;
+  }
+
+  .hero-cat {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    width: 3.75rem;
   }
 
   .hero-title {
