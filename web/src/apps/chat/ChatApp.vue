@@ -323,6 +323,8 @@ const remarkOpen = ref(false);
 const draft = ref('');
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingDraft: { conversationId: string; content: string } | null = null;
+let draftSaveQueue: Promise<void> = Promise.resolve();
+let draftSaveSeq = 0;
 let applyingDraft = false;
 let selectSeq = 0;
 const emojiOpen = ref(false);
@@ -545,7 +547,7 @@ function setContactDraft(conversationId: string, content: string): void {
   if (peer.value?.id === conversationId) peer.value = { ...peer.value, draft: content };
 }
 
-async function persistDraft(): Promise<void> {
+function persistDraft(): Promise<void> {
   if (draftTimer) {
     clearTimeout(draftTimer);
     draftTimer = null;
@@ -553,14 +555,19 @@ async function persistDraft(): Promise<void> {
 
   const pending = pendingDraft;
   pendingDraft = null;
-  if (!pending) return;
+  if (!pending) return draftSaveQueue;
 
-  try {
-    const result = await chatApi.saveDraft(pending.conversationId, pending.content);
-    setContactDraft(pending.conversationId, result.content);
-  } catch {
-    // 草稿保存失败不打断输入
-  }
+  // 串行保存，避免较早的请求晚到把清空后的草稿又写回去
+  const seq = ++draftSaveSeq;
+  draftSaveQueue = draftSaveQueue.then(async () => {
+    try {
+      const result = await chatApi.saveDraft(pending.conversationId, pending.content);
+      if (seq === draftSaveSeq) setContactDraft(pending.conversationId, result.content);
+    } catch {
+      // 草稿保存失败不打断输入
+    }
+  });
+  return draftSaveQueue;
 }
 
 function scheduleDraftSave(): void {
@@ -3623,11 +3630,19 @@ function clearComposer(options: { keepReply?: boolean } = {}): void {
     clearTimeout(draftTimer);
     draftTimer = null;
   }
-  pendingDraft = null;
-  applyingDraft = true;
-  draft.value = '';
+  if (draft.value) {
+    applyingDraft = true;
+    draft.value = '';
+  }
   if (!options.keepReply) replyTarget.value = null;
-  if (peer.value) setContactDraft(peer.value.id, '');
+  if (peer.value) {
+    setContactDraft(peer.value.id, '');
+    // 清空也要同步到服务器，否则下次进入会话时旧草稿会重新出现
+    pendingDraft = { conversationId: peer.value.id, content: '' };
+    void persistDraft();
+  } else {
+    pendingDraft = null;
+  }
   void nextTick(() => {
     autoResizeInput();
     composerInput.value?.focus();
