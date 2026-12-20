@@ -527,7 +527,13 @@ function autoResizeInput(): void {
 
   input.style.height = 'auto';
   const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  const maxHeight = rootSize * MAX_COMPOSER_HEIGHT_REM;
+  const field = input.closest<HTMLElement>('.composer-field');
+  const fieldStyle = field ? getComputedStyle(field) : null;
+  const borderHeight = fieldStyle
+    ? (Number.parseFloat(fieldStyle.borderTopWidth) || 0) +
+      (Number.parseFloat(fieldStyle.borderBottomWidth) || 0)
+    : 0;
+  const maxHeight = rootSize * MAX_COMPOSER_HEIGHT_REM - borderHeight;
   input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
   input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
 }
@@ -4767,16 +4773,18 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="input-row">
-            <textarea
-              ref="composerInput"
-              v-model="draft"
-              rows="2"
-              placeholder="输入消息，Enter 发送，Shift+Enter 换行，可粘贴图片"
-              @keydown.enter.exact="onComposerEnter"
-              @keydown.esc="onComposerEsc"
-              @paste="onPaste"
-              @blur="flushDraft()"
-            />
+            <div class="composer-field">
+              <textarea
+                ref="composerInput"
+                v-model="draft"
+                rows="2"
+                placeholder="输入消息，Enter 发送，Shift+Enter 换行，可粘贴图片"
+                @keydown.enter.exact="onComposerEnter"
+                @keydown.esc="onComposerEsc"
+                @paste="onPaste"
+                @blur="flushDraft()"
+              />
+            </div>
             <NButton
               v-if="draft"
               quaternary
@@ -6796,25 +6804,39 @@ onBeforeUnmount(() => {
   align-items: flex-end;
 }
 
-textarea {
+.composer-field {
+  display: flex;
   flex: 1;
   min-width: 0;
-  min-height: 2.5rem;
   max-height: 8rem;
+  overflow: hidden;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.composer-field:focus-within {
+  border-color: var(--h-primary-border);
+}
+
+textarea {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: calc(2.5rem - 2px);
+  max-height: calc(8rem - 2px);
   padding: 0.4375rem 0.625rem;
   font-family: inherit;
   font-size: 0.8125rem;
   line-height: 1.5;
   color: var(--h-text);
   resize: none;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.5rem;
+  scrollbar-gutter: stable;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   outline: none;
-}
-
-textarea:focus {
-  border-color: var(--h-primary-border);
 }
 
 .send-btn {
