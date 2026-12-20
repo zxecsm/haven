@@ -411,11 +411,22 @@ async function activate(id: string): Promise<void> {
   tabMenuOpen.value = false;
 }
 
-function openDir(path: string, options: { newTab?: boolean } = {}): void {
+async function openDir(path: string, options: { newTab?: boolean } = {}): Promise<void> {
+  if (options.newTab) {
+    // 新标签不会关闭当前文件，无需确认；切走前先把当前文件的草稿落盘
+    cancelOpening();
+    if (!(await flushDraft())) return;
+    const id = nextTabId();
+    tabs.value.push(dirTab(id, path));
+    activeId.value = id;
+    void filesApi.recordHistory(path).catch(() => undefined);
+    if (compact.value) treeOpen.value = false;
+    return;
+  }
   leaveGuard(() => {
     cancelOpening();
     const tab = activeTab.value;
-    if (options.newTab || !tab) {
+    if (!tab) {
       const id = nextTabId();
       tabs.value.push(dirTab(id, path));
       activeId.value = id;
