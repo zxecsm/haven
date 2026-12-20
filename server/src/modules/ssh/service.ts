@@ -423,6 +423,24 @@ export const sshService = {
     };
   },
 
+  /** 主机详情：仅用于编辑表单回填和复制凭据，返回解密后的凭据 */
+  getHost(userId: string, id: string) {
+    const row = sshHostRepo.findOwned(userId, id);
+    if (!row) throw AppError.notFound('SSH 配置不存在');
+    let secret: SshSecret = {};
+    try {
+      secret = decryptSecret<SshSecret>(row.secret);
+    } catch {
+      throw AppError.badRequest('SSH 凭据解密失败，请重新保存');
+    }
+    return {
+      ...toPublicHost(row),
+      password: secret.password ?? '',
+      privateKey: secret.privateKey ?? '',
+      passphrase: secret.passphrase ?? '',
+    };
+  },
+
   /** 返回解密后的连接配置（不解析 DNS；真实连接请用 resolveConnectConfig） */
   connectionForUser(userId: string, hostId: string): ConnectConfig {
     const row = sshHostRepo.findOwned(userId, hostId);

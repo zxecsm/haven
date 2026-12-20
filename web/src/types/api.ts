@@ -1128,6 +1128,15 @@ export interface SshHost {
   updatedAt: number;
 }
 
+export type SshCredentialField = 'password' | 'privateKey' | 'passphrase';
+
+/** 主机详情：编辑时回填和复制凭据用，包含解密后的凭据 */
+export interface SshHostDetail extends SshHost {
+  password: string;
+  privateKey: string;
+  passphrase: string;
+}
+
 export interface SshTree {
   groups: SshGroup[];
   hosts: SshHost[];

@@ -204,6 +204,36 @@ describe('SSH 快捷命令与历史', () => {
     expect(removedGroups.body).toEqual({ removed: 1 });
   });
 
+  it('主机详情返回解密后的凭据，且仅本人可见', async () => {
+    const created = await agent.post('/api/ssh/hosts').send({
+      title: '详情主机',
+      host: '127.0.0.1',
+      port: 22,
+      username: 'root',
+      authType: 'password',
+      password: 'detail-secret',
+    });
+    const id = created.body.id as string;
+
+    const detail = await agent.get(`/api/ssh/hosts/${id}`).expect(200);
+    expect(detail.headers['cache-control']).toBe('no-store');
+    expect(detail.body.password).toBe('detail-secret');
+
+    const tree = await agent.get('/api/ssh/tree');
+    const listed = tree.body.hosts.find((host: { id: string }) => host.id === id);
+    expect(listed).toBeTruthy();
+    expect(listed).not.toHaveProperty('password');
+
+    const other = request.agent(app);
+    await other
+      .post('/api/auth/register')
+      .send({ username: 'ssh_detail_other', password: 'other-pass-123' })
+      .expect(201);
+    await other.get(`/api/ssh/hosts/${id}`).expect(404);
+
+    await agent.delete(`/api/ssh/hosts/${id}`).expect(204);
+  });
+
   it('导出并导入主机和快捷命令配置', async () => {
     const source = request.agent(app);
     await source

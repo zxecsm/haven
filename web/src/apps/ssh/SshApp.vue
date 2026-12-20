@@ -10,10 +10,14 @@ import IconArrowLeft from '~icons/lucide/arrow-left';
 import IconArrowRight from '~icons/lucide/arrow-right';
 import IconArrowUp from '~icons/lucide/arrow-up';
 import IconClipboardCopy from '~icons/lucide/clipboard-copy';
+import IconCopy from '~icons/lucide/copy';
 import IconEllipsis from '~icons/lucide/ellipsis';
+import IconEye from '~icons/lucide/eye';
+import IconEyeOff from '~icons/lucide/eye-off';
 import IconFolderOpen from '~icons/lucide/folder-open';
 import IconFolderPlus from '~icons/lucide/folder-plus';
 import IconHistory from '~icons/lucide/history';
+import IconKeyRound from '~icons/lucide/key-round';
 import IconMaximize2 from '~icons/lucide/maximize-2';
 import IconMinimize2 from '~icons/lucide/minimize-2';
 import IconPanelLeft from '~icons/lucide/panel-left';
@@ -52,7 +56,13 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useRealtimeStore } from '@/stores/realtime';
-import type { SshExportConfig, SshGroup, SshHost } from '@/types/api';
+import type {
+  SshCredentialField,
+  SshExportConfig,
+  SshGroup,
+  SshHost,
+} from '@/types/api';
+import { writeClipboardText } from '@/utils/clipboard';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 
@@ -507,8 +517,7 @@ function onLooseHostCheck(event: MouseEvent, host: SshHost): void {
 }
 
 function onLooseHostMenu(key: string, host: SshHost): void {
-  if (key === 'edit') startEditHost(host);
-  else if (key === 'delete') removeHost(host);
+  onHostMenuSelect(key, host);
 }
 
 function onTreeDragLeave(event: DragEvent): void {
@@ -535,6 +544,8 @@ const hostForm = reactive({
   privateKey: '',
   passphrase: '',
 });
+const hostKeyVisible = ref(true);
+const maskedPrivateKey = computed(() => hostForm.privateKey.replace(/[^\r\n]/g, '•'));
 
 const hostGuard = useDirtyForm(
   () => [
@@ -568,28 +579,36 @@ function startAddHost(groupId: string | null): void {
     privateKey: '',
     passphrase: '',
   });
+  hostKeyVisible.value = true;
   hostModal.value = true;
   hostGuard.markClean();
 }
 
-function startEditHost(host: SshHost): void {
-  editingHost.value = host;
-  Object.assign(hostForm, {
-    title: host.title,
-    groupId: host.groupId,
-    host: host.host,
-    port: String(host.port),
-    username: host.username,
-    authType: host.authType,
-    password: '',
-    privateKey: '',
-    passphrase: '',
-  });
-  hostModal.value = true;
-  hostGuard.markClean();
+async function startEditHost(host: SshHost): Promise<void> {
+  try {
+    // 详情接口返回解密后的凭据，编辑时直接回填，方便查看和复制
+    const detail = await sshApi.getHost(host.id);
+    editingHost.value = host;
+    Object.assign(hostForm, {
+      title: detail.title,
+      groupId: detail.groupId,
+      host: detail.host,
+      port: String(detail.port),
+      username: detail.username,
+      authType: detail.authType,
+      password: detail.password,
+      privateKey: detail.privateKey,
+      passphrase: detail.passphrase,
+    });
+    hostKeyVisible.value = true;
+    hostModal.value = true;
+    hostGuard.markClean();
+  } catch (error) {
+    message.error((error as Error).message);
+  }
 }
 
-/** 组装接口参数：编辑时留空的密码/私钥表示「不改动」 */
+/** 组装接口参数：编辑时表单已回填真实凭据，保存时一并提交当前认证方式对应的字段 */
 function hostPayload(): SshHostInput {
   const base: SshHostInput = {
     title: hostForm.title.trim(),
@@ -600,10 +619,9 @@ function hostPayload(): SshHostInput {
     groupId: hostForm.groupId,
   };
 
-  if (hostForm.authType === 'password' && hostForm.password) {
+  if (hostForm.authType === 'password') {
     base.password = hostForm.password;
-  }
-  if (hostForm.authType === 'key' && hostForm.privateKey) {
+  } else {
     base.privateKey = hostForm.privateKey;
     base.passphrase = hostForm.passphrase;
   }
@@ -623,42 +641,21 @@ async function saveHost(): Promise<void> {
     message.warning('请输入用户名');
     return;
   }
+  if (hostForm.authType === 'password' && !hostForm.password) {
+    message.warning('请输入密码');
+    return;
+  }
+  if (hostForm.authType === 'key' && !hostForm.privateKey) {
+    message.warning('请粘贴私钥');
+    return;
+  }
 
   savingHost.value = true;
   try {
     if (editingHost.value) {
-      const patch: Partial<SshHostInput> = {
-        title: hostForm.title.trim(),
-        host: hostForm.host.trim(),
-        port: Number(hostForm.port) || 22,
-        username: hostForm.username.trim(),
-        groupId: hostForm.groupId,
-      };
-      // 只有用户显式改了认证方式或重填了凭据时才更新 secret
-      if (hostForm.authType !== editingHost.value.authType) {
-        patch.authType = hostForm.authType;
-      }
-      if (hostForm.authType === 'password' && hostForm.password) {
-        patch.authType = hostForm.authType;
-        patch.password = hostForm.password;
-      }
-      if (hostForm.authType === 'key' && hostForm.privateKey) {
-        patch.authType = hostForm.authType;
-        patch.privateKey = hostForm.privateKey;
-        patch.passphrase = hostForm.passphrase;
-      }
-
-      await sshApi.updateHost(editingHost.value.id, patch);
+      await sshApi.updateHost(editingHost.value.id, hostPayload());
       message.success('已保存');
     } else {
-      if (hostForm.authType === 'password' && !hostForm.password) {
-        message.warning('请输入密码');
-        return;
-      }
-      if (hostForm.authType === 'key' && !hostForm.privateKey) {
-        message.warning('请粘贴私钥');
-        return;
-      }
       await sshApi.createHost(hostPayload());
       message.success('已添加');
     }
@@ -680,8 +677,10 @@ async function testHost(): Promise<void> {
 
   testingHost.value = true;
   try {
+    const hasFormSecret =
+      hostForm.authType === 'password' ? Boolean(hostForm.password) : Boolean(hostForm.privateKey);
     const result =
-      editingHost.value && !hostForm.password && !hostForm.privateKey
+      editingHost.value && !hasFormSecret
         ? await sshApi.testHost(editingHost.value.id)
         : await sshApi.testInput(hostPayload());
     message.success(result.message);
@@ -689,6 +688,66 @@ async function testHost(): Promise<void> {
     message.error((error as Error).message);
   } finally {
     testingHost.value = false;
+  }
+}
+
+const CREDENTIAL_LABELS: Record<SshCredentialField, string> = {
+  password: '登录密码',
+  privateKey: '私钥',
+  passphrase: '私钥口令',
+};
+
+async function copyText(text: string, label: string): Promise<void> {
+  if (!text) {
+    message.warning(`没有可复制的${label}`);
+    return;
+  }
+  try {
+    await writeClipboardText(text);
+    message.success(`${label}已复制`);
+  } catch (error) {
+    message.error((error as Error).message || '复制失败');
+  }
+}
+
+function copyFormSecret(field: SshCredentialField): void {
+  void copyText(hostForm[field], CREDENTIAL_LABELS[field]);
+}
+
+async function copyHostCredential(host: SshHost, field: SshCredentialField): Promise<void> {
+  try {
+    const detail = await sshApi.getHost(host.id);
+    await copyText(detail[field], CREDENTIAL_LABELS[field]);
+  } catch (error) {
+    message.error((error as Error).message);
+  }
+}
+
+function credentialMenuItems(host: SshHost): DropdownOption[] {
+  if (!host.hasSecret) return [];
+  if (host.authType === 'password') {
+    return [{ label: '复制登录密码', key: 'copy:password' }];
+  }
+  return [
+    { label: '复制私钥', key: 'copy:privateKey' },
+    { label: '复制私钥口令', key: 'copy:passphrase' },
+  ];
+}
+
+function hostMenuOptions(host: SshHost): DropdownOption[] {
+  return [
+    { label: '编辑', key: 'edit' },
+    ...credentialMenuItems(host),
+    dividerOption('divider-edit'),
+    dangerOption('删除主机', 'delete'),
+  ];
+}
+
+function onHostMenuSelect(key: string, host: SshHost): void {
+  if (key === 'edit') void startEditHost(host);
+  else if (key === 'delete') removeHost(host);
+  else if (key.startsWith('copy:')) {
+    void copyHostCredential(host, key.slice(5) as SshCredentialField);
   }
 }
 
@@ -892,11 +951,16 @@ const overflowMenuOptions = computed<DropdownOption[]>(() => {
   return options;
 });
 
-const looseHostMenuOptions: DropdownOption[] = [
-  { label: '编辑', key: 'edit' },
-  dividerOption('divider-edit'),
-  dangerOption('删除主机', 'delete'),
-];
+const activeCredentialOptions = computed<DropdownOption[]>(() => {
+  const host = activeTab.value?.host;
+  return host ? credentialMenuItems(host) : [];
+});
+
+function onActiveCredentialSelect(key: string): void {
+  const host = activeTab.value?.host;
+  if (!host) return;
+  void copyHostCredential(host, key.replace(/^copy:/, '') as SshCredentialField);
+}
 
 const configMenuOptions: DropdownOption[] = [
   { label: '导出主机配置', key: 'export-hosts' },
@@ -2284,6 +2348,7 @@ watch(
           @delete-group="removeGroup"
           @edit-host="startEditHost"
           @delete-host="removeHost"
+          @copy-host-secret="copyHostCredential"
         />
 
         <div
@@ -2324,7 +2389,7 @@ watch(
               trigger="click"
               size="small"
               placement="bottom-end"
-              :options="looseHostMenuOptions"
+              :options="hostMenuOptions(host)"
               @select="(key) => onLooseHostMenu(String(key), host)"
             >
               <NButton class="h-icon-btn" quaternary size="tiny" title="更多" aria-label="更多">
@@ -2508,6 +2573,24 @@ watch(
                 :disabled="history.length === 0"
               >
                 <template #icon><IconHistory /></template>
+              </NButton>
+            </NDropdown>
+            <NDropdown
+              trigger="click"
+              size="small"
+              placement="top-end"
+              :options="activeCredentialOptions"
+              @select="(key) => onActiveCredentialSelect(String(key))"
+            >
+              <NButton
+                class="h-icon-btn"
+                quaternary
+                size="small"
+                title="复制主机凭据"
+                aria-label="复制主机凭据"
+                :disabled="activeCredentialOptions.length === 0"
+              >
+                <template #icon><IconKeyRound /></template>
               </NButton>
             </NDropdown>
             <NButton
@@ -2749,33 +2832,95 @@ watch(
           </NRadioGroup>
         </FormField>
 
-        <FormField
-          v-if="hostForm.authType === 'password'"
-          :label="`密码${editingHost ? '（留空表示不修改）' : ''}`"
-        >
-          <NInput
-            v-model:value="hostForm.password"
-            type="password"
-            show-password-on="click"
-            placeholder="SSH 登录密码"
-          />
+        <FormField v-if="hostForm.authType === 'password'" label="密码">
+          <div class="secret-row">
+            <NInput
+              v-model:value="hostForm.password"
+              type="password"
+              show-password-on="click"
+              placeholder="SSH 登录密码"
+            />
+            <NButton
+              class="secret-btn"
+              quaternary
+              size="small"
+              title="复制密码"
+              aria-label="复制密码"
+              @click="copyFormSecret('password')"
+            >
+              <template #icon><IconCopy /></template>
+            </NButton>
+          </div>
         </FormField>
 
         <template v-else>
-          <FormField :label="`私钥${editingHost ? '（留空表示不修改）' : ''}`">
-            <NInput
-              v-model:value="hostForm.privateKey"
-              type="textarea"
-              :autosize="{ minRows: 4, maxRows: 10 }"
-              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-            />
+          <FormField label="私钥">
+            <div class="secret-row key-row">
+              <NInput
+                v-if="hostKeyVisible"
+                v-model:value="hostForm.privateKey"
+                type="textarea"
+                :autosize="{ minRows: 4, maxRows: 10 }"
+                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+              />
+              <NInput
+                v-else
+                :value="maskedPrivateKey"
+                type="textarea"
+                readonly
+                :autosize="{ minRows: 4, maxRows: 10 }"
+              />
+              <div class="secret-actions">
+                <NButton
+                  class="secret-btn"
+                  quaternary
+                  size="small"
+                  :title="hostKeyVisible ? '隐藏私钥' : '显示私钥'"
+                  :aria-label="hostKeyVisible ? '隐藏私钥' : '显示私钥'"
+                  @click="hostKeyVisible = !hostKeyVisible"
+                >
+                  <template #icon>
+                    <component :is="hostKeyVisible ? IconEyeOff : IconEye" />
+                  </template>
+                </NButton>
+                <NButton
+                  class="secret-btn"
+                  quaternary
+                  size="small"
+                  title="复制私钥"
+                  aria-label="复制私钥"
+                  @click="copyFormSecret('privateKey')"
+                >
+                  <template #icon><IconCopy /></template>
+                </NButton>
+              </div>
+            </div>
           </FormField>
           <FormField label="私钥口令（可选）">
-            <NInput v-model:value="hostForm.passphrase" type="password" show-password-on="click" />
+            <div class="secret-row">
+              <NInput
+                v-model:value="hostForm.passphrase"
+                type="password"
+                show-password-on="click"
+                placeholder="私钥口令"
+              />
+              <NButton
+                class="secret-btn"
+                quaternary
+                size="small"
+                title="复制私钥口令"
+                aria-label="复制私钥口令"
+                @click="copyFormSecret('passphrase')"
+              >
+                <template #icon><IconCopy /></template>
+              </NButton>
+            </div>
           </FormField>
         </template>
 
-        <p class="form-tip">密码和私钥会用 AES-256-GCM 加密后保存在服务端，接口不会返回明文。</p>
+        <p class="form-tip">
+          密码和私钥使用 AES-256-GCM 加密保存在服务端；编辑主机时可查看、复制或修改。
+        </p>
       </NForm>
 
       <template #footer>
@@ -3729,6 +3874,32 @@ watch(
 .form-row .port {
   flex: 1;
   max-width: 7rem;
+}
+
+.secret-row {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  width: 100%;
+}
+
+.secret-row > :deep(.n-input) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.secret-row.key-row {
+  align-items: flex-start;
+}
+
+.secret-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.secret-btn {
+  flex: none;
 }
 
 .form-tip {

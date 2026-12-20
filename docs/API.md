@@ -895,6 +895,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | GET    | `/export`                | 导出配置（`scope=hosts                 | quick | all`） |
 | POST   | `/import`                | 导入配置（请求体为 `SshExportConfig`） |
 | POST   | `/hosts`                 | 新建主机                               |
+| GET    | `/hosts/:id`             | 主机详情（含解密后的密码 / 私钥等凭据，`no-store`） |
 | PATCH  | `/hosts/:id`             | 更新主机                               |
 | DELETE | `/hosts/:id`             | 删除主机                               |
 | POST   | `/hosts/batch/delete`    | 批量删除主机                           |

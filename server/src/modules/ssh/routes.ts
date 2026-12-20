@@ -195,6 +195,12 @@ sshRoutes.post('/hosts', (req, res) => {
   res.status(201).json(result);
 });
 
+sshRoutes.get('/hosts/:id', (req, res) => {
+  const id = idString.parse(req.params.id);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(sshService.getHost(req.user!.id, id));
+});
+
 sshRoutes.patch('/hosts/:id', (req, res) => {
   const id = idString.parse(req.params.id);
   const input = HostUpdateInput.parse(req.body ?? {});

@@ -4,6 +4,7 @@ import type {
   SshExportConfig,
   SshGroup,
   SshHost,
+  SshHostDetail,
   SshImportResult,
   SshQuickCommand,
   SshQuickGroup,
@@ -35,6 +36,10 @@ export const sshApi = {
 
   importConfig(input: SshExportConfig): Promise<SshImportResult> {
     return post<SshImportResult>('/ssh/import', input as unknown as Record<string, unknown>);
+  },
+
+  getHost(id: string): Promise<SshHostDetail> {
+    return get<SshHostDetail>(`/ssh/hosts/${id}`);
   },
 
   createHost(input: SshHostInput): Promise<SshHost> {
