@@ -2180,6 +2180,14 @@ async function selectContact(contact: ChatContact): Promise<void> {
   searchOpen.value = false;
   searchMode.value = false;
   searchResults.value = [];
+  if (switching) {
+    // 消息搜索按会话生效：切换会话时清空关键词和日期条件，避免带到新会话
+    searchQuery.value = '';
+    searchFrom.value = '';
+    searchTo.value = '';
+    searchHasMore.value = false;
+    searchCursor.value = null;
+  }
   selectionMode.value = false;
   selectedIds.value = [];
   groupInfoOpen.value = false;

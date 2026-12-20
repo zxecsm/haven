@@ -104,6 +104,11 @@ watch([path, query, sortKey, sortDesc, pageSize], () => {
   scrollListToTop(listRef.value);
 });
 
+// 切换到其他目录时退出搜索，避免旧关键词留在搜索框并筛选新目录
+watch(path, () => {
+  if (query.value) query.value = '';
+});
+
 watch(totalPages, (total) => {
   if (page.value > total) page.value = total;
 });
@@ -242,6 +247,7 @@ async function load(target = path.value, options: { keepOpening?: boolean } = {}
 async function open(): Promise<void> {
   if (!props.hostId) return;
   await close(false);
+  resetForOpen();
   loading.value = true;
   error.value = '';
   try {
@@ -273,6 +279,30 @@ async function close(emitUpdate = true): Promise<void> {
 
 function closeManager(): void {
   void close();
+}
+
+/** 每次打开文件管理器都恢复初始状态，避免带入上次的搜索、排序、选中项或弹窗 */
+function resetForOpen(): void {
+  cancelOpening();
+  query.value = '';
+  page.value = 1;
+  sortKey.value = 'name';
+  sortDesc.value = false;
+  selected.value = new Set();
+  selectionAnchor.value = null;
+  error.value = '';
+  nameModal.show = false;
+  nameModal.mode = 'dir';
+  nameModal.name = '';
+  nameModal.target = null;
+  nameModal.saving = false;
+  nameGuard.markClean();
+  editor.show = false;
+  editor.path = '';
+  editor.name = '';
+  editor.content = '';
+  editor.original = '';
+  editor.saving = false;
 }
 
 watch(
