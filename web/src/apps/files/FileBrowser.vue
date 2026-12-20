@@ -103,6 +103,8 @@ const props = defineProps<{
   tabId: string;
   path: string;
   clipboard: { mode: 'copy' | 'cut'; paths: string[] } | null;
+  /** 正在打开的文件路径，用于在对应行显示加载状态 */
+  openingPath?: string;
   canGoBack?: boolean;
   canGoForward?: boolean;
   /** 只有前进/后退时才递增，用于决定是否恢复目录滚动位置 */
@@ -138,6 +140,10 @@ const emit = defineEmits<{
   forward: [];
   up: [];
 }>();
+
+function isOpening(entry: FileEntry): boolean {
+  return Boolean(props.openingPath) && props.openingPath === entry.path;
+}
 
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -1537,6 +1543,7 @@ onMounted(() => {
 });
 
 function open(entry: FileEntry): void {
+  if (isOpening(entry)) return;
   if (entry.isSymlink && entry.linkExternal) {
     message.warning('该符号链接指向可访问目录之外或已失效，无法打开');
     return;
@@ -2682,7 +2689,7 @@ onBeforeUnmount(() => {
     @dragleave.self="dragging = false"
     @drop.prevent="onDrop"
   >
-    <TopProgress :active="refreshing || refreshBusy || loadingMore" />
+    <TopProgress :active="refreshing || refreshBusy || loadingMore || Boolean(openingPath)" />
     <!-- 路径 + 操作 -->
     <header class="bar">
       <div class="path-area">
@@ -3026,7 +3033,9 @@ onBeforeUnmount(() => {
                 :class="{
                   selected: selectedSet.has(entry.path),
                   'drop-target': dropTargetPath === entry.path,
+                  'is-opening': isOpening(entry),
                 }"
+                :aria-busy="isOpening(entry) || undefined"
                 draggable="true"
                 @click="onRowClick(entry, $event)"
                 @dragstart="onEntryDragStart(entry, $event)"
@@ -3060,8 +3069,14 @@ onBeforeUnmount(() => {
                   </NDropdown>
                 </span>
                 <div class="card-media">
+                  <span
+                    v-if="isOpening(entry)"
+                    class="entry-spin card-spin"
+                    role="status"
+                    aria-label="正在打开"
+                  />
                   <img
-                    v-if="isImage(entry)"
+                    v-else-if="isImage(entry)"
                     v-image-fallback="filesApi.rawUrl(entry.path)"
                     class="card-thumb"
                     :src="imagePreviewUrl(entry)"
@@ -3155,7 +3170,9 @@ onBeforeUnmount(() => {
                 :class="{
                   selected: selectedSet.has(entry.path),
                   'drop-target': dropTargetPath === entry.path,
+                  'is-opening': isOpening(entry),
                 }"
+                :aria-busy="isOpening(entry) || undefined"
                 draggable="true"
                 @click="onRowClick(entry, $event)"
                 @dragstart="onEntryDragStart(entry, $event)"
@@ -3173,8 +3190,14 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="name-col">
                   <div class="name-inner">
+                    <span
+                      v-if="isOpening(entry)"
+                      class="entry-spin row-spin"
+                      role="status"
+                      aria-label="正在打开"
+                    />
                     <img
-                      v-if="isImage(entry)"
+                      v-else-if="isImage(entry)"
                       v-image-fallback="filesApi.rawUrl(entry.path)"
                       class="row-thumb"
                       :src="imagePreviewUrl(entry)"
@@ -4371,6 +4394,45 @@ onBeforeUnmount(() => {
 @keyframes size-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* 正在打开的文件：用行内/卡片内的转圈替换图标，明确点击已生效 */
+.entry-spin {
+  display: inline-block;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border: 2px solid color-mix(in oklab, var(--h-primary) 26%, transparent);
+  border-top-color: var(--h-primary);
+  border-radius: 50%;
+  animation: size-spin 0.7s linear infinite;
+}
+
+.row-spin {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.card-spin {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.list-row.is-opening,
+.card.is-opening {
+  cursor: progress;
+}
+
+.list-row.is-opening .row-name,
+.card.is-opening .card-name {
+  color: var(--h-text-dim);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .size-spin,
+  .entry-spin {
+    animation: none;
+    opacity: 0.75;
   }
 }
 

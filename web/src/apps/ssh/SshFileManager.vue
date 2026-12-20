@@ -54,7 +54,9 @@ const items = ref<SshRemoteItem[]>([]);
 const loading = ref(false);
 const error = ref('');
 const busy = ref(false);
+const openingPath = ref<string | null>(null);
 const fileInput = ref<HTMLInputElement>();
+let openSeq = 0;
 
 const sortKey = ref<'name' | 'time' | 'size'>('name');
 const sortDesc = ref(false);
@@ -170,6 +172,15 @@ function joinPath(base: string, name: string): string {
   return `${base.replace(/\/$/, '')}/${name}`;
 }
 
+function cancelOpening(): void {
+  openSeq += 1;
+  openingPath.value = null;
+}
+
+function isOpening(item: SshRemoteItem): boolean {
+  return openingPath.value === joinPath(path.value, item.name);
+}
+
 function formatSize(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
@@ -210,7 +221,8 @@ function openEntry(item: SshRemoteItem): void {
   void openFile(item);
 }
 
-async function load(target = path.value): Promise<void> {
+async function load(target = path.value, options: { keepOpening?: boolean } = {}): Promise<void> {
+  if (!options.keepOpening) cancelOpening();
   if (!sessionId.value) return;
   loading.value = true;
   error.value = '';
@@ -246,6 +258,7 @@ async function open(): Promise<void> {
 }
 
 async function close(emitUpdate = true): Promise<void> {
+  cancelOpening();
   if (sessionId.value) {
     const id = sessionId.value;
     sessionId.value = '';
@@ -481,7 +494,7 @@ async function uploadFiles(files: File[]): Promise<void> {
         file,
         meta: { sessionId: sessionId.value, path: path.value },
         onSuccess: () => {
-          void load();
+          void load(path.value, { keepOpening: true });
         },
       }),
     );
@@ -524,7 +537,6 @@ const editor = reactive({
   name: '',
   content: '',
   original: '',
-  loading: false,
   saving: false,
 });
 
@@ -532,12 +544,17 @@ const editorExt = computed(() => editor.name.split('.').pop()?.toLowerCase() ?? 
 const editorDirty = computed(() => editor.content !== editor.original);
 
 async function openFile(item: SshRemoteItem): Promise<void> {
+  if (!sessionId.value) return;
   const target = joinPath(path.value, item.name);
-  editor.loading = true;
+  if (openingPath.value === target) return;
+  const seq = ++openSeq;
+  openingPath.value = target;
   try {
     const result = await sshApi.sftpRead(sessionId.value, target);
+    if (seq !== openSeq) return;
     if (result.type === 'other') {
       download(item);
+      message.info(`已开始下载「${item.name}」`);
       return;
     }
     editor.path = target;
@@ -546,9 +563,10 @@ async function openFile(item: SshRemoteItem): Promise<void> {
     editor.original = result.data;
     editor.show = true;
   } catch (err) {
+    if (seq !== openSeq) return;
     message.error((err as Error).message);
   } finally {
-    editor.loading = false;
+    if (seq === openSeq) openingPath.value = null;
   }
 }
 
@@ -613,6 +631,9 @@ async function copyPath(): Promise<void> {
           <template #icon><IconX /></template>
         </NButton>
       </header>
+      <div class="fm-progress">
+        <TopProgress :active="(loading && items.length > 0) || Boolean(openingPath)" />
+      </div>
 
       <div class="fm">
         <header class="fm-head">
@@ -744,7 +765,6 @@ async function copyPath(): Promise<void> {
         </SelectionBar>
 
         <div class="fm-list-wrap" @dragover.prevent @drop.prevent="onDrop">
-          <TopProgress :active="loading && items.length > 0" />
           <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="8" />
           <p v-else-if="error" class="fm-hint error">{{ error }}</p>
           <CatEmpty
@@ -792,7 +812,11 @@ async function copyPath(): Promise<void> {
                 <tr
                   v-for="item in pagedItems"
                   :key="item.name"
-                  :class="{ selected: selected.has(item.name) }"
+                  :class="{
+                    selected: selected.has(item.name),
+                    'is-opening': isOpening(item),
+                  }"
+                  :aria-busy="isOpening(item) || undefined"
                   @click="onRowClick(item, $event)"
                 >
                   <td class="check-col">
@@ -804,7 +828,14 @@ async function copyPath(): Promise<void> {
                   </td>
                   <td class="name-col">
                     <div class="name-inner">
+                      <span
+                        v-if="isOpening(item)"
+                        class="row-spinner"
+                        role="status"
+                        aria-label="正在打开"
+                      />
                       <component
+                        v-else
                         :is="iconFor(item)"
                         class="row-icon"
                         :class="{ 'link-broken': item.linkBroken }"
@@ -880,7 +911,7 @@ async function copyPath(): Promise<void> {
             {{ path }}
           </button>
           <span>
-            {{ busy ? '上传中…' : `${totalCount} 项` }}
+            {{ busy ? '上传中…' : openingPath ? '正在打开…' : `${totalCount} 项` }}
             <template v-if="query.trim() && totalCount !== items.length">
               （共 {{ items.length }} 项）
             </template>
@@ -960,6 +991,12 @@ async function copyPath(): Promise<void> {
   border: 1px solid var(--h-border);
   border-radius: 0.75rem;
   box-shadow: var(--h-shadow-strong);
+}
+
+.fm-progress {
+  position: relative;
+  z-index: 60;
+  height: 0;
 }
 
 .fm-titlebar {
@@ -1235,6 +1272,14 @@ async function copyPath(): Promise<void> {
   background: var(--h-primary-soft);
 }
 
+.list tbody tr.is-opening {
+  cursor: progress;
+}
+
+.list tbody tr.is-opening .row-name {
+  color: var(--h-text-dim);
+}
+
 .check-col {
   width: 2rem;
   padding-right: 0.25rem;
@@ -1266,6 +1311,30 @@ async function copyPath(): Promise<void> {
 
 .row-icon.link-broken {
   color: var(--h-danger);
+}
+
+.row-spinner {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 0.9375rem;
+  height: 0.9375rem;
+  border: 2px solid color-mix(in oklab, var(--h-primary) 26%, transparent);
+  border-top-color: var(--h-primary);
+  border-radius: 50%;
+  animation: row-spin 0.7s linear infinite;
+}
+
+@keyframes row-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row-spinner {
+    animation: none;
+    opacity: 0.75;
+  }
 }
 
 .row-name {

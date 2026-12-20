@@ -12,6 +12,7 @@ import { Compartment, EditorState, Prec, type Extension } from '@codemirror/stat
 import { EditorView, keymap } from '@codemirror/view';
 import { search } from '@codemirror/search';
 import { tags as hlTags } from '@lezer/highlight';
+import IconLoaderCircle from '~icons/lucide/loader-circle';
 import IconMinus from '~icons/lucide/minus';
 import IconPlus from '~icons/lucide/plus';
 import IconRedo from '~icons/lucide/redo-2';
@@ -363,12 +364,15 @@ const chars = computed(() => props.content.length);
         </span>
         <button
           class="save-btn"
+          :class="{ saving }"
           title="保存 (Ctrl+S)"
           :disabled="!dirty || saving"
+          :aria-busy="saving"
           @click="emit('save')"
         >
-          <IconSave />
-          <span>保存</span>
+          <IconLoaderCircle v-if="saving" class="save-spin" />
+          <IconSave v-else />
+          <span>{{ saving ? '保存中…' : '保存' }}</span>
         </button>
         <button class="close-btn" title="关闭编辑器" @click="emit('close')">
           <IconX />
@@ -500,6 +504,10 @@ const chars = computed(() => props.content.length);
 
 .status.dirty {
   color: var(--h-warning);
+}
+
+.status.saving {
+  color: var(--h-primary);
 }
 
 .close-btn {
@@ -650,6 +658,27 @@ const chars = computed(() => props.content.length);
 .save-btn:disabled {
   cursor: not-allowed;
   opacity: 0.45;
+}
+
+.save-btn.saving:disabled {
+  cursor: progress;
+  opacity: 0.8;
+}
+
+.save-spin {
+  animation: save-spin 0.8s linear infinite;
+}
+
+@keyframes save-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .save-spin {
+    animation: none;
+  }
 }
 
 .editor-host {

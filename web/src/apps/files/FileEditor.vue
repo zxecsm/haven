@@ -13,6 +13,7 @@ import {
 } from '@codemirror/commands';
 import { tags as hlTags } from '@lezer/highlight';
 import IconHistory from '~icons/lucide/history';
+import IconLoaderCircle from '~icons/lucide/loader-circle';
 import IconMinus from '~icons/lucide/minus';
 import IconPlus from '~icons/lucide/plus';
 import IconRedo from '~icons/lucide/redo-2';
@@ -530,12 +531,15 @@ const saveStatus = computed(() => {
         <span class="status" :class="{ dirty, saving }">{{ saveStatus }}</span>
         <button
           class="save-btn"
+          :class="{ saving }"
           title="保存 (Ctrl+S)"
           :disabled="!dirty || saving"
+          :aria-busy="saving"
           @click="emit('save')"
         >
-          <IconSave />
-          <span>保存</span>
+          <IconLoaderCircle v-if="saving" class="save-spin" />
+          <IconSave v-else />
+          <span>{{ saving ? '保存中…' : '保存' }}</span>
         </button>
         <button class="tool-opt head-opt" title="历史记录" @click="openHistory">
           <IconHistory />
@@ -739,6 +743,29 @@ const saveStatus = computed(() => {
   color: var(--h-text-dim);
   cursor: not-allowed;
   background: var(--h-surface-2);
+}
+
+.save-btn.saving:disabled {
+  color: var(--h-on-primary);
+  cursor: progress;
+  background: var(--h-primary);
+  opacity: 0.8;
+}
+
+.save-spin {
+  animation: save-spin 0.8s linear infinite;
+}
+
+@keyframes save-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .save-spin {
+    animation: none;
+  }
 }
 
 .close-btn {

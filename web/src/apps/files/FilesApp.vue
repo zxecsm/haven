@@ -83,8 +83,9 @@ const { width: tabsWidth } = useElementSize(tabsRef);
 const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
 const treeOpen = ref(false);
 
-const opening = ref(false);
+const openingPath = ref<string | null>(null);
 const tabMenuOpen = ref(false);
+let openSeq = 0;
 
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null);
 
@@ -96,6 +97,11 @@ function activeTextFileTab(): FileTab | null {
 /** CodeMirror 内部统一使用 \n，内容基线也按同样格式比较，避免 CRLF 文件改回原样后仍判为未保存 */
 function normalizeEditorText(value: string): string {
   return value.replace(/\r\n?/g, '\n');
+}
+
+function cancelOpening(): void {
+  openSeq += 1;
+  openingPath.value = null;
 }
 
 /* ============================== 草稿保存 ============================== */
@@ -407,6 +413,7 @@ async function activate(id: string): Promise<void> {
 
 function openDir(path: string, options: { newTab?: boolean } = {}): void {
   leaveGuard(() => {
+    cancelOpening();
     const tab = activeTab.value;
     if (options.newTab || !tab) {
       const id = nextTabId();
@@ -444,6 +451,7 @@ const canGoForward = computed(() => {
 function moveHistory(delta: number): void {
   const tab = activeTab.value;
   if (tab?.kind !== 'dir') return;
+  cancelOpening();
   const next = tab.historyIndex + delta;
   const path = tab.history[next];
   if (!path) return;
@@ -503,7 +511,14 @@ async function openFile(entry: FileEntry): Promise<void> {
 }
 
 async function doOpenFile(entry: FileEntry): Promise<void> {
-  if (!(await flushDraft())) return;
+  if (openingPath.value === entry.path) return;
+  const seq = ++openSeq;
+  openingPath.value = entry.isText ? entry.path : null;
+  if (!(await flushDraft())) {
+    if (seq === openSeq) openingPath.value = null;
+    return;
+  }
+  if (seq !== openSeq) return;
 
   const current = activeTab.value;
   const id = current?.id ?? nextTabId();
@@ -540,9 +555,9 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
     return;
   }
 
-  opening.value = true;
   try {
     const text = await filesApi.readText(entry.path);
+    if (seq !== openSeq) return;
     const initialContent = normalizeEditorText(text.content);
     replaceTab(id, {
       ...base,
@@ -558,23 +573,33 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
     const opened = activeTab.value;
     if (opened?.kind === 'file' && opened.isText) void checkFileDraft(opened);
   } catch (error) {
+    if (seq !== openSeq) return;
     message.error((error as Error).message);
   } finally {
-    opening.value = false;
+    if (seq === openSeq) openingPath.value = null;
   }
 }
 
 async function openTreeFile(path: string): Promise<void> {
+  if (openingPath.value === path) return;
+  const seq = ++openSeq;
+  openingPath.value = path;
   try {
     const entry = await filesApi.stat(path);
+    if (seq !== openSeq) return;
+    openingPath.value = null;
     await openFile(entry);
   } catch (error) {
+    if (seq !== openSeq) return;
     message.error((error as Error).message);
+  } finally {
+    if (seq === openSeq) openingPath.value = null;
   }
 }
 
 function openTrash(): void {
   leaveGuard(() => {
+    cancelOpening();
     const tab = activeTab.value;
     if (!tab) {
       const id = nextTabId();
@@ -929,7 +954,10 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="tab-body">
-        <div v-if="opening" class="opening">正在打开…</div>
+        <div v-if="openingPath" class="opening" role="status" aria-live="polite">
+          <span class="opening-spin" aria-hidden="true" />
+          正在打开…
+        </div>
 
         <FileBrowser
           v-if="activeTab?.kind === 'dir'"
@@ -937,6 +965,7 @@ onBeforeUnmount(() => {
           :tab-id="activeTab.id"
           :path="activeTab.path"
           :clipboard="clipboard"
+          :opening-path="openingPath ?? ''"
           :can-go-back="canGoBack"
           :can-go-forward="canGoForward"
           :scroll-restore-token="scrollRestoreToken"
@@ -1222,13 +1251,39 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0.5rem;
   right: 0.75rem;
-  z-index: 5;
+  z-index: 65;
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
   padding: 0.25rem 0.625rem;
   font-size: 0.6875rem;
   color: var(--h-text);
   background: var(--h-surface);
   border: 1px solid var(--h-border);
   border-radius: 0.375rem;
+}
+
+.opening-spin {
+  box-sizing: border-box;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 1.5px solid color-mix(in oklab, var(--h-primary) 26%, transparent);
+  border-top-color: var(--h-primary);
+  border-radius: 50%;
+  animation: opening-spin 0.7s linear infinite;
+}
+
+@keyframes opening-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .opening-spin {
+    animation: none;
+    opacity: 0.75;
+  }
 }
 
 .placeholder {

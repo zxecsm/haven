@@ -749,69 +749,81 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
   touch-action: none;
 }
 
-/* 边：10px 宽的透明热区 */
+/*
+ * 热区全部放在窗口外侧：右侧/底部的原生滚动条贴着内容内缘，
+ * 热区一旦向内侧重叠就会抢走滚动条的鼠标操作。上/左没有原生滚动条，
+ * 角部仍保留上侧/左侧的内伸部分，方便从窗口内抓住角落。
+ */
 .handle-n,
 .handle-s {
-  right: 0.75rem;
-  left: 0.75rem;
-  height: 0.625rem;
+  right: 0;
+  left: 0;
+  height: 0.5rem;
   cursor: ns-resize;
 }
 
 .handle-n {
-  top: -0.3125rem;
+  top: -0.5rem;
 }
 
 .handle-s {
-  bottom: -0.3125rem;
+  bottom: -0.5rem;
 }
 
 .handle-e,
 .handle-w {
-  top: 0.75rem;
-  bottom: 0.75rem;
-  width: 0.625rem;
+  top: 0;
+  bottom: 0;
+  width: 0.5rem;
   cursor: ew-resize;
 }
 
 .handle-e {
-  right: -0.3125rem;
+  right: -0.5rem;
 }
 
 .handle-w {
-  left: -0.3125rem;
+  left: -0.5rem;
 }
 
-/* 角：20px 热区，向外伸出，对角缩放更好抓 */
+/* 角热区层级高于边热区，贴角时优先生效 */
 .handle-ne,
 .handle-nw,
 .handle-se,
 .handle-sw {
-  width: 1.25rem;
-  height: 1.25rem;
+  z-index: 5;
 }
 
 .handle-ne {
   top: -0.5rem;
-  right: -0.5rem;
+  right: -1rem;
+  width: 1rem;
+  height: 1.25rem;
   cursor: nesw-resize;
 }
 
 .handle-nw {
   top: -0.5rem;
   left: -0.5rem;
+  width: 1.25rem;
+  height: 1.25rem;
   cursor: nwse-resize;
 }
 
+/* 右下角完全在外，避开竖向/横向滚动条及其交汇角 */
 .handle-se {
-  right: -0.5rem;
-  bottom: -0.5rem;
+  right: -1rem;
+  bottom: -1rem;
+  width: 1rem;
+  height: 1rem;
   cursor: nwse-resize;
 }
 
 .handle-sw {
-  bottom: -0.5rem;
+  bottom: -1rem;
   left: -0.5rem;
+  width: 1.25rem;
+  height: 1rem;
   cursor: nesw-resize;
 }
 
