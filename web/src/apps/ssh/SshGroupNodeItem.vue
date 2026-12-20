@@ -10,7 +10,7 @@ import { computed, nextTick, ref } from 'vue';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import HighlightText from '@/components/HighlightText.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
-import type { SshCredentialField, SshHost } from '@/types/api';
+import type { SshHost } from '@/types/api';
 import type { SshGroupNode } from './tree';
 
 defineOptions({ name: 'SshGroupNodeItem' });
@@ -36,7 +36,6 @@ const emit = defineEmits<{
   'delete-group': [id: string];
   'edit-host': [host: SshHost];
   'delete-host': [host: SshHost];
-  'copy-host-secret': [host: SshHost, field: SshCredentialField];
   select: [kind: 'group' | 'host', id: string, event: MouseEvent];
 }>();
 
@@ -55,21 +54,11 @@ const groupMenuOptions: DropdownOption[] = [
   dangerOption('删除分组', 'delete'),
 ];
 
-function hostMenuOptions(host: SshHost): DropdownOption[] {
-  const options: DropdownOption[] = [{ label: '编辑', key: 'edit' }];
-  if (host.hasSecret) {
-    if (host.authType === 'password') {
-      options.push({ label: '复制登录密码', key: 'copy:password' });
-    } else {
-      options.push(
-        { label: '复制私钥', key: 'copy:privateKey' },
-        { label: '复制私钥口令', key: 'copy:passphrase' },
-      );
-    }
-  }
-  options.push(dividerOption('divider-delete'), dangerOption('删除主机', 'delete'));
-  return options;
-}
+const hostMenuOptions: DropdownOption[] = [
+  { label: '编辑', key: 'edit' },
+  dividerOption('divider-delete'),
+  dangerOption('删除主机', 'delete'),
+];
 
 const groupClasses = computed(() => ({
   selected: props.selectedIds.has(props.node.id),
@@ -124,9 +113,6 @@ function onHostCheck(event: MouseEvent, host: SshHost): void {
 function handleHostMenu(key: string, host: SshHost): void {
   if (key === 'edit') emit('edit-host', host);
   else if (key === 'delete') emit('delete-host', host);
-  else if (key.startsWith('copy:')) {
-    emit('copy-host-secret', host, key.slice(5) as SshCredentialField);
-  }
 }
 
 function startRename(event?: MouseEvent): void {
@@ -239,7 +225,7 @@ function commitRename(): void {
             trigger="click"
             size="small"
             placement="bottom-end"
-            :options="hostMenuOptions(host)"
+            :options="hostMenuOptions"
             @select="(key) => handleHostMenu(String(key), host)"
           >
             <button class="action" title="更多"><IconMoreHorizontal /></button>
@@ -267,7 +253,6 @@ function commitRename(): void {
         @delete-group="emit('delete-group', $event)"
         @edit-host="emit('edit-host', $event)"
         @delete-host="emit('delete-host', $event)"
-        @copy-host-secret="(host, field) => emit('copy-host-secret', host, field)"
         @select="(kind, id, event) => emit('select', kind, id, event)"
       />
     </div>

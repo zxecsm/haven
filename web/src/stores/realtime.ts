@@ -42,7 +42,8 @@ export const useRealtimeStore = defineStore('realtime', () => {
   let byeRequested = false;
   /** 连接代次：旧连接的回调一律忽略，避免重连后状态被旧连接覆盖 */
   let generation = 0;
-  let deviceInfo: { deviceId: string; deviceName: string; volume: number } | null = null;
+  let deviceInfo: { deviceId: string; deviceName: string; volume: number; rate: number } | null =
+    null;
 
   let pingTimer: ReturnType<typeof setInterval> | null = null;
   let pongTimer: ReturnType<typeof setTimeout> | null = null;
@@ -52,7 +53,12 @@ export const useRealtimeStore = defineStore('realtime', () => {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   }
 
-  function registerDevice(device: { deviceId: string; deviceName: string; volume: number }): void {
+  function registerDevice(device: {
+    deviceId: string;
+    deviceName: string;
+    volume: number;
+    rate: number;
+  }): void {
     deviceInfo = device;
     send({ t: 'device', ...device });
   }

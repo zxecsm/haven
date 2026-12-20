@@ -16,11 +16,13 @@ import {
   type SshQuickGroupRow,
 } from '../../db/repos/ssh-extra.repo.js';
 import { transaction } from '../../db/client.js';
+import { userRepo } from '../../db/repos/user.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { mapNetworkError, safeLookup } from '../../utils/net/ssrf.js';
 import { decryptSecret, encryptSecret } from '../../utils/security/secret.js';
 import { nowMs } from '../../utils/time.js';
+import { isSuperadmin } from '../user/roles.js';
 import { SSH_LIMITS, assertBatchSize } from './limits.js';
 
 /**
@@ -181,17 +183,41 @@ function validateHost(input: {
   return { title, host, port, username, authType: input.authType };
 }
 
-function buildSecret(input: SshHostInput): string {
-  if (input.authType === 'password') {
-    if (!input.password) throw AppError.badRequest('请输入密码');
-    return encryptSecret({ password: input.password } satisfies SshSecret);
-  }
+type SshSecretInput = Pick<SshHostInput, 'authType' | 'password' | 'privateKey' | 'passphrase'>;
 
-  if (!input.privateKey) throw AppError.badRequest('请粘贴私钥');
-  return encryptSecret({
+/** 只保留非空凭据；authType 表示当前登录方式，另一种凭据也会一并保存 */
+function normalizeSecret(secret: SshSecret): SshSecret {
+  const normalized: SshSecret = {};
+  if (secret.password) normalized.password = secret.password;
+  if (secret.privateKey) normalized.privateKey = secret.privateKey;
+  if (secret.passphrase) normalized.passphrase = secret.passphrase;
+  return normalized;
+}
+
+function assertActiveCredential(authType: SshAuthType, secret: SshSecret): void {
+  if (authType === 'password') {
+    if (!secret.password) throw AppError.badRequest('请输入密码');
+    return;
+  }
+  if (!secret.privateKey) throw AppError.badRequest('请粘贴私钥');
+}
+
+function buildSecret(input: SshSecretInput): string {
+  const secret = normalizeSecret({
+    password: input.password,
     privateKey: input.privateKey,
-    passphrase: input.passphrase ?? '',
-  } satisfies SshSecret);
+    passphrase: input.passphrase,
+  });
+  assertActiveCredential(input.authType, secret);
+  return encryptSecret(secret);
+}
+
+function decryptStoredSecret(secret: string): SshSecret {
+  try {
+    return decryptSecret<SshSecret>(secret);
+  } catch {
+    throw AppError.badRequest('SSH 凭据解密失败，请重新保存');
+  }
 }
 
 /**
@@ -226,32 +252,42 @@ function connectionConfig(
     host: string;
     port: number;
     username: string;
+    auth_type: SshAuthType;
     secret: string;
   },
 ): ConnectConfig {
-  const secret = decryptSecret<SshSecret>(host.secret);
-
-  return {
+  const secret = decryptStoredSecret(host.secret);
+  const base: ConnectConfig = {
     host: host.host,
     port: host.port,
     username: host.username,
     hostHash: 'sha256',
     hostVerifier: hostVerifierFor(userId, host.host, host.port),
-    ...(secret.password ? { password: secret.password } : {}),
-    ...(secret.privateKey
-      ? {
-          privateKey: secret.privateKey,
-          ...(secret.passphrase ? { passphrase: secret.passphrase } : {}),
-        }
-      : {}),
     readyTimeout: 9000,
     keepaliveInterval: 15_000,
     keepaliveCountMax: 3,
   };
+
+  // 密码和私钥可能同时保存，但每次连接只使用当前选中的认证方式
+  if (host.auth_type === 'password') {
+    if (!secret.password) throw AppError.badRequest('当前为密码登录，但该主机还没有保存密码');
+    return { ...base, password: secret.password };
+  }
+  if (!secret.privateKey) throw AppError.badRequest('当前为密钥登录，但该主机还没有保存私钥');
+  return {
+    ...base,
+    privateKey: secret.privateKey,
+    ...(secret.passphrase ? { passphrase: secret.passphrase } : {}),
+  };
 }
 
-/** 解析并校验目标主机地址，阻止连接内网/回环等敏感地址（测试环境放行回环） */
-function resolveHostAddress(host: string): Promise<string> {
+/** 是否允许连接内网地址：仅超级管理员豁免 SSRF 限制 */
+function allowPrivateFor(userId: string): boolean {
+  return isSuperadmin(userRepo.findById(userId));
+}
+
+/** 解析并校验目标主机地址，阻止普通用户连接内网/回环等敏感地址（测试环境放行回环） */
+function resolveHostAddress(host: string, allowPrivate = false): Promise<string> {
   return new Promise((resolve, reject) => {
     safeLookup(host, {}, (error, address) => {
       if (error) {
@@ -263,7 +299,7 @@ function resolveHostAddress(host: string): Promise<string> {
         return;
       }
       resolve(address);
-    });
+    }, allowPrivate);
   });
 }
 
@@ -423,16 +459,11 @@ export const sshService = {
     };
   },
 
-  /** 主机详情：仅用于编辑表单回填和复制凭据，返回解密后的凭据 */
+  /** 主机详情：编辑表单回填用，返回解密后的全部凭据 */
   getHost(userId: string, id: string) {
     const row = sshHostRepo.findOwned(userId, id);
     if (!row) throw AppError.notFound('SSH 配置不存在');
-    let secret: SshSecret = {};
-    try {
-      secret = decryptSecret<SshSecret>(row.secret);
-    } catch {
-      throw AppError.badRequest('SSH 凭据解密失败，请重新保存');
-    }
+    const secret = decryptStoredSecret(row.secret);
     return {
       ...toPublicHost(row),
       password: secret.password ?? '',
@@ -445,24 +476,15 @@ export const sshService = {
   connectionForUser(userId: string, hostId: string): ConnectConfig {
     const row = sshHostRepo.findOwned(userId, hostId);
     if (!row) throw AppError.notFound('SSH 配置不存在');
-    try {
-      return connectionConfig(userId, row);
-    } catch {
-      throw AppError.badRequest('SSH 凭据解密失败，请重新保存');
-    }
+    return connectionConfig(userId, row);
   },
 
   /** 终端 / SFTP / 测试连接用：先做 SSRF 校验解析出真实 IP，再返回连接配置 */
   async resolveConnectConfig(userId: string, hostId: string): Promise<ConnectConfig> {
     const row = sshHostRepo.findOwned(userId, hostId);
     if (!row) throw AppError.notFound('SSH 配置不存在');
-    let config: ConnectConfig;
-    try {
-      config = connectionConfig(userId, row);
-    } catch {
-      throw AppError.badRequest('SSH 凭据解密失败，请重新保存');
-    }
-    const address = await resolveHostAddress(row.host);
+    const config = connectionConfig(userId, row);
+    const address = await resolveHostAddress(row.host, allowPrivateFor(userId));
     return { ...config, host: address };
   },
 
@@ -472,29 +494,26 @@ export const sshService = {
 
   async testInput(userId: string, input: SshHostInput) {
     const base = validateHost(input);
-    const secret =
-      input.authType === 'password'
-        ? { password: input.password ?? '' }
-        : { privateKey: input.privateKey ?? '', passphrase: input.passphrase ?? '' };
+    const secret = normalizeSecret({
+      password: input.password,
+      privateKey: input.privateKey,
+      passphrase: input.passphrase,
+    });
+    assertActiveCredential(base.authType, secret);
 
-    if (input.authType === 'password' && !secret.password) {
-      throw AppError.badRequest('请输入密码');
-    }
-    if (input.authType === 'key' && !secret.privateKey) {
-      throw AppError.badRequest('请粘贴私钥');
-    }
-
-    const address = await resolveHostAddress(base.host);
+    const address = await resolveHostAddress(base.host, allowPrivateFor(userId));
     return testSshConnection({
       host: address,
       port: base.port,
       username: base.username,
       hostHash: 'sha256',
       hostVerifier: hostVerifierFor(userId, base.host, base.port),
-      ...(secret.password ? { password: secret.password } : {}),
-      ...(secret.privateKey
-        ? { privateKey: secret.privateKey, passphrase: secret.passphrase }
-        : {}),
+      ...(base.authType === 'password'
+        ? { password: secret.password }
+        : {
+            privateKey: secret.privateKey,
+            ...(secret.passphrase ? { passphrase: secret.passphrase } : {}),
+          }),
       readyTimeout: 9000,
     });
   },
@@ -542,17 +561,15 @@ export const sshService = {
     if (
       input.password !== undefined ||
       input.privateKey !== undefined ||
+      input.passphrase !== undefined ||
       input.authType !== undefined
     ) {
+      const current = decryptStoredSecret(existing.secret);
       secret = buildSecret({
-        title: nextHost.title,
-        host: nextHost.host,
-        port: nextHost.port,
-        username: nextHost.username,
         authType: nextAuth,
-        password: input.password,
-        privateKey: input.privateKey,
-        passphrase: input.passphrase,
+        password: input.password !== undefined ? input.password : current.password,
+        privateKey: input.privateKey !== undefined ? input.privateKey : current.privateKey,
+        passphrase: input.passphrase !== undefined ? input.passphrase : current.passphrase,
       });
     }
 

@@ -16,6 +16,7 @@ interface ClientDevice {
   id: string;
   name: string;
   volume: number;
+  rate: number;
 }
 
 interface Client {
@@ -33,6 +34,7 @@ export interface OnlineDevice {
   id: string;
   name: string;
   volume: number;
+  rate: number;
 }
 
 const HISTORY_SIZE = 500;
@@ -259,6 +261,10 @@ function handleMessage(client: Client, raw: WebSocket.RawData): void {
           typeof message.volume === 'number' && Number.isFinite(message.volume)
             ? Math.max(0, Math.min(1, message.volume))
             : (client.device?.volume ?? 0.8),
+        rate:
+          typeof message.rate === 'number' && Number.isFinite(message.rate)
+            ? Math.max(0.25, Math.min(4, message.rate))
+            : (client.device?.rate ?? 1),
       };
       broadcastDevices(client.user.id);
       break;

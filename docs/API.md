@@ -556,7 +556,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 - `PUT /playback`：`{ trackId?, queue?, position?, playing?, repeat?, shuffle?, deviceId, deviceName?, claim? }`
 - 播放队列上限与「单歌单歌曲」一致（默认 2000 首），从歌单播放时同步整个歌单；`GET /playback` 与实时推送返回完整队列
 - `POST /remote`：`{ targetDeviceId, fromDeviceId, fromDeviceName?, command }`
-- `command` 支持：`play`、`pause`、`toggle`、`next`、`previous`、`sync`、`playTrack`（`trackId`、`queue?`）、`seek`（`position`）、`volume`（`volume`）、`repeat`、`shuffle`
+- `command` 支持：`play`、`pause`、`toggle`、`next`、`previous`、`sync`、`playTrack`（`trackId`、`queue?`）、`seek`（`position`）、`volume`（`volume`）、`rate`（`rate`，0.25-4）、`repeat`、`shuffle`、`playMode`（`repeat` + `shuffle`）
 
 ### 10.3 歌单
 
@@ -923,6 +923,8 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
   "groupId": null
 }
 ```
+
+`password` 与 `privateKey` / `passphrase` 可以同时保存，`authType` 表示当前连接使用的认证方式（`password` 只使用密码，`key` 只使用私钥）；切换到已保存凭据的方式无需重新填写凭据。
 
 ### 18.2 快捷命令
 

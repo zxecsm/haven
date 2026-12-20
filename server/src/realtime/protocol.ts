@@ -2,7 +2,7 @@
 export type ClientMessage =
   | { t: 'sub'; topics: string[]; seq?: number }
   | { t: 'unsub'; topics: string[] }
-  | { t: 'device'; deviceId: string; deviceName?: string; volume?: number }
+  | { t: 'device'; deviceId: string; deviceName?: string; volume?: number; rate?: number }
   | { t: 'ping'; id?: string | number };
 
 export interface EventMessage {

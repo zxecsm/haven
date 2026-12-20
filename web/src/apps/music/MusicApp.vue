@@ -98,6 +98,10 @@ const REMOTE_DRIFT_DEADBAND_SECONDS = 0.4;
 const REMOTE_DRIFT_SMOOTH_FACTOR = 0.2;
 /** 控制端发出 seek 后，目标端确认前忽略旧进度的保护时长 */
 const REMOTE_SEEK_LOCK_MS = 2500;
+/** 控制端调整远程音量/倍速/模式后，等待目标端回传确认的保护时长 */
+const REMOTE_VALUE_LOCK_MS = 3000;
+const REMOTE_VOLUME_DEBOUNCE_MS = 160;
+const REMOTE_RATE_DEBOUNCE_MS = 120;
 
 /** 远端进度锚点使用单调时钟，避免系统时间调整导致进度跳变 */
 function remoteClockNow(): number {
@@ -242,9 +246,18 @@ let remoteTickTimer: ReturnType<typeof setInterval> | null = null;
 let deviceUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteSeekTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null;
+let remoteRateTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteApplySeq = 0;
 /** 控制端乐观 seek：目标端确认前保持用户拖到的位置，避免被旧心跳拉回 */
 let remoteSeekPending: { position: number; until: number } | null = null;
+/** 控制端乐观调整远程音量/倍速/模式：目标端确认前忽略尚未更新的设备广播或旧播放状态 */
+let remoteVolumePending: { value: number; until: number } | null = null;
+let remoteRatePending: { value: number; until: number } | null = null;
+let remotePlayModePending: {
+  repeat: 'off' | 'all' | 'one';
+  shuffle: boolean;
+  until: number;
+} | null = null;
 let remoteDragging = false;
 /** 丢弃晚到的旧播放状态（HTTP 响应可能晚于 WS 推送） */
 let lastAppliedPlaybackAt = 0;
@@ -298,6 +311,7 @@ const devices = ref<MusicDevice[]>([]);
 const remoteTargetId = ref('');
 const remoteTargetName = ref('');
 const remoteTargetVolume = ref(0.8);
+const remoteTargetRate = ref(1);
 
 const isActiveDevice = computed(
   () => !activeDeviceId.value || activeDeviceId.value === deviceId.value,
@@ -310,6 +324,9 @@ const hasLocalPlayback = computed(
 );
 const remoteVolume = computed(() =>
   isRemoteControlling.value ? remoteTargetVolume.value : volume.value,
+);
+const remoteRate = computed(() =>
+  isRemoteControlling.value ? remoteTargetRate.value : playbackRate.value,
 );
 const displayPlaying = computed(() =>
   isRemoteControlling.value ? remotePlaying.value : playing.value,
@@ -396,9 +413,7 @@ const mvColumns = computed(() => {
   if (mvHostWidth.value <= 0) return 2;
   return Math.max(
     1,
-    Math.floor(
-      (mvAvailableWidth.value + mvGap.value) / (mvCardMin.value + mvGap.value),
-    ),
+    Math.floor((mvAvailableWidth.value + mvGap.value) / (mvCardMin.value + mvGap.value)),
   );
 });
 const mvCardWidth = computed(() => {
@@ -411,9 +426,7 @@ const mvCardWidth = computed(() => {
  * + 行底间距 mvGap。实际行高交给 item-resizable 测量兜底，这里尽量贴近以减少首屏修正。
  */
 const mvRowSize = computed(() =>
-  Math.round(
-    (mvCardWidth.value * 9) / 16 + 2.9375 * BASE_FONT_SIZE * settings.scale + mvGap.value,
-  ),
+  Math.round((mvCardWidth.value * 9) / 16 + 2.9375 * BASE_FONT_SIZE * settings.scale + mvGap.value),
 );
 interface MvRow {
   key: string;
@@ -1495,6 +1508,7 @@ function registerOwnDevice(): void {
     deviceId: deviceId.value,
     deviceName: deviceDisplayName.value,
     volume: volume.value,
+    rate: playbackRate.value,
   });
 }
 
@@ -1504,6 +1518,28 @@ function scheduleDeviceUpdate(): void {
     deviceUpdateTimer = null;
     registerOwnDevice();
   }, 300);
+}
+
+const REMOTE_DEVICE_EPSILON = 0.005;
+
+function applyRemoteTargetVolume(next: number): void {
+  const volumeValue = Math.max(0, Math.min(1, Number.isFinite(next) ? next : 0.8));
+  if (remoteVolumePending) {
+    const confirmed = Math.abs(volumeValue - remoteVolumePending.value) <= REMOTE_DEVICE_EPSILON;
+    if (!confirmed && remoteClockNow() < remoteVolumePending.until) return;
+    remoteVolumePending = null;
+  }
+  remoteTargetVolume.value = volumeValue;
+}
+
+function applyRemoteTargetRate(next: number): void {
+  const rateValue = normalizeRate(Number.isFinite(next) ? next : 1);
+  if (remoteRatePending) {
+    const confirmed = Math.abs(rateValue - remoteRatePending.value) <= REMOTE_DEVICE_EPSILON;
+    if (!confirmed && remoteClockNow() < remoteRatePending.until) return;
+    remoteRatePending = null;
+  }
+  remoteTargetRate.value = rateValue;
 }
 
 function applyDevices(list: MusicDevice[]): void {
@@ -1517,7 +1553,8 @@ function applyDevices(list: MusicDevice[]): void {
     return;
   }
   remoteTargetName.value = target.name;
-  remoteTargetVolume.value = target.volume;
+  applyRemoteTargetVolume(target.volume);
+  applyRemoteTargetRate(target.rate ?? 1);
 }
 
 async function loadDevices(): Promise<void> {
@@ -1534,12 +1571,28 @@ function pauseLocalForRemote(): void {
   audio.value.pause();
 }
 
+function resetRemoteSyncState(): void {
+  remoteVolumePending = null;
+  remoteRatePending = null;
+  remotePlayModePending = null;
+  if (remoteVolumeTimer) {
+    clearTimeout(remoteVolumeTimer);
+    remoteVolumeTimer = null;
+  }
+  if (remoteRateTimer) {
+    clearTimeout(remoteRateTimer);
+    remoteRateTimer = null;
+  }
+}
+
 function selectRemoteTarget(device: MusicDevice): void {
   if (device.id === deviceId.value) return;
   if (isRemoteControlling.value && remoteTargetId.value !== device.id) exitRemoteControl();
+  resetRemoteSyncState();
   remoteTargetId.value = device.id;
   remoteTargetName.value = device.name;
-  remoteTargetVolume.value = device.volume;
+  remoteTargetVolume.value = Math.max(0, Math.min(1, device.volume));
+  remoteTargetRate.value = normalizeRate(device.rate ?? 1);
   pauseLocalForRemote();
   void sendRemote({ type: 'sync' });
   message.success(`已连接「${device.name}」`);
@@ -1547,6 +1600,7 @@ function selectRemoteTarget(device: MusicDevice): void {
 
 function exitRemoteControl(stopTarget = true): void {
   const target = remoteTargetId.value;
+  resetRemoteSyncState();
   remoteTargetId.value = '';
   remoteTargetName.value = '';
   remotePlaying.value = false;
@@ -1585,28 +1639,53 @@ async function sendRemote(command: MusicRemoteCommand): Promise<boolean> {
   }
 }
 
+function normalizeRate(value: number): number {
+  return Math.round(Math.min(4, Math.max(0.25, value)) * 100) / 100;
+}
+
 function onVolumeChange(value: number): void {
   if (isRemoteControlling.value) {
-    remoteTargetVolume.value = value;
+    const next = Math.max(0, Math.min(1, value));
+    remoteTargetVolume.value = next;
+    remoteVolumePending = { value: next, until: remoteClockNow() + REMOTE_VALUE_LOCK_MS };
     if (remoteVolumeTimer) clearTimeout(remoteVolumeTimer);
     remoteVolumeTimer = setTimeout(() => {
       remoteVolumeTimer = null;
-      void sendRemote({ type: 'volume', volume: value });
-    }, 160);
+      if (remoteVolumePending) remoteVolumePending.until = remoteClockNow() + REMOTE_VALUE_LOCK_MS;
+      void sendRemote({ type: 'volume', volume: next }).then((ok) => {
+        if (!ok && remoteVolumePending?.value === next) remoteVolumePending = null;
+      });
+    }, REMOTE_VOLUME_DEBOUNCE_MS);
     return;
   }
   volume.value = value;
 }
 
-/** 倍速只在当前客户端生效，不属于远程控制命令 */
+/** 非远程控制时倍速仅本机生效；远程控制时同步到目标客户端 */
 function onRateChange(value: number): void {
-  playbackRate.value = Math.round(Math.min(4, Math.max(0.25, value)) * 100) / 100;
+  const next = normalizeRate(value);
+  if (isRemoteControlling.value) {
+    remoteTargetRate.value = next;
+    remoteRatePending = { value: next, until: remoteClockNow() + REMOTE_VALUE_LOCK_MS };
+    if (remoteRateTimer) clearTimeout(remoteRateTimer);
+    remoteRateTimer = setTimeout(() => {
+      remoteRateTimer = null;
+      if (remoteRatePending) remoteRatePending.until = remoteClockNow() + REMOTE_VALUE_LOCK_MS;
+      void sendRemote({ type: 'rate', rate: next }).then((ok) => {
+        if (!ok && remoteRatePending?.value === next) remoteRatePending = null;
+      });
+    }, REMOTE_RATE_DEBOUNCE_MS);
+    return;
+  }
+  playbackRate.value = next;
 }
 
 watch(
   playbackRate,
   (value) => {
-    if (audio.value) audio.value.playbackRate = value;
+    if (!audio.value) return;
+    audio.value.playbackRate = value;
+    scheduleDeviceUpdate();
   },
   { immediate: true },
 );
@@ -1772,11 +1851,19 @@ async function applyRemoteCommand(command: MusicRemoteCommand, fromName: string)
     case 'volume':
       volume.value = Math.max(0, Math.min(1, command.volume));
       break;
+    case 'rate':
+      playbackRate.value = normalizeRate(command.rate);
+      break;
     case 'repeat':
       repeat.value = command.repeat;
       schedulePushState(80);
       break;
     case 'shuffle':
+      shuffle.value = command.shuffle;
+      schedulePushState(80);
+      break;
+    case 'playMode':
+      repeat.value = command.repeat;
       shuffle.value = command.shuffle;
       schedulePushState(80);
       break;
@@ -1826,7 +1913,7 @@ onBeforeUnmount(() => {
   if (pushTimer) clearTimeout(pushTimer);
   if (deviceUpdateTimer) clearTimeout(deviceUpdateTimer);
   if (remoteSeekTimer) clearTimeout(remoteSeekTimer);
-  if (remoteVolumeTimer) clearTimeout(remoteVolumeTimer);
+  resetRemoteSyncState();
   if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
   if (deferredRealtimeTimer) clearTimeout(deferredRealtimeTimer);
   musicCommandOff?.();
@@ -2047,8 +2134,19 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
   activeDeviceId.value = state.deviceId;
   activeDeviceName.value = state.deviceName;
   remotePlaying.value = state.playing;
-  repeat.value = state.repeat;
-  shuffle.value = state.shuffle;
+  // 播放模式只在远程控制时同步；独立播放时各设备保留自己的模式。
+  // 控制端刚切换模式后，目标端确认前先忽略旧心跳里的模式，避免来回跳。
+  if (isRemoteControlling.value) {
+    const pending = remotePlayModePending;
+    const confirmed = Boolean(
+      pending && pending.repeat === state.repeat && pending.shuffle === state.shuffle,
+    );
+    if (!pending || confirmed || remoteClockNow() >= pending.until) {
+      remotePlayModePending = null;
+      repeat.value = state.repeat;
+      shuffle.value = state.shuffle;
+    }
+  }
   syncQueue(state.queue);
 
   const sameTrack = Boolean(state.track && current.value?.id === state.track.id);
@@ -2073,7 +2171,12 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     setLyrics(current.value);
   }
   duration.value = state.track.duration;
-  if (sameTrack && audio.value && Number.isFinite(audio.value.duration) && audio.value.duration > 0) {
+  if (
+    sameTrack &&
+    audio.value &&
+    Number.isFinite(audio.value.duration) &&
+    audio.value.duration > 0
+  ) {
     duration.value = audio.value.duration;
   }
 
@@ -2592,12 +2695,22 @@ function cyclePlayMode(): void {
   const nextRepeat = next === 'one' ? 'one' : 'all';
   shuffle.value = nextShuffle;
   repeat.value = nextRepeat;
-  if (isRemoteControlling.value) {
-    void sendRemote({ type: 'shuffle', shuffle: nextShuffle });
-    void sendRemote({ type: 'repeat', repeat: nextRepeat });
-    return;
-  }
-  schedulePushState(80);
+  // 非远程控制时切换模式只影响本机，不抢占共享播放会话
+  if (!isRemoteControlling.value) return;
+  remotePlayModePending = {
+    repeat: nextRepeat,
+    shuffle: nextShuffle,
+    until: remoteClockNow() + REMOTE_VALUE_LOCK_MS,
+  };
+  void sendRemote({ type: 'playMode', repeat: nextRepeat, shuffle: nextShuffle }).then((ok) => {
+    if (
+      !ok &&
+      remotePlayModePending?.repeat === nextRepeat &&
+      remotePlayModePending.shuffle === nextShuffle
+    ) {
+      remotePlayModePending = null;
+    }
+  });
 }
 
 function playQueueTrack(track: MusicTrack): void {
@@ -4612,7 +4725,7 @@ function onFileChange(event: Event): void {
         :current-time="currentTime"
         :duration="duration"
         :volume="remoteVolume"
-        :rate="playbackRate"
+        :rate="remoteRate"
         :mode="playMode"
         :lyrics="lyricsLines"
         :queue="queue"

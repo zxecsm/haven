@@ -240,8 +240,14 @@ const remoteCommand = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('seek'), position: z.number().min(0).max(86_400) }),
   z.object({ type: z.literal('volume'), volume: z.number().min(0).max(1) }),
+  z.object({ type: z.literal('rate'), rate: z.number().min(0.25).max(4) }),
   z.object({ type: z.literal('repeat'), repeat: z.enum(['off', 'all', 'one']) }),
   z.object({ type: z.literal('shuffle'), shuffle: z.boolean() }),
+  z.object({
+    type: z.literal('playMode'),
+    repeat: z.enum(['off', 'all', 'one']),
+    shuffle: z.boolean(),
+  }),
 ]);
 
 musicRoutes.post('/remote', (req, res) => {

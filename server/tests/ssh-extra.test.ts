@@ -234,6 +234,73 @@ describe('SSH 快捷命令与历史', () => {
     await agent.delete(`/api/ssh/hosts/${id}`).expect(204);
   });
 
+  it('同一主机可同时保存密码和私钥，并按当前认证方式连接', async () => {
+    const created = await agent.post('/api/ssh/hosts').send({
+      title: '双凭据主机',
+      host: '127.0.0.1',
+      port: 22,
+      username: 'root',
+      authType: 'password',
+      password: 'both-password',
+      privateKey: 'both-private-key',
+      passphrase: 'both-passphrase',
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    const detail = await agent.get(`/api/ssh/hosts/${id}`).expect(200);
+    expect(detail.body.authType).toBe('password');
+    expect(detail.body.password).toBe('both-password');
+    expect(detail.body.privateKey).toBe('both-private-key');
+    expect(detail.body.passphrase).toBe('both-passphrase');
+
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const userId = userRepo.findByUsername('admin')?.id ?? '';
+    const { sshService } = await import('../src/modules/ssh/service.js');
+
+    const passwordConfig = sshService.connectionForUser(userId, id);
+    expect(passwordConfig.password).toBe('both-password');
+    expect(passwordConfig.privateKey).toBeUndefined();
+
+    // 只切换认证方式，不需要重新提交凭据
+    await agent.patch(`/api/ssh/hosts/${id}`).send({ authType: 'key' }).expect(200);
+    const keyDetail = await agent.get(`/api/ssh/hosts/${id}`).expect(200);
+    expect(keyDetail.body.authType).toBe('key');
+    expect(keyDetail.body.password).toBe('both-password');
+    expect(keyDetail.body.privateKey).toBe('both-private-key');
+    expect(keyDetail.body.passphrase).toBe('both-passphrase');
+
+    const keyConfig = sshService.connectionForUser(userId, id);
+    expect(keyConfig.password).toBeUndefined();
+    expect(keyConfig.privateKey).toBe('both-private-key');
+    expect(keyConfig.passphrase).toBe('both-passphrase');
+
+    await agent.patch(`/api/ssh/hosts/${id}`).send({ authType: 'password' }).expect(200);
+    const switchedBack = sshService.connectionForUser(userId, id);
+    expect(switchedBack.password).toBe('both-password');
+    expect(switchedBack.privateKey).toBeUndefined();
+
+    // 切换回密码模式后清除未使用的私钥，不应影响密码登录
+    await agent.patch(`/api/ssh/hosts/${id}`).send({ privateKey: '', passphrase: '' }).expect(200);
+    const cleared = await agent.get(`/api/ssh/hosts/${id}`).expect(200);
+    expect(cleared.body.privateKey).toBe('');
+    expect(cleared.body.password).toBe('both-password');
+
+    // 切到没有保存凭据的模式会被拒绝
+    await agent.patch(`/api/ssh/hosts/${id}`).send({ authType: 'key' }).expect(400);
+
+    const exported = await agent
+      .get('/api/ssh/export')
+      .query({ scope: 'hosts', includeSecrets: 'true' })
+      .expect(200);
+    const exportedHost = exported.body.hosts.items.find(
+      (host: { title: string }) => host.title === '双凭据主机',
+    );
+    expect(exportedHost.password).toBe('both-password');
+
+    await agent.delete(`/api/ssh/hosts/${id}`).expect(204);
+  });
+
   it('导出并导入主机和快捷命令配置', async () => {
     const source = request.agent(app);
     await source
@@ -329,5 +396,40 @@ describe('SSH 快捷命令与历史', () => {
     history = await agent.get('/api/ssh/history');
     expect(history.body.items[0]).toBe('ls -la');
     expect(history.body.items).toHaveLength(2);
+  });
+
+  it('内网地址 SSRF 限制对超级管理员放行，对普通成员生效', async () => {
+    const member = request.agent(app);
+    await member
+      .post('/api/auth/register')
+      .send({ username: 'ssh_ssrf_member', password: 'member-pass-123' })
+      .expect(201);
+
+    const { userRepo } = await import('../src/db/repos/user.repo.js');
+    const { sshService } = await import('../src/modules/ssh/service.js');
+    const adminId = userRepo.findByUsername('admin')?.id ?? '';
+    const memberId = userRepo.findByUsername('ssh_ssrf_member')?.id ?? '';
+
+    const hostInput = {
+      title: '内网主机',
+      host: '10.0.0.1',
+      port: 22,
+      username: 'root',
+      authType: 'password' as const,
+      password: 'secret',
+    };
+    const adminHost = sshService.createHost(adminId, hostInput);
+    const memberHost = sshService.createHost(memberId, hostInput);
+
+    const adminConfig = await sshService.resolveConnectConfig(adminId, adminHost.id);
+    expect(adminConfig.host).toBe('10.0.0.1');
+
+    await expect(sshService.resolveConnectConfig(memberId, memberHost.id)).rejects.toThrow(
+      '目标地址不允许访问',
+    );
+    await expect(sshService.testInput(memberId, hostInput)).rejects.toThrow('目标地址不允许访问');
+
+    sshService.removeHost(adminId, adminHost.id);
+    sshService.removeHost(memberId, memberHost.id);
   });
 });

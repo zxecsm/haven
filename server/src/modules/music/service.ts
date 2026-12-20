@@ -88,8 +88,10 @@ export type MusicRemoteCommand =
     }
   | { type: 'seek'; position: number }
   | { type: 'volume'; volume: number }
+  | { type: 'rate'; rate: number }
   | { type: 'repeat'; repeat: MusicRepeat }
-  | { type: 'shuffle'; shuffle: boolean };
+  | { type: 'shuffle'; shuffle: boolean }
+  | { type: 'playMode'; repeat: MusicRepeat; shuffle: boolean };
 
 /** 播放端心跳间隔 5 秒；留足后台标签页定时器被节流的余量，超时后视为会话已失联 */
 const PLAYBACK_STALE_MS = 120_000;

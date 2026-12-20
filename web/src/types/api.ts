@@ -575,6 +575,7 @@ export interface MusicDevice {
   id: string;
   name: string;
   volume: number;
+  rate: number;
 }
 
 export type MusicRemoteCommand =
@@ -588,8 +589,10 @@ export type MusicRemoteCommand =
     }
   | { type: 'seek'; position: number }
   | { type: 'volume'; volume: number }
+  | { type: 'rate'; rate: number }
   | { type: 'repeat'; repeat: MusicRepeat }
-  | { type: 'shuffle'; shuffle: boolean };
+  | { type: 'shuffle'; shuffle: boolean }
+  | { type: 'playMode'; repeat: MusicRepeat; shuffle: boolean };
 
 export interface MusicPlaylist {
   id: string;
@@ -1128,9 +1131,7 @@ export interface SshHost {
   updatedAt: number;
 }
 
-export type SshCredentialField = 'password' | 'privateKey' | 'passphrase';
-
-/** 主机详情：编辑时回填和复制凭据用，包含解密后的凭据 */
+/** 主机详情：编辑时回填用，包含解密后的全部凭据 */
 export interface SshHostDetail extends SshHost {
   password: string;
   privateKey: string;

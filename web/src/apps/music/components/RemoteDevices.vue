@@ -40,7 +40,7 @@ function onVolumeInput(event: Event): void {
     </div>
 
     <p class="devices-hint">
-      未选择目标时，各客户端独立播放；空闲客户端只会同步显示正在播放的会话。选择另一台在线客户端后，播放、进度、音量和播放模式才会发送到该客户端。
+      未选择目标时，各客户端独立播放；空闲客户端只会同步显示正在播放的会话。选择另一台在线客户端后，播放、进度、播放模式、倍速和音量才会发送到该客户端。
     </p>
 
     <div v-if="targetId" class="remote-volume">
