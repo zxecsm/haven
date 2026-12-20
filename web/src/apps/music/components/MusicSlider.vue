@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 
 const props = withDefaults(
   defineProps<{
@@ -18,6 +18,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'update:value': [value: number];
+  'seek-start': [];
+  'seek-end': [];
 }>();
 
 const track = ref<HTMLElement>();
@@ -57,6 +59,7 @@ function onPointerDown(event: PointerEvent): void {
   event.preventDefault();
   dragging.value = true;
   track.value?.setPointerCapture(event.pointerId);
+  emit('seek-start');
   update(event);
 }
 
@@ -72,6 +75,7 @@ function endDrag(event: PointerEvent): void {
   if (track.value?.hasPointerCapture(event.pointerId)) {
     track.value.releasePointerCapture(event.pointerId);
   }
+  emit('seek-end');
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -88,6 +92,14 @@ function onKeydown(event: KeyboardEvent): void {
   event.preventDefault();
   emit('update:value', snap(next));
 }
+
+// 组件在拖动中卸载时也要结束拖动，避免父组件的远程 seek 锁一直保持
+onBeforeUnmount(() => {
+  if (dragging.value) {
+    dragging.value = false;
+    emit('seek-end');
+  }
+});
 </script>
 
 <template>
@@ -106,6 +118,7 @@ function onKeydown(event: KeyboardEvent): void {
     @pointermove="onPointerMove"
     @pointerup="endDrag"
     @pointercancel="endDrag"
+    @lostpointercapture="endDrag"
     @keydown="onKeydown"
   >
     <span class="slider-track">

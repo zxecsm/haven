@@ -10,6 +10,7 @@ const props = defineProps<{
   align?: 'left' | 'center' | 'right';
   showTranslation?: boolean;
   emptyText?: string;
+  emptyHint?: string;
 }>();
 
 const emit = defineEmits<{
@@ -67,7 +68,7 @@ onMounted(() => {
       v-if="lines.length === 0"
       size="xs"
       :text="emptyText ?? '这首歌还没有歌词'"
-      hint="可以手动粘贴 LRC，猫帮你对上时间"
+      :hint="emptyHint ?? ''"
     />
     <template v-else>
       <p

@@ -90,6 +90,19 @@ const deviceId = useStorage('haven:music:client', createDeviceId(), sessionStora
 const deviceName = useStorage('haven:music:device', deviceLabel());
 const PLAYBACK_HEARTBEAT_MS = 5000;
 const REMOTE_TICK_MS = 500;
+/** 跟随远端时，超过该偏差直接硬同步，避免长期错位 */
+const REMOTE_HARD_DRIFT_SECONDS = 1.2;
+/** 跟随远端播放时，低于该偏差不校正，避免每次心跳都引起小幅抖动 */
+const REMOTE_DRIFT_DEADBAND_SECONDS = 0.4;
+/** 中等偏差只向服务端位置平滑靠拢，每次最多修正 20% */
+const REMOTE_DRIFT_SMOOTH_FACTOR = 0.2;
+/** 控制端发出 seek 后，目标端确认前忽略旧进度的保护时长 */
+const REMOTE_SEEK_LOCK_MS = 2500;
+
+/** 远端进度锚点使用单调时钟，避免系统时间调整导致进度跳变 */
+function remoteClockNow(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
 const deviceDisplayName = computed(() => {
   const suffix = deviceId.value.slice(0, 4);
   return deviceName.value.includes(suffix) ? deviceName.value : `${deviceName.value} · ${suffix}`;
@@ -229,6 +242,12 @@ let remoteTickTimer: ReturnType<typeof setInterval> | null = null;
 let deviceUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteSeekTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null;
+let remoteApplySeq = 0;
+/** 控制端乐观 seek：目标端确认前保持用户拖到的位置，避免被旧心跳拉回 */
+let remoteSeekPending: { position: number; until: number } | null = null;
+let remoteDragging = false;
+/** 丢弃晚到的旧播放状态（HTTP 响应可能晚于 WS 推送） */
+let lastAppliedPlaybackAt = 0;
 let libraryReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let deferredRealtimeTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingLibraryReload = false;
@@ -1493,8 +1512,7 @@ function applyDevices(list: MusicDevice[]): void {
 
   const target = list.find((device) => device.id === remoteTargetId.value);
   if (!target) {
-    remoteTargetId.value = '';
-    remoteTargetName.value = '';
+    exitRemoteControl(false);
     message.warning('远程控制的客户端已离线');
     return;
   }
@@ -1532,6 +1550,12 @@ function exitRemoteControl(stopTarget = true): void {
   remoteTargetId.value = '';
   remoteTargetName.value = '';
   remotePlaying.value = false;
+  remoteDragging = false;
+  remoteSeekPending = null;
+  if (remoteSeekTimer) {
+    clearTimeout(remoteSeekTimer);
+    remoteSeekTimer = null;
+  }
 
   if (stopTarget && target) {
     void musicApi
@@ -1687,17 +1711,18 @@ async function remoteSeekTo(position: number): Promise<void> {
     player.playbackRate = playbackRate.value;
     if (player.readyState >= 1) {
       player.currentTime = Math.min(position, Math.max(0, player.duration || position));
+      currentTime.value = player.currentTime;
       pendingSeek.value = null;
     }
     if (shouldPlay) {
-      try {
-        await player.play();
-      } catch {
-        // 浏览器阻止播放时保持暂停位置
-      }
+      // 不等待 play() 完成再上报：缓冲较慢时先让控制端确认目标位置，避免它一直停在旧进度
+      void player.play().catch(() => {
+        playing.value = false;
+        schedulePushState(80);
+      });
     }
   }
-  schedulePushState(100);
+  schedulePushState(80);
 }
 
 async function applyRemoteCommand(command: MusicRemoteCommand, fromName: string): Promise<void> {
@@ -1781,8 +1806,11 @@ onMounted(async () => {
   // 远程控制/被同步端用本地锚点平滑推进进度，避免只能等目标每 5 秒心跳才跳一次
   remoteTickTimer = setInterval(() => {
     if (isActiveDevice.value || !current.value || !remotePlaying.value) return;
-    const next = remotePositionNow();
-    currentTime.value = next;
+    // 控制端拖动/等待 seek 确认期间不推进，避免把用户选择的位置拉走
+    if (remoteDragging || remoteSeekPending) return;
+    // 本机正在独立播放时以本地 audio 为准，远端心跳不能覆盖本地进度
+    if (audio.value && !audio.value.paused) return;
+    currentTime.value = remotePositionNow();
     syncMediaSessionPosition();
   }, REMOTE_TICK_MS);
 
@@ -1948,9 +1976,12 @@ async function selectView(next: string): Promise<void> {
   if (compact.value) sidebarOpen.value = false;
 }
 
+/** 仅当歌词文本真正变化时重建数组，避免每次远端心跳让歌词视图重新滚动 */
 function setLyrics(track: MusicTrack | null): void {
-  lyricsText.value = track?.lyrics ?? '';
-  lyricsLines.value = parseLyrics(lyricsText.value);
+  const text = track?.lyrics ?? '';
+  if (text === lyricsText.value) return;
+  lyricsText.value = text;
+  lyricsLines.value = parseLyrics(text);
 }
 
 function clampPosition(position: number, total: number): number {
@@ -1965,8 +1996,18 @@ function playbackPositionNow(state: MusicPlaybackState): number {
 
 function remotePositionNow(): number {
   const anchor = remoteAnchor.value;
-  const elapsed = anchor.playing ? Math.max(0, (Date.now() - anchor.at) / 1000) : 0;
+  const elapsed = anchor.playing ? Math.max(0, (remoteClockNow() - anchor.at) / 1000) : 0;
   return clampPosition(anchor.position + elapsed, duration.value);
+}
+
+function syncQueue(next: MusicTrack[]): void {
+  if (
+    next.length === queue.value.length &&
+    next.every((track, index) => track.id === queue.value[index]?.id)
+  ) {
+    return;
+  }
+  queue.value = next;
 }
 
 async function loadPlayback(): Promise<void> {
@@ -1979,8 +2020,12 @@ async function loadPlayback(): Promise<void> {
 }
 
 function applyRemotePlayback(state: MusicPlaybackState): void {
+  // 丢弃晚到的旧状态：例如可见性恢复时 loadPlayback 的 HTTP 响应晚于 WS 推送
+  if (state.updatedAt > 0 && state.updatedAt < lastAppliedPlaybackAt) return;
+  if (state.updatedAt > 0) lastAppliedPlaybackAt = state.updatedAt;
+
   const sameDevice = state.deviceId === deviceId.value;
-  const localPlaying = playing.value && Boolean(current.value);
+  const localPlaying = Boolean(audio.value && !audio.value.paused && current.value);
 
   // 本机已经在独立播放时，不切歌、不改进度、不暂停，只记录共享会话归属。
   // 队列仅在仍包含当前歌曲时同步，避免当前歌曲从队列里消失。
@@ -1988,8 +2033,13 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     activeDeviceId.value = state.deviceId;
     activeDeviceName.value = state.deviceName;
     remotePlaying.value = state.playing;
+    remoteAnchor.value = {
+      position: playbackPositionNow(state),
+      at: remoteClockNow(),
+      playing: state.playing,
+    };
     if (state.queue.some((track) => track.id === current.value?.id)) {
-      queue.value = state.queue;
+      syncQueue(state.queue);
     }
     return;
   }
@@ -1999,13 +2049,14 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
   remotePlaying.value = state.playing;
   repeat.value = state.repeat;
   shuffle.value = state.shuffle;
-  queue.value = state.queue;
+  syncQueue(state.queue);
 
-  const position = playbackPositionNow(state);
-  remoteAnchor.value = { position, at: Date.now(), playing: state.playing };
-  currentSeq += 1;
+  const sameTrack = Boolean(state.track && current.value?.id === state.track.id);
 
   if (!state.track) {
+    currentSeq += 1;
+    remoteSeekPending = null;
+    remoteAnchor.value = { position: 0, at: remoteClockNow(), playing: false };
     audio.value?.pause();
     current.value = null;
     currentTime.value = 0;
@@ -2016,12 +2067,75 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     return;
   }
 
-  const sameTrack = current.value?.id === state.track.id;
   current.value = sameTrack ? { ...current.value, ...state.track } : state.track;
   lastTrackId.value = state.track.id;
-  setLyrics(current.value);
-  currentTime.value = position;
+  if (!sameTrack || (state.track.lyrics ?? '') !== lyricsText.value) {
+    setLyrics(current.value);
+  }
   duration.value = state.track.duration;
+  if (sameTrack && audio.value && Number.isFinite(audio.value.duration) && audio.value.duration > 0) {
+    duration.value = audio.value.duration;
+  }
+
+  const remotePos = clampPosition(playbackPositionNow(state), duration.value);
+
+  // 控制端刚拖动/发出 seek 时，目标端确认前可能先收到旧心跳，保持用户选择的位置
+  let lockedPosition: number | null = null;
+  if (remoteSeekPending) {
+    if (remoteClockNow() >= remoteSeekPending.until || !sameTrack) {
+      remoteSeekPending = null;
+    } else if (remoteDragging || Math.abs(remotePos - remoteSeekPending.position) > 0.75) {
+      lockedPosition = remoteSeekPending.position;
+    } else {
+      remoteSeekPending = null;
+    }
+  }
+
+  const previousAnchor = remoteAnchor.value;
+  const drift = remotePos - remotePositionNow();
+  // 同曲目且播放态一致时才走平滑校正；切歌、播放/暂停切换、大偏差或暂停时的实际跳转直接硬同步
+  const steady = sameTrack && previousAnchor.at > 0 && previousAnchor.playing === state.playing;
+  const shouldHardSync =
+    lockedPosition !== null ||
+    !sameTrack ||
+    !steady ||
+    pendingSeek.value !== null ||
+    Math.abs(drift) > REMOTE_HARD_DRIFT_SECONDS ||
+    (!state.playing && Math.abs(drift) > 0.05);
+
+  if (lockedPosition !== null) {
+    currentTime.value = clampPosition(lockedPosition, duration.value);
+    remoteAnchor.value = { position: lockedPosition, at: remoteClockNow(), playing: state.playing };
+    if (!sameDevice) audio.value?.pause();
+    syncMediaSessionState();
+    syncMediaSessionPosition();
+    return;
+  }
+
+  if (!shouldHardSync) {
+    // 保持原锚点继续外推，不 seek；中等偏差只把锚点向服务端位置靠一点，避免每次心跳都回跳
+    if (!sameDevice) audio.value?.pause();
+    if (state.playing && Math.abs(drift) > REMOTE_DRIFT_DEADBAND_SECONDS) {
+      const nextAnchor = previousAnchor.position + drift * REMOTE_DRIFT_SMOOTH_FACTOR;
+      remoteAnchor.value = {
+        ...previousAnchor,
+        position: clampPosition(nextAnchor, duration.value),
+      };
+      currentTime.value = remotePositionNow();
+    }
+    syncMediaSessionState();
+    syncMediaSessionPosition();
+    return;
+  }
+
+  if (!sameTrack) {
+    currentSeq += 1;
+    remoteSeekPending = null;
+  }
+
+  const position = remotePos;
+  remoteAnchor.value = { position, at: remoteClockNow(), playing: state.playing };
+  currentTime.value = position;
   pendingSeek.value = position;
 
   if (sameTrack) {
@@ -2033,7 +2147,9 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
 
   if (!sameDevice) audio.value?.pause();
 
+  const seq = ++remoteApplySeq;
   void nextTick(() => {
+    if (seq !== remoteApplySeq) return;
     const player = audio.value;
     if (!player || player.readyState < 1) return;
     player.currentTime = Math.min(position, Math.max(0, player.duration || position));
@@ -2067,7 +2183,8 @@ async function pushPlaybackState(claim = false): Promise<void> {
     const state = await musicApi.setPlayback({
       trackId: current.value?.id ?? null,
       queue: queue.value.map((track) => track.id),
-      position: audio.value?.currentTime ?? currentTime.value,
+      // 音频尚未 seek 完成时先上报目标位置，避免其它端收到旧进度后再回跳
+      position: pendingSeek.value ?? audio.value?.currentTime ?? currentTime.value,
       playing: playing.value,
       repeat: repeat.value,
       shuffle: shuffle.value,
@@ -2081,7 +2198,7 @@ async function pushPlaybackState(claim = false): Promise<void> {
       remotePlaying.value = state.playing;
       remoteAnchor.value = {
         position: playbackPositionNow(state),
-        at: Date.now(),
+        at: remoteClockNow(),
         playing: state.playing,
       };
     }
@@ -2099,7 +2216,7 @@ function releasePlaybackOnLeave(): void {
   const body = {
     trackId: current.value.id,
     queue: queue.value.map((track) => track.id),
-    position: audio.value?.currentTime ?? currentTime.value,
+    position: pendingSeek.value ?? audio.value?.currentTime ?? currentTime.value,
     playing: false,
     repeat: repeat.value,
     shuffle: shuffle.value,
@@ -2327,11 +2444,23 @@ function handleMusicCommand(command: MusicCommand): void {
 
 function seek(value: number): void {
   if (isRemoteControlling.value) {
-    currentTime.value = value;
-    if (remoteSeekTimer) clearTimeout(remoteSeekTimer);
+    const position = clampPosition(value, duration.value);
+    // 乐观更新：目标端回包前保持拖动位置，避免被尚未执行 seek 的旧心跳拉回去
+    remoteSeekPending = { position, until: remoteClockNow() + REMOTE_SEEK_LOCK_MS };
+    remoteAnchor.value = { position, at: remoteClockNow(), playing: remotePlaying.value };
+    currentTime.value = position;
+    if (remoteSeekTimer) {
+      clearTimeout(remoteSeekTimer);
+      remoteSeekTimer = null;
+    }
+    // 拖动过程中由 onSeekEnd 统一发送；键盘/媒体键等离散 seek 走短暂防抖
+    if (remoteDragging) return;
     remoteSeekTimer = setTimeout(() => {
       remoteSeekTimer = null;
-      void sendRemote({ type: 'seek', position: value });
+      if (remoteSeekPending) remoteSeekPending.until = remoteClockNow() + REMOTE_SEEK_LOCK_MS;
+      void sendRemote({ type: 'seek', position }).then((ok) => {
+        if (!ok && remoteSeekPending?.position === position) remoteSeekPending = null;
+      });
     }, 160);
     return;
   }
@@ -2347,25 +2476,63 @@ function seek(value: number): void {
   schedulePushState(700);
 }
 
+function onSeekStart(): void {
+  if (!isRemoteControlling.value) return;
+  remoteDragging = true;
+  if (remoteSeekTimer) {
+    clearTimeout(remoteSeekTimer);
+    remoteSeekTimer = null;
+  }
+  if (remoteSeekPending) remoteSeekPending.until = remoteClockNow() + REMOTE_SEEK_LOCK_MS;
+}
+
+function onSeekEnd(): void {
+  const wasDragging = remoteDragging;
+  remoteDragging = false;
+  if (!wasDragging || !isRemoteControlling.value || !remoteSeekPending) return;
+  if (remoteSeekTimer) {
+    clearTimeout(remoteSeekTimer);
+    remoteSeekTimer = null;
+  }
+  const position = remoteSeekPending.position;
+  remoteSeekPending.until = remoteClockNow() + REMOTE_SEEK_LOCK_MS;
+  void sendRemote({ type: 'seek', position }).then((ok) => {
+    if (!ok && remoteSeekPending?.position === position) remoteSeekPending = null;
+  });
+}
+
 function onTimeUpdate(): void {
-  if (audio.value) currentTime.value = audio.value.currentTime;
+  const player = audio.value;
+  if (!player) return;
+  // 跟随/远程控制时本地 audio 是暂停的，进度由远端锚点驱动；
+  // 忽略 seek 触发的旧 timeupdate，避免把进度条改回去
+  if (!isActiveDevice.value && player.paused) return;
+  currentTime.value = player.currentTime;
   syncMediaSessionPosition();
 }
 
 function onLoadedMetadata(): void {
-  if (!audio.value) return;
-  duration.value = audio.value.duration;
-  audio.value.playbackRate = playbackRate.value;
+  const player = audio.value;
+  if (!player) return;
+  if (Number.isFinite(player.duration) && player.duration > 0) {
+    duration.value = player.duration;
+  }
+  player.playbackRate = playbackRate.value;
   if (pendingSeek.value === null) {
     syncMediaSessionPosition();
     return;
   }
 
-  const target = Math.min(pendingSeek.value, Math.max(0, audio.value.duration || 0));
-  audio.value.currentTime = target;
+  // 跟随远端加载时按当前外推位置 seek，而不是使用很久前收到事件时的快照
+  const desired = isActiveDevice.value ? pendingSeek.value : remotePositionNow();
+  const total =
+    Number.isFinite(player.duration) && player.duration > 0 ? player.duration : duration.value;
+  const target = clampPosition(desired, total);
+  player.currentTime = target;
   currentTime.value = target;
   pendingSeek.value = null;
   syncMediaSessionPosition();
+  if (isActiveDevice.value && !suppressPush) schedulePushState(80);
 }
 
 function onPlay(): void {
@@ -4466,6 +4633,8 @@ function onFileChange(event: Event): void {
         @previous="previous"
         @next="step(1)"
         @seek="seek"
+        @seek-start="onSeekStart"
+        @seek-end="onSeekEnd"
         @update:volume="onVolumeChange"
         @update:rate="onRateChange"
         @cycle-mode="cyclePlayMode"

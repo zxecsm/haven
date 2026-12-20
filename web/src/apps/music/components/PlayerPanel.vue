@@ -65,6 +65,8 @@ const emit = defineEmits<{
   previous: [];
   next: [];
   seek: [value: number];
+  'seek-start': [];
+  'seek-end': [];
   'update:volume': [value: number];
   'update:rate': [value: number];
   cycleMode: [];
@@ -297,7 +299,8 @@ function coverStyle(): Record<string, string> {
               :align="lyricsAlign"
               :show-translation="showTranslation"
               :current-time="currentTime"
-              empty-text="暂无歌词，可在「申请修改 / 编辑」里粘贴 LRC"
+              :empty-text="canEdit ? '暂无歌词' : '这首歌还没有歌词'"
+              :empty-hint="canEdit ? '点「编辑」，把 LRC 歌词粘贴进去' : ''"
               @seek="emit('seek', $event)"
             />
             <PlayerQueue
@@ -332,6 +335,8 @@ function coverStyle(): Record<string, string> {
             :current-time="currentTime"
             :duration="duration"
             @seek="emit('seek', $event)"
+            @seek-start="emit('seek-start')"
+            @seek-end="emit('seek-end')"
           />
         </div>
 

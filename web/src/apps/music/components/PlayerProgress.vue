@@ -9,6 +9,8 @@ defineProps<{
 
 const emit = defineEmits<{
   seek: [value: number];
+  'seek-start': [];
+  'seek-end': [];
 }>();
 </script>
 
@@ -22,6 +24,8 @@ const emit = defineEmits<{
       :step="0.1"
       :disabled="duration <= 0"
       aria-label="播放进度"
+      @seek-start="emit('seek-start')"
+      @seek-end="emit('seek-end')"
       @update:value="emit('seek', $event)"
     />
     <span>{{ formatDuration(duration) }}</span>
