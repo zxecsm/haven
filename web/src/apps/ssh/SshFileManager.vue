@@ -555,9 +555,11 @@ async function openFile(item: SshRemoteItem): Promise<void> {
 async function saveEditor(): Promise<void> {
   if (!editor.path || editor.saving) return;
   editor.saving = true;
+  // 以发出请求时的内容作为已保存基线，保存期间继续输入时仍会保持未保存状态
+  const writtenContent = editor.content;
   try {
-    await sshApi.sftpWrite(sessionId.value, editor.path, editor.content);
-    editor.original = editor.content;
+    await sshApi.sftpWrite(sessionId.value, editor.path, writtenContent);
+    editor.original = writtenContent;
     message.success('已保存');
   } catch (err) {
     message.error((err as Error).message);
@@ -567,7 +569,7 @@ async function saveEditor(): Promise<void> {
 }
 
 function closeEditor(): void {
-  if (editor.content !== editor.original) {
+  if (editorDirty.value) {
     dialog.warning({
       title: '关闭编辑器',
       content: '还有未保存的修改，确认关闭？',

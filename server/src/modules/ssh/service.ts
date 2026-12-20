@@ -631,6 +631,7 @@ export const sshService = {
     const moving = all.filter((host) => selected.has(host.id));
     const target = all.filter((host) => host.group_id === groupId && !selected.has(host.id));
     const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId && selected.has(anchorId)) return { ok: true };
     let index = anchorId ? target.findIndex((host) => host.id === anchorId) : target.length;
     if (anchorId && index < 0) throw AppError.badRequest('目标主机不在同一分组');
     if (input.afterId && anchorId) index += 1;
@@ -719,6 +720,7 @@ export const sshService = {
       throw AppError.notFound('分组不存在');
     }
 
+    if (parentId && selected.has(parentId)) return { ok: true };
     if (parentId) {
       assertGroup(userId, parentId);
       for (const id of unique) assertGroupParent(userId, id, parentId);
@@ -728,6 +730,7 @@ export const sshService = {
     const moving = all.filter((group) => selected.has(group.id));
     const target = all.filter((group) => group.parent_id === parentId && !selected.has(group.id));
     const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId && selected.has(anchorId)) return { ok: true };
     let index = anchorId ? target.findIndex((group) => group.id === anchorId) : target.length;
     if (anchorId && index < 0) throw AppError.badRequest('目标分组不在同一层级');
     if (input.afterId && anchorId) index += 1;

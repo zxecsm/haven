@@ -666,6 +666,9 @@ export const noteService = {
     if (!existing) throw AppError.notFound('笔记不存在');
 
     const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId === id) {
+      return toSummary(existing, noteRepo.tagsByNoteIds([id]).get(id) ?? []);
+    }
     let anchor = anchorId ? noteRepo.findById(userId, anchorId) : null;
     if (anchor?.id === id) anchor = null;
 

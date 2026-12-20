@@ -419,6 +419,11 @@ function onCommandDragStart(event: DragEvent, command: SshQuickCommand): void {
 
 function onGroupDragOver(event: DragEvent, group: SshQuickGroup): void {
   if (dragGroupIds.value.length === 0 && dragCommandIds.value.length === 0) return;
+  if (dragGroupIds.value.includes(group.id)) {
+    groupDropId.value = '';
+    groupDropPosition.value = null;
+    return;
+  }
   event.preventDefault();
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   if (dragCommandIds.value.length > 0) {
@@ -441,6 +446,7 @@ async function dropOnGroup(group: SshQuickGroup): Promise<void> {
   const groupIds = [...dragGroupIds.value];
   const position = groupDropPosition.value;
   resetDrag();
+  if (groupIds.length > 0 && groupIds.includes(group.id)) return;
 
   try {
     if (commandIds.length > 0) {
@@ -461,12 +467,16 @@ async function dropOnGroup(group: SshQuickGroup): Promise<void> {
 
 function onCommandDragOver(event: DragEvent, command: SshQuickCommand): void {
   if (dragCommandIds.value.length === 0) return;
-  if (dragCommandIds.value.includes(command.id)) return;
+  if (dragCommandIds.value.includes(command.id)) {
+    commandDropId.value = '';
+    commandDropPosition.value = null;
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   commandDropId.value = command.id;
-  commandDropPosition.value = event.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+  commandDropPosition.value = event.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
 }
 
 function onCommandDragLeave(command: SshQuickCommand): void {
@@ -480,7 +490,7 @@ async function dropOnCommand(target: SshQuickCommand): Promise<void> {
   const ids = [...dragCommandIds.value];
   const position = commandDropPosition.value ?? 'before';
   resetDrag();
-  if (ids.length === 0 || !activeGroup.value) return;
+  if (ids.length === 0 || ids.includes(target.id) || !activeGroup.value) return;
 
   try {
     await sshApi.positionQuickCommands(activeGroup.value.id, ids, {
@@ -931,20 +941,20 @@ function runCommand(command: SshQuickCommand): void {
 .quick-command.drop-before::before,
 .quick-command.drop-after::after {
   position: absolute;
-  right: 0.25rem;
-  left: 0.25rem;
-  height: 2px;
+  top: 0.125rem;
+  bottom: 0.125rem;
+  width: 2px;
   background: var(--h-primary);
   border-radius: 999rem;
   content: '';
 }
 
 .quick-command.drop-before::before {
-  top: -0.25rem;
+  left: -0.25rem;
 }
 
 .quick-command.drop-after::after {
-  bottom: -0.25rem;
+  right: -0.25rem;
 }
 
 .command-check {

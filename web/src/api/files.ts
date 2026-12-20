@@ -227,17 +227,25 @@ export const filesApi = {
   },
 
   draft(path: string): Promise<{ content: string; size: number; updatedAt: number } | null> {
-    return get<{ content: string; size: number; updatedAt: number } | null>('/files/draft', {
-      path,
-    });
+    return get<{ content: string; size: number; updatedAt: number } | null>(
+      '/files/draft',
+      { path },
+      { silent: true },
+    );
   },
 
-  saveDraft(path: string, content: string): Promise<{ savedAt: number }> {
+  saveDraft(
+    path: string,
+    content: string,
+    options: { keepalive?: boolean; signal?: AbortSignal } = {},
+  ): Promise<{ savedAt: number }> {
     return rawClient<{ savedAt: number }>(
       '/files/draft',
       {
         method: 'PUT',
         body: { path, content },
+        ...(options.keepalive ? { keepalive: true } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
       },
       { silent: true },
     );

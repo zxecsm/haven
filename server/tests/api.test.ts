@@ -152,6 +152,19 @@ describe('笔记与搜索', () => {
     const indexB = titles.indexOf('排序锚点 B');
     expect(indexA).toBeGreaterThanOrEqual(0);
     expect(indexB).toBe(indexA + 1);
+
+    // 拖到自己身上应原样保持，不应被追加到末尾
+    await request(app)
+      .patch(`/api/notes/${first.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ beforeId: first.body.id })
+      .expect(200);
+    const afterSelf = await request(app)
+      .get('/api/notes')
+      .query({ limit: 100 })
+      .set('Cookie', cookie);
+    const selfTitles = afterSelf.body.items.map((item: { title: string }) => item.title);
+    expect(selfTitles.indexOf('排序锚点 B')).toBe(selfTitles.indexOf('排序锚点 A') + 1);
   });
 
   it('3 个字符以上走 FTS5 全文搜索', async () => {

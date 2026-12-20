@@ -1324,6 +1324,18 @@ describe('音乐批量与排序', () => {
     // 第一首（第二首）没有封面时直接回退默认图标，不向后查找
     expect(detail.body.playlist.coverUrl).toBe('');
 
+    // 拖到自己身上应静默忽略，不应被追加到末尾
+    await agent
+      .patch(`/api/music/playlists/${listId}/tracks/${secondId}/position`)
+      .send({ beforeId: secondId })
+      .expect(200);
+    detail = await agent.get(`/api/music/playlists/${listId}`);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([
+      secondId,
+      thirdId,
+      firstId,
+    ]);
+
     await agent
       .patch(`/api/music/playlists/${listId}/tracks/${firstId}/position`)
       .send({ beforeId: secondId })

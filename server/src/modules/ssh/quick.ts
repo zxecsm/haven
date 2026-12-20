@@ -235,6 +235,7 @@ export const sshQuickService = {
       throw AppError.notFound('快捷命令分组不存在');
     }
     const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId && selected.has(anchorId)) return { ok: true };
     const moving = all.filter((group) => selected.has(group.id));
     const rest = all.filter((group) => !selected.has(group.id));
     let index = anchorId ? rest.findIndex((group) => group.id === anchorId) : rest.length;
@@ -266,6 +267,7 @@ export const sshQuickService = {
       throw AppError.notFound('快捷命令不存在');
     }
     const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId && selected.has(anchorId)) return { ok: true };
     const moving = all.filter((item) => selected.has(item.id));
     const rest = all.filter((item) => !selected.has(item.id));
     let index = anchorId ? rest.findIndex((item) => item.id === anchorId) : rest.length;

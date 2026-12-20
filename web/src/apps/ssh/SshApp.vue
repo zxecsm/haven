@@ -357,19 +357,17 @@ function onTreeDragOver(event: DragEvent): void {
   const kind = row.dataset.sshKind as TreeItemKind;
   const id = row.dataset.sshId ?? '';
   if (!id) return;
+  if (drag.kind === kind && drag.ids.includes(id)) {
+    treeDropTarget.value = null;
+    return;
+  }
+
   const rect = row.getBoundingClientRect();
   const ratio = (event.clientY - rect.top) / Math.max(1, rect.height);
 
   if (drag.kind === 'host') {
     if (kind === 'group') {
-      const parentId = row.dataset.sshParentId || null;
-      if (ratio < 0.3) {
-        treeDropTarget.value = { kind: 'group', id, position: 'before', groupId: parentId };
-      } else if (ratio > 0.7) {
-        treeDropTarget.value = { kind: 'group', id, position: 'after', groupId: parentId };
-      } else {
-        treeDropTarget.value = { kind: 'group', id, position: 'inside', groupId: id };
-      }
+      treeDropTarget.value = { kind: 'group', id, position: 'inside', groupId: id };
     } else {
       const groupId = row.dataset.sshGroupId || null;
       treeDropTarget.value = {
@@ -394,6 +392,10 @@ function onTreeDragOver(event: DragEvent): void {
   } else {
     const parentId = row.dataset.sshGroupId || null;
     if (parentId) {
+      if (drag.ids.includes(parentId)) {
+        treeDropTarget.value = null;
+        return;
+      }
       treeDropTarget.value = { kind: 'group', id: parentId, position: 'inside', parentId };
     } else {
       treeDropTarget.value = {
@@ -415,7 +417,12 @@ async function onTreeDrop(event: DragEvent): Promise<void> {
   event.preventDefault();
   const drag = treeDrag.value;
   const drop = treeDropTarget.value;
-  if (!drag || !drop) {
+  if (
+    !drag ||
+    !drop ||
+    (drop.id && drag.ids.includes(drop.id)) ||
+    (drag.kind === 'group' && drop.parentId && drag.ids.includes(drop.parentId))
+  ) {
     resetTreeDrag();
     return;
   }

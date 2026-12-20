@@ -519,7 +519,15 @@ describe('书签与分组', () => {
     const list = await listBookmarks({ scope: 'group', groupId: group.body.id });
     expect(list.map((item) => item.title)).toEqual(['C', 'A', 'B']);
 
-    const ids = list.map((item) => item.id);
+    // 拖到自己身上应静默忽略，不应被追加到末尾
+    await agent
+      .patch(`/api/bookmarks/${created[2]!.id}/position`)
+      .send({ groupId: group.body.id, beforeId: created[2]!.id })
+      .expect(200);
+    const afterSelf = await listBookmarks({ scope: 'group', groupId: group.body.id });
+    expect(afterSelf.map((item) => item.title)).toEqual(['C', 'A', 'B']);
+
+    const ids = afterSelf.map((item) => item.id);
     await agent.post('/api/bookmarks/trash').send({ ids });
     await agent.post('/api/bookmarks/trash/purge').send({ ids });
     await agent.delete(`/api/bookmark-groups/${group.body.id}`).expect(204);

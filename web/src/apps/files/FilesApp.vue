@@ -25,6 +25,7 @@ import FileEditor from './FileEditor.vue';
 import FilePreview from './FilePreview.vue';
 import TrashView from './TrashView.vue';
 import { fileIcon } from './icons';
+import { dropTabSearchSession } from './searchSession';
 
 interface BaseTab {
   id: string;
@@ -44,10 +45,16 @@ interface FileTab extends BaseTab {
   mime: string;
   isText: boolean;
   content: string;
+  /** 已保存到磁盘的内容基线，用于判断当前内容是否真的发生了修改 */
+  savedContent: string;
   size: number;
   mtime: number;
   dirty: boolean;
   saving: boolean;
+  /** 草稿请求在途（只用于状态提示，不触发顶部进度条） */
+  draftSaving: boolean;
+  /** 最近一次草稿成功写入的时间，编辑/手动保存后清空 */
+  draftSavedAt: number | null;
   /** 从目录打开时记住目录标签，关闭文件后原样恢复前进/后退历史 */
   returnTab?: DirTab;
 }
@@ -80,6 +87,188 @@ const opening = ref(false);
 const tabMenuOpen = ref(false);
 
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null);
+
+function activeTextFileTab(): FileTab | null {
+  const tab = activeTab.value;
+  return tab?.kind === 'file' && tab.isText ? tab : null;
+}
+
+/** CodeMirror 内部统一使用 \n，内容基线也按同样格式比较，避免 CRLF 文件改回原样后仍判为未保存 */
+function normalizeEditorText(value: string): string {
+  return value.replace(/\r\n?/g, '\n');
+}
+
+/* ============================== 草稿保存 ============================== */
+
+let draftTimer: ReturnType<typeof setTimeout> | null = null;
+/** 同一时间只跑一个草稿保存循环，避免并发写把旧内容覆盖到新内容 */
+let draftInFlight: Promise<boolean> | null = null;
+/** 内容回到已保存值后的草稿清理队列：等旧草稿结束后再删，避免晚到的请求把草稿写回来 */
+let draftCleanup: Promise<void> | null = null;
+/** 当前在途普通草稿请求的取消器：页面隐藏/关闭时让位给 keepalive 最新快照 */
+let draftAbort: AbortController | null = null;
+/** 每次编辑 +1，保存返回时用于判断期间有没有新输入 */
+let editVersion = 0;
+/** 每个文件标签订阅最后一次编辑时的 editVersion：切走标签后仍能判断在途保存之后是否有新编辑 */
+const tabEditVersions = new Map<string, number>();
+
+function cancelDraftTimer(): void {
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
+}
+
+/** 编辑内容 800ms 后自动保存草稿，只写草稿不写原文件 */
+function scheduleDraft(): void {
+  cancelDraftTimer();
+  draftTimer = setTimeout(() => {
+    draftTimer = null;
+    // 手动保存期间不并发写草稿（避免旧草稿覆盖刚保存的内容），保存结束后会按 dirty 补写
+    if (activeTextFileTab()?.saving) return;
+    void saveDraftOnly();
+  }, 800);
+}
+
+/** 草稿循环：同一时间只发一个请求；期间继续输入则接着把最新内容写上去 */
+async function runDraftSave(): Promise<boolean> {
+  let ok = true;
+  try {
+    for (;;) {
+      const tab = activeTextFileTab();
+      if (!tab || !tab.dirty) break;
+      const tabId = tab.id;
+      const path = tab.path;
+      const version = editVersion;
+      tab.draftSaving = true;
+      const controller = new AbortController();
+      draftAbort = controller;
+      let saved = false;
+      try {
+        const result = await filesApi.saveDraft(path, tab.content, { signal: controller.signal });
+        saved = true;
+        const current = tabs.value.find((item) => item.id === tabId);
+        if (current?.kind === 'file' && current.path === path && editVersion === version) {
+          current.draftSavedAt = result.savedAt;
+        }
+      } catch {
+        if (controller.signal.aborted) {
+          // 页面关闭/切后台时被 keepalive 请求接管，不再重试
+          ok = false;
+          break;
+        }
+        // 草稿失败不打扰输入，保留 dirty 状态，稍后重试
+      } finally {
+        if (draftAbort === controller) draftAbort = null;
+        tab.draftSaving = false;
+      }
+      const latest = tabs.value.find((item) => item.id === tabId);
+      if (latest?.kind !== 'file' || latest.path !== path) {
+        ok = false;
+        break;
+      }
+      if (editVersion === version) {
+        ok = saved;
+        if (!saved) scheduleDraft();
+        break;
+      }
+      // 期间有新输入，继续保存最新快照
+      ok = saved;
+    }
+    return ok;
+  } finally {
+    const tab = activeTextFileTab();
+    if (tab) tab.draftSaving = false;
+    draftInFlight = null;
+  }
+}
+
+/** 自动/离开前刷草稿都走同一个串行入口，返回是否写入成功 */
+async function saveDraftOnly(): Promise<boolean> {
+  cancelDraftTimer();
+  if (draftCleanup) await draftCleanup.catch(() => undefined);
+  if (!draftInFlight) draftInFlight = Promise.resolve().then(runDraftSave);
+  return draftInFlight;
+}
+
+/** 内容改回已保存值后清掉草稿，和后续自动草稿保存按顺序执行 */
+function removeDraftWhenClean(tabId: string, path: string): void {
+  const previous = draftCleanup ?? Promise.resolve();
+  const cleanup = previous
+    .catch(() => undefined)
+    .then(async () => {
+      if (draftInFlight) await draftInFlight.catch(() => false);
+      const current = tabs.value.find((item) => item.id === tabId);
+      if (current?.kind === 'file' && current.path === path && current.dirty) return;
+      await filesApi.removeDraft(path).catch(() => undefined);
+    });
+  draftCleanup = cleanup;
+  void cleanup.finally(() => {
+    if (draftCleanup === cleanup) draftCleanup = null;
+  });
+}
+
+/** 切换标签/文件前确保当前草稿已落盘；失败时提示并阻止继续切换 */
+async function flushDraft(): Promise<boolean> {
+  cancelDraftTimer();
+  if (!activeTextFileTab()?.dirty) {
+    if (draftInFlight) await draftInFlight;
+    if (draftCleanup) await draftCleanup.catch(() => undefined);
+    return true;
+  }
+  const ok = await saveDraftOnly();
+  if (!ok && activeTextFileTab()?.dirty) message.error('草稿保存失败，请检查网络后重试');
+  return ok;
+}
+
+/** 页面关闭/切后台兜底：keepalive 请求不会随页面卸载被取消 */
+function sendDraftKeepalive(targets?: FileTab[]): void {
+  if (draftAbort) {
+    draftAbort.abort();
+    draftAbort = null;
+  }
+  const list =
+    targets ??
+    tabs.value.filter((tab): tab is FileTab => tab.kind === 'file' && tab.isText && tab.dirty);
+  for (const tab of list) {
+    if (!tab.isText || !tab.dirty) continue;
+    void filesApi.saveDraft(tab.path, tab.content, { keepalive: true }).catch(() => undefined);
+  }
+}
+
+/** 后台检查该文件是否有上次遗留的草稿，不点亮窗口进度条 */
+async function checkFileDraft(tab: FileTab): Promise<void> {
+  const path = tab.path;
+  const draft = await filesApi.draft(path).catch(() => null);
+  if (!draft || activeTab.value !== tab || tab.path !== path) return;
+
+  const draftContent = normalizeEditorText(draft.content);
+  if (draftContent === tab.content && !tab.dirty) {
+    void filesApi.removeDraft(path).catch(() => undefined);
+    return;
+  }
+
+  dialog.warning({
+    title: '发现未保存的草稿',
+    content: `「${tab.title}」有一份 ${new Date(draft.updatedAt).toLocaleString('zh-CN')} 的草稿，是否恢复？`,
+    positiveText: '恢复草稿',
+    negativeText: '忽略',
+    onPositiveClick: () => {
+      if (activeTab.value !== tab || tab.path !== path) return;
+      cancelDraftTimer();
+      editVersion += 1;
+      tabEditVersions.set(tab.id, editVersion);
+      tab.content = draftContent;
+      tab.dirty = tab.content !== tab.savedContent;
+      tab.draftSavedAt = tab.dirty ? draft.updatedAt : null;
+      if (!tab.dirty) removeDraftWhenClean(tab.id, tab.path);
+      message.success('草稿已恢复，记得保存');
+    },
+    onNegativeClick: () => {
+      void filesApi.removeDraft(path).catch(() => undefined);
+    },
+  });
+}
 
 /** 标签栏可用宽度换算出的可见标签数，超出部分进入“更多标签”菜单 */
 const TAB_SLOT_WIDTH = 96;
@@ -134,7 +323,7 @@ function onOverflowSelect(key: string | number): void {
     closeAllTabs();
     return;
   }
-  activate(value);
+  void activate(value);
 }
 
 let tabSeq = 0;
@@ -168,7 +357,7 @@ function replaceTab(id: string, tab: Tab): void {
 }
 
 /** 有未保存修改时先确认，再做会离开当前文件的操作 */
-function leaveGuard(action: () => void): void {
+function leaveGuard(action: () => void | Promise<void>): void {
   const tab = activeTab.value;
   if (tab?.kind === 'file' && tab.dirty) {
     dialog.warning({
@@ -176,11 +365,14 @@ function leaveGuard(action: () => void): void {
       content: `「${tab.title}」还有未保存的改动，继续操作会关闭该标签并保存草稿。`,
       positiveText: '继续',
       negativeText: '取消',
-      onPositiveClick: action,
+      onPositiveClick: async () => {
+        if (!(await flushDraft())) return false;
+        await action();
+      },
     });
     return;
   }
-  action();
+  void action();
 }
 
 function parentOf(path: string): string {
@@ -203,8 +395,14 @@ function tabIcon(tab: Tab) {
   return fileIcon(tab.title, 'file', tab.ext);
 }
 
-function activate(id: string): void {
+async function activate(id: string): Promise<void> {
+  if (activeId.value === id) return;
+  if (!(await flushDraft())) {
+    tabMenuOpen.value = false;
+    return;
+  }
   activeId.value = id;
+  tabMenuOpen.value = false;
 }
 
 function openDir(path: string, options: { newTab?: boolean } = {}): void {
@@ -213,7 +411,7 @@ function openDir(path: string, options: { newTab?: boolean } = {}): void {
     if (options.newTab || !tab) {
       const id = nextTabId();
       tabs.value.push(dirTab(id, path));
-      activate(id);
+      activeId.value = id;
     } else if (tab.kind === 'dir') {
       if (tab.path === path) return;
       const history = [...tab.history.slice(0, tab.historyIndex + 1), path];
@@ -225,6 +423,7 @@ function openDir(path: string, options: { newTab?: boolean } = {}): void {
         historyIndex: history.length - 1,
       });
     } else {
+      dropTabSearchSession(tab.id);
       replaceTab(tab.id, dirTab(tab.id, path));
     }
     void filesApi.recordHistory(path).catch(() => undefined);
@@ -296,7 +495,7 @@ async function openFile(entry: FileEntry): Promise<void> {
       content: `「${current.title}」还有未保存的改动，打开新文件会关闭该标签并保存草稿。`,
       positiveText: '继续',
       negativeText: '取消',
-      onPositiveClick: () => void doOpenFile(entry),
+      onPositiveClick: () => doOpenFile(entry),
     });
     return;
   }
@@ -304,13 +503,15 @@ async function openFile(entry: FileEntry): Promise<void> {
 }
 
 async function doOpenFile(entry: FileEntry): Promise<void> {
+  if (!(await flushDraft())) return;
+
   const current = activeTab.value;
   const id = current?.id ?? nextTabId();
   const sourceTab =
     current?.kind === 'dir' ? current : current?.kind === 'file' ? current.returnTab : undefined;
   const returnTab = sourceTab ? { ...sourceTab, history: [...sourceTab.history] } : undefined;
 
-  const base: Omit<FileTab, 'content' | 'isText' | 'mtime' | 'size'> = {
+  const base: Omit<FileTab, 'content' | 'isText' | 'savedContent' | 'mtime' | 'size'> = {
     id,
     kind: 'file',
     path: entry.path,
@@ -319,6 +520,8 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
     mime: entry.mime,
     dirty: false,
     saving: false,
+    draftSaving: false,
+    draftSavedAt: null,
     returnTab,
   };
 
@@ -327,10 +530,11 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
       ...base,
       isText: false,
       content: '',
+      savedContent: '',
       mtime: entry.mtime,
       size: entry.size,
     });
-    activate(id);
+    activeId.value = id;
     void filesApi.recordHistory(entry.path).catch(() => undefined);
     if (compact.value) treeOpen.value = false;
     return;
@@ -339,16 +543,20 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
   opening.value = true;
   try {
     const text = await filesApi.readText(entry.path);
+    const initialContent = normalizeEditorText(text.content);
     replaceTab(id, {
       ...base,
       isText: true,
-      content: text.content,
+      content: initialContent,
+      savedContent: initialContent,
       mtime: text.mtime,
       size: text.size,
     });
-    activate(id);
+    activeId.value = id;
     void filesApi.recordHistory(entry.path).catch(() => undefined);
     if (compact.value) treeOpen.value = false;
+    const opened = activeTab.value;
+    if (opened?.kind === 'file' && opened.isText) void checkFileDraft(opened);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -371,10 +579,11 @@ function openTrash(): void {
     if (!tab) {
       const id = nextTabId();
       tabs.value.push({ id, kind: 'trash', path: '', title: '回收站' });
-      activate(id);
+      activeId.value = id;
     } else {
+      dropTabSearchSession(tab.id);
       replaceTab(tab.id, { id: tab.id, kind: 'trash', path: '', title: '回收站' });
-      activate(tab.id);
+      activeId.value = tab.id;
     }
     if (compact.value) treeOpen.value = false;
   });
@@ -399,14 +608,16 @@ function removeTab(id: string): void {
     return;
   }
 
+  dropTabSearchSession(id);
   tabs.value.splice(index, 1);
   if (activeId.value !== id) return;
+  cancelDraftTimer();
 
   const next = tabs.value[index] ?? tabs.value[index - 1] ?? null;
   activeId.value = next?.id ?? null;
 }
 
-function closeTab(id: string): void {
+async function closeTab(id: string): Promise<void> {
   const tab = tabs.value.find((item) => item.id === id);
   if (!tab) return;
 
@@ -416,7 +627,18 @@ function closeTab(id: string): void {
       content: `「${tab.title}」还有未保存的改动，关闭后可从草稿恢复。`,
       positiveText: '关闭',
       negativeText: '取消',
-      onPositiveClick: () => removeTab(id),
+      onPositiveClick: async () => {
+        if (tab.kind !== 'file' || !tab.isText) {
+          removeTab(id);
+          return;
+        }
+        if (tab.id === activeId.value) {
+          if (!(await flushDraft())) return;
+        } else {
+          await filesApi.saveDraft(tab.path, tab.content).catch(() => undefined);
+        }
+        removeTab(id);
+      },
     });
     return;
   }
@@ -424,10 +646,12 @@ function closeTab(id: string): void {
   removeTab(id);
 }
 
-/** 文件编辑器关闭时已经保存草稿，直接恢复来源目录标签 */
-function closeFileTab(): void {
+/** 文件编辑器关闭前先确保草稿落盘，再恢复来源目录标签 */
+async function closeFileTab(): Promise<void> {
   const tab = activeTab.value;
-  if (tab?.kind === 'file') removeTab(tab.id);
+  if (!tab || tab.kind !== 'file') return;
+  if (tab.isText && tab.dirty && !(await flushDraft())) return;
+  removeTab(tab.id);
 }
 
 function batchClose(predicate: (tab: Tab, index: number) => boolean, label: string): void {
@@ -437,9 +661,17 @@ function batchClose(predicate: (tab: Tab, index: number) => boolean, label: stri
 
   const apply = () => {
     const targetIds = new Set(targets.map((tab) => tab.id));
+    if (targetIds.has(activeId.value ?? '')) {
+      cancelDraftTimer();
+      if (draftAbort) {
+        draftAbort.abort();
+        draftAbort = null;
+      }
+    }
     for (const tab of targets) {
-      if (tab.kind === 'file' && tab.dirty) {
-        void filesApi.saveDraft(tab.path, tab.content).catch(() => undefined);
+      dropTabSearchSession(tab.id);
+      if (tab.kind === 'file' && tab.isText && tab.dirty) {
+        void filesApi.saveDraft(tab.path, tab.content, { keepalive: true }).catch(() => undefined);
       }
     }
     tabs.value = tabs.value.filter((tab) => !targetIds.has(tab.id));
@@ -486,35 +718,92 @@ function onTrashed(paths: string[]): void {
   const affected = (path: string): boolean =>
     paths.some((target) => path === target || path.startsWith(`${target}/`));
 
-  tabs.value = tabs.value.filter((tab) => tab.kind === 'trash' || !affected(tab.path));
+  const removedIds = new Set<string>();
+  for (const tab of tabs.value) {
+    if (tab.kind === 'trash' || !affected(tab.path)) continue;
+    removedIds.add(tab.id);
+    dropTabSearchSession(tab.id);
+  }
+  tabs.value = tabs.value.filter((tab) => !removedIds.has(tab.id));
   if (!tabs.value.some((tab) => tab.id === activeId.value)) {
+    cancelDraftTimer();
+    if (draftAbort) {
+      draftAbort.abort();
+      draftAbort = null;
+    }
     activeId.value = tabs.value[tabs.value.length - 1]?.id ?? null;
   }
   treeRefresh.value += 1;
 }
 
-function onEditorUpdate(content: string): void {
-  const tab = activeTab.value;
-  if (!tab || tab.kind !== 'file') return;
+function onEditorUpdate(rawContent: string): void {
+  const tab = activeTextFileTab();
+  const content = normalizeEditorText(rawContent);
+  if (!tab || tab.content === content) return;
+
   tab.content = content;
-  tab.dirty = true;
+  editVersion += 1;
+  tabEditVersions.set(tab.id, editVersion);
+
+  const modified = content !== tab.savedContent;
+  tab.dirty = modified;
+  if (modified) {
+    tab.draftSavedAt = null;
+    scheduleDraft();
+    return;
+  }
+
+  // 内容改回了磁盘上的已保存值：取消待发草稿并清掉服务器草稿，避免下次打开误提示
+  cancelDraftTimer();
+  tab.draftSavedAt = null;
+  removeDraftWhenClean(tab.id, tab.path);
 }
 
 async function saveActive(): Promise<void> {
-  const tab = activeTab.value;
-  if (!tab || tab.kind !== 'file' || !tab.isText || !tab.dirty || tab.saving) return;
+  const tab = activeTextFileTab();
+  if (!tab || !tab.dirty || tab.saving) return;
 
+  const tabId = tab.id;
+  const path = tab.path;
+  cancelDraftTimer();
   tab.saving = true;
   try {
-    const result = await filesApi.writeText(tab.path, tab.content);
-    tab.mtime = result.mtime;
-    tab.size = result.size;
-    tab.dirty = false;
-    void filesApi.removeDraft(tab.path).catch(() => undefined);
+    // 等在途草稿结束，避免保存成功后旧草稿请求又把草稿写回来
+    if (draftInFlight) await draftInFlight;
+    if (draftCleanup) await draftCleanup.catch(() => undefined);
+    const current = tabs.value.find((item) => item.id === tabId);
+    if (current?.kind !== 'file' || current.path !== path) return;
+    if (!current.dirty) return;
+    const version = tabEditVersions.get(tabId) ?? editVersion;
+    const writtenContent = current.content;
+    const result = await filesApi.writeText(path, writtenContent);
+    const editedSinceSave = (tabEditVersions.get(tabId) ?? version) !== version;
+    const latest = tabs.value.find((item) => item.id === tabId);
+    if (latest?.kind === 'file' && latest.path === path) {
+      latest.mtime = result.mtime;
+      latest.size = result.size;
+      latest.savedContent = writtenContent;
+      const modified = latest.content !== writtenContent;
+      latest.dirty = modified;
+      latest.draftSavedAt = null;
+      if (!modified) {
+        cancelDraftTimer();
+        await filesApi.removeDraft(path).catch(() => undefined);
+      } else {
+        // 保存期间继续编辑：保留 dirty 和最新内容，稍后保存最新修改
+        scheduleDraft();
+      }
+    } else if (!editedSinceSave) {
+      await filesApi.removeDraft(path).catch(() => undefined);
+    }
   } catch (error) {
     message.error((error as Error).message);
+    if (tabs.value.some((item) => item.id === tabId && item.kind === 'file' && item.dirty)) {
+      scheduleDraft();
+    }
   } finally {
-    tab.saving = false;
+    const latest = tabs.value.find((item) => item.id === tabId);
+    if (latest?.kind === 'file') latest.saving = false;
   }
 }
 
@@ -524,17 +813,20 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   void saveActive();
 });
 
+// 页面关闭/切后台兜底：keepalive 写草稿，不会随页面卸载被取消
+useEventListener(window, 'pagehide', () => sendDraftKeepalive());
+useEventListener(document, 'visibilitychange', () => {
+  if (document.visibilityState === 'hidden') sendDraftKeepalive();
+});
+
 onMounted(() => {
   openDir('/');
 });
 
-// 关闭窗口时把未保存的编辑内容尽力写回，避免直接丢失
 onBeforeUnmount(() => {
-  for (const tab of tabs.value) {
-    if (tab.kind === 'file' && tab.isText && tab.dirty) {
-      void filesApi.writeText(tab.path, tab.content).catch(() => undefined);
-    }
-  }
+  cancelDraftTimer();
+  sendDraftKeepalive();
+  for (const tab of tabs.value) dropTabSearchSession(tab.id);
 });
 </script>
 
@@ -668,6 +960,8 @@ onBeforeUnmount(() => {
           :ext="activeTab.ext"
           :dirty="activeTab.dirty"
           :saving="activeTab.saving"
+          :draft-saving="activeTab.draftSaving"
+          :draft-saved-at="activeTab.draftSavedAt"
           :warning="
             activeTab.path.startsWith('/.h_config/')
               ? '这是系统配置目录，修改可能导致应用异常或数据损坏，请谨慎操作。'

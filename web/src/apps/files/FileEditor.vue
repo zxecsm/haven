@@ -48,6 +48,8 @@ const props = defineProps<{
   ext: string;
   dirty: boolean;
   saving: boolean;
+  draftSaving: boolean;
+  draftSavedAt: number | null;
   warning?: string;
 }>();
 
@@ -64,7 +66,6 @@ const settings = useSettingsStore();
 const host = ref<HTMLElement>();
 let view: EditorView | null = null;
 let applying = false;
-let draftTimer: ReturnType<typeof setTimeout> | null = null;
 const language = new Compartment();
 const settingsCompartment = new Compartment();
 const syntaxCompartment = new Compartment();
@@ -391,9 +392,7 @@ function createView(): void {
           refreshHistoryState();
           if (searchOpen.value) refreshSearchCounts();
           if (!update.docChanged || applying) return;
-          const content = update.state.doc.toString();
-          emit('update', content);
-          scheduleDraft(content);
+          emit('update', update.state.doc.toString());
         }),
       ],
     }),
@@ -411,42 +410,6 @@ function setDocument(content: string): void {
     changes: { from: 0, to: view.state.doc.length, insert: content },
   });
   applying = false;
-}
-
-/** 编辑内容 1.2 秒后自动保存草稿，意外关闭也能恢复 */
-function scheduleDraft(content: string): void {
-  if (draftTimer) clearTimeout(draftTimer);
-  const path = props.path;
-  draftTimer = setTimeout(() => {
-    void filesApi.saveDraft(path, content).catch(() => undefined);
-  }, 1200);
-}
-
-async function checkDraft(): Promise<void> {
-  const path = props.path;
-  const draft = await filesApi.draft(path).catch(() => null);
-  if (!draft || path !== props.path) return;
-
-  if (draft.content === props.content) {
-    void filesApi.removeDraft(path).catch(() => undefined);
-    return;
-  }
-
-  dialog.warning({
-    title: '发现未保存的草稿',
-    content: `「${props.title}」有一份 ${new Date(draft.updatedAt).toLocaleString('zh-CN')} 的草稿，是否恢复？`,
-    positiveText: '恢复草稿',
-    negativeText: '忽略',
-    onPositiveClick: () => {
-      if (path !== props.path) return;
-      setDocument(draft.content);
-      emit('update', draft.content);
-      message.success('草稿已恢复，记得保存');
-    },
-    onNegativeClick: () => {
-      void filesApi.removeDraft(path).catch(() => undefined);
-    },
-  });
 }
 
 function applySettings(): void {
@@ -488,26 +451,27 @@ function restoreRevision(): void {
 }
 
 function closeEditor(): void {
-  if (props.dirty) {
-    const content = view?.state.doc.toString() ?? props.content;
-    void filesApi.saveDraft(props.path, content).catch(() => undefined);
-  }
   emit('close');
 }
 
 onMounted(() => {
   createView();
-  void checkDraft();
 });
 
 watch(
   () => props.path,
   () => {
-    if (draftTimer) clearTimeout(draftTimer);
-    draftTimer = null;
     setDocument(props.content);
     view?.dispatch({ effects: language.reconfigure(languageExtension.value) });
-    void checkDraft();
+  },
+);
+
+// 父组件恢复草稿或替换内容时同步到编辑器；本地输入回传的相同内容会直接跳过
+watch(
+  () => props.content,
+  (content) => {
+    if (!view || view.state.doc.toString() === content) return;
+    setDocument(content);
   },
 );
 
@@ -534,11 +498,6 @@ onBeforeUnmount(() => {
       head,
     });
   }
-  if (draftTimer) clearTimeout(draftTimer);
-  if (props.dirty) {
-    const content = view?.state.doc.toString() ?? props.content;
-    void filesApi.saveDraft(props.path, content).catch(() => undefined);
-  }
   view?.destroy();
   view = null;
 });
@@ -555,6 +514,12 @@ function formatTime(ms: number): string {
 
 const lines = computed(() => (props.content.match(/\n/g)?.length ?? 0) + 1);
 const chars = computed(() => props.content.length);
+const saveStatus = computed(() => {
+  if (props.saving) return '保存中…';
+  if (props.draftSaving) return '草稿保存中…';
+  if (props.dirty) return props.draftSavedAt ? '草稿已保存' : '未保存';
+  return '已保存';
+});
 </script>
 
 <template>
@@ -562,9 +527,7 @@ const chars = computed(() => props.content.length);
     <header class="editor-head">
       <span class="path" :title="path">{{ path }}</span>
       <div class="head-actions">
-        <span class="status" :class="{ dirty, saving }">
-          {{ saving ? '保存中…' : dirty ? '未保存' : '已保存' }}
-        </span>
+        <span class="status" :class="{ dirty, saving }">{{ saveStatus }}</span>
         <button
           class="save-btn"
           title="保存 (Ctrl+S)"

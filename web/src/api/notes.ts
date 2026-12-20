@@ -231,7 +231,7 @@ export const notesApi = {
       tags: string[];
       baseUpdatedAt: number | null;
       updatedAt: number;
-    } | null>(`/notes/${noteId}/draft`);
+    } | null>(`/notes/${noteId}/draft`, undefined, { silent: true });
   },
 
   saveDraft(

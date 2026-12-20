@@ -115,6 +115,9 @@ const folderShareTitle = computed(
 
 const title = ref('');
 const content = ref('');
+/** 当前笔记已保存到服务器的标题/正文基线，用于判断是否真的有未保存修改 */
+const savedTitle = ref('');
+const savedContent = ref('');
 
 const dirty = ref(false);
 const saving = ref(false);
@@ -235,6 +238,8 @@ const diffLoading = ref(false);
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
 /** 同一时间只跑一个草稿保存循环，避免并发写把旧内容覆盖到新内容 */
 let draftInFlight: Promise<boolean> | null = null;
+/** 内容回到已保存值后的草稿清理队列：等旧草稿结束后再删，避免晚到的请求把草稿写回来 */
+let draftCleanup: Promise<void> | null = null;
 /** 当前在途普通草稿请求的取消器：页面隐藏/关闭时让位给 keepalive 最新快照 */
 let draftAbort: AbortController | null = null;
 /** 每次编辑 +1，保存返回时用于判断期间有没有新输入 */
@@ -613,8 +618,11 @@ async function openNote(id: string): Promise<void> {
     current.value = note;
     selectedId.value = note.id;
     selectedFolderId.value = note.notebookId;
+    const initialContent = normalizeText(note.content);
     title.value = note.title;
-    content.value = note.content;
+    content.value = initialContent;
+    savedTitle.value = note.title;
+    savedContent.value = initialContent;
     dirty.value = false;
     savedAt.value = note.updatedAt;
     baseUpdatedAt.value = note.updatedAt;
@@ -690,12 +698,57 @@ async function createNote(
 
 /* ============================== 保存 ============================== */
 
-function markDirty(): void {
+/** CodeMirror 内部统一使用 \n，比较和保存也按同样格式处理 CRLF */
+function normalizeText(value: string): string {
+  return value.replace(/\r\n?/g, '\n');
+}
+
+function normalizedTitle(): string {
+  return title.value.trim() || '无标题笔记';
+}
+
+/** 标题按保存时的实际值比较，避免只有首尾空白时误判为未保存 */
+function isNoteModified(): boolean {
+  return (
+    normalizedTitle() !== savedTitle.value || normalizeText(content.value) !== savedContent.value
+  );
+}
+
+/** 内容回到已保存值时清掉服务器草稿，并和后续草稿保存保持顺序 */
+function removeDraftWhenClean(noteId: string): void {
+  cancelDraftTimer();
+  const previous = draftCleanup ?? Promise.resolve();
+  const cleanup = previous
+    .catch(() => undefined)
+    .then(async () => {
+      if (draftInFlight) await draftInFlight.catch(() => false);
+      if (current.value?.id === noteId && dirty.value) return;
+      await notesApi.removeDraft(noteId).catch(() => undefined);
+    });
+  draftCleanup = cleanup;
+  void cleanup.finally(() => {
+    if (draftCleanup === cleanup) draftCleanup = null;
+  });
+}
+
+/** 每次编辑记录版本，并按已保存内容重新判断未保存状态 */
+function markEdited(): void {
   editVersion += 1;
   if (current.value) noteEditVersions.set(current.value.id, editVersion);
-  dirty.value = true;
+
+  if (isNoteModified()) {
+    dirty.value = true;
+    draftSavedAt.value = null;
+    scheduleDraft();
+    return;
+  }
+
+  // 改回了服务器上的已保存值：取消待发草稿并删除已有草稿，避免下次打开误提示
+  const wasDirty = dirty.value;
+  dirty.value = false;
   draftSavedAt.value = null;
-  scheduleDraft();
+  cancelDraftTimer();
+  if (wasDirty && current.value) removeDraftWhenClean(current.value.id);
 }
 
 /** 自动保存只写草稿，不写笔记正文，也不产生历史版本 */
@@ -718,8 +771,8 @@ async function runDraftSave(): Promise<boolean> {
       if (!note || !dirty.value) break;
       const version = editVersion;
       const payload = {
-        title: title.value.trim() || '无标题笔记',
-        content: content.value,
+        title: normalizedTitle(),
+        content: normalizeText(content.value),
         tags: note.tags,
         baseUpdatedAt: baseUpdatedAt.value ?? null,
       };
@@ -765,8 +818,9 @@ async function runDraftSave(): Promise<boolean> {
 }
 
 /** 自动/手动刷草稿都走同一个串行入口，返回是否写入成功 */
-function saveDraftOnly(): Promise<boolean> {
+async function saveDraftOnly(): Promise<boolean> {
   cancelDraftTimer();
+  if (draftCleanup) await draftCleanup.catch(() => undefined);
   if (!draftInFlight) draftInFlight = Promise.resolve().then(runDraftSave);
   return draftInFlight;
 }
@@ -778,8 +832,8 @@ function draftPayload(note: NoteDetail): {
   baseUpdatedAt: number | null;
 } {
   return {
-    title: title.value.trim() || '无标题笔记',
-    content: content.value,
+    title: normalizedTitle(),
+    content: normalizeText(content.value),
     tags: note.tags,
     baseUpdatedAt: baseUpdatedAt.value ?? null,
   };
@@ -794,9 +848,7 @@ function sendDraftKeepalive(): void {
     draftAbort.abort();
     draftAbort = null;
   }
-  void notesApi
-    .saveDraft(note.id, draftPayload(note), { keepalive: true })
-    .catch(() => undefined);
+  void notesApi.saveDraft(note.id, draftPayload(note), { keepalive: true }).catch(() => undefined);
 }
 
 /** 手动保存：写入笔记并记录历史，然后清掉草稿 */
@@ -850,6 +902,7 @@ async function save(force = false): Promise<boolean> {
   try {
     // 等在途草稿结束，避免保存成功后旧草稿请求又把草稿写回来
     if (draftInFlight) await draftInFlight;
+    if (draftCleanup) await draftCleanup.catch(() => undefined);
     if (current.value?.id !== note.id) return false;
     if (!dirty.value) return true;
     version = editVersion;
@@ -866,6 +919,8 @@ async function save(force = false): Promise<boolean> {
 
     if (current.value?.id === note.id) {
       baseUpdatedAt.value = updated.updatedAt;
+      savedTitle.value = updated.title;
+      savedContent.value = normalizeText(updated.content);
       if (!editedSinceSave) {
         current.value = { ...current.value, ...updated };
         dirty.value = false;
@@ -876,7 +931,7 @@ async function save(force = false): Promise<boolean> {
         remoteNote.value = null;
         message.success('已保存');
       } else {
-        // 保存期间继续编辑：只合并元信息，保留本地更新的标题/正文和 dirty，稍后保存最新修改
+        // 保存期间继续编辑：只合并元信息，保留本地更新的标题/正文，并按新基线重新判断脏状态
         current.value = {
           ...current.value,
           ...updated,
@@ -885,7 +940,15 @@ async function save(force = false): Promise<boolean> {
         };
         savedAt.value = updated.updatedAt;
         applyTreeNote(updated);
-        scheduleDraft();
+        draftSavedAt.value = null;
+        if (isNoteModified()) {
+          dirty.value = true;
+          scheduleDraft();
+        } else {
+          dirty.value = false;
+          cancelDraftTimer();
+          await notesApi.removeDraft(note.id).catch(() => undefined);
+        }
       }
     } else {
       // 已切到别的笔记：保存期间没有新编辑才清掉草稿，有更新编辑时保留切走前写入的草稿
@@ -918,10 +981,12 @@ function applyRemoteNote(detail: NoteDetail): void {
   cancelDraftTimer();
   editVersion += 1;
   noteEditVersions.delete(detail.id);
-  const appliedVersion = editVersion;
   current.value = detail;
+  const normalizedContent = normalizeText(detail.content);
   title.value = detail.title;
-  content.value = detail.content;
+  content.value = normalizedContent;
+  savedTitle.value = detail.title;
+  savedContent.value = normalizedContent;
   dirty.value = false;
   draftSavedAt.value = null;
   savedAt.value = detail.updatedAt;
@@ -929,12 +994,8 @@ function applyRemoteNote(detail: NoteDetail): void {
   remoteNote.value = null;
   editorSession.value += 1;
   applyTreeNote(detail);
-  void (async () => {
-    if (draftInFlight) await draftInFlight.catch(() => false);
-    // 应用远端内容后若期间又产生了新编辑，保留草稿；否则清掉旧草稿
-    const editedLater = (noteEditVersions.get(detail.id) ?? appliedVersion) !== appliedVersion;
-    if (!editedLater) await notesApi.removeDraft(detail.id).catch(() => undefined);
-  })();
+  // 应用远端内容后若期间又产生了新编辑，清理队列会跳过删除，保留草稿
+  removeDraftWhenClean(detail.id);
 }
 
 function promptConflict(latest: NoteDetail): void {
@@ -994,6 +1055,7 @@ async function flushSave(): Promise<boolean> {
   cancelDraftTimer();
   if (!dirty.value) {
     if (draftInFlight) await draftInFlight.catch(() => false);
+    if (draftCleanup) await draftCleanup.catch(() => undefined);
     return true;
   }
   return save();
@@ -1003,6 +1065,7 @@ async function flushDraft(): Promise<boolean> {
   cancelDraftTimer();
   if (!dirty.value) {
     if (draftInFlight) await draftInFlight;
+    if (draftCleanup) await draftCleanup.catch(() => undefined);
     return true;
   }
   const ok = await saveDraftOnly();
@@ -1014,7 +1077,8 @@ async function checkNoteDraft(note: NoteDetail): Promise<void> {
   const draft = await notesApi.draft(note.id).catch(() => null);
   if (!draft) return;
 
-  const same = draft.title === note.title && draft.content === note.content;
+  const same =
+    draft.title === note.title && normalizeText(draft.content) === normalizeText(note.content);
   if (same) {
     void notesApi.removeDraft(note.id).catch(() => undefined);
     return;
@@ -1033,18 +1097,20 @@ async function checkNoteDraft(note: NoteDetail): Promise<void> {
       editVersion += 1;
       noteEditVersions.set(note.id, editVersion);
       title.value = draft.title;
-      content.value = draft.content;
+      content.value = normalizeText(draft.content);
       await nextTick();
-      dirty.value = true;
+      const modified = isNoteModified();
+      dirty.value = modified;
       remoteNote.value = null;
       // 用草稿保存时的基准版本；若期间服务端又有更新，手动保存时会正常触发冲突提示
       baseUpdatedAt.value = draft.baseUpdatedAt ?? note.updatedAt;
-      draftSavedAt.value = draft.updatedAt;
+      draftSavedAt.value = modified ? draft.updatedAt : null;
+      if (!modified) removeDraftWhenClean(note.id);
       if (draft.tags.length > 0) {
         current.value = { ...current.value, tags: draft.tags };
       }
       const node = treeData.value.notes.find((item) => item.id === note.id);
-      if (node) node.title = draft.title || '无标题笔记';
+      if (node) node.title = modified ? draft.title || '无标题笔记' : note.title;
       message.info('草稿已恢复，记得手动保存');
     },
     onNegativeClick: () => {
@@ -1325,6 +1391,8 @@ function closeCurrentNote(reason?: string): void {
   lastNoteId.value = null;
   title.value = '';
   content.value = '';
+  savedTitle.value = '';
+  savedContent.value = '';
   dirty.value = false;
   savedAt.value = null;
   baseUpdatedAt.value = null;
@@ -1512,8 +1580,13 @@ async function onRemoteNoteUpdated(note: NoteSummary, changed: string[]): Promis
   if (detail.updatedAt <= (baseUpdatedAt.value ?? 0)) return;
   if (!dirty.value && !saving.value) {
     // 正文没有实际变化（例如只改了标签）时不重置编辑器，避免光标跳动
-    if (detail.content === content.value && detail.title === title.value) {
+    if (
+      normalizeText(detail.content) === normalizeText(content.value) &&
+      detail.title === title.value
+    ) {
       current.value = detail;
+      savedTitle.value = detail.title;
+      savedContent.value = normalizeText(detail.content);
       savedAt.value = detail.updatedAt;
       baseUpdatedAt.value = detail.updatedAt;
       return;
@@ -1536,7 +1609,8 @@ async function syncCurrentMeta(): Promise<void> {
   if (!detail || current.value?.id !== note.id) return;
 
   const unchanged =
-    detail.content === current.value.content && detail.title === current.value.title;
+    normalizeText(detail.content) === normalizeText(current.value.content) &&
+    detail.title === current.value.title;
   current.value = {
     ...current.value,
     ...detail,
@@ -1544,6 +1618,8 @@ async function syncCurrentMeta(): Promise<void> {
   };
   // 只有服务端正文/标题确实没变（比如只是移动分类）才推进基准版本
   if (unchanged && !saving.value) {
+    savedTitle.value = detail.title;
+    savedContent.value = normalizeText(detail.content);
     savedAt.value = detail.updatedAt;
     baseUpdatedAt.value = detail.updatedAt;
   }
@@ -1708,17 +1784,17 @@ watch(
 );
 
 function onTitleInput(): void {
-  markDirty();
+  markEdited();
   // 树里实时跟随标题，不用等保存
   const node = current.value
     ? treeData.value.notes.find((item) => item.id === current.value?.id)
     : null;
-  if (node) node.title = title.value || '无标题笔记';
+  if (node) node.title = normalizedTitle();
 }
 
 function onEditorChange(markdown: string): void {
   content.value = markdown;
-  markDirty();
+  markEdited();
 }
 
 const saveStatus = computed(() => {
@@ -2774,11 +2850,13 @@ function restoreRevision(): void {
     onPositiveClick: async () => {
       if (current.value?.id !== note.id) return;
       title.value = detail.title;
-      content.value = detail.content;
+      content.value = normalizeText(detail.content);
       await nextTick();
-      markDirty();
-      const ok = await save();
-      if (!ok) return;
+      markEdited();
+      if (dirty.value) {
+        const ok = await save();
+        if (!ok) return;
+      }
       revisionDetail.value = null;
       historyOpen.value = false;
       message.success('已恢复历史版本');

@@ -3682,10 +3682,15 @@ function onPlaylistDragStart(playlist: MusicPlaylist, event: DragEvent): void {
 
 function onPlaylistDragOver(playlist: MusicPlaylist, event: DragEvent): void {
   if (!draggingTrackIds.value.length && !draggingPlaylistId.value) return;
+  if (draggingPlaylistId.value === playlist.id) {
+    dropPlaylistId.value = '';
+    dropPlaylistPosition.value = null;
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
 
-  if (draggingPlaylistId.value && draggingPlaylistId.value !== playlist.id) {
+  if (draggingPlaylistId.value) {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     dropPlaylistPosition.value = event.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
   } else {

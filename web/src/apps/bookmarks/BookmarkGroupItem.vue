@@ -69,6 +69,10 @@ const moreOptions: DropdownOption[] = [
 
 function onDragOver(event: DragEvent): void {
   if (!props.dragType) return;
+  if (props.dragType === 'group' && props.draggingId === props.node.id) {
+    dropHint.value = null;
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
 

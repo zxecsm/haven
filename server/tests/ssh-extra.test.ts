@@ -94,6 +94,14 @@ describe('SSH 快捷命令与历史', () => {
     let order = list.body.groups.map((group: { id: string }) => group.id);
     expect(order.indexOf(c)).toBeLessThan(order.indexOf(a));
 
+    // 自身作为锚点时静默忽略，不报错也不改顺序
+    await agent
+      .post('/api/ssh/quick/groups/batch/position')
+      .send({ ids: [c], beforeId: c })
+      .expect(200);
+    list = await agent.get('/api/ssh/quick');
+    expect(list.body.groups.map((group: { id: string }) => group.id)).toEqual(order);
+
     const first = await agent
       .post('/api/ssh/quick/commands')
       .send({ groupId: a, title: '命令一', command: 'echo one' });
@@ -114,6 +122,14 @@ describe('SSH 快捷命令与历史', () => {
     list = await agent.get('/api/ssh/quick');
     target = list.body.groups.find((group: { id: string }) => group.id === b);
     expect(target.commands[0].id).toBe(ids[1]);
+
+    await agent
+      .post('/api/ssh/quick/commands/batch/position')
+      .send({ groupId: b, ids: [ids[1]], beforeId: ids[1] })
+      .expect(200);
+    list = await agent.get('/api/ssh/quick');
+    target = list.body.groups.find((group: { id: string }) => group.id === b);
+    expect(target.commands.map((item: { id: string }) => item.id)).toEqual([ids[1], ids[0]]);
 
     const removedCommands = await agent.post('/api/ssh/quick/commands/batch/delete').send({ ids });
     expect(removedCommands.body).toEqual({ removed: 2 });
@@ -181,10 +197,33 @@ describe('SSH 快捷命令与历史', () => {
       (host: { groupId: string | null }) => host.groupId === b,
     );
     expect(groupBHosts).toHaveLength(2);
+    const groupBOrder = groupBHosts.map((host: { id: string }) => host.id);
+
+    await agent
+      .post('/api/ssh/hosts/batch/position')
+      .send({ ids: [firstId], groupId: b, afterId: firstId })
+      .expect(200);
+    tree = await agent.get('/api/ssh/tree');
+    expect(
+      tree.body.hosts
+        .filter((host: { groupId: string | null }) => host.groupId === b)
+        .map((host: { id: string }) => host.id),
+    ).toEqual(groupBOrder);
 
     await agent
       .post('/api/ssh/groups/batch/position')
       .send({ ids: [b], parentId: a })
+      .expect(200);
+    tree = await agent.get('/api/ssh/tree');
+    expect(tree.body.groups.find((group: { id: string }) => group.id === b).parentId).toBe(a);
+
+    await agent
+      .post('/api/ssh/groups/batch/position')
+      .send({ ids: [b], parentId: a, beforeId: b })
+      .expect(200);
+    await agent
+      .post('/api/ssh/groups/batch/position')
+      .send({ ids: [b], parentId: b })
       .expect(200);
     tree = await agent.get('/api/ssh/tree');
     expect(tree.body.groups.find((group: { id: string }) => group.id === b).parentId).toBe(a);

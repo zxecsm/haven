@@ -1677,6 +1677,7 @@ export const musicService = {
       throw AppError.notFound('歌曲不在歌单中');
     }
     const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId === trackId) return { ok: true };
     if (anchorId && !order.some((item) => item.track_id === anchorId)) {
       throw AppError.badRequest('目标歌曲不在歌单中');
     }

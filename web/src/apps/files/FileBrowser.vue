@@ -37,7 +37,7 @@ import {
 } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRefs, watch } from 'vue';
 import { useElementSize, useStorage } from '@vueuse/core';
 
 import { filesApi, type FileConflict } from '@/api/files';
@@ -74,6 +74,7 @@ import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
 import { fileIcon, formatDate, formatSize } from './icons';
 import { dirSnapshots, type DirSnapshot } from './listCache';
+import { getTabSearchSession, resetTabSearchSession, type FileSortKey } from './searchSession';
 import { recallDirScroll, rememberDirScroll } from './tabMemory';
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg']);
@@ -168,8 +169,32 @@ const nextCursor = ref<string | null>(null);
 const loadingMore = ref(false);
 const listError = ref('');
 const showHidden = useStorage('haven:files:hidden', false);
-const sortKey = ref<'name' | 'size' | 'mtime' | 'ctime'>('name');
-const sortDir = ref<1 | -1>(1);
+
+/** 搜索、搜索结果和排序都按标签保存在会话里，切走再切回来不会丢 */
+const searchSession = getTabSearchSession(props.tabId);
+if (searchSession.boundPath && searchSession.boundPath !== props.path) {
+  resetTabSearchSession(searchSession);
+}
+searchSession.boundPath = props.path;
+
+const {
+  query,
+  results: searchResults,
+  searching,
+  cancelled: searchCancelled,
+  scanTaskId: searchScanTaskId,
+  snapshotId: searchSnapshotId,
+  total: searchTotal,
+  loadedRows: searchLoadedRows,
+  hasMore: searchHasMore,
+  stale: searchStale,
+  truncated: searchTruncated,
+  builtAt: searchBuiltAt,
+  root: searchRoot,
+  searchScrollTop,
+  sortKey,
+  sortDir,
+} = toRefs(searchSession);
 
 /** 列表统一按状态变更时间（ctime）显示，缺失时退回修改时间 */
 function entryTime(entry: FileEntry): number {
@@ -181,13 +206,7 @@ function relativeTime(ms: number): string {
   return formatRelativeTime(ms, Date.now(), true);
 }
 
-const query = ref('');
-const searchResults = ref<FileEntry[]>([]);
-const searching = ref(false);
-const searchCancelled = ref(false);
 const deepSearch = useStorage('haven:files:deep', true);
-let searchScanToken = 0;
-let searchPageToken = 0;
 
 const fileInput = ref<HTMLInputElement>();
 const folderInput = ref<HTMLInputElement>();
@@ -274,15 +293,6 @@ const handledTasks = new Set<string>();
 /** 已经按"开始运行"处理过的删除任务（条目在改名隔离时就该从列表消失） */
 const startedTasks = new Set<string>();
 const sizeTaskPaths = new Map<string, string>();
-const searchScanTaskId = ref<string | null>(null);
-const searchSnapshotId = ref<string | null>(null);
-const searchTotal = ref(0);
-const searchLoadedRows = ref(0);
-const searchHasMore = ref(false);
-const searchStale = ref(false);
-const searchTruncated = ref(false);
-const searchBuiltAt = ref(0);
-const searchRoot = ref('');
 const SEARCH_PAGE_SIZE = 100;
 
 /** 任务详情只带结果路径，提交时先记下来源 / 目标目录，完成后直接改本地列表 */
@@ -345,11 +355,12 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
     if (searchScanTaskId.value !== task.id) return;
     searchScanTaskId.value = null;
 
-    const token = searchScanToken;
-    if (token !== searchPageToken) return;
+    const token = searchSession.scanToken;
+    if (token !== searchSession.pageToken) return;
 
     if (task.status === 'done') {
       const detail = await tasks.loadDetail(task.id, true);
+      if (token !== searchSession.pageToken) return;
       const result = detail?.result as
         { snapshotId?: string; total?: number; truncated?: boolean; builtAt?: number } | undefined;
       if (result?.snapshotId) {
@@ -962,11 +973,18 @@ function saveDirSnapshot(path: string, scrollTop?: number): void {
     const oldest = dirSnapshots.keys().next().value;
     if (oldest) dirSnapshots.delete(oldest);
   }
+  const existing = dirSnapshots.get(key);
+  const resolvedScroll =
+    scrollTop !== undefined
+      ? scrollTop
+      : query.value
+        ? (existing?.scrollTop ?? recallDirScroll(props.tabId, path) ?? 0)
+        : (scrollElement()?.scrollTop ?? 0);
   dirSnapshots.set(key, {
     entries: entries.value,
     total: totalEntries.value,
     nextCursor: nextCursor.value,
-    scrollTop: scrollTop ?? scrollElement()?.scrollTop ?? 0,
+    scrollTop: resolvedScroll,
   });
 }
 
@@ -990,11 +1008,22 @@ function restoreScroll(top: number): void {
 /** 记住当前目录的滚动位置，切换标签页或前进/后退后用它还原 */
 function captureScroll(path: string): number {
   const top = scrollElement()?.scrollTop ?? 0;
-  if (path) rememberDirScroll(props.tabId, path, top);
+  if (path && !query.value) rememberDirScroll(props.tabId, path, top);
   return top;
 }
 
-function toggleSort(key: 'name' | 'size' | 'mtime' | 'ctime'): void {
+/** 离开当前视图前保存滚动：搜索视图单独记，普通目录仍写入原来的滚动记忆 */
+function saveCurrentViewScroll(path: string): void {
+  if (!path) return;
+  if (query.value) {
+    searchScrollTop.value = scrollElement()?.scrollTop ?? 0;
+    saveDirSnapshot(path);
+    return;
+  }
+  saveDirSnapshot(path, captureScroll(path));
+}
+
+function toggleSort(key: FileSortKey): void {
   if (sortKey.value === key) {
     sortDir.value = sortDir.value === 1 ? -1 : 1;
     return;
@@ -1219,7 +1248,7 @@ async function reloadPreserving(keepSelection = false): Promise<void> {
       selected.value = [];
       selectionAnchor.value = null;
     }
-    saveDirSnapshot(props.path, top);
+    saveDirSnapshot(props.path, query.value ? undefined : top);
     // 搜索结果是独立视图：CRUD 已按路径在本地更新，这里不再重跑搜索以免清空结果
     await nextTick();
     if (anchor && viewMode.value === 'grid') {
@@ -1239,6 +1268,10 @@ async function load(
     keepScroll?: boolean;
     keepSelection?: boolean;
     scrollTop?: number;
+    /** 恢复已保存的搜索时只更新底层目录，不重新触发搜索 */
+    skipSearch?: boolean;
+    /** 恢复搜索时滚动位置由搜索结果会话负责 */
+    skipScrollRestore?: boolean;
   } = {},
 ): Promise<void> {
   const hydrated = options.silent ? null : hydrateDirSnapshot(props.path);
@@ -1247,7 +1280,9 @@ async function load(
     (options.keepScroll ? (scrollElement()?.scrollTop ?? 0) : (hydrated?.scrollTop ?? 0));
   if (!options.silent && !hydrated) loading.value = true;
   // 先用快照把列表渲染出来并恢复位置，避免等接口返回时先停在顶部
-  if (hydrated) void nextTick(() => restoreScroll(savedTop));
+  if (hydrated && !options.skipScrollRestore) {
+    void nextTick(() => restoreScroll(savedTop));
+  }
   error.value = '';
   configDirBlocked.value = false;
   if (!options.keepSelection) {
@@ -1270,7 +1305,7 @@ async function load(
     listError.value = '';
     saveDirSnapshot(props.path, savedTop);
     // 搜索状态下 entries 不是当前视图的数据源，需要重新跑一次搜索
-    if (query.value.trim()) void runSearch();
+    if (!options.skipSearch && query.value.trim()) void runSearch();
   } catch (err) {
     if (seq !== scrollLoadSeq) return;
     error.value = (err as Error).message;
@@ -1283,8 +1318,10 @@ async function load(
   } finally {
     if (seq === scrollLoadSeq) {
       if (!options.silent) loading.value = false;
-      await nextTick();
-      restoreScroll(savedTop);
+      if (!options.skipScrollRestore) {
+        await nextTick();
+        restoreScroll(savedTop);
+      }
     }
   }
 }
@@ -1310,14 +1347,27 @@ watch(
   ([path], previous) => {
     const previousPath = previous?.[0];
     const previousToken = previous?.[1];
+    const initialMount = previousPath === undefined;
     if (renderedPath.value) {
-      saveDirSnapshot(renderedPath.value, captureScroll(renderedPath.value));
+      saveCurrentViewScroll(renderedPath.value);
     }
     // 首次挂载（切回该标签页）同样还原位置；同一标签内换目录则回到顶部
-    const restorePosition =
-      previousPath === undefined || (props.scrollRestoreToken ?? 0) !== previousToken;
+    const restorePosition = initialMount || (props.scrollRestoreToken ?? 0) !== previousToken;
+    const restoringSearch = initialMount && Boolean(query.value);
     renderedPath.value = path;
+    searchSession.boundPath = path;
     cancelPathEdit();
+    if (restoringSearch) {
+      // 后台刷新底层目录，界面保持搜索会话，滚动由搜索会话恢复
+      void load({
+        silent: true,
+        skipSearch: true,
+        skipScrollRestore: true,
+        scrollTop: recallDirScroll(props.tabId, path) ?? 0,
+      });
+      void nextTick(() => restoreScroll(searchScrollTop.value));
+      return;
+    }
     void load({ scrollTop: restorePosition ? (recallDirScroll(props.tabId, path) ?? 0) : 0 });
   },
   { immediate: true },
@@ -1479,6 +1529,11 @@ function onPaste(event: ClipboardEvent): void {
 onMounted(() => {
   window.addEventListener('keydown', onKeyboard);
   window.addEventListener('paste', onPaste);
+  if (query.value) {
+    // 搜索结果已经随会话恢复，等虚拟列表挂载后再还原搜索滚动位置
+    void nextTick(() => restoreScroll(searchScrollTop.value));
+  }
+  resumePendingSearch();
 });
 
 function open(entry: FileEntry): void {
@@ -2353,16 +2408,22 @@ function resetSearchState(): void {
   searchBuiltAt.value = 0;
   searchRoot.value = '';
   searchResults.value = [];
+  searchScrollTop.value = 0;
 }
 
 function stopSearch(cancelled = false): void {
   const current = searchScanTaskId.value;
   searchScanTaskId.value = null;
-  searchPageToken += 1;
+  searchSession.pageToken += 1;
   if (current) void tasks.cancel(current);
   searching.value = false;
   resetSearchState();
   searchCancelled.value = cancelled;
+}
+
+function closeSearch(): void {
+  stopSearch(false);
+  if (query.value) query.value = '';
 }
 
 // 输入变化只作废旧结果，不自动搜索；必须点“搜索”或按 Enter
@@ -2370,10 +2431,12 @@ watch([query, deepSearch], () => {
   stopSearch(false);
 });
 
+// 切换到其他目录时退出搜索，避免旧关键词留在搜索框并触发新目录搜索
 watch(
   () => props.path,
-  () => {
-    stopSearch(false);
+  (path) => {
+    searchSession.boundPath = path;
+    closeSearch();
   },
 );
 
@@ -2388,6 +2451,7 @@ async function loadFirstSearchPage(
   q: string,
   token: number,
 ): Promise<void> {
+  if (token !== searchSession.pageToken) return;
   if (!q) {
     searching.value = false;
     return;
@@ -2402,7 +2466,7 @@ async function loadFirstSearchPage(
       dir: sortDir.value === 1 ? 'asc' : 'desc',
       showHidden: showHidden.value,
     });
-    if (token !== searchPageToken) return;
+    if (token !== searchSession.pageToken) return;
 
     searchSnapshotId.value = snapshot.id;
     searchBuiltAt.value = snapshot.builtAt;
@@ -2417,7 +2481,7 @@ async function loadFirstSearchPage(
     searchTruncated.value = page.snapshot.truncated;
     searchBuiltAt.value = page.snapshot.builtAt;
   } catch (err) {
-    if (token !== searchPageToken) return;
+    if (token !== searchSession.pageToken) return;
     if ([404, 410].includes((err as { status?: number }).status ?? 0)) {
       void runSearch();
       return;
@@ -2428,7 +2492,7 @@ async function loadFirstSearchPage(
     searchHasMore.value = false;
     message.error((err as Error).message);
   } finally {
-    if (token === searchPageToken) searching.value = false;
+    if (token === searchSession.pageToken) searching.value = false;
   }
 }
 
@@ -2437,7 +2501,7 @@ async function reloadSearchFirstPage(): Promise<void> {
   const q = query.value.trim();
   if (!snapshotId || !q) return;
 
-  const token = ++searchPageToken;
+  const token = ++searchSession.pageToken;
   try {
     const page = await filesApi.searchPage(snapshotId, {
       q,
@@ -2447,7 +2511,7 @@ async function reloadSearchFirstPage(): Promise<void> {
       dir: sortDir.value === 1 ? 'asc' : 'desc',
       showHidden: showHidden.value,
     });
-    if (token !== searchPageToken) return;
+    if (token !== searchSession.pageToken) return;
 
     searchResults.value = page.items;
     searchTotal.value = page.total;
@@ -2457,7 +2521,7 @@ async function reloadSearchFirstPage(): Promise<void> {
     searchTruncated.value = page.snapshot.truncated;
     searchBuiltAt.value = page.snapshot.builtAt;
   } catch (err) {
-    if (token !== searchPageToken) return;
+    if (token !== searchSession.pageToken) return;
     if ([404, 410].includes((err as { status?: number }).status ?? 0)) {
       void runSearch();
       return;
@@ -2471,7 +2535,7 @@ async function loadMoreSearch(): Promise<void> {
   const q = query.value.trim();
   if (!snapshotId || !q || loadingMore.value || !searchHasMore.value) return;
 
-  const token = searchPageToken;
+  const token = searchSession.pageToken;
   loadingMore.value = true;
   try {
     const page = await filesApi.searchPage(snapshotId, {
@@ -2482,7 +2546,7 @@ async function loadMoreSearch(): Promise<void> {
       dir: sortDir.value === 1 ? 'asc' : 'desc',
       showHidden: showHidden.value,
     });
-    if (token !== searchPageToken) return;
+    if (token !== searchSession.pageToken) return;
 
     const known = new Set(searchResults.value.map((entry) => entry.path));
     searchResults.value = [
@@ -2496,14 +2560,14 @@ async function loadMoreSearch(): Promise<void> {
     searchTruncated.value = page.snapshot.truncated;
     searchBuiltAt.value = page.snapshot.builtAt;
   } catch (err) {
-    if (token !== searchPageToken) return;
+    if (token !== searchSession.pageToken) return;
     if ([404, 410].includes((err as { status?: number }).status ?? 0)) {
       void runSearch();
       return;
     }
     message.error((err as Error).message);
   } finally {
-    if (token === searchPageToken) loadingMore.value = false;
+    if (token === searchSession.pageToken) loadingMore.value = false;
   }
 }
 
@@ -2528,8 +2592,8 @@ async function runSearchInternal(force: boolean): Promise<void> {
   searchScanTaskId.value = null;
   if (previous) void tasks.cancel(previous);
 
-  const token = ++searchPageToken;
-  searchScanToken = token;
+  const token = ++searchSession.pageToken;
+  searchSession.scanToken = token;
   searching.value = true;
   searchCancelled.value = false;
   resetSearchState();
@@ -2540,7 +2604,7 @@ async function runSearchInternal(force: boolean): Promise<void> {
       deep: deepSearch.value,
       force,
     });
-    if (token !== searchPageToken) {
+    if (token !== searchSession.pageToken) {
       if (response.task) void tasks.cancel(response.task.id);
       return;
     }
@@ -2564,9 +2628,31 @@ async function runSearchInternal(force: boolean): Promise<void> {
       await handleFinishedTask(current);
     }
   } catch (err) {
-    if (token !== searchPageToken) return;
+    if (token !== searchSession.pageToken) return;
     searching.value = false;
     message.error((err as Error).message);
+  }
+}
+
+/**
+ * 切回一个仍在等待搜索扫描的标签页时，重新接上任务。
+ * 任务在后台完成期间组件不在场，所以这里要主动补处理一次。
+ */
+function resumePendingSearch(): void {
+  if (!query.value.trim() || !searching.value) return;
+  const taskId = searchScanTaskId.value;
+  if (!taskId) return;
+
+  const task = tasks.items.find((item) => item.id === taskId);
+  if (!task) {
+    // 任务列表被裁剪/重置时按非 force 方式重新请求：服务端会返回运行中的任务或已缓存快照
+    searchScanTaskId.value = null;
+    void runSearchInternal(false);
+    return;
+  }
+  if (isFinishedTask(task.status)) {
+    handledTasks.add(task.id);
+    void handleFinishedTask(task);
   }
 }
 
@@ -2576,14 +2662,13 @@ function cancelSearch(): void {
 
 onBeforeUnmount(() => {
   if (renderedPath.value) {
-    saveDirSnapshot(renderedPath.value, captureScroll(renderedPath.value));
+    saveCurrentViewScroll(renderedPath.value);
   }
   if (completionTimer) clearTimeout(completionTimer);
   if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
   // 冲突弹窗还开着时解析为取消，避免 paste() 里的 Promise 永久挂起
   chooseConflict(null);
-  // 搜索扫描交给服务端继续跑完并写入快照缓存；这里只解除关联，下次搜索可直接命中缓存
-  searchScanTaskId.value = null;
+  // 正在等待的搜索任务保留在标签会话里；切回来时 resumePendingSearch 会重新接上
   window.removeEventListener('keydown', onKeyboard);
   window.removeEventListener('paste', onPaste);
 });

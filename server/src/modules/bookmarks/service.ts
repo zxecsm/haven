@@ -790,10 +790,11 @@ export const bookmarkService = {
   ): PublicBookmark {
     const bookmark = bookmarkRepo.findOwned(userId, id);
     if (!bookmark) throw AppError.notFound('书签不存在');
+    const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId === id) return toPublic(bookmark);
     assertGroup(userId, input.groupId);
 
     const targetGroup = input.groupId ?? null;
-    const anchorId = input.beforeId ?? input.afterId ?? null;
     const anchor = anchorId ? bookmarkRepo.findOwned(userId, anchorId) : null;
 
     let sortOrder: number;

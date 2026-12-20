@@ -1541,7 +1541,10 @@ function endDrag(): void {
 
 function onCardDragOver(bookmark: Bookmark, event: DragEvent): void {
   if (dragging.value?.type !== 'bookmark' || isTrash.value) return;
-  if (dragging.value.id === bookmark.id) return;
+  if (dragging.value.id === bookmark.id || dragging.value.ids?.includes(bookmark.id)) {
+    cardDropId.value = null;
+    return;
+  }
   if (isMultiDrag.value ? !canDropMultiOnCard.value : !canReorder.value) return;
   event.preventDefault();
   event.stopPropagation();
@@ -1559,7 +1562,7 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
   cardDropId.value = null;
   dragging.value = null;
   if (drag?.type !== 'bookmark' || isTrash.value) return;
-  if (drag.id === bookmark.id) return;
+  if (drag.id === bookmark.id || drag.ids?.includes(bookmark.id)) return;
 
   const ids = drag.ids ?? [drag.id];
 
