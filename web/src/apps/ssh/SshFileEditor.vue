@@ -357,13 +357,24 @@ const chars = computed(() => props.content.length);
   <div class="editor">
     <header class="editor-head">
       <span class="path" :title="path">{{ path }}</span>
-      <span class="status" :class="{ dirty, saving }">
-        {{ saving ? '保存中…' : dirty ? '未保存' : '已保存' }}
-      </span>
-      <button class="close-btn" title="关闭编辑器" @click="emit('close')">
-        <IconX />
-        <span>关闭</span>
-      </button>
+      <div class="head-actions">
+        <span class="status" :class="{ dirty, saving }">
+          {{ saving ? '保存中…' : dirty ? '未保存' : '已保存' }}
+        </span>
+        <button
+          class="save-btn"
+          title="保存 (Ctrl+S)"
+          :disabled="!dirty || saving"
+          @click="emit('save')"
+        >
+          <IconSave />
+          <span>保存</span>
+        </button>
+        <button class="close-btn" title="关闭编辑器" @click="emit('close')">
+          <IconX />
+          <span>关闭</span>
+        </button>
+      </div>
     </header>
 
     <div class="editor-tools">
@@ -421,12 +432,6 @@ const chars = computed(() => props.content.length);
           <IconPlus />
         </button>
       </div>
-
-      <span class="tools-spacer" />
-      <button class="save-btn" :disabled="!dirty || saving" @click="emit('save')">
-        <IconSave />
-        <span>保存</span>
-      </button>
     </div>
 
     <div ref="host" class="editor-host" :class="{ 'search-open': searchOpen }" />
@@ -468,6 +473,13 @@ const chars = computed(() => props.content.length);
   align-items: center;
   padding: 0.4375rem 0.625rem;
   border-bottom: 1px solid var(--h-border);
+}
+
+.head-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
 }
 
 .path {
@@ -617,10 +629,6 @@ const chars = computed(() => props.content.length);
   font-size: 0.6875rem;
   color: var(--h-text-dim);
   text-align: center;
-}
-
-.tools-spacer {
-  flex: 1;
 }
 
 .save-btn {

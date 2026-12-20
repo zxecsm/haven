@@ -561,13 +561,28 @@ const chars = computed(() => props.content.length);
   <div class="editor">
     <header class="editor-head">
       <span class="path" :title="path">{{ path }}</span>
-      <span class="status" :class="{ dirty, saving }">
-        {{ saving ? '保存中…' : dirty ? '未保存' : '已保存' }}
-      </span>
-      <button class="close-btn" title="关闭文件，返回上一级" @click="closeEditor">
-        <IconX />
-        <span>关闭</span>
-      </button>
+      <div class="head-actions">
+        <span class="status" :class="{ dirty, saving }">
+          {{ saving ? '保存中…' : dirty ? '未保存' : '已保存' }}
+        </span>
+        <button
+          class="save-btn"
+          title="保存 (Ctrl+S)"
+          :disabled="!dirty || saving"
+          @click="emit('save')"
+        >
+          <IconSave />
+          <span>保存</span>
+        </button>
+        <button class="tool-opt head-opt" title="历史记录" @click="openHistory">
+          <IconHistory />
+          <span>历史</span>
+        </button>
+        <button class="close-btn" title="关闭文件，返回上一级" @click="closeEditor">
+          <IconX />
+          <span>关闭</span>
+        </button>
+      </div>
     </header>
 
     <div class="editor-tools">
@@ -623,22 +638,6 @@ const chars = computed(() => props.content.length);
           <IconPlus />
         </button>
       </div>
-      <button class="tool-opt" @click="openHistory">
-        <IconHistory />
-        历史
-      </button>
-
-      <span class="tools-spacer" />
-
-      <button
-        class="save-btn"
-        title="保存 (Ctrl+S)"
-        :disabled="!dirty || saving"
-        @click="emit('save')"
-      >
-        <IconSave />
-        <span>保存</span>
-      </button>
     </div>
 
     <div ref="host" class="editor-host" :class="{ 'search-open': searchOpen }" />
@@ -726,6 +725,13 @@ const chars = computed(() => props.content.length);
   height: 2.25rem;
   padding: 0 0.75rem;
   border-bottom: 1px solid var(--h-border);
+}
+
+.head-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
 }
 
 .path {
@@ -829,6 +835,13 @@ const chars = computed(() => props.content.length);
   border-color: var(--h-primary-border);
 }
 
+.tool-opt.head-opt {
+  flex-shrink: 0;
+  height: 1.625rem;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+}
+
 .tool-opt:disabled {
   cursor: not-allowed;
   opacity: 0.35;
@@ -884,10 +897,6 @@ const chars = computed(() => props.content.length);
   font-size: 0.6875rem;
   color: var(--h-text-dim);
   text-align: center;
-}
-
-.tools-spacer {
-  flex: 1;
 }
 
 .history-hint {
