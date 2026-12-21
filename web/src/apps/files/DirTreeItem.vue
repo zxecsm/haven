@@ -151,10 +151,6 @@ function handleChevron(event: MouseEvent): void {
   background: var(--h-primary-soft);
 }
 
-.row[draggable='true'] {
-  cursor: grab;
-}
-
 .row.dragging {
   opacity: 0.5;
 }

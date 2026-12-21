@@ -643,15 +643,11 @@ function onTaskClick(id: string): void {
   font-size: 0.75rem;
   color: var(--h-text-dim);
   white-space: nowrap;
-  cursor: grab;
+  cursor: pointer;
   background: var(--h-surface-2);
   border: 1px solid transparent;
   border-radius: 0.5625rem;
   transition: all 0.15s ease;
-}
-
-.task:active {
-  cursor: grabbing;
 }
 
 .task.dragging {
