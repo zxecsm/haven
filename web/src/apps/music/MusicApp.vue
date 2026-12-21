@@ -211,7 +211,13 @@ const coverPreviewImages = ref<ViewerImage[]>([]);
 const loading = ref(false);
 /** 搜索 / 排序 / 切换视图时单独刷新列表的加载态 */
 const filterLoading = ref(false);
-const uploadBusy = ref(false);
+/** 音乐上传任务未结束时暂停实时刷新，避免整表重拉覆盖本地插入的歌曲 */
+const uploadBusy = computed(() =>
+  uploads.tasks.some(
+    (task) =>
+      task.target === 'music' && (task.status === 'queued' || task.status === 'uploading'),
+  ),
+);
 const uploadDialog = ref(false);
 const uploadPlaylistId = ref('');
 const uploadFiles = ref<File[]>([]);
@@ -3918,7 +3924,6 @@ function pickFiles(): void {
 }
 
 function openUploadDialog(): void {
-  if (uploadBusy.value) return;
   const playingPlaylist = currentPlaylist.value;
   const viewingOwnPlaylist =
     Boolean(currentPlaylistId.value) && playingPlaylist?.ownerId === auth.user?.id;
@@ -3930,7 +3935,6 @@ function openUploadDialog(): void {
 }
 
 function closeUploadDialog(): void {
-  if (uploadBusy.value) return;
   uploadDialog.value = false;
   uploadFiles.value = [];
 }
@@ -3956,7 +3960,6 @@ async function upload(
 ): Promise<void> {
   if (!files.length) return;
 
-  uploadBusy.value = true;
   markSelfWrite();
   try {
     const started = files.map((file) =>
@@ -4024,20 +4027,19 @@ async function upload(
     }
     if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
   } finally {
-    uploadBusy.value = false;
     markSelfWrite();
     if (fileInput.value) fileInput.value.value = '';
   }
 }
 
-async function confirmUpload(): Promise<void> {
+function confirmUpload(): void {
   const files = uploadFiles.value;
-  if (!files.length || uploadBusy.value) return;
+  if (!files.length) return;
   const playlistId = uploadPlaylistId.value || null;
   const visibility = uploadVisibility.value;
   uploadDialog.value = false;
   uploadFiles.value = [];
-  await upload(files, playlistId, visibility);
+  void upload(files, playlistId, visibility);
 }
 
 function onFileChange(event: Event): void {
@@ -4238,11 +4240,10 @@ function onFileChange(event: Event): void {
           class="upload-btn"
           title="上传音乐"
           aria-label="上传音乐"
-          :loading="uploadBusy"
           @click="openUploadDialog"
         >
           <template #icon><IconUpload /></template>
-          <span v-if="!compact" class="upload-text">{{ uploadBusy ? '上传中…' : '上传' }}</span>
+          <span v-if="!compact" class="upload-text">上传</span>
         </NButton>
       </header>
 
@@ -4873,6 +4874,8 @@ function onFileChange(event: Event): void {
       :show="uploadDialog"
       title="上传音乐"
       width="sm"
+      mask-closable
+      close-on-esc
       @update:show="(value) => !value && closeUploadDialog()"
     >
       <NForm label-placement="top" size="small" @submit.prevent="confirmUpload">
@@ -4889,7 +4892,6 @@ function onFileChange(event: Event): void {
             <button
               type="button"
               :class="{ active: uploadVisibility === 'private' }"
-              :disabled="uploadBusy"
               @click="uploadVisibility = 'private'"
             >
               <IconLock />
@@ -4898,7 +4900,6 @@ function onFileChange(event: Event): void {
             <button
               type="button"
               :class="{ active: uploadVisibility === 'public' }"
-              :disabled="uploadBusy"
               @click="uploadVisibility = 'public'"
             >
               <IconGlobe />
@@ -4908,7 +4909,7 @@ function onFileChange(event: Event): void {
         </FormField>
         <FormField label="音频文件">
           <div class="upload-file-field">
-            <NButton size="small" :disabled="uploadBusy" @click="pickFiles">选择文件</NButton>
+            <NButton size="small" @click="pickFiles">选择文件</NButton>
             <span
               class="upload-file-summary"
               :title="uploadFiles.map((file) => file.name).join('\n')"
@@ -4922,8 +4923,7 @@ function onFileChange(event: Event): void {
         <FormActions
           cancel-text="取消"
           submit-text="开始上传"
-          :loading="uploadBusy"
-          :disabled="uploadFiles.length === 0 || uploadBusy"
+          :disabled="uploadFiles.length === 0"
           @cancel="closeUploadDialog"
           @submit="confirmUpload"
         />

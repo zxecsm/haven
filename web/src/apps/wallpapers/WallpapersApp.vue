@@ -381,7 +381,6 @@ async function confirmBatchHistoryRemove(): Promise<void> {
     historyBatchRemoving.value = false;
   }
 }
-const uploadBusy = ref(false);
 const uploadDialog = ref(false);
 const uploadFiles = ref<File[]>([]);
 const uploadType = ref<WallpaperType>('desktop');
@@ -1038,14 +1037,12 @@ function insertUploadedWallpaper(
 }
 
 function openUploadDialog(): void {
-  if (uploadBusy.value) return;
   uploadType.value = type.value;
   uploadFiles.value = [];
   uploadDialog.value = true;
 }
 
 function closeUploadDialog(): void {
-  if (uploadBusy.value) return;
   uploadDialog.value = false;
   uploadFiles.value = [];
 }
@@ -1061,7 +1058,6 @@ async function upload(
 ): Promise<void> {
   if (!files.length) return;
 
-  uploadBusy.value = true;
   try {
     const started = files.map((file) =>
       uploads.enqueue({
@@ -1106,7 +1102,6 @@ async function upload(
     }
     if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
   } finally {
-    uploadBusy.value = false;
     if (fileInput.value) fileInput.value.value = '';
   }
 }
@@ -1117,14 +1112,14 @@ function onFileChange(event: Event): void {
   input.value = '';
 }
 
-async function confirmUpload(): Promise<void> {
+function confirmUpload(): void {
   const files = uploadFiles.value;
-  if (!files.length || uploadBusy.value) return;
+  if (!files.length) return;
   const targetType = uploadType.value;
   const visibility = uploadVisibility.value;
   uploadDialog.value = false;
   uploadFiles.value = [];
-  await upload(files, targetType, visibility);
+  void upload(files, targetType, visibility);
 }
 
 async function applyWallpaper(item: Wallpaper): Promise<void> {
@@ -1388,11 +1383,10 @@ function onCoverLoad(id: string): void {
           class="upload-btn"
           title="上传壁纸"
           aria-label="上传壁纸"
-          :loading="uploadBusy"
           @click="openUploadDialog"
         >
           <template #icon><IconUpload /></template>
-          <span v-if="!compact" class="upload-text">{{ uploadBusy ? '上传中…' : '上传壁纸' }}</span>
+          <span v-if="!compact" class="upload-text">上传壁纸</span>
         </NButton>
       </div>
     </header>
@@ -1793,6 +1787,8 @@ function onCoverLoad(id: string): void {
       :show="uploadDialog"
       title="上传壁纸"
       width="sm"
+      mask-closable
+      close-on-esc
       @update:show="(value) => !value && closeUploadDialog()"
     >
       <NForm label-placement="top" size="small" @submit.prevent="confirmUpload">
@@ -1801,7 +1797,6 @@ function onCoverLoad(id: string): void {
             <button
               type="button"
               :class="{ active: uploadType === 'desktop' }"
-              :disabled="uploadBusy"
               @click="uploadType = 'desktop'"
             >
               <span>桌面端</span>
@@ -1809,7 +1804,6 @@ function onCoverLoad(id: string): void {
             <button
               type="button"
               :class="{ active: uploadType === 'mobile' }"
-              :disabled="uploadBusy"
               @click="uploadType = 'mobile'"
             >
               <span>手机端</span>
@@ -1821,7 +1815,6 @@ function onCoverLoad(id: string): void {
             <button
               type="button"
               :class="{ active: uploadVisibility === 'private' }"
-              :disabled="uploadBusy"
               @click="uploadVisibility = 'private'"
             >
               <IconLock />
@@ -1830,7 +1823,6 @@ function onCoverLoad(id: string): void {
             <button
               type="button"
               :class="{ active: uploadVisibility === 'public' }"
-              :disabled="uploadBusy"
               @click="uploadVisibility = 'public'"
             >
               <IconGlobe />
@@ -1840,7 +1832,7 @@ function onCoverLoad(id: string): void {
         </FormField>
         <FormField label="图片文件">
           <div class="upload-file-field">
-            <NButton size="small" :disabled="uploadBusy" @click="pickFiles">选择文件</NButton>
+            <NButton size="small" @click="pickFiles">选择文件</NButton>
             <span
               class="upload-file-summary"
               :title="uploadFiles.map((file) => file.name).join('\n')"
@@ -1854,8 +1846,7 @@ function onCoverLoad(id: string): void {
         <FormActions
           cancel-text="取消"
           submit-text="开始上传"
-          :loading="uploadBusy"
-          :disabled="uploadFiles.length === 0 || uploadBusy"
+          :disabled="uploadFiles.length === 0"
           @cancel="closeUploadDialog"
           @submit="confirmUpload"
         />
