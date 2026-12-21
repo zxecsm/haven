@@ -36,6 +36,7 @@ import {
   type DropdownOption,
 } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
+import { useFileConflict } from '@/composables/useFileConflict';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRefs, watch } from 'vue';
 import { useElementSize, useStorage } from '@vueuse/core';
@@ -72,7 +73,23 @@ import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
+import FileConflictDialog from './FileConflictDialog.vue';
 import { fileIcon, formatDate, formatSize } from './icons';
+import {
+  activeFileDrag,
+  clearFileDrag,
+  isFileDragEvent,
+  readFileDrag,
+  startFileDrag,
+} from './fileDrag';
+import {
+  normalizeMovePaths,
+  parentDirOf,
+  pendingMoveFor,
+  pendingMoveVersion,
+  rememberPendingMove,
+  type FileMoveRequest,
+} from './fileMove';
 import { dirSnapshots, type DirSnapshot } from './listCache';
 import { getTabSearchSession, resetTabSearchSession, type FileSortKey } from './searchSession';
 import { recallDirScroll, rememberDirScroll } from './tabMemory';
@@ -137,6 +154,7 @@ const emit = defineEmits<{
   'open-file': [entry: FileEntry];
   'set-clipboard': [value: { mode: 'copy' | 'cut'; paths: string[] } | null];
   trashed: [paths: string[]];
+  'move-to': [request: FileMoveRequest];
   'refresh-tree': [];
   'favorite-changed': [];
   back: [];
@@ -293,9 +311,8 @@ const permGid = ref(0);
 const permRecursive = ref(false);
 const permTargets = ref<FileEntry[]>([]);
 
-const conflictOpen = ref(false);
-const conflictNames = ref<string[]>([]);
-let conflictResolve: ((choice: 'overwrite' | 'rename' | null) => void) | null = null;
+const { conflictOpen, conflictNames, askConflict, chooseConflict, onConflictShow } =
+  useFileConflict();
 
 const propsOpen = ref(false);
 const propsEntry = ref<FileEntry | null>(null);
@@ -348,6 +365,9 @@ async function submitTask(
   try {
     const { task } = await request;
     if (mutation) pendingTaskMutations.set(task.id, mutation);
+    if (task.type === 'move' && mutation?.paths && mutation.to) {
+      rememberPendingMove(task.id, mutation.paths, mutation.to);
+    }
     tasks.receive(task);
     return true;
   } catch (error) {
@@ -425,6 +445,16 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
     if (task.type === 'delete' || task.type === 'trash') {
       void reloadPreserving(true);
       emit('refresh-tree');
+    } else if (task.type === 'move') {
+      // 移动可能已部分成功，来源 / 目标目录都按服务端状态重新加载
+      const move = pendingMoveFor(task.id);
+      if (
+        move &&
+        (move.to === props.path || move.paths.some((path) => parentDirOf(path) === props.path))
+      ) {
+        void reloadPreserving(true);
+        emit('refresh-tree');
+      }
     }
     return;
   }
@@ -490,10 +520,13 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
     const detail = task.hasResult ? await tasks.loadDetail(task.id) : null;
     const result = detail?.result as { copied?: string[]; moved?: string[] } | undefined;
     const targets = (task.type === 'copy' ? result?.copied : result?.moved) ?? [];
-    if (task.type === 'move') removeEntriesLocally(mutation?.paths ?? []);
+    const move = task.type === 'move' ? pendingMoveFor(task.id) : undefined;
+    const movedFrom = move?.paths ?? mutation?.paths ?? [];
+    const targetDir = move?.to ?? mutation?.to;
+    if (task.type === 'move') removeEntriesLocally(movedFrom);
     if (targets.length) {
       await insertPathsLocally(targets);
-    } else if (mutation?.to && mutation.to === props.path) {
+    } else if (targetDir && targetDir === props.path) {
       // 结果里没有目标路径时，只刷新受影响的目标目录
       void reloadPreserving(true);
     }
@@ -511,7 +544,8 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
 }
 
 watch(
-  () => tasks.items.map((task) => `${task.id}:${task.status}`).join('|'),
+  () =>
+    `${pendingMoveVersion.value}|${tasks.items.map((task) => `${task.id}:${task.status}`).join('|')}`,
   () => {
     for (const task of tasks.items) {
       // 删除会先把目录改名进隔离区：条目此刻已经从原位置消失，
@@ -529,6 +563,8 @@ watch(
       // 大小任务的结果要按路径回填：完成推送若先于接口响应到达，这里还不知道路径，
       // 先跳过，等 loadDirSize 登记映射后再处理，否则会永远停在“计算中”
       if (task.type === 'size' && !sizeTaskPaths.has(task.id)) continue;
+      // 移动任务同样可能在接口响应前就完成，先等提交时登记来源 / 目标
+      if (task.type === 'move' && !pendingMoveFor(task.id)) continue;
       handledTasks.add(task.id);
       void handleFinishedTask(task);
     }
@@ -1976,8 +2012,6 @@ async function collectEntry(
   }
 }
 
-const INTERNAL_DRAG_MIME = 'application/x-haven-files';
-const dragPaths = ref<string[]>([]);
 const dropTargetPath = ref<string | null>(null);
 
 /** 拖拽行/卡片：如果拖的是选中项，就带上整个选区 */
@@ -1987,27 +2021,27 @@ function onEntryDragStart(entry: FileEntry, event: DragEvent): void {
       ? [...selected.value]
       : [entry.path];
 
-  dragPaths.value = paths;
   dropTargetPath.value = null;
-  event.dataTransfer?.setData(INTERNAL_DRAG_MIME, JSON.stringify(paths));
-  event.dataTransfer?.setData('text/plain', paths.join('\n'));
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  startFileDrag(event, paths);
 }
 
 function onEntryDragEnd(): void {
-  dragPaths.value = [];
+  clearFileDrag();
   dropTargetPath.value = null;
 }
 
-/** 只有把文件拖到目录上才允许移动，且不能拖到自己或自己的子目录里 */
+/** 只有把文件拖到目录上才允许移动，且不能拖到自己、自己的子目录或当前父目录里 */
 function canDropOn(entry: FileEntry): boolean {
-  if (entry.kind !== 'dir' || dragPaths.value.length === 0) return false;
-  return dragPaths.value.every((path) => entry.path !== path && !entry.path.startsWith(`${path}/`));
+  if (entry.kind !== 'dir') return false;
+  return normalizeMovePaths(activeFileDrag.value?.paths ?? [], entry.path).length > 0;
 }
 
 function onDirDragOver(entry: FileEntry, event: DragEvent): void {
-  if (!event.dataTransfer?.types.includes(INTERNAL_DRAG_MIME)) return;
-  if (!canDropOn(entry)) return;
+  if (!isFileDragEvent(event)) return;
+  if (!canDropOn(entry)) {
+    if (dropTargetPath.value === entry.path) dropTargetPath.value = null;
+    return;
+  }
 
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
@@ -2023,45 +2057,14 @@ function onDirDragLeave(entry: FileEntry, event: DragEvent): void {
 
 function onDirDrop(entry: FileEntry, event: DragEvent): void {
   dropTargetPath.value = null;
-  const raw = event.dataTransfer?.getData(INTERNAL_DRAG_MIME) ?? '';
-  if (!raw) return;
+  if (!isFileDragEvent(event)) return;
+
+  const paths = normalizeMovePaths(readFileDrag(event), entry.path);
+  if (paths.length === 0) return;
 
   event.preventDefault();
   event.stopPropagation();
-
-  let paths: string[];
-  try {
-    paths = JSON.parse(raw) as string[];
-  } catch {
-    return;
-  }
-
-  const targets = paths.filter((path) => entry.path !== path && !entry.path.startsWith(`${path}/`));
-  if (targets.length === 0) return;
-
-  const firstName = (targets[0] ?? '').split('/').pop() ?? '';
-  dialog.warning({
-    title: '移动项目',
-    content:
-      targets.length === 1
-        ? `将「${firstName}」移动到「${entry.name}」？`
-        : `将选中的 ${targets.length} 个项目移动到「${entry.name}」？`,
-    positiveText: '移动',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      try {
-        const { task } = await filesApi.move(targets, entry.path, 'error');
-        pendingTaskMutations.set(task.id, { paths: targets, to: entry.path });
-        tasks.receive(task);
-        message.success('已开始移动');
-        selected.value = [];
-        selectionAnchor.value = null;
-        emit('trashed', targets);
-      } catch (err) {
-        message.error((err as Error).message);
-      }
-    },
-  });
+  emit('move-to', { paths, targetPath: entry.path, targetName: entry.name });
 }
 
 function onRootDragOver(event: DragEvent): void {
@@ -2072,7 +2075,7 @@ function onRootDragOver(event: DragEvent): void {
 function onDrop(event: DragEvent): void {
   dragging.value = false;
   const transfer = event.dataTransfer;
-  if (transfer?.types.includes(INTERNAL_DRAG_MIME)) return;
+  if (transfer && isFileDragEvent(event)) return;
   const entries: FileSystemEntry[] = [];
 
   for (const item of Array.from(transfer?.items ?? [])) {
@@ -2174,25 +2177,6 @@ function copySelected(mode: 'copy' | 'cut'): void {
   if (selected.value.length === 0) return;
   emit('set-clipboard', { mode, paths: [...selected.value] });
   message.success(mode === 'copy' ? '已复制到剪贴板' : '已剪切到剪贴板');
-}
-
-function askConflict(names: string[]): Promise<'overwrite' | 'rename' | null> {
-  conflictNames.value = names;
-  conflictOpen.value = true;
-  return new Promise((resolve) => {
-    conflictResolve = resolve;
-  });
-}
-
-function chooseConflict(choice: 'overwrite' | 'rename' | null): void {
-  conflictOpen.value = false;
-  const resolve = conflictResolve;
-  conflictResolve = null;
-  resolve?.(choice);
-}
-
-function onConflictShow(value: boolean): void {
-  if (!value) chooseConflict(null);
 }
 
 async function paste(): Promise<void> {
@@ -2745,8 +2729,6 @@ onBeforeUnmount(() => {
   }
   if (completionTimer) clearTimeout(completionTimer);
   if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
-  // 冲突弹窗还开着时解析为取消，避免 paste() 里的 Promise 永久挂起
-  chooseConflict(null);
   // 正在等待的搜索任务保留在标签会话里；切回来时 resumePendingSearch 会重新接上
   window.removeEventListener('keydown', onKeyboard);
   window.removeEventListener('paste', onPaste);
@@ -3469,29 +3451,12 @@ onBeforeUnmount(() => {
       </template>
     </FormDialog>
 
-    <FormDialog
+    <FileConflictDialog
       :show="conflictOpen"
-      title="发现同名文件"
-      width="sm"
-      mask-closable
-      close-on-esc
+      :names="conflictNames"
       @update:show="onConflictShow"
-    >
-      <div class="modal-form">
-        <p class="form-tip">目标目录已有以下同名项：</p>
-        <p class="conflict-list">{{ conflictNames.join('、') }}</p>
-        <p class="form-tip">
-          「覆盖」会删除目标位置的同名文件或文件夹；「重命名」会自动加上 (2)、(3)。
-        </p>
-      </div>
-      <template #footer>
-        <div class="dialog-actions">
-          <NButton size="small" @click="chooseConflict(null)">取消</NButton>
-          <NButton size="small" @click="chooseConflict('rename')">重命名</NButton>
-          <NButton size="small" type="primary" @click="chooseConflict('overwrite')">覆盖</NButton>
-        </div>
-      </template>
-    </FormDialog>
+      @choose="chooseConflict"
+    />
 
     <FormDialog
       :show="zipOpen"

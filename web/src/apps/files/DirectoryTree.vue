@@ -21,6 +21,22 @@ import { useTaskStore } from '@/stores/tasks';
 import type { FileFavorite, FileHistoryEntry } from '@/types/api';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import DirTreeItem from './DirTreeItem.vue';
+import {
+  activeFileDrag,
+  clearFileDrag,
+  isFileDragEvent,
+  readFileDrag,
+  startFileDrag,
+} from './fileDrag';
+import {
+  isMovablePath,
+  normalizeMovePaths,
+  parentDirOf,
+  pendingMoveFor,
+  pendingMoveVersion,
+  type FileMoveRequest,
+  type PendingFileMove,
+} from './fileMove';
 import { flattenVisibleDirTree, type DirTreeNode } from './dirTree';
 import { refreshTrashCount, trashCount } from './trashCount';
 
@@ -38,6 +54,7 @@ const emit = defineEmits<{
   'open-config': [];
   'favorites-changed': [];
   'history-changed': [];
+  'move-to': [request: FileMoveRequest];
 }>();
 
 const root: DirTreeNode = { path: '/', name: '根目录', kind: 'dir' };
@@ -115,6 +132,65 @@ const visibleRows = computed(() =>
     moreByPath.value,
   ),
 );
+
+/* ------------------------------- 目录拖拽 ------------------------------- */
+
+const dropTargetPath = ref<string | null>(null);
+const draggedPaths = computed(() => activeFileDrag.value?.paths ?? []);
+
+function isDragSource(node: DirTreeNode): boolean {
+  return node.kind === 'dir' && isMovablePath(node.path);
+}
+
+function canDropOnDir(targetPath: string): boolean {
+  return normalizeMovePaths(draggedPaths.value, targetPath).length > 0;
+}
+
+function onTreeDragStart(path: string, event: DragEvent): void {
+  if (!isMovablePath(path)) {
+    event.preventDefault();
+    return;
+  }
+  dropTargetPath.value = null;
+  startFileDrag(event, [path]);
+}
+
+function onTreeDragEnd(): void {
+  clearFileDrag();
+  dropTargetPath.value = null;
+}
+
+function onTreeDragOver(path: string, event: DragEvent): void {
+  if (!isFileDragEvent(event)) return;
+  if (!canDropOnDir(path)) {
+    if (dropTargetPath.value === path) dropTargetPath.value = null;
+    return;
+  }
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  dropTargetPath.value = path;
+}
+
+function onTreeDragLeave(path: string): void {
+  if (dropTargetPath.value === path) dropTargetPath.value = null;
+}
+
+function onTreeDrop(node: DirTreeNode, event: DragEvent): void {
+  dropTargetPath.value = null;
+  if (!isFileDragEvent(event)) return;
+
+  const paths = normalizeMovePaths(readFileDrag(event), node.path);
+  if (paths.length === 0) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  clearFileDrag();
+  emit('move-to', {
+    paths,
+    targetPath: node.path,
+    targetName: node.path === root.path ? root.name : node.name,
+  });
+}
 
 function treeScrollElement(): HTMLElement | null {
   return treeListRef.value?.getScrollContainer() ?? null;
@@ -245,6 +321,32 @@ async function refreshAffectedBranches(): Promise<void> {
 
   const top = treeScrollTop;
   await refreshBranch(target);
+  await nextTick();
+  restoreTreeScroll(top);
+}
+
+const TERMINAL_MOVE_STATUSES = new Set(['done', 'error', 'cancelled', 'interrupted']);
+const handledMoveTasks = new Set<string>();
+const MAX_HANDLED_MOVE_TASKS = 200;
+
+function markMoveTaskHandled(taskId: string): void {
+  handledMoveTasks.add(taskId);
+  while (handledMoveTasks.size > MAX_HANDLED_MOVE_TASKS) {
+    const oldest = handledMoveTasks.values().next().value;
+    if (oldest === undefined) break;
+    handledMoveTasks.delete(oldest);
+  }
+}
+
+/** 只刷新来源父目录和目标目录；未加载的分支不用管，展开时会按需加载 */
+async function refreshAfterMove(move: PendingFileMove): Promise<void> {
+  const branches = new Set<string>([move.to]);
+  for (const path of move.paths) branches.add(parentDirOf(path));
+  const loaded = [...branches].filter((path) => childrenByPath.value[path] !== undefined);
+  if (loaded.length === 0) return;
+
+  const top = treeScrollTop;
+  await Promise.all(loaded.map((path) => refreshBranch(path)));
   await nextTick();
   restoreTreeScroll(top);
 }
@@ -555,6 +657,21 @@ watch(
   },
 );
 
+watch(
+  () =>
+    `${pendingMoveVersion.value}|${tasks.items.map((task) => `${task.id}:${task.status}`).join('|')}`,
+  () => {
+    for (const task of tasks.items) {
+      if (task.app !== 'files' || task.type !== 'move') continue;
+      if (!TERMINAL_MOVE_STATUSES.has(task.status) || handledMoveTasks.has(task.id)) continue;
+      const move = pendingMoveFor(task.id);
+      if (!move) continue;
+      markMoveTaskHandled(task.id);
+      void refreshAfterMove(move);
+    }
+  },
+);
+
 onBeforeUnmount(() => {
   if (trashRefreshTimer) clearTimeout(trashRefreshTimer);
 });
@@ -602,9 +719,17 @@ onBeforeUnmount(() => {
             :expanded="Boolean(expanded[row.node.path])"
             :loading="Boolean(loadingByPath[row.node.path])"
             :toggle-on-click="row.node.path === root.path"
+            :drag-source="isDragSource(row.node)"
+            :drop-target="dropTargetPath === row.node.path"
+            :dragging="row.node.kind === 'dir' && draggedPaths.includes(row.node.path)"
             @open="emit('open', $event)"
             @open-file="emit('open-file', $event)"
             @toggle="toggleNode"
+            @drag-start="onTreeDragStart"
+            @drag-end="onTreeDragEnd"
+            @drag-over="onTreeDragOver"
+            @drag-leave="onTreeDragLeave"
+            @drop="onTreeDrop(row.node, $event)"
           />
           <button
             v-else-if="row.type === 'more'"

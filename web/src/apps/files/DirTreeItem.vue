@@ -17,15 +17,55 @@ const props = defineProps<{
   loading: boolean;
   /** 根目录行点击时整体收起 / 展开所有子项，而不是只选中 */
   toggleOnClick?: boolean;
+  /** 这一行是否允许作为拖拽来源（根目录、保留目录和文件不允许） */
+  dragSource?: boolean;
+  dropTarget?: boolean;
+  dragging?: boolean;
 }>();
 
 const emit = defineEmits<{
   open: [path: string];
   'open-file': [path: string];
   toggle: [path: string];
+  'drag-start': [path: string, event: DragEvent];
+  'drag-end': [];
+  'drag-over': [path: string, event: DragEvent];
+  'drag-leave': [path: string];
+  drop: [event: DragEvent];
 }>();
 
 const isDir = computed(() => props.node.kind === 'dir');
+
+function handleDragStart(event: DragEvent): void {
+  if (!isDir.value || !props.dragSource) {
+    event.preventDefault();
+    return;
+  }
+  event.stopPropagation();
+  emit('drag-start', props.node.path, event);
+}
+
+function handleDragEnd(): void {
+  emit('drag-end');
+}
+
+function handleDragOver(event: DragEvent): void {
+  if (!isDir.value) return;
+  emit('drag-over', props.node.path, event);
+}
+
+function handleDragLeave(event: DragEvent): void {
+  if (!isDir.value) return;
+  const related = event.relatedTarget as Node | null;
+  const current = event.currentTarget as HTMLElement | null;
+  if (current && related && current.contains(related)) return;
+  emit('drag-leave', props.node.path);
+}
+
+function handleDrop(event: DragEvent): void {
+  if (!isDir.value) return;
+  emit('drop', event);
+}
 
 function select(): void {
   if (!isDir.value) {
@@ -51,9 +91,19 @@ function handleChevron(event: MouseEvent): void {
   <div class="tree-node">
     <div
       class="row"
-      :class="{ active: activePath === node.path }"
+      :class="{
+        active: activePath === node.path,
+        'drop-target': isDir && dropTarget,
+        dragging: isDir && dragging,
+      }"
       :style="{ paddingLeft: `${0.375 + depth * 0.875}rem` }"
+      :draggable="isDir && dragSource"
       @click="select"
+      @dragstart="handleDragStart"
+      @dragend="handleDragEnd"
+      @dragover="handleDragOver"
+      @dragleave="handleDragLeave"
+      @drop="handleDrop"
     >
       <button v-if="isDir" class="chevron" :class="{ open: expanded }" @click="handleChevron">
         <IconChevronRight />
@@ -99,6 +149,20 @@ function handleChevron(event: MouseEvent): void {
 .row.active {
   color: var(--h-text-strong);
   background: var(--h-primary-soft);
+}
+
+.row[draggable='true'] {
+  cursor: grab;
+}
+
+.row.dragging {
+  opacity: 0.5;
+}
+
+.row.drop-target {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+  box-shadow: inset 0 0 0 1px var(--h-primary);
 }
 
 .chevron {

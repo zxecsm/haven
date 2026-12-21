@@ -8,12 +8,14 @@ import IconPlus from '~icons/lucide/plus';
 import IconX from '~icons/lucide/x';
 import { NButton, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useFileConflict } from '@/composables/useFileConflict';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-import { filesApi } from '@/api/files';
+import { filesApi, type FileConflict } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useAuthStore } from '@/stores/auth';
+import { useTaskStore } from '@/stores/tasks';
 import { useWindowStore } from '@/stores/window';
 import type { FileEntry } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
@@ -21,9 +23,17 @@ import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { isPlayableVideo } from '@/utils/media';
 import DirectoryTree from './DirectoryTree.vue';
 import FileBrowser from './FileBrowser.vue';
+import FileConflictDialog from './FileConflictDialog.vue';
 import FileEditor from './FileEditor.vue';
 import FilePreview from './FilePreview.vue';
 import TrashView from './TrashView.vue';
+import {
+  normalizeMovePaths,
+  pendingMoveFor,
+  pendingMoveVersion,
+  rememberPendingMove,
+  type FileMoveRequest,
+} from './fileMove';
 import { fileIcon } from './icons';
 import { dropTabSearchSession } from './searchSession';
 
@@ -68,7 +78,10 @@ type Tab = DirTab | FileTab | TrashTab;
 const message = useMessage();
 const dialog = useSafeDialog();
 const auth = useAuthStore();
+const tasks = useTaskStore();
 const windows = useWindowStore();
+const { conflictOpen, conflictNames, askConflict, chooseConflict, onConflictShow } =
+  useFileConflict();
 
 const tabs = ref<Tab[]>([]);
 const activeId = ref<string | null>(null);
@@ -763,13 +776,16 @@ function closeAllTabs(): void {
   batchClose(() => true, '关闭全部标签');
 }
 
-function onTrashed(paths: string[]): void {
+function closeTabsUnder(paths: string[], saveDirtyDrafts = false): void {
   const affected = (path: string): boolean =>
     paths.some((target) => path === target || path.startsWith(`${target}/`));
 
   const removedIds = new Set<string>();
   for (const tab of tabs.value) {
     if (tab.kind === 'trash' || !affected(tab.path)) continue;
+    if (saveDirtyDrafts && tab.kind === 'file' && tab.isText && tab.dirty) {
+      void filesApi.saveDraft(tab.path, tab.content, { keepalive: true }).catch(() => undefined);
+    }
     removedIds.add(tab.id);
     dropTabSearchSession(tab.id);
   }
@@ -782,8 +798,126 @@ function onTrashed(paths: string[]): void {
     }
     activeId.value = tabs.value[tabs.value.length - 1]?.id ?? null;
   }
+}
+
+function onTrashed(paths: string[]): void {
+  closeTabsUnder(paths);
   treeRefresh.value += 1;
 }
+
+function fileNameOf(path: string): string {
+  return path === '/' ? '根目录' : (path.split('/').pop() ?? path);
+}
+
+function askMoveConfirmation(paths: string[], targetName: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    dialog.warning({
+      title: '移动项目',
+      content:
+        paths.length === 1
+          ? `将「${fileNameOf(paths[0] ?? '')}」移动到「${targetName}」？`
+          : `将选中的 ${paths.length} 个项目移动到「${targetName}」？`,
+      positiveText: '移动',
+      negativeText: '取消',
+      onPositiveClick: () => done(true),
+      onNegativeClick: () => done(false),
+      onClose: () => done(false),
+      onMaskClick: () => done(false),
+    });
+  });
+}
+
+let movePlanning = false;
+
+/** 列表和侧栏的拖放都走这里：确认、重名处理、提交任务统一管理 */
+async function onMoveTo(request: FileMoveRequest): Promise<void> {
+  if (movePlanning) return;
+  const paths = normalizeMovePaths(request.paths, request.targetPath);
+  if (paths.length === 0) return;
+
+  const affected = (path: string): boolean =>
+    paths.some((target) => path === target || path.startsWith(`${target}/`));
+  const dirtyTab = tabs.value.find(
+    (tab) => tab.kind === 'file' && tab.isText && tab.dirty && affected(tab.path),
+  );
+  if (dirtyTab?.kind === 'file') {
+    dialog.warning({
+      title: '有未保存的修改',
+      content: `「${dirtyTab.title}」还有未保存的修改，请先保存后再移动，避免改动丢失。`,
+      positiveText: '知道了',
+    });
+    return;
+  }
+
+  movePlanning = true;
+  try {
+    const targetName =
+      request.targetPath === '/' ? '根目录' : request.targetName || fileNameOf(request.targetPath);
+    if (!(await askMoveConfirmation(paths, targetName))) return;
+
+    const names = [...new Set(paths.map(fileNameOf))];
+    let existing: Set<string>;
+    try {
+      existing = new Set(await filesApi.exists(request.targetPath, names));
+    } catch (error) {
+      message.error(`检查同名项失败：${(error as Error).message}`);
+      return;
+    }
+    const conflicts = names.filter((name) => existing.has(name));
+
+    let conflict: FileConflict = 'rename';
+    if (conflicts.length > 0) {
+      const choice = await askConflict(conflicts);
+      if (!choice) return;
+      conflict = choice;
+    }
+
+    const { task } = await filesApi.move(paths, request.targetPath, conflict);
+    rememberPendingMove(task.id, paths, request.targetPath);
+    tasks.receive(task);
+    // 任务期间先关闭旧路径的标签页，避免编辑器继续向即将失效的位置写入
+    closeTabsUnder(paths);
+    message.success('已开始移动');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    movePlanning = false;
+  }
+}
+
+const TERMINAL_MOVE_STATUSES = new Set(['done', 'error', 'cancelled', 'interrupted']);
+const handledMoveTasks = new Set<string>();
+
+function markMoveTaskHandled(taskId: string): void {
+  handledMoveTasks.add(taskId);
+  while (handledMoveTasks.size > 200) {
+    const oldest = handledMoveTasks.values().next().value;
+    if (oldest === undefined) break;
+    handledMoveTasks.delete(oldest);
+  }
+}
+
+// 移动完成后关闭仍指向旧路径的标签页，避免任务期间继续向旧路径写草稿
+watch(
+  () =>
+    `${pendingMoveVersion.value}|${tasks.items.map((task) => `${task.id}:${task.status}`).join('|')}`,
+  () => {
+    for (const task of tasks.items) {
+      if (task.app !== 'files' || task.type !== 'move') continue;
+      if (!TERMINAL_MOVE_STATUSES.has(task.status) || handledMoveTasks.has(task.id)) continue;
+      const move = pendingMoveFor(task.id);
+      if (!move) continue;
+      markMoveTaskHandled(task.id);
+      closeTabsUnder(move.paths, true);
+    }
+  },
+);
 
 function onEditorUpdate(rawContent: string): void {
   const tab = activeTextFileTab();
@@ -895,6 +1029,7 @@ onBeforeUnmount(() => {
         @open-config="openConfig"
         @favorites-changed="favoritesToken += 1"
         @history-changed="historyToken += 1"
+        @move-to="onMoveTo"
       />
     </aside>
 
@@ -1002,6 +1137,7 @@ onBeforeUnmount(() => {
           @open-file="openFile"
           @set-clipboard="clipboard = $event"
           @trashed="onTrashed"
+          @move-to="onMoveTo"
           @refresh-tree="treeRefresh += 1"
           @favorite-changed="favoritesToken += 1"
           @back="goBack"
@@ -1057,6 +1193,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </main>
+
+    <FileConflictDialog
+      :show="conflictOpen"
+      :names="conflictNames"
+      @update:show="onConflictShow"
+      @choose="chooseConflict"
+    />
   </div>
 </template>
 
