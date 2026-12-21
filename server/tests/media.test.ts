@@ -63,6 +63,13 @@ function wavBuffer(seconds = 1): Buffer {
   return buffer;
 }
 
+/** 生成与其它测试内容不同的 WAV：修改最后 4 字节 PCM 数据 */
+function seededWavBuffer(seed: number): Buffer {
+  const buffer = wavBuffer(1);
+  buffer.writeUInt32LE(seed >>> 0, buffer.length - 4);
+  return buffer;
+}
+
 /** 只需要 ftyp 头就能通过服务端的容器检测 */
 function mp4Buffer(size = 2048, marker = 'A'): Buffer {
   const buffer = Buffer.alloc(size, marker.charCodeAt(0));
@@ -1599,6 +1606,128 @@ describe('音乐批量与排序', () => {
       .expect(200);
     // 彻底删除只释放引用，文件库文件仍保留，由超级管理员手动清理
     expect(existsSync(libraryFile(trashVideoHash))).toBe(true);
+  });
+
+  it('上传歌曲可直接加入指定歌单，重复歌曲也会加入，非法歌单拒绝上传', async () => {
+    const target = await agent
+      .post('/api/music/playlists')
+      .send({ name: '上传直入歌单' })
+      .expect(201);
+    const targetId = target.body.id as string;
+    const duplicateTarget = await agent
+      .post('/api/music/playlists')
+      .send({ name: '重复歌曲目标歌单' })
+      .expect(201);
+    const duplicateTargetId = duplicateTarget.body.id as string;
+
+    const buffer = seededWavBuffer(0x51a7);
+    const first = await agent
+      .post('/api/music/upload')
+      .field('visibility', 'public')
+      .field('playlistId', targetId)
+      .attach('file', buffer, { filename: 'direct-playlist.wav', contentType: 'audio/wav' });
+    expect(first.status).toBe(201);
+    expect(first.body.visibility).toBe('public');
+    expect(first.body.duplicate).toBe(false);
+
+    let detail = await agent.get(`/api/music/playlists/${targetId}`).expect(200);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([first.body.id]);
+    expect(detail.body.playlist.trackCount).toBe(1);
+
+    // 重复歌曲再次上传到另一个歌单：不新增曲目，但会加入目标歌单
+    const duplicate = await agent
+      .post('/api/music/upload')
+      .field('playlistId', duplicateTargetId)
+      .attach('file', buffer, { filename: 'direct-playlist-again.wav', contentType: 'audio/wav' });
+    expect(duplicate.status).toBe(201);
+    expect(duplicate.body.id).toBe(first.body.id);
+    expect(duplicate.body.duplicate).toBe(true);
+    detail = await agent.get(`/api/music/playlists/${duplicateTargetId}`).expect(200);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([first.body.id]);
+
+    // 不存在的歌单、他人的歌单都应拒绝上传，且不创建曲目
+    await agent
+      .post('/api/music/upload')
+      .field('playlistId', 'not-a-playlist')
+      .attach('file', seededWavBuffer(0x6001), {
+        filename: 'invalid-playlist.wav',
+        contentType: 'audio/wav',
+      })
+      .expect(404);
+    await peerAgent
+      .post('/api/music/upload')
+      .field('playlistId', targetId)
+      .attach('file', seededWavBuffer(0x6002), {
+        filename: 'peer-wrong-playlist.wav',
+        contentType: 'audio/wav',
+      })
+      .expect(404);
+    const peerTracks = await peerAgent
+      .get('/api/music/tracks')
+      .query({ scope: 'mine' })
+      .expect(200);
+    expect(
+      peerTracks.body.items.some(
+        (item: { title: string }) => item.title === 'peer-wrong-playlist',
+      ),
+    ).toBe(false);
+
+    await agent.delete(`/api/music/tracks/${first.body.id}`).expect(204);
+    await agent
+      .post('/api/music/tracks/trash/purge')
+      .send({ ids: [first.body.id] })
+      .expect(200);
+    for (const id of [targetId, duplicateTargetId]) {
+      await agent.delete(`/api/music/playlists/${id}`).expect(204);
+      await agent.post('/api/music/playlists/trash/purge').send({ ids: [id] }).expect(200);
+    }
+  });
+
+  it('counts 返回歌曲与歌单回收站数量', async () => {
+    const upload = await agent
+      .post('/api/music/upload')
+      .attach('file', seededWavBuffer(0x7001), {
+        filename: 'counts-trash.wav',
+        contentType: 'audio/wav',
+      });
+    expect(upload.status).toBe(201);
+    const trackId = upload.body.id as string;
+    const playlist = await agent
+      .post('/api/music/playlists')
+      .send({ name: '回收站计数歌单' })
+      .expect(201);
+    const playlistId = playlist.body.id as string;
+
+    const before = await agent.get('/api/music/tracks/counts').expect(200);
+    await agent.delete(`/api/music/tracks/${trackId}`).expect(204);
+    await agent.delete(`/api/music/playlists/${playlistId}`).expect(204);
+
+    const afterDelete = await agent.get('/api/music/tracks/counts').expect(200);
+    expect(afterDelete.body.trashTracks).toBe(before.body.trashTracks + 1);
+    expect(afterDelete.body.trashPlaylists).toBe(before.body.trashPlaylists + 1);
+
+    await agent
+      .post('/api/music/tracks/trash/restore')
+      .send({ ids: [trackId] })
+      .expect(200);
+    await agent
+      .post('/api/music/playlists/trash/restore')
+      .send({ ids: [playlistId] })
+      .expect(200);
+    const afterRestore = await agent.get('/api/music/tracks/counts').expect(200);
+    expect(afterRestore.body.trashTracks).toBe(before.body.trashTracks);
+    expect(afterRestore.body.trashPlaylists).toBe(before.body.trashPlaylists);
+
+    await agent.delete(`/api/music/tracks/${trackId}`).expect(204);
+    await agent
+      .post('/api/music/tracks/trash/purge')
+      .send({ ids: [trackId] })
+      .expect(200);
+    await agent.delete(`/api/music/playlists/${playlistId}`).expect(204);
+    await agent
+      .post('/api/music/playlists/trash/purge')
+      .send({ ids: [playlistId] })
+      .expect(200);
   });
 
   it('清理批量测试数据', async () => {

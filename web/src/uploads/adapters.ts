@@ -85,13 +85,15 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
         ),
     ),
 
-  music: (file, meta, context) =>
-    withInstant(
+  music: (file, meta, context) => {
+    const playlistId = typeof meta.playlistId === 'string' ? meta.playlistId : undefined;
+    return withInstant(
       file,
       'music',
       {
         filename: file.name,
         visibility: meta.visibility,
+        ...(playlistId ? { playlistId } : {}),
       },
       context,
       () =>
@@ -100,8 +102,10 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
           (meta.visibility as MusicVisibility | undefined) ?? 'private',
           (percent) => context.onProgress(percent),
           context.signal,
+          playlistId,
         ),
-    ),
+    );
+  },
 
   'music-video': (file, meta, context) => {
     const inferred = file.name.toLowerCase().endsWith('.webm') ? 'video/webm' : 'video/mp4';

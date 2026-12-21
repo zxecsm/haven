@@ -240,6 +240,35 @@ describe('文件库秒传', () => {
     expect(icon.result.body.result.file).toBe(icon.stored.hash);
   });
 
+  it('音乐：秒传可直接加入指定歌单', async () => {
+    const playlist = await agent
+      .post('/api/music/playlists')
+      .send({ name: '秒传目标歌单' })
+      .expect(201);
+    const playlistId = playlist.body.id as string;
+    const buffer = Buffer.from('fake audio bytes with playlist');
+    const first = await instant(buffer, 'audio/mpeg', 'music', {
+      filename: 'instant-playlist.mp3',
+      visibility: 'private',
+      playlistId,
+    });
+    expect(first.result.body.matched).toBe(true);
+    expect(first.result.body.result.duplicate).toBe(false);
+
+    const detail = await agent.get(`/api/music/playlists/${playlistId}`).expect(200);
+    expect(detail.body.tracks.map((track: { id: string }) => track.id)).toEqual([
+      first.result.body.result.id,
+    ]);
+    expect(detail.body.playlist.trackCount).toBe(1);
+
+    // 不存在或不属于当前用户的歌单被拒绝
+    const invalid = await instant(Buffer.from('another audio'), 'audio/mpeg', 'music', {
+      filename: 'instant-invalid.mp3',
+      playlistId: 'missing-playlist',
+    });
+    expect(invalid.result.status).toBe(404);
+  });
+
   it('音乐：命中后从 blob 创建曲目，第二次返回重复', async () => {
     const buffer = Buffer.from('fake audio bytes');
     const first = await instant(buffer, 'audio/mpeg', 'music', {

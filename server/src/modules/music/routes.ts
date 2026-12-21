@@ -569,6 +569,7 @@ musicRoutes.post('/upload', (req, res, next) => {
   let fileInfo: { filename: string; mime: string; size: number } | null = null;
   let lyrics = '';
   let trackVisibility: 'public' | 'private' = 'private';
+  let trackPlaylistId: string | null = null;
   let writeStream: ReturnType<typeof createWriteStream> | null = null;
   let writeDone: Promise<void> | null = null;
   let uploadError: AppError | null = null;
@@ -606,6 +607,9 @@ musicRoutes.post('/upload', (req, res, next) => {
     if (name === 'lyrics') lyrics = value;
     if (name === 'visibility' && (value === 'public' || value === 'private')) {
       trackVisibility = value;
+    }
+    if (name === 'playlistId') {
+      trackPlaylistId = value.trim() || null;
     }
   });
 
@@ -676,6 +680,7 @@ musicRoutes.post('/upload', (req, res, next) => {
           fileInfo.size,
           lyrics,
           trackVisibility,
+          trackPlaylistId,
         );
         tempCreated = false;
         settled = true;

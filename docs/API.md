@@ -528,7 +528,7 @@ GET /api/notes/stats
 | 方法   | 路径                       | 说明                               |
 | ------ | -------------------------- | ---------------------------------- |
 | GET    | `/tracks`                  | 曲目列表                           |
-| GET    | `/tracks/counts`           | 我的 / 全部 / 收藏 / MV 数量       |
+| GET    | `/tracks/counts`           | 我的 / 全部 / 收藏 / MV / 回收站数量 |
 | POST   | `/tracks/batch/favorite`   | 批量收藏                           |
 | POST   | `/tracks/batch/visibility` | 批量公开 / 私有                    |
 | POST   | `/tracks/batch/delete`     | 批量删除（移入歌曲回收站）         |
@@ -552,7 +552,8 @@ GET /api/notes/stats
 - 默认 `sort=recent`（即 `created`）按歌曲创建时间倒序，最新在前
 - 编辑：`{ title?, artist?, album?, lyrics?, cover?, visibility? }`
 - 批量：`{ ids, favorite }` / `{ ids, visibility }` / `{ ids }`
-- 上传字段：`file`、`lyrics?`、`visibility=public|private`
+- 上传字段：`file`、`lyrics?`、`visibility=public|private`、`playlistId?`（仅限自己的歌单，上传/秒传成功后直接加入；重复歌曲也会加入）
+- `/tracks/counts` 返回 `{ mine, all, favorites, videos, favoritePlaylists, trashTracks, trashPlaylists }`
 - 编辑封面：`multipart/form-data`，字段 `title`、`artist`、`album`、`lyrics`、`visibility`、`cover`
 - MV 上传走 `/api/uploads`：`purpose=music-video`、`trackId`，只允许歌曲作者，支持 MP4 / WebM，大小上限由后台上传配置决定；完成后返回更新后的 `MusicTrack`
 
@@ -891,7 +892,7 @@ GET /api/notes/stats
 - `challenge/verify`：`{ challengeId, responses: [{ index, hash }] }`
 - `instant-upload`：`{ challengeId, fullHash, purpose, meta? }`
   - `purpose`：`file`、`chat`、`music`、`wallpaper`、`image`、`avatar`、`bookmark-icon`
-  - `meta` 随 purpose 变化（如文件为 `{ path, name, conflict? }`）
+  - `meta` 随 purpose 变化（如文件为 `{ path, name, conflict? }`，音乐为 `{ filename, visibility?, playlistId? }`）
 
 ---
 

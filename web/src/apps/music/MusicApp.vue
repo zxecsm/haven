@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { onKeyStroke, useElementSize, useEventListener, useStorage } from '@vueuse/core';
-import IconDisc from '~icons/lucide/disc-3';
 import IconEllipsis from '~icons/lucide/ellipsis';
 import IconFilm from '~icons/lucide/film';
 import IconGlobe from '~icons/lucide/globe';
@@ -151,7 +150,17 @@ const trashItems = ref<TrashItem[]>([]);
 /** 回收站接口返回的完整数据，用于恢复时在本地重建，无需重新拉取列表 */
 const trashTrackCache = new Map<string, MusicTrack>();
 const trashPlaylistCache = new Map<string, MusicPlaylist>();
-const trashTotal = ref(0);
+const trashTrackTotal = ref(0);
+const trashPlaylistTotal = ref(0);
+const trashTotal = computed(() =>
+  trashTab.value === 'tracks' ? trashTrackTotal.value : trashPlaylistTotal.value,
+);
+const trashGrandTotal = computed(() => trashTrackTotal.value + trashPlaylistTotal.value);
+const trashButtonTitle = computed(() =>
+  trashGrandTotal.value > 0
+    ? `回收站：歌曲 ${trashTrackTotal.value} 首，歌单 ${trashPlaylistTotal.value} 个`
+    : '回收站',
+);
 const TRASH_PAGE_SIZE = 50;
 let trashLoadSeq = 0;
 const trashNextCursor = ref<string | null>(null);
@@ -203,6 +212,22 @@ const loading = ref(false);
 /** 搜索 / 排序 / 切换视图时单独刷新列表的加载态 */
 const filterLoading = ref(false);
 const uploadBusy = ref(false);
+const uploadDialog = ref(false);
+const uploadPlaylistId = ref('');
+const uploadFiles = ref<File[]>([]);
+const uploadPlaylistOptions = computed(() => [
+  { label: '不加入歌单', value: '' },
+  ...playlists.value.map((playlist) => ({
+    label: playlist.name,
+    value: playlist.id,
+  })),
+]);
+const uploadFileSummary = computed(() => {
+  const files = uploadFiles.value;
+  if (files.length === 0) return '未选择文件';
+  if (files.length === 1) return files[0]?.name ?? '已选择 1 个文件';
+  return `已选择 ${files.length} 个文件`;
+});
 /** 行内收藏 / 歌单操作按 id 记录进行中状态 */
 const trackPending = usePendingSet<string>();
 const removeTrackPending = usePendingSet<string>();
@@ -1021,6 +1046,8 @@ async function loadCounts(): Promise<void> {
   favoriteTotal.value = counts.favorites;
   videoTotal.value = counts.videos;
   favoritePlaylistTotal.value = counts.favoritePlaylists;
+  trashTrackTotal.value = counts.trashTracks;
+  trashPlaylistTotal.value = counts.trashPlaylists;
 }
 
 async function loadServerTracks(options: { reset?: boolean } = {}): Promise<void> {
@@ -1221,7 +1248,8 @@ async function loadMusicTrash(): Promise<void> {
       for (const item of result.items) trashPlaylistCache.set(item.id, item as MusicPlaylist);
     }
     trashItems.value = mapMusicTrashItems(result.items, isTracks);
-    trashTotal.value = result.total;
+    if (isTracks) trashTrackTotal.value = result.total;
+    else trashPlaylistTotal.value = result.total;
     trashNextCursor.value = result.nextCursor;
     trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
@@ -1252,7 +1280,8 @@ async function loadMoreMusicTrash(): Promise<void> {
       (item) => !known.has(item.id),
     );
     trashItems.value = [...trashItems.value, ...additions];
-    trashTotal.value = result.total;
+    if (isTracks) trashTrackTotal.value = result.total;
+    else trashPlaylistTotal.value = result.total;
     trashNextCursor.value = result.nextCursor;
     trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
@@ -1274,25 +1303,22 @@ function selectMusicTrashTab(tab: 'tracks' | 'playlists'): void {
   if (trashTab.value === tab) return;
   trashTab.value = tab;
   trashItems.value = [];
-  trashTotal.value = 0;
   trashNextCursor.value = null;
   trashHasMore.value = false;
   void loadMusicTrash();
 }
 
 async function restoreMusicTrash(ids: string[]): Promise<void> {
+  const isTracks = trashTab.value === 'tracks';
   markSelfWrite();
   try {
-    const restored =
-      trashTab.value === 'tracks'
-        ? await musicApi.restoreTracks(ids)
-        : await musicApi.restorePlaylists(ids);
+    const restored = isTracks
+      ? await musicApi.restoreTracks(ids)
+      : await musicApi.restorePlaylists(ids);
     message.success(
-      trashTab.value === 'tracks'
-        ? `已恢复 ${restored.restored} 首歌曲`
-        : `已恢复 ${restored.restored} 个歌单`,
+      isTracks ? `已恢复 ${restored.restored} 首歌曲` : `已恢复 ${restored.restored} 个歌单`,
     );
-    if (trashTab.value === 'tracks') {
+    if (isTracks) {
       for (const id of ids) {
         const track = trashTrackCache.get(id);
         trashTrackCache.delete(id);
@@ -1308,25 +1334,29 @@ async function restoreMusicTrash(ids: string[]): Promise<void> {
     }
     const restoredIds = new Set(ids);
     trashItems.value = trashItems.value.filter((item) => !restoredIds.has(item.id));
-    trashTotal.value = Math.max(0, trashTotal.value - restored.restored);
+    if (isTracks) {
+      trashTrackTotal.value = Math.max(0, trashTrackTotal.value - restored.restored);
+    } else {
+      trashPlaylistTotal.value = Math.max(0, trashPlaylistTotal.value - restored.restored);
+    }
   } catch (error) {
     message.error((error as Error).message);
   }
 }
 
 async function purgeMusicTrash(ids: string[]): Promise<void> {
+  const isTracks = trashTab.value === 'tracks';
   markSelfWrite();
   try {
-    const result =
-      trashTab.value === 'tracks'
-        ? await musicApi.purgeTracks(ids)
-        : await musicApi.purgePlaylists(ids);
+    const result = isTracks
+      ? await musicApi.purgeTracks(ids)
+      : await musicApi.purgePlaylists(ids);
     message.success(
-      trashTab.value === 'tracks'
+      isTracks
         ? `已彻底删除 ${result.purged} 首歌曲`
         : `已彻底删除 ${result.purged} 个歌单`,
     );
-    if (trashTab.value === 'tracks') {
+    if (isTracks) {
       for (const id of ids) trashTrackCache.delete(id);
       removeTracksLocally(ids);
     } else {
@@ -1335,34 +1365,39 @@ async function purgeMusicTrash(ids: string[]): Promise<void> {
     }
     const purged = new Set(ids);
     trashItems.value = trashItems.value.filter((item) => !purged.has(item.id));
-    trashTotal.value = Math.max(0, trashTotal.value - result.purged);
+    if (isTracks) {
+      trashTrackTotal.value = Math.max(0, trashTrackTotal.value - result.purged);
+    } else {
+      trashPlaylistTotal.value = Math.max(0, trashPlaylistTotal.value - result.purged);
+    }
   } catch (error) {
     message.error((error as Error).message);
   }
 }
 
 async function emptyMusicTrash(): Promise<void> {
+  const isTracks = trashTab.value === 'tracks';
   markSelfWrite();
   try {
-    const result =
-      trashTab.value === 'tracks'
-        ? await musicApi.emptyTrackTrash()
-        : await musicApi.emptyPlaylistTrash();
+    const result = isTracks
+      ? await musicApi.emptyTrackTrash()
+      : await musicApi.emptyPlaylistTrash();
     message.success(
-      trashTab.value === 'tracks'
+      isTracks
         ? `已清空歌曲回收站，共 ${result.purged} 首`
         : `已清空歌单回收站，共 ${result.purged} 个`,
     );
     const ids = trashItems.value.map((item) => item.id);
-    if (trashTab.value === 'tracks') {
+    if (isTracks) {
       trashTrackCache.clear();
       removeTracksLocally(ids);
+      trashTrackTotal.value = 0;
     } else {
       trashPlaylistCache.clear();
       removePlaylistsLocally(ids);
+      trashPlaylistTotal.value = 0;
     }
     trashItems.value = [];
-    trashTotal.value = 0;
     trashNextCursor.value = null;
     trashHasMore.value = false;
   } catch (error) {
@@ -2928,15 +2963,14 @@ function adjustPlaylistTrackCount(id: string, delta: number): void {
 function applyRemovedTrackTotals(removed: MusicTrack[]): void {
   if (removed.length === 0) return;
   const userId = auth.user?.id;
-  mineTotal.value = Math.max(
-    0,
-    mineTotal.value - removed.filter((track) => track.ownerId === userId).length,
-  );
+  const ownRemoved = removed.filter((track) => track.ownerId === userId).length;
+  mineTotal.value = Math.max(0, mineTotal.value - ownRemoved);
   allTotal.value = Math.max(0, allTotal.value - removed.length);
   favoriteTotal.value = Math.max(
     0,
     favoriteTotal.value - removed.filter((track) => track.favorite).length,
   );
+  if (ownRemoved > 0) trashTrackTotal.value += ownRemoved;
 }
 
 /** 从本地各歌曲列表移除歌曲，并同步曲库 / 当前歌单计数 */
@@ -2977,9 +3011,15 @@ function removePlaylistsLocally(ids: string[]): void {
   const removed = new Set(ids);
   if (removed.size === 0) return;
 
+  const userId = auth.user?.id;
+  const ownRemoved = playlists.value.filter(
+    (playlist) => removed.has(playlist.id) && playlist.ownerId === userId,
+  ).length;
+
   playlists.value = playlists.value.filter((playlist) => !removed.has(playlist.id));
   publicPlaylists.value = publicPlaylists.value.filter((playlist) => !removed.has(playlist.id));
   favoritePlaylists.value = favoritePlaylists.value.filter((playlist) => !removed.has(playlist.id));
+  if (ownRemoved > 0) trashPlaylistTotal.value += ownRemoved;
 
   if (currentPlaylistId.value && removed.has(currentPlaylistId.value)) {
     view.value = 'mine';
@@ -3414,12 +3454,7 @@ function deletePlaylist(playlist: MusicPlaylist): void {
       try {
         markSelfWrite();
         await musicApi.removePlaylist(playlist.id);
-        playlists.value = playlists.value.filter((item) => item.id !== playlist.id);
-        publicPlaylists.value = publicPlaylists.value.filter((item) => item.id !== playlist.id);
-        if (view.value === `playlist:${playlist.id}`) {
-          view.value = 'mine';
-          playlistTracks.value = [];
-        }
+        removePlaylistsLocally([playlist.id]);
       } catch (error) {
         message.error((error as Error).message);
       }
@@ -3882,7 +3917,43 @@ function pickFiles(): void {
   fileInput.value?.click();
 }
 
-async function upload(files: File[]): Promise<void> {
+function openUploadDialog(): void {
+  if (uploadBusy.value) return;
+  const playingPlaylist = currentPlaylist.value;
+  const viewingOwnPlaylist =
+    Boolean(currentPlaylistId.value) && playingPlaylist?.ownerId === auth.user?.id;
+  uploadPlaylistId.value =
+    viewingOwnPlaylist && currentPlaylistId.value ? currentPlaylistId.value : '';
+  uploadFiles.value = [];
+  uploadDialog.value = true;
+  void ensureAllPlaylists().catch((error) => message.error((error as Error).message));
+}
+
+function closeUploadDialog(): void {
+  if (uploadBusy.value) return;
+  uploadDialog.value = false;
+  uploadFiles.value = [];
+}
+
+/** 上传成功后同步目标歌单的计数与当前歌单曲目列表 */
+async function syncUploadPlaylist(playlistId: string): Promise<void> {
+  try {
+    const detail = await musicApi.playlist(playlistId);
+    applyPlaylistUpdate(detail.playlist);
+    if (currentPlaylistId.value === playlistId) {
+      currentPlaylistMeta.value = detail.playlist;
+      playlistTracks.value = detail.tracks;
+    }
+  } catch {
+    // 目标歌单可能在弹窗打开后被删除，此时上传本身已失败或无需同步
+  }
+}
+
+async function upload(
+  files: File[],
+  playlistId: string | null,
+  visibility: MusicVisibility,
+): Promise<void> {
   if (!files.length) return;
 
   uploadBusy.value = true;
@@ -3892,7 +3963,7 @@ async function upload(files: File[]): Promise<void> {
       uploads.enqueue({
         target: 'music',
         file,
-        meta: { visibility: uploadVisibility.value },
+        meta: { visibility, ...(playlistId ? { playlistId } : {}) },
         onSuccess: (result) => {
           const track = result as MusicTrack & { duplicate?: boolean; restored?: boolean };
           if (!track?.id) return;
@@ -3905,6 +3976,7 @@ async function upload(files: File[]): Promise<void> {
     const outcomes = await Promise.all(started.map((item) => item.done));
     let added = 0;
     let skipped = 0;
+    let restoredFromTrash = 0;
     const errors: string[] = [];
 
     for (const outcome of outcomes) {
@@ -3919,13 +3991,36 @@ async function upload(files: File[]): Promise<void> {
         added += 1;
         mineTotal.value += 1;
         allTotal.value += 1;
+        if (track.duplicate && track.restored) restoredFromTrash += 1;
       }
     }
+    if (restoredFromTrash > 0) {
+      trashTrackTotal.value = Math.max(0, trashTrackTotal.value - restoredFromTrash);
+    }
+
+    if (playlistId && added + skipped > 0) {
+      await syncUploadPlaylist(playlistId);
+    }
+
+    const playlistName = playlistId
+      ? playlists.value.find((playlist) => playlist.id === playlistId)?.name
+      : '';
+    const playlistSuffix = playlistId
+      ? playlistName
+        ? `，已加入歌单「${playlistName}」`
+        : '，已加入所选歌单'
+      : '';
 
     if (added > 0 || skipped > 0) {
-      message.success(
-        skipped > 0 ? `新增 ${added} 首，${skipped} 首已存在，已跳过` : `已上传 ${added} 首音乐`,
-      );
+      if (skipped > 0) {
+        message.success(
+          playlistId
+            ? `新增 ${added} 首，${skipped} 首已存在${playlistSuffix}`
+            : `新增 ${added} 首，${skipped} 首已存在，已跳过`,
+        );
+      } else {
+        message.success(`已上传 ${added} 首音乐${playlistSuffix}`);
+      }
     }
     if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
   } finally {
@@ -3935,9 +4030,20 @@ async function upload(files: File[]): Promise<void> {
   }
 }
 
+async function confirmUpload(): Promise<void> {
+  const files = uploadFiles.value;
+  if (!files.length || uploadBusy.value) return;
+  const playlistId = uploadPlaylistId.value || null;
+  const visibility = uploadVisibility.value;
+  uploadDialog.value = false;
+  uploadFiles.value = [];
+  await upload(files, playlistId, visibility);
+}
+
 function onFileChange(event: Event): void {
   const input = event.target as HTMLInputElement;
-  void upload(Array.from(input.files ?? []));
+  uploadFiles.value = Array.from(input.files ?? []);
+  input.value = '';
 }
 </script>
 
@@ -3947,23 +4053,6 @@ function onFileChange(event: Event): void {
     <div v-if="sidebarOpen" class="backdrop" @click="sidebarOpen = false" />
 
     <aside class="sidebar" :class="{ open: sidebarOpen }">
-      <div class="side-head">
-        <IconDisc />
-        <span>我的音乐</span>
-        <div class="side-head-actions">
-          <NButton
-            quaternary
-            size="tiny"
-            class="side-upload h-icon-btn"
-            title="上传音乐"
-            aria-label="上传音乐"
-            @click="pickFiles"
-          >
-            <template #icon><IconUpload /></template>
-          </NButton>
-        </div>
-      </div>
-
       <nav class="nav">
         <button :class="{ active: view === 'public' }" @click="selectView('public')">
           <IconGlobe />
@@ -4104,9 +4193,17 @@ function onFileChange(event: Event): void {
       </div>
 
       <footer class="side-foot">
-        <button type="button" class="foot-btn" title="回收站" @click="openMusicTrash('tracks')">
+        <button
+          type="button"
+          class="foot-btn"
+          :title="trashButtonTitle"
+          @click="openMusicTrash('tracks')"
+        >
           <TrashIcon />
           <span>回收站</span>
+          <span v-if="trashGrandTotal > 0" class="foot-count">
+            {{ trashGrandTotal > 99 ? '99+' : trashGrandTotal }}
+          </span>
         </button>
       </footer>
     </aside>
@@ -4136,29 +4233,13 @@ function onFileChange(event: Event): void {
         <MultiSelectButton :active="trackSelecting" @toggle="toggleTrackSelectMode" />
 
         <NButton
-          class="h-icon-btn"
-          :class="{ 'is-active': uploadVisibility === 'public' }"
-          quaternary
-          size="small"
-          :type="uploadVisibility === 'public' ? 'primary' : 'default'"
-          :title="uploadVisibility === 'public' ? '新上传歌曲：公开' : '新上传歌曲：私密'"
-          aria-label="切换上传可见性"
-          @click="uploadVisibility = uploadVisibility === 'public' ? 'private' : 'public'"
-        >
-          <template #icon>
-            <IconGlobe v-if="uploadVisibility === 'public'" />
-            <IconLock v-else />
-          </template>
-        </NButton>
-
-        <NButton
           size="small"
           type="primary"
           class="upload-btn"
           title="上传音乐"
           aria-label="上传音乐"
           :loading="uploadBusy"
-          @click="pickFiles"
+          @click="openUploadDialog"
         >
           <template #icon><IconUpload /></template>
           <span v-if="!compact" class="upload-text">{{ uploadBusy ? '上传中…' : '上传' }}</span>
@@ -4788,6 +4869,67 @@ function onFileChange(event: Event): void {
 
     <input ref="fileInput" type="file" accept="audio/*" multiple hidden @change="onFileChange" />
 
+    <FormDialog
+      :show="uploadDialog"
+      title="上传音乐"
+      width="sm"
+      @update:show="(value) => !value && closeUploadDialog()"
+    >
+      <NForm label-placement="top" size="small" @submit.prevent="confirmUpload">
+        <FormField label="上传到歌单">
+          <NSelect
+            v-model:value="uploadPlaylistId"
+            :options="uploadPlaylistOptions"
+            :virtual-scroll="false"
+            placeholder="不加入歌单"
+          />
+        </FormField>
+        <FormField label="可见性">
+          <div class="upload-visibility-picker">
+            <button
+              type="button"
+              :class="{ active: uploadVisibility === 'private' }"
+              :disabled="uploadBusy"
+              @click="uploadVisibility = 'private'"
+            >
+              <IconLock />
+              <span>私密</span>
+            </button>
+            <button
+              type="button"
+              :class="{ active: uploadVisibility === 'public' }"
+              :disabled="uploadBusy"
+              @click="uploadVisibility = 'public'"
+            >
+              <IconGlobe />
+              <span>公开</span>
+            </button>
+          </div>
+        </FormField>
+        <FormField label="音频文件">
+          <div class="upload-file-field">
+            <NButton size="small" :disabled="uploadBusy" @click="pickFiles">选择文件</NButton>
+            <span
+              class="upload-file-summary"
+              :title="uploadFiles.map((file) => file.name).join('\n')"
+            >
+              {{ uploadFileSummary }}
+            </span>
+          </div>
+        </FormField>
+      </NForm>
+      <template #footer>
+        <FormActions
+          cancel-text="取消"
+          submit-text="开始上传"
+          :loading="uploadBusy"
+          :disabled="uploadFiles.length === 0 || uploadBusy"
+          @cancel="closeUploadDialog"
+          @submit="confirmUpload"
+        />
+      </template>
+    </FormDialog>
+
     <TrackEditModal
       v-model:show="editOpen"
       :track="editTrack"
@@ -4950,12 +5092,14 @@ function onFileChange(event: Event): void {
         <div class="trash-tabs">
           <button :class="{ active: trashTab === 'tracks' }" @click="selectMusicTrashTab('tracks')">
             歌曲
+            <span class="trash-tab-count">{{ trashTrackTotal }}</span>
           </button>
           <button
             :class="{ active: trashTab === 'playlists' }"
             @click="selectMusicTrashTab('playlists')"
           >
             歌单
+            <span class="trash-tab-count">{{ trashPlaylistTotal }}</span>
           </button>
         </div>
       </template>
@@ -4985,53 +5129,11 @@ function onFileChange(event: Event): void {
   border-right: 1px solid var(--h-border);
 }
 
-.side-head {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.375rem;
-  align-items: center;
-  height: 2.5rem;
-  padding: 0 0.5rem 0 0.75rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  color: var(--h-text-dim);
-  letter-spacing: 0.08em;
-}
-
-.side-head > svg {
-  color: var(--h-primary);
-}
-
-.side-head-actions {
-  display: flex;
-  gap: 0.125rem;
-  align-items: center;
-  margin-left: auto;
-}
-
-.side-upload {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.3125rem;
-}
-
-.side-upload:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-}
-
 .nav {
   display: flex;
   flex-direction: column;
   gap: 0.0625rem;
-  padding: 0 0.375rem;
+  padding: 0.375rem;
 }
 
 .nav button {
@@ -5157,6 +5259,23 @@ function onFileChange(event: Event): void {
   flex-shrink: 0;
   font-size: 0.8125rem;
   color: var(--h-primary);
+}
+
+.foot-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.3125rem;
+  margin-left: auto;
+  font-size: 0.625rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999rem;
 }
 
 .playlist {
@@ -5346,32 +5465,63 @@ function onFileChange(event: Event): void {
   border-radius: 0.5rem;
 }
 
-.upload-visibility {
+.upload-visibility-picker {
   display: flex;
-  flex-shrink: 0;
+  gap: 0.375rem;
+}
+
+.upload-visibility-picker button {
+  display: inline-flex;
+  flex: 1;
+  gap: 0.3125rem;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  font-family: inherit;
+  font-size: 0.75rem;
   color: var(--h-text-dim);
   cursor: pointer;
-  background: transparent;
+  background: var(--h-surface-2);
   border: 1px solid var(--h-border);
-  border-radius: 0.5rem;
+  border-radius: 0.375rem;
 }
 
-@media (hover: hover) {
-  .upload-visibility:hover:not(.public) {
-    color: var(--h-text-strong);
-    border-color: var(--h-border-strong);
-    background: var(--h-hover);
-  }
+.upload-visibility-picker button:hover:not(:disabled):not(.active) {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
 }
 
-.upload-visibility.public {
+.upload-visibility-picker button.active {
   color: var(--h-primary);
-  border-color: var(--h-primary-border);
   background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.upload-visibility-picker button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.upload-visibility-picker button svg {
+  font-size: 0.875rem;
+}
+
+.upload-file-field {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.upload-file-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .upload-btn:disabled {
@@ -5487,6 +5637,13 @@ function onFileChange(event: Event): void {
   color: var(--h-primary);
   background: var(--h-primary-soft);
   border-color: var(--h-primary-border);
+}
+
+.trash-tab-count {
+  margin-left: 0.25rem;
+  font-size: 0.625rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
 }
 
 /* ------------------------------- 列表 ------------------------------- */

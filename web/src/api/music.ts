@@ -116,6 +116,8 @@ export const musicApi = {
     favorites: number;
     videos: number;
     favoritePlaylists: number;
+    trashTracks: number;
+    trashPlaylists: number;
   }> {
     return get<{
       mine: number;
@@ -123,6 +125,8 @@ export const musicApi = {
       favorites: number;
       videos: number;
       favoritePlaylists: number;
+      trashTracks: number;
+      trashPlaylists: number;
     }>('/music/tracks/counts');
   },
 
@@ -403,10 +407,12 @@ export const musicApi = {
     visibility: MusicVisibility = 'private',
     onProgress?: (percent: number) => void,
     signal?: AbortSignal,
+    playlistId?: string | null,
   ): Promise<MusicTrack> {
     const form = new FormData();
     form.append('file', file, file.name);
     form.append('visibility', visibility);
+    if (playlistId) form.append('playlistId', playlistId);
     return xhrUpload<MusicTrack>('/api/music/upload', form, { signal, onProgress });
   },
 };

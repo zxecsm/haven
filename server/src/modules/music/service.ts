@@ -587,6 +587,32 @@ async function cloneTrackToUser(
   return { id, cloned: true };
 }
 
+function normalizeUploadPlaylistId(userId: string, playlistId?: string | null): string | null {
+  const id = playlistId?.trim();
+  if (!id) return null;
+  if (!musicRepo.findPlaylist(userId, id)) throw AppError.notFound('歌单不存在');
+  return id;
+}
+
+/** 把上传/秒传得到的曲目加入所选歌单；已存在时保持幂等 */
+function attachTrackToPlaylist(
+  userId: string,
+  playlistId: string | null,
+  trackId: string,
+): boolean {
+  if (!playlistId) return false;
+  const exists = musicRepo
+    .playlistItemOrder(playlistId)
+    .some((item) => item.track_id === trackId);
+  if (!exists) assertCanAddPlaylistTracks(playlistId, 1);
+  const added = musicRepo.addPlaylistTrack(playlistId, trackId);
+  if (added) {
+    musicRepo.touchPlaylist(playlistId, nowMs());
+    publishPlaylists(userId);
+  }
+  return added;
+}
+
 /** 从文件库 blob 创建当前用户的曲目（正常上传完成和秒传共用） */
 async function createTrackFromBlob(
   userId: string,
@@ -594,8 +620,9 @@ async function createTrackFromBlob(
   filename: string,
   lyrics: string,
   visibility: MusicVisibility,
-  options: { publishLibrary?: boolean } = {},
+  options: { publishLibrary?: boolean; playlistId?: string | null } = {},
 ) {
+  const playlistId = normalizeUploadPlaylistId(userId, options.playlistId);
   const audioExt = extensionFor(filename, blob.mime);
   const safeAudioMime = AUDIO_MIME_BY_EXT[audioExt] ?? 'audio/mpeg';
   // blob 的 MIME 来自首次入库方（可能是聊天附件等），挂成音频前统一规范为音频类型，
@@ -623,6 +650,7 @@ async function createTrackFromBlob(
   const existing = musicRepo.findByOwnerAndPath(userId, blob.hash);
   if (existing) {
     const current = musicRepo.findTrackForViewer(userId, existing.id) ?? existing;
+    attachTrackToPlaylist(userId, playlistId, existing.id);
     return { ...toPublic(current, true), duplicate: true, restored: false };
   }
 
@@ -644,12 +672,16 @@ async function createTrackFromBlob(
       },
       now,
     );
+    attachTrackToPlaylist(userId, playlistId, trashed.id);
+    // 曲目恢复后原本关联的歌单曲目数也会变化，始终通知刷新
+    publishPlaylists(userId);
     if (options.publishLibrary !== false) publishLibrary(userId);
     const row = musicRepo.findTrackForViewer(userId, trashed.id) ?? trashed;
     return { ...toPublic(row, true), duplicate: true, restored: true };
   }
 
   assertCanCreateTrack(userId);
+  if (playlistId) assertCanAddPlaylistTracks(playlistId, 1);
 
   await libraryService.setRef('music', id, userId, blob.hash);
 
@@ -681,6 +713,7 @@ async function createTrackFromBlob(
     now,
   });
 
+  attachTrackToPlaylist(userId, playlistId, id);
   if (options.publishLibrary !== false) publishLibrary(userId);
 
   const row = musicRepo.findTrackForViewer(userId, id);
@@ -760,6 +793,8 @@ export const musicService = {
       favorites: musicRepo.countTracks(userId, { includeAll, favoritesOnly: true }),
       videos: musicRepo.countTracks(userId, { includeAll, videosOnly: true }),
       favoritePlaylists: musicRepo.countFavoritePlaylists(userId),
+      trashTracks: musicRepo.countTrashTracks(userId),
+      trashPlaylists: musicRepo.countTrashPlaylists(userId),
     };
   },
 
@@ -895,7 +930,9 @@ export const musicService = {
     _size: number,
     lyrics: string,
     visibility: MusicVisibility = 'private',
+    playlistId?: string | null,
   ) {
+    const normalizedPlaylistId = normalizeUploadPlaylistId(userId, playlistId);
     const ext = extensionFor(filename, mime);
 
     const audioMimeMap: Record<string, string> = {
@@ -919,6 +956,7 @@ export const musicService = {
       filename,
       lyrics,
       visibility,
+      { playlistId: normalizedPlaylistId },
     );
   },
 
@@ -948,8 +986,9 @@ export const musicService = {
     blob: { hash: string; size: number; mime: string },
     filename: string,
     visibility: MusicVisibility = 'private',
+    playlistId?: string | null,
   ) {
-    return createTrackFromBlob(userId, blob, filename, '', visibility);
+    return createTrackFromBlob(userId, blob, filename, '', visibility, { playlistId });
   },
 
   /** 只能修改自己的歌曲 */

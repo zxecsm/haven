@@ -39,6 +39,7 @@ const chatMeta = z.object({
 const musicMeta = z.object({
   filename: z.string().trim().min(1).max(255),
   visibility: z.enum(['public', 'private']).optional(),
+  playlistId: z.string().trim().max(64).optional(),
 });
 
 const wallpaperMeta = z.object({
@@ -138,6 +139,7 @@ export const instantService = {
             blob,
             meta.filename,
             meta.visibility ?? 'private',
+            meta.playlistId,
           ),
         };
       }
