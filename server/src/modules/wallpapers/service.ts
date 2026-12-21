@@ -177,6 +177,12 @@ async function copyToOwn(
 }
 
 export const wallpaperService = {
+  counts(userId: string) {
+    return {
+      trash: wallpaperRepo.countTrash(userId),
+    };
+  },
+
   list(
     userId: string,
     scope: 'mine' | 'public' | 'favorites' | 'all' = 'mine',

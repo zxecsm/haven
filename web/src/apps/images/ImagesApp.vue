@@ -70,6 +70,8 @@ const trashItems = ref<TrashItem[]>([]);
 /** 回收站里的完整图片数据，恢复时直接插回列表 */
 const trashRecords = new Map<string, HostedImage>();
 const trashTotal = ref(0);
+/** 回收站总条数，用于底部入口徽标，列表未打开时也保持最新 */
+const trashCount = ref(0);
 const trashHasMore = ref(false);
 const trashLoadingMore = ref(false);
 const trashNextCursor = ref<string | null>(null);
@@ -261,6 +263,15 @@ function listPage(cursor: string | null): Promise<Awaited<ReturnType<typeof imag
   return imagesApi.list(1, PAGE_SIZE, cursor ?? undefined);
 }
 
+async function loadCounts(): Promise<void> {
+  try {
+    const counts = await imagesApi.counts();
+    trashCount.value = counts.trash;
+  } catch {
+    // 计数加载失败不影响主列表，后续操作或打开回收站时会刷新
+  }
+}
+
 async function load(): Promise<void> {
   const seq = ++loadSeq;
   loading.value = true;
@@ -350,6 +361,7 @@ function scheduleRealtimeReload(): void {
   libraryReloadTimer = setTimeout(() => {
     libraryReloadTimer = null;
     void reloadLoaded();
+    void loadCounts();
   }, 300);
 }
 
@@ -379,6 +391,7 @@ async function loadTrash(): Promise<void> {
     for (const item of result.items) trashRecords.set(item.id, item);
     trashItems.value = result.items.map(mapTrashItem);
     trashTotal.value = result.total;
+    trashCount.value = result.total;
     trashNextCursor.value = result.nextCursor;
     trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
@@ -405,6 +418,7 @@ async function loadMoreTrash(): Promise<void> {
       ...result.items.map(mapTrashItem).filter((item) => !known.has(item.id)),
     ];
     trashTotal.value = result.total;
+    trashCount.value = result.total;
     trashNextCursor.value = result.nextCursor;
     trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
@@ -419,7 +433,9 @@ function removeTrashLocal(ids: string[]): void {
   const removed = new Set(ids);
   const before = trashItems.value.length;
   trashItems.value = trashItems.value.filter((item) => !removed.has(item.id));
-  trashTotal.value = Math.max(0, trashTotal.value - (before - trashItems.value.length));
+  const removedCount = before - trashItems.value.length;
+  trashTotal.value = Math.max(0, trashTotal.value - removedCount);
+  trashCount.value = Math.max(0, trashCount.value - removedCount);
   for (const id of ids) trashRecords.delete(id);
 }
 
@@ -475,6 +491,7 @@ async function emptyTrash(): Promise<void> {
     trashItems.value = [];
     trashRecords.clear();
     trashTotal.value = 0;
+    trashCount.value = 0;
     trashNextCursor.value = null;
     trashHasMore.value = false;
   } catch (error) {
@@ -482,7 +499,10 @@ async function emptyTrash(): Promise<void> {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  void load();
+  void loadCounts();
+});
 
 watch(
   () => realtime.lastEvent,
@@ -502,6 +522,7 @@ onBeforeUnmount(() => {
 function insertUploadedImage(result: UploadResult): void {
   uploadResults.value = [result, ...uploadResults.value];
   resultOpen.value = true;
+  if (result.restored) trashCount.value = Math.max(0, trashCount.value - 1);
   if (items.value.some((item) => item.id === result.id)) return;
   // 活跃记录已存在但不在当前已加载页里时，不应重复插入或虚增总数
   if (result.duplicate && !result.restored) return;
@@ -647,7 +668,9 @@ function removeLocal(ids: string[]): void {
   const removed = new Set(ids);
   const before = items.value.length;
   items.value = items.value.filter((item) => !removed.has(item.id));
-  total.value = Math.max(0, total.value - (before - items.value.length));
+  const removedCount = before - items.value.length;
+  total.value = Math.max(0, total.value - removedCount);
+  if (removedCount > 0) trashCount.value += removedCount;
   selectedIds.value = new Set([...selectedIds.value].filter((id) => !removed.has(id)));
   if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
 }
@@ -789,9 +812,17 @@ function sizeText(item: HostedImage): string {
     </div>
 
     <footer class="status-foot">
-      <button type="button" class="foot-btn" title="回收站" @click="openTrash">
+      <button
+        type="button"
+        class="foot-btn"
+        :title="trashCount > 0 ? `回收站（${trashCount} 张）` : '回收站'"
+        @click="openTrash"
+      >
         <TrashIcon />
         <span>回收站</span>
+        <span v-if="trashCount > 0" class="foot-badge" :title="`回收站共 ${trashCount} 张图片`">
+          {{ trashCount > 99 ? '99+' : trashCount }}
+        </span>
       </button>
       <span class="foot-count">{{ countText }}</span>
     </footer>
@@ -977,6 +1008,22 @@ function sizeText(item: HostedImage): string {
 .foot-count {
   font-size: 0.6875rem;
   color: var(--h-text-dim);
+}
+
+.foot-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.3125rem;
+  font-size: 0.625rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999rem;
 }
 
 .foot-btn {

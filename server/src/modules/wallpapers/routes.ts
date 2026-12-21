@@ -60,6 +60,10 @@ wallpaperRoutes.get('/', (req, res) => {
   );
 });
 
+wallpaperRoutes.get('/counts', (req, res) => {
+  res.json(wallpaperService.counts(req.user!.id));
+});
+
 wallpaperRoutes.get('/random', (req, res) => {
   const query = z.object({ type: typeSchema.optional() }).parse(req.query);
   res.json(wallpaperService.random(req.user!.id, query.type));

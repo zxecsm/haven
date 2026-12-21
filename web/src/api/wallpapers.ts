@@ -19,6 +19,10 @@ export interface WallpaperPage {
 }
 
 export const wallpapersApi = {
+  counts(): Promise<{ trash: number }> {
+    return get<{ trash: number }>('/wallpapers/counts');
+  },
+
   list(
     scope: WallpaperScope = 'mine',
     type?: WallpaperType,

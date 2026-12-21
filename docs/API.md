@@ -494,6 +494,7 @@ GET /api/notes/stats
 | 方法   | 路径                | 说明                      |
 | ------ | ------------------- | ------------------------- |
 | GET    | `/`                 | 壁纸列表                  |
+| GET    | `/counts`           | 回收站数量                |
 | GET    | `/random`           | 随机壁纸                  |
 | GET    | `/slots`            | 当前桌面 / 移动端壁纸槽位 |
 | PUT    | `/slots/:type`      | 设置槽位（`type=desktop   | mobile`） |
@@ -516,6 +517,7 @@ GET /api/notes/stats
 - 槽位：`PUT /slots/desktop` / `mobile`，请求体 `{ wallpaperId: string | null }`
 - 上传：`multipart/form-data`，字段 `file`、`type`、`title`、`visibility`
 - 批量：`{ ids, favorite }` / `{ ids }` / `{ ids, visibility }`
+- `/counts` 返回 `{ trash }`：当前用户回收站中的壁纸数量
 
 ---
 
@@ -856,6 +858,7 @@ GET /api/notes/stats
 | 方法   | 路径             | 说明                   |
 | ------ | ---------------- | ---------------------- |
 | GET    | `/`              | 图片列表               |
+| GET    | `/counts`        | 图床与回收站数量       |
 | GET    | `/thumb/:id`     | 缩略图（webp）         |
 | GET    | `/file/:id`      | 本人原图（含回收站）   |
 | POST   | `/batch/delete`  | 批量删除（移入回收站） |
@@ -867,6 +870,7 @@ GET /api/notes/stats
 | POST   | `/upload`        | 上传图片（multipart）  |
 
 - 列表：`page`、`pageSize`
+- `/counts` 返回 `{ active, trash }`：当前用户活跃图片与回收站图片数量
 - 上传：`multipart/form-data`，字段 `file`、`title?`
 - 公开访问：`GET /i/:id`，无需登录，长缓存
 

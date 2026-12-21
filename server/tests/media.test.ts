@@ -432,8 +432,13 @@ describe('壁纸分页与批量', () => {
       .attach('file', Buffer.concat([PNG, Buffer.from('trash-wallpaper')]), 'trash-wall.png');
     expect(upload.status).toBe(201);
     const id = upload.body.id as string;
+    const beforeTrash = (await agent.get('/api/wallpapers/counts').expect(200)).body
+      .trash as number;
 
     await agent.delete(`/api/wallpapers/${id}`).expect(204);
+    expect((await agent.get('/api/wallpapers/counts').expect(200)).body.trash).toBe(
+      beforeTrash + 1,
+    );
     expect(
       (await agent.get('/api/wallpapers').query({ scope: 'mine' })).body.items.some(
         (item: { id: string }) => item.id === id,
@@ -448,6 +453,7 @@ describe('壁纸分页与批量', () => {
       .post('/api/wallpapers/trash/restore')
       .send({ ids: [id] })
       .expect(200);
+    expect((await agent.get('/api/wallpapers/counts').expect(200)).body.trash).toBe(beforeTrash);
     expect(
       (await agent.get('/api/wallpapers').query({ scope: 'mine' })).body.items.some(
         (item: { id: string }) => item.id === id,
@@ -460,6 +466,7 @@ describe('壁纸分页与批量', () => {
       .send({ ids: [id] })
       .expect(200);
     expect(purged.body.purged).toBe(1);
+    expect((await agent.get('/api/wallpapers/counts').expect(200)).body.trash).toBe(beforeTrash);
     expect(
       (await agent.get('/api/wallpapers/trash')).body.items.some(
         (item: { id: string }) => item.id === id,

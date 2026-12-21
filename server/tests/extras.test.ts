@@ -597,8 +597,10 @@ describe('图床', () => {
       });
     expect(upload.status).toBe(201);
     const id = upload.body.id as string;
+    const beforeTrash = (await agent.get('/api/images/counts').expect(200)).body.trash as number;
 
     await agent.delete(`/api/images/${id}`).expect(204);
+    expect((await agent.get('/api/images/counts').expect(200)).body.trash).toBe(beforeTrash + 1);
     expect((await agent.get('/api/images')).body.items).toHaveLength(0);
     expect((await request(app).get(`/i/${id}`)).status).toBe(404);
     // 本人回收站可通过认证接口读取原图预览，其他用户不行
@@ -612,6 +614,7 @@ describe('图床', () => {
       .post('/api/images/trash/restore')
       .send({ ids: [id] })
       .expect(200);
+    expect((await agent.get('/api/images/counts').expect(200)).body.trash).toBe(beforeTrash);
     expect(
       (await agent.get('/api/images')).body.items.some((item: { id: string }) => item.id === id),
     ).toBe(true);
@@ -623,6 +626,7 @@ describe('图床', () => {
       .send({ ids: [id] })
       .expect(200);
     expect(purged.body.purged).toBe(1);
+    expect((await agent.get('/api/images/counts').expect(200)).body.trash).toBe(beforeTrash);
     expect(
       (await agent.get('/api/images/trash')).body.items.some(
         (item: { id: string }) => item.id === id,

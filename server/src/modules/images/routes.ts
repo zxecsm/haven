@@ -34,6 +34,10 @@ imageRoutes.get('/', (req, res) => {
   );
 });
 
+imageRoutes.get('/counts', (req, res) => {
+  res.json(imageService.counts(req.user!.id));
+});
+
 imageRoutes.get('/thumb/:id', async (req, res) => {
   const id = idString.parse(req.params.id);
   const file = await imageService.thumbnail(req.user!.id, id);

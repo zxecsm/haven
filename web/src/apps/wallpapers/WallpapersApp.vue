@@ -89,6 +89,8 @@ const trashItems = ref<TrashItem[]>([]);
 /** 回收站里的完整壁纸数据，恢复时可以直接插回列表，不用重拉 */
 const trashRecords = new Map<string, Wallpaper>();
 const trashTotal = ref(0);
+/** 回收站总条数，用于底部入口徽标，列表未打开时也保持最新 */
+const trashCount = ref(0);
 const trashHasMore = ref(false);
 const trashLoadingMore = ref(false);
 const trashNextCursor = ref<string | null>(null);
@@ -291,6 +293,7 @@ async function confirmHistoryRemove(): Promise<void> {
     if (alsoRemove) {
       await wallpapersApi.remove(entry.wallpaper.id);
       wallpaperStore.clearItem(userId.value, entry.wallpaper.id);
+      trashCount.value += 1;
     }
     wallpaperStore.removeHistory(userId.value, entry);
     const next = new Set(historySelected.value);
@@ -362,6 +365,7 @@ async function confirmBatchHistoryRemove(): Promise<void> {
     if (removableIds.length > 0) {
       await wallpapersApi.batchRemove(removableIds);
       for (const id of removableIds) wallpaperStore.clearItem(userId.value, id);
+      trashCount.value += removableIds.length;
     }
     wallpaperStore.removeHistoryMany(userId.value, entries);
     clearHistorySelection();
@@ -378,7 +382,16 @@ async function confirmBatchHistoryRemove(): Promise<void> {
   }
 }
 const uploadBusy = ref(false);
+const uploadDialog = ref(false);
+const uploadFiles = ref<File[]>([]);
+const uploadType = ref<WallpaperType>('desktop');
 const fileInput = ref<HTMLInputElement>();
+const uploadFileSummary = computed(() => {
+  const files = uploadFiles.value;
+  if (files.length === 0) return '未选择文件';
+  if (files.length === 1) return files[0]?.name ?? '已选择 1 个文件';
+  return `已选择 ${files.length} 个文件`;
+});
 
 const editOpen = ref(false);
 const editItem = ref<Wallpaper | null>(null);
@@ -707,6 +720,15 @@ function listPage(cursor: string | null): Promise<Awaited<ReturnType<typeof wall
   return wallpapersApi.list(scope.value, type.value, 1, PAGE_SIZE, cursor ?? undefined);
 }
 
+async function loadCounts(): Promise<void> {
+  try {
+    const counts = await wallpapersApi.counts();
+    trashCount.value = counts.trash;
+  } catch {
+    // 计数加载失败不影响主列表，后续操作或打开回收站时会刷新
+  }
+}
+
 async function load(): Promise<void> {
   if (scope.value === 'history') {
     loading.value = false;
@@ -834,6 +856,7 @@ async function loadTrash(): Promise<void> {
     for (const item of result.items) trashRecords.set(item.id, item);
     trashItems.value = result.items.map(mapTrashItem);
     trashTotal.value = result.total;
+    trashCount.value = result.total;
     trashNextCursor.value = result.nextCursor;
     trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
@@ -860,6 +883,7 @@ async function loadMoreTrash(): Promise<void> {
       ...result.items.map(mapTrashItem).filter((item) => !known.has(item.id)),
     ];
     trashTotal.value = result.total;
+    trashCount.value = result.total;
     trashNextCursor.value = result.nextCursor;
     trashHasMore.value = Boolean(result.nextCursor);
   } catch (error) {
@@ -874,7 +898,9 @@ function removeTrashLocal(ids: string[]): void {
   const removed = new Set(ids);
   const before = trashItems.value.length;
   trashItems.value = trashItems.value.filter((item) => !removed.has(item.id));
-  trashTotal.value = Math.max(0, trashTotal.value - (before - trashItems.value.length));
+  const removedCount = before - trashItems.value.length;
+  trashTotal.value = Math.max(0, trashTotal.value - removedCount);
+  trashCount.value = Math.max(0, trashCount.value - removedCount);
   for (const id of ids) trashRecords.delete(id);
 }
 
@@ -933,6 +959,7 @@ async function emptyTrash(): Promise<void> {
     trashItems.value = [];
     trashRecords.clear();
     trashTotal.value = 0;
+    trashCount.value = 0;
     trashNextCursor.value = null;
     trashHasMore.value = false;
   } catch (error) {
@@ -940,7 +967,10 @@ async function emptyTrash(): Promise<void> {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  void load();
+  void loadCounts();
+});
 watch([scope, type], () => {
   // 切换范围/分类时先清空旧数据，加载失败也不会把上一个范围的列表留在新范围下
   historySelecting.value = false;
@@ -970,6 +1000,7 @@ watch(
     libraryReloadTimer = setTimeout(() => {
       libraryReloadTimer = null;
       void reloadLoaded();
+      void loadCounts();
     }, 400);
   },
 );
@@ -984,6 +1015,7 @@ watch(isSuperadmin, (admin) => {
 function insertUploadedWallpaper(
   result: Wallpaper & { duplicate?: boolean; restored?: boolean },
 ): void {
+  if (result.restored) trashCount.value = Math.max(0, trashCount.value - 1);
   if (result.type !== type.value) return;
   if (scope.value !== 'mine' && scope.value !== 'all') return;
   if (items.value.some((item) => item.id === result.id)) return;
@@ -1005,7 +1037,28 @@ function insertUploadedWallpaper(
   }
 }
 
-async function upload(files: File[]): Promise<void> {
+function openUploadDialog(): void {
+  if (uploadBusy.value) return;
+  uploadType.value = type.value;
+  uploadFiles.value = [];
+  uploadDialog.value = true;
+}
+
+function closeUploadDialog(): void {
+  if (uploadBusy.value) return;
+  uploadDialog.value = false;
+  uploadFiles.value = [];
+}
+
+function pickFiles(): void {
+  fileInput.value?.click();
+}
+
+async function upload(
+  files: File[],
+  targetType: WallpaperType,
+  visibility: WallpaperVisibility,
+): Promise<void> {
   if (!files.length) return;
 
   uploadBusy.value = true;
@@ -1015,9 +1068,9 @@ async function upload(files: File[]): Promise<void> {
         target: 'wallpaper',
         file,
         meta: {
-          type: type.value,
+          type: targetType,
           title: file.name.replace(/\.[^.]+$/, ''),
-          visibility: uploadVisibility.value,
+          visibility,
         },
         onSuccess: (result) => {
           insertUploadedWallpaper(
@@ -1060,7 +1113,18 @@ async function upload(files: File[]): Promise<void> {
 
 function onFileChange(event: Event): void {
   const input = event.target as HTMLInputElement;
-  void upload(Array.from(input.files ?? []));
+  uploadFiles.value = Array.from(input.files ?? []);
+  input.value = '';
+}
+
+async function confirmUpload(): Promise<void> {
+  const files = uploadFiles.value;
+  if (!files.length || uploadBusy.value) return;
+  const targetType = uploadType.value;
+  const visibility = uploadVisibility.value;
+  uploadDialog.value = false;
+  uploadFiles.value = [];
+  await upload(files, targetType, visibility);
 }
 
 async function applyWallpaper(item: Wallpaper): Promise<void> {
@@ -1154,6 +1218,7 @@ function remove(item: Wallpaper): void {
       try {
         await wallpapersApi.remove(item.id);
         if (userId.value) wallpaperStore.clearItem(userId.value, item.id);
+        trashCount.value += 1;
         removeLocal([item.id]);
       } catch (error) {
         message.error((error as Error).message);
@@ -1230,6 +1295,7 @@ function batchDelete(): void {
           for (const id of ids) wallpaperStore.clearItem(userId.value, id);
         }
         message.success(`已删除 ${result.removed} 张壁纸`);
+        trashCount.value += result.removed;
         removeLocal(ids);
       } catch (error) {
         message.error((error as Error).message);
@@ -1305,21 +1371,6 @@ function onCoverLoad(id: string): void {
           @toggle="toggleSelectMode"
         />
         <NButton
-          class="h-icon-btn"
-          :class="{ 'is-active': uploadVisibility === 'public' }"
-          quaternary
-          size="small"
-          :type="uploadVisibility === 'public' ? 'primary' : 'default'"
-          :title="uploadVisibility === 'public' ? '新上传壁纸：公开' : '新上传壁纸：私密'"
-          aria-label="切换上传可见性"
-          @click="uploadVisibility = uploadVisibility === 'public' ? 'private' : 'public'"
-        >
-          <template #icon>
-            <IconGlobe v-if="uploadVisibility === 'public'" />
-            <IconLock v-else />
-          </template>
-        </NButton>
-        <NButton
           quaternary
           size="small"
           class="tool h-icon-btn"
@@ -1338,7 +1389,7 @@ function onCoverLoad(id: string): void {
           title="上传壁纸"
           aria-label="上传壁纸"
           :loading="uploadBusy"
-          @click="fileInput?.click()"
+          @click="openUploadDialog"
         >
           <template #icon><IconUpload /></template>
           <span v-if="!compact" class="upload-text">{{ uploadBusy ? '上传中…' : '上传壁纸' }}</span>
@@ -1612,7 +1663,7 @@ function onCoverLoad(id: string): void {
                 v-if="scope === 'mine'"
                 size="small"
                 type="primary"
-                @click="fileInput?.click()"
+                @click="openUploadDialog"
               >
                 上传第一张
               </NButton>
@@ -1623,9 +1674,17 @@ function onCoverLoad(id: string): void {
     </div>
 
     <footer class="status-foot">
-      <button type="button" class="foot-btn" title="回收站" @click="openTrash">
+      <button
+        type="button"
+        class="foot-btn"
+        :title="trashCount > 0 ? `回收站（${trashCount} 张）` : '回收站'"
+        @click="openTrash"
+      >
         <TrashIcon />
         <span>回收站</span>
+        <span v-if="trashCount > 0" class="foot-badge" :title="`回收站共 ${trashCount} 张壁纸`">
+          {{ trashCount > 99 ? '99+' : trashCount }}
+        </span>
       </button>
       <span class="foot-count">{{ countText }}</span>
     </footer>
@@ -1726,6 +1785,79 @@ function onCoverLoad(id: string): void {
           :loading="historyBatchRemoving"
           @cancel="historyBatchRemoveOpen = false"
           @submit="confirmBatchHistoryRemove"
+        />
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      :show="uploadDialog"
+      title="上传壁纸"
+      width="sm"
+      @update:show="(value) => !value && closeUploadDialog()"
+    >
+      <NForm label-placement="top" size="small" @submit.prevent="confirmUpload">
+        <FormField label="分类">
+          <div class="upload-type-picker">
+            <button
+              type="button"
+              :class="{ active: uploadType === 'desktop' }"
+              :disabled="uploadBusy"
+              @click="uploadType = 'desktop'"
+            >
+              <span>桌面端</span>
+            </button>
+            <button
+              type="button"
+              :class="{ active: uploadType === 'mobile' }"
+              :disabled="uploadBusy"
+              @click="uploadType = 'mobile'"
+            >
+              <span>手机端</span>
+            </button>
+          </div>
+        </FormField>
+        <FormField label="可见性">
+          <div class="upload-visibility-picker">
+            <button
+              type="button"
+              :class="{ active: uploadVisibility === 'private' }"
+              :disabled="uploadBusy"
+              @click="uploadVisibility = 'private'"
+            >
+              <IconLock />
+              <span>私密</span>
+            </button>
+            <button
+              type="button"
+              :class="{ active: uploadVisibility === 'public' }"
+              :disabled="uploadBusy"
+              @click="uploadVisibility = 'public'"
+            >
+              <IconGlobe />
+              <span>公开</span>
+            </button>
+          </div>
+        </FormField>
+        <FormField label="图片文件">
+          <div class="upload-file-field">
+            <NButton size="small" :disabled="uploadBusy" @click="pickFiles">选择文件</NButton>
+            <span
+              class="upload-file-summary"
+              :title="uploadFiles.map((file) => file.name).join('\n')"
+            >
+              {{ uploadFileSummary }}
+            </span>
+          </div>
+        </FormField>
+      </NForm>
+      <template #footer>
+        <FormActions
+          cancel-text="取消"
+          submit-text="开始上传"
+          :loading="uploadBusy"
+          :disabled="uploadFiles.length === 0 || uploadBusy"
+          @cancel="closeUploadDialog"
+          @submit="confirmUpload"
         />
       </template>
     </FormDialog>
@@ -1992,8 +2124,7 @@ function onCoverLoad(id: string): void {
   margin-left: auto;
 }
 
-.tool,
-.upload-visibility {
+.tool {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2007,18 +2138,75 @@ function onCoverLoad(id: string): void {
 }
 
 @media (hover: hover) {
-  .tool:hover,
-  .upload-visibility:hover:not(.public) {
+  .tool:hover {
     color: var(--h-text-strong);
     border-color: var(--h-border-strong);
     background: var(--h-hover);
   }
 }
 
-.upload-visibility.public {
+.upload-type-picker,
+.upload-visibility-picker {
+  display: flex;
+  gap: 0.375rem;
+}
+
+.upload-type-picker button,
+.upload-visibility-picker button {
+  display: inline-flex;
+  flex: 1;
+  gap: 0.3125rem;
+  align-items: center;
+  justify-content: center;
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.upload-type-picker button:hover:not(:disabled):not(.active),
+.upload-visibility-picker button:hover:not(:disabled):not(.active) {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.upload-type-picker button.active,
+.upload-visibility-picker button.active {
   color: var(--h-primary);
-  border-color: var(--h-primary-border);
   background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.upload-type-picker button:disabled,
+.upload-visibility-picker button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.upload-visibility-picker button svg {
+  font-size: 0.875rem;
+}
+
+.upload-file-field {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.upload-file-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .upload-btn {
@@ -2084,6 +2272,22 @@ function onCoverLoad(id: string): void {
 .foot-count {
   font-size: 0.6875rem;
   color: var(--h-text-dim);
+}
+
+.foot-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.3125rem;
+  font-size: 0.625rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999rem;
 }
 
 .foot-btn {

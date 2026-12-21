@@ -74,6 +74,13 @@ function readImageTrashCursor(raw: string): ImageTrashCursor {
 }
 
 export const imageService = {
+  counts(userId: string) {
+    return {
+      active: imageRepo.countActive(userId),
+      trash: imageRepo.countTrash(userId),
+    };
+  },
+
   list(userId: string, page = 1, pageSize = 60, rawCursor?: string) {
     const size = Math.min(IMAGE_LIMITS.pageSize, Math.max(1, Math.trunc(pageSize) || 60));
 

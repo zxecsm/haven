@@ -11,6 +11,10 @@ export interface ImagePage {
 }
 
 export const imagesApi = {
+  counts(): Promise<{ active: number; trash: number }> {
+    return get<{ active: number; trash: number }>('/images/counts');
+  },
+
   list(page = 1, pageSize = 60, cursor?: string): Promise<ImagePage> {
     return get<ImagePage>('/images', { page, pageSize, cursor });
   },
