@@ -270,6 +270,22 @@ function applyFilters(): void {
   scrollListToTop(root.value);
 }
 
+/**
+ * vueuc 虚拟列表的 wheel 处理会对横向滚动（deltaX ≠ 0）调用 preventDefault，
+ * 导致触摸板双指横滑被列表吞掉。这里在捕获阶段接管横向滚轮，交给外层表格容器滚动。
+ */
+function onTableWheel(event: WheelEvent): void {
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+
+  // deltaMode: 0 像素、1 行、2 页
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientWidth : 1;
+  el.scrollLeft += event.deltaX * unit;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function toggle(id: string): void {
   const next = new Set(selected.value);
   if (next.has(id)) next.delete(id);
@@ -759,7 +775,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
     </p>
 
     <div class="table-wrap">
-      <div class="table-scroll">
+      <div class="table-scroll" @wheel.capture="onTableWheel">
         <div class="user-table">
           <div class="table-head">
             <NCheckbox
