@@ -373,7 +373,8 @@ useEventListener(
   position: relative;
   display: block;
   width: 100%;
-  min-width: 8rem;
+  min-width: min(8rem, 100%);
+  max-width: 100%;
 }
 
 .fs-trigger {

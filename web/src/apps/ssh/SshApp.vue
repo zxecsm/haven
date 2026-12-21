@@ -445,7 +445,6 @@ async function onTreeDrop(event: DragEvent): Promise<void> {
     }
     await loadTree();
     clearTreeSelection();
-    message.success('已移动');
   } catch (error) {
     message.error((error as Error).message);
   } finally {

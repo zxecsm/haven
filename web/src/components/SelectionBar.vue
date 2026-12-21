@@ -35,7 +35,7 @@ defineEmits<{
       <slot />
     </div>
     <NButton
-      class="h-icon-btn"
+      class="selection-clear h-icon-btn"
       quaternary
       size="small"
       title="取消选择"
@@ -49,12 +49,13 @@ defineEmits<{
 
 <style scoped>
 .selection-bar {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
   align-items: center;
   min-height: 2.25rem;
-  padding: 0.25rem 0.375rem 0.25rem 0.625rem;
+  padding: 0.25rem 2.25rem 0.25rem 0.625rem;
   background: color-mix(in oklab, var(--h-primary-soft) 70%, var(--h-surface));
   border: 1px solid var(--h-primary-border);
   border-radius: 0.5rem;
@@ -75,10 +76,21 @@ defineEmits<{
 
 .selection-actions {
   display: flex;
-  flex: 1;
+  flex: 1 1 12rem;
   flex-wrap: wrap;
   gap: 0.25rem;
   align-items: center;
   min-width: 0;
+}
+
+.selection-actions > :deep(*) {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+.selection-clear {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.375rem;
 }
 </style>

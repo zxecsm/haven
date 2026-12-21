@@ -2331,7 +2331,9 @@ async function exportBookmarksFile(): Promise<void> {
 }
 
 .group-move-select {
-  width: 8rem;
+  flex: 1 1 100%;
+  width: 100%;
+  max-width: 100%;
 }
 
 .main {
@@ -2556,7 +2558,7 @@ async function exportBookmarksFile(): Promise<void> {
 }
 
 .batch-select {
-  max-width: 11rem;
+  max-width: min(11rem, 100%);
 }
 
 .pick {
