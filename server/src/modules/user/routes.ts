@@ -26,8 +26,6 @@ const ProfileInput = z
     displayName: z.string().trim().min(1).max(32).optional(),
     stealth: z.boolean().optional(),
     allowRemoteLogin: z.boolean().optional(),
-    forwardEnabled: z.boolean().optional(),
-    forwardUrl: z.string().trim().max(500).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, '至少提供一个字段');
 

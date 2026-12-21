@@ -59,23 +59,6 @@ export interface ProfileInput {
   displayName?: string;
   stealth?: boolean;
   allowRemoteLogin?: boolean;
-  forwardEnabled?: boolean;
-  forwardUrl?: string;
-}
-
-function normalizeUrl(value: string): string {
-  const url = value.trim().slice(0, 500);
-  if (!url) return '';
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw AppError.badRequest('转发地址不是合法 URL');
-  }
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw AppError.badRequest('转发地址只支持 http/https');
-  }
-  return parsed.href;
 }
 
 export const userService = {
@@ -110,23 +93,9 @@ export const userService = {
     if (input.stealth !== undefined) patch.stealth = input.stealth;
     if (input.allowRemoteLogin !== undefined) patch.allowRemoteLogin = input.allowRemoteLogin;
 
-    if (input.forwardUrl !== undefined) patch.forwardUrl = normalizeUrl(input.forwardUrl);
-    if (input.forwardEnabled !== undefined) patch.forwardEnabled = input.forwardEnabled;
-
-    const nextForwardEnabled = patch.forwardEnabled ?? row.forward_enabled === 1;
-    const nextForwardUrl = patch.forwardUrl ?? row.forward_url;
-    if (nextForwardEnabled && !nextForwardUrl) {
-      throw AppError.badRequest('开启转发前请先填写转发地址');
-    }
-
     const updated = userRepo.updateProfile(userId, patch);
     broadcastProfile(updated);
-    if (
-      input.stealth !== undefined ||
-      input.allowRemoteLogin !== undefined ||
-      input.forwardEnabled !== undefined ||
-      input.forwardUrl !== undefined
-    ) {
+    if (input.stealth !== undefined || input.allowRemoteLogin !== undefined) {
       broadcastOwnSettings(updated);
     }
     return toPublicUser(updated);

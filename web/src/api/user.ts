@@ -7,8 +7,6 @@ export interface ProfilePatch {
   displayName?: string;
   stealth?: boolean;
   allowRemoteLogin?: boolean;
-  forwardEnabled?: boolean;
-  forwardUrl?: string;
 }
 
 export interface TwoFactorSetup {

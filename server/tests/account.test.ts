@@ -105,6 +105,21 @@ describe('注册与资料', () => {
     expect(invalid.status).toBe(400);
   });
 
+  it('PATCH /me 不修改转发配置', async () => {
+    const attempt = await alice.patch('/api/users/me').send({
+      displayName: '爱丽丝',
+      forwardEnabled: true,
+      forwardUrl: 'http://127.0.0.1:9/hook',
+    });
+    expect(attempt.status).toBe(200);
+    expect(attempt.body.forwardEnabled).toBe(false);
+    expect(attempt.body.forwardUrl).toBe('');
+
+    const settings = await alice.get('/api/notifications/settings').expect(200);
+    expect(settings.body.forward.enabled).toBe(false);
+    expect(settings.body.forward.url).toBe('');
+  });
+
   it('上传、读取、删除头像', async () => {
     const upload = await alice
       .post('/api/users/avatar')

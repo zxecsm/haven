@@ -193,7 +193,7 @@
 
 请求要点：
 
-- `PATCH /me`：`{ username?, displayName?, stealth?, allowRemoteLogin?, forwardEnabled?, forwardUrl? }`
+- `PATCH /me`：`{ username?, displayName?, stealth?, allowRemoteLogin? }`（转发配置请使用通知设置接口）
 - `POST /password`：`{ currentPassword, newPassword }`
 - `POST /delete-account`：`{ password, code? }`
 - `POST /2fa/enable`：`{ code }`
