@@ -17,7 +17,7 @@ const props = defineProps<{
   loading: boolean;
   /** 根目录行点击时整体收起 / 展开所有子项，而不是只选中 */
   toggleOnClick?: boolean;
-  /** 这一行是否允许作为拖拽来源（根目录、保留目录和文件不允许） */
+  /** 这一行是否允许作为拖拽来源（根目录和系统保留目录不允许） */
   dragSource?: boolean;
   dropTarget?: boolean;
   dragging?: boolean;
@@ -37,7 +37,7 @@ const emit = defineEmits<{
 const isDir = computed(() => props.node.kind === 'dir');
 
 function handleDragStart(event: DragEvent): void {
-  if (!isDir.value || !props.dragSource) {
+  if (!props.dragSource) {
     event.preventDefault();
     return;
   }
@@ -94,10 +94,10 @@ function handleChevron(event: MouseEvent): void {
       :class="{
         active: activePath === node.path,
         'drop-target': isDir && dropTarget,
-        dragging: isDir && dragging,
+        dragging,
       }"
       :style="{ paddingLeft: `${0.375 + depth * 0.875}rem` }"
-      :draggable="isDir && dragSource"
+      :draggable="dragSource"
       @click="select"
       @dragstart="handleDragStart"
       @dragend="handleDragEnd"

@@ -139,7 +139,7 @@ const dropTargetPath = ref<string | null>(null);
 const draggedPaths = computed(() => activeFileDrag.value?.paths ?? []);
 
 function isDragSource(node: DirTreeNode): boolean {
-  return node.kind === 'dir' && isMovablePath(node.path);
+  return isMovablePath(node.path);
 }
 
 function canDropOnDir(targetPath: string): boolean {
@@ -481,6 +481,19 @@ function onExtraRowClick(item: ExtraItem, event: MouseEvent): void {
   toggleExtraSelect(item.id);
 }
 
+function onExtraDragStart(item: ExtraItem, event: DragEvent): void {
+  if (extraSelecting.value || !isMovablePath(item.path)) {
+    event.preventDefault();
+    return;
+  }
+  event.stopPropagation();
+  startFileDrag(event, [item.path]);
+}
+
+function onExtraDragEnd(): void {
+  clearFileDrag();
+}
+
 function toggleExtraSelectAll(): void {
   extraSelectionAnchor.value = null;
   if (allExtraSelected.value) {
@@ -721,7 +734,7 @@ onBeforeUnmount(() => {
             :toggle-on-click="row.node.path === root.path"
             :drag-source="isDragSource(row.node)"
             :drop-target="dropTargetPath === row.node.path"
-            :dragging="row.node.kind === 'dir' && draggedPaths.includes(row.node.path)"
+            :dragging="draggedPaths.includes(row.node.path)"
             @open="emit('open', $event)"
             @open-file="emit('open-file', $event)"
             @toggle="toggleNode"
@@ -811,7 +824,13 @@ onBeforeUnmount(() => {
           v-for="item in favorites"
           :key="item.id"
           class="extra-item"
-          :class="{ selected: selectedExtraIds.has(item.id) }"
+          :class="{
+            selected: selectedExtraIds.has(item.id),
+            dragging: draggedPaths.includes(item.path),
+          }"
+          :draggable="!extraSelecting && isMovablePath(item.path)"
+          @dragstart="onExtraDragStart(item, $event)"
+          @dragend="onExtraDragEnd"
         >
           <SelectionCheck
             v-if="extraSelecting"
@@ -890,7 +909,13 @@ onBeforeUnmount(() => {
           v-for="item in history"
           :key="item.id"
           class="extra-item"
-          :class="{ selected: selectedExtraIds.has(item.id) }"
+          :class="{
+            selected: selectedExtraIds.has(item.id),
+            dragging: draggedPaths.includes(item.path),
+          }"
+          :draggable="!extraSelecting && isMovablePath(item.path)"
+          @dragstart="onExtraDragStart(item, $event)"
+          @dragend="onExtraDragEnd"
         >
           <SelectionCheck
             v-if="extraSelecting"
@@ -1108,6 +1133,10 @@ onBeforeUnmount(() => {
 
 .extra-item.selected {
   background: color-mix(in oklab, var(--h-primary) 8%, transparent);
+}
+
+.extra-item.dragging {
+  opacity: 0.5;
 }
 
 .extra-item .extra-row {
