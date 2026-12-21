@@ -214,12 +214,24 @@ export const filesApi = {
     return post<{ favorited: boolean }>('/files/favorites', { path });
   },
 
+  removeFavorites(ids: string[]): Promise<{ removed: number }> {
+    return post<{ removed: number }>('/files/favorites/batch/delete', { ids });
+  },
+
+  clearFavorites(): Promise<{ removed: number }> {
+    return del<{ removed: number }>('/files/favorites');
+  },
+
   history(): Promise<FileHistoryEntry[]> {
     return get<{ items: FileHistoryEntry[] }>('/files/history').then((result) => result.items);
   },
 
   recordHistory(path: string): Promise<{ ok: boolean }> {
     return post<{ ok: boolean }>('/files/history', { path }, { silent: true });
+  },
+
+  removeHistory(ids: string[]): Promise<{ removed: number }> {
+    return post<{ removed: number }>('/files/history/batch/delete', { ids });
   },
 
   clearHistory(): Promise<void> {

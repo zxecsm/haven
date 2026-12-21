@@ -76,20 +76,23 @@ export function flattenVisibleDirTree(
     }
   };
 
-  for (const child of childrenByPath[root.path] ?? []) {
-    rows.push({ type: 'node', key: `n:${child.path}`, node: child, depth: 0 });
-    if (child.kind === 'dir' && (expanded[child.path] ?? false)) {
-      walk(child, 1);
+  const rootExpanded = expanded[root.path] ?? true;
+  if (rootExpanded) {
+    for (const child of childrenByPath[root.path] ?? []) {
+      rows.push({ type: 'node', key: `n:${child.path}`, node: child, depth: 0 });
+      if (child.kind === 'dir' && (expanded[child.path] ?? false)) {
+        walk(child, 1);
+      }
     }
-  }
 
-  // 根目录还没加载完时，在分隔线下面放一行占位
-  if (childrenByPath[root.path] === undefined) {
-    rows.push({ type: 'loading', key: `l:${root.path}`, path: root.path, depth: 0 });
-  } else if (moreByPath[root.path]) {
-    rows.push({ type: 'more', key: `m:${root.path}`, path: root.path, depth: 0 });
-  } else if (childrenByPath[root.path]?.length === 0 && !loadingByPath[root.path]) {
-    rows.push({ type: 'empty', key: `e:${root.path}`, path: root.path, depth: 0 });
+    // 根目录还没加载完时，在分隔线下面放一行占位
+    if (childrenByPath[root.path] === undefined) {
+      rows.push({ type: 'loading', key: `l:${root.path}`, path: root.path, depth: 0 });
+    } else if (moreByPath[root.path]) {
+      rows.push({ type: 'more', key: `m:${root.path}`, path: root.path, depth: 0 });
+    } else if (childrenByPath[root.path]?.length === 0 && !loadingByPath[root.path]) {
+      rows.push({ type: 'empty', key: `e:${root.path}`, path: root.path, depth: 0 });
+    }
   }
 
   return rows;

@@ -451,6 +451,10 @@ fileRoutes.post('/offline', (req, res) => {
 
 /* ------------------------------- 收藏 / 历史 ------------------------------- */
 
+const extraIdsSchema = z.object({
+  ids: z.array(z.string().min(1).max(100)).min(1).max(200),
+});
+
 fileRoutes.get('/favorites', (req, res) => {
   res.json({ items: fileExtrasService.favorites(req.user!.id) });
 });
@@ -458,6 +462,15 @@ fileRoutes.get('/favorites', (req, res) => {
 fileRoutes.post('/favorites', async (req, res) => {
   const { path } = z.object({ path: z.string().min(1).max(1024) }).parse(req.body ?? {});
   res.json(await fileExtrasService.toggleFavorite(req.user!.id, path));
+});
+
+fileRoutes.post('/favorites/batch/delete', (req, res) => {
+  const { ids } = extraIdsSchema.parse(req.body ?? {});
+  res.json({ removed: fileExtrasService.removeFavorites(req.user!.id, ids) });
+});
+
+fileRoutes.delete('/favorites', (req, res) => {
+  res.json({ removed: fileExtrasService.clearFavorites(req.user!.id) });
 });
 
 fileRoutes.get('/history', (req, res) => {
@@ -468,6 +481,11 @@ fileRoutes.post('/history', async (req, res) => {
   const { path } = z.object({ path: z.string().min(1).max(1024) }).parse(req.body ?? {});
   await fileExtrasService.recordHistory(req.user!.id, path);
   res.json({ ok: true });
+});
+
+fileRoutes.post('/history/batch/delete', (req, res) => {
+  const { ids } = extraIdsSchema.parse(req.body ?? {});
+  res.json({ removed: fileExtrasService.removeHistory(req.user!.id, ids) });
 });
 
 fileRoutes.delete('/history', (req, res) => {

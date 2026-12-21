@@ -35,6 +35,14 @@ export const fileExtrasService = {
     return fileFavoriteRepo.listByUser(userId).map(favoriteView);
   },
 
+  removeFavorites(userId: string, ids: string[]): number {
+    return fileFavoriteRepo.removeByIds(userId, ids);
+  },
+
+  clearFavorites(userId: string): number {
+    return fileFavoriteRepo.clear(userId);
+  },
+
   toggleFavorite(userId: string, rel: string) {
     const source = resolveExisting(userId, rel);
     return source.then((resolved) => {
@@ -81,6 +89,10 @@ export const fileExtrasService = {
       now: nowMs(),
       limit: getConfig().limits.files.history,
     });
+  },
+
+  removeHistory(userId: string, ids: string[]): number {
+    return fileHistoryRepo.removeByIds(userId, ids);
   },
 
   clearHistory(userId: string): void {

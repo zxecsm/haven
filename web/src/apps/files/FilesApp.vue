@@ -887,6 +887,8 @@ onBeforeUnmount(() => {
         @open-file="openTreeFile"
         @open-trash="openTrash"
         @open-config="openConfig"
+        @favorites-changed="favoritesToken += 1"
+        @history-changed="historyToken += 1"
       />
     </aside>
 
@@ -989,6 +991,7 @@ onBeforeUnmount(() => {
           :can-go-back="canGoBack"
           :can-go-forward="canGoForward"
           :scroll-restore-token="scrollRestoreToken"
+          :favorites-token="favoritesToken"
           @open-dir="openDir"
           @open-file="openFile"
           @set-clipboard="clipboard = $event"

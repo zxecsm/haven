@@ -22,7 +22,22 @@ export interface NoteTreeNode {
   hasChildren: boolean;
 }
 
-export type TreeNode = FolderTreeNode | NoteTreeNode;
+/**
+ * 根目录「未分类」分组行：本身不是真实分类，只在拍平树时合成，
+ * 作为侧栏最上面的根目录，包含所有顶层分类和笔记，支持整体收起 / 展开。
+ */
+export interface GroupTreeNode {
+  kind: 'group';
+  id: string;
+  name: string;
+  children: TreeNode[];
+  hasChildren: boolean;
+}
+
+export type TreeNode = FolderTreeNode | NoteTreeNode | GroupTreeNode;
+
+/** 「未分类」分组行的固定 id，展开状态和其它节点一样持久化 */
+export const UNCATEGORIZED_GROUP_ID = '__uncategorized__';
 
 function sortNodes(nodes: TreeNode[]): void {
   nodes.sort((a, b) => {
@@ -170,6 +185,9 @@ export function treeNodeKey(node: TreeNode): string {
  *
  * 行高必须保持一致，所以“自动加载哨兵 / 加载中”也作为普通行返回；
  * 展开但子节点还没回来的分支靠 loading 行占位。
+ *
+ * `groupRootNotes` 为 true 时，所有顶层节点会收进合成的最顶层「未分类」根项，
+ * 根项可以整体收起 / 展开；公开分享页保持原来的平铺结构。
  */
 export function flattenVisibleNoteTree(
   nodes: TreeNode[],
@@ -177,6 +195,7 @@ export function flattenVisibleNoteTree(
   moreByParent: Record<string, string | null>,
   loadingByParent: Record<string, boolean>,
   rootKey: string,
+  options: { groupRootNotes?: boolean } = {},
 ): FlatNoteRow[] {
   const rows: FlatNoteRow[] = [];
 
@@ -205,11 +224,34 @@ export function flattenVisibleNoteTree(
     }
   };
 
-  walk(nodes, 0);
+  const groupExpanded = expanded[UNCATEGORIZED_GROUP_ID] ?? true;
+
+  if (options.groupRootNotes) {
+    if (nodes.length > 0 || moreByParent[rootKey]) {
+      const group: GroupTreeNode = {
+        kind: 'group',
+        id: UNCATEGORIZED_GROUP_ID,
+        name: '未分类',
+        children: nodes,
+        hasChildren: true,
+      };
+      rows.push({ type: 'node', key: `n:${treeNodeKey(group)}`, node: group, depth: 0 });
+      // 「未分类」是根目录：默认展开，和顶层分类 / 笔记平级显示，收起后隐藏下面所有项
+      if (groupExpanded) walk(nodes, 0);
+    }
+  } else {
+    walk(nodes, 0);
+  }
 
   // 根层级的自动加载哨兵（加载中由顶部的 TopProgress 表示）
-  if (moreByParent[rootKey]) {
-    rows.push({ type: 'more', key: `m:${rootKey}`, parentKey: rootKey, parentId: null, depth: 0 });
+  if (moreByParent[rootKey] && (!options.groupRootNotes || groupExpanded)) {
+    rows.push({
+      type: 'more',
+      key: `m:${rootKey}`,
+      parentKey: rootKey,
+      parentId: null,
+      depth: 0,
+    });
   }
 
   return rows;

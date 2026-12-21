@@ -96,6 +96,19 @@ export const fileFavoriteRepo = {
       path,
     ).changes;
   },
+
+  removeByIds(userId: string, ids: string[]): number {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    return stmt<string[]>(
+      `DELETE FROM file_favorite WHERE user_id = ? AND id IN (${placeholders})`,
+    ).run(userId, ...unique).changes;
+  },
+
+  clear(userId: string): number {
+    return stmt<[string]>('DELETE FROM file_favorite WHERE user_id = ?').run(userId).changes;
+  },
 };
 
 export const fileHistoryRepo = {
@@ -129,6 +142,15 @@ export const fileHistoryRepo = {
            SELECT id FROM file_history WHERE user_id = ? ORDER BY opened_at DESC LIMIT ?
          )`,
     ).run(input.userId, input.userId, Math.max(1, input.limit ?? 100));
+  },
+
+  removeByIds(userId: string, ids: string[]): number {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    return stmt<string[]>(
+      `DELETE FROM file_history WHERE user_id = ? AND id IN (${placeholders})`,
+    ).run(userId, ...unique).changes;
   },
 
   clear(userId: string): number {

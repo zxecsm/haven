@@ -15,6 +15,8 @@ const props = defineProps<{
   activePath: string | null;
   expanded: boolean;
   loading: boolean;
+  /** 根目录行点击时整体收起 / 展开所有子项，而不是只选中 */
+  toggleOnClick?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -28,6 +30,11 @@ const isDir = computed(() => props.node.kind === 'dir');
 function select(): void {
   if (!isDir.value) {
     emit('open-file', props.node.path);
+    return;
+  }
+  if (props.toggleOnClick) {
+    emit('open', props.node.path);
+    emit('toggle', props.node.path);
     return;
   }
   emit('open', props.node.path);

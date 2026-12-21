@@ -20,6 +20,8 @@ const props = defineProps<{
   depth: number;
   selectedId: string | null;
   selectedFolderId: string | null;
+  /** 是否选中了根目录「未分类」 */
+  rootSelected?: boolean;
   expanded: Record<string, boolean>;
   batchMode?: boolean;
   selectedIds?: string[];
@@ -31,6 +33,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'select-note': [id: string];
   'select-folder': [id: string];
+  'select-root': [];
   toggle: [id: string, open: boolean];
   'create-note': [context: { notebookId: string | null; parentNoteId: string | null }];
   'create-folder': [parentId: string | null];
@@ -53,23 +56,27 @@ const emit = defineEmits<{
 }>();
 
 const isFolder = computed(() => props.node.kind === 'folder');
+const isGroup = computed(() => props.node.kind === 'group');
 const hasChildren = computed(() => props.node.hasChildren || props.node.children.length > 0);
 
-// 懒加载：默认全部闭合，只有用户展开过或恢复路径时才打开
-const isOpen = computed(() => props.expanded[props.node.id] ?? false);
+// 懒加载：默认全部闭合，只有用户展开过或恢复路径时才打开；「未分类」分组默认展开
+const isOpen = computed(() => props.expanded[props.node.id] ?? isGroup.value);
 
-const isActive = computed(() =>
-  isFolder.value
-    ? props.selectedFolderId === props.node.id && props.selectedId === null
-    : props.selectedId === props.node.id,
-);
+const isActive = computed(() => {
+  if (isGroup.value) return Boolean(props.rootSelected);
+  if (isFolder.value) {
+    return props.selectedFolderId === props.node.id && props.selectedId === null;
+  }
+  return props.selectedId === props.node.id;
+});
 
 const icon = computed(() => {
+  if (isGroup.value) return isOpen.value ? IconFolderOpen : IconFolder;
   if (!isFolder.value) return IconFileText;
   return isOpen.value ? IconFolderOpen : IconFolder;
 });
 
-const title = computed(() => (props.node.kind === 'folder' ? props.node.name : props.node.title));
+const title = computed(() => (props.node.kind === 'note' ? props.node.title : props.node.name));
 
 const inputRef = ref<HTMLInputElement>();
 const dropPosition = ref<'before' | 'inside' | 'after' | null>(null);
@@ -88,6 +95,7 @@ watch(
 
 function onDragStart(event: DragEvent): void {
   if (props.renaming) return;
+  if (props.node.kind !== 'folder' && props.node.kind !== 'note') return;
   event.stopPropagation();
   const payload = {
     sourceKind: props.node.kind,
@@ -104,6 +112,11 @@ function onDragEnd(): void {
 }
 
 function onDragOver(event: DragEvent): void {
+  if (isGroup.value) {
+    dropPosition.value = null;
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+    return;
+  }
   const active = getActiveNoteDrag();
   if (active?.sourceId === props.node.id) {
     dropPosition.value = null;
@@ -133,6 +146,7 @@ function onDragOver(event: DragEvent): void {
 function onDrop(event: DragEvent): void {
   const position = dropPosition.value ?? 'inside';
   dropPosition.value = null;
+  if (props.node.kind === 'group') return;
   const raw = event.dataTransfer?.getData('application/x-haven-note');
   if (!raw) return;
   try {
@@ -157,6 +171,12 @@ function toggle(): void {
 
 function onClick(event: MouseEvent): void {
   if (props.renaming) return;
+
+  if (isGroup.value) {
+    emit('select-root');
+    toggle();
+    return;
+  }
 
   if (props.node.kind === 'note') {
     if (props.batchMode) {
@@ -192,6 +212,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
 }
 
 function createChild(): void {
+  if (props.node.kind === 'group') return;
   if (props.node.kind === 'folder') {
     emit('create-note', { notebookId: props.node.id, parentNoteId: null });
     return;
@@ -225,13 +246,14 @@ function onFolderMore(key: string | number): void {
       class="row"
       :class="{
         'is-folder': isFolder,
+        'is-group': isGroup,
         'is-active': isActive,
         'drop-before': dropPosition === 'before',
         'drop-inside': dropPosition === 'inside',
         'drop-after': dropPosition === 'after',
       }"
       :style="{ paddingLeft: `${0.5 + depth * 0.875}rem` }"
-      :draggable="!renaming && !batchMode"
+      :draggable="!renaming && !batchMode && !isGroup"
       @click="onClick($event)"
       @dblclick="onDblClick"
       @dragstart="onDragStart"
@@ -274,7 +296,7 @@ function onFolderMore(key: string | number): void {
       <MarqueeText v-else class="node-title" mode="hover" :speed="30" :text="title" />
 
       <span class="actions">
-        <button class="action" title="新建子笔记" @click.stop="createChild">
+        <button v-if="!isGroup" class="action" title="新建子笔记" @click.stop="createChild">
           <IconPlus />
         </button>
         <NDropdown
@@ -326,6 +348,11 @@ function onFolderMore(key: string | number): void {
 
 .row.is-folder {
   font-weight: 500;
+}
+
+.row.is-group {
+  font-weight: 500;
+  color: var(--h-text);
 }
 
 .row.drop-inside {
@@ -387,6 +414,10 @@ function onFolderMore(key: string | number): void {
 }
 
 .row.is-folder .node-icon {
+  color: var(--h-primary);
+}
+
+.row.is-group .node-icon {
   color: var(--h-primary);
 }
 

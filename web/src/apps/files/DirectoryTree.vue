@@ -3,13 +3,18 @@ import IconClock from '~icons/lucide/clock';
 import IconFolderTree from '~icons/lucide/folder-tree';
 import IconSettings from '~icons/lucide/settings';
 import IconStar from '~icons/lucide/star';
-import { useEventListener } from '@vueuse/core';
-import { NButton, NVirtualList } from 'naive-ui';
+import IconX from '~icons/lucide/x';
+import { onKeyStroke, useEventListener } from '@vueuse/core';
+import { NButton, NVirtualList, useMessage } from 'naive-ui';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { filesApi } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
+import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
+import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
@@ -31,19 +36,43 @@ const emit = defineEmits<{
   'open-file': [path: string];
   'open-trash': [];
   'open-config': [];
+  'favorites-changed': [];
+  'history-changed': [];
 }>();
 
 const root: DirTreeNode = { path: '/', name: '根目录', kind: 'dir' };
 const auth = useAuthStore();
 const settings = useSettingsStore();
+const message = useMessage();
+const dialog = useSafeDialog();
 const isAdmin = computed(() => auth.user?.role === 'superadmin');
 
 type SideTab = 'tree' | 'favorites' | 'history';
+type ExtraKind = 'favorites' | 'history';
+interface ExtraItem {
+  id: string;
+  path: string;
+  name: string;
+  kind: 'file' | 'dir';
+}
 const tab = ref<SideTab>('tree');
 const favorites = ref<FileFavorite[]>([]);
 const history = ref<FileHistoryEntry[]>([]);
 const favoritesLoaded = ref(false);
 const historyLoaded = ref(false);
+const extraSelecting = ref(false);
+const selectedExtraIds = ref<Set<string>>(new Set());
+const extraSelectionAnchor = ref<string | null>(null);
+const selectedExtraCount = computed(() => selectedExtraIds.value.size);
+const batchBusy = ref(false);
+const extraItems = computed<ExtraItem[]>(() =>
+  tab.value === 'favorites' ? favorites.value : history.value,
+);
+const allExtraSelected = computed(
+  () =>
+    extraItems.value.length > 0 &&
+    extraItems.value.every((item) => selectedExtraIds.value.has(item.id)),
+);
 const loadingExtras = computed(
   () =>
     (tab.value === 'favorites' && !favoritesLoaded.value) ||
@@ -172,7 +201,7 @@ async function loadMoreChildren(path: string): Promise<void> {
 }
 
 function toggleNode(path: string): void {
-  const open = !(expanded.value[path] ?? false);
+  const open = !(expanded.value[path] ?? path === root.path);
   expanded.value = { ...expanded.value, [path]: open };
   if (open) void loadChildren(path);
 }
@@ -226,6 +255,8 @@ async function loadFavorites(): Promise<void> {
     const items = await filesApi.favorites();
     if (seq !== favoritesSeq) return;
     favorites.value = items;
+    pruneExtraSelection(items.map((item) => item.id));
+    if (items.length === 0) exitExtraSelectMode();
   } catch {
     // 侧栏加载失败不打断文件管理
   } finally {
@@ -239,6 +270,8 @@ async function loadHistory(): Promise<void> {
     const items = await filesApi.history();
     if (seq !== historySeq) return;
     history.value = items;
+    pruneExtraSelection(items.map((item) => item.id));
+    if (items.length === 0) exitExtraSelectMode();
   } catch {
     // 侧栏加载失败不打断文件管理
   } finally {
@@ -260,6 +293,7 @@ function scheduleTrashRefresh(): void {
 }
 
 function switchTab(next: SideTab): void {
+  exitExtraSelectMode();
   tab.value = next;
   if (next === 'tree') {
     // 已加载过就直接复用，只把切回来时的滚动位置还原
@@ -270,9 +304,207 @@ function switchTab(next: SideTab): void {
   }
 }
 
-async function clearHistory(): Promise<void> {
-  await filesApi.clearHistory().catch(() => undefined);
-  history.value = [];
+function clearExtraSelection(): void {
+  extraSelectionAnchor.value = null;
+  if (selectedExtraIds.value.size > 0) selectedExtraIds.value = new Set();
+}
+
+function exitExtraSelectMode(): void {
+  if (!extraSelecting.value) return;
+  clearExtraSelection();
+  extraSelecting.value = false;
+}
+
+function toggleExtraSelectMode(): void {
+  extraSelecting.value = !extraSelecting.value;
+  if (!extraSelecting.value) clearExtraSelection();
+}
+
+function pruneExtraSelection(ids: string[]): void {
+  if (selectedExtraIds.value.size === 0) return;
+  const available = new Set(ids);
+  const next = new Set([...selectedExtraIds.value].filter((id) => available.has(id)));
+  if (next.size !== selectedExtraIds.value.size) selectedExtraIds.value = next;
+  if (selectedExtraIds.value.size === 0) extraSelectionAnchor.value = null;
+}
+
+function toggleExtraSelect(id: string): void {
+  const next = new Set(selectedExtraIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedExtraIds.value = next;
+  extraSelectionAnchor.value = id;
+}
+
+/** Shift 选择：从锚点到当前项之间的所有记录 */
+function selectExtraRange(id: string): void {
+  const list = extraItems.value.map((item) => item.id);
+  const to = list.indexOf(id);
+  if (to < 0) return;
+
+  const anchor = extraSelectionAnchor.value;
+  const from = anchor ? list.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedExtraIds.value = new Set([id]);
+    extraSelectionAnchor.value = id;
+    return;
+  }
+
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  selectedExtraIds.value = new Set(list.slice(start, end + 1));
+  extraSelectionAnchor.value = id;
+}
+
+function onExtraPick(id: string, event: MouseEvent): void {
+  if (event.shiftKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    selectExtraRange(id);
+    return;
+  }
+  toggleExtraSelect(id);
+}
+
+function onExtraRowClick(item: ExtraItem, event: MouseEvent): void {
+  if (!extraSelecting.value) {
+    openEntry(item.path, item.kind);
+    return;
+  }
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectExtraRange(item.id);
+    return;
+  }
+  toggleExtraSelect(item.id);
+}
+
+function toggleExtraSelectAll(): void {
+  extraSelectionAnchor.value = null;
+  if (allExtraSelected.value) {
+    selectedExtraIds.value = new Set();
+    return;
+  }
+  selectedExtraIds.value = new Set(extraItems.value.map((item) => item.id));
+}
+
+onKeyStroke('Escape', () => {
+  if (extraSelecting.value) exitExtraSelectMode();
+});
+
+function extraKind(): ExtraKind {
+  return tab.value === 'favorites' ? 'favorites' : 'history';
+}
+
+function notifyExtraChanged(kind: ExtraKind): void {
+  if (kind === 'favorites') emit('favorites-changed');
+  else emit('history-changed');
+}
+
+async function removeExtras(kind: ExtraKind, ids: string[]): Promise<void> {
+  if (ids.length === 0 || batchBusy.value) return;
+  batchBusy.value = true;
+  try {
+    const removed = new Set(ids);
+    if (kind === 'favorites') {
+      await filesApi.removeFavorites(ids);
+      favorites.value = favorites.value.filter((row) => !removed.has(row.id));
+    } else {
+      await filesApi.removeHistory(ids);
+      history.value = history.value.filter((row) => !removed.has(row.id));
+    }
+    if (kind === extraKind()) {
+      pruneExtraSelection(extraItems.value.map((item) => item.id));
+      if (extraItems.value.length === 0) exitExtraSelectMode();
+    }
+    notifyExtraChanged(kind);
+    message.success(
+      ids.length === 1
+        ? kind === 'favorites'
+          ? '已删除收藏'
+          : '已删除访问记录'
+        : `已删除 ${ids.length} 条${kind === 'favorites' ? '收藏' : '访问记录'}`,
+    );
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+function confirmRemoveExtra(item: ExtraItem): void {
+  const kind = extraKind();
+  if (kind === 'history') {
+    void removeExtras(kind, [item.id]);
+    return;
+  }
+  dialog.warning({
+    title: '删除收藏',
+    content: `确定删除「${item.name}」的收藏吗？不会删除磁盘上的文件。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      await removeExtras(kind, [item.id]);
+    },
+  });
+}
+
+function confirmBatchRemoveExtras(): void {
+  const ids = [...selectedExtraIds.value];
+  if (ids.length === 0) return;
+  const kind = extraKind();
+  if (kind === 'history') {
+    void removeExtras(kind, ids);
+    return;
+  }
+  dialog.warning({
+    title: '批量删除收藏',
+    content: `确定删除选中的 ${ids.length} 条收藏吗？不会删除磁盘上的文件。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      await removeExtras(kind, ids);
+    },
+  });
+}
+
+async function clearExtras(kind: ExtraKind): Promise<void> {
+  if (batchBusy.value) return;
+  batchBusy.value = true;
+  try {
+    if (kind === 'favorites') {
+      await filesApi.clearFavorites();
+      favorites.value = [];
+    } else {
+      await filesApi.clearHistory();
+      history.value = [];
+    }
+    if (kind === extraKind()) exitExtraSelectMode();
+    notifyExtraChanged(kind);
+    message.success(kind === 'favorites' ? '已清空收藏' : '已清空最近访问');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+function confirmClearExtras(): void {
+  if (batchBusy.value) return;
+  const kind = extraKind();
+  if (kind === 'history') {
+    void clearExtras(kind);
+    return;
+  }
+  dialog.warning({
+    title: '清空收藏',
+    content: '所有收藏都会被移除，不会删除磁盘上的文件。',
+    positiveText: '清空',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      await clearExtras(kind);
+    },
+  });
 }
 
 function openEntry(path: string, kind: 'file' | 'dir'): void {
@@ -369,6 +601,7 @@ onBeforeUnmount(() => {
             :active-path="activePath"
             :expanded="Boolean(expanded[row.node.path])"
             :loading="Boolean(loadingByPath[row.node.path])"
+            :toggle-on-click="row.node.path === root.path"
             @open="emit('open', $event)"
             @open-file="emit('open-file', $event)"
             @toggle="toggleNode"
@@ -405,49 +638,160 @@ onBeforeUnmount(() => {
       <p v-if="loadingExtras" class="extra-hint">加载中…</p>
 
       <template v-else-if="tab === 'favorites'">
+        <div v-if="favorites.length" class="extra-head">
+          <span class="extra-hint">收藏夹 {{ favorites.length }}</span>
+          <div class="extra-actions">
+            <NButton
+              v-if="!extraSelecting"
+              text
+              size="tiny"
+              class="clear-btn"
+              :disabled="batchBusy"
+              @click="confirmClearExtras"
+            >
+              清空
+            </NButton>
+            <MultiSelectButton
+              :active="extraSelecting"
+              size="tiny"
+              @toggle="toggleExtraSelectMode"
+            />
+          </div>
+        </div>
+        <SelectionBar
+          v-if="selectedExtraCount > 0"
+          :count="selectedExtraCount"
+          :all-selected="allExtraSelected"
+          class="extra-selection"
+          @toggle-all="toggleExtraSelectAll"
+          @clear="exitExtraSelectMode"
+        >
+          <NButton
+            size="tiny"
+            type="error"
+            ghost
+            :disabled="batchBusy"
+            @click="confirmBatchRemoveExtras"
+          >
+            删除
+          </NButton>
+        </SelectionBar>
         <CatEmpty
           v-if="favorites.length === 0"
           size="xs"
           text="还没有收藏"
           hint="在目录里点收藏，常用文件会出现在这里"
         />
-        <button
+        <div
           v-for="item in favorites"
           :key="item.id"
-          class="extra-row"
-          @click="openEntry(item.path, item.kind)"
+          class="extra-item"
+          :class="{ selected: selectedExtraIds.has(item.id) }"
         >
-          <span class="extra-main">
-            <span class="extra-name">{{ item.name }}</span>
-            <span class="extra-path">{{ item.path }}</span>
-          </span>
-        </button>
+          <SelectionCheck
+            v-if="extraSelecting"
+            :checked="selectedExtraIds.has(item.id)"
+            :label="`选择 ${item.name}`"
+            @pick="onExtraPick(item.id, $event)"
+          />
+          <button class="extra-row" @click="onExtraRowClick(item, $event)">
+            <span class="extra-main">
+              <span class="extra-name">{{ item.name }}</span>
+              <span class="extra-path">{{ item.path }}</span>
+            </span>
+          </button>
+          <NButton
+            v-if="!extraSelecting"
+            text
+            size="tiny"
+            class="row-remove"
+            :disabled="batchBusy"
+            title="删除收藏"
+            aria-label="删除收藏"
+            @click="confirmRemoveExtra(item)"
+          >
+            <template #icon><IconX /></template>
+          </NButton>
+        </div>
       </template>
 
       <template v-else>
-        <div class="history-head">
+        <div class="extra-head">
           <span class="extra-hint">最近访问</span>
-          <NButton v-if="history.length" text size="tiny" class="clear-btn" @click="clearHistory">
-            清空
-          </NButton>
+          <div v-if="history.length" class="extra-actions">
+            <NButton
+              v-if="!extraSelecting"
+              text
+              size="tiny"
+              class="clear-btn"
+              :disabled="batchBusy"
+              @click="confirmClearExtras"
+            >
+              清空
+            </NButton>
+            <MultiSelectButton
+              :active="extraSelecting"
+              size="tiny"
+              @toggle="toggleExtraSelectMode"
+            />
+          </div>
         </div>
+        <SelectionBar
+          v-if="selectedExtraCount > 0"
+          :count="selectedExtraCount"
+          unit="条"
+          :all-selected="allExtraSelected"
+          class="extra-selection"
+          @toggle-all="toggleExtraSelectAll"
+          @clear="exitExtraSelectMode"
+        >
+          <NButton
+            size="tiny"
+            type="error"
+            ghost
+            :disabled="batchBusy"
+            @click="confirmBatchRemoveExtras"
+          >
+            删除
+          </NButton>
+        </SelectionBar>
         <CatEmpty
           v-if="history.length === 0"
           size="xs"
           text="还没有访问记录"
           hint="打开过的目录会自动记录下来"
         />
-        <button
+        <div
           v-for="item in history"
           :key="item.id"
-          class="extra-row"
-          @click="openEntry(item.path, item.kind)"
+          class="extra-item"
+          :class="{ selected: selectedExtraIds.has(item.id) }"
         >
-          <span class="extra-main">
-            <span class="extra-name">{{ item.name }}</span>
-            <span class="extra-path">{{ item.path }}</span>
-          </span>
-        </button>
+          <SelectionCheck
+            v-if="extraSelecting"
+            :checked="selectedExtraIds.has(item.id)"
+            :label="`选择 ${item.name}`"
+            @pick="onExtraPick(item.id, $event)"
+          />
+          <button class="extra-row" @click="onExtraRowClick(item, $event)">
+            <span class="extra-main">
+              <span class="extra-name">{{ item.name }}</span>
+              <span class="extra-path">{{ item.path }}</span>
+            </span>
+          </button>
+          <NButton
+            v-if="!extraSelecting"
+            text
+            size="tiny"
+            class="row-remove"
+            :disabled="batchBusy"
+            title="删除访问记录"
+            aria-label="删除访问记录"
+            @click="confirmRemoveExtra(item)"
+          >
+            <template #icon><IconX /></template>
+          </NButton>
+        </div>
       </template>
     </div>
 
@@ -603,6 +947,54 @@ onBeforeUnmount(() => {
   color: var(--h-text-dim);
 }
 
+.extra-head {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.extra-head .extra-hint {
+  padding-right: 0;
+  padding-left: 0.5rem;
+}
+
+.extra-actions {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+}
+
+.extra-selection {
+  flex-shrink: 0;
+  margin-bottom: 0.25rem;
+}
+
+.extra-item {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+  border-radius: 0.375rem;
+}
+
+.extra-item:hover {
+  background: var(--h-hover);
+}
+
+.extra-item.selected {
+  background: color-mix(in oklab, var(--h-primary) 8%, transparent);
+}
+
+.extra-item .extra-row {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.extra-item .extra-row:hover {
+  background: transparent;
+}
+
 .extra-row {
   display: flex;
   gap: 0.375rem;
@@ -643,10 +1035,20 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
-.history-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.row-remove {
+  flex-shrink: 0;
+  width: 1.375rem;
+  height: 1.375rem;
+  padding: 0;
+  color: var(--h-text-dim);
+  opacity: 0.65;
+  border-radius: 0.25rem;
+}
+
+.row-remove:hover:not(:disabled) {
+  color: var(--h-danger);
+  background: var(--h-hover);
+  opacity: 1;
 }
 
 .clear-btn {

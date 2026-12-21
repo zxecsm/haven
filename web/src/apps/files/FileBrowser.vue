@@ -109,6 +109,8 @@ const props = defineProps<{
   canGoForward?: boolean;
   /** 只有前进/后退时才递增，用于决定是否恢复目录滚动位置 */
   scrollRestoreToken?: number;
+  /** 收藏列表变化时递增，用于同步列表里的收藏星标 */
+  favoritesToken?: number;
 }>();
 
 /** 小于 100KB 的图片直接显示原图，不值得再生成缩略图 */
@@ -158,6 +160,20 @@ const loading = ref(false);
 /** 手动刷新当前目录（silent 加载不会动 loading，单独用一个状态给按钮转圈） */
 const refreshBusy = ref(false);
 const favoriteBusy = ref(false);
+const favoritePaths = ref<Set<string>>(new Set());
+
+function isFavorite(path: string): boolean {
+  return favoritePaths.value.has(path);
+}
+
+async function loadFavoritePaths(): Promise<void> {
+  try {
+    const items = await filesApi.favorites();
+    favoritePaths.value = new Set(items.map((item) => item.path));
+  } catch {
+    // 收藏状态加载失败不影响文件浏览
+  }
+}
 const error = ref('');
 const selected = ref<string[]>([]);
 /** 选中路径的 Set，避免全选上万项时每行 includes 扫描整个数组 */
@@ -650,7 +666,10 @@ const selectionMoreOptions = computed<DropdownOption[]>(() => {
 
   if (single) {
     addDivider('divider-share');
-    options.push({ key: 'share', label: '分享' }, { key: 'favorite', label: '收藏' });
+    options.push(
+      { key: 'share', label: '分享' },
+      { key: 'favorite', label: isFavorite(single.path) ? '取消收藏' : '收藏' },
+    );
   }
 
   if (isAdmin.value) {
@@ -707,7 +726,7 @@ function entryMenuOptions(entry: FileEntry): DropdownOption[] {
   options.push(
     dividerOption('divider-share'),
     { key: 'share', label: '分享' },
-    { key: 'favorite', label: '收藏' },
+    { key: 'favorite', label: isFavorite(entry.path) ? '取消收藏' : '收藏' },
   );
   if (entry.kind === 'dir') {
     options.push(
@@ -1576,12 +1595,20 @@ function onPaste(event: ClipboardEvent): void {
 onMounted(() => {
   window.addEventListener('keydown', onKeyboard);
   window.addEventListener('paste', onPaste);
+  void loadFavoritePaths();
   if (query.value) {
     // 搜索结果已经随会话恢复，等虚拟列表挂载后再还原搜索滚动位置
     void nextTick(() => restoreScroll(searchScrollTop.value));
   }
   resumePendingSearch();
 });
+
+watch(
+  () => props.favoritesToken,
+  () => {
+    void loadFavoritePaths();
+  },
+);
 
 function open(entry: FileEntry): void {
   if (isOpening(entry)) return;
@@ -2290,6 +2317,10 @@ async function toggleFavorite(path = props.path): Promise<void> {
   favoriteBusy.value = true;
   try {
     const result = await filesApi.toggleFavorite(path);
+    const next = new Set(favoritePaths.value);
+    if (result.favorited) next.add(path);
+    else next.delete(path);
+    favoritePaths.value = next;
     message.success(result.favorited ? '已收藏' : '已取消收藏');
     emit('favorite-changed');
   } catch (error) {
@@ -2897,18 +2928,6 @@ onBeforeUnmount(() => {
         </NButton>
         <NButton
           class="h-icon-btn"
-          quaternary
-          size="small"
-          title="收藏当前目录"
-          aria-label="收藏当前目录"
-          :loading="favoriteBusy"
-          :disabled="favoriteBusy"
-          @click="toggleFavorite()"
-        >
-          <template #icon><IconStar /></template>
-        </NButton>
-        <NButton
-          class="h-icon-btn"
           :class="{ 'is-active': showHidden }"
           quaternary
           size="small"
@@ -3131,6 +3150,12 @@ onBeforeUnmount(() => {
                   />
                 </div>
                 <span class="card-name">
+                  <IconStar
+                    v-if="isFavorite(entry.path)"
+                    class="fav-star"
+                    title="已收藏"
+                    aria-label="已收藏"
+                  />
                   <HighlightText :text="entry.name" :query="query" />
                 </span>
                 <span
@@ -3269,6 +3294,12 @@ onBeforeUnmount(() => {
                       >
                     </span>
                     <span v-if="entry.hardLink" class="tag" title="硬链接">硬链</span>
+                    <IconStar
+                      v-if="isFavorite(entry.path)"
+                      class="fav-star"
+                      title="已收藏"
+                      aria-label="已收藏"
+                    />
                   </div>
                 </div>
                 <div class="size-col" @click.stop>
@@ -4430,6 +4461,20 @@ onBeforeUnmount(() => {
 .tag.danger {
   color: var(--h-danger);
   background: color-mix(in oklab, var(--h-danger) 14%, transparent);
+}
+
+.fav-star {
+  flex-shrink: 0;
+  width: 0.8125rem;
+  height: 0.8125rem;
+  color: var(--h-warning);
+  fill: currentColor;
+}
+
+.card-name .fav-star {
+  display: inline-block;
+  margin-right: 0.25rem;
+  vertical-align: -0.125rem;
 }
 
 .meta-icon {

@@ -1132,6 +1132,71 @@ describe('压缩、分享、收藏与历史', () => {
     expect((await api().get('/api/files/history')).body.items).toHaveLength(0);
   });
 
+  it('批量删除和清空收藏与最近访问（含已失效收藏）', async () => {
+    for (const name of ['fav-a', 'fav-b', 'fav-c']) {
+      await api().post('/api/files/dir').send({ path: '/', name }).expect(201);
+      await api()
+        .post('/api/files/favorites')
+        .send({ path: `/${name}` })
+        .expect(200);
+      await api()
+        .post('/api/files/history')
+        .send({ path: `/${name}` })
+        .expect(200);
+    }
+
+    const favorites = (await api().get('/api/files/favorites')).body.items as Array<{
+      id: string;
+      path: string;
+    }>;
+    const favIds = ['/fav-a', '/fav-b'].map(
+      (path) => favorites.find((item) => item.path === path)!.id,
+    );
+    const removedFav = await api()
+      .post('/api/files/favorites/batch/delete')
+      .send({ ids: favIds })
+      .expect(200);
+    expect(removedFav.body.removed).toBe(2);
+    const afterBatch = (await api().get('/api/files/favorites')).body.items as Array<{
+      id: string;
+      path: string;
+    }>;
+    expect(afterBatch.some((item) => item.path === '/fav-a')).toBe(false);
+    expect(afterBatch.some((item) => item.path === '/fav-c')).toBe(true);
+
+    // 目录已不存在时收藏仍可通过 id 删除
+    rmSync(join(dataDir, 'fav-c'), { recursive: true, force: true });
+    const stale = afterBatch.find((item) => item.path === '/fav-c')!;
+    const removedStale = await api()
+      .post('/api/files/favorites/batch/delete')
+      .send({ ids: [stale.id] })
+      .expect(200);
+    expect(removedStale.body.removed).toBe(1);
+
+    await api().delete('/api/files/favorites').expect(200);
+    expect((await api().get('/api/files/favorites')).body.items).toHaveLength(0);
+
+    const history = (await api().get('/api/files/history')).body.items as Array<{
+      id: string;
+      path: string;
+    }>;
+    const historyIds = ['/fav-a', '/fav-b'].map(
+      (path) => history.find((item) => item.path === path)!.id,
+    );
+    const removedHistory = await api()
+      .post('/api/files/history/batch/delete')
+      .send({ ids: historyIds })
+      .expect(200);
+    expect(removedHistory.body.removed).toBe(2);
+    const remainingHistory = (await api().get('/api/files/history')).body.items as Array<{
+      path: string;
+    }>;
+    expect(remainingHistory.some((item) => item.path === '/fav-c')).toBe(true);
+    await api().post('/api/files/history/batch/delete').send({ ids: [] }).expect(400);
+    await api().delete('/api/files/history').expect(204);
+    expect((await api().get('/api/files/history')).body.items).toHaveLength(0);
+  });
+
   it('扫描目录导入音乐和壁纸', async () => {
     const dir = join(dataDir, 'scan');
     mkdirSync(join(dir, 'sub'), { recursive: true });

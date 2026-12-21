@@ -60,6 +60,7 @@ import {
   findNoteNode,
   findTreeNode,
   flattenVisibleNoteTree,
+  UNCATEGORIZED_GROUP_ID,
   type FlatNoteNodeRow,
   type NoteTreeNode,
   type TreeNode,
@@ -107,11 +108,14 @@ const visibleRows = computed(() =>
     treeMore.value,
     treeLoading.value,
     ROOT_KEY,
+    { groupRootNotes: true },
   ),
 );
 
 const selectedId = ref<string | null>(null);
 const selectedFolderId = ref<string | null>(null);
+/** 是否选中了侧栏最上面的「未分类」根目录（新建 / 导入默认落到根目录） */
+const rootSelected = ref(true);
 const current = ref<NoteDetail | null>(null);
 const shareOpen = ref(false);
 const folderShareOpen = ref(false);
@@ -295,6 +299,9 @@ const statsTitle = computed(() => {
   return `已加载 ${loadedNotes} / ${stats.notes} 篇笔记，${loadedFolders} / ${stats.folders} 个分类`;
 });
 
+/** 回收站条数，和文件管理器一致：超过 99 显示 99+ */
+const noteTrashCount = computed(() => treeStats.value?.trashed ?? 0);
+
 function nodeKey(node: TreeNode): string {
   return `${node.kind}:${node.id}`;
 }
@@ -379,6 +386,8 @@ async function revealNote(noteId: string): Promise<void> {
       if (node) await ensureChildren(node);
       expanded.value[note.id] = true;
     }
+    // 所有笔记都在最上面的「未分类」根目录下面，定位前先展开根目录
+    expanded.value[UNCATEGORIZED_GROUP_ID] = true;
   } catch {
     // 笔记被删除或路径失效时不影响打开正文
   }
@@ -634,6 +643,7 @@ async function openNote(id: string): Promise<void> {
     // 选中的笔记被其他操作清掉选中态时，再点一次也要恢复高亮
     selectedId.value = id;
     selectedFolderId.value = null;
+    rootSelected.value = false;
     lastNoteId.value = id;
     await scrollToTreeNote(id);
     if (compact.value) sidebarOpen.value = false;
@@ -662,6 +672,7 @@ async function openNote(id: string): Promise<void> {
     current.value = note;
     selectedId.value = note.id;
     selectedFolderId.value = null;
+    rootSelected.value = false;
     const initialContent = normalizeText(note.content);
     title.value = note.title;
     content.value = initialContent;
@@ -1454,6 +1465,7 @@ function closeCurrentNote(reason?: string): void {
   current.value = null;
   selectedId.value = null;
   lastNoteId.value = null;
+  if (!selectedFolderId.value) rootSelected.value = true;
   title.value = '';
   content.value = '';
   savedTitle.value = '';
@@ -1582,6 +1594,7 @@ function onFoldersRemoved(ids: string[]): void {
   }
   if (selectedFolderId.value && affected.has(selectedFolderId.value)) {
     selectedFolderId.value = null;
+    if (!selectedId.value) rootSelected.value = true;
   }
   if (renamingId.value && affected.has(renamingId.value)) cancelRename();
   if (current.value?.notebookId && affected.has(current.value.notebookId)) {
@@ -1968,15 +1981,23 @@ function selectFolder(id: string): void {
   // 再次点击已选中的文件夹就取消选中，回到“根目录/未分类”
   if (selectedFolderId.value === id && selectedId.value === null) {
     selectedFolderId.value = null;
+    rootSelected.value = true;
     return;
   }
   selectedFolderId.value = id;
   selectedId.value = null;
+  rootSelected.value = false;
 }
 
-function clearSelection(): void {
+function selectRoot(): void {
   selectedFolderId.value = null;
   selectedId.value = null;
+  rootSelected.value = true;
+}
+
+/** 点击空白处回到根目录「未分类」，保持有选中项 */
+function clearSelection(): void {
+  selectRoot();
 }
 
 async function renameFolder(id: string, name: string): Promise<void> {
@@ -2052,11 +2073,13 @@ function deleteFolder(id: string): void {
         await notesApi.removeNotebook(id);
         if (selectedFolderId.value && subtree.has(selectedFolderId.value)) {
           selectedFolderId.value = null;
+          if (!selectedId.value) rootSelected.value = true;
         }
         if (current.value?.notebookId && subtree.has(current.value.notebookId)) {
           current.value = null;
           selectedId.value = null;
           lastNoteId.value = null;
+          if (!selectedFolderId.value) rootSelected.value = true;
         }
         onFoldersRemoved([...subtree]);
         message.success('分类已移入回收站');
@@ -2107,6 +2130,7 @@ async function submitFolder(): Promise<void> {
     if (parentId) expanded.value[parentId] = true;
     selectedFolderId.value = folder.id;
     selectedId.value = null;
+    rootSelected.value = false;
     await scrollToTreeRow(`n:folder:${folder.id}`);
   } catch (error) {
     message.error((error as Error).message);
@@ -2894,7 +2918,7 @@ async function onImportFiles(event: Event): Promise<void> {
     );
     const result = await notesApi.import(
       payload,
-      selectedFolderId.value ?? current.value?.notebookId ?? null,
+      rootSelected.value ? null : (selectedFolderId.value ?? current.value?.notebookId ?? null),
     );
     if (result.imported > 0) message.success(`已导入 ${result.imported} 篇笔记`);
     if (result.failed.length > 0) {
@@ -3186,6 +3210,7 @@ useEventListener(window, 'drop', () => {
                 :depth="row.depth"
                 :selected-id="selectedId"
                 :selected-folder-id="selectedFolderId"
+                :root-selected="rootSelected"
                 :expanded="expanded"
                 :batch-mode="batchMode"
                 :selected-ids="batchSelected"
@@ -3193,6 +3218,7 @@ useEventListener(window, 'drop', () => {
                 :rename-draft="renameDraft"
                 @select-note="openNote"
                 @select-folder="selectFolder"
+                @select-root="selectRoot"
                 @toggle="toggleNode"
                 @create-note="createNote"
                 @create-folder="openFolderDialog"
@@ -3243,13 +3269,18 @@ useEventListener(window, 'drop', () => {
           text
           size="tiny"
           class="trash-btn"
-          :title="treeStats ? `笔记回收站（${treeStats.trashed} 项）` : '笔记回收站'"
+          :title="noteTrashCount > 0 ? `笔记回收站（${noteTrashCount} 项）` : '笔记回收站'"
           @click="openTrash"
         >
           <template #icon><TrashIcon /></template>
-          回收站<template v-if="treeStats && treeStats.trashed > 0"
-            ><span class="trash-count"> ({{ treeStats.trashed }})</span></template
+          <span>回收站</span>
+          <span
+            v-if="noteTrashCount > 0"
+            class="trash-badge"
+            :title="`回收站共 ${noteTrashCount} 项`"
           >
+            {{ noteTrashCount > 99 ? '99+' : noteTrashCount }}
+          </span>
         </NButton>
       </footer>
     </aside>
@@ -3953,28 +3984,26 @@ useEventListener(window, 'drop', () => {
   white-space: nowrap;
 }
 
-.trash-count {
-  margin-left: 0.125rem;
-  font-variant-numeric: tabular-nums;
-}
-
 .trash-btn {
   display: flex;
   flex-shrink: 0;
-  gap: 0.25rem;
+  gap: 0.3125rem;
   align-items: center;
-  padding: 0.125rem 0.375rem;
-  font-size: 0.625rem;
+  justify-content: center;
+  height: 2rem;
+  padding: 0 0.625rem;
+  font-size: 0.6875rem;
   color: var(--h-text-dim);
   cursor: pointer;
-  background: transparent;
+  background: var(--h-surface-2);
   border: 1px solid var(--h-border);
-  border-radius: 0.3125rem;
+  border-radius: 0.375rem;
 }
 
 .trash-btn:hover {
-  color: var(--h-text);
+  color: var(--h-text-strong);
   background: var(--h-hover);
+  border-color: var(--h-primary-border);
 }
 
 /* NButton 默认图标带上下外边距和绝对定位，这里拉平后与文字垂直居中 */
@@ -3993,6 +4022,22 @@ useEventListener(window, 'drop', () => {
 
 .trash-btn :deep(svg) {
   display: block;
+  font-size: 0.8125rem;
+  color: var(--h-primary);
+}
+
+.trash-badge {
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  margin-left: 0.0625rem;
+  font-size: 0.5625rem;
+  line-height: 1rem;
+  color: var(--h-primary);
+  text-align: center;
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999px;
 }
 
 /* ------------------------------ 搜索结果 ------------------------------ */

@@ -24,7 +24,7 @@ const emit = defineEmits<{
 const isFolder = computed(() => props.node.kind === 'folder');
 const hasChildren = computed(() => props.node.hasChildren || props.node.children.length > 0);
 const isOpen = computed(() => props.expanded[props.node.id] ?? false);
-const title = computed(() => (props.node.kind === 'folder' ? props.node.name : props.node.title));
+const title = computed(() => (props.node.kind === 'note' ? props.node.title : props.node.name));
 const icon = computed(() => {
   if (!isFolder.value) return IconFileText;
   return isOpen.value ? IconFolderOpen : IconFolder;
