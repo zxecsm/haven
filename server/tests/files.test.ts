@@ -473,6 +473,42 @@ describe('文件 CRUD', () => {
     expect(list.body.entries[0].mode).toMatch(/^[0-7]{3}$/);
   });
 
+  it('列表返回文件夹 / 文件计数，回收站提供计数接口', async () => {
+    await api().post('/api/files/dir').send({ path: '/', name: 'counts' }).expect(201);
+    await api().post('/api/files/dir').send({ path: '/counts', name: 'sub' }).expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/counts', name: 'a.txt', content: 'a' })
+      .expect(201);
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/counts', name: '.hidden', content: 'h' })
+      .expect(201);
+
+    const visible = await api().get('/api/files/list').query({ path: '/counts' }).expect(200);
+    expect(visible.body.total).toBe(2);
+    expect(visible.body.counts).toEqual({ dirs: 1, files: 1 });
+
+    const withHidden = await api()
+      .get('/api/files/list')
+      .query({ path: '/counts', showHidden: 1 })
+      .expect(200);
+    expect(withHidden.body.total).toBe(3);
+    expect(withHidden.body.counts).toEqual({ dirs: 1, files: 2 });
+
+    const before = await api().get('/api/files/trash/count').expect(200);
+    await trashPaths(['/counts/a.txt']);
+    const after = await api().get('/api/files/trash/count').expect(200);
+    expect(after.body.total).toBe(before.body.total + 1);
+    const trashList = await api().get('/api/files/trash').query({ pageSize: 50 }).expect(200);
+    expect(after.body.total).toBe(trashList.body.total);
+    const item = trashList.body.items.find(
+      (entry: { originalPath: string }) => entry.originalPath === '/counts/a.txt',
+    );
+    expect(item).toBeTruthy();
+    await api().delete(`/api/files/trash/${item.id}`).expect(204);
+  });
+
   it('计算文件夹大小', async () => {
     await api().post('/api/files/dir').send({ path: '/', name: 'size-dir' }).expect(201);
     await api().post('/api/files/dir').send({ path: '/size-dir', name: 'sub' }).expect(201);

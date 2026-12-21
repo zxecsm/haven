@@ -111,6 +111,13 @@ export interface NoteTreePathResponse {
   notes: Array<{ id: string; title: string; parentNoteId: string | null }>;
 }
 
+/** 侧边栏底部统计：活跃笔记、未删除分类、回收站删除根数量 */
+export interface NoteStats {
+  notes: number;
+  folders: number;
+  trashed: number;
+}
+
 /* ------------------------------- 文件 ------------------------------- */
 
 export interface FileEntry {
@@ -149,6 +156,7 @@ export interface FileListResult {
   parent: string | null;
   entries: FileEntry[];
   total: number;
+  counts: { dirs: number; files: number };
   page: number;
   pageSize: number;
   rev: string;

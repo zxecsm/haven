@@ -292,6 +292,19 @@ export const noteRepo = {
     );
   },
 
+  /** 活跃笔记总数：已进回收站和所属分类已删除的都不算，和树里可见的笔记保持一致 */
+  countActive(userId: string): number {
+    return (
+      stmt<[string], { total: number }>(
+        `SELECT COUNT(*) AS total FROM note n
+         WHERE n.user_id = ? AND n.status = 'active'
+           AND (n.notebook_id IS NULL OR EXISTS (
+             SELECT 1 FROM notebook b WHERE b.id = n.notebook_id AND b.deleted_at IS NULL
+           ))`,
+      ).get(userId)?.total ?? 0
+    );
+  },
+
   /** 某个容器下的直接活跃笔记数：父笔记或分类根层 */
   countDirectActive(
     userId: string,

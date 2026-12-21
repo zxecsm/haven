@@ -319,6 +319,10 @@ export const filesApi = {
     return rawClient<{ task: TaskView }>('/files', { method: 'DELETE', body: { paths } });
   },
 
+  trashCount(): Promise<{ total: number }> {
+    return get<{ total: number }>('/files/trash/count', undefined, { silent: true });
+  },
+
   trashList(page = 1, pageSize = 50, cursor?: string): Promise<TrashListResult> {
     return get<TrashListResult>('/files/trash', { page, pageSize, cursor });
   },

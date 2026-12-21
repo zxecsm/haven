@@ -71,6 +71,11 @@ noteRoutes.get('/tree/path/:id', (req, res) => {
   res.json(noteService.treePath(req.user!.id, id));
 });
 
+// 侧边栏总数统计：放在 /:id 之前，避免 "stats" 被当成 ID
+noteRoutes.get('/stats', (req, res) => {
+  res.json(noteService.stats(req.user!.id));
+});
+
 noteRoutes.get('/export', async (req, res) => {
   await sendNotesZip(res, req.user!.id);
 });

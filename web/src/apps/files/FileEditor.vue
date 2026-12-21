@@ -29,8 +29,10 @@ import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { filesApi } from '@/api/files';
+import EditorFoot from '@/components/EditorFoot.vue';
 import EditorSearch from '@/components/EditorSearch.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import { useEditorStats } from '@/composables/useEditorStats';
 import { useSettingsStore } from '@/stores/settings';
 import type { FileRevision, FileRevisionDetail } from '@/types/api';
 import { applySearchQuery, countSearchMatches, selectSearchMatch } from '@/utils/editorSearch';
@@ -79,6 +81,16 @@ const searchCaseSensitive = ref(false);
 const searchTotal = ref(0);
 const searchIndex = ref(-1);
 let suppressSearchWatch = false;
+
+const {
+  lines,
+  chars,
+  selectedChars,
+  line,
+  column,
+  sync: syncStats,
+  track: trackStats,
+} = useEditorStats();
 
 function selectedSearchText(): string {
   if (!view) return '';
@@ -390,6 +402,7 @@ function createView(): void {
         language.of(languageExtension.value),
         editorAutocomplete,
         EditorView.updateListener.of((update) => {
+          trackStats(update);
           refreshHistoryState();
           if (searchOpen.value) refreshSearchCounts();
           if (!update.docChanged || applying) return;
@@ -400,6 +413,7 @@ function createView(): void {
     scrollTo: restore?.scroll,
   });
 
+  syncStats(view.state);
   refreshHistoryState();
 }
 
@@ -513,8 +527,6 @@ function formatTime(ms: number): string {
   });
 }
 
-const lines = computed(() => (props.content.match(/\n/g)?.length ?? 0) + 1);
-const chars = computed(() => props.content.length);
 const saveStatus = computed(() => {
   if (props.saving) return '保存中…';
   if (props.draftSaving) return '草稿保存中…';
@@ -609,11 +621,14 @@ const saveStatus = computed(() => {
 
     <div ref="host" class="editor-host" :class="{ 'search-open': searchOpen }" />
 
-    <footer class="editor-foot">
-      <span>{{ lines }} 行</span>
-      <span>{{ chars }} 字符</span>
-      <span>{{ ext.toUpperCase() || 'TEXT' }}</span>
-    </footer>
+    <EditorFoot
+      :lines="lines"
+      :chars="chars"
+      :selected-chars="selectedChars"
+      :line="line"
+      :column="column"
+      :ext="ext || 'TEXT'"
+    />
 
     <div v-if="warning" class="config-warning">
       {{ warning }}
@@ -942,18 +957,6 @@ const saveStatus = computed(() => {
 
 .editor-host.search-open :deep(.cm-content) {
   padding-top: 3.25rem !important;
-}
-
-.editor-foot {
-  display: flex;
-  flex-shrink: 0;
-  gap: 1rem;
-  align-items: center;
-  height: 1.625rem;
-  padding: 0 0.75rem;
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
-  border-top: 1px solid var(--h-border);
 }
 
 .config-warning {

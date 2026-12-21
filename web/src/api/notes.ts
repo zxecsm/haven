@@ -4,6 +4,7 @@ import type {
   NoteDetail,
   NoteRevision,
   NoteRevisionDetail,
+  NoteStats,
   NoteSummary,
   NoteTreeChildrenResponse,
   NoteTreePathResponse,
@@ -75,6 +76,11 @@ export const notesApi = {
   /** 当前笔记的祖先路径，用于懒加载后自动展开 */
   treePath(noteId: string): Promise<NoteTreePathResponse> {
     return get<NoteTreePathResponse>(`/notes/tree/path/${noteId}`);
+  },
+
+  /** 侧边栏总数统计：笔记、分类、回收站数量 */
+  stats(): Promise<NoteStats> {
+    return get<NoteStats>('/notes/stats');
   },
 
   get(id: string): Promise<NoteDetail> {

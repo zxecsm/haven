@@ -201,14 +201,19 @@ function createChild(): void {
 }
 
 const folderMoreOptions: DropdownOption[] = [
+  { label: '新建子笔记', key: 'create-note' },
+  { label: '新建子文件夹', key: 'create-folder' },
+  { type: 'divider', key: 'divider-create' },
   { label: '重命名', key: 'rename' },
   { label: '分享分类', key: 'share' },
-  { type: 'divider', key: 'divider' },
+  { type: 'divider', key: 'divider-manage' },
   { label: '删除文件夹', key: 'delete', props: { style: 'color: var(--h-danger)' } },
 ];
 
 function onFolderMore(key: string | number): void {
-  if (key === 'rename') emit('start-rename', props.node.id);
+  if (key === 'create-note') emit('create-note', { notebookId: props.node.id, parentNoteId: null });
+  else if (key === 'create-folder') emit('create-folder', props.node.id);
+  else if (key === 'rename') emit('start-rename', props.node.id);
   else if (key === 'share') emit('share-folder', props.node.id);
   else if (key === 'delete') emit('delete-folder', props.node.id);
 }

@@ -3,22 +3,27 @@ import IconClock from '~icons/lucide/clock';
 import IconFolderTree from '~icons/lucide/folder-tree';
 import IconSettings from '~icons/lucide/settings';
 import IconStar from '~icons/lucide/star';
+import { useEventListener } from '@vueuse/core';
 import { NButton, NVirtualList } from 'naive-ui';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { filesApi } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
+import { useTaskStore } from '@/stores/tasks';
 import type { FileFavorite, FileHistoryEntry } from '@/types/api';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import DirTreeItem from './DirTreeItem.vue';
 import { flattenVisibleDirTree, type DirTreeNode } from './dirTree';
+import { refreshTrashCount, trashCount } from './trashCount';
 
 const props = defineProps<{
   activePath: string | null;
   refreshToken: number;
+  favoritesToken: number;
+  historyToken: number;
 }>();
 
 const emit = defineEmits<{
@@ -37,7 +42,24 @@ type SideTab = 'tree' | 'favorites' | 'history';
 const tab = ref<SideTab>('tree');
 const favorites = ref<FileFavorite[]>([]);
 const history = ref<FileHistoryEntry[]>([]);
-const loadingExtras = ref(false);
+const favoritesLoaded = ref(false);
+const historyLoaded = ref(false);
+const loadingExtras = computed(
+  () =>
+    (tab.value === 'favorites' && !favoritesLoaded.value) ||
+    (tab.value === 'history' && !historyLoaded.value),
+);
+let favoritesSeq = 0;
+let historySeq = 0;
+const tasks = useTaskStore();
+const TRASH_TASK_TYPES = new Set([
+  'trash',
+  'delete',
+  'trash-restore',
+  'trash-purge',
+  'trash-empty',
+]);
+let trashRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** 目录树数据集中保存在这里：虚拟列表的行会被回收，不能把加载状态放在行组件里 */
 const childrenByPath = ref<Record<string, DirTreeNode[] | undefined>>({});
@@ -198,17 +220,43 @@ async function refreshAffectedBranches(): Promise<void> {
   restoreTreeScroll(top);
 }
 
-async function loadExtras(): Promise<void> {
-  if (tab.value === 'tree') return;
-  loadingExtras.value = true;
+async function loadFavorites(): Promise<void> {
+  const seq = ++favoritesSeq;
   try {
-    if (tab.value === 'favorites') favorites.value = await filesApi.favorites();
-    else history.value = await filesApi.history();
+    const items = await filesApi.favorites();
+    if (seq !== favoritesSeq) return;
+    favorites.value = items;
   } catch {
     // 侧栏加载失败不打断文件管理
   } finally {
-    loadingExtras.value = false;
+    if (seq === favoritesSeq) favoritesLoaded.value = true;
   }
+}
+
+async function loadHistory(): Promise<void> {
+  const seq = ++historySeq;
+  try {
+    const items = await filesApi.history();
+    if (seq !== historySeq) return;
+    history.value = items;
+  } catch {
+    // 侧栏加载失败不打断文件管理
+  } finally {
+    if (seq === historySeq) historyLoaded.value = true;
+  }
+}
+
+async function loadExtras(): Promise<void> {
+  if (tab.value === 'favorites') await loadFavorites();
+  else if (tab.value === 'history') await loadHistory();
+}
+
+function scheduleTrashRefresh(): void {
+  if (trashRefreshTimer) clearTimeout(trashRefreshTimer);
+  trashRefreshTimer = setTimeout(() => {
+    trashRefreshTimer = null;
+    void refreshTrashCount();
+  }, 300);
 }
 
 function switchTab(next: SideTab): void {
@@ -235,6 +283,11 @@ function openEntry(path: string, kind: 'file' | 'dir'): void {
 onMounted(() => {
   void loadChildren(root.path);
   void loadExtras();
+  void refreshTrashCount();
+});
+
+useEventListener(window, 'focus', () => {
+  void refreshTrashCount();
 });
 
 watch(
@@ -244,6 +297,35 @@ watch(
     else void loadExtras();
   },
 );
+
+watch(
+  () => props.favoritesToken,
+  () => {
+    if (tab.value === 'favorites') void loadFavorites();
+  },
+);
+
+watch(
+  () => props.historyToken,
+  () => {
+    if (tab.value === 'history') void loadHistory();
+  },
+);
+
+watch(
+  () =>
+    tasks.items
+      .filter((task) => TRASH_TASK_TYPES.has(task.type))
+      .map((task) => `${task.id}:${task.status}`)
+      .join('|'),
+  () => {
+    scheduleTrashRefresh();
+  },
+);
+
+onBeforeUnmount(() => {
+  if (trashRefreshTimer) clearTimeout(trashRefreshTimer);
+});
 </script>
 
 <template>
@@ -381,9 +463,18 @@ watch(
         <template #icon><IconSettings /></template>
         <span>配置</span>
       </NButton>
-      <NButton text size="tiny" class="foot-btn" @click="emit('open-trash')">
+      <NButton
+        text
+        size="tiny"
+        class="foot-btn"
+        :title="trashCount > 0 ? `回收站（${trashCount} 项）` : '回收站'"
+        @click="emit('open-trash')"
+      >
         <template #icon><TrashIcon /></template>
         <span>回收站</span>
+        <span v-if="trashCount > 0" class="foot-badge" :title="`回收站共 ${trashCount} 项`">
+          {{ trashCount > 99 ? '99+' : trashCount }}
+        </span>
       </NButton>
     </div>
   </div>
@@ -604,5 +695,19 @@ watch(
 .foot-btn svg {
   font-size: 0.8125rem;
   color: var(--h-primary);
+}
+
+.foot-badge {
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  margin-left: 0.125rem;
+  font-size: 0.5625rem;
+  line-height: 1rem;
+  color: var(--h-primary);
+  text-align: center;
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999px;
 }
 </style>

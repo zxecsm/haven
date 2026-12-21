@@ -330,6 +330,10 @@ fileRoutes.delete('/', (req, res) => {
   res.status(202).json({ task });
 });
 
+fileRoutes.get('/trash/count', (req, res) => {
+  res.json(filesService.countTrash(req.user!.id));
+});
+
 fileRoutes.get('/trash', (req, res) => {
   const query = z
     .object({

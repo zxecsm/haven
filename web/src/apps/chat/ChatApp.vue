@@ -6376,15 +6376,13 @@ onBeforeUnmount(() => {
   color: var(--h-text);
   word-break: break-word;
   background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
+  border: 0;
   border-radius: 1rem 1rem 1rem 0.25rem;
 }
 
 .bubble.self {
   color: var(--h-text-strong);
   background: color-mix(in oklab, var(--h-primary) 20%, var(--h-surface));
-  border-color: color-mix(in oklab, var(--h-primary) 26%, var(--h-border));
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
   border-radius: 1rem 1rem 0.25rem 1rem;
 }
 

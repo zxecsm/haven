@@ -32,20 +32,15 @@ function userIsSuperadmin(userId: string): boolean {
 }
 
 function wallpaperScope(scope: string, type?: string): string {
-  return `wallpapers:${scope}:${type ?? 'all'}`;
+  return `wallpapers:v2:${scope}:${type ?? 'all'}`;
 }
 
 function readWallpaperCursor(raw: string, scope: string): WallpaperListCursor {
   const values = decodeCursor(raw, scope);
-  if (
-    !values ||
-    typeof values[0] !== 'number' ||
-    typeof values[1] !== 'number' ||
-    typeof values[2] !== 'string'
-  ) {
+  if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
     throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
   }
-  return { favorite: values[0], createdAt: values[1], id: values[2] };
+  return { sortAt: values[0], id: values[1] };
 }
 
 function readWallpaperTrashCursor(raw: string): WallpaperTrashCursor {
@@ -195,12 +190,15 @@ export const wallpaperService = {
     }
     const size = Math.min(WALLPAPER_LIMITS.pageSize, Math.max(1, Math.trunc(pageSize) || 60));
     const cursorScope = wallpaperScope(scope, type);
+    /** 收藏范围按收藏时间排序，游标也要用收藏时间 */
+    const sortAt = (row: WallpaperRow): number =>
+      scope === 'favorites' ? (row.favorite_at ?? 0) : row.created_at;
 
     if (rawCursor) {
       const cursor = readWallpaperCursor(rawCursor, cursorScope);
       const rows = wallpaperRepo.listAfter(userId, scope, type, size + 1, cursor);
       const result = toCursorPage(rows, size, (row) =>
-        encodeCursor(cursorScope, [row.favorite ?? 0, row.created_at, row.id]),
+        encodeCursor(cursorScope, [sortAt(row), row.id]),
       );
       return {
         items: result.items.map(toPublic),
@@ -221,7 +219,7 @@ export const wallpaperService = {
       pageSize: size,
       nextCursor:
         current * size < result.total && last
-          ? encodeCursor(cursorScope, [last.favorite ?? 0, last.created_at, last.id])
+          ? encodeCursor(cursorScope, [sortAt(last), last.id])
           : null,
     };
   },

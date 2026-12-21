@@ -4,7 +4,6 @@ import { NButton, NForm, NInput, NVirtualList, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
-import IconClock from '~icons/lucide/clock';
 import IconFolderPlus from '~icons/lucide/folder-plus';
 import IconHistory from '~icons/lucide/history';
 import IconPanelLeft from '~icons/lucide/panel-left';
@@ -43,6 +42,7 @@ import type {
   NoteDetail,
   NoteRevision,
   NoteRevisionDetail,
+  NoteStats,
   NoteSummary,
   NoteTreeChildrenResponse,
   NoteTreeFolder,
@@ -74,6 +74,13 @@ const settings = useSettingsStore();
 
 const treeData = ref<NoteTreeResponse>({ folders: [], notes: [] });
 const treeNodes = computed(() => buildNoteTree(treeData.value));
+/**
+ * 侧边栏底部总数。树是按需加载的，`treeData` 里只有已经拉进来的节点，
+ * 不能拿来当总数，所以单独向服务端要一份统计。
+ */
+const treeStats = ref<NoteStats | null>(null);
+let statsTimer: ReturnType<typeof setTimeout> | null = null;
+let statsSeq = 0;
 const ROOT_KEY = 'root';
 const treeMore = ref<Record<string, string | null>>({});
 const treeLoading = ref<Record<string, boolean>>({});
@@ -218,7 +225,8 @@ const compact = computed(() => appWidth.value > 0 && appWidth.value < APP_COMPAC
 const folderDialog = ref(false);
 const folderName = ref('');
 const folderSaving = ref(false);
-const folderParentId = ref<string | null>(null);
+/** 新建文件夹的父级；MOVE_ROOT 表示根目录 */
+const folderParentId = ref<string>(MOVE_ROOT);
 
 const folderGuard = useDirtyForm(
   () => [folderName.value],
@@ -256,6 +264,36 @@ function cancelDraftTimer(): void {
 }
 
 /* ============================== 加载 ============================== */
+
+/** 拉取侧边栏总数；失败时保留旧值，底部回退到已加载数量 */
+async function loadStats(): Promise<void> {
+  const seq = ++statsSeq;
+  try {
+    const stats = await notesApi.stats();
+    if (seq === statsSeq) treeStats.value = stats;
+  } catch {
+    // 统计只是辅助信息，失败不打扰用户
+  }
+}
+
+/** 增删操作常常连续触发多个事件，合并成一次请求 */
+function scheduleStatsRefresh(): void {
+  if (statsTimer) clearTimeout(statsTimer);
+  statsTimer = setTimeout(() => {
+    statsTimer = null;
+    void loadStats();
+  }, 300);
+}
+
+/** 懒加载时已加载数量可能小于总数，悬停时说明一下 */
+const statsTitle = computed(() => {
+  const stats = treeStats.value;
+  if (!stats) return '笔记树按需加载，当前显示的是已加载数量';
+  const loadedNotes = treeData.value.notes.length;
+  const loadedFolders = treeData.value.folders.length;
+  if (loadedNotes >= stats.notes && loadedFolders >= stats.folders) return '';
+  return `已加载 ${loadedNotes} / ${stats.notes} 篇笔记，${loadedFolders} / ${stats.folders} 个分类`;
+});
 
 function nodeKey(node: TreeNode): string {
   return `${node.kind}:${node.id}`;
@@ -455,6 +493,8 @@ async function loadTree(): Promise<void> {
     treeData.value = { folders: [...folders.values()], notes: [...notes.values()] };
     treeLoaded.value = loaded;
     treeMore.value = more;
+    // 整树刷新时顺带更新底部总数，不额外等待
+    void loadStats();
 
     const target = selectedId.value ?? lastNoteId.value ?? current.value?.id ?? null;
     if (target) await revealNote(target);
@@ -496,15 +536,13 @@ async function reloadTreePreservingScroll(): Promise<void> {
   restoreTreeScroll(top);
 }
 
-/** 让选中的笔记尽量留在视口内（搜索打开、恢复上次笔记时用） */
-async function scrollToTreeNote(id: string): Promise<void> {
+/** 把指定 key 的树行尽量留在视口内 */
+async function scrollToTreeRow(key: string): Promise<void> {
   await nextTick();
   const element = treeScrollElement();
   if (!element) return;
 
-  const index = visibleRows.value.findIndex(
-    (row) => row.type === 'node' && row.key === `n:note:${id}`,
-  );
+  const index = visibleRows.value.findIndex((row) => row.key === key);
   if (index < 0) return;
 
   const top = index * treeRowSize.value;
@@ -513,6 +551,11 @@ async function scrollToTreeNote(id: string): Promise<void> {
   const viewBottom = viewTop + element.clientHeight;
   if (top < viewTop) element.scrollTop = top;
   else if (bottom > viewBottom) element.scrollTop = bottom - element.clientHeight;
+}
+
+/** 让选中的笔记尽量留在视口内（搜索打开、恢复上次笔记时用） */
+async function scrollToTreeNote(id: string): Promise<void> {
+  await scrollToTreeRow(`n:note:${id}`);
 }
 
 /** 点击树/搜索列表之外的空间时取消选择 */
@@ -590,7 +633,7 @@ async function openNote(id: string): Promise<void> {
   if (current.value?.id === id) {
     // 选中的笔记被其他操作清掉选中态时，再点一次也要恢复高亮
     selectedId.value = id;
-    selectedFolderId.value = current.value.notebookId;
+    selectedFolderId.value = null;
     lastNoteId.value = id;
     await scrollToTreeNote(id);
     if (compact.value) sidebarOpen.value = false;
@@ -618,7 +661,7 @@ async function openNote(id: string): Promise<void> {
     resetEditorState();
     current.value = note;
     selectedId.value = note.id;
-    selectedFolderId.value = note.notebookId;
+    selectedFolderId.value = null;
     const initialContent = normalizeText(note.content);
     title.value = note.title;
     content.value = initialContent;
@@ -1667,6 +1710,7 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
         // 新笔记是否命中当前搜索条件无法本地判断：只更新已有结果，不重置分页
         patchSearchNote(event.note);
       }
+      scheduleStatsRefresh();
       break;
     case 'note-updated':
       if (event.note) void onRemoteNoteUpdated(event.note, event.changed ?? []);
@@ -1677,21 +1721,25 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
         // 删除事件不带回收站行数据（时间、子项数），回收站打开时保留按滚动位置的刷新
         if (trashOpen.value) void reloadTrashPreservingScroll();
       }
+      scheduleStatsRefresh();
       break;
     case 'note-purged':
       if (event.ids) {
         removeNotesFromTree(event.ids);
         removeTrashItemsLocally(event.ids);
       }
+      scheduleStatsRefresh();
       break;
     case 'note-restored':
       // 事件只带 ids，没有笔记数据，无法本地插入树；树做最小兜底，回收站本地移除
       if (event.ids) removeTrashItemsLocally(event.ids);
       scheduleNotesRefresh();
+      scheduleStatsRefresh();
       break;
     case 'notes-imported':
       // 事件只带数量，无法本地插入；树做最小兜底（不再重置搜索和回收站）
       scheduleNotesRefresh();
+      scheduleStatsRefresh();
       break;
     case 'note-moved': {
       // 批量移动：服务端带回每篇笔记的最新位置，直接本地落位，避免整树重载
@@ -1747,9 +1795,11 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
     case 'trash-emptied':
       // 后台清空事件：本地清空即可，不重新拉取第一页
       if (trashOpen.value) clearTrashLocally();
+      scheduleStatsRefresh();
       break;
     case 'folder-created':
       if (event.folder) onFolderCreated(event.folder);
+      scheduleStatsRefresh();
       break;
     case 'folder-updated':
       if (event.folder) {
@@ -1760,17 +1810,20 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
       if (event.ids) onFoldersRemoved(event.ids);
       // 删除事件不带回收站行数据，回收站打开时保留按滚动位置的刷新
       if (trashOpen.value) void reloadTrashPreservingScroll();
+      scheduleStatsRefresh();
       break;
     case 'folder-restored':
       // 事件只带 ids，没有分类数据，无法本地插入树；树做最小兜底，回收站本地移除
       if (event.ids) removeTrashItemsLocally(event.ids);
       scheduleNotesRefresh();
+      scheduleStatsRefresh();
       break;
     case 'folder-purged':
       if (event.ids) {
         onFoldersRemoved(event.ids);
         removeTrashItemsLocally(event.ids);
       }
+      scheduleStatsRefresh();
       break;
     default:
       break;
@@ -2014,11 +2067,21 @@ function deleteFolder(id: string): void {
   });
 }
 
-function openFolderDialog(parentId: string | null = selectedFolderId.value): void {
-  folderParentId.value = parentId;
+/** 没有显式选中分类时，当前笔记所在分类作为默认新建位置（仅作默认值，弹窗里仍可修改） */
+function defaultFolderParent(): string | null {
+  if (selectedFolderId.value) return selectedFolderId.value;
+  if (selectedId.value && current.value) return current.value.notebookId;
+  return null;
+}
+
+function openFolderDialog(parentId: string | null = defaultFolderParent()): void {
+  folderParentId.value = parentId ?? MOVE_ROOT;
   folderName.value = '';
   folderDialog.value = true;
   folderGuard.markClean();
+  // 每次打开都重新拉取分类列表，保证刚建/刚删的分类也能选到
+  invalidateMoveFolders();
+  void ensureMoveFolders();
 }
 
 async function submitFolder(): Promise<void> {
@@ -2029,20 +2092,22 @@ async function submitFolder(): Promise<void> {
     return;
   }
 
+  const parentId = folderParentId.value === MOVE_ROOT ? null : folderParentId.value;
   folderSaving.value = true;
   try {
-    const folder = await notesApi.createNotebook(name, folderParentId.value);
+    const folder = await notesApi.createNotebook(name, parentId);
     closeFolderNow();
 
-    if (folder.parentId) {
-      const parentNode = findTreeNode(treeNodes.value, folder.parentId);
+    if (parentId) {
+      const parentNode = findTreeNode(treeNodes.value, parentId);
       if (parentNode) await ensureChildren(parentNode);
     }
     onFolderCreated(folder);
     expanded.value[folder.id] = true;
-    if (folderParentId.value) expanded.value[folderParentId.value] = true;
+    if (parentId) expanded.value[parentId] = true;
     selectedFolderId.value = folder.id;
     selectedId.value = null;
+    await scrollToTreeRow(`n:folder:${folder.id}`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -3170,12 +3235,21 @@ useEventListener(window, 'drop', () => {
       </div>
 
       <footer class="side-foot">
-        <span
-          >已加载 {{ treeData.notes.length }} 篇笔记 · {{ treeData.folders.length }} 个分类</span
+        <span class="side-stats" :title="statsTitle"
+          >共 {{ treeStats?.notes ?? treeData.notes.length }} 篇笔记 ·
+          {{ treeStats?.folders ?? treeData.folders.length }} 个分类</span
         >
-        <NButton text size="tiny" class="trash-btn" title="笔记回收站" @click="openTrash">
+        <NButton
+          text
+          size="tiny"
+          class="trash-btn"
+          :title="treeStats ? `笔记回收站（${treeStats.trashed} 项）` : '笔记回收站'"
+          @click="openTrash"
+        >
           <template #icon><TrashIcon /></template>
-          回收站
+          回收站<template v-if="treeStats && treeStats.trashed > 0"
+            ><span class="trash-count"> ({{ treeStats.trashed }})</span></template
+          >
         </NButton>
       </footer>
     </aside>
@@ -3193,24 +3267,7 @@ useEventListener(window, 'drop', () => {
           <template #icon><IconPanelLeft /></template>
         </NButton>
 
-        <NButton
-          size="small"
-          type="primary"
-          class="new-btn"
-          title="新建笔记"
-          aria-label="新建笔记"
-          :loading="creating"
-          :disabled="creating"
-          @click="createNote()"
-        >
-          <template #icon><IconPlus /></template>
-          <span v-if="!compact" class="new-text">新建</span>
-        </NButton>
-      </header>
-
-      <TopProgress :active="Boolean(openingNoteId)" label="正在打开笔记" />
-      <template v-if="current">
-        <div class="doc-head">
+        <template v-if="current">
           <input
             v-model="title"
             class="title-input"
@@ -3264,16 +3321,31 @@ useEventListener(window, 'drop', () => {
               <template #icon><IconTrash2 /></template>
             </NButton>
           </div>
-        </div>
+        </template>
 
-        <div class="doc-meta">
-          <span class="meta-time"><IconClock /> 最近修改 {{ updatedText }}</span>
-        </div>
+        <NButton
+          size="small"
+          type="primary"
+          class="new-btn"
+          title="新建笔记"
+          aria-label="新建笔记"
+          :loading="creating"
+          :disabled="creating"
+          @click="createNote()"
+        >
+          <template #icon><IconPlus /></template>
+          <span v-if="!compact" class="new-text">新建</span>
+        </NButton>
+      </header>
 
+      <TopProgress :active="Boolean(openingNoteId)" label="正在打开笔记" />
+      <template v-if="current">
         <NoteEditor
           ref="editorRef"
           :key="`${current.id}:${editorSession}`"
           :model-value="content"
+          :updated-text="updatedText"
+          :compact="compact"
           @change="onEditorChange"
           @preview-images="openNoteImagePreview"
         />
@@ -3459,6 +3531,18 @@ useEventListener(window, 'drop', () => {
             @keydown.enter="submitFolder"
           />
         </FormField>
+        <FormField label="所在位置">
+          <FolderSelect
+            v-model="folderParentId"
+            :nodes="moveFolderNodes"
+            :root-value="MOVE_ROOT"
+            root-label="根目录（未分类）"
+            :loading="moveFolderLoading"
+            :remote="moveFolderRemote"
+            :placeholder="moveFolderRemote ? '输入名称搜索分类…' : '选择所在位置'"
+            @search="onMoveFolderSearch"
+          />
+        </FormField>
       </NForm>
       <template #footer>
         <FormActions
@@ -3540,8 +3624,9 @@ useEventListener(window, 'drop', () => {
 .topbar {
   display: flex;
   flex-shrink: 0;
-  gap: 0.625rem;
+  gap: 0.5rem;
   align-items: center;
+  min-width: 0;
   height: 3rem;
   padding: 0 0.75rem;
   border-bottom: 1px solid var(--h-border);
@@ -3860,6 +3945,19 @@ useEventListener(window, 'drop', () => {
   border-top: 1px solid var(--h-border);
 }
 
+/* 侧栏很窄时优先省略统计文字，回收站按钮保持可点 */
+.side-stats {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trash-count {
+  margin-left: 0.125rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .trash-btn {
   display: flex;
   flex-shrink: 0;
@@ -3943,20 +4041,13 @@ useEventListener(window, 'drop', () => {
   min-height: 0;
 }
 
-.doc-head {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.75rem;
-  align-items: center;
-  padding: 0.75rem 1.25rem 0.25rem;
-}
-
 .title-input {
   flex: 1;
   min-width: 0;
+  height: 2rem;
   padding: 0;
   font-family: inherit;
-  font-size: 1.375rem;
+  font-size: 1.125rem;
   font-weight: 600;
   color: var(--h-text-strong);
   background: transparent;
@@ -4025,25 +4116,6 @@ useEventListener(window, 'drop', () => {
 .act.danger:hover {
   color: var(--h-danger);
   background: color-mix(in oklab, var(--h-danger) 14%, transparent);
-}
-
-.doc-meta {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.75rem;
-  align-items: center;
-  padding: 0 1.25rem 0.5rem;
-  border-bottom: 1px solid var(--h-border);
-}
-
-.meta-time {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.25rem;
-  align-items: center;
-  margin-left: auto;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
 }
 
 /* ------------------------------ 空状态 ------------------------------ */
@@ -4126,19 +4198,12 @@ useEventListener(window, 'drop', () => {
   background: rgba(0, 0, 0, 0.45);
 }
 
-.notes-app.compact .doc-head {
-  padding: 0.625rem 0.875rem 0.125rem;
+.notes-app.compact .topbar {
+  gap: 0.375rem;
+  padding: 0 0.5rem;
 }
 
 .notes-app.compact .title-input {
-  font-size: 1.125rem;
-}
-
-.notes-app.compact .doc-meta {
-  padding: 0 0.875rem 0.5rem;
-}
-
-.notes-app.compact .meta-time {
-  display: none;
+  font-size: 1rem;
 }
 </style>

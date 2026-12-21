@@ -17,6 +17,7 @@ import type { TaskView, TrashItem } from '@/types/api';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { fileIcon, formatSize } from './icons';
+import { setTrashCount } from './trashCount';
 
 const emit = defineEmits<{ 'refresh-tree': [] }>();
 
@@ -96,6 +97,7 @@ async function loadMore(): Promise<void> {
     const known = new Set(items.value.map((item) => item.id));
     items.value = [...items.value, ...result.items.filter((item) => !known.has(item.id))];
     total.value = result.total;
+    setTrashCount(result.total);
     nextCursor.value = result.nextCursor;
   } catch (error) {
     message.error((error as Error).message);
@@ -174,6 +176,7 @@ function toggleSelectAll(): void {
 function clearAllLocally(): void {
   items.value = [];
   total.value = 0;
+  setTrashCount(0);
   nextCursor.value = null;
   selected.value = [];
   selectionAnchor.value = null;
@@ -187,6 +190,7 @@ function removeIdsLocally(ids: string[]): void {
   const removed = new Set(ids);
   items.value = items.value.filter((item) => !removed.has(item.id));
   total.value = Math.max(0, total.value - removed.size);
+  setTrashCount(total.value);
   selected.value = selected.value.filter((id) => !removed.has(id));
   if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
   if (propsItem.value && removed.has(propsItem.value.id)) {
@@ -268,11 +272,13 @@ async function load(): Promise<void> {
     const result = await filesApi.trashList(1, pageSize.value);
     items.value = result.items;
     total.value = result.total;
+    setTrashCount(result.total);
     nextCursor.value = result.nextCursor;
   } catch (error) {
     message.error((error as Error).message);
     items.value = [];
     total.value = 0;
+    setTrashCount(0);
     nextCursor.value = null;
   } finally {
     loading.value = false;

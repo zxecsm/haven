@@ -22,7 +22,13 @@ export interface WallpaperRow {
   owner_username?: string;
   favorite?: number;
   favorite_count?: number;
+  /** 当前查看者收藏这张壁纸的时间，未收藏为 null */
+  favorite_at?: number | null;
 }
+
+/** 当前查看者的收藏时间，收藏范围按它倒序（最新收藏在最前） */
+const FAVORITE_AT_EXPR = `(SELECT wf.created_at FROM wallpaper_favorite wf
+    WHERE wf.wallpaper_id = w.id AND wf.user_id = ?)`;
 
 const WALLPAPER_SELECT = `
   SELECT w.*,
@@ -35,14 +41,15 @@ const WALLPAPER_SELECT = `
     EXISTS(
       SELECT 1 FROM wallpaper_favorite wf
       WHERE wf.wallpaper_id = w.id AND wf.user_id = ?
-    ) AS favorite
+    ) AS favorite,
+    ${FAVORITE_AT_EXPR} AS favorite_at
   FROM wallpaper w
   JOIN user u ON u.id = w.user_id
 `;
 
 export interface WallpaperListCursor {
-  favorite: number;
-  createdAt: number;
+  /** 排序时间：收藏范围是收藏时间，其它范围是壁纸创建时间 */
+  sortAt: number;
   id: string;
 }
 
@@ -51,10 +58,46 @@ export interface WallpaperTrashCursor {
   id: string;
 }
 
-const FAVORITE_EXPR = `(CASE WHEN EXISTS(
-  SELECT 1 FROM wallpaper_favorite wf
-  WHERE wf.wallpaper_id = w.id AND wf.user_id = ?
-) THEN 1 ELSE 0 END)`;
+/** 列表 / 计数共用的筛选条件，params 顺序与占位符一致 */
+function buildFilter(
+  viewerId: string,
+  scope: WallpaperScope,
+  type: WallpaperType | undefined,
+): { where: string[]; params: unknown[] } {
+  const where: string[] = ['w.deleted_at IS NULL'];
+  const params: unknown[] = [];
+
+  if (scope === 'mine') {
+    where.push('w.user_id = ?');
+    params.push(viewerId);
+  } else if (scope === 'public') {
+    where.push("w.visibility = 'public'");
+  } else if (scope === 'favorites') {
+    where.push(
+      'EXISTS(SELECT 1 FROM wallpaper_favorite mine WHERE mine.wallpaper_id = w.id AND mine.user_id = ?)',
+    );
+    params.push(viewerId);
+    where.push("(w.visibility = 'public' OR w.user_id = ?)");
+    params.push(viewerId);
+  }
+
+  if (type) {
+    where.push('w.type = ?');
+    params.push(type);
+  }
+
+  return { where, params };
+}
+
+/**
+ * 其它范围按新增时间倒序（最新在前）；
+ * 收藏范围按收藏时间倒序，最新收藏的排最前。
+ */
+function orderClause(scope: WallpaperScope): string {
+  return scope === 'favorites'
+    ? 'ORDER BY favorite_at DESC, w.id DESC'
+    : 'ORDER BY w.created_at DESC, w.id DESC';
+}
 
 export const wallpaperRepo = {
   listPage(
@@ -64,35 +107,14 @@ export const wallpaperRepo = {
     limit: number,
     offset: number,
   ): { items: WallpaperRow[]; total: number } {
-    const where: string[] = ['w.deleted_at IS NULL'];
-    const params: unknown[] = [];
-
-    if (scope === 'mine') {
-      where.push('w.user_id = ?');
-      params.push(viewerId);
-    } else if (scope === 'public') {
-      where.push("w.visibility = 'public'");
-    } else if (scope === 'favorites') {
-      where.push(
-        'EXISTS(SELECT 1 FROM wallpaper_favorite mine WHERE mine.wallpaper_id = w.id AND mine.user_id = ?)',
-      );
-      params.push(viewerId);
-      where.push("(w.visibility = 'public' OR w.user_id = ?)");
-      params.push(viewerId);
-    }
-
-    if (type) {
-      where.push('w.type = ?');
-      params.push(type);
-    }
-
-    const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const { where, params } = buildFilter(viewerId, scope, type);
+    const clause = `WHERE ${where.join(' AND ')}`;
     const items = stmt<unknown[], WallpaperRow>(
       `${WALLPAPER_SELECT}
        ${clause}
-       ORDER BY favorite DESC, w.created_at DESC, w.id DESC
+       ${orderClause(scope)}
        LIMIT ? OFFSET ?`,
-    ).all(viewerId, ...params, limit, offset);
+    ).all(viewerId, viewerId, ...params, limit, offset);
     const total =
       stmt<unknown[], { total: number }>(`SELECT COUNT(*) AS total FROM wallpaper w ${clause}`).get(
         ...params,
@@ -108,62 +130,27 @@ export const wallpaperRepo = {
     limit: number,
     cursor: WallpaperListCursor,
   ): WallpaperRow[] {
-    const where: string[] = ['w.deleted_at IS NULL'];
-    const params: unknown[] = [];
+    const { where, params } = buildFilter(viewerId, scope, type);
 
-    if (scope === 'mine') {
-      where.push('w.user_id = ?');
-      params.push(viewerId);
-    } else if (scope === 'public') {
-      where.push("w.visibility = 'public'");
-    } else if (scope === 'favorites') {
-      where.push(
-        'EXISTS(SELECT 1 FROM wallpaper_favorite mine WHERE mine.wallpaper_id = w.id AND mine.user_id = ?)',
-      );
-      params.push(viewerId);
-      where.push("(w.visibility = 'public' OR w.user_id = ?)");
-      params.push(viewerId);
+    if (scope === 'favorites') {
+      // 收藏范围按收藏时间翻页，收藏顺序会随用户操作变化，前端按 id 去重
+      where.push(`(${FAVORITE_AT_EXPR}, w.id) < (?, ?)`);
+      params.push(viewerId, cursor.sortAt, cursor.id);
+    } else {
+      where.push('(w.created_at, w.id) < (?, ?)');
+      params.push(cursor.sortAt, cursor.id);
     }
-
-    if (type) {
-      where.push('w.type = ?');
-      params.push(type);
-    }
-
-    // 收藏排序会随用户操作变化，keyset 只保证同一时刻的快照顺序；前端按 id 去重
-    where.push(`((${FAVORITE_EXPR}), w.created_at, w.id) < (?, ?, ?)`);
-    params.push(viewerId, cursor.favorite, cursor.createdAt, cursor.id);
 
     return stmt<unknown[], WallpaperRow>(
       `${WALLPAPER_SELECT}
        WHERE ${where.join(' AND ')}
-       ORDER BY favorite DESC, w.created_at DESC, w.id DESC
+       ${orderClause(scope)}
        LIMIT ?`,
-    ).all(viewerId, ...params, limit);
+    ).all(viewerId, viewerId, ...params, limit);
   },
 
   count(viewerId: string, scope: WallpaperScope, type: WallpaperType | undefined): number {
-    const where: string[] = ['w.deleted_at IS NULL'];
-    const params: unknown[] = [];
-
-    if (scope === 'mine') {
-      where.push('w.user_id = ?');
-      params.push(viewerId);
-    } else if (scope === 'public') {
-      where.push("w.visibility = 'public'");
-    } else if (scope === 'favorites') {
-      where.push(
-        'EXISTS(SELECT 1 FROM wallpaper_favorite mine WHERE mine.wallpaper_id = w.id AND mine.user_id = ?)',
-      );
-      params.push(viewerId);
-      where.push("(w.visibility = 'public' OR w.user_id = ?)");
-      params.push(viewerId);
-    }
-
-    if (type) {
-      where.push('w.type = ?');
-      params.push(type);
-    }
+    const { where, params } = buildFilter(viewerId, scope, type);
 
     return (
       stmt<unknown[], { total: number }>(
@@ -182,9 +169,9 @@ export const wallpaperRepo = {
 
   findOwned(userId: string, id: string): WallpaperRow | null {
     return (
-      stmt<[string, string, string], WallpaperRow>(
+      stmt<[string, string, string, string], WallpaperRow>(
         `${WALLPAPER_SELECT} WHERE w.user_id = ? AND w.id = ? AND w.deleted_at IS NULL`,
-      ).get(userId, userId, id) ?? null
+      ).get(userId, userId, userId, id) ?? null
     );
   },
 
@@ -202,9 +189,9 @@ export const wallpaperRepo = {
 
   findForViewer(viewerId: string, id: string): WallpaperRow | null {
     return (
-      stmt<[string, string], WallpaperRow>(
+      stmt<[string, string, string], WallpaperRow>(
         `${WALLPAPER_SELECT} WHERE w.id = ? AND w.deleted_at IS NULL`,
-      ).get(viewerId, id) ?? null
+      ).get(viewerId, viewerId, id) ?? null
     );
   },
 

@@ -337,4 +337,69 @@ describe('笔记不变量与权限回归', () => {
     expect(content).toContain('selected body');
     expect(content).not.toContain('other body');
   });
+
+  it('统计接口只算活跃笔记和未删除分类，回收站按删除根计数', async () => {
+    await request(app).get('/api/notes/stats').expect(401);
+
+    const initial = await alice.get('/api/notes/stats').expect(200);
+    expect(initial.body).toEqual({ notes: 0, folders: 0, trashed: 0 });
+
+    const folderA = await alice.post('/api/notebooks').send({ name: '统计分类 A' }).expect(201);
+    await alice.post('/api/notebooks').send({ name: '统计分类 B' }).expect(201);
+    const parent = await alice
+      .post('/api/notes')
+      .send({ title: '统计父笔记', content: '', notebookId: folderA.body.id })
+      .expect(201);
+    const child = await alice
+      .post('/api/notes')
+      .send({ title: '统计子笔记', content: '', parentNoteId: parent.body.id })
+      .expect(201);
+    await alice.post('/api/notes').send({ title: '未分类笔记', content: '' }).expect(201);
+
+    // 子笔记虽挂在父笔记下，也计入活跃总数
+    expect((await alice.get('/api/notes/stats').expect(200)).body).toEqual({
+      notes: 3,
+      folders: 2,
+      trashed: 0,
+    });
+
+    await alice.delete(`/api/notes/${child.body.id}`).expect(204);
+    expect((await alice.get('/api/notes/stats').expect(200)).body).toEqual({
+      notes: 2,
+      folders: 2,
+      trashed: 1,
+    });
+
+    // 删除分类：分类里的活跃笔记不再可见，分类和已删笔记各算一个回收站根
+    await alice.delete(`/api/notebooks/${folderA.body.id}`).expect(204);
+    expect((await alice.get('/api/notes/stats').expect(200)).body).toEqual({
+      notes: 1,
+      folders: 1,
+      trashed: 2,
+    });
+
+    await alice
+      .post('/api/notebooks/restore-batch')
+      .send({ ids: [folderA.body.id] })
+      .expect(200);
+    expect((await alice.get('/api/notes/stats').expect(200)).body).toEqual({
+      notes: 2,
+      folders: 2,
+      trashed: 1,
+    });
+
+    await alice
+      .post('/api/notes/trash/purge')
+      .send({ ids: [child.body.id] })
+      .expect(200);
+    expect((await alice.get('/api/notes/stats').expect(200)).body).toEqual({
+      notes: 2,
+      folders: 2,
+      trashed: 0,
+    });
+
+    // 别的用户的分类和笔记不影响 alice 的统计
+    const adminStats = await admin.get('/api/notes/stats').expect(200);
+    expect(adminStats.body.notes).toBeGreaterThan(2);
+  });
 });

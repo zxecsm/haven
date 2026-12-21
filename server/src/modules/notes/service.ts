@@ -358,6 +358,15 @@ export const noteService = {
     };
   },
 
+  /** 侧边栏底部统计：活跃笔记、未删除分类、回收站根节点数量 */
+  stats(userId: string): { notes: number; folders: number; trashed: number } {
+    return {
+      notes: noteRepo.countActive(userId),
+      folders: notebookRepo.countActive(userId),
+      trashed: noteRepo.countTrashedRoots(userId) + notebookRepo.countDeletedRoots(userId),
+    };
+  },
+
   /** 按需加载树：只取某个节点的直接子分类 / 子笔记 */
   treeChildren(
     userId: string,

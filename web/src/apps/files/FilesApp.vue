@@ -73,6 +73,8 @@ const windows = useWindowStore();
 const tabs = ref<Tab[]>([]);
 const activeId = ref<string | null>(null);
 const treeRefresh = ref(0);
+const favoritesToken = ref(0);
+const historyToken = ref(0);
 const clipboard = ref<{ mode: 'copy' | 'cut'; paths: string[] } | null>(null);
 const scrollRestoreToken = ref(0);
 
@@ -411,6 +413,11 @@ async function activate(id: string): Promise<void> {
   tabMenuOpen.value = false;
 }
 
+function recordHistory(path: string): void {
+  historyToken.value += 1;
+  void filesApi.recordHistory(path).catch(() => undefined);
+}
+
 async function openDir(path: string, options: { newTab?: boolean } = {}): Promise<void> {
   if (options.newTab) {
     // 新标签不会关闭当前文件，无需确认；切走前先把当前文件的草稿落盘
@@ -419,7 +426,7 @@ async function openDir(path: string, options: { newTab?: boolean } = {}): Promis
     const id = nextTabId();
     tabs.value.push(dirTab(id, path));
     activeId.value = id;
-    void filesApi.recordHistory(path).catch(() => undefined);
+    recordHistory(path);
     if (compact.value) treeOpen.value = false;
     return;
   }
@@ -444,7 +451,7 @@ async function openDir(path: string, options: { newTab?: boolean } = {}): Promis
       dropTabSearchSession(tab.id);
       replaceTab(tab.id, dirTab(tab.id, path));
     }
-    void filesApi.recordHistory(path).catch(() => undefined);
+    recordHistory(path);
     if (compact.value) treeOpen.value = false;
   });
 }
@@ -473,7 +480,7 @@ function moveHistory(delta: number): void {
     historyIndex: next,
   });
   scrollRestoreToken.value += 1;
-  void filesApi.recordHistory(path).catch(() => undefined);
+  recordHistory(path);
 }
 
 function goBack(): void {
@@ -561,7 +568,7 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
       size: entry.size,
     });
     activeId.value = id;
-    void filesApi.recordHistory(entry.path).catch(() => undefined);
+    recordHistory(entry.path);
     if (compact.value) treeOpen.value = false;
     return;
   }
@@ -579,7 +586,7 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
       size: text.size,
     });
     activeId.value = id;
-    void filesApi.recordHistory(entry.path).catch(() => undefined);
+    recordHistory(entry.path);
     if (compact.value) treeOpen.value = false;
     const opened = activeTab.value;
     if (opened?.kind === 'file' && opened.isText) void checkFileDraft(opened);
@@ -874,6 +881,8 @@ onBeforeUnmount(() => {
       <DirectoryTree
         :active-path="activeTreePath"
         :refresh-token="treeRefresh"
+        :favorites-token="favoritesToken"
+        :history-token="historyToken"
         @open="openDir"
         @open-file="openTreeFile"
         @open-trash="openTrash"
@@ -985,6 +994,7 @@ onBeforeUnmount(() => {
           @set-clipboard="clipboard = $event"
           @trashed="onTrashed"
           @refresh-tree="treeRefresh += 1"
+          @favorite-changed="favoritesToken += 1"
           @back="goBack"
           @forward="goForward"
           @up="goUp"

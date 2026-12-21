@@ -664,6 +664,7 @@ export const filesService = {
     parent: string | null;
     entries: FileEntry[];
     total: number;
+    counts: { dirs: number; files: number };
     page: number;
     pageSize: number;
     rev: string;
@@ -687,6 +688,9 @@ export const filesService = {
       if (q && !dirent.name.toLowerCase().includes(q)) return false;
       return true;
     });
+
+    const dirs = visible.filter((dirent) => dirent.isDirectory()).length;
+    const counts = { dirs, files: visible.length - dirs };
 
     const cursorScope = `files:list:${parent.rel}:${sort}:${dir}:${q}:${showHidden ? 1 : 0}`;
     const cursorEntry = options.cursor ? readFileCursor(options.cursor, cursorScope) : null;
@@ -795,6 +799,7 @@ export const filesService = {
       parent: parent.rel === '/' ? null : parentRel(parent.rel),
       entries,
       total,
+      counts,
       page,
       pageSize,
       rev,
@@ -1285,6 +1290,10 @@ export const filesService = {
       // 取消 / 中途失败时已经隔离的目录也要放开租约，交给机会式 GC
       releaseStaged(targets);
     }
+  },
+
+  countTrash(userId: string) {
+    return { total: trashRepo.countByUser(userId) };
   },
 
   listTrash(userId: string, page = 1, pageSize = 50, rawCursor?: string) {

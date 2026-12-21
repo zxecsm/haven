@@ -213,6 +213,7 @@
 | GET    | `/tree`                | 全量扁平树（文件夹 + 笔记）    |
 | GET    | `/tree/children`       | 懒加载某个节点的直接子节点     |
 | GET    | `/tree/path/:id`       | 某篇笔记的祖先路径             |
+| GET    | `/stats`               | 侧边栏总数：笔记 / 分类 / 回收站 |
 | GET    | `/export`              | 导出全部笔记为 ZIP（Markdown） |
 | POST   | `/export`              | 导出选中笔记为 ZIP             |
 | POST   | `/import`              | 导入 Markdown                  |
@@ -250,6 +251,17 @@ GET /api/notes?q=关键词&notebookId=01J...&tag=标签&cursor=...&limit=20
 ```text
 GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=...&limit=50
 ```
+
+总数统计：
+
+```text
+GET /api/notes/stats
+→ { "notes": 120, "folders": 8, "trashed": 3 }
+```
+
+- `notes`：活跃笔记总数（含子笔记，不含回收站和已删分类里的）
+- `folders`：未删除分类总数
+- `trashed`：回收站删除根数量（已删笔记根 + 已删分类根）
 
 笔记创建 / 更新：
 
@@ -500,7 +512,7 @@ GET /api/notes/tree/children?parentType=root|folder|note&parentId=01J...&cursor=
 | DELETE | `/:id`              | 删除（移入回收站）        |
 | POST   | `/upload`           | 上传壁纸（multipart）     |
 
-- 列表：`type?`、`scope=mine|public|favorites|all`、`page`、`pageSize`
+- 列表：`type?`、`scope=mine|public|favorites|all`、`page`、`pageSize`；`mine` / `public` / `all` 按新增时间倒序（最新在前），`favorites` 按收藏时间倒序（最新收藏在前）
 - 槽位：`PUT /slots/desktop` / `mobile`，请求体 `{ wallpaperId: string | null }`
 - 上传：`multipart/form-data`，字段 `file`、`type`、`title`、`visibility`
 - 批量：`{ ids, favorite }` / `{ ids }` / `{ ids, visibility }`

@@ -26,7 +26,9 @@ import { basicSetup } from 'codemirror';
 import { NSelect } from 'naive-ui';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import EditorFoot from '@/components/EditorFoot.vue';
 import EditorSearch from '@/components/EditorSearch.vue';
+import { useEditorStats } from '@/composables/useEditorStats';
 import { useSettingsStore } from '@/stores/settings';
 import { applySearchQuery, countSearchMatches, selectSearchMatch } from '@/utils/editorSearch';
 import { editorAutocomplete } from '@/utils/editorCompletion';
@@ -65,6 +67,16 @@ const searchCaseSensitive = ref(false);
 const searchTotal = ref(0);
 const searchIndex = ref(-1);
 let suppressSearchWatch = false;
+
+const {
+  lines,
+  chars,
+  selectedChars,
+  line,
+  column,
+  sync: syncStats,
+  track: trackStats,
+} = useEditorStats();
 
 const language = new Compartment();
 const settingsCompartment = new Compartment();
@@ -285,6 +297,7 @@ function createView(): void {
         language.of(languageExtension.value),
         editorAutocomplete,
         EditorView.updateListener.of((update) => {
+          trackStats(update);
           refreshHistoryState();
           if (!update.docChanged || applying) return;
           const content = update.state.doc.toString();
@@ -294,6 +307,7 @@ function createView(): void {
       ],
     }),
   });
+  syncStats(view.state);
   refreshHistoryState();
 }
 
@@ -349,9 +363,6 @@ onBeforeUnmount(() => {
   view?.destroy();
   view = null;
 });
-
-const lines = computed(() => (props.content.match(/\n/g)?.length ?? 0) + 1);
-const chars = computed(() => props.content.length);
 </script>
 
 <template>
@@ -452,11 +463,14 @@ const chars = computed(() => props.content.length);
       @close="closeSearch"
     />
 
-    <footer class="editor-foot">
-      <span>{{ lines }} 行</span>
-      <span>{{ chars }} 字符</span>
-      <span>{{ ext.toUpperCase() || 'TEXT' }}</span>
-    </footer>
+    <EditorFoot
+      :lines="lines"
+      :chars="chars"
+      :selected-chars="selectedChars"
+      :line="line"
+      :column="column"
+      :ext="ext || 'TEXT'"
+    />
   </div>
 </template>
 
@@ -697,16 +711,5 @@ const chars = computed(() => props.content.length);
 
 .editor-host :deep(.cm-editor) {
   height: 100%;
-}
-
-.editor-foot {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.75rem;
-  align-items: center;
-  padding: 0.3125rem 0.625rem;
-  font-size: 0.5625rem;
-  color: var(--h-text-dim);
-  border-top: 1px solid var(--h-border);
 }
 </style>

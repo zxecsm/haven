@@ -30,6 +30,7 @@ import {
   useMessage,
   type InputInst,
 } from 'naive-ui';
+import IconClock from '~icons/lucide/clock';
 import IconImagePlus from '~icons/lucide/image-plus';
 import IconLink from '~icons/lucide/link';
 import IconMinus from '~icons/lucide/minus';
@@ -42,6 +43,7 @@ import IconUndo from '~icons/lucide/undo-2';
 import IconWrapText from '~icons/lucide/wrap-text';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import EditorFoot from '@/components/EditorFoot.vue';
 import EditorSearch from '@/components/EditorSearch.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import type { ViewerImage } from '@/components/ImageViewer.vue';
@@ -49,6 +51,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { useEditorStats } from '@/composables/useEditorStats';
 import { useNoteImagePreview } from '@/composables/useNoteImagePreview';
 import type { HostedImage } from '@/types/api';
 import { applySearchQuery, countSearchMatches, selectSearchMatch } from '@/utils/editorSearch';
@@ -62,11 +65,21 @@ import {
 } from '@/utils/markdown';
 import { useUploadStore } from '@/uploads/queue';
 
-const props = defineProps<{ modelValue: string }>();
+const props = defineProps<{ modelValue: string; updatedText?: string; compact?: boolean }>();
 const emit = defineEmits<{
   change: [markdown: string];
   'preview-images': [payload: { images: ViewerImage[]; start: number }];
 }>();
+
+const {
+  lines,
+  chars,
+  selectedChars,
+  line,
+  column,
+  sync: syncStats,
+  track: trackStats,
+} = useEditorStats();
 
 const message = useMessage();
 const uploads = useUploadStore();
@@ -935,6 +948,7 @@ function createView(): void {
           },
         }),
         EditorView.updateListener.of((update) => {
+          trackStats(update);
           refreshHistoryState();
           if (searchOpen.value) refreshSearchCounts();
           if (!update.docChanged || applying) return;
@@ -948,6 +962,7 @@ function createView(): void {
   });
 
   knownDocValue = props.modelValue;
+  syncStats(view.state);
   refreshHistoryState();
   view.scrollDOM.addEventListener('scroll', onEditorScroll, { passive: true });
 }
@@ -1074,7 +1089,7 @@ defineExpose({ focus });
 </script>
 
 <template>
-  <div ref="root" class="note-editor" :style="{ '--split-ratio': splitRatio }">
+  <div ref="root" class="note-editor" :class="{ compact }" :style="{ '--split-ratio': splitRatio }">
     <div class="toolbar">
       <div class="mode-tabs" role="group" aria-label="编辑模式">
         <button
@@ -1205,6 +1220,20 @@ defineExpose({ focus });
       </section>
     </div>
 
+    <EditorFoot
+      :lines="lines"
+      :chars="chars"
+      :selected-chars="selectedChars"
+      :line="line"
+      :column="column"
+      ext="MD"
+    >
+      <span v-if="updatedText" class="foot-meta">
+        <IconClock />
+        最近修改 {{ updatedText }}
+      </span>
+    </EditorFoot>
+
     <input ref="imageInput" type="file" accept="image/*" multiple hidden @change="onImageChange" />
 
     <EditorSearch
@@ -1289,7 +1318,33 @@ defineExpose({ focus });
   justify-content: space-between;
   padding: 0.375rem 0.75rem;
   overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--h-border);
+}
+
+.toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.note-editor.compact .toolbar {
+  gap: 0.25rem;
+  padding: 0.375rem 0.5rem;
+}
+
+.note-editor.compact .mode-tab {
+  padding: 0.1875rem 0.5rem;
+}
+
+.note-editor.compact .tool {
+  width: 1.625rem;
+}
+
+.note-editor.compact .divider {
+  margin: 0 0.125rem;
+}
+
+.note-editor.compact .tab-field .tab-size-select {
+  width: 3rem;
 }
 
 .mode-tabs {
@@ -1389,6 +1444,17 @@ defineExpose({ focus });
   font-size: 0.6875rem;
   color: var(--h-text-dim);
   text-align: center;
+}
+
+.foot-meta {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.foot-meta svg {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
 .panes {

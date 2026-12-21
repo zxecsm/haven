@@ -136,6 +136,7 @@ const emit = defineEmits<{
   'set-clipboard': [value: { mode: 'copy' | 'cut'; paths: string[] } | null];
   trashed: [paths: string[]];
   'refresh-tree': [];
+  'favorite-changed': [];
   back: [];
   forward: [];
   up: [];
@@ -151,6 +152,8 @@ const settings = useSettingsStore();
 
 const entries = ref<FileEntry[]>([]);
 const totalEntries = ref(0);
+/** 服务端按当前过滤条件（隐藏文件）统计的文件夹 / 文件数，用于分页时展示完整计数 */
+const serverCounts = ref<{ dirs: number; files: number }>({ dirs: 0, files: 0 });
 const loading = ref(false);
 /** 手动刷新当前目录（silent 加载不会动 loading，单独用一个状态给按钮转圈） */
 const refreshBusy = ref(false);
@@ -942,6 +945,22 @@ const visibleEntries = computed(() => {
 const totalCount = computed(() => (query.value ? searchTotal.value : totalEntries.value));
 const initialLoading = computed(() => loading.value && totalCount.value === 0);
 const refreshing = computed(() => loading.value && totalCount.value > 0);
+
+/** 已全部加载时直接按当前条目统计，保证本地增删改后计数立刻准确 */
+const displayedCounts = computed(() => {
+  if (!nextCursor.value && !loadingMore.value && entries.value.length >= totalEntries.value) {
+    const dirs = entries.value.filter((entry) => entry.kind === 'dir').length;
+    return { dirs, files: entries.value.length - dirs };
+  }
+  return serverCounts.value;
+});
+
+const statusText = computed(() => {
+  if (query.value || totalEntries.value === 0) return '';
+  const counts = displayedCounts.value;
+  const base = `共 ${totalEntries.value} 项 · ${counts.dirs} 个文件夹 · ${counts.files} 个文件`;
+  return nextCursor.value ? `${base} · 已加载 ${entries.value.length} 项` : base;
+});
 const gridRows = computed(() => {
   const columns = gridColumns.value;
   const rows: Array<{ key: string; entries: FileEntry[] }> = [];
@@ -989,6 +1008,7 @@ function saveDirSnapshot(path: string, scrollTop?: number): void {
   dirSnapshots.set(key, {
     entries: entries.value,
     total: totalEntries.value,
+    counts: { ...serverCounts.value },
     nextCursor: nextCursor.value,
     scrollTop: resolvedScroll,
   });
@@ -1000,6 +1020,7 @@ function hydrateDirSnapshot(path: string): DirSnapshot | null {
   if (!snapshot) return null;
   entries.value = snapshot.entries;
   totalEntries.value = snapshot.total;
+  serverCounts.value = { ...snapshot.counts };
   nextCursor.value = snapshot.nextCursor;
   return snapshot;
 }
@@ -1080,6 +1101,7 @@ async function loadMoreEntries(): Promise<void> {
     const known = new Set(entries.value.map((entry) => entry.path));
     entries.value = [...entries.value, ...result.entries.filter((entry) => !known.has(entry.path))];
     totalEntries.value = result.total;
+    serverCounts.value = { ...result.counts };
     nextCursor.value = result.nextCursor;
     saveDirSnapshot(props.path, scrollElement()?.scrollTop ?? 0);
   } catch (err) {
@@ -1159,7 +1181,11 @@ function addEntryLocally(entry: FileEntry): void {
   }
 
   if (!showHidden.value && entry.name.startsWith('.')) return;
-  if (insertInto(entries.value, entry)) totalEntries.value += 1;
+  if (insertInto(entries.value, entry)) {
+    totalEntries.value += 1;
+    const key = entry.kind === 'dir' ? 'dirs' : 'files';
+    serverCounts.value = { ...serverCounts.value, [key]: serverCounts.value[key] + 1 };
+  }
   saveDirSnapshot(props.path);
 }
 
@@ -1176,16 +1202,26 @@ function removeEntriesLocally(paths: string[]): void {
   const removed = new Set(paths);
   let removedFromEntries = 0;
   let removedFromSearch = 0;
+  let removedDirs = 0;
+  let removedFiles = 0;
   for (const list of [entries.value, searchResults.value]) {
     for (let index = list.length - 1; index >= 0; index -= 1) {
-      if (!removed.has(list[index]!.path)) continue;
+      const entry = list[index]!;
+      if (!removed.has(entry.path)) continue;
       list.splice(index, 1);
-      if (list === entries.value) removedFromEntries += 1;
-      else removedFromSearch += 1;
+      if (list === entries.value) {
+        removedFromEntries += 1;
+        if (entry.kind === 'dir') removedDirs += 1;
+        else removedFiles += 1;
+      } else removedFromSearch += 1;
     }
   }
 
   totalEntries.value = Math.max(0, totalEntries.value - removedFromEntries);
+  serverCounts.value = {
+    dirs: Math.max(0, serverCounts.value.dirs - removedDirs),
+    files: Math.max(0, serverCounts.value.files - removedFiles),
+  };
   if (query.value.trim()) {
     searchTotal.value = Math.max(0, searchTotal.value - removedFromSearch);
     if (removedFromSearch > 0) searchStale.value = true;
@@ -1229,6 +1265,7 @@ async function reloadPreserving(keepSelection = false): Promise<void> {
     const collected: FileEntry[] = [];
     let cursor: string | null = null;
     let latestTotal = totalEntries.value;
+    let latestCounts = { ...serverCounts.value };
     let latestCursor: string | null = null;
 
     for (let page = 0; page < 30; page += 1) {
@@ -1241,6 +1278,7 @@ async function reloadPreserving(keepSelection = false): Promise<void> {
       });
       if (seq !== scrollLoadSeq) return;
       latestTotal = result.total;
+      latestCounts = { ...result.counts };
       collected.push(...result.entries);
       latestCursor = result.nextCursor;
       if (collected.length >= depth || !latestCursor) break;
@@ -1249,6 +1287,7 @@ async function reloadPreserving(keepSelection = false): Promise<void> {
 
     entries.value = collected;
     totalEntries.value = latestTotal;
+    serverCounts.value = latestCounts;
     nextCursor.value = latestCursor;
     if (!keepSelection) {
       selected.value = [];
@@ -1307,6 +1346,7 @@ async function load(
     if (seq !== scrollLoadSeq) return;
     entries.value = result.entries;
     totalEntries.value = result.total;
+    serverCounts.value = { ...result.counts };
     nextCursor.value = result.nextCursor;
     listError.value = '';
     saveDirSnapshot(props.path, savedTop);
@@ -1320,6 +1360,7 @@ async function load(
     }
     entries.value = [];
     totalEntries.value = 0;
+    serverCounts.value = { dirs: 0, files: 0 };
     nextCursor.value = null;
   } finally {
     if (seq === scrollLoadSeq) {
@@ -2250,7 +2291,7 @@ async function toggleFavorite(path = props.path): Promise<void> {
   try {
     const result = await filesApi.toggleFavorite(path);
     message.success(result.favorited ? '已收藏' : '已取消收藏');
-    // 目录树不展示收藏状态；收藏页在切换标签时会自行加载
+    emit('favorite-changed');
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -3292,6 +3333,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="statusText" class="statusbar">
+      {{ statusText }}
+    </div>
+
     <!-- 拖拽 / 上传进度 -->
     <div v-if="dragging" class="drop-mask">
       <IconUpload class="drop-icon" />
@@ -4091,6 +4136,18 @@ onBeforeUnmount(() => {
   /* 不留白，让虚拟列表滚动条贴到面板边缘；内容留白由列表内边距提供 */
   padding: 0;
   overflow: hidden;
+}
+
+.statusbar {
+  flex-shrink: 0;
+  padding: 0.375rem 0.75rem;
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
 }
 
 .content > :not(.list-scroll) {

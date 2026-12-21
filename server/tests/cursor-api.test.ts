@@ -203,9 +203,10 @@ describe('图床游标', () => {
 });
 
 describe('壁纸游标', () => {
-  it('收藏排序下能连续翻页', async () => {
+  it('最新上传的壁纸排最前，收藏后也不会被挤下去，且能连续翻页', async () => {
+    const ids: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      await agent
+      const res = await agent
         .post('/api/wallpapers/upload')
         .field('type', 'desktop')
         .field('title', `游标壁纸 ${index}`)
@@ -214,7 +215,14 @@ describe('壁纸游标', () => {
           contentType: 'image/png',
         })
         .expect(201);
+      ids.push(res.body.id);
     }
+
+    // 收藏最早上传的壁纸，验证不会把旧壁纸置顶
+    await agent
+      .post(`/api/wallpapers/${ids[0]}/favorite`)
+      .send({ favorite: true })
+      .expect(200);
 
     const walked: string[] = [];
     let cursor: string | null = null;
@@ -228,9 +236,65 @@ describe('壁纸游标', () => {
       if (!cursor) break;
     }
 
-    expect(walked).toHaveLength(4);
-    expect(new Set(walked).size).toBe(4);
+    expect(walked).toEqual([...ids].reverse());
 
     await agent.get('/api/wallpapers').query({ cursor: 'broken' }).expect(400);
+  });
+
+  it('收藏范围按收藏时间倒序，最新收藏的排最前', async () => {
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const res = await agent
+        .post('/api/wallpapers/upload')
+        .field('type', 'desktop')
+        .field('title', `收藏壁纸 ${index}`)
+        .attach('file', Buffer.concat([PNG, Buffer.from(`fav-wall-${index}`)]), {
+          filename: `fav-wall-${index}.png`,
+          contentType: 'image/png',
+        })
+        .expect(201);
+      ids.push(res.body.id);
+    }
+
+    // 按 0 → 1 → 2 的顺序收藏，间隔一点时间让收藏时间可区分
+    for (const id of ids) {
+      await agent.post(`/api/wallpapers/${id}/favorite`).send({ favorite: true }).expect(200);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    /** 其它用例也收藏过壁纸，这里只看本用例的三张 */
+    const pick = (list: string[]): string[] => list.filter((id) => ids.includes(id));
+
+    const list = await agent
+      .get('/api/wallpapers')
+      .query({ scope: 'favorites', type: 'desktop' })
+      .expect(200);
+    expect(pick(list.body.items.map((item: { id: string }) => item.id))).toEqual([...ids].reverse());
+
+    // 取消后重新收藏最早那张，它会重新回到最前
+    await agent
+      .post(`/api/wallpapers/${ids[0]}/favorite`)
+      .send({ favorite: false })
+      .expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await agent
+      .post(`/api/wallpapers/${ids[0]}/favorite`)
+      .send({ favorite: true })
+      .expect(200);
+
+    const walked: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 10; page += 1) {
+      const res: request.Response = await agent
+        .get('/api/wallpapers')
+        .query({ scope: 'favorites', type: 'desktop', limit: 2, ...(cursor ? { cursor } : {}) })
+        .expect(200);
+      walked.push(...res.body.items.map((item: { id: string }) => item.id));
+      cursor = res.body.nextCursor;
+      if (!cursor) break;
+    }
+
+    expect(pick(walked)).toEqual([ids[0], ids[2], ids[1]]);
+    expect(new Set(walked).size).toBe(walked.length);
   });
 });

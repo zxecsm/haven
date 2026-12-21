@@ -3,6 +3,7 @@ import type { FileEntry } from '@/types/api';
 export type DirSnapshot = {
   entries: FileEntry[];
   total: number;
+  counts: { dirs: number; files: number };
   nextCursor: string | null;
   scrollTop: number;
 };
