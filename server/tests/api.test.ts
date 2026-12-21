@@ -735,6 +735,99 @@ describe('笔记树', () => {
       .set('Cookie', cookie);
     expect(escaped.body.map((item: { id: string }) => item.id)).toEqual([percent.body.id]);
   });
+
+  it('分类拖拽定位支持同级排序、跨级移动与层级校验', async () => {
+    const create = (name: string, parentId?: string) =>
+      request(app)
+        .post('/api/notebooks')
+        .set('Cookie', cookie)
+        .send({ name, ...(parentId ? { parentId } : {}) });
+
+    const a = await create('定位测试 A').expect(201);
+    const b = await create('定位测试 B').expect(201);
+    const c = await create('定位测试 C').expect(201);
+    const tracked = new Set<string>([a.body.id, b.body.id, c.body.id]);
+
+    const idsOf = async (parentId: string | null): Promise<string[]> => {
+      const res = await request(app).get('/api/notebooks').set('Cookie', cookie).expect(200);
+      return res.body
+        .filter(
+          (item: { id: string; parentId: string | null }) =>
+            item.parentId === parentId && tracked.has(item.id),
+        )
+        .map((item: { id: string }) => item.id);
+    };
+
+    expect(await idsOf(null)).toEqual([a.body.id, b.body.id, c.body.id]);
+
+    const movedBefore = await request(app)
+      .patch(`/api/notebooks/${c.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ parentId: null, beforeId: a.body.id })
+      .expect(200);
+    expect(movedBefore.body.folder.parentId).toBeNull();
+    expect(movedBefore.body.siblings.map((item: { id: string }) => item.id)).toEqual(
+      expect.arrayContaining([a.body.id, b.body.id, c.body.id]),
+    );
+    expect(await idsOf(null)).toEqual([c.body.id, a.body.id, b.body.id]);
+
+    await request(app)
+      .patch(`/api/notebooks/${a.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ parentId: null, afterId: b.body.id })
+      .expect(200);
+    expect(await idsOf(null)).toEqual([c.body.id, b.body.id, a.body.id]);
+
+    const childA = await create('定位测试 A 子级', a.body.id).expect(201);
+    tracked.add(childA.body.id);
+    expect(await idsOf(a.body.id)).toEqual([childA.body.id]);
+
+    // 跨级拖到根层级指定分类之前
+    const crossLevel = await request(app)
+      .patch(`/api/notebooks/${childA.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ parentId: null, beforeId: c.body.id })
+      .expect(200);
+    expect(crossLevel.body.folder.parentId).toBeNull();
+    expect(await idsOf(null)).toEqual([childA.body.id, c.body.id, b.body.id, a.body.id]);
+
+    // 放进另一个分类内部（无锚点时追加到同级末尾）
+    await request(app)
+      .patch(`/api/notebooks/${a.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ parentId: b.body.id })
+      .expect(200);
+    expect(await idsOf(null)).toEqual([childA.body.id, c.body.id, b.body.id]);
+    expect(await idsOf(b.body.id)).toEqual([a.body.id]);
+
+    const childB = await create('定位测试 B 子级', b.body.id).expect(201);
+    tracked.add(childB.body.id);
+    await request(app)
+      .patch(`/api/notebooks/${childB.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ parentId: b.body.id, beforeId: a.body.id })
+      .expect(200);
+    expect(await idsOf(b.body.id)).toEqual([childB.body.id, a.body.id]);
+
+    // 不能把父分类移进自己的后代
+    await request(app)
+      .patch(`/api/notebooks/${b.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ parentId: a.body.id })
+      .expect(400);
+
+    // 拖到自身锚点不产生变化
+    await request(app)
+      .patch(`/api/notebooks/${c.body.id}/position`)
+      .set('Cookie', cookie)
+      .send({ parentId: null, beforeId: c.body.id })
+      .expect(200);
+    expect(await idsOf(null)).toEqual([childA.body.id, c.body.id, b.body.id]);
+
+    await request(app).delete(`/api/notebooks/${b.body.id}`).set('Cookie', cookie).expect(204);
+    await request(app).delete(`/api/notebooks/${c.body.id}`).set('Cookie', cookie).expect(204);
+    await request(app).delete(`/api/notebooks/${childA.body.id}`).set('Cookie', cookie).expect(204);
+  });
 });
 
 describe('笔记回收站与批量操作', () => {

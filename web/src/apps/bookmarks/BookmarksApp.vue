@@ -95,7 +95,11 @@ const editing = ref<Bookmark | null>(null);
 const defaultGroupId = ref<string | null>(null);
 
 const dragging = ref<{ type: 'bookmark' | 'group'; id: string; ids?: string[] } | null>(null);
-const cardDropId = ref<string | null>(null);
+/** 卡片拖拽落点：position 为 null 表示多选拖动时的“移入分组”目标，否则为单条排序的前后位置 */
+const cardDropTarget = ref<{
+  id: string;
+  position: 'before' | 'after' | null;
+} | null>(null);
 const importInput = ref<HTMLInputElement>();
 const importing = ref(false);
 const exporting = ref(false);
@@ -528,13 +532,8 @@ function applyMoveLocally(ids: string[], targetGroupId: string | null): void {
 
   const key = currentGroupKey.value;
   if (query.value.trim() || key === 'all') {
-    // 全部 / 搜索按最近更新排序：move 会刷新 updated_at，把移动项放到最前面
-    const moved = ids
-      .map((id) => updated.get(id))
-      .filter((item): item is Bookmark => Boolean(item))
-      .map((item) => ({ ...item, updatedAt: Date.now() }))
-      .sort((a, b) => b.id.localeCompare(a.id));
-    items.value = [...moved, ...items.value.filter((item) => !idSet.has(item.id))];
+    // 全部 / 搜索按新增时间倒序：移动不会改变 createdAt，保持原位置只更新分组
+    items.value = items.value.map((item) => updated.get(item.id) ?? item);
     return;
   }
 
@@ -560,10 +559,8 @@ function applySingleMoveLocally(id: string, targetGroupId: string | null): void 
   const updated: Bookmark = { ...item, groupId: targetGroupId };
   const key = currentGroupKey.value;
   if (query.value.trim() || key === 'all') {
-    items.value = [
-      { ...updated, updatedAt: Date.now() },
-      ...items.value.filter((entry) => entry.id !== id),
-    ];
+    // 全部 / 搜索按新增时间倒序：移动不改变原位置
+    items.value = items.value.map((entry) => (entry.id === id ? updated : entry));
     return;
   }
 
@@ -1042,7 +1039,7 @@ function openBookmark(bookmark: Bookmark): void {
 /** 新建书签后对话框只发 saved、不带数据：取全库最新一条合并进当前视图 */
 async function mergeCreatedBookmark(): Promise<void> {
   try {
-    // 只请求 1 条（updated_at 倒序的最新记录），不替换已加载的分页和分组树
+    // 只请求 1 条（created_at 倒序的最新记录），不替换已加载的分页和分组树
     const result = await bookmarksApi.list({ scope: 'all', page: 1, pageSize: 1 });
     counts.value = result.counts;
     const fresh = result.items[0];
@@ -1088,11 +1085,7 @@ async function onBookmarkSaved(): Promise<void> {
       removeLocalItems([updated.id]);
       return;
     }
-    if (query.value.trim() || currentGroupKey.value === 'all') {
-      // 全部 / 搜索结果按 updated_at 倒序，编辑后应移到最前面
-      items.value = [updated, ...items.value.filter((item) => item.id !== updated.id)];
-      return;
-    }
+    // 编辑不改变新增顺序，本地保持原位置
     items.value = items.value.map((item, itemIndex) => (itemIndex === index ? updated : item));
   } catch (error) {
     message.error((error as Error).message);
@@ -1536,30 +1529,50 @@ function startGroupDrag(id: string): void {
 
 function endDrag(): void {
   dragging.value = null;
-  cardDropId.value = null;
+  cardDropTarget.value = null;
+}
+
+function clearCardDropTarget(): void {
+  cardDropTarget.value = null;
+}
+
+function cardDropPosition(target: HTMLElement, event: DragEvent): 'before' | 'after' {
+  const rect = target.getBoundingClientRect();
+  return event.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
 }
 
 function onCardDragOver(bookmark: Bookmark, event: DragEvent): void {
   if (dragging.value?.type !== 'bookmark' || isTrash.value) return;
   if (dragging.value.id === bookmark.id || dragging.value.ids?.includes(bookmark.id)) {
-    cardDropId.value = null;
+    clearCardDropTarget();
     return;
   }
   if (isMultiDrag.value ? !canDropMultiOnCard.value : !canReorder.value) return;
   event.preventDefault();
   event.stopPropagation();
-  cardDropId.value = bookmark.id;
+
+  const position = isMultiDrag.value
+    ? null
+    : cardDropPosition(event.currentTarget as HTMLElement, event);
+  const current = cardDropTarget.value;
+  if (current?.id === bookmark.id && current.position === position) return;
+  cardDropTarget.value = { id: bookmark.id, position };
 }
 
-function onCardDragLeave(bookmark: Bookmark): void {
-  if (cardDropId.value === bookmark.id) cardDropId.value = null;
+function onCardDragLeave(bookmark: Bookmark, event: DragEvent): void {
+  if (cardDropTarget.value?.id !== bookmark.id) return;
+  // 指针移到卡片子元素上时不要清除落点，避免标记闪烁
+  const related = event.relatedTarget as Node | null;
+  if (related && (event.currentTarget as HTMLElement).contains(related)) return;
+  cardDropTarget.value = null;
 }
 
-async function onCardDrop(bookmark: Bookmark): Promise<void> {
+async function onCardDrop(bookmark: Bookmark, event?: DragEvent): Promise<void> {
   const drag = dragging.value;
   const group = currentGroupKey.value;
   const multiAllowed = canDropMultiOnCard.value;
-  cardDropId.value = null;
+  const target = cardDropTarget.value;
+  cardDropTarget.value = null;
   dragging.value = null;
   if (drag?.type !== 'bookmark' || isTrash.value) return;
   if (drag.id === bookmark.id || drag.ids?.includes(bookmark.id)) return;
@@ -1584,12 +1597,19 @@ async function onCardDrop(bookmark: Bookmark): Promise<void> {
 
     if (!canReorder.value || group === 'all' || group === 'trash') return;
 
+    const position =
+      target?.id === bookmark.id && target.position
+        ? target.position
+        : event
+          ? cardDropPosition(event.currentTarget as HTMLElement, event)
+          : 'before';
     markSelfWrite([drag.id]);
     await bookmarksApi.position(drag.id, {
       groupId: group === null ? null : group,
-      beforeId: bookmark.id,
+      beforeId: position === 'before' ? bookmark.id : null,
+      afterId: position === 'after' ? bookmark.id : null,
     });
-    reorderLocally(drag.id, bookmark.id, 'before');
+    reorderLocally(drag.id, bookmark.id, position);
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -1602,6 +1622,7 @@ function onGridDragOver(event: DragEvent): void {
   } else if (!canReorder.value) {
     return;
   }
+  clearCardDropTarget();
   event.preventDefault();
 }
 
@@ -1609,6 +1630,7 @@ async function onGridDrop(): Promise<void> {
   const drag = dragging.value;
   const group = currentGroupKey.value;
   dragging.value = null;
+  cardDropTarget.value = null;
   if (drag?.type !== 'bookmark' || isTrash.value) return;
 
   const ids = drag.ids ?? [drag.id];
@@ -1643,7 +1665,7 @@ async function onGridDrop(): Promise<void> {
 async function dropOnGroup(targetId: string | null, position: DropPosition): Promise<void> {
   const drag = dragging.value;
   dragging.value = null;
-  cardDropId.value = null;
+  cardDropTarget.value = null;
   if (!drag) return;
 
   try {
@@ -2065,7 +2087,12 @@ async function exportBookmarksFile(): Promise<void> {
                   :class="{
                     dragging: dragging?.type === 'bookmark' && dragging.id === bookmark.id,
                     'drag-source': isMultiDrag && draggingIds.includes(bookmark.id),
-                    'drop-target': cardDropId === bookmark.id,
+                    'drop-target':
+                      cardDropTarget?.id === bookmark.id && cardDropTarget?.position === null,
+                    'drop-before':
+                      cardDropTarget?.id === bookmark.id && cardDropTarget?.position === 'before',
+                    'drop-after':
+                      cardDropTarget?.id === bookmark.id && cardDropTarget?.position === 'after',
                     selected: isSelected(bookmark.id),
                     'is-trash': isTrash,
                   }"
@@ -2074,8 +2101,8 @@ async function exportBookmarksFile(): Promise<void> {
                   @dragstart="startBookmarkDrag(bookmark, $event)"
                   @dragend="endDrag"
                   @dragover="onCardDragOver(bookmark, $event)"
-                  @dragleave="onCardDragLeave(bookmark)"
-                  @drop.stop.prevent="onCardDrop(bookmark)"
+                  @dragleave="onCardDragLeave(bookmark, $event)"
+                  @drop.stop.prevent="onCardDrop(bookmark, $event)"
                   @click="onCardClick(bookmark, $event)"
                 >
                   <div class="card-top">
@@ -2625,6 +2652,27 @@ async function exportBookmarksFile(): Promise<void> {
   background: var(--h-primary-soft);
   outline: 2px dashed var(--h-primary-border);
   outline-offset: 0.125rem;
+}
+
+.card.drop-before::before,
+.card.drop-after::after {
+  position: absolute;
+  top: 0.375rem;
+  bottom: 0.375rem;
+  z-index: 3;
+  width: 2px;
+  background: var(--h-primary);
+  border-radius: 999rem;
+  content: '';
+  pointer-events: none;
+}
+
+.card.drop-before::before {
+  left: 0.25rem;
+}
+
+.card.drop-after::after {
+  right: 0.25rem;
 }
 
 .card-top {

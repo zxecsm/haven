@@ -34,6 +34,14 @@ const UpdateNotebookInput = z
   })
   .refine((value) => Object.keys(value).length > 0, '至少提供一个要修改的字段');
 
+const NotebookPositionInput = z
+  .object({
+    parentId: idString.nullish(),
+    beforeId: idString.nullish(),
+    afterId: idString.nullish(),
+  })
+  .refine((value) => !(value.beforeId && value.afterId), '不能同时指定前后锚点');
+
 const NotebookParams = z.object({ id: idString });
 
 function toPublic(row: NotebookRow) {
@@ -125,16 +133,97 @@ notebookRoutes.post('/', (req, res) => {
 
   assertCanCreateFolder(userId, input.parentId ?? null);
 
+  const parentId = input.parentId ?? null;
   const row = notebookRepo.create({
     id: ulid(),
     userId,
-    parentId: input.parentId ?? null,
+    parentId,
     name: input.name,
-    sortOrder: 0,
+    sortOrder: notebookRepo.maxSortOrder(userId, parentId) + 1024,
   });
 
   publishToUser(userId, 'notes', { kind: 'folder-created', folder: toPublic(row) });
   res.status(201).json(toPublic(row));
+});
+
+notebookRoutes.patch('/:id/position', (req, res) => {
+  const { id } = NotebookParams.parse(req.params);
+  const input = NotebookPositionInput.parse(req.body ?? {});
+  const userId = req.user!.id;
+
+  const existing = notebookRepo.findOwned(userId, id);
+  if (!existing) throw AppError.notFound('文件夹不存在');
+
+  const anchorId = input.beforeId ?? input.afterId ?? null;
+  if (anchorId === id) {
+    res.json({ folder: toPublic(existing), siblings: [] });
+    return;
+  }
+
+  let anchor = anchorId ? notebookRepo.findOwned(userId, anchorId) : null;
+  let parentId: string | null;
+  if (input.parentId !== undefined) {
+    parentId = input.parentId ?? null;
+  } else if (anchor) {
+    parentId = anchor.parent_id;
+  } else {
+    parentId = existing.parent_id;
+  }
+
+  if (parentId !== null) {
+    assertFolderParent(userId, id, parentId);
+  }
+  if (parentId !== existing.parent_id) {
+    assertCanMoveFolder(userId, id, parentId);
+  }
+  if (anchor && anchor.parent_id !== parentId) anchor = null;
+
+  const siblings = notebookRepo
+    .siblings(userId, parentId)
+    .filter((item) => item.id !== id)
+    .sort(compareNotebookRows);
+
+  let insertIndex = siblings.length;
+  if (anchor) {
+    const anchorIndex = siblings.findIndex((item) => item.id === anchor!.id);
+    if (anchorIndex >= 0) {
+      insertIndex = anchorIndex + (input.afterId ? 1 : 0);
+    }
+  }
+
+  const { row, orders } = transaction(() => {
+    const orderedIds = [
+      ...siblings.slice(0, insertIndex).map((item) => item.id),
+      id,
+      ...siblings.slice(insertIndex).map((item) => item.id),
+    ];
+    const orders = orderedIds.map((folderId, index) => ({
+      id: folderId,
+      sortOrder: (index + 1) * 1024,
+    }));
+
+    let moved: NotebookRow | null = null;
+    for (const order of orders) {
+      if (order.id === id) {
+        moved = notebookRepo.setPosition(id, userId, {
+          parentId,
+          sortOrder: order.sortOrder,
+        });
+      } else {
+        notebookRepo.setSortOrder(order.id, userId, order.sortOrder);
+      }
+    }
+    if (!moved) throw new Error('更新分类位置失败');
+    return { row: moved, orders };
+  });
+
+  publishToUser(userId, 'notes', {
+    kind: 'folder-updated',
+    folder: toPublic(row),
+    previousParentId: existing.parent_id,
+    siblings: orders,
+  });
+  res.json({ folder: toPublic(row), siblings: orders });
 });
 
 notebookRoutes.patch('/:id', (req, res) => {

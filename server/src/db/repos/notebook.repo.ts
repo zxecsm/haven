@@ -80,6 +80,49 @@ export const notebookRepo = {
     ).all(userId, parentId, parentId);
   },
 
+  /** 某父分类下的直接子分类，用于拖拽定位计算顺序 */
+  siblings(userId: string, parentId: string | null): NotebookRow[] {
+    return stmt<[string, string | null, string | null], NotebookRow>(
+      `SELECT * FROM notebook
+       WHERE user_id = ? AND deleted_at IS NULL
+         AND ((? IS NULL AND parent_id IS NULL) OR parent_id = ?)
+       ORDER BY sort_order, id`,
+    ).all(userId, parentId, parentId);
+  },
+
+  /** 目标父分类下当前最大的手动顺序 */
+  maxSortOrder(userId: string, parentId: string | null): number {
+    return (
+      stmt<[string, string | null, string | null], { value: number }>(
+        `SELECT COALESCE(MAX(sort_order), 0) AS value
+         FROM notebook
+         WHERE user_id = ? AND deleted_at IS NULL
+           AND ((? IS NULL AND parent_id IS NULL) OR parent_id = ?)`,
+      ).get(userId, parentId, parentId)?.value ?? 0
+    );
+  },
+
+  /** 拖拽定位写回：只改父级与顺序，不刷新 updated_at */
+  setPosition(
+    id: string,
+    userId: string,
+    patch: { parentId: string | null; sortOrder: number },
+  ): NotebookRow {
+    const row = stmt<[string | null, number, string, string], NotebookRow>(
+      `UPDATE notebook SET parent_id = ?, sort_order = ?
+       WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+       RETURNING *`,
+    ).get(patch.parentId, patch.sortOrder, id, userId);
+    if (!row) throw new Error('更新分类位置失败');
+    return row;
+  },
+
+  setSortOrder(id: string, userId: string, sortOrder: number): void {
+    stmt<[number, string, string]>(
+      'UPDATE notebook SET sort_order = ? WHERE id = ? AND user_id = ?',
+    ).run(sortOrder, id, userId);
+  },
+
   /** 包含回收站中的分类 */
   countAll(userId: string): number {
     return (

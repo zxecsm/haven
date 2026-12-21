@@ -125,10 +125,7 @@ describe('笔记不变量与权限回归', () => {
       .expect(201);
     const parentId = parent.body.id as string;
     await sleep(5);
-    await admin
-      .patch(`/api/notes/${parentId}`)
-      .send({ content: '第二版内容' })
-      .expect(200);
+    await admin.patch(`/api/notes/${parentId}`).send({ content: '第二版内容' }).expect(200);
 
     const child = await admin
       .post('/api/notes')
@@ -190,9 +187,7 @@ describe('笔记不变量与权限回归', () => {
         .send({ limits: { notes: { direct: 1, depth: 1 } } })
         .expect(200);
 
-      const noteDenied = await admin
-        .post('/api/notes/trash/restore')
-        .send({ id: trashedNoteId });
+      const noteDenied = await admin.post('/api/notes/trash/restore').send({ id: trashedNoteId });
       expect(noteDenied.status).toBe(400);
       expect(noteDenied.body.detail).toContain('上限');
 
@@ -256,9 +251,13 @@ describe('笔记不变量与权限回归', () => {
     ).toBe(404);
     expect((await alice.get(`/api/notes/${noteId}/revisions`)).status).toBe(404);
     expect((await alice.get(`/api/notes/revisions/${revisionId}`)).status).toBe(404);
-    expect((await alice.patch(`/api/notebooks/${folder.body.id}`).send({ name: '越权' })).status).toBe(
-      404,
-    );
+    expect(
+      (await alice.patch(`/api/notebooks/${folder.body.id}`).send({ name: '越权' })).status,
+    ).toBe(404);
+    expect(
+      (await alice.patch(`/api/notebooks/${folder.body.id}/position`).send({ parentId: null }))
+        .status,
+    ).toBe(404);
     expect((await alice.delete(`/api/notebooks/${folder.body.id}`)).status).toBe(404);
 
     await alice.delete(`/api/notes/${noteId}/draft`).expect(204);
@@ -302,7 +301,9 @@ describe('笔记不变量与权限回归', () => {
     expect(trash.body.total).toBe(0);
 
     const tree = await admin.get('/api/notes/tree').expect(200);
-    expect(tree.body.folders.some((item: { id: string }) => item.id === folder.body.id)).toBe(false);
+    expect(tree.body.folders.some((item: { id: string }) => item.id === folder.body.id)).toBe(
+      false,
+    );
     expect(tree.body.notes.some((item: { id: string }) => item.id === folderNote.body.id)).toBe(
       false,
     );

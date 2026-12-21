@@ -216,9 +216,7 @@ export const notesApi = {
     });
   },
 
-  draft(
-    noteId: string,
-  ): Promise<{
+  draft(noteId: string): Promise<{
     title: string;
     content: string;
     tags: string[];
@@ -278,6 +276,25 @@ export const notesApi = {
     input: { name?: string; parentId?: string | null },
   ): Promise<Notebook> {
     return httpPatch<Notebook>(`/notebooks/${id}`, input);
+  },
+
+  /** 拖拽定位分类：放进目标父级，并按锚点调整同级顺序 */
+  positionNotebook(
+    id: string,
+    input: {
+      parentId?: string | null;
+      beforeId?: string | null;
+      afterId?: string | null;
+    },
+  ): Promise<{ folder: Notebook; siblings: Array<{ id: string; sortOrder: number }> }> {
+    return httpPatch<{ folder: Notebook; siblings: Array<{ id: string; sortOrder: number }> }>(
+      `/notebooks/${id}/position`,
+      {
+        parentId: input.parentId ?? null,
+        beforeId: input.beforeId ?? null,
+        afterId: input.afterId ?? null,
+      },
+    );
   },
 
   removeNotebook(id: string): Promise<void> {

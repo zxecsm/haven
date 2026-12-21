@@ -223,13 +223,13 @@ function readBookmarkCursor(raw: string, scope: string, manual: boolean): Bookma
   }
   return {
     sortOrder: manual ? (sortOrder as number) : null,
-    updatedAt: values[1] as number,
+    timestamp: values[1] as number,
     id: values[2] as string,
   };
 }
 
 function bookmarkCursorValues(row: BookmarkRow, manual: boolean): Array<string | number | null> {
-  return [manual ? row.sort_order : null, row.updated_at, row.id];
+  return [manual ? row.sort_order : null, manual ? row.updated_at : row.created_at, row.id];
 }
 
 function trashCursorScope(q: string | undefined): string {

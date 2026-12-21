@@ -10,6 +10,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
+import { getActiveNoteDrag, setActiveNoteDrag } from './drag';
 import type { TreeNode } from './tree';
 
 defineOptions({ name: 'NoteTreeItem' });
@@ -88,19 +89,38 @@ watch(
 function onDragStart(event: DragEvent): void {
   if (props.renaming) return;
   event.stopPropagation();
-  event.dataTransfer?.setData(
-    'application/x-haven-note',
-    JSON.stringify({
-      sourceKind: props.node.kind,
-      sourceId: props.node.id,
-    }),
-  );
+  const payload = {
+    sourceKind: props.node.kind,
+    sourceId: props.node.id,
+  };
+  setActiveNoteDrag(payload);
+  event.dataTransfer?.setData('application/x-haven-note', JSON.stringify(payload));
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
 }
 
+function onDragEnd(): void {
+  setActiveNoteDrag(null);
+  dropPosition.value = null;
+}
+
 function onDragOver(event: DragEvent): void {
+  const active = getActiveNoteDrag();
+  if (active?.sourceId === props.node.id) {
+    dropPosition.value = null;
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+    return;
+  }
+
+  // 文件夹不能挂到笔记下面，拖到笔记行上时不给可放置提示
+  if (props.node.kind === 'note' && active?.sourceKind === 'folder') {
+    dropPosition.value = null;
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+    return;
+  }
+
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-  if (props.node.kind === 'folder') {
+  // 笔记拖到文件夹上固定放进内部；文件夹之间按行内位置支持前置/放入/后置排序
+  if (props.node.kind === 'folder' && active?.sourceKind !== 'folder') {
     dropPosition.value = 'inside';
     return;
   }
@@ -117,6 +137,7 @@ function onDrop(event: DragEvent): void {
   if (!raw) return;
   try {
     const source = JSON.parse(raw) as { sourceKind: 'folder' | 'note'; sourceId: string };
+    if (source.sourceKind === 'folder' && props.node.kind === 'note') return;
     emit('move-node', {
       sourceKind: source.sourceKind,
       sourceId: source.sourceId,
@@ -209,6 +230,7 @@ function onFolderMore(key: string | number): void {
       @click="onClick($event)"
       @dblclick="onDblClick"
       @dragstart="onDragStart"
+      @dragend="onDragEnd"
       @dragover.prevent="onDragOver"
       @dragleave="dropPosition = null"
       @drop.prevent.stop="onDrop"

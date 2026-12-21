@@ -271,7 +271,7 @@ function bookmarkPagePayload(row: ShareRow, page: number, pageSize: number, rawC
       bookmarkRepo.listAfterByGroups(
         row.user_id,
         [...ids],
-        { sortOrder: values[0], updatedAt: values[1], id: values[2] },
+        { sortOrder: values[0], timestamp: values[1], id: values[2] },
         pageSize + 1,
       ),
       pageSize,

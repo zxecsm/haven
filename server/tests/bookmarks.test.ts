@@ -501,6 +501,61 @@ describe('书签与分组', () => {
     await agent.delete(`/api/bookmark-groups/${group.body.id}`).expect(204);
   });
 
+  it('全部书签按新增时间倒序，编辑与移动不改变顺序', async () => {
+    const prefix = `全部排序-${Date.now()}`;
+    const created: Array<{ id: string; title: string }> = [];
+    for (const label of ['A', 'B', 'C']) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const res = await agent.post('/api/bookmarks').send({
+        url: `https://all-order.example/${prefix}/${label}`,
+        title: `${prefix}-${label}`,
+      });
+      expect(res.status).toBe(201);
+      created.push({ id: res.body.id, title: res.body.title });
+    }
+
+    const edited = await agent
+      .patch(`/api/bookmarks/${created[0]!.id}`)
+      .send({ title: `${prefix}-A-edit` });
+    expect(edited.status).toBe(200);
+
+    const group = await agent.post('/api/bookmark-groups').send({ name: `${prefix}-分组` });
+    await agent
+      .patch(`/api/bookmarks/${created[0]!.id}`)
+      .send({ groupId: group.body.id })
+      .expect(200);
+
+    const first = await agent
+      .get('/api/bookmarks/list')
+      .query({ scope: 'all', q: prefix, page: 1, pageSize: 2 })
+      .expect(200);
+    expect(first.body.items.map((item: { title: string }) => item.title)).toEqual([
+      `${prefix}-C`,
+      `${prefix}-B`,
+    ]);
+    expect(first.body.nextCursor).toBeTruthy();
+
+    const second = await agent
+      .get('/api/bookmarks/list')
+      .query({
+        scope: 'all',
+        q: prefix,
+        page: 1,
+        pageSize: 2,
+        cursor: first.body.nextCursor,
+      })
+      .expect(200);
+    expect(second.body.items.map((item: { title: string }) => item.title)).toEqual([
+      `${prefix}-A-edit`,
+    ]);
+    expect(second.body.nextCursor).toBeNull();
+
+    const ids = created.map((item) => item.id);
+    await agent.post('/api/bookmarks/trash').send({ ids });
+    await agent.post('/api/bookmarks/trash/purge').send({ ids });
+    await agent.delete(`/api/bookmark-groups/${group.body.id}`).expect(204);
+  });
+
   it('拖拽定位可以插到指定锚点前后', async () => {
     const group = await agent.post('/api/bookmark-groups').send({ name: '排序测试' });
     const created: Array<{ id: string }> = [];

@@ -54,6 +54,7 @@ import NoteSnippet from './HighlightText.vue';
 import NoteEditor from './NoteEditor.vue';
 import NoteTreeItem from './NoteTreeItem.vue';
 import TreeAutoLoad from './TreeAutoLoad.vue';
+import { setActiveNoteDrag } from './drag';
 import {
   buildNoteTree,
   findNoteNode,
@@ -1141,6 +1142,7 @@ interface NotesRealtimeEvent {
   parentNoteId?: string | null;
   sortOrder?: number;
   folder?: NoteTreeFolder;
+  siblings?: Array<{ id: string; sortOrder: number }>;
   previousParentId?: string | null;
   count?: number;
 }
@@ -1313,17 +1315,37 @@ function moveTreeNoteLocally(
   return relocateTreeNote({ ...existing, notebookId, parentNoteId });
 }
 
-/** 分类拖拽移动 */
-function moveTreeFolderLocally(folderId: string, parentId: string | null): boolean {
-  if (parentId && !treeData.value.folders.some((item) => item.id === parentId)) {
-    return false;
+/** 应用服务端返回的同级分类顺序 */
+function applyFolderOrders(orders: Array<{ id: string; sortOrder: number }>): void {
+  for (const order of orders) {
+    const folder = treeData.value.folders.find((item) => item.id === order.id);
+    if (folder) folder.sortOrder = order.sortOrder;
   }
+}
 
+/** 分类拖拽移动 */
+function moveTreeFolderLocally(
+  folderId: string,
+  parentId: string | null,
+  sortOrder?: number,
+): boolean {
   const folder = treeData.value.folders.find((item) => item.id === folderId);
   if (!folder) return false;
 
+  if (parentId) {
+    if (parentId === folderId) return false;
+    let cursor: string | null = parentId;
+    while (cursor) {
+      if (cursor === folderId) return false;
+      const parent = treeData.value.folders.find((item) => item.id === cursor);
+      if (!parent) return false;
+      cursor = parent.parentId;
+    }
+  }
+
   const oldParentId = folder.parentId;
   folder.parentId = parentId;
+  if (sortOrder !== undefined) folder.sortOrder = sortOrder;
   if (oldParentId !== parentId) recountFolderChildren(oldParentId);
   recountFolderChildren(parentId);
   return true;
@@ -1459,14 +1481,23 @@ function onFolderCreated(folder: NoteTreeFolder): void {
   };
 }
 
-function onFolderUpdated(folder: NoteTreeFolder, previousParentId: string | null): void {
+function onFolderUpdated(
+  folder: NoteTreeFolder,
+  previousParentId: string | null,
+  siblings?: Array<{ id: string; sortOrder: number }>,
+): void {
+  if (siblings) applyFolderOrders(siblings);
+
   const existing = treeData.value.folders.find((item) => item.id === folder.id);
   if (!existing) return;
 
   existing.name = folder.name;
   existing.sortOrder = folder.sortOrder;
 
-  if (previousParentId !== folder.parentId && !moveTreeFolderLocally(folder.id, folder.parentId)) {
+  if (
+    previousParentId !== folder.parentId &&
+    !moveTreeFolderLocally(folder.id, folder.parentId, folder.sortOrder)
+  ) {
     scheduleNotesRefresh();
   }
 }
@@ -1721,7 +1752,9 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
       if (event.folder) onFolderCreated(event.folder);
       break;
     case 'folder-updated':
-      if (event.folder) onFolderUpdated(event.folder, event.previousParentId ?? null);
+      if (event.folder) {
+        onFolderUpdated(event.folder, event.previousParentId ?? null, event.siblings);
+      }
       break;
     case 'folder-deleted':
       if (event.ids) onFoldersRemoved(event.ids);
@@ -2674,10 +2707,24 @@ async function moveNode(payload: MovePayload): Promise<void> {
   try {
     let moved = true;
     if (sourceKind === 'folder') {
-      await notesApi.updateNotebook(sourceId, {
-        parentId: targetKind === 'folder' ? targetId : null,
-      });
-      moved = moveTreeFolderLocally(sourceId, targetKind === 'folder' ? targetId : null);
+      let parentId: string | null = null;
+      let beforeId: string | null = null;
+      let afterId: string | null = null;
+
+      if (targetKind === 'folder' && targetId) {
+        if (position === 'inside') {
+          parentId = targetId;
+        } else {
+          const targetFolder = treeData.value.folders.find((item) => item.id === targetId);
+          parentId = targetFolder?.parentId ?? null;
+          if (position === 'before') beforeId = targetId;
+          else afterId = targetId;
+        }
+      }
+
+      const result = await notesApi.positionNotebook(sourceId, { parentId, beforeId, afterId });
+      applyFolderOrders(result.siblings);
+      moved = moveTreeFolderLocally(sourceId, result.folder.parentId, result.folder.sortOrder);
     } else {
       const target =
         targetKind === 'note' && targetId
@@ -2715,11 +2762,11 @@ async function moveNode(payload: MovePayload): Promise<void> {
       if (node) node.sortOrder = summary.sortOrder;
     }
 
-    if (targetId) expanded.value[targetId] = true;
-
-    // 拖进还没加载过子节点的目标时补拉一次，避免展开后是空目录
-    const isNewParent = targetKind === 'folder' || (targetKind === 'note' && position === 'inside');
+    // 只有放进节点内部才需要展开；同级前后排序不展开目标
+    const isNewParent = Boolean(targetId) && position === 'inside';
     if (targetId && isNewParent) {
+      expanded.value[targetId] = true;
+      // 拖进还没加载过子节点的目标时补拉一次，避免展开后是空目录
       const parentNode = findTreeNode(treeNodes.value, targetId);
       if (parentNode) await ensureChildren(parentNode);
     }
@@ -2743,6 +2790,7 @@ async function moveNode(payload: MovePayload): Promise<void> {
 }
 
 function onRootDrop(event: DragEvent): void {
+  setActiveNoteDrag(null);
   stopDragScroll();
   const raw = event.dataTransfer?.getData('application/x-haven-note');
   if (!raw) return;
@@ -2927,9 +2975,15 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   }
 });
 
-// 行被虚拟列表卸载时 dragend 可能不会冒泡回列表，兜底停止自动滚动
-useEventListener(window, 'dragend', stopDragScroll);
-useEventListener(window, 'drop', stopDragScroll);
+// 行被虚拟列表卸载时 dragend 可能不会冒泡回列表，兜底停止自动滚动并清理拖拽状态
+useEventListener(window, 'dragend', () => {
+  setActiveNoteDrag(null);
+  stopDragScroll();
+});
+useEventListener(window, 'drop', () => {
+  setActiveNoteDrag(null);
+  stopDragScroll();
+});
 </script>
 
 <template>

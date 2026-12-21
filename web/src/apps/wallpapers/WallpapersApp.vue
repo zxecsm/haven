@@ -436,6 +436,12 @@ const emptyText = computed(() => {
 
 const initialLoading = computed(() => loading.value && items.value.length === 0);
 const refreshing = computed(() => loading.value && items.value.length > 0);
+/** 底部状态栏的总条数：历史范围用本地记录数，其它范围用服务端总数 */
+const countText = computed(() => {
+  if (scope.value === 'history') return `共 ${historyEntries.value.length} 条`;
+  if (initialLoading.value) return '加载中…';
+  return `共 ${total.value} 张`;
+});
 const selectedCount = computed(() => selectedIds.value.size);
 const selectedItems = computed(() => items.value.filter((item) => selectedIds.value.has(item.id)));
 const allSelected = computed(
@@ -1621,6 +1627,7 @@ function onCoverLoad(id: string): void {
         <TrashIcon />
         <span>回收站</span>
       </button>
+      <span class="foot-count">{{ countText }}</span>
     </footer>
 
     <ImageViewer
@@ -2067,9 +2074,16 @@ function onCoverLoad(id: string): void {
 .status-foot {
   display: flex;
   flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
   padding: 0.375rem 0.75rem;
   background: var(--h-surface);
   border-top: 1px solid var(--h-border);
+}
+
+.foot-count {
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
 }
 
 .foot-btn {

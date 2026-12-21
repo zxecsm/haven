@@ -45,9 +45,10 @@ export interface BookmarkListFilters {
 }
 
 export interface BookmarkListCursor {
-  /** 手动排序时为 sort_order，最近更新排序时为 null */
+  /** 手动排序时为 sort_order，按新增倒序时为 null */
   sortOrder: number | null;
-  updatedAt: number;
+  /** 手动排序时为 updated_at，按新增倒序时为 created_at */
+  timestamp: number;
   id: string;
 }
 
@@ -218,11 +219,11 @@ export const bookmarkRepo = {
         ...values,
       )?.count ?? 0;
 
-    // 分组 / 未分类视图按手动顺序，全部 / 搜索按最近更新
+    // 分组 / 未分类视图按手动顺序，全部 / 搜索按新增时间倒序
     const order =
       filters.groupId || filters.ungrouped
         ? 'sort_order, updated_at DESC, id DESC'
-        : 'updated_at DESC, id DESC';
+        : 'created_at DESC, id DESC';
 
     const rows = stmt<unknown[], BookmarkRow>(
       `SELECT * FROM bookmark
@@ -270,8 +271,8 @@ export const bookmarkRepo = {
         ...values,
         cursor.sortOrder,
         cursor.sortOrder,
-        cursor.updatedAt,
-        cursor.updatedAt,
+        cursor.timestamp,
+        cursor.timestamp,
         cursor.id,
         limit,
       );
@@ -280,10 +281,10 @@ export const bookmarkRepo = {
     return stmt<unknown[], BookmarkRow>(
       `SELECT * FROM bookmark
        WHERE ${sql}
-         AND (updated_at < ? OR (updated_at = ? AND id < ?))
-       ORDER BY updated_at DESC, id DESC
+         AND (created_at < ? OR (created_at = ? AND id < ?))
+       ORDER BY created_at DESC, id DESC
        LIMIT ?`,
-    ).all(...values, cursor.updatedAt, cursor.updatedAt, cursor.id, limit);
+    ).all(...values, cursor.timestamp, cursor.timestamp, cursor.id, limit);
   },
 
   /** 分页读取多个分组（分享子树）内的活跃书签 */
@@ -337,8 +338,8 @@ export const bookmarkRepo = {
       ...groupIds,
       cursor.sortOrder,
       cursor.sortOrder,
-      cursor.updatedAt,
-      cursor.updatedAt,
+      cursor.timestamp,
+      cursor.timestamp,
       cursor.id,
       limit,
     );
@@ -512,7 +513,7 @@ export const bookmarkRepo = {
     stmt<[number, string]>('UPDATE bookmark SET sort_order = ? WHERE id = ?').run(sortOrder, id);
   },
 
-  /** 补图标不刷新 updated_at，避免“全部”按最近更新排序时整批跳到前面 */
+  /** 补图标不刷新 updated_at，避免按最近更新展示时整批跳到前面 */
   setIcon(id: string, icon: string): void {
     stmt<[string, string]>('UPDATE bookmark SET icon = ? WHERE id = ?').run(icon, id);
   },

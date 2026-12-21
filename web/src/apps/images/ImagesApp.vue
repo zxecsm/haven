@@ -139,6 +139,8 @@ const itemMenuOptions: DropdownOption[] = [
   dangerOption('删除', 'delete'),
 ];
 const initialLoading = computed(() => loading.value && items.value.length === 0);
+/** 底部状态栏的总条数 */
+const countText = computed(() => (initialLoading.value ? '加载中…' : `共 ${total.value} 张`));
 const refreshing = computed(() => loading.value && items.value.length > 0);
 const selectedCount = computed(() => selectedIds.value.size);
 const selectedItems = computed(() => items.value.filter((item) => selectedIds.value.has(item.id)));
@@ -661,8 +663,6 @@ function sizeText(item: HostedImage): string {
   <div ref="root" class="images-app" :class="{ compact }">
     <TopProgress :active="refreshing || loadingMore" />
     <header class="topbar">
-      <span class="count">{{ total }} 张</span>
-
       <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
 
       <NButton
@@ -793,6 +793,7 @@ function sizeText(item: HostedImage): string {
         <TrashIcon />
         <span>回收站</span>
       </button>
+      <span class="foot-count">{{ countText }}</span>
     </footer>
 
     <ImageViewer
@@ -909,15 +910,10 @@ function sizeText(item: HostedImage): string {
   flex-shrink: 0;
   gap: 0.75rem;
   align-items: center;
+  justify-content: flex-end;
   height: 3rem;
   padding: 0 0.75rem;
   border-bottom: 1px solid var(--h-border);
-}
-
-.count {
-  margin-right: auto;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
 }
 
 .batch-host {
@@ -971,9 +967,16 @@ function sizeText(item: HostedImage): string {
 .status-foot {
   display: flex;
   flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
   padding: 0.375rem 0.75rem;
   background: var(--h-surface);
   border-top: 1px solid var(--h-border);
+}
+
+.foot-count {
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
 }
 
 .foot-btn {
