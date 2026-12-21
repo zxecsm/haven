@@ -414,8 +414,14 @@ async function activate(id: string): Promise<void> {
 }
 
 function recordHistory(path: string): void {
-  historyToken.value += 1;
-  void filesApi.recordHistory(path).catch(() => undefined);
+  // 写库成功后再通知侧栏刷新：否则「最近」页签的 GET 会和这里的 POST 抢跑，
+  // 读到写入前的列表，表现为访问记录总是慢一步。
+  void filesApi
+    .recordHistory(path)
+    .then(() => {
+      historyToken.value += 1;
+    })
+    .catch(() => undefined);
 }
 
 async function openDir(path: string, options: { newTab?: boolean } = {}): Promise<void> {
