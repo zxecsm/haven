@@ -106,7 +106,10 @@ const exporting = ref(false);
 
 const selectedIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
+/** 书签多选（内容栏顶部按钮控制） */
 const selecting = ref(false);
+/** 分组多选（侧栏顶部按钮控制），与书签多选分开 */
+const groupSelecting = ref(false);
 const groupSelection = ref<Set<string>>(new Set());
 const groupAnchor = ref<string | null>(null);
 const batchGroupParent = ref('__root__');
@@ -1234,21 +1237,31 @@ function clearSelection(): void {
 
 function toggleSelectMode(): void {
   selecting.value = !selecting.value;
-  if (!selecting.value) {
-    clearSelection();
-    clearGroupSelection();
-  }
+  if (selecting.value) exitGroupSelectMode();
+  else clearSelection();
 }
 
 function exitSelectMode(): void {
   if (!selecting.value) return;
   clearSelection();
-  clearGroupSelection();
   selecting.value = false;
+}
+
+function toggleGroupSelectMode(): void {
+  groupSelecting.value = !groupSelecting.value;
+  if (groupSelecting.value) exitSelectMode();
+  else clearGroupSelection();
+}
+
+function exitGroupSelectMode(): void {
+  if (!groupSelecting.value) return;
+  clearGroupSelection();
+  groupSelecting.value = false;
 }
 
 onKeyStroke('Escape', () => {
   if (selecting.value) exitSelectMode();
+  if (groupSelecting.value) exitGroupSelectMode();
 });
 
 function toggleSelectAll(): void {
@@ -1784,7 +1797,7 @@ async function exportBookmarksFile(): Promise<void> {
         <IconFolderTree />
         <span>分组</span>
         <div class="side-head-actions">
-          <MultiSelectButton :active="selecting" size="tiny" @toggle="toggleSelectMode" />
+          <MultiSelectButton :active="groupSelecting" size="tiny" @toggle="toggleGroupSelectMode" />
           <NButton
             quaternary
             size="tiny"
@@ -1805,7 +1818,7 @@ async function exportBookmarksFile(): Promise<void> {
         :all-selected="allGroupsSelected"
         class="group-selection"
         @toggle-all="toggleAllGroups"
-        @clear="exitSelectMode"
+        @clear="exitGroupSelectMode"
       >
         <FolderSelect
           v-model="batchGroupParent"
@@ -1847,7 +1860,7 @@ async function exportBookmarksFile(): Promise<void> {
         :ungrouped="counts.ungrouped"
         :drag-type="dragging?.type ?? null"
         :dragging-id="dragging?.id ?? null"
-        :select-mode="selecting"
+        :select-mode="groupSelecting"
         @select="onGroupSelect"
         @pick="pickGroup"
         @toggle="toggleGroup"
@@ -1864,12 +1877,18 @@ async function exportBookmarksFile(): Promise<void> {
           type="button"
           class="foot-btn"
           :class="{ active: isTrash }"
-          title="回收站"
+          :title="counts.trash > 0 ? `回收站（${counts.trash} 个书签）` : '回收站'"
           @click="onGroupSelect('trash')"
         >
           <TrashIcon />
           <span>回收站</span>
-          <span v-if="counts.trash > 0" class="foot-count">{{ counts.trash }}</span>
+          <span
+            v-if="counts.trash > 0"
+            class="foot-count"
+            :title="`回收站共 ${counts.trash} 个书签`"
+          >
+            {{ counts.trash > 99 ? '99+' : counts.trash }}
+          </span>
         </button>
       </footer>
     </aside>
@@ -1896,16 +1915,7 @@ async function exportBookmarksFile(): Promise<void> {
           />
         </div>
 
-        <NButton
-          quaternary
-          size="small"
-          class="tool only-wide h-icon-btn"
-          title="新建分组"
-          aria-label="新建分组"
-          @click="openGroupDialog(null)"
-        >
-          <template #icon><IconFolderTree /></template>
-        </NButton>
+        <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
         <NButton
           quaternary
           size="small"
@@ -2801,9 +2811,5 @@ async function exportBookmarksFile(): Promise<void> {
   inset: 0;
   z-index: 15;
   background: rgba(0, 0, 0, 0.45);
-}
-
-.bookmarks-app.compact .only-wide {
-  display: none;
 }
 </style>
