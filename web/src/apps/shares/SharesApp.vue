@@ -16,6 +16,7 @@ import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconRefresh from '~icons/lucide/refresh-cw';
 
 import { sharesApi } from '@/api/shares';
+import { useClock } from '@/composables/useClock';
 import CatEmpty from '@/components/CatEmpty.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
@@ -106,6 +107,12 @@ const quotaText = computed(() => {
   return `本月 ${monthly.value.used} / ${monthly.value.limit} 条`;
 });
 
+/** 底部状态栏的总条数：跟随当前筛选条件 */
+const countText = computed(() => (initialLoading.value ? '加载中…' : `共 ${total.value} 条分享`));
+
+/** 定时刷新当前时间，让打开窗口期间到期的分享自动切换为过期样式 */
+const now = useClock(30_000);
+
 function kindLabel(kind: ShareKind): string {
   switch (kind) {
     case 'note':
@@ -150,9 +157,13 @@ function formatDate(ms: number | null): string {
   });
 }
 
+function isExpired(item: ShareItem): boolean {
+  return item.expiresAt !== null && item.expiresAt <= now.value.getTime();
+}
+
 function expiry(item: ShareItem): string {
   if (!item.expiresAt) return '永久有效';
-  return item.expiresAt <= Date.now() ? '已过期' : `至 ${formatDate(item.expiresAt)}`;
+  return isExpired(item) ? '已过期' : `至 ${formatDate(item.expiresAt)}`;
 }
 
 function requestPage(cursor: string | null) {
@@ -504,7 +515,7 @@ onMounted(() => void load());
       <template #default="{ item }">
         <article
           class="row"
-          :class="{ selected: selectedIds.has(item.id) }"
+          :class="{ selected: selectedIds.has(item.id), expired: isExpired(item) }"
           @click="onRowClick(item, $event)"
         >
           <SelectionCheck
@@ -522,7 +533,7 @@ onMounted(() => void load());
               <span v-if="item.hasPassword" class="badge"><IconLock /> 密码</span>
             </div>
             <div class="meta">
-              <span>{{ expiry(item) }}</span>
+              <span :class="{ expired: isExpired(item) }">{{ expiry(item) }}</span>
               <span>创建于 {{ formatDate(item.createdAt) }}</span>
               <span>{{ item.views }} 次访问</span>
               <span v-if="item.kind === 'file' || item.kind === 'dir'">
@@ -575,6 +586,10 @@ onMounted(() => void load());
       </template>
     </VirtualList>
 
+    <footer class="status-foot">
+      <span class="foot-count">{{ countText }}</span>
+    </footer>
+
     <ShareEditDialog v-model:show="editOpen" :share="editTarget" @saved="onSaved" />
   </div>
 </template>
@@ -592,10 +607,27 @@ onMounted(() => void load());
   overflow: hidden;
 }
 
-.shares-app > :not(.h-share-list):not(.top-progress) {
+.shares-app > :not(.h-share-list):not(.top-progress):not(.status-foot) {
   width: auto;
   margin-right: 1.125rem;
   margin-left: 1.125rem;
+}
+
+.status-foot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0.375rem 1.125rem;
+  /* 抵消父级 flex gap，让状态栏紧贴列表区域底部 */
+  margin-top: -0.75rem;
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
+}
+
+.foot-count {
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
 }
 
 .h-share-list {
@@ -694,6 +726,20 @@ onMounted(() => void load());
   border-radius: 0.625rem;
 }
 
+.row.expired {
+  background: color-mix(in oklab, var(--h-danger) 5%, var(--h-surface-2));
+  border-color: var(--h-danger-border);
+}
+
+.row.expired .kind-icon {
+  color: var(--h-danger);
+  background: var(--h-danger-soft);
+}
+
+.row.expired .name {
+  color: var(--h-text-dim);
+}
+
 .row.selected {
   border-color: var(--h-primary);
   box-shadow: 0 0 0 1px var(--h-primary-border);
@@ -771,6 +817,11 @@ onMounted(() => void load());
   gap: 0.625rem;
   font-size: 0.625rem;
   color: var(--h-text-dim);
+}
+
+.meta .expired {
+  font-weight: 600;
+  color: var(--h-danger);
 }
 
 .actions {
