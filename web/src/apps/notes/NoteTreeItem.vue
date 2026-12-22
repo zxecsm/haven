@@ -20,8 +20,6 @@ const props = defineProps<{
   depth: number;
   selectedId: string | null;
   selectedFolderId: string | null;
-  /** 是否选中了根目录「未分类」 */
-  rootSelected?: boolean;
   expanded: Record<string, boolean>;
   batchMode?: boolean;
   selectedIds?: string[];
@@ -33,7 +31,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   'select-note': [id: string];
   'select-folder': [id: string];
-  'select-root': [];
   toggle: [id: string, open: boolean];
   'create-note': [context: { notebookId: string | null; parentNoteId: string | null }];
   'create-folder': [parentId: string | null];
@@ -64,7 +61,8 @@ const hasChildren = computed(() => props.node.hasChildren || props.node.children
 const isOpen = computed(() => props.expanded[props.node.id] ?? isGroup.value);
 
 const isActive = computed(() => {
-  if (isGroup.value) return Boolean(props.rootSelected);
+  // 根目录「未分类」只是合成的分组行，不参与选中
+  if (isGroup.value) return false;
   if (isFolder.value) {
     return props.selectedFolderId === props.node.id && props.selectedId === null;
   }
@@ -174,7 +172,6 @@ function onClick(event: MouseEvent): void {
   if (props.renaming) return;
 
   if (isGroup.value) {
-    emit('select-root');
     toggle();
     return;
   }
@@ -271,7 +268,7 @@ function onFolderMore(key: string | number): void {
       @drop.prevent.stop="onDrop"
     >
       <SelectionCheck
-        v-if="!isFolder && batchMode"
+        v-if="node.kind === 'note' && batchMode"
         class="batch-check"
         :checked="Boolean(selectedIds?.includes(node.id))"
         :label="`选择 ${title}`"

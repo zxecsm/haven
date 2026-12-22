@@ -114,8 +114,6 @@ const visibleRows = computed(() =>
 
 const selectedId = ref<string | null>(null);
 const selectedFolderId = ref<string | null>(null);
-/** 是否选中了侧栏最上面的「未分类」根目录（新建 / 导入默认落到根目录） */
-const rootSelected = ref(true);
 const current = ref<NoteDetail | null>(null);
 const shareOpen = ref(false);
 const folderShareOpen = ref(false);
@@ -643,7 +641,6 @@ async function openNote(id: string): Promise<void> {
     // 选中的笔记被其他操作清掉选中态时，再点一次也要恢复高亮
     selectedId.value = id;
     selectedFolderId.value = null;
-    rootSelected.value = false;
     lastNoteId.value = id;
     await scrollToTreeNote(id);
     if (compact.value) sidebarOpen.value = false;
@@ -672,7 +669,6 @@ async function openNote(id: string): Promise<void> {
     current.value = note;
     selectedId.value = note.id;
     selectedFolderId.value = null;
-    rootSelected.value = false;
     const initialContent = normalizeText(note.content);
     title.value = note.title;
     content.value = initialContent;
@@ -1465,7 +1461,6 @@ function closeCurrentNote(reason?: string): void {
   current.value = null;
   selectedId.value = null;
   lastNoteId.value = null;
-  if (!selectedFolderId.value) rootSelected.value = true;
   title.value = '';
   content.value = '';
   savedTitle.value = '';
@@ -1594,7 +1589,6 @@ function onFoldersRemoved(ids: string[]): void {
   }
   if (selectedFolderId.value && affected.has(selectedFolderId.value)) {
     selectedFolderId.value = null;
-    if (!selectedId.value) rootSelected.value = true;
   }
   if (renamingId.value && affected.has(renamingId.value)) cancelRename();
   if (current.value?.notebookId && affected.has(current.value.notebookId)) {
@@ -1978,26 +1972,19 @@ async function loadMoreSearch(): Promise<void> {
 /* ============================== 树操作 ============================== */
 
 function selectFolder(id: string): void {
-  // 再次点击已选中的文件夹就取消选中，回到“根目录/未分类”
+  // 再次点击已选中的文件夹就取消选中
   if (selectedFolderId.value === id && selectedId.value === null) {
     selectedFolderId.value = null;
-    rootSelected.value = true;
     return;
   }
   selectedFolderId.value = id;
   selectedId.value = null;
-  rootSelected.value = false;
 }
 
-function selectRoot(): void {
+/** 点击空白处取消树里的选中项 */
+function clearSelection(): void {
   selectedFolderId.value = null;
   selectedId.value = null;
-  rootSelected.value = true;
-}
-
-/** 点击空白处回到根目录「未分类」，保持有选中项 */
-function clearSelection(): void {
-  selectRoot();
 }
 
 async function renameFolder(id: string, name: string): Promise<void> {
@@ -2073,13 +2060,11 @@ function deleteFolder(id: string): void {
         await notesApi.removeNotebook(id);
         if (selectedFolderId.value && subtree.has(selectedFolderId.value)) {
           selectedFolderId.value = null;
-          if (!selectedId.value) rootSelected.value = true;
         }
         if (current.value?.notebookId && subtree.has(current.value.notebookId)) {
           current.value = null;
           selectedId.value = null;
           lastNoteId.value = null;
-          if (!selectedFolderId.value) rootSelected.value = true;
         }
         onFoldersRemoved([...subtree]);
         message.success('分类已移入回收站');
@@ -2130,7 +2115,6 @@ async function submitFolder(): Promise<void> {
     if (parentId) expanded.value[parentId] = true;
     selectedFolderId.value = folder.id;
     selectedId.value = null;
-    rootSelected.value = false;
     await scrollToTreeRow(`n:folder:${folder.id}`);
   } catch (error) {
     message.error((error as Error).message);
@@ -2177,6 +2161,9 @@ const visibleNoteIds = computed(() =>
 );
 
 function toggleBatchSelect(id: string, shiftKey = false): void {
+  // 只有笔记能进入批量选择，合成的「未分类」分组和文件夹都不算
+  if (!treeData.value.notes.some((note) => note.id === id)) return;
+
   if (shiftKey && batchAnchor.value) {
     const order = visibleNoteIds.value;
     const from = order.indexOf(batchAnchor.value);
@@ -2938,7 +2925,7 @@ async function onImportFiles(event: Event): Promise<void> {
     );
     const result = await notesApi.import(
       payload,
-      rootSelected.value ? null : (selectedFolderId.value ?? current.value?.notebookId ?? null),
+      selectedFolderId.value ?? current.value?.notebookId ?? null,
     );
     if (result.imported > 0) message.success(`已导入 ${result.imported} 篇笔记`);
     if (result.failed.length > 0) {
@@ -3232,7 +3219,6 @@ useEventListener(window, 'drop', () => {
                 :depth="row.depth"
                 :selected-id="selectedId"
                 :selected-folder-id="selectedFolderId"
-                :root-selected="rootSelected"
                 :expanded="expanded"
                 :batch-mode="batchMode"
                 :selected-ids="batchSelected"
@@ -3240,7 +3226,6 @@ useEventListener(window, 'drop', () => {
                 :rename-draft="renameDraft"
                 @select-note="openNote"
                 @select-folder="selectFolder"
-                @select-root="selectRoot"
                 @toggle="toggleNode"
                 @create-note="createNote"
                 @create-folder="openFolderDialog"
