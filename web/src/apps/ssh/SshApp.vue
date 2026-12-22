@@ -166,7 +166,8 @@ const treeRef = ref<HTMLElement>();
 const selectedHostIds = ref<Set<string>>(new Set());
 const selectedGroupIds = ref<Set<string>>(new Set());
 const treeAnchor = ref<FlatTreeItem | null>(null);
-const selecting = ref(false);
+const treeSelecting = ref(false);
+const quickSelecting = ref(false);
 const treeMoveTarget = ref('');
 const treeMoving = ref(false);
 const treeDrag = ref<TreeDragPayload | null>(null);
@@ -206,22 +207,29 @@ function clearTreeSelection(): void {
 }
 
 function toggleSelectMode(): void {
-  selecting.value = !selecting.value;
-  if (!selecting.value) clearTreeSelection();
+  treeSelecting.value = !treeSelecting.value;
+  if (treeSelecting.value) quickSelecting.value = false;
+  else clearTreeSelection();
 }
 
-watch(selecting, (value) => {
+function toggleQuickSelectMode(): void {
+  quickSelecting.value = !quickSelecting.value;
+  if (quickSelecting.value) exitSelectMode();
+}
+
+watch(treeSelecting, (value) => {
   if (!value) clearTreeSelection();
 });
 
 function exitSelectMode(): void {
-  if (!selecting.value) return;
+  if (!treeSelecting.value) return;
   clearTreeSelection();
-  selecting.value = false;
+  treeSelecting.value = false;
 }
 
 onKeyStroke('Escape', () => {
-  if (selecting.value) exitSelectMode();
+  if (treeSelecting.value) exitSelectMode();
+  if (quickSelecting.value) quickSelecting.value = false;
 });
 
 function toggleTreeSelection(kind: TreeItemKind, id: string): void {
@@ -272,7 +280,7 @@ function onTreeSelect(kind: TreeItemKind, id: string, event: MouseEvent): void {
 /** 触摸端长按主机树节点：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onTreeLongPress(kind: TreeItemKind, id: string): void {
   const target = kind === 'host' ? selectedHostIds.value : selectedGroupIds.value;
-  if (!selecting.value || selectedTreeCount.value === 0 || !treeAnchor.value) return;
+  if (!treeSelecting.value || selectedTreeCount.value === 0 || !treeAnchor.value) return;
   if (target.has(id)) {
     treeAnchor.value = { kind, id };
     return;
@@ -519,7 +527,7 @@ function toggleGroup(id: string, open: boolean): void {
 }
 
 function onLooseHostClick(event: MouseEvent, host: SshHost): void {
-  if (!selecting.value) {
+  if (!treeSelecting.value) {
     openHost(host);
     return;
   }
@@ -1312,6 +1320,10 @@ watch(compact, (value) => {
   if (value) fullWidth.value = false;
 });
 const fullHeight = ref(false);
+// 隐藏快捷命令时退出其多选，避免批量操作栏残留在窗口底部
+watch(fullHeight, (value) => {
+  if (value) quickSelecting.value = false;
+});
 const savedQuickPercent = Number(localStorage.getItem('haven:ssh-quick-percent') ?? 35);
 const quickPercent = ref(
   Number.isFinite(savedQuickPercent) ? Math.min(70, Math.max(15, savedQuickPercent)) : 35,
@@ -2212,7 +2224,7 @@ watch(
         >
           <template #icon><IconFolderPlus /></template>
         </NButton>
-        <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
+        <MultiSelectButton :active="treeSelecting" @toggle="toggleSelectMode" />
         <NButton
           class="h-icon-btn"
           quaternary
@@ -2266,7 +2278,7 @@ watch(
         ref="treeRef"
         class="tree"
         :class="{ 'root-drop': treeRootDrop }"
-        :data-long-press-select="selecting && selectedTreeCount > 0 ? '' : undefined"
+        :data-long-press-select="treeSelecting && selectedTreeCount > 0 ? '' : undefined"
         @dragstart="onTreeDragStart"
         @dragover.prevent="onTreeDragOver"
         @dragleave="onTreeDragLeave"
@@ -2289,7 +2301,7 @@ watch(
           :selected-host-id="activeTab?.host.id ?? null"
           :expanded="expanded"
           :selected-ids="selectedTreeIds"
-          :select-mode="selecting"
+          :select-mode="treeSelecting"
           :drop-target-id="treeDropId"
           :drop-position="treeDropPosition"
           :query="hostSearch"
@@ -2323,7 +2335,7 @@ watch(
           @click="onLooseHostClick($event, host)"
         >
           <SelectionCheck
-            v-if="selecting"
+            v-if="treeSelecting"
             class="loose-check"
             :checked="selectedTreeIds.has(host.id)"
             :label="`选择主机 ${host.title}`"
@@ -2588,74 +2600,82 @@ watch(
         <div class="quick-footer" :style="{ height: `${quickPercent}%` }">
           <div class="quick-resize" title="拖动调整高度" @pointerdown="startQuickResize" />
           <div class="shortcut-bar">
-            <button class="key-btn" @click="sendKey('Tab')">Tab</button>
-            <button
-              class="key-btn"
-              :class="{ active: ctrlActive }"
-              @click="
-                ctrlActive = !ctrlActive;
-                altActive = false;
-              "
-            >
-              Ctrl
-            </button>
-            <button
-              class="key-btn"
-              :class="{ active: altActive }"
-              @click="
-                altActive = !altActive;
-                ctrlActive = false;
-              "
-            >
-              Alt
-            </button>
-            <button class="key-btn" @click="sendKey('Escape')">Esc</button>
-            <button
-              class="key-btn key-icon"
-              title="上"
-              @pointerdown.prevent="startRepeat('ArrowUp')"
-              @pointerup="stopRepeat"
-              @pointerleave="stopRepeat"
-              @pointercancel="stopRepeat"
-            >
-              <IconArrowUp />
-            </button>
-            <button
-              class="key-btn key-icon"
-              title="下"
-              @pointerdown.prevent="startRepeat('ArrowDown')"
-              @pointerup="stopRepeat"
-              @pointerleave="stopRepeat"
-              @pointercancel="stopRepeat"
-            >
-              <IconArrowDown />
-            </button>
-            <button
-              class="key-btn key-icon"
-              title="左"
-              @pointerdown.prevent="startRepeat('ArrowLeft')"
-              @pointerup="stopRepeat"
-              @pointerleave="stopRepeat"
-              @pointercancel="stopRepeat"
-            >
-              <IconArrowLeft />
-            </button>
-            <button
-              class="key-btn key-icon"
-              title="右"
-              @pointerdown.prevent="startRepeat('ArrowRight')"
-              @pointerup="stopRepeat"
-              @pointerleave="stopRepeat"
-              @pointercancel="stopRepeat"
-            >
-              <IconArrowRight />
-            </button>
+            <div class="shortcut-keys">
+              <button class="key-btn" @click="sendKey('Tab')">Tab</button>
+              <button
+                class="key-btn"
+                :class="{ active: ctrlActive }"
+                @click="
+                  ctrlActive = !ctrlActive;
+                  altActive = false;
+                "
+              >
+                Ctrl
+              </button>
+              <button
+                class="key-btn"
+                :class="{ active: altActive }"
+                @click="
+                  altActive = !altActive;
+                  ctrlActive = false;
+                "
+              >
+                Alt
+              </button>
+              <button class="key-btn" @click="sendKey('Escape')">Esc</button>
+              <button
+                class="key-btn key-icon"
+                title="上"
+                @pointerdown.prevent="startRepeat('ArrowUp')"
+                @pointerup="stopRepeat"
+                @pointerleave="stopRepeat"
+                @pointercancel="stopRepeat"
+              >
+                <IconArrowUp />
+              </button>
+              <button
+                class="key-btn key-icon"
+                title="下"
+                @pointerdown.prevent="startRepeat('ArrowDown')"
+                @pointerup="stopRepeat"
+                @pointerleave="stopRepeat"
+                @pointercancel="stopRepeat"
+              >
+                <IconArrowDown />
+              </button>
+              <button
+                class="key-btn key-icon"
+                title="左"
+                @pointerdown.prevent="startRepeat('ArrowLeft')"
+                @pointerup="stopRepeat"
+                @pointerleave="stopRepeat"
+                @pointercancel="stopRepeat"
+              >
+                <IconArrowLeft />
+              </button>
+              <button
+                class="key-btn key-icon"
+                title="右"
+                @pointerdown.prevent="startRepeat('ArrowRight')"
+                @pointerup="stopRepeat"
+                @pointerleave="stopRepeat"
+                @pointercancel="stopRepeat"
+              >
+                <IconArrowRight />
+              </button>
+            </div>
+            <MultiSelectButton
+              class="shortcut-select"
+              :active="quickSelecting"
+              size="tiny"
+              @toggle="toggleQuickSelectMode"
+            />
           </div>
 
           <QuickCommandsBar
             :key="quickRefreshKey"
             ref="quickCommandsRef"
-            v-model:select-mode="selecting"
+            v-model:select-mode="quickSelecting"
             @run="(value: string, enter: boolean) => sendToTerminal(value, enter)"
           />
         </div>
@@ -3426,8 +3446,20 @@ watch(
   gap: 0.25rem;
   align-items: center;
   padding: 0.25rem 0.5rem;
-  overflow-x: auto;
   background: var(--h-surface);
+}
+
+.shortcut-keys {
+  display: flex;
+  flex: 1;
+  gap: 0.25rem;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.shortcut-select {
+  flex-shrink: 0;
 }
 
 .key-btn {

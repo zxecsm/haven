@@ -15,7 +15,7 @@ import {
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { onKeyStroke } from '@vueuse/core';
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -84,6 +84,13 @@ function exitSelectMode(): void {
   clearGroupSelection();
   clearCommandSelection();
 }
+
+watch(selectMode, (value) => {
+  if (!value) {
+    clearGroupSelection();
+    clearCommandSelection();
+  }
+});
 
 onKeyStroke('Escape', () => {
   if (selectMode.value) exitSelectMode();
@@ -601,9 +608,7 @@ function runCommand(command: SshQuickCommand): void {
   <section class="quick-bar">
     <div
       class="quick-groups"
-      :data-long-press-select="
-        selectMode && selectedGroupIds.size > 0 ? '' : undefined
-      "
+      :data-long-press-select="selectMode && selectedGroupIds.size > 0 ? '' : undefined"
     >
       <div
         v-for="group in groups"
@@ -697,9 +702,7 @@ function runCommand(command: SshQuickCommand): void {
 
     <div
       class="quick-commands"
-      :data-long-press-select="
-        selectMode && selectedCommandIds.size > 0 ? '' : undefined
-      "
+      :data-long-press-select="selectMode && selectedCommandIds.size > 0 ? '' : undefined"
     >
       <div
         v-for="command in activeGroup?.commands ?? []"
