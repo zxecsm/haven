@@ -2808,6 +2808,7 @@ onBeforeUnmount(() => {
     :data-long-press-select="selected.length > 0 ? '' : undefined"
     @dragover.prevent="onRootDragOver"
     @dragleave.self="dragging = false"
+    @dragend="onEntryDragEnd"
     @drop.prevent="onDrop"
   >
     <TopProgress :active="refreshing || refreshBusy || loadingMore || Boolean(openingPath)" />
@@ -3152,7 +3153,6 @@ onBeforeUnmount(() => {
                 @click="onRowClick(entry, $event)"
                 v-long-press="() => onRowLongPress(entry)"
                 @dragstart="onEntryDragStart(entry, $event)"
-                @dragend="onEntryDragEnd"
                 @dragover="onDirDragOver(entry, $event)"
                 @dragleave="onDirDragLeave(entry, $event)"
                 @drop="onDirDrop(entry, $event)"
@@ -3296,7 +3296,6 @@ onBeforeUnmount(() => {
                 @click="onRowClick(entry, $event)"
                 v-long-press="() => onRowLongPress(entry)"
                 @dragstart="onEntryDragStart(entry, $event)"
-                @dragend="onEntryDragEnd"
                 @dragover="onDirDragOver(entry, $event)"
                 @dragleave="onDirDragLeave(entry, $event)"
                 @drop="onDirDrop(entry, $event)"

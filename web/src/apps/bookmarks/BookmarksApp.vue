@@ -2094,6 +2094,7 @@ async function exportBookmarksFile(): Promise<void> {
         ref="contentRef"
         class="content"
         :data-long-press-select="selecting && selectedIds.size > 0 ? '' : undefined"
+        @dragend="endDrag"
       >
         <SelectionBar
           v-if="selectedCount > 0"
@@ -2214,7 +2215,6 @@ async function exportBookmarksFile(): Promise<void> {
                   :draggable="!isTrash"
                   v-long-press="() => onCardLongPress(bookmark)"
                   @dragstart="startBookmarkDrag(bookmark, $event)"
-                  @dragend="endDrag"
                   @dragover="onCardDragOver(bookmark, $event)"
                   @dragleave="onCardDragLeave(bookmark, $event)"
                   @drop.stop.prevent="onCardDrop(bookmark, $event)"

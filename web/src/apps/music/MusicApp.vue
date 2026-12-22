@@ -4278,7 +4278,7 @@ function onFileChange(event: Event): void {
 </script>
 
 <template>
-  <div ref="root" class="music-app" :class="{ compact }">
+  <div ref="root" class="music-app" :class="{ compact }" @dragend="resetDragState">
     <TopProgress :active="listRefreshing" />
     <div v-if="sidebarOpen" class="backdrop" @click="sidebarOpen = false" />
 
@@ -4387,7 +4387,6 @@ function onFileChange(event: Event): void {
               v-long-press="() => onPlaylistLongPress(playlist)"
               @click="onPlaylistRowClick(playlist, $event)"
               @dragstart="onPlaylistDragStart(playlist, $event)"
-              @dragend="resetDragState"
               @dragover="onPlaylistDragOver(playlist, $event)"
               @dragleave="onPlaylistDragLeave(playlist)"
               @drop.stop.prevent="onPlaylistDrop(playlist)"
@@ -4932,7 +4931,6 @@ function onFileChange(event: Event): void {
                   v-long-press="() => onTrackLongPress(track)"
                   @click="onTrackRowClick(track, $event)"
                   @dragstart="onTrackDragStart(track, $event)"
-                  @dragend="resetDragState"
                   @dragover="onTrackDragOver(track, $event)"
                   @dragleave="onTrackDragLeave(track)"
                   @drop.stop.prevent="onTrackDrop(track)"

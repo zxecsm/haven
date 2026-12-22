@@ -28,7 +28,6 @@ const emit = defineEmits<{
   'open-file': [path: string];
   toggle: [path: string];
   'drag-start': [path: string, event: DragEvent];
-  'drag-end': [];
   'drag-over': [path: string, event: DragEvent];
   'drag-leave': [path: string];
   drop: [event: DragEvent];
@@ -43,10 +42,6 @@ function handleDragStart(event: DragEvent): void {
   }
   event.stopPropagation();
   emit('drag-start', props.node.path, event);
-}
-
-function handleDragEnd(): void {
-  emit('drag-end');
 }
 
 function handleDragOver(event: DragEvent): void {
@@ -100,7 +95,6 @@ function handleChevron(event: MouseEvent): void {
       :draggable="dragSource"
       @click="select"
       @dragstart="handleDragStart"
-      @dragend="handleDragEnd"
       @dragover="handleDragOver"
       @dragleave="handleDragLeave"
       @drop="handleDrop"

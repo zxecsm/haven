@@ -713,6 +713,7 @@ onBeforeUnmount(() => {
     :data-long-press-select="
       extraSelecting && selectedExtraIds.size > 0 ? '' : undefined
     "
+    @dragend="onTreeDragEnd"
   >
     <div class="tree-head">
       <button class="head-tab" :class="{ active: tab === 'tree' }" @click="switchTab('tree')">
@@ -761,7 +762,6 @@ onBeforeUnmount(() => {
             @open-file="emit('open-file', $event)"
             @toggle="toggleNode"
             @drag-start="onTreeDragStart"
-            @drag-end="onTreeDragEnd"
             @drag-over="onTreeDragOver"
             @drag-leave="onTreeDragLeave"
             @drop="onTreeDrop(row.node, $event)"

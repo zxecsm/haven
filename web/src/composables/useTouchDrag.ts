@@ -44,6 +44,10 @@ export function installTouchDrag(): void {
   let hovered: HTMLElement | null = null;
   let hoverAccepted = false;
   let scrollElement: HTMLElement | null = null;
+  /** 拖拽开始时滚容器 / 列表祖先的稳定引用，源节点被虚拟列表卸载后用它派发 dragend */
+  let dragEndHost: HTMLElement | null = null;
+  /** 指针是否已显式捕获到稳定的 documentElement 上 */
+  let pointerCaptured = false;
   let scrollFrame = 0;
   let dragging = false;
   let pressFired = false;
@@ -97,10 +101,17 @@ export function installTouchDrag(): void {
     if (ghost) ghost.style.display = 'none';
     const element = document.elementFromPoint(x, y);
     if (ghost) ghost.style.display = '';
-    if (!(element instanceof HTMLElement)) return;
 
-    if (hovered !== element) {
-      if (hovered) hovered.dispatchEvent(createDragEvent('dragleave', x, y));
+    const previous = hovered;
+    if (!(element instanceof HTMLElement)) {
+      if (previous) previous.dispatchEvent(createDragEvent('dragleave', x, y));
+      hovered = null;
+      hoverAccepted = false;
+      return;
+    }
+
+    if (previous !== element) {
+      if (previous) previous.dispatchEvent(createDragEvent('dragleave', x, y));
       hovered = element;
       element.dispatchEvent(createDragEvent('dragenter', x, y));
     }
@@ -168,6 +179,16 @@ export function installTouchDrag(): void {
     clearPressTimer();
     dataTransfer = new DataTransfer();
     scrollElement = findScrollParent(source);
+    dragEndHost = scrollElement;
+    // 触摸指针默认隐式捕获到最初的卡片节点上；虚拟列表滚动卸载该节点后
+    // 浏览器会触发 pointercancel 中断拖拽。这里提前把捕获转到稳定的根节点，
+    // 后续 pointermove / pointerup 不再依赖源节点是否仍在文档中。
+    try {
+      document.documentElement.setPointerCapture(pointerId);
+      pointerCaptured = true;
+    } catch {
+      pointerCaptured = false;
+    }
     const rect = source.getBoundingClientRect();
     offsetX = startX - rect.left;
     offsetY = startY - rect.top;
@@ -195,16 +216,36 @@ export function installTouchDrag(): void {
     if (dragging || pressFired) event.preventDefault();
   }
 
+  function releasePointerCapture(): void {
+    if (!pointerCaptured) return;
+    pointerCaptured = false;
+    try {
+      if (document.documentElement.hasPointerCapture(pointerId)) {
+        document.documentElement.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // 指针已释放或浏览器不支持时忽略
+    }
+  }
+
   function cleanup(sendDragEnd = true): void {
     clearPressTimer();
     if (sendDragEnd && source) {
+      const sourceConnected = source.isConnected;
       source.dispatchEvent(createDragEvent('dragend'));
+      // 源节点已被虚拟列表卸载：直接派发只能命中它自己，不会冒泡到列表容器 /
+      // window 上的兜底监听，因此再向稳定的滚动容器派发一次。
+      if (!sourceConnected) {
+        const host = dragEndHost?.isConnected ? dragEndHost : document.body;
+        host.dispatchEvent(createDragEvent('dragend'));
+      }
     }
+    releasePointerCapture();
     if (scrollFrame) {
       cancelAnimationFrame(scrollFrame);
       scrollFrame = 0;
     }
-    document.removeEventListener('touchmove', preventScroll);
+    window.removeEventListener('touchmove', preventScroll);
     document.removeEventListener('contextmenu', preventContextMenu, true);
     if (ghost) {
       ghost.remove();
@@ -222,6 +263,7 @@ export function installTouchDrag(): void {
     pressFired = false;
     source = null;
     scrollElement = null;
+    dragEndHost = null;
     pointerId = -1;
   }
 
@@ -260,7 +302,7 @@ export function installTouchDrag(): void {
       isLongPressSelectActive(element) ? notifyLongPress : beginDrag,
       LONG_PRESS_MS,
     );
-    document.removeEventListener('touchmove', preventScroll);
+    window.removeEventListener('touchmove', preventScroll);
     window.addEventListener('touchmove', preventScroll, { passive: false });
   }
 
@@ -275,7 +317,7 @@ export function installTouchDrag(): void {
         return;
       }
       clearPressTimer();
-      document.removeEventListener('touchmove', preventScroll);
+      window.removeEventListener('touchmove', preventScroll);
       source = null;
       pointerId = -1;
       return;
@@ -299,9 +341,11 @@ export function installTouchDrag(): void {
       cleanup(false);
       return;
     }
+    // 自动滚动刚结束时落点可能已随虚拟列表更新，抬手前重新命中一次
+    updateHover(lastX, lastY);
     const target = hovered;
     const accepted = hoverAccepted;
-    if (target && accepted && dataTransfer) {
+    if (target?.isConnected && accepted && dataTransfer) {
       target.dispatchEvent(createDragEvent('drop', lastX, lastY));
     }
     if (src) suppressClickWithin(src);
