@@ -313,8 +313,8 @@ const forwardNextCursor = ref<string | null>(null);
 const forwardLoading = ref(false);
 const forwardLoadingMore = ref(false);
 const forwardListRef = ref<VirtualListInst | null>(null);
-/** .forward-row 行高约 2.625rem（1.75rem 头像 + 上下 padding + 边框），按缩放取整后通过样式变量同步 */
-const forwardItemSize = computed(() => Math.round(2.625 * BASE_FONT_SIZE * settings.scale));
+/** .forward-row 行高 2.5rem，与邀请成员列表的 .user-picker-row 保持一致，按缩放取整后通过样式变量同步 */
+const forwardItemSize = computed(() => Math.round(2.5 * BASE_FONT_SIZE * settings.scale));
 const forwardSearchInput = ref<{ focus: () => void }>();
 const FORWARD_PAGE_SIZE = 200;
 let forwardLoadSeq = 0;
@@ -5158,18 +5158,20 @@ onBeforeUnmount(() => {
           :item-size="forwardItemSize"
           key-field="id"
           ignore-item-resize
+          :padding-top="4"
           :padding-bottom="4"
           @scroll="onForwardScroll"
         >
           <template #default="{ item: contact }">
             <button
               :key="contact.id"
+              type="button"
               class="forward-row"
               :class="{ active: forwardTargetId === contact.id }"
               @click="forwardTargetId = contact.id"
             >
               <span
-                class="forward-avatar"
+                class="member-avatar small"
                 :class="{ 'h-avatar-transparent': showAvatar(contact.avatar) }"
                 :style="
                   showAvatar(contact.avatar) ? undefined : { background: avatarColor(contact.id) }
@@ -6397,14 +6399,15 @@ onBeforeUnmount(() => {
 .forward-body {
   display: flex;
   flex-direction: column;
-  height: 16rem;
+  height: 12rem;
+  overflow: hidden;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
 }
 
 .forward-virtual {
-  /* 抵消 FormDialog 卡片右内边距，让虚拟列表滚动条贴到弹窗最右侧 */
-  --h-vl-padding-right: 1.5rem;
-  width: calc(100% + 1.5rem);
-  margin-right: -1.5rem;
+  --h-vl-padding-x: 0.25rem;
 }
 
 .forward-body :deep(.cat-empty) {
@@ -6423,12 +6426,16 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  box-sizing: border-box;
   width: 100%;
-  height: var(--forward-row-height, 2.625rem);
-  padding: 0.375rem 0.5rem;
+  height: var(--forward-row-height, 2.5rem);
+  padding: 0 0.375rem;
+  font: inherit;
+  color: inherit;
+  text-align: left;
   cursor: pointer;
   background: transparent;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 0.375rem;
 }
 
@@ -6438,26 +6445,6 @@ onBeforeUnmount(() => {
 
 .forward-row.active {
   background: var(--h-primary-soft);
-  border-color: var(--h-primary-border);
-}
-
-.forward-avatar {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  overflow: hidden;
-  font-size: 0.75rem;
-  color: #fff;
-  border-radius: 50%;
-}
-
-.forward-avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .forward-name {
@@ -6465,7 +6452,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   overflow: hidden;
   font-size: 0.75rem;
-  color: var(--h-text);
+  color: var(--h-text-strong);
+  text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
