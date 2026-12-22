@@ -1,7 +1,7 @@
 import type { Directive } from 'vue';
 
 import {
-  isLongPressSelectActive,
+  isLongPressEnabled,
   LONG_PRESS_EVENT,
   LONG_PRESS_MOVE_CANCEL_PX,
   LONG_PRESS_MS,
@@ -95,8 +95,9 @@ export const vLongPress: Directive<HTMLElement, LongPressHandler> = {
       if (!event.isPrimary || event.pointerType === 'mouse') return;
       if (state.press) clearPress();
 
-      // 未进入多选（批量操作栏未出现）时不接管长按，交还给系统选文本 / 菜单 / 拖拽
-      if (!isLongPressSelectActive(el)) return;
+      // 未进入多选（批量操作栏未出现）时不接管长按，交还给系统选文本 / 菜单 / 拖拽；
+      // 标记了 data-long-press-always 的列表例外
+      if (!isLongPressEnabled(el)) return;
 
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;

@@ -901,10 +901,17 @@ function onContactClick(contact: ChatContact, event: MouseEvent): void {
   }
 }
 
-/** 触摸端长按会话：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/**
+ * 触摸端长按会话：
+ * - 未进入多选时：选中该项并进入多选；
+ * - 已进入多选且存在选中项时：从锚点做 Shift 区间选择。
+ */
 function onContactLongPress(contact: ChatContact): void {
   if (!isSelectableContact(contact)) return;
-  if (!selectMode.value || selectedContactIds.value.length === 0 || !lastSelectedContactId.value) {
+  if (!selectMode.value) selectMode.value = true;
+  if (selectedContactIds.value.length === 0 || !lastSelectedContactId.value) {
+    if (!checkedContacts.value.has(contact.id)) toggleContactSelection(contact.id);
+    lastSelectedContactId.value = contact.id;
     return;
   }
   if (selectedContactIds.value.includes(contact.id)) {
@@ -2594,6 +2601,7 @@ async function nudgePeer(): Promise<void> {
 function messageOptions(msg: ChatMessage): DropdownOption[] {
   if (msg.type === 'system') return [];
   const options: DropdownOption[] = [
+    { key: 'select', label: '选中' },
     { key: 'reply', label: '回复' },
     { key: 'forward', label: '转发' },
   ];
@@ -2609,6 +2617,15 @@ function messageOptions(msg: ChatMessage): DropdownOption[] {
 }
 
 function onMessageAction(msg: ChatMessage, key: string | number): void {
+  if (key === 'select') {
+    selectionMode.value = true;
+    selectedIds.value = [msg.id];
+    messageAnchor.value = msg.id;
+    searchMode.value = false;
+    searchOpen.value = false;
+    actionMenuId.value = '';
+    return;
+  }
   if (key === 'reply') {
     startReply(msg);
     return;
@@ -4297,6 +4314,7 @@ onBeforeUnmount(() => {
 
       <div
         class="contacts"
+        data-long-press-always
         :data-long-press-select="
           selectMode && selectedContactIds.length > 0 ? '' : undefined
         "

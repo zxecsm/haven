@@ -7,6 +7,8 @@
  *
  * 列表容器在进入多选且存在选中项时挂上 LONG_PRESS_SELECT_ATTR；
  * v-long-press 和 useTouchDrag 通过这个标记判断长按是否作为多选手势处理。
+ * 少数列表（如聊天侧栏会话）需要通过长按进入多选，容器可额外挂上
+ * LONG_PRESS_ALWAYS_ATTR，未进入多选时也接管长按。
  */
 export const LONG_PRESS_MS = 400;
 export const LONG_PRESS_EVENT = 'haven-long-press';
@@ -15,9 +17,22 @@ export const LONG_PRESS_MOVE_CANCEL_PX = 10;
 /** 列表容器进入多选且存在选中项时挂载的标记属性 */
 export const LONG_PRESS_SELECT_ATTR = 'data-long-press-select';
 
+/** 允许在未进入多选时长按进入多选的列表容器标记属性 */
+export const LONG_PRESS_ALWAYS_ATTR = 'data-long-press-always';
+
 /** 当前元素是否处于“已进入多选且存在选中项”的列表内 */
 export function isLongPressSelectActive(target: Element | null | undefined): boolean {
   return Boolean(target?.closest(`[${LONG_PRESS_SELECT_ATTR}]`));
+}
+
+/** 当前元素是否处于允许长按进入多选的列表内 */
+export function isLongPressAlwaysActive(target: Element | null | undefined): boolean {
+  return Boolean(target?.closest(`[${LONG_PRESS_ALWAYS_ATTR}]`));
+}
+
+/** 当前元素是否应接管长按手势 */
+export function isLongPressEnabled(target: Element | null | undefined): boolean {
+  return isLongPressSelectActive(target) || isLongPressAlwaysActive(target);
 }
 
 /**
