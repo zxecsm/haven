@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NButton, NInput, useMessage } from 'naive-ui';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import IconKeyRound from '~icons/lucide/key-round';
@@ -50,12 +50,6 @@ function rememberUsername(name: string): void {
 const remoteRequestId = ref('');
 const remoteNumber = ref('');
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-const title = computed(() => {
-  if (mode.value === 'register') return '创建账号';
-  if (mode.value === 'remote') return '免密登录';
-  return '登录';
-});
 
 onMounted(async () => {
   try {
@@ -255,18 +249,15 @@ function switchMode(next: 'login' | 'register'): void {
         <p>个人门户 · 你的数字猫窝</p>
       </header>
 
-      <div v-if="mode !== 'remote'" class="tabs">
+      <div v-if="mode !== 'remote' && allowRegister" class="tabs">
         <button :class="{ active: mode === 'login' }" @click="switchMode('login')">登录</button>
         <button
-          v-if="allowRegister"
           :class="{ active: mode === 'register' }"
           @click="switchMode('register')"
         >
           注册
         </button>
       </div>
-
-      <h2 class="title">{{ title }}</h2>
 
       <form v-if="mode === 'login'" class="form" @submit.prevent="submit">
         <label class="field">
@@ -523,7 +514,7 @@ function switchMode(next: 'login' | 'register'): void {
   display: flex;
   gap: 0.1875rem;
   padding: 0.1875rem;
-  margin-top: 1.25rem;
+  margin: 1.25rem 0 0.75rem;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.5rem;
@@ -545,11 +536,13 @@ function switchMode(next: 'login' | 'register'): void {
   background: var(--h-primary-soft);
 }
 
-.title {
-  margin: 1rem 0 0.75rem;
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
+.form,
+.remote {
+  margin-top: 1rem;
+}
+
+.tabs + .form {
+  margin-top: 0;
 }
 
 .form {
