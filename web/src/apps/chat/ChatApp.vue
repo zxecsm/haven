@@ -189,6 +189,11 @@ const loadingNewer = ref(false);
 const hasMore = ref(false);
 const stickToBottom = ref(true);
 const newMessageCount = ref(0);
+const jumpButtonLabel = computed(() =>
+  newMessageCount.value > 0
+    ? `${formatUnreadCount(newMessageCount.value)} 条新消息，回到底部`
+    : '回到底部',
+);
 
 /**
  * 分块窗口：DOM 里最多保留最近 WINDOW_SIZE 条消息。
@@ -4042,6 +4047,10 @@ function showAvatar(url: string | null | undefined): boolean {
   return Boolean(url) && !imageFailed(url);
 }
 
+function formatUnreadCount(count: number): string {
+  return count > 99 ? '99+' : String(count);
+}
+
 function unreadTotal(): number {
   return totalUnread.value;
 }
@@ -4126,7 +4135,9 @@ onBeforeUnmount(() => {
 
     <aside class="sidebar" :class="{ open: contactsOpen }">
       <div class="side-head">
-        <span v-if="unreadTotal() > 0" class="total-unread">{{ unreadTotal() }}</span>
+        <span v-if="unreadTotal() > 0" class="total-unread">{{
+          formatUnreadCount(unreadTotal())
+        }}</span>
 
         <span class="head-actions">
           <button
@@ -4151,7 +4162,7 @@ onBeforeUnmount(() => {
           <button class="head-btn" title="添加朋友" @click="openFriends('add')">
             <IconUserPlus />
             <i v-if="requestCount > 0" class="request-badge">
-              {{ requestCount > 99 ? '99+' : requestCount }}
+              {{ formatUnreadCount(requestCount) }}
             </i>
           </button>
         </span>
@@ -4310,7 +4321,7 @@ onBeforeUnmount(() => {
                     </span>
                     <span v-else class="contact-preview">{{ previewText(contact) }}</span>
                     <span v-if="contact.unread > 0" class="unread">{{
-                      contact.unread > 99 ? '99+' : contact.unread
+                      formatUnreadCount(contact.unread)
                     }}</span>
                   </span>
                 </span>
@@ -4424,232 +4435,248 @@ onBeforeUnmount(() => {
           </NButton>
         </div>
 
-        <VirtualList
-          v-if="!searchMode"
-          ref="messagesListRef"
-          class="messages"
-          :data-long-press-select="
-            selectionMode && selectedIds.length > 0 ? '' : undefined
-          "
-          padding-x="1rem"
-          :items="messageListItems"
-          :item-size="messageItemSize"
-          item-resizable
-          key-field="id"
-          :padding-top="messagesInsetY"
-          :padding-bottom="4 + messagesInsetY"
-          @scroll="onMessagesScroll"
-        >
-          <template #empty>
-            <ListSkeleton v-if="messagesInitialLoading" variant="text" :count="6" />
-            <CatEmpty
-              v-else
-              text="还没有消息"
-              :hint="isGroupChat ? '发条消息，和群友打个招呼吧' : '打个招呼吧，猫帮你把话带到'"
-            />
-          </template>
-
-          <template #default="{ item }">
-            <div v-if="item.kind === 'time'" class="time-sep">
-              {{ formatDayLabel(item.createdAt) }}
-            </div>
-
-            <div v-else-if="item.msg.type === 'system'" class="system-row">
-              <span class="system-text">{{ item.msg.content }}</span>
-            </div>
-
-            <div
-              v-else
-              class="msg-row"
-              :class="{
-                self: item.msg.mine,
-                selecting: selectionMode,
-                picked: selectedSet.has(item.msg.id),
-              }"
-              :data-msg-id="item.msg.id"
-              v-long-press="() => onMessageLongPress(item.msg)"
-              @click="onMessageClick(item.msg, $event)"
-            >
-              <SelectionCheck
-                v-if="selectionMode"
-                class="msg-check"
-                :checked="selectedSet.has(item.msg.id)"
-                :label="`选择消息 ${chatPreview(item.msg)}`"
-                @pick="toggleMessageSelected(item.msg.id, $event.shiftKey)"
+        <div v-if="!searchMode" class="messages-wrap">
+          <VirtualList
+            ref="messagesListRef"
+            class="messages"
+            :data-long-press-select="selectionMode && selectedIds.length > 0 ? '' : undefined"
+            padding-x="1rem"
+            :items="messageListItems"
+            :item-size="messageItemSize"
+            item-resizable
+            key-field="id"
+            :padding-top="messagesInsetY"
+            :padding-bottom="4 + messagesInsetY"
+            @scroll="onMessagesScroll"
+          >
+            <template #empty>
+              <ListSkeleton v-if="messagesInitialLoading" variant="text" :count="6" />
+              <CatEmpty
+                v-else
+                text="还没有消息"
+                :hint="isGroupChat ? '发条消息，和群友打个招呼吧' : '打个招呼吧，猫帮你把话带到'"
               />
-              <span
-                v-if="item.showSenderAvatar"
-                class="msg-avatar clickable"
-                :class="{
-                  'h-avatar-transparent': showAvatar(messageSenderAvatar(item.msg)),
-                }"
-                :style="
-                  showAvatar(messageSenderAvatar(item.msg))
-                    ? undefined
-                    : { background: avatarColor(item.msg.fromId || peer.id) }
-                "
-                role="button"
-                title="查看用户信息"
-                @click.stop="openUserProfile(item.msg.fromId)"
-              >
-                <img
-                  v-if="showAvatar(messageSenderAvatar(item.msg))"
-                  :src="avatarThumb(messageSenderAvatar(item.msg))"
-                  alt=""
-                  width="32"
-                  height="32"
-                  loading="lazy"
-                  decoding="async"
-                  @error="markImageFailed(messageSenderAvatar(item.msg))"
-                />
-                <template v-else>{{ initial(messageSenderName(item.msg)) }}</template>
-              </span>
-              <span
-                v-else-if="isGroupChat && !item.msg.mine"
-                class="msg-avatar-placeholder"
-                aria-hidden="true"
-              />
+            </template>
 
-              <div class="msg-body">
-                <span v-if="isGroupChat && !item.msg.mine" class="msg-sender">
-                  {{ item.msg.fromName }}
-                </span>
-                <div
-                  class="bubble"
-                  :class="{ self: item.msg.mine, media: item.msg.type !== 'text' }"
-                >
-                  <button
-                    v-if="item.msg.replyTo"
-                    type="button"
-                    class="reply-quote"
-                    :class="{ disabled: !canJumpReply(item.msg.replyTo) }"
-                    :disabled="!canJumpReply(item.msg.replyTo)"
-                    @click.stop="jumpToReply(item.msg.replyTo)"
-                  >
-                    <span
-                      class="reply-quote-name"
-                      :style="{
-                        color: avatarColor(item.msg.replyTo.fromId || item.msg.replyTo.id),
-                      }"
-                    >
-                      {{ item.msg.replyTo.fromName || '某位成员' }}
-                    </span>
-                    <span class="reply-quote-text">{{ replyPreviewLabel(item.msg.replyTo) }}</span>
-                  </button>
-
-                  <p v-if="item.msg.type === 'text'" class="text">
-                    <template
-                      v-for="(segment, segmentIndex) in linkifyText(item.msg.content)"
-                      :key="segmentIndex"
-                    >
-                      <a
-                        v-if="segment.type === 'link'"
-                        :href="segment.href"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        @click.stop
-                        ><HighlightText
-                          v-if="searchMode"
-                          :text="segment.text"
-                          :query="searchQuery"
-                        /><template v-else>{{ segment.text }}</template></a
-                      >
-                      <HighlightText
-                        v-else-if="searchMode"
-                        :text="segment.text"
-                        :query="searchQuery"
-                      />
-                      <template v-else>{{ segment.text }}</template> </template
-                    ><span class="msg-time">{{ formatClock(item.msg.createdAt) }}</span>
-                  </p>
-
-                  <div v-else-if="item.msg.type === 'image'" class="image-wrap">
-                    <img
-                      v-image-fallback="item.msg.fileUrl"
-                      class="image"
-                      :src="item.msg.thumbUrl || item.msg.fileUrl"
-                      alt="图片"
-                      loading="lazy"
-                      decoding="async"
-                      @click="onMessageContentClick(item.msg, $event, () => openImage(item.msg))"
-                    />
-                    <span v-if="item.msg.size" class="media-size">{{
-                      formatSize(item.msg.size)
-                    }}</span>
-                    <span class="media-time">{{ formatClock(item.msg.createdAt) }}</span>
-                  </div>
-
-                  <button
-                    v-else-if="item.msg.type === 'voice'"
-                    class="voice"
-                    @click="onMessageContentClick(item.msg, $event, () => playVoice(item.msg))"
-                  >
-                    <IconPlay v-if="playingVoice !== item.msg.id" class="voice-icon" />
-                    <IconSquare v-else class="voice-icon" />
-                    <span class="bars"
-                      ><i v-for="n in 12" :key="n" :style="{ height: `${30 + ((n * 37) % 70)}%` }"
-                    /></span>
-                    <span class="voice-duration">{{ item.msg.duration || 1 }}″</span>
-                    <span class="msg-time voice-time">{{ formatClock(item.msg.createdAt) }}</span>
-                  </button>
-
-                  <a
-                    v-else
-                    class="file-card"
-                    :href="chatFileUrl(item.msg)"
-                    :download="item.msg.name"
-                    @click.stop="onFileMessageClick(item.msg, $event)"
-                  >
-                    <span class="file-card-main">
-                      <span class="file-card-icon">
-                        <IconPlay v-if="isPlayableVideo(item.msg.name)" />
-                        <template v-else-if="fileExtLabel(item.msg.name)">{{
-                          fileExtLabel(item.msg.name)
-                        }}</template>
-                        <IconFile v-else />
-                      </span>
-                      <span class="file-card-info">
-                        <span class="file-card-name">{{ item.msg.name || '文件' }}</span>
-                        <span class="file-card-kind">{{ fileKindLabel(item.msg.name) }}</span>
-                      </span>
-                    </span>
-                    <span class="file-card-foot">
-                      <span class="file-card-size">{{
-                        item.msg.size ? formatSize(item.msg.size) : '未知大小'
-                      }}</span>
-                      <span class="msg-time file-card-time">{{
-                        formatClock(item.msg.createdAt)
-                      }}</span>
-                      <span class="file-card-download"><IconDownload /> 下载</span>
-                    </span>
-                  </a>
-                </div>
+            <template #default="{ item }">
+              <div v-if="item.kind === 'time'" class="time-sep">
+                {{ formatDayLabel(item.createdAt) }}
               </div>
 
-              <span v-if="!selectionMode" class="msg-more-wrap">
-                <NDropdown
-                  trigger="click"
-                  size="small"
-                  :show="actionMenuId === item.msg.id"
-                  :options="messageOptions(item.msg)"
-                  @update:show="(show) => setActionMenu(item.msg.id, show)"
-                  @select="(key) => onMessageAction(item.msg, key)"
+              <div v-else-if="item.msg.type === 'system'" class="system-row">
+                <span class="system-text">{{ item.msg.content }}</span>
+              </div>
+
+              <div
+                v-else
+                class="msg-row"
+                :class="{
+                  self: item.msg.mine,
+                  selecting: selectionMode,
+                  picked: selectedSet.has(item.msg.id),
+                }"
+                :data-msg-id="item.msg.id"
+                v-long-press="() => onMessageLongPress(item.msg)"
+                @click="onMessageClick(item.msg, $event)"
+              >
+                <SelectionCheck
+                  v-if="selectionMode"
+                  class="msg-check"
+                  :checked="selectedSet.has(item.msg.id)"
+                  :label="`选择消息 ${chatPreview(item.msg)}`"
+                  @pick="toggleMessageSelected(item.msg.id, $event.shiftKey)"
+                />
+                <span
+                  v-if="item.showSenderAvatar"
+                  class="msg-avatar clickable"
+                  :class="{
+                    'h-avatar-transparent': showAvatar(messageSenderAvatar(item.msg)),
+                  }"
+                  :style="
+                    showAvatar(messageSenderAvatar(item.msg))
+                      ? undefined
+                      : { background: avatarColor(item.msg.fromId || peer.id) }
+                  "
+                  role="button"
+                  title="查看用户信息"
+                  @click.stop="openUserProfile(item.msg.fromId)"
                 >
-                  <NButton
-                    quaternary
-                    size="tiny"
-                    class="msg-more h-icon-btn"
-                    title="消息操作"
-                    aria-label="消息操作"
-                    @click.stop
+                  <img
+                    v-if="showAvatar(messageSenderAvatar(item.msg))"
+                    :src="avatarThumb(messageSenderAvatar(item.msg))"
+                    alt=""
+                    width="32"
+                    height="32"
+                    loading="lazy"
+                    decoding="async"
+                    @error="markImageFailed(messageSenderAvatar(item.msg))"
+                  />
+                  <template v-else>{{ initial(messageSenderName(item.msg)) }}</template>
+                </span>
+                <span
+                  v-else-if="isGroupChat && !item.msg.mine"
+                  class="msg-avatar-placeholder"
+                  aria-hidden="true"
+                />
+
+                <div class="msg-body">
+                  <span v-if="isGroupChat && !item.msg.mine" class="msg-sender">
+                    {{ item.msg.fromName }}
+                  </span>
+                  <div
+                    class="bubble"
+                    :class="{ self: item.msg.mine, media: item.msg.type !== 'text' }"
                   >
-                    <template #icon><IconMoreVertical /></template>
-                  </NButton>
-                </NDropdown>
-              </span>
-            </div>
-          </template>
-        </VirtualList>
+                    <button
+                      v-if="item.msg.replyTo"
+                      type="button"
+                      class="reply-quote"
+                      :class="{ disabled: !canJumpReply(item.msg.replyTo) }"
+                      :disabled="!canJumpReply(item.msg.replyTo)"
+                      @click.stop="jumpToReply(item.msg.replyTo)"
+                    >
+                      <span
+                        class="reply-quote-name"
+                        :style="{
+                          color: avatarColor(item.msg.replyTo.fromId || item.msg.replyTo.id),
+                        }"
+                      >
+                        {{ item.msg.replyTo.fromName || '某位成员' }}
+                      </span>
+                      <span class="reply-quote-text"
+                        >{{ replyPreviewLabel(item.msg.replyTo) }}</span
+                      >
+                    </button>
+
+                    <p v-if="item.msg.type === 'text'" class="text">
+                      <template
+                        v-for="(segment, segmentIndex) in linkifyText(item.msg.content)"
+                        :key="segmentIndex"
+                      >
+                        <a
+                          v-if="segment.type === 'link'"
+                          :href="segment.href"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          @click.stop
+                          ><HighlightText
+                            v-if="searchMode"
+                            :text="segment.text"
+                            :query="searchQuery"
+                          /><template v-else>{{ segment.text }}</template></a
+                        >
+                        <HighlightText
+                          v-else-if="searchMode"
+                          :text="segment.text"
+                          :query="searchQuery"
+                        />
+                        <template v-else>{{ segment.text }}</template> </template
+                      ><span class="msg-time">{{ formatClock(item.msg.createdAt) }}</span>
+                    </p>
+
+                    <div v-else-if="item.msg.type === 'image'" class="image-wrap">
+                      <img
+                        v-image-fallback="item.msg.fileUrl"
+                        class="image"
+                        :src="item.msg.thumbUrl || item.msg.fileUrl"
+                        alt="图片"
+                        loading="lazy"
+                        decoding="async"
+                        @click="onMessageContentClick(item.msg, $event, () => openImage(item.msg))"
+                      />
+                      <span v-if="item.msg.size" class="media-size">{{
+                        formatSize(item.msg.size)
+                      }}</span>
+                      <span class="media-time">{{ formatClock(item.msg.createdAt) }}</span>
+                    </div>
+
+                    <button
+                      v-else-if="item.msg.type === 'voice'"
+                      class="voice"
+                      @click="onMessageContentClick(item.msg, $event, () => playVoice(item.msg))"
+                    >
+                      <IconPlay v-if="playingVoice !== item.msg.id" class="voice-icon" />
+                      <IconSquare v-else class="voice-icon" />
+                      <span class="bars"
+                        ><i v-for="n in 12" :key="n" :style="{ height: `${30 + ((n * 37) % 70)}%` }"
+                      /></span>
+                      <span class="voice-duration">{{ item.msg.duration || 1 }}″</span>
+                      <span class="msg-time voice-time">{{ formatClock(item.msg.createdAt) }}</span>
+                    </button>
+
+                    <a
+                      v-else
+                      class="file-card"
+                      :href="chatFileUrl(item.msg)"
+                      :download="item.msg.name"
+                      @click.stop="onFileMessageClick(item.msg, $event)"
+                    >
+                      <span class="file-card-main">
+                        <span class="file-card-icon">
+                          <IconPlay v-if="isPlayableVideo(item.msg.name)" />
+                          <template v-else-if="fileExtLabel(item.msg.name)">{{
+                            fileExtLabel(item.msg.name)
+                          }}</template>
+                          <IconFile v-else />
+                        </span>
+                        <span class="file-card-info">
+                          <span class="file-card-name">{{ item.msg.name || '文件' }}</span>
+                          <span class="file-card-kind">{{ fileKindLabel(item.msg.name) }}</span>
+                        </span>
+                      </span>
+                      <span class="file-card-foot">
+                        <span class="file-card-size">{{
+                          item.msg.size ? formatSize(item.msg.size) : '未知大小'
+                        }}</span>
+                        <span class="msg-time file-card-time">{{
+                          formatClock(item.msg.createdAt)
+                        }}</span>
+                        <span class="file-card-download"><IconDownload /> 下载</span>
+                      </span>
+                    </a>
+                  </div>
+                </div>
+
+                <span v-if="!selectionMode" class="msg-more-wrap">
+                  <NDropdown
+                    trigger="click"
+                    size="small"
+                    :show="actionMenuId === item.msg.id"
+                    :options="messageOptions(item.msg)"
+                    @update:show="(show) => setActionMenu(item.msg.id, show)"
+                    @select="(key) => onMessageAction(item.msg, key)"
+                  >
+                    <NButton
+                      quaternary
+                      size="tiny"
+                      class="msg-more h-icon-btn"
+                      title="消息操作"
+                      aria-label="消息操作"
+                      @click.stop
+                    >
+                      <template #icon><IconMoreVertical /></template>
+                    </NButton>
+                  </NDropdown>
+                </span>
+              </div>
+            </template>
+          </VirtualList>
+
+          <button
+            v-if="!stickToBottom"
+            type="button"
+            class="new-message-jump"
+            :class="{ 'has-unread': newMessageCount > 0 }"
+            title="回到底部"
+            :aria-label="jumpButtonLabel"
+            @click="jumpToBottom"
+          >
+            <IconArrowDown class="new-message-jump-icon" aria-hidden="true" />
+            <span v-if="newMessageCount > 0" class="new-message-jump-text">
+              {{ formatUnreadCount(newMessageCount) }} 条新消息
+            </span>
+          </button>
+        </div>
 
         <div v-if="searchMode" class="search-results">
           <div class="search-summary">
@@ -4690,21 +4717,6 @@ onBeforeUnmount(() => {
             {{ searchLoadingMore ? '加载中…' : '加载更多' }}
           </button>
         </div>
-
-        <NButton
-          v-if="!searchMode && !stickToBottom"
-          class="new-message-jump"
-          :class="{ 'h-icon-btn': newMessageCount === 0 }"
-          size="small"
-          type="primary"
-          :title="newMessageCount === 0 ? '回到底部' : undefined"
-          @click="jumpToBottom"
-        >
-          <span v-if="newMessageCount > 0">
-            {{ newMessageCount > 99 ? '99+' : newMessageCount }} 条新消息
-          </span>
-          <IconArrowDown v-else />
-        </NButton>
 
         <SelectionBar
           v-if="selectionMode"
@@ -5991,9 +6003,18 @@ onBeforeUnmount(() => {
   background: color-mix(in oklab, #f04438 14%, transparent);
 }
 
+.messages-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
 .messages {
   /* 不留白，让虚拟列表滚动条贴到聊天区上下和右侧边缘；内容留白由列表内边距提供 */
   flex: 1;
+  min-width: 0;
   min-height: 0;
   padding: 0;
   overflow: hidden;
@@ -6008,35 +6029,129 @@ onBeforeUnmount(() => {
 
 .new-message-jump {
   position: absolute;
-  bottom: 6.25rem;
+  bottom: 0.75rem;
   left: 50%;
   z-index: 5;
-  display: flex;
+  display: inline-flex;
+  gap: 0.375rem;
   align-items: center;
   justify-content: center;
-  height: 1.75rem;
-  padding: 0 0.75rem;
-  font-family: inherit;
-  font-size: 0.6875rem;
-  color: var(--h-on-primary);
-  cursor: pointer;
-  background: var(--h-primary);
-  border: 0;
-  border-radius: 999rem;
-  box-shadow:
-    0 0.125rem 0.375rem rgba(0, 0, 0, 0.24),
-    0 0.5rem 1.25rem rgba(0, 0, 0, 0.28);
-  transform: translateX(-50%);
-}
-
-.new-message-jump.icon-only {
   width: 2rem;
   height: 2rem;
   padding: 0;
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--h-text);
+  white-space: nowrap;
+  cursor: pointer;
+  background: color-mix(in oklab, var(--h-surface) 86%, transparent);
+  border: 1px solid var(--h-border-strong);
+  border-radius: 999rem;
+  box-shadow:
+    0 0.125rem 0.5rem rgba(0, 0, 0, 0.12),
+    0 0.5rem 1.25rem rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(0.75rem);
+  transform: translateX(-50%);
+  transition:
+    color 0.16s ease,
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
 }
 
-.new-message-jump svg {
-  font-size: 0.875rem;
+.new-message-jump:hover {
+  color: var(--h-primary);
+  background: color-mix(in oklab, var(--h-surface) 94%, var(--h-primary) 6%);
+  border-color: var(--h-primary-border);
+  box-shadow:
+    0 0.25rem 0.75rem color-mix(in oklab, var(--h-primary) 18%, transparent),
+    0 0.5rem 1.25rem rgba(0, 0, 0, 0.14);
+  transform: translate(-50%, -0.125rem);
+}
+
+.new-message-jump:active {
+  transform: translate(-50%, 0);
+}
+
+.new-message-jump:focus-visible {
+  outline: 2px solid var(--h-primary-border);
+  outline-offset: 2px;
+}
+
+.new-message-jump.has-unread {
+  width: auto;
+  padding: 0 0.75rem 0 0.625rem;
+  color: var(--h-on-primary);
+  background: var(--h-primary);
+  border-color: transparent;
+  box-shadow:
+    0 0.125rem 0.375rem color-mix(in oklab, var(--h-primary) 24%, transparent),
+    0 0.5rem 1.125rem color-mix(in oklab, var(--h-primary) 22%, rgba(0, 0, 0, 0.24));
+}
+
+.new-message-jump.has-unread:hover {
+  color: var(--h-on-primary);
+  background: var(--h-primary-hover);
+  border-color: transparent;
+  box-shadow:
+    0 0.25rem 0.625rem color-mix(in oklab, var(--h-primary) 28%, transparent),
+    0 0.5rem 1rem color-mix(in oklab, var(--h-primary) 26%, rgba(0, 0, 0, 0.26));
+}
+
+.new-message-jump.has-unread:active {
+  background: var(--h-primary-pressed);
+}
+
+.new-message-jump-icon {
+  flex: 0 0 auto;
+  width: 0.9375rem;
+  height: 0.9375rem;
+  font-size: 0.9375rem;
+  transition: transform 0.16s ease;
+}
+
+.new-message-jump:hover .new-message-jump-icon {
+  transform: translateY(0.0625rem);
+}
+
+.new-message-jump-text {
+  line-height: 1;
+}
+
+@media (pointer: coarse) {
+  .new-message-jump {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+
+  .new-message-jump.has-unread {
+    width: auto;
+    padding: 0 0.875rem 0 0.75rem;
+  }
+
+  .new-message-jump-icon {
+    width: 1rem;
+    height: 1rem;
+    font-size: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .new-message-jump,
+  .new-message-jump-icon {
+    transition: none;
+  }
+
+  .new-message-jump:hover {
+    transform: translateX(-50%);
+  }
+
+  .new-message-jump:hover .new-message-jump-icon {
+    transform: none;
+  }
 }
 
 .search-results {
