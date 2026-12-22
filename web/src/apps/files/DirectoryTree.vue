@@ -20,6 +20,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { FileFavorite, FileHistoryEntry } from '@/types/api';
 import { runBatched } from '@/utils/batch';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import DirTreeItem from './DirTreeItem.vue';
 import {
@@ -482,12 +483,21 @@ function onExtraRowClick(item: ExtraItem, event: MouseEvent): void {
   toggleExtraSelect(item.id);
 }
 
-/** 触摸端长按：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onExtraLongPress(id: string): void {
-  if (!extraSelecting.value || selectedExtraIds.value.size === 0 || !extraSelectionAnchor.value) {
+  const selected = selectedExtraIds.value.has(id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selectedExtraIds.value.size > 0,
+    hasAnchor: Boolean(extraSelectionAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    extraSelecting.value = true;
+    if (!selected) selectedExtraIds.value = new Set([...selectedExtraIds.value, id]);
+    extraSelectionAnchor.value = id;
     return;
   }
-  if (selectedExtraIds.value.has(id)) {
+  if (action === 'reanchor') {
     extraSelectionAnchor.value = id;
     return;
   }
@@ -699,6 +709,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="dir-tree"
+    data-long-press-always
     :data-long-press-select="
       extraSelecting && selectedExtraIds.size > 0 ? '' : undefined
     "

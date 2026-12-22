@@ -3085,6 +3085,7 @@ function clearConversation(): void {
         searchResults.value = [];
         hasMore.value = false;
         hasNewer.value = false;
+        stickToBottom.value = true;
         newMessageCount.value = 0;
         searchMode.value = false;
         selectionMode.value = false;
@@ -3680,6 +3681,7 @@ watch(
         replyTarget.value = null;
         hasMore.value = false;
         hasNewer.value = false;
+        stickToBottom.value = true;
         newMessageCount.value = 0;
         searchMode.value = false;
         searchResults.value = [];

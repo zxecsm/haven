@@ -28,6 +28,7 @@ import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import type { ShareItem, ShareKind } from '@/types/api';
 import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { writeClipboardText } from '@/utils/clipboard';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { scrollListToTop } from '@/utils/scroll';
@@ -324,10 +325,21 @@ function onRowClick(item: ShareItem, event: MouseEvent): void {
   else toggleSelected(item.id);
 }
 
-/** 触摸端长按分享行：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按分享行：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onRowLongPress(item: ShareItem): void {
-  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) return;
-  if (selectedIds.value.has(item.id)) {
+  const selected = selectedIds.value.has(item.id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selectedIds.value.size > 0,
+    hasAnchor: Boolean(selectionAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    selecting.value = true;
+    if (!selected) toggleSelected(item.id);
+    else selectionAnchor.value = item.id;
+    return;
+  }
+  if (action === 'reanchor') {
     selectionAnchor.value = item.id;
     return;
   }
@@ -518,6 +530,7 @@ onMounted(() => void load());
       v-else
       ref="listRef"
       class="h-share-list"
+      data-long-press-always
       :data-long-press-select="selecting && selectedIds.size > 0 ? '' : undefined"
       padding-x="1.125rem"
       :items="items"

@@ -30,6 +30,7 @@ import TopProgress from '@/components/TopProgress.vue';
 import type { SshRemoteItem } from '@/types/api';
 import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { scrollListToTop } from '@/utils/scroll';
 import { useUploadStore } from '@/uploads/queue';
@@ -462,10 +463,20 @@ function onRowClick(item: SshRemoteItem, event: MouseEvent): void {
   openEntry(item);
 }
 
-/** 触摸端长按文件行：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按文件行：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onRowLongPress(item: SshRemoteItem): void {
-  if (selected.value.size === 0 || !selectionAnchor.value) return;
-  if (selected.value.has(item.name)) {
+  const isSelected = selected.value.has(item.name);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selected.value.size > 0,
+    hasAnchor: Boolean(selectionAnchor.value),
+    selected: isSelected,
+  });
+  if (action === 'enter') {
+    if (!isSelected) toggleSelect(item.name);
+    else selectionAnchor.value = item.name;
+    return;
+  }
+  if (action === 'reanchor') {
     selectionAnchor.value = item.name;
     return;
   }
@@ -813,6 +824,7 @@ async function copyPath(): Promise<void> {
 
         <div
           class="fm-list-wrap"
+          data-long-press-always
           :data-long-press-select="selected.size > 0 ? '' : undefined"
           @dragover.prevent
           @drop.prevent="onDrop"

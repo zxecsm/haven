@@ -23,6 +23,7 @@ import type { AdminUser, AdminUserList, UserSession } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
 import { runBatched } from '@/utils/batch';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { scrollListToTop } from '@/utils/scroll';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -340,11 +341,21 @@ function onRowClick(user: AdminUser, event: MouseEvent): void {
   else toggle(user.id);
 }
 
-/** 触摸端长按用户行：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按用户行：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onRowLongPress(user: AdminUser): void {
   if (!canManage(user)) return;
-  if (selected.value.size === 0 || !selectionAnchor.value) return;
-  if (selected.value.has(user.id)) {
+  const isSelected = selected.value.has(user.id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selected.value.size > 0,
+    hasAnchor: Boolean(selectionAnchor.value),
+    selected: isSelected,
+  });
+  if (action === 'enter') {
+    if (!isSelected) toggle(user.id);
+    else selectionAnchor.value = user.id;
+    return;
+  }
+  if (action === 'reanchor') {
     selectionAnchor.value = user.id;
     return;
   }
@@ -803,6 +814,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
 
     <div
       class="table-wrap"
+      data-long-press-always
       :data-long-press-select="selected.size > 0 ? '' : undefined"
     >
       <div class="table-scroll" @wheel.capture="onTableWheel">

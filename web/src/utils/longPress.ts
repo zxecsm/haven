@@ -35,6 +35,23 @@ export function isLongPressEnabled(target: Element | null | undefined): boolean 
   return isLongPressSelectActive(target) || isLongPressAlwaysActive(target);
 }
 
+export type LongPressSelectAction = 'enter' | 'reanchor' | 'range';
+
+/**
+ * 触摸端长按选区决策：
+ * - 还没有选中项或锚点：选中当前项并进入多选（等价于首次点击）；
+ * - 当前项已选中：重设锚点；
+ * - 其他情况：从锚点到当前项做区间选择（等价于 Shift + 点击）。
+ */
+export function resolveLongPressSelectAction(options: {
+  hasSelection: boolean;
+  hasAnchor: boolean;
+  selected: boolean;
+}): LongPressSelectAction {
+  if (!options.hasSelection || !options.hasAnchor) return 'enter';
+  return options.selected ? 'reanchor' : 'range';
+}
+
 /**
  * 长按触发后，抬手时浏览器仍可能补发一次 click。
  * 只拦截落在长按元素内部的 click，避免误伤随后对其他元素的点击。

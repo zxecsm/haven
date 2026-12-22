@@ -48,6 +48,7 @@ import type { Wallpaper, WallpaperVisibility } from '@/types/api';
 import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { useUploadStore } from '@/uploads/queue';
 
@@ -629,10 +630,21 @@ function onCardClick(item: Wallpaper, event: MouseEvent): void {
   toggleSelected(item.id);
 }
 
-/** 触摸端长按壁纸卡片：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按壁纸卡片：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onCardLongPress(item: Wallpaper): void {
-  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) return;
-  if (selectedIds.value.has(item.id)) {
+  const selected = selectedIds.value.has(item.id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selectedIds.value.size > 0,
+    hasAnchor: Boolean(selectionAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    selecting.value = true;
+    if (!selected) toggleSelected(item.id);
+    else selectionAnchor.value = item.id;
+    return;
+  }
+  if (action === 'reanchor') {
     selectionAnchor.value = item.id;
     return;
   }
@@ -713,13 +725,22 @@ function onHistoryEntryClick(entry: WallpaperHistoryEntry, event: MouseEvent): v
   onHistoryPick(entry, event);
 }
 
-/** 触摸端长按历史记录：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按历史记录：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onHistoryLongPress(entry: WallpaperHistoryEntry): void {
   const key = historyKey(entry);
-  if (!historySelecting.value || historySelected.value.size === 0 || !historyAnchor.value) {
+  const selected = historySelected.value.has(key);
+  const action = resolveLongPressSelectAction({
+    hasSelection: historySelected.value.size > 0,
+    hasAnchor: Boolean(historyAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    historySelecting.value = true;
+    if (!selected) toggleHistorySelected(entry);
+    else historyAnchor.value = key;
     return;
   }
-  if (historySelected.value.has(key)) {
+  if (action === 'reanchor') {
     historyAnchor.value = key;
     return;
   }
@@ -1537,6 +1558,7 @@ function onCoverLoad(id: string): void {
       <div
         v-else
         class="history-list"
+        data-long-press-always
         :data-long-press-select="
           historySelecting && historySelected.size > 0 ? '' : undefined
         "
@@ -1656,6 +1678,7 @@ function onCoverLoad(id: string): void {
         v-else
         ref="gridRef"
         class="wallpaper-grid"
+        data-long-press-always
         :data-long-press-select="selecting && selectedIds.size > 0 ? '' : undefined"
         :items="gridRows"
         :item-size="gridRowSize"

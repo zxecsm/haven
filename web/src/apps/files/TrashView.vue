@@ -17,6 +17,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { TaskView, TrashItem } from '@/types/api';
 import { runBatched } from '@/utils/batch';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { fileIcon, formatSize } from './icons';
@@ -146,10 +147,20 @@ function onCheckboxClick(id: string, event: MouseEvent): void {
   toggleSelect(id);
 }
 
-/** 触摸端长按：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onRowLongPress(id: string): void {
-  if (selected.value.length === 0 || !selectionAnchor.value) return;
-  if (selectedSet.value.has(id)) {
+  const isSelected = selectedSet.value.has(id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selected.value.length > 0,
+    hasAnchor: Boolean(selectionAnchor.value),
+    selected: isSelected,
+  });
+  if (action === 'enter') {
+    if (!isSelected) toggleSelect(id);
+    selectionAnchor.value = id;
+    return;
+  }
+  if (action === 'reanchor') {
     selectionAnchor.value = id;
     return;
   }
@@ -375,7 +386,11 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="trash" :data-long-press-select="selected.length > 0 ? '' : undefined">
+  <div
+    class="trash"
+    data-long-press-always
+    :data-long-press-select="selected.length > 0 ? '' : undefined"
+  >
     <TopProgress :active="refreshing" />
     <header class="head">
       <span class="title">回收站</span>

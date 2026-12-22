@@ -22,11 +22,13 @@
 
 /*
  * 触摸端长按作为 Shift 区间选择时（批量操作栏已出现、存在选中项），
- * 禁用该列表内的系统长按菜单与文字选择，避免长按选择区间时弹出菜单或拖出选区。
- * 未进入多选时不禁用，聊天消息等仍可正常长按选中文本。
+ * 或列表允许长按进入多选（data-long-press-always）时，
+ * 禁用该列表内的系统长按菜单与文字选择，避免长按时弹出菜单或拖出选区。
+ * 未进入多选且未标记 always 的列表不禁用，聊天消息等仍可正常长按选中文本。
  */
 @media (pointer: coarse) {
-  [data-long-press-select] [data-haven-long-press] {
+  [data-long-press-select] [data-haven-long-press],
+  [data-long-press-always] [data-haven-long-press] {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;

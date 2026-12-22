@@ -60,6 +60,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import { avatarOriginal } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { isWakeLockSupported, keepAwakeStatus } from '@/utils/keepAwake';
 import { scrollListToTop } from '@/utils/scroll';
@@ -636,11 +637,21 @@ function onSessionRowClick(item: UserSession, event: MouseEvent): void {
   }
 }
 
-/** 触摸端长按登录设备：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按登录设备：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onSessionLongPress(item: UserSession): void {
   if (item.current) return;
-  if (selectedSessionIds.value.size === 0 || !sessionSelectionAnchor.value) return;
-  if (selectedSessionIds.value.has(item.id)) {
+  const selected = selectedSessionIds.value.has(item.id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selectedSessionIds.value.size > 0,
+    hasAnchor: Boolean(sessionSelectionAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    if (!selected) toggleSession(item.id);
+    else sessionSelectionAnchor.value = item.id;
+    return;
+  }
+  if (action === 'reanchor') {
     sessionSelectionAnchor.value = item.id;
     return;
   }
@@ -1735,6 +1746,7 @@ function showAvatar(url: string | null | undefined): boolean {
 
             <VirtualList
               class="session-list"
+              data-long-press-always
               :data-long-press-select="selectedSessionIds.size > 0 ? '' : undefined"
               padding-right="0.75rem"
               :items="pagedSessions"

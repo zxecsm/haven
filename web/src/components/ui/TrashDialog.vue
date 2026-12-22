@@ -12,6 +12,7 @@ import TrashRow from '@/components/ui/TrashRow.vue';
 import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useSettingsStore } from '@/stores/settings';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 
 const props = withDefaults(
@@ -133,10 +134,20 @@ function onSelect(id: string, event: MouseEvent): void {
   toggle(id);
 }
 
-/** 触摸端长按：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onLongPress(id: string): void {
-  if (selectedIds.value.size === 0 || !selectionAnchor.value) return;
-  if (selectedIds.value.has(id)) {
+  const selected = selectedIds.value.has(id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selectedIds.value.size > 0,
+    hasAnchor: Boolean(selectionAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    if (!selected) toggle(id);
+    selectionAnchor.value = id;
+    return;
+  }
+  if (action === 'reanchor') {
     selectionAnchor.value = id;
     return;
   }
@@ -247,6 +258,7 @@ defineExpose({ capturePosition, restorePosition });
     <div
       ref="rootRef"
       class="trash-dialog"
+      data-long-press-always
       :data-long-press-select="selectedCount > 0 ? '' : undefined"
     >
       <TopProgress :active="busy || ((loading || loadingMore) && items.length > 0)" />

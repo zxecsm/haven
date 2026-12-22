@@ -5,6 +5,7 @@ import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { chunkList, runBatched } from '@/utils/batch';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import IconFolderPlus from '~icons/lucide/folder-plus';
 import IconHistory from '~icons/lucide/history';
 import IconPanelLeft from '~icons/lucide/panel-left';
@@ -1454,7 +1455,7 @@ function noteSubtreeIds(ids: string[]): Set<string> {
   return affected;
 }
 
-function closeCurrentNote(reason?: string): void {
+function closeCurrentNote(): void {
   cancelDraftTimer();
   editVersion += 1;
   current.value = null;
@@ -1469,7 +1470,6 @@ function closeCurrentNote(reason?: string): void {
   baseUpdatedAt.value = null;
   draftSavedAt.value = null;
   remoteNote.value = null;
-  if (reason) message.info(reason);
 }
 
 function removeNotesFromTree(ids: string[]): void {
@@ -1498,7 +1498,7 @@ function removeNotesFromTree(ids: string[]): void {
     batchSelected.value = batchSelected.value.filter((id) => !affected.has(id));
   }
   if (current.value && affected.has(current.value.id)) {
-    closeCurrentNote('笔记已在其他设备被删除');
+    closeCurrentNote();
     return;
   }
 
@@ -1507,7 +1507,7 @@ function removeNotesFromTree(ids: string[]): void {
   if (openId) {
     void notesApi.get(openId).catch((error) => {
       if (error instanceof ApiError && error.status === 404 && current.value?.id === openId) {
-        closeCurrentNote('笔记已在其他设备被删除');
+        closeCurrentNote();
       }
     });
   }
@@ -1591,7 +1591,7 @@ function onFoldersRemoved(ids: string[]): void {
   }
   if (renamingId.value && affected.has(renamingId.value)) cancelRename();
   if (current.value?.notebookId && affected.has(current.value.notebookId)) {
-    closeCurrentNote('所在分类已在其他设备被删除');
+    closeCurrentNote();
   }
 }
 
@@ -1672,7 +1672,6 @@ async function onRemoteNoteUpdated(note: NoteSummary, changed: string[]): Promis
       return;
     }
     applyRemoteNote(detail);
-    message.info('笔记已同步为其他设备的最新版本');
     return;
   }
 
@@ -2136,6 +2135,14 @@ function flattenNotes(nodes: TreeNode[]): NoteTreeNode[] {
   return out;
 }
 
+/** 树按需加载，全选只覆盖已加载的笔记 */
+const loadedNoteIds = computed(() => flattenNotes(treeNodes.value).map((node) => node.id));
+const allNotesSelected = computed(
+  () =>
+    loadedNoteIds.value.length > 0 &&
+    loadedNoteIds.value.every((id) => batchSet.value.has(id)),
+);
+
 /** 包含自己的整棵笔记子树（用于删除确认里的数量） */
 function collectSubtreeIds(id: string): string[] {
   const node = findNoteNode(treeNodes.value, id);
@@ -2184,9 +2191,13 @@ function toggleBatchSelect(id: string, shiftKey = false): void {
   batchAnchor.value = id;
 }
 
-function selectAllNotes(): void {
-  const all = flattenNotes(treeNodes.value).map((node) => node.id);
-  batchSelected.value = all;
+function toggleAllNotes(): void {
+  if (allNotesSelected.value) {
+    batchSelected.value = [];
+    batchAnchor.value = null;
+    return;
+  }
+  batchSelected.value = loadedNoteIds.value;
   batchAnchor.value = null;
 }
 
@@ -2597,10 +2608,21 @@ function exitTrashSelectMode(): void {
   trashSelecting.value = false;
 }
 
-/** 触摸端长按回收站行：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按回收站行：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onTrashLongPress(id: string): void {
-  if (!trashSelecting.value || trashSelected.value.length === 0 || !trashAnchor.value) return;
-  if (trashSet.value.has(id)) {
+  const selected = trashSet.value.has(id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: trashSelected.value.length > 0,
+    hasAnchor: Boolean(trashAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    trashSelecting.value = true;
+    if (!selected) trashSelected.value = [...trashSelected.value, id];
+    trashAnchor.value = id;
+    return;
+  }
+  if (action === 'reanchor') {
     trashAnchor.value = id;
     return;
   }
@@ -2627,7 +2649,18 @@ function toggleTrashSelect(id: string, shiftKey = false): void {
   trashAnchor.value = id;
 }
 
-function selectAllTrash(): void {
+/** 回收站分页加载，全选只覆盖已加载的条目 */
+const allTrashSelected = computed(
+  () =>
+    trashItems.value.length > 0 &&
+    trashItems.value.every((item) => trashSet.value.has(item.id)),
+);
+
+function toggleAllTrash(): void {
+  if (allTrashSelected.value) {
+    clearTrashSelection();
+    return;
+  }
   trashSelected.value = trashItems.value.map((item) => item.id);
   trashAnchor.value = null;
 }
@@ -3135,7 +3168,8 @@ useEventListener(window, 'drop', () => {
       <SelectionBar
         v-if="batchSelected.length > 0"
         :count="batchSelected.length"
-        @toggle-all="selectAllNotes"
+        :all-selected="allNotesSelected"
+        @toggle-all="toggleAllNotes"
         @clear="exitBatch"
       >
         <NButton size="tiny" :disabled="batchSelected.length === 0" @click="openBatchMove">
@@ -3460,6 +3494,7 @@ useEventListener(window, 'drop', () => {
       <div
         v-else
         class="trash-body"
+        data-long-press-always
         :data-long-press-select="
           trashSelecting && trashSelected.length > 0 ? '' : undefined
         "
@@ -3473,7 +3508,8 @@ useEventListener(window, 'drop', () => {
           v-if="trashSelecting && trashSelected.length > 0"
           inline
           :count="trashSelected.length"
-          @toggle-all="selectAllTrash"
+          :all-selected="allTrashSelected"
+          @toggle-all="toggleAllTrash"
           @clear="exitTrashSelectMode"
         >
           <NButton

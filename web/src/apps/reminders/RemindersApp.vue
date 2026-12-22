@@ -26,6 +26,7 @@ import { useRemindersIntentStore } from '@/stores/remindersIntent';
 import { useSettingsStore } from '@/stores/settings';
 import type { Reminder } from '@/types/api';
 import { runBatched } from '@/utils/batch';
+import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import ReminderRow from './ReminderRow.vue';
 
@@ -673,16 +674,25 @@ function onSelect(item: Reminder, event: MouseEvent): void {
   state.anchorId = item.id;
 }
 
-/** 触摸端长按待办：仅在已进入多选且存在选中项时从锚点做区间选择 */
+/** 触摸端长按待办：未进入多选时选中并进入多选；已进入多选时做区间选择 */
 function onLongPress(item: Reminder): void {
   const state = activeList.value;
-  const anchor = state.anchorId;
-  if (state.selected.length === 0 || !anchor) return;
-  if (state.selected.includes(item.id)) {
+  const selected = state.selected.includes(item.id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: state.selected.length > 0,
+    hasAnchor: Boolean(state.anchorId),
+    selected,
+  });
+  if (action === 'enter') {
+    if (!selected) state.selected = [...state.selected, item.id];
     state.anchorId = item.id;
     return;
   }
-  selectRange(anchor, item.id);
+  if (action === 'reanchor') {
+    state.anchorId = item.id;
+    return;
+  }
+  selectRange(state.anchorId!, item.id);
   state.anchorId = item.id;
 }
 
@@ -1207,6 +1217,7 @@ onBeforeUnmount(() => {
         v-else
         ref="listRef"
         class="reminder-list h-vl-inset-x"
+        data-long-press-always
         :data-long-press-select="activeList.selected.length > 0 ? '' : undefined"
         :items="activeList.items"
         :item-size="reminderRowSize"
