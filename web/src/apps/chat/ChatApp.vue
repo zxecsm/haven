@@ -709,10 +709,10 @@ async function refreshContactsInPlace(): Promise<void> {
   }
 }
 
-/** 排序分组与服务端一致：置顶 → 未置顶的文件传输助手 → 其他会话 */
+/** 排序分组与服务端一致：文件传输助手 → 置顶 → 其他会话 */
 function contactSortRank(contact: ChatContact): number {
-  if (contact.pinned) return 0;
-  return contact.self ? 1 : 2;
+  if (contact.self) return 0;
+  return contact.pinned ? 1 : 2;
 }
 
 /**

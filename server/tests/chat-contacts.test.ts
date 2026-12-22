@@ -412,11 +412,11 @@ describe('会话列表与分页', () => {
 
     const list = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
     const items = list.body.items as ContactItem[];
-    expect(items.slice(0, 2).map((item) => item.id).sort()).toEqual(
+    expect(items[0]?.self).toBe(true);
+    expect(items.slice(1, 3).map((item) => item.id).sort()).toEqual(
       [friendConv!.id, groupConvId].sort(),
     );
-    expect(items.slice(0, 2).every((item) => item.pinned)).toBe(true);
-    expect(items[2]?.self).toBe(true);
+    expect(items.slice(1, 3).every((item) => item.pinned)).toBe(true);
     expect(items.slice(3).every((item) => !item.pinned)).toBe(true);
 
     // 置顶之外到达新消息也不会把会话顶到置顶前面
@@ -433,8 +433,8 @@ describe('会话列表与分页', () => {
       .expect(201);
     const afterMessage = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
     const afterItems = afterMessage.body.items as ContactItem[];
-    expect(afterItems.slice(0, 2).every((item) => item.pinned)).toBe(true);
-    expect(afterItems[2]?.self).toBe(true);
+    expect(afterItems[0]?.self).toBe(true);
+    expect(afterItems.slice(1, 3).every((item) => item.pinned)).toBe(true);
 
     const seen: string[] = [];
     let cursor: string | null = null;
@@ -449,7 +449,7 @@ describe('会话列表与分页', () => {
     }
     expect(cursor).toBeNull();
     expect(new Set(seen).size).toBe(seen.length);
-    expect(seen.slice(0, 2).sort()).toEqual([friendConv!.id, groupConvId].sort());
+    expect(seen.slice(1, 3).sort()).toEqual([friendConv!.id, groupConvId].sort());
 
     const unpinned = await adminAgent
       .post('/api/chat/conversations/batch/pin')

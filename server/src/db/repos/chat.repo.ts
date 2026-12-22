@@ -84,7 +84,7 @@ export interface ChatConversationListRow {
   peer_id: string | null;
   last_message_at: number;
   pinned_at: number | null;
-  /** 排序分组：0 置顶、1 未置顶的文件传输助手、2 其他会话 */
+  /** 排序分组：0 文件传输助手、1 置顶、2 其他会话 */
   sort_rank: number;
   unread: number;
   last_message_kind: string;
@@ -155,8 +155,8 @@ export function directKey(a: string, b: string): string {
 }
 
 const THREAD_RANK = `CASE
-  WHEN t.pinned_at IS NOT NULL THEN 0
-  WHEN t.peer_id = t.user_id THEN 1
+  WHEN t.peer_id = t.user_id THEN 0
+  WHEN t.pinned_at IS NOT NULL THEN 1
   ELSE 2
 END`;
 

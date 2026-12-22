@@ -659,7 +659,7 @@ GET /api/notes/stats
 
 请求要点：
 
-- 会话列表：`page`、`pageSize`（最大 200）、`limit`、`cursor`、`q`；返回 `items / total / page / pageSize / nextCursor`。排序为：置顶会话（`pinned: true`）优先，其次是未置顶的文件传输助手，其余按最后消息时间倒序；置顶只影响当前用户自己的列表
+- 会话列表：`page`、`pageSize`（最大 200）、`limit`、`cursor`、`q`；返回 `items / total / page / pageSize / nextCursor`。排序为：文件传输助手始终在最前，其后是置顶会话（`pinned: true`），其余按最后消息时间倒序；置顶只影响当前用户自己的列表
 - 消息列表：`before?`、`beforeId?`、`after?`、`afterId?`、`limit`（最大 200，默认 50）、`q?`、`from?`、`to?`；按 `(created_at, id)` 游标翻页，已清空的历史不会返回
 - 发送：`{ type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
 - 撤回：`{ ids }`（最多 200 条）；只能撤回自己的消息，别人的消息跳过并计入 `skipped`。撤回不删除消息行，而是保留原 ID、位置和时间，原地改成 `type: "system"` 的系统提示（内容为 `发送者展示名 撤回了一条消息`），同时清理附件字段和附件引用；响应返回 `{ recalled, skipped, messages }`，实时事件 `messages-recalled` 会带上按查看者解析后的 `messages` 列表
