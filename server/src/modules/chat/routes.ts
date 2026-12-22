@@ -135,6 +135,12 @@ chatRoutes.post('/conversations/:id/nudge', (req, res) => {
   res.json(chatService.nudge(req.user!.id, id));
 });
 
+chatRoutes.patch('/conversations/:id/pinned', (req, res) => {
+  const id = idString.parse(req.params.id);
+  const { pinned } = z.object({ pinned: z.boolean() }).parse(req.body ?? {});
+  res.json(chatService.setPinned(req.user!.id, id, pinned));
+});
+
 chatRoutes.get('/conversations/:id/draft', (req, res) => {
   const id = idString.parse(req.params.id);
   res.json(chatService.getDraft(req.user!.id, id));

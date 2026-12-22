@@ -183,6 +183,8 @@ const avatarViewerImages = ref<ViewerImage[]>([]);
 const loading = ref(false);
 /** 正在切换勿扰模式的联系人 id */
 const mutePending = usePendingSet<string>();
+/** 正在切换置顶状态的会话 id */
+const pinPending = usePendingSet<string>();
 const messagesInitialLoading = computed(() => loading.value && messages.value.length === 0);
 const messagesRefreshing = computed(() => loading.value && messages.value.length > 0);
 const contactsInitialLoading = computed(() => contactsLoading.value && contacts.value.length === 0);
@@ -321,6 +323,11 @@ const forwarding = ref(false);
 const chatMoreOptions = computed<DropdownOption[]>(() => [
   { key: 'search', label: '搜索消息' },
   { key: 'select', label: selectionMode.value ? '退出多选' : '多选消息' },
+  {
+    key: 'pin',
+    label: peer.value?.pinned ? '取消置顶' : '置顶会话',
+    disabled: !peer.value || peer.value.self || pinPending.isPending(peer.value.id),
+  },
   dividerOption('divider-clear'),
   { ...dangerOption('清空聊天', 'clear'), disabled: messages.value.length === 0 },
 ]);
@@ -2018,6 +2025,46 @@ async function toggleMuted(contact: ChatContact | null = peer.value): Promise<vo
   }
 }
 
+async function togglePinned(contact: ChatContact | null = peer.value): Promise<void> {
+  const target = contact;
+  if (!target || target.self || !pinPending.start(target.id)) return;
+
+  const pinned = !target.pinned;
+  const apply = (item: ChatContact, value: boolean): ChatContact => ({
+    ...item,
+    pinned: value,
+  });
+  const applyLocal = (value: boolean): void => {
+    contacts.value = contacts.value.map((item) =>
+      item.id === target.id ? apply(item, value) : item,
+    );
+    if (peer.value?.id === target.id) peer.value = apply(peer.value, value);
+    if (profileContact.value?.id === target.id) {
+      profileContact.value = apply(profileContact.value, value);
+    }
+    if (groupDetail.value?.conversation.id === target.id) {
+      groupDetail.value = {
+        ...groupDetail.value,
+        conversation: apply(groupDetail.value.conversation, value),
+      };
+    }
+    if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
+    else pendingContactReorder.value = true;
+  };
+
+  applyLocal(pinned);
+
+  try {
+    await chatApi.setConversationPinned(target.id, pinned);
+    message.success(pinned ? '已置顶会话' : '已取消置顶');
+  } catch (error) {
+    applyLocal(target.pinned);
+    message.error((error as Error).message);
+  } finally {
+    pinPending.finish(target.id);
+  }
+}
+
 function applyRemark(contact: ChatContact, remark: string): ChatContact {
   return {
     ...contact,
@@ -2516,6 +2563,10 @@ function onChatMore(key: string | number): void {
   }
   if (key === 'select') {
     toggleSelectionMode();
+    return;
+  }
+  if (key === 'pin') {
+    void togglePinned();
     return;
   }
   if (key === 'clear') clearConversation();

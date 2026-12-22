@@ -462,6 +462,62 @@ describe('会话列表与分页', () => {
     await adminAgent.post(`/api/chat/groups/${groupConvId}/dissolve`).expect(200);
   });
 
+  it('单会话置顶：聊天页可单独切换好友和群聊，文件传输助手不支持', async () => {
+    const friendConv = await findConversation(adminAgent, peerId);
+    expect(friendConv).toBeTruthy();
+    const created = await adminAgent
+      .post('/api/chat/groups')
+      .send({ name: '单个置顶测试群', memberIds: [peerId] })
+      .expect(201);
+    const groupConvId = created.body.id as string;
+
+    const pinnedGroup = await adminAgent
+      .patch(`/api/chat/conversations/${groupConvId}/pinned`)
+      .send({ pinned: true });
+    expect(pinnedGroup.status).toBe(200);
+    expect(pinnedGroup.body).toEqual({ conversationId: groupConvId, pinned: true });
+
+    const pinnedFriend = await adminAgent
+      .patch(`/api/chat/conversations/${friendConv!.id}/pinned`)
+      .send({ pinned: true });
+    expect(pinnedFriend.status).toBe(200);
+    expect(pinnedFriend.body).toEqual({ conversationId: friendConv!.id, pinned: true });
+
+    const list = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
+    const items = list.body.items as ContactItem[];
+    expect(items[0]?.self).toBe(true);
+    expect(items.slice(1, 3).every((item) => item.pinned)).toBe(true);
+    expect(items.slice(1, 3).map((item) => item.id)).toContain(friendConv!.id);
+    expect(items.slice(1, 3).map((item) => item.id)).toContain(groupConvId);
+
+    const unpinned = await adminAgent
+      .patch(`/api/chat/conversations/${groupConvId}/pinned`)
+      .send({ pinned: false });
+    expect(unpinned.status).toBe(200);
+    expect(unpinned.body).toEqual({ conversationId: groupConvId, pinned: false });
+    const cleared = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
+    expect(
+      (cleared.body.items as ContactItem[]).find((item) => item.id === groupConvId)?.pinned,
+    ).toBe(false);
+
+    const self = items.find((item) => item.self)!;
+    const selfPinned = await adminAgent
+      .patch(`/api/chat/conversations/${self.id}/pinned`)
+      .send({ pinned: true });
+    expect(selfPinned.status).toBe(400);
+    const batchSelf = await adminAgent
+      .post('/api/chat/conversations/batch/pin')
+      .send({ conversationIds: [self.id], pinned: true });
+    expect(batchSelf.status).toBe(200);
+    expect(batchSelf.body).toEqual({ updated: 0, pinned: true });
+
+    await adminAgent
+      .patch(`/api/chat/conversations/${friendConv!.id}/pinned`)
+      .send({ pinned: false })
+      .expect(200);
+    await adminAgent.post(`/api/chat/groups/${groupConvId}/dissolve`).expect(200);
+  });
+
   it('会话级批量免打扰：好友和群聊统一处理，文件传输助手跳过', async () => {
     const friendConv = await findConversation(adminAgent, friendIds[2]!);
     expect(friendConv).toBeTruthy();

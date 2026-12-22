@@ -650,6 +650,7 @@ GET /api/notes/stats
 | POST   | `/conversations/:id/messages/forward` | 转发消息                      |
 | POST   | `/conversations/:id/read`             | 标记会话已读                  |
 | POST   | `/conversations/:id/nudge`            | 抖一抖（仅单聊）              |
+| PATCH  | `/conversations/:id/pinned`           | 置顶 / 取消置顶单个会话       |
 | GET    | `/conversations/:id/draft`            | 读取草稿                      |
 | PATCH  | `/conversations/:id/draft`            | 保存草稿                      |
 | POST   | `/read/batch`                         | 批量标记已读                  |
@@ -665,7 +666,8 @@ GET /api/notes/stats
 - 撤回：`{ ids }`（最多 200 条）；只能撤回自己的消息，别人的消息跳过并计入 `skipped`。撤回不删除消息行，而是保留原 ID、位置和时间，原地改成 `type: "system"` 的系统提示（内容为 `发送者展示名 撤回了一条消息`），同时清理附件字段和附件引用；响应返回 `{ recalled, skipped, messages }`，实时事件 `messages-recalled` 会带上按查看者解析后的 `messages` 列表
 - 转发：`{ toConversationId, ids }`（最多 200 条）
 - 批量已读：`{ conversationIds }`（最多 200 个）
-- 批量置顶：`{ conversationIds, pinned }`（最多 200 个），返回 `{ updated, pinned }`，推送实时事件 `conversation-pinned`
+- 单会话置顶：`{ pinned }`，返回 `{ conversationId, pinned }`，文件传输助手不支持置顶；推送实时事件 `conversation-pinned`
+- 批量置顶：`{ conversationIds, pinned }`（最多 200 个），返回 `{ updated, pinned }`，自动跳过文件传输助手；推送实时事件 `conversation-pinned`
 - 批量免打扰：`{ conversationIds, muted }`（最多 200 个），单聊复用好友免打扰、群聊复用群成员免打扰，文件传输助手会被跳过；返回 `{ updated, muted }`
 - 草稿：`{ content }`
 - 清空：只设置当前用户的清空水位并重置其未读、删除草稿，其他成员视图不受影响，也不会向对方或群成员推送事件；当会话内所有当前有效成员的水位都覆盖到某条消息后，该消息及其不再被引用的附件会被后台回收（启动时及每日也会全量回收一次）

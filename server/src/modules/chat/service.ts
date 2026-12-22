@@ -1493,6 +1493,30 @@ export const chatService = {
     return { read, conversations: count };
   },
 
+  /** 单会话置顶 / 取消置顶：只影响当前用户自己的会话列表 */
+  setPinned(
+    userId: string,
+    conversationId: string,
+    pinned: boolean,
+  ): { conversationId: string; pinned: boolean } {
+    const { conversation } = requireConversationMember(userId, conversationId);
+    const peerId = conversation.type === 'direct' ? directPeerId(conversationId, userId) : null;
+    if (peerId === userId) throw AppError.badRequest('文件传输助手不支持置顶');
+
+    const now = nowMs();
+    transaction(() => {
+      chatRepo.ensureThread({ userId, conversationId, peerId, now });
+      chatRepo.setThreadPinned(userId, conversationId, pinned ? now : null);
+    });
+    publishToUser(userId, 'chat', {
+      kind: 'conversation-pinned',
+      conversationId,
+      conversationIds: [conversationId],
+      pinned,
+    });
+    return { conversationId, pinned };
+  },
+
   /** 批量置顶 / 取消置顶：只影响当前用户自己的会话列表 */
   setPinnedMany(
     userId: string,
@@ -1501,25 +1525,28 @@ export const chatService = {
   ): { updated: number; pinned: boolean } {
     const ids = [...new Set(conversationIds)];
     const now = nowMs();
-    let updated = 0;
+    const updatedIds: string[] = [];
     transaction(() => {
       for (const conversationId of ids) {
         const conversation = chatRepo.findConversation(conversationId);
         if (!conversation) continue;
         if (!chatRepo.findActiveMember(conversationId, userId)) continue;
-        chatRepo.ensureThread({
-          userId,
-          conversationId,
-          peerId: conversation.type === 'direct' ? directPeerId(conversationId, userId) : null,
-          now,
-        });
-        updated += chatRepo.setThreadPinned(userId, conversationId, pinned ? now : null);
+        const peerId = conversation.type === 'direct' ? directPeerId(conversationId, userId) : null;
+        if (peerId === userId) continue;
+        chatRepo.ensureThread({ userId, conversationId, peerId, now });
+        if (chatRepo.setThreadPinned(userId, conversationId, pinned ? now : null) > 0) {
+          updatedIds.push(conversationId);
+        }
       }
     });
-    if (updated > 0) {
-      publishToUser(userId, 'chat', { kind: 'conversation-pinned', conversationIds: ids, pinned });
+    if (updatedIds.length > 0) {
+      publishToUser(userId, 'chat', {
+        kind: 'conversation-pinned',
+        conversationIds: updatedIds,
+        pinned,
+      });
     }
-    return { updated, pinned };
+    return { updated: updatedIds.length, pinned };
   },
 
   /** 批量免打扰：按会话类型复用好友 / 群聊现有的免打扰存储 */

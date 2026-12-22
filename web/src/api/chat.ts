@@ -191,6 +191,13 @@ export const chatApi = {
     return post<{ read: number }>('/chat/read/all', {}, { silent: true });
   },
 
+  setConversationPinned(
+    conversationId: string,
+    pinned: boolean,
+  ): Promise<{ conversationId: string; pinned: boolean }> {
+    return patch(`/chat/conversations/${conversationId}/pinned`, { pinned });
+  },
+
   setConversationsPinnedBatch(
     conversationIds: string[],
     pinned: boolean,
