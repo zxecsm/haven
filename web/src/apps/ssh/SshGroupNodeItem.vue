@@ -36,8 +36,8 @@ const emit = defineEmits<{
   'delete-group': [id: string];
   'edit-host': [host: SshHost];
   'delete-host': [host: SshHost];
-  select: [kind: 'group' | 'host', id: string, event: MouseEvent];
-  'long-press': [kind: 'group' | 'host', id: string];
+  select: [id: string, event: MouseEvent];
+  'long-press': [id: string];
 }>();
 
 const isOpen = computed(() => props.expanded[props.node.id] ?? true);
@@ -62,7 +62,6 @@ const hostMenuOptions: DropdownOption[] = [
 ];
 
 const groupClasses = computed(() => ({
-  selected: props.selectedIds.has(props.node.id),
   'drop-before': props.dropTargetId === props.node.id && props.dropPosition === 'before',
   'drop-after': props.dropTargetId === props.node.id && props.dropPosition === 'after',
   'drop-inside': props.dropTargetId === props.node.id && props.dropPosition === 'inside',
@@ -74,19 +73,6 @@ function toggle(event: MouseEvent): void {
 }
 
 function onGroupClick(event: MouseEvent): void {
-  if (!props.selectMode) return;
-  event.preventDefault();
-  event.stopPropagation();
-  emit('select', 'group', props.node.id, event);
-}
-
-function onGroupNameClick(event: MouseEvent): void {
-  if (props.selectMode) {
-    event.preventDefault();
-    event.stopPropagation();
-    emit('select', 'group', props.node.id, event);
-    return;
-  }
   toggle(event);
 }
 
@@ -100,7 +86,7 @@ function handleGroupMenu(key: string): void {
 function onHostClick(event: MouseEvent, host: SshHost): void {
   if (props.selectMode) {
     event.preventDefault();
-    emit('select', 'host', host.id, event);
+    emit('select', host.id, event);
     return;
   }
   emit('open-host', host);
@@ -108,17 +94,12 @@ function onHostClick(event: MouseEvent, host: SshHost): void {
 
 function onHostCheck(event: MouseEvent, host: SshHost): void {
   event.stopPropagation();
-  emit('select', 'host', host.id, event);
-}
-
-/** 触摸端长按分组行：交给父级进入多选或扩展区间选择 */
-function onGroupLongPress(): void {
-  emit('long-press', 'group', props.node.id);
+  emit('select', host.id, event);
 }
 
 /** 触摸端长按主机行：交给父级进入多选或扩展区间选择 */
 function onHostLongPress(host: SshHost): void {
-  emit('long-press', 'host', host.id);
+  emit('long-press', host.id);
 }
 
 function handleHostMenu(key: string, host: SshHost): void {
@@ -155,17 +136,9 @@ function commitRename(): void {
       :data-ssh-id="node.id"
       :data-ssh-parent-id="node.parentId ?? ''"
       draggable="true"
-      v-long-press="onGroupLongPress"
       @click="onGroupClick"
       @dblclick="startRename"
     >
-      <SelectionCheck
-        v-if="selectMode"
-        class="host-check"
-        :checked="selectedIds.has(node.id)"
-        :label="`选择分组 ${node.name}`"
-        @pick="emit('select', 'group', node.id, $event)"
-      />
       <button class="chevron" :class="{ open: isOpen }" @click="toggle">
         <IconChevronRight />
       </button>
@@ -181,7 +154,7 @@ function commitRename(): void {
         @keydown.esc.prevent="editing = false"
         @blur="commitRename"
       />
-      <span v-else class="name" @click="onGroupNameClick">
+      <span v-else class="name">
         <HighlightText :text="node.name" :query="query" />
       </span>
 
@@ -266,8 +239,8 @@ function commitRename(): void {
         @delete-group="emit('delete-group', $event)"
         @edit-host="emit('edit-host', $event)"
         @delete-host="emit('delete-host', $event)"
-        @select="(kind, id, event) => emit('select', kind, id, event)"
-        @long-press="(kind, id) => emit('long-press', kind, id)"
+        @select="(id, event) => emit('select', id, event)"
+        @long-press="(id) => emit('long-press', id)"
       />
     </div>
   </div>

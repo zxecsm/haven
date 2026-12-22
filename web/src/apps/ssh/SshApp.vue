@@ -164,8 +164,7 @@ interface TreeDropTarget {
 
 const treeRef = ref<HTMLElement>();
 const selectedHostIds = ref<Set<string>>(new Set());
-const selectedGroupIds = ref<Set<string>>(new Set());
-const treeAnchor = ref<FlatTreeItem | null>(null);
+const treeAnchor = ref<string | null>(null);
 const treeSelecting = ref(false);
 const quickSelecting = ref(false);
 const treeMoveTarget = ref('');
@@ -173,10 +172,7 @@ const treeMoving = ref(false);
 const treeDrag = ref<TreeDragPayload | null>(null);
 const treeDropTarget = ref<TreeDropTarget | null>(null);
 
-const selectedTreeIds = computed(
-  () => new Set([...selectedHostIds.value, ...selectedGroupIds.value]),
-);
-const selectedTreeCount = computed(() => selectedHostIds.value.size + selectedGroupIds.value.size);
+const selectedHostCount = computed(() => selectedHostIds.value.size);
 const treeMoveOptions = computed(() => [{ label: '根目录', value: '' }, ...groupOptions.value]);
 const treeDropId = computed(() =>
   treeDropTarget.value && treeDropTarget.value.kind !== 'root' ? treeDropTarget.value.id : null,
@@ -200,9 +196,17 @@ const visibleTreeItems = computed<FlatTreeItem[]>(() => {
   return out;
 });
 
+const visibleHostIds = computed(() =>
+  visibleTreeItems.value.filter((item) => item.kind === 'host').map((item) => item.id),
+);
+const allVisibleHostsSelected = computed(
+  () =>
+    visibleHostIds.value.length > 0 &&
+    visibleHostIds.value.every((id) => selectedHostIds.value.has(id)),
+);
+
 function clearTreeSelection(): void {
   selectedHostIds.value = new Set();
-  selectedGroupIds.value = new Set();
   treeAnchor.value = null;
 }
 
@@ -232,83 +236,74 @@ onKeyStroke('Escape', () => {
   if (quickSelecting.value) quickSelecting.value = false;
 });
 
-function toggleTreeSelection(kind: TreeItemKind, id: string): void {
-  const target = kind === 'host' ? selectedHostIds : selectedGroupIds;
-  const next = new Set(target.value);
+function toggleHostSelection(id: string): void {
+  const next = new Set(selectedHostIds.value);
   if (next.has(id)) next.delete(id);
   else next.add(id);
-  target.value = next;
-  treeAnchor.value = { kind, id };
+  selectedHostIds.value = next;
+  treeAnchor.value = id;
 }
 
-function replaceTreeSelection(items: FlatTreeItem[]): void {
+function replaceHostSelection(items: FlatTreeItem[]): void {
   const hosts = new Set<string>();
-  const groups = new Set<string>();
   for (const item of items) {
     if (item.kind === 'host') hosts.add(item.id);
-    else groups.add(item.id);
   }
   selectedHostIds.value = hosts;
-  selectedGroupIds.value = groups;
 }
 
-function selectAllTree(): void {
-  replaceTreeSelection(visibleTreeItems.value);
+function toggleAllTreeHosts(): void {
+  if (allVisibleHostsSelected.value) {
+    clearTreeSelection();
+    return;
+  }
+  replaceHostSelection(visibleTreeItems.value);
 }
 
-function onTreeSelect(kind: TreeItemKind, id: string, event: MouseEvent): void {
+function onTreeSelect(id: string, event: MouseEvent): void {
   if (event.shiftKey) {
     const items = visibleTreeItems.value;
-    const to = items.findIndex((item) => item.kind === kind && item.id === id);
+    const to = items.findIndex((item) => item.kind === 'host' && item.id === id);
     if (to < 0) return;
-    const anchor = treeAnchor.value;
-    const from = anchor
-      ? items.findIndex((item) => item.kind === anchor.kind && item.id === anchor.id)
+    const from = treeAnchor.value
+      ? items.findIndex((item) => item.kind === 'host' && item.id === treeAnchor.value)
       : -1;
-    if (from < 0) replaceTreeSelection([{ kind, id }]);
+    if (from < 0) replaceHostSelection([{ kind: 'host', id }]);
     else {
       const start = Math.min(from, to);
       const end = Math.max(from, to);
-      replaceTreeSelection(items.slice(start, end + 1));
+      replaceHostSelection(items.slice(start, end + 1));
     }
-    treeAnchor.value = { kind, id };
+    treeAnchor.value = id;
     return;
   }
-  toggleTreeSelection(kind, id);
+  toggleHostSelection(id);
 }
 
 /** 触摸端长按主机树节点：仅在已进入多选且存在选中项时从锚点做区间选择 */
-function onTreeLongPress(kind: TreeItemKind, id: string): void {
-  const target = kind === 'host' ? selectedHostIds.value : selectedGroupIds.value;
-  if (!treeSelecting.value || selectedTreeCount.value === 0 || !treeAnchor.value) return;
-  if (target.has(id)) {
-    treeAnchor.value = { kind, id };
+function onTreeLongPress(id: string): void {
+  if (!treeSelecting.value || selectedHostIds.value.size === 0 || !treeAnchor.value) return;
+  if (selectedHostIds.value.has(id)) {
+    treeAnchor.value = id;
     return;
   }
   const items = visibleTreeItems.value;
-  const to = items.findIndex((item) => item.kind === kind && item.id === id);
+  const to = items.findIndex((item) => item.kind === 'host' && item.id === id);
   if (to < 0) return;
-  const anchor = treeAnchor.value;
-  const from = items.findIndex((item) => item.kind === anchor.kind && item.id === anchor.id);
-  if (from < 0) replaceTreeSelection([{ kind, id }]);
-  else replaceTreeSelection(items.slice(Math.min(from, to), Math.max(from, to) + 1));
-  treeAnchor.value = { kind, id };
+  const from = items.findIndex((item) => item.kind === 'host' && item.id === treeAnchor.value);
+  if (from < 0) replaceHostSelection([{ kind: 'host', id }]);
+  else replaceHostSelection(items.slice(Math.min(from, to), Math.max(from, to) + 1));
+  treeAnchor.value = id;
 }
 
 async function moveSelectedTree(): Promise<void> {
   const hostIds = [...selectedHostIds.value];
-  const groupIds = [...selectedGroupIds.value];
-  if (hostIds.length === 0 && groupIds.length === 0) return;
+  if (hostIds.length === 0) return;
   const target = treeMoveTarget.value || null;
-  if (target && selectedGroupIds.value.has(target)) {
-    message.warning('不能移动到选中的分组');
-    return;
-  }
 
   treeMoving.value = true;
   try {
-    if (hostIds.length > 0) await sshApi.positionHosts(hostIds, target, {});
-    if (groupIds.length > 0) await sshApi.positionGroups(groupIds, target, {});
+    await sshApi.positionHosts(hostIds, target, {});
     await loadTree();
     message.success('已移动');
   } catch (error) {
@@ -319,20 +314,16 @@ async function moveSelectedTree(): Promise<void> {
 }
 
 function removeSelectedTree(): void {
-  const hostCount = selectedHostIds.value.size;
-  const groupCount = selectedGroupIds.value.size;
-  if (hostCount === 0 && groupCount === 0) return;
   const hostIds = [...selectedHostIds.value];
-  const groupIds = [...selectedGroupIds.value];
+  if (hostIds.length === 0) return;
   dialog.warning({
-    title: '删除选中项',
-    content: `将删除 ${hostCount} 台主机、${groupCount} 个分组；分组内的主机会移到根目录。`,
+    title: '删除选中主机',
+    content: `将删除选中的 ${hostIds.length} 台主机，相关终端标签会一并关闭。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        if (hostIds.length > 0) await sshApi.removeHosts(hostIds);
-        if (groupIds.length > 0) await sshApi.removeGroups(groupIds);
+        await sshApi.removeHosts(hostIds);
         await loadTree();
         message.success('已删除');
       } catch (error) {
@@ -355,8 +346,7 @@ function onTreeDragStart(event: DragEvent): void {
   const id = row.dataset.sshId;
   if ((kind !== 'host' && kind !== 'group') || !id) return;
 
-  const selected = kind === 'host' ? selectedHostIds.value : selectedGroupIds.value;
-  const ids = selected.has(id) ? [...selected] : [id];
+  const ids = kind === 'host' && selectedHostIds.value.has(id) ? [...selectedHostIds.value] : [id];
   treeDrag.value = { kind, ids };
   event.dataTransfer?.setData('application/x-haven-ssh', JSON.stringify({ kind, ids }));
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
@@ -532,12 +522,12 @@ function onLooseHostClick(event: MouseEvent, host: SshHost): void {
     return;
   }
   event.preventDefault();
-  onTreeSelect('host', host.id, event);
+  onTreeSelect(host.id, event);
 }
 
 function onLooseHostCheck(event: MouseEvent, host: SshHost): void {
   event.stopPropagation();
-  onTreeSelect('host', host.id, event);
+  onTreeSelect(host.id, event);
 }
 
 function onLooseHostMenu(key: string, host: SshHost): void {
@@ -2257,9 +2247,11 @@ watch(
       </div>
 
       <SelectionBar
-        v-if="selectedTreeCount > 0"
-        :count="selectedTreeCount"
-        @toggle-all="selectAllTree"
+        v-if="selectedHostCount > 0"
+        :count="selectedHostCount"
+        unit="台主机"
+        :all-selected="allVisibleHostsSelected"
+        @toggle-all="toggleAllTreeHosts"
         @clear="exitSelectMode"
       >
         <NSelect
@@ -2278,7 +2270,7 @@ watch(
         ref="treeRef"
         class="tree"
         :class="{ 'root-drop': treeRootDrop }"
-        :data-long-press-select="treeSelecting && selectedTreeCount > 0 ? '' : undefined"
+        :data-long-press-select="treeSelecting && selectedHostCount > 0 ? '' : undefined"
         @dragstart="onTreeDragStart"
         @dragover.prevent="onTreeDragOver"
         @dragleave="onTreeDragLeave"
@@ -2300,7 +2292,7 @@ watch(
           :depth="0"
           :selected-host-id="activeTab?.host.id ?? null"
           :expanded="expanded"
-          :selected-ids="selectedTreeIds"
+          :selected-ids="selectedHostIds"
           :select-mode="treeSelecting"
           :drop-target-id="treeDropId"
           :drop-position="treeDropPosition"
@@ -2323,7 +2315,7 @@ watch(
           class="loose-host"
           :class="{
             active: activeTab?.host.id === host.id,
-            selected: selectedTreeIds.has(host.id),
+            selected: selectedHostIds.has(host.id),
             'drop-before': treeDropId === host.id && treeDropPosition === 'before',
             'drop-after': treeDropId === host.id && treeDropPosition === 'after',
           }"
@@ -2331,13 +2323,13 @@ watch(
           :data-ssh-id="host.id"
           :data-ssh-group-id="''"
           draggable="true"
-          v-long-press="() => onTreeLongPress('host', host.id)"
+          v-long-press="() => onTreeLongPress(host.id)"
           @click="onLooseHostClick($event, host)"
         >
           <SelectionCheck
             v-if="treeSelecting"
             class="loose-check"
-            :checked="selectedTreeIds.has(host.id)"
+            :checked="selectedHostIds.has(host.id)"
             :label="`选择主机 ${host.title}`"
             @pick="onLooseHostCheck($event, host)"
           />
