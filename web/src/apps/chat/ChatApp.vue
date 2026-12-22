@@ -312,8 +312,8 @@ const forwardTotal = ref(0);
 const forwardNextCursor = ref<string | null>(null);
 const forwardLoading = ref(false);
 const forwardLoadingMore = ref(false);
-const forwardListRef = ref<VirtualListInst | null>(null);
-/** .forward-row 行高 2.5rem，与邀请成员列表的 .user-picker-row 保持一致，按缩放取整后通过样式变量同步 */
+const forwardListRef = ref<{ scrollToTop: () => void } | null>(null);
+/** .forward-row 行高 2.5rem，与邀请成员列表的 .user-picker-row 保持一致，按缩放取整后作为虚拟列表行高 */
 const forwardItemSize = computed(() => Math.round(2.5 * BASE_FONT_SIZE * settings.scale));
 const forwardSearchInput = ref<{ focus: () => void }>();
 const FORWARD_PAGE_SIZE = 200;
@@ -3086,7 +3086,7 @@ function openForward(): void {
   void loadForwardContacts(true);
   void nextTick(() => {
     forwardSearchInput.value?.focus();
-    forwardListRef.value?.scrollTo({ position: 'top' });
+    forwardListRef.value?.scrollToTop();
   });
 }
 
@@ -3128,23 +3128,13 @@ async function loadForwardContacts(reset = false): Promise<void> {
   }
 }
 
-function onForwardScroll(event: Event): void {
-  const element = event.target as HTMLElement | null;
-  if (!element) return;
-  if (forwardLoading.value || forwardLoadingMore.value || !forwardNextCursor.value) {
-    return;
-  }
-  const distanceToBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
-  if (distanceToBottom <= 120) void loadForwardContacts();
-}
-
 function applyForwardSearch(): void {
   forwardQuery.value = forwardFilter.value.trim();
   forwardTargetId.value = '';
   forwardResults.value = [];
   forwardTotal.value = 0;
   forwardNextCursor.value = null;
-  forwardListRef.value?.scrollTo({ position: 'top' });
+  forwardListRef.value?.scrollToTop();
   void loadForwardContacts(true);
 }
 
@@ -5142,25 +5132,16 @@ onBeforeUnmount(() => {
         />
       </div>
       <div class="forward-body">
-        <p v-if="forwardLoading && forwardResults.length === 0" class="forward-more">加载中…</p>
-        <CatEmpty
-          v-else-if="forwardResults.length === 0"
-          size="xs"
-          text="没有匹配的会话"
-          hint="换个名字，或者先添加好友 / 发起群聊"
-        />
-        <NVirtualList
-          v-else
+        <VirtualList
           ref="forwardListRef"
-          class="forward-virtual h-vl-inset-x"
-          :style="{ '--forward-row-height': `${forwardItemSize}px` }"
+          padding-x="0.25rem"
           :items="forwardResults"
           :item-size="forwardItemSize"
-          key-field="id"
-          ignore-item-resize
+          :has-more="Boolean(forwardNextCursor)"
+          :loading-more="forwardLoadingMore"
           :padding-top="4"
           :padding-bottom="4"
-          @scroll="onForwardScroll"
+          @load-more="loadForwardContacts(false)"
         >
           <template #default="{ item: contact }">
             <button
@@ -5193,9 +5174,17 @@ onBeforeUnmount(() => {
               <span v-if="contact.type === 'group'" class="forward-tag">群聊</span>
             </button>
           </template>
-        </NVirtualList>
+          <template #empty>
+            <p v-if="forwardLoading" class="picker-hint">加载中…</p>
+            <CatEmpty
+              v-else
+              size="xs"
+              text="没有匹配的会话"
+              hint="换个名字，或者先添加好友 / 发起群聊"
+            />
+          </template>
+        </VirtualList>
       </div>
-      <p v-if="forwardLoadingMore" class="forward-more">加载中…</p>
       <template #footer>
         <div class="forward-actions">
           <NButton size="small" @click="forwardOpen = false">取消</NButton>
@@ -6406,20 +6395,8 @@ onBeforeUnmount(() => {
   border-radius: 0.5rem;
 }
 
-.forward-virtual {
-  --h-vl-padding-x: 0.25rem;
-}
-
 .forward-body :deep(.cat-empty) {
   flex: 1;
-}
-
-.forward-more {
-  padding: 0.375rem 0;
-  margin: 0;
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
-  text-align: center;
 }
 
 .forward-row {
@@ -6428,7 +6405,7 @@ onBeforeUnmount(() => {
   align-items: center;
   box-sizing: border-box;
   width: 100%;
-  height: var(--forward-row-height, 2.5rem);
+  height: 2.5rem;
   padding: 0 0.375rem;
   font: inherit;
   color: inherit;
