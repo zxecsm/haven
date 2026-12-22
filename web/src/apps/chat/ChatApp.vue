@@ -1456,6 +1456,19 @@ function onGroupCreateUserClick(user: GroupMemberCandidate, event: MouseEvent): 
   toggleGroupCreateUser(user);
 }
 
+/** 触摸端长按候选用户：等价于 Shift 连选；尚未选中任何人时长按选中该项并设为锚点 */
+function onGroupCreateUserLongPress(user: GroupMemberCandidate): void {
+  if (groupCreateSelected.value.includes(user.id)) {
+    groupCreateAnchor.value = user.id;
+    return;
+  }
+  if (groupCreateSelected.value.length === 0 || !groupCreateAnchor.value) {
+    toggleGroupCreateUser(user);
+    return;
+  }
+  selectGroupCreateRange(user);
+}
+
 function removeGroupCreatePicked(userId: string): void {
   groupCreateSelected.value = groupCreateSelected.value.filter((id) => id !== userId);
   groupCreatePicked.value = groupCreatePicked.value.filter((item) => item.id !== userId);
@@ -1763,6 +1776,19 @@ function onAddMemberUserClick(user: GroupMemberCandidate, event: MouseEvent): vo
     return;
   }
   toggleAddMemberUser(user);
+}
+
+/** 触摸端长按候选用户：等价于 Shift 连选；尚未选中任何人时长按选中该项并设为锚点 */
+function onAddMemberUserLongPress(user: GroupMemberCandidate): void {
+  if (addMemberSelected.value.includes(user.id)) {
+    addMemberAnchor.value = user.id;
+    return;
+  }
+  if (addMemberSelected.value.length === 0 || !addMemberAnchor.value) {
+    toggleAddMemberUser(user);
+    return;
+  }
+  selectAddMemberRange(user);
 }
 
 function removeAddMemberPicked(userId: string): void {
@@ -5265,7 +5291,7 @@ onBeforeUnmount(() => {
           :show-button="true"
           @search="applyGroupCreateSearch"
         />
-        <div class="user-picker-body">
+        <div class="user-picker-body" data-long-press-always>
           <VirtualList
             ref="groupCreateListRef"
             padding-x="0.25rem"
@@ -5282,6 +5308,7 @@ onBeforeUnmount(() => {
                 :key="user.id"
                 class="user-picker-row"
                 :class="{ picked: groupCreateSelected.includes(user.id) }"
+                v-long-press="() => onGroupCreateUserLongPress(user)"
                 @click="onGroupCreateUserClick(user, $event)"
               >
                 <SelectionCheck
@@ -5590,7 +5617,7 @@ onBeforeUnmount(() => {
           <IconX />
         </button>
       </div>
-      <div class="user-picker-body">
+      <div class="user-picker-body" data-long-press-always>
         <VirtualList
           ref="addMemberListRef"
           padding-x="0.25rem"
@@ -5607,6 +5634,7 @@ onBeforeUnmount(() => {
               :key="user.id"
               class="user-picker-row"
               :class="{ picked: addMemberSelected.includes(user.id) }"
+              v-long-press="() => onAddMemberUserLongPress(user)"
               @click="onAddMemberUserClick(user, $event)"
             >
               <SelectionCheck
