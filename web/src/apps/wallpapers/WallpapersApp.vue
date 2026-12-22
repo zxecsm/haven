@@ -45,6 +45,7 @@ import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 import { useWallpaperStore, type WallpaperHistoryEntry } from '@/stores/wallpaper';
 import type { Wallpaper, WallpaperVisibility } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -62,7 +63,6 @@ const uploads = useUploadStore();
 
 const PAGE_SIZE = 60;
 const TRASH_PAGE_SIZE = 50;
-const BATCH_LIMIT = 200;
 
 const items = ref<Wallpaper[]>([]);
 const type = useStorage<WallpaperType>('haven:wallpapers:type', 'desktop');
@@ -253,6 +253,8 @@ const historyFavoriteBusy = ref<Set<string>>(new Set());
 /** 正在应用 / 随机应用中的壁纸 id，避免重复点击 */
 const applyingId = ref('');
 const batchFavoriteBusy = ref(false);
+const batchBusy = ref(false);
+const trashBusy = ref(false);
 const randomBusy = ref(false);
 
 /** 收藏 / 取消收藏历史记录里的壁纸，并把最新状态同步回本地历史快照 */
@@ -321,19 +323,28 @@ async function batchHistoryFavorite(favorite: boolean): Promise<void> {
   if (ids.length === 0 || historyBatchBusy.value) return;
 
   historyBatchBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const result = await wallpapersApi.batchFavorite(ids, favorite);
-    if (userId.value) wallpaperStore.setHistoryFavorite(userId.value, ids, favorite);
+    const results = await runBatched(ids, async (batch) => {
+      const result = await wallpapersApi.batchFavorite(batch, favorite);
+      succeeded.push(...batch);
+      return result;
+    });
+    const updated = results.reduce((sum, result) => sum + result.updated, 0);
+    const copied = results.reduce((sum, result) => sum + result.copied, 0);
     message.success(
       favorite
-        ? result.copied > 0
-          ? `已收藏 ${result.updated} 张，新增 ${result.copied} 张到壁纸库`
-          : `已收藏 ${result.updated} 张`
-        : `已取消收藏 ${result.updated} 张`,
+        ? copied > 0
+          ? `已收藏 ${updated} 张，新增 ${copied} 张到壁纸库`
+          : `已收藏 ${updated} 张`
+        : `已取消收藏 ${updated} 张`,
     );
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (succeeded.length > 0 && userId.value) {
+      wallpaperStore.setHistoryFavorite(userId.value, succeeded, favorite);
+    }
     historyBatchBusy.value = false;
   }
 }
@@ -361,11 +372,13 @@ async function confirmBatchHistoryRemove(): Promise<void> {
     : [];
 
   historyBatchRemoving.value = true;
+  const removedIds: string[] = [];
   try {
     if (removableIds.length > 0) {
-      await wallpapersApi.batchRemove(removableIds);
-      for (const id of removableIds) wallpaperStore.clearItem(userId.value, id);
-      trashCount.value += removableIds.length;
+      await runBatched(removableIds, async (batch) => {
+        await wallpapersApi.batchRemove(batch);
+        removedIds.push(...batch);
+      });
     }
     wallpaperStore.removeHistoryMany(userId.value, entries);
     clearHistorySelection();
@@ -378,6 +391,10 @@ async function confirmBatchHistoryRemove(): Promise<void> {
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (removedIds.length > 0) {
+      for (const id of removedIds) wallpaperStore.clearItem(userId.value, id);
+      trashCount.value += removedIds.length;
+    }
     historyBatchRemoving.value = false;
   }
 }
@@ -567,10 +584,6 @@ function toggleSelected(id: string): void {
     selectedIds.value = next;
     return;
   }
-  if (next.size >= BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 张壁纸`);
-    return;
-  }
   next.add(id);
   selectedIds.value = next;
   selectionAnchor.value = id;
@@ -590,11 +603,8 @@ function selectRange(id: string): void {
   const start = Math.min(from, to);
   const end = Math.max(from, to);
   const range = list.slice(start, end + 1);
-  selectedIds.value = new Set(range.slice(0, BATCH_LIMIT));
+  selectedIds.value = new Set(range);
   selectionAnchor.value = id;
-  if (range.length > BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 张壁纸`);
-  }
 }
 
 function onPick(item: Wallpaper, event: MouseEvent): void {
@@ -634,12 +644,9 @@ function toggleSelectAll(): void {
     clearSelection();
     return;
   }
-  const ids = items.value.slice(0, BATCH_LIMIT).map((item) => item.id);
+  const ids = items.value.map((item) => item.id);
   selectedIds.value = new Set(ids);
   selectionAnchor.value = ids[0] ?? null;
-  if (items.value.length > BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 张壁纸`);
-  }
 }
 
 function clearHistorySelection(): void {
@@ -654,10 +661,6 @@ function toggleHistorySelected(entry: WallpaperHistoryEntry): void {
     next.delete(key);
     historyAnchor.value = key;
     historySelected.value = next;
-    return;
-  }
-  if (next.size >= BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 条记录`);
     return;
   }
   next.add(key);
@@ -679,7 +682,7 @@ function selectHistoryRange(entry: WallpaperHistoryEntry): void {
   }
   const start = Math.min(from, to);
   const end = Math.max(from, to);
-  historySelected.value = new Set(keys.slice(start, end + 1).slice(0, BATCH_LIMIT));
+  historySelected.value = new Set(keys.slice(start, end + 1));
   historyAnchor.value = key;
 }
 
@@ -689,7 +692,7 @@ function toggleHistorySelectAll(): void {
     return;
   }
   const keys = historyEntries.value.map(historyKey);
-  historySelected.value = new Set(keys.slice(0, BATCH_LIMIT));
+  historySelected.value = new Set(keys);
   historyAnchor.value = keys[0] ?? null;
 }
 
@@ -951,30 +954,54 @@ function openTrash(): void {
 }
 
 async function restoreTrash(ids: string[]): Promise<void> {
+  if (ids.length === 0 || trashBusy.value) return;
+  trashBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const records = ids
-      .map((id) => trashRecords.get(id))
-      .filter((record): record is Wallpaper => Boolean(record));
-    const result = await wallpapersApi.restore(ids);
-    message.success(`已恢复 ${result.restored} 张壁纸`);
-    removeTrashLocal(ids);
-    insertRestoredWallpapers(records);
+    const results = await runBatched(ids, async (batch) => {
+      const result = await wallpapersApi.restore(batch);
+      succeeded.push(...batch);
+      return result;
+    });
+    const restored = results.reduce((sum, result) => sum + result.restored, 0);
+    message.success(`已恢复 ${restored} 张壁纸`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    if (succeeded.length > 0) {
+      const records = succeeded
+        .map((id) => trashRecords.get(id))
+        .filter((record): record is Wallpaper => Boolean(record));
+      removeTrashLocal(succeeded);
+      insertRestoredWallpapers(records);
+    }
+    trashBusy.value = false;
   }
 }
 
 async function purgeTrash(ids: string[]): Promise<void> {
+  if (ids.length === 0 || trashBusy.value) return;
+  trashBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const result = await wallpapersApi.purge(ids);
-    message.success(`已彻底删除 ${result.purged} 张壁纸`);
-    removeTrashLocal(ids);
+    const results = await runBatched(ids, async (batch) => {
+      const result = await wallpapersApi.purge(batch);
+      succeeded.push(...batch);
+      return result;
+    });
+    const purged = results.reduce((sum, result) => sum + result.purged, 0);
+    message.success(`已彻底删除 ${purged} 张壁纸`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    if (succeeded.length > 0) removeTrashLocal(succeeded);
+    trashBusy.value = false;
   }
 }
 
 async function emptyTrash(): Promise<void> {
+  if (trashBusy.value) return;
+  trashBusy.value = true;
   try {
     const result = await wallpapersApi.emptyTrash();
     message.success(`已清空回收站，共 ${result.purged} 张壁纸`);
@@ -986,6 +1013,8 @@ async function emptyTrash(): Promise<void> {
     trashHasMore.value = false;
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    trashBusy.value = false;
   }
 }
 
@@ -1253,50 +1282,74 @@ async function batchVisibility(value: string | number): Promise<void> {
     return;
   }
   const visibility = value === 'public' ? 'public' : 'private';
+  if (batchBusy.value) return;
+  batchBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const result = await wallpapersApi.batchVisibility(ids, visibility);
+    const results = await runBatched(ids, async (batch) => {
+      const result = await wallpapersApi.batchVisibility(batch, visibility);
+      succeeded.push(...batch);
+      return result;
+    });
+    const updated = results.reduce((sum, result) => sum + result.updated, 0);
+    const skipped = results.reduce((sum, result) => sum + result.skipped, 0);
     message.success(
-      `已将 ${result.updated} 张壁纸设为${visibility === 'public' ? '公开' : '私密'}${
-        result.skipped > 0 ? `，跳过 ${result.skipped} 张` : ''
+      `已将 ${updated} 张壁纸设为${visibility === 'public' ? '公开' : '私密'}${
+        skipped > 0 ? `，跳过 ${skipped} 张` : ''
       }`,
     );
-    const changed = new Set(ids);
-    items.value = items.value.map((item) =>
-      changed.has(item.id) ? { ...item, visibility } : item,
-    );
-    if (scope.value === 'public' && visibility === 'private') removeLocal(ids);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    if (succeeded.length > 0) {
+      const changed = new Set(succeeded);
+      items.value = items.value.map((item) =>
+        changed.has(item.id) ? { ...item, visibility } : item,
+      );
+      if (scope.value === 'public' && visibility === 'private') removeLocal(succeeded);
+    }
+    batchBusy.value = false;
   }
 }
 
 async function batchFavorite(favorite: boolean): Promise<void> {
   const ids = [...selectedIds.value];
-  if (ids.length === 0 || batchFavoriteBusy.value) return;
+  if (ids.length === 0 || batchFavoriteBusy.value || batchBusy.value) return;
 
   batchFavoriteBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const result = await wallpapersApi.batchFavorite(ids, favorite);
+    const results = await runBatched(ids, async (batch) => {
+      const result = await wallpapersApi.batchFavorite(batch, favorite);
+      succeeded.push(...batch);
+      return result;
+    });
+    const updated = results.reduce((sum, result) => sum + result.updated, 0);
+    const copied = results.reduce((sum, result) => sum + result.copied, 0);
     message.success(
       favorite
-        ? result.copied > 0
-          ? `已收藏 ${result.updated} 张，新增 ${result.copied} 张到壁纸库`
-          : `已收藏 ${result.updated} 张`
-        : `已取消收藏 ${result.updated} 张`,
+        ? copied > 0
+          ? `已收藏 ${updated} 张，新增 ${copied} 张到壁纸库`
+          : `已收藏 ${updated} 张`
+        : `已取消收藏 ${updated} 张`,
     );
-    const affected = new Set(ids);
-    items.value = items.value.map((item) => (affected.has(item.id) ? { ...item, favorite } : item));
-    if (scope.value === 'favorites' && !favorite) removeLocal(ids);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (succeeded.length > 0) {
+      const affected = new Set(succeeded);
+      items.value = items.value.map((item) =>
+        affected.has(item.id) ? { ...item, favorite } : item,
+      );
+      if (scope.value === 'favorites' && !favorite) removeLocal(succeeded);
+    }
     batchFavoriteBusy.value = false;
   }
 }
 
 function batchDelete(): void {
   const ids = [...selectedIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
   if (!canBatchDelete.value) {
     message.warning('选中的壁纸里有不能删除的壁纸');
     return;
@@ -1307,16 +1360,27 @@ function batchDelete(): void {
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
+      batchBusy.value = true;
+      const succeeded: string[] = [];
       try {
-        const result = await wallpapersApi.batchRemove(ids);
-        if (userId.value) {
-          for (const id of ids) wallpaperStore.clearItem(userId.value, id);
-        }
-        message.success(`已删除 ${result.removed} 张壁纸`);
-        trashCount.value += result.removed;
-        removeLocal(ids);
+        const results = await runBatched(ids, async (batch) => {
+          const result = await wallpapersApi.batchRemove(batch);
+          succeeded.push(...batch);
+          return result;
+        });
+        const removed = results.reduce((sum, result) => sum + result.removed, 0);
+        message.success(`已删除 ${removed} 张壁纸`);
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        if (succeeded.length > 0) {
+          if (userId.value) {
+            for (const id of succeeded) wallpaperStore.clearItem(userId.value, id);
+          }
+          trashCount.value += succeeded.length;
+          removeLocal(succeeded);
+        }
+        batchBusy.value = false;
       }
     },
   });
@@ -1442,7 +1506,15 @@ function onCoverLoad(id: string): void {
       >
         {{ historySelectedFavorite ? '取消收藏' : '收藏' }}
       </NButton>
-      <NButton size="tiny" type="error" ghost @click="openBatchHistoryRemove"> 删除记录 </NButton>
+      <NButton
+        size="tiny"
+        type="error"
+        ghost
+        :disabled="historyBatchBusy"
+        @click="openBatchHistoryRemove"
+      >
+        删除记录
+      </NButton>
     </SelectionBar>
 
     <div v-if="scope === 'history'" ref="contentRef" class="content history-view">
@@ -1560,11 +1632,19 @@ function onCoverLoad(id: string): void {
         trigger="click"
         size="small"
         :options="batchVisibilityOptions"
+        :disabled="batchBusy"
         @select="batchVisibility"
       >
-        <NButton size="tiny">可见性</NButton>
+        <NButton size="tiny" :disabled="batchBusy">可见性</NButton>
       </NDropdown>
-      <NButton v-if="canBatchDelete" size="tiny" type="error" ghost @click="batchDelete">
+      <NButton
+        v-if="canBatchDelete"
+        size="tiny"
+        type="error"
+        ghost
+        :disabled="batchBusy"
+        @click="batchDelete"
+      >
         删除
       </NButton>
     </SelectionBar>
@@ -1892,6 +1972,7 @@ function onCoverLoad(id: string): void {
       :loading-more="trashLoadingMore"
       :has-more="trashHasMore"
       :total="trashTotal"
+      :busy="trashBusy"
       unit="张"
       empty-text="回收站是空的"
       empty-hint="删除的壁纸会先来到这里"

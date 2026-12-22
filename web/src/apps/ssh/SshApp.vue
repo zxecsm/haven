@@ -54,7 +54,8 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useRealtimeStore } from '@/stores/realtime';
-import type { SshExportConfig, SshGroup, SshHost } from '@/types/api';
+import type { SshExportConfig, SshGroup, SshHost, SshImportResult } from '@/types/api';
+import { chunkList, runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 
@@ -303,7 +304,7 @@ async function moveSelectedTree(): Promise<void> {
 
   treeMoving.value = true;
   try {
-    await sshApi.positionHosts(hostIds, target, {});
+    await runBatched(hostIds, (batch) => sshApi.positionHosts(batch, target, {}));
     await loadTree();
     message.success('已移动');
   } catch (error) {
@@ -323,7 +324,7 @@ function removeSelectedTree(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await sshApi.removeHosts(hostIds);
+        await runBatched(hostIds, (batch) => sshApi.removeHosts(batch));
         await loadTree();
         message.success('已删除');
       } catch (error) {
@@ -448,16 +449,25 @@ async function onTreeDrop(event: DragEvent): Promise<void> {
       ? drop.id
       : null;
   try {
+    const batches = chunkList(drag.ids);
+    // afterId 锚点固定：倒序提交分片才能保持原始顺序
+    if (drop.position === 'after') batches.reverse();
     if (drag.kind === 'host') {
-      await sshApi.positionHosts(drag.ids, drop.kind === 'root' ? null : (drop.groupId ?? null), {
-        beforeId: drop.position === 'before' ? anchor : null,
-        afterId: drop.position === 'after' ? anchor : null,
-      });
+      const groupId = drop.kind === 'root' ? null : (drop.groupId ?? null);
+      for (const batch of batches) {
+        await sshApi.positionHosts(batch, groupId, {
+          beforeId: drop.position === 'before' ? anchor : null,
+          afterId: drop.position === 'after' ? anchor : null,
+        });
+      }
     } else {
-      await sshApi.positionGroups(drag.ids, drop.kind === 'root' ? null : (drop.parentId ?? null), {
-        beforeId: drop.position === 'before' ? anchor : null,
-        afterId: drop.position === 'after' ? anchor : null,
-      });
+      const parentId = drop.kind === 'root' ? null : (drop.parentId ?? null);
+      for (const batch of batches) {
+        await sshApi.positionGroups(batch, parentId, {
+          beforeId: drop.position === 'before' ? anchor : null,
+          afterId: drop.position === 'after' ? anchor : null,
+        });
+      }
     }
     await loadTree();
     clearTreeSelection();
@@ -1056,23 +1066,66 @@ async function onImportConfigChange(event: Event): Promise<void> {
     positiveText: '开始导入',
     negativeText: '取消',
     onPositiveClick: async () => {
-      const payload: SshExportConfig = {
-        format: 'haven-ssh',
-        version: 1,
+      const base = {
+        format: 'haven-ssh' as const,
+        version: 1 as const,
         exportedAt: data.exportedAt,
-        ...(scope === 'hosts' ? { hosts: data.hosts! } : { quickCommands: data.quickCommands! }),
       };
+      const payloads: SshExportConfig[] = [];
+      if (scope === 'hosts') {
+        const source = data.hosts!;
+        for (const batch of chunkList(source.groups)) {
+          payloads.push({ ...base, hosts: { groups: batch, items: [] } });
+        }
+        for (const batch of chunkList(source.items)) {
+          payloads.push({ ...base, hosts: { groups: [], items: batch } });
+        }
+      } else {
+        const entries = data.quickCommands!.groups.flatMap((group) => {
+          const batches = chunkList(group.commands ?? []);
+          if (batches.length === 0) return [{ ...group, commands: [] }];
+          return batches.map((commands) => ({ ...group, commands }));
+        });
+        // 后端单次导入请求的分组数组最多 100 项
+        for (let offset = 0; offset < entries.length; offset += 100) {
+          payloads.push({
+            ...base,
+            quickCommands: { groups: entries.slice(offset, offset + 100) },
+          });
+        }
+      }
+      const total: SshImportResult = {
+        groupsCreated: 0,
+        hostsImported: 0,
+        hostsSkipped: 0,
+        quickGroupsCreated: 0,
+        commandsImported: 0,
+        commandsSkipped: 0,
+      };
+      let importedAny = false;
       try {
-        const result = await sshApi.importConfig(payload);
-        await loadTree();
-        quickRefreshKey.value += 1;
+        for (const payload of payloads) {
+          const result = await sshApi.importConfig(payload);
+          importedAny = true;
+          total.groupsCreated += result.groupsCreated;
+          total.hostsImported += result.hostsImported;
+          total.hostsSkipped += result.hostsSkipped;
+          total.quickGroupsCreated += result.quickGroupsCreated;
+          total.commandsImported += result.commandsImported;
+          total.commandsSkipped += result.commandsSkipped;
+        }
         message.success(
           scope === 'hosts'
-            ? `导入完成：新增主机 ${result.hostsImported} 台，跳过 ${result.hostsSkipped} 台`
-            : `导入完成：新增命令 ${result.commandsImported} 条，跳过 ${result.commandsSkipped} 条`,
+            ? `导入完成：新增主机 ${total.hostsImported} 台，跳过 ${total.hostsSkipped} 台`
+            : `导入完成：新增命令 ${total.commandsImported} 条，跳过 ${total.commandsSkipped} 条`,
         );
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        if (importedAny) {
+          await loadTree();
+          quickRefreshKey.value += 1;
+        }
       }
     },
   });

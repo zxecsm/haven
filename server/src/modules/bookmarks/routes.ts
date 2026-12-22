@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { bookmarkRepo } from '../../db/repos/bookmark.repo.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { bookmarkIconPath, bookmarkService, exportBookmarks } from './service.js';
@@ -43,17 +44,17 @@ const UpdateBookmarkInput = z
   .refine((value) => Object.keys(value).some((key) => key !== 'baseUpdatedAt'), '至少提供一个字段');
 
 const MoveInput = z.object({
-  ids: z.array(idString).min(1).max(500),
+  ids: z.array(idString).min(1).max(BATCH_LIMIT),
   groupId: idString.nullish(),
 });
 
 const ReorderInput = z.object({
-  ids: z.array(idString).min(1).max(1000),
+  ids: z.array(idString).min(1).max(BATCH_LIMIT),
   groupId: idString.nullish(),
 });
 
 const GroupReorderInput = z.object({
-  ids: z.array(idString).min(1).max(500),
+  ids: z.array(idString).min(1).max(BATCH_LIMIT),
   parentId: idString.nullish(),
 });
 
@@ -63,7 +64,7 @@ const IconUploadInput = z.object({
 });
 
 const TrashInput = z.object({
-  ids: z.array(idString).min(1).max(2000),
+  ids: z.array(idString).min(1).max(BATCH_LIMIT),
 });
 
 const PageQuery = z.object({
@@ -371,7 +372,7 @@ bookmarkGroupRoutes.post('/reorder', (req, res) => {
 });
 
 const GroupBatchDeleteInput = z.object({
-  ids: z.array(idString).min(1).max(200),
+  ids: z.array(idString).min(1).max(BATCH_LIMIT),
 });
 
 bookmarkGroupRoutes.post('/batch/delete', (req, res) => {

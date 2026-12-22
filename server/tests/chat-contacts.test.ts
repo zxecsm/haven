@@ -551,7 +551,7 @@ describe('会话列表与分页', () => {
     await adminAgent.post(`/api/chat/groups/${groupConvId}/dissolve`).expect(200);
   });
 
-  it('批量删除好友，单次最多 200 条', async () => {
+  it('批量删除好友，单次最多 500 条', async () => {
     const targets = [friendIds[3]!, friendIds[4]!];
     const res = await adminAgent
       .post('/api/chat/friends/batch-delete')
@@ -566,7 +566,7 @@ describe('会话列表与分页', () => {
 
     const over = await adminAgent
       .post('/api/chat/friends/batch-delete')
-      .send({ friendIds: Array.from({ length: 201 }, () => targets[0]) });
+      .send({ friendIds: Array.from({ length: 501 }, () => targets[0]) });
     expect(over.status).toBe(400);
   });
 });

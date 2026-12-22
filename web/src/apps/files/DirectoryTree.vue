@@ -19,6 +19,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { FileFavorite, FileHistoryEntry } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import DirTreeItem from './DirTreeItem.vue';
 import {
@@ -518,20 +519,13 @@ function notifyExtraChanged(kind: ExtraKind): void {
 async function removeExtras(kind: ExtraKind, ids: string[]): Promise<void> {
   if (ids.length === 0 || batchBusy.value) return;
   batchBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const removed = new Set(ids);
-    if (kind === 'favorites') {
-      await filesApi.removeFavorites(ids);
-      favorites.value = favorites.value.filter((row) => !removed.has(row.id));
-    } else {
-      await filesApi.removeHistory(ids);
-      history.value = history.value.filter((row) => !removed.has(row.id));
-    }
-    if (kind === extraKind()) {
-      pruneExtraSelection(extraItems.value.map((item) => item.id));
-      if (extraItems.value.length === 0) exitExtraSelectMode();
-    }
-    notifyExtraChanged(kind);
+    await runBatched(ids, async (batch) => {
+      if (kind === 'favorites') await filesApi.removeFavorites(batch);
+      else await filesApi.removeHistory(batch);
+      succeeded.push(...batch);
+    });
     message.success(
       ids.length === 1
         ? kind === 'favorites'
@@ -542,6 +536,19 @@ async function removeExtras(kind: ExtraKind, ids: string[]): Promise<void> {
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (succeeded.length > 0) {
+      const removed = new Set(succeeded);
+      if (kind === 'favorites') {
+        favorites.value = favorites.value.filter((row) => !removed.has(row.id));
+      } else {
+        history.value = history.value.filter((row) => !removed.has(row.id));
+      }
+      if (kind === extraKind()) {
+        pruneExtraSelection(extraItems.value.map((item) => item.id));
+        if (extraItems.value.length === 0) exitExtraSelectMode();
+      }
+      notifyExtraChanged(kind);
+    }
     batchBusy.value = false;
   }
 }

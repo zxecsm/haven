@@ -2,6 +2,7 @@ import { reminderRepo, type ReminderRow } from '../../db/repos/reminder.repo.js'
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { nowMs } from '../../utils/time.js';
 import {
   decodeReminderCursor,
@@ -128,7 +129,7 @@ export const reminderService = {
   ): { affected: number } {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return { affected: 0 };
-    if (unique.length > 200) throw AppError.badRequest('一次最多操作 200 条');
+    if (unique.length > BATCH_LIMIT) throw AppError.badRequest(`一次最多操作 ${BATCH_LIMIT} 条`);
 
     const now = nowMs();
     let rows: ReminderRow[] = [];

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { publishToUser } from '../../realtime/hub.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { imageService } from './service.js';
@@ -57,7 +58,7 @@ imageRoutes.get('/file/:id', (req, res) => {
   res.sendFile(file.path, { dotfiles: 'allow' });
 });
 
-const ImageIdsInput = z.object({ ids: z.array(idString).min(1).max(200) });
+const ImageIdsInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
 
 imageRoutes.get('/trash', (req, res) => {
   const query = z

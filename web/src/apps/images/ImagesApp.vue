@@ -24,6 +24,7 @@ import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 import type { HostedImage } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -39,7 +40,6 @@ const settings = useSettingsStore();
 
 const PAGE_SIZE = 60;
 const TRASH_PAGE_SIZE = 50;
-const BATCH_LIMIT = 200;
 
 const items = ref<HostedImage[]>([]);
 const total = ref(0);
@@ -74,6 +74,7 @@ const trashTotal = ref(0);
 const trashCount = ref(0);
 const trashHasMore = ref(false);
 const trashLoadingMore = ref(false);
+const batchBusy = ref(false);
 const trashNextCursor = ref<string | null>(null);
 const trashDialogRef = ref<{
   capturePosition: () => TrashScrollPosition;
@@ -185,10 +186,6 @@ function toggleSelected(id: string): void {
     selectedIds.value = next;
     return;
   }
-  if (next.size >= BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 张图片`);
-    return;
-  }
   next.add(id);
   selectedIds.value = next;
   selectionAnchor.value = id;
@@ -208,11 +205,8 @@ function selectRange(id: string): void {
   const start = Math.min(from, to);
   const end = Math.max(from, to);
   const range = list.slice(start, end + 1);
-  selectedIds.value = new Set(range.slice(0, BATCH_LIMIT));
+  selectedIds.value = new Set(range);
   selectionAnchor.value = id;
-  if (range.length > BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 张图片`);
-  }
 }
 
 function onPick(item: HostedImage, event: MouseEvent): void {
@@ -252,7 +246,7 @@ function toggleSelectAll(): void {
     clearSelection();
     return;
   }
-  const ids = items.value.slice(0, BATCH_LIMIT).map((item) => item.id);
+  const ids = items.value.map((item) => item.id);
   selectedIds.value = new Set(ids);
   selectionAnchor.value = ids[0] ?? null;
 }
@@ -471,30 +465,54 @@ function openTrash(): void {
 }
 
 async function restoreTrash(ids: string[]): Promise<void> {
+  if (ids.length === 0 || batchBusy.value) return;
+  batchBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const records = ids
-      .map((id) => trashRecords.get(id))
-      .filter((record): record is HostedImage => Boolean(record));
-    const result = await imagesApi.restore(ids);
-    message.success(`已恢复 ${result.restored} 张图片`);
-    removeTrashLocal(ids);
-    insertRestoredImages(records);
+    const results = await runBatched(ids, async (batch) => {
+      const result = await imagesApi.restore(batch);
+      succeeded.push(...batch);
+      return result;
+    });
+    const restored = results.reduce((sum, result) => sum + result.restored, 0);
+    message.success(`已恢复 ${restored} 张图片`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    if (succeeded.length > 0) {
+      const records = succeeded
+        .map((id) => trashRecords.get(id))
+        .filter((record): record is HostedImage => Boolean(record));
+      removeTrashLocal(succeeded);
+      insertRestoredImages(records);
+    }
+    batchBusy.value = false;
   }
 }
 
 async function purgeTrash(ids: string[]): Promise<void> {
+  if (ids.length === 0 || batchBusy.value) return;
+  batchBusy.value = true;
+  const succeeded: string[] = [];
   try {
-    const result = await imagesApi.purge(ids);
-    message.success(`已彻底删除 ${result.purged} 张图片`);
-    removeTrashLocal(ids);
+    const results = await runBatched(ids, async (batch) => {
+      const result = await imagesApi.purge(batch);
+      succeeded.push(...batch);
+      return result;
+    });
+    const purged = results.reduce((sum, result) => sum + result.purged, 0);
+    message.success(`已彻底删除 ${purged} 张图片`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    if (succeeded.length > 0) removeTrashLocal(succeeded);
+    batchBusy.value = false;
   }
 }
 
 async function emptyTrash(): Promise<void> {
+  if (batchBusy.value) return;
+  batchBusy.value = true;
   try {
     const result = await imagesApi.emptyTrash();
     message.success(`已清空回收站，共 ${result.purged} 张图片`);
@@ -506,6 +524,8 @@ async function emptyTrash(): Promise<void> {
     trashHasMore.value = false;
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    batchBusy.value = false;
   }
 }
 
@@ -656,19 +676,28 @@ function onBatchCopySelect(key: string | number): void {
 
 function batchDelete(): void {
   const ids = [...selectedIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
   dialog.warning({
     title: '批量删除图片',
     content: `选中的 ${ids.length} 张图片会移入回收站，可在回收站中恢复。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
+      batchBusy.value = true;
+      const succeeded: string[] = [];
       try {
-        const result = await imagesApi.batchRemove(ids);
-        message.success(`已删除 ${result.removed} 张图片`);
-        removeLocal(ids);
+        const results = await runBatched(ids, async (batch) => {
+          const result = await imagesApi.batchRemove(batch);
+          succeeded.push(...batch);
+          return result;
+        });
+        const removed = results.reduce((sum, result) => sum + result.removed, 0);
+        message.success(`已删除 ${removed} 张图片`);
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        if (succeeded.length > 0) removeLocal(succeeded);
+        batchBusy.value = false;
       }
     },
   });
@@ -720,10 +749,17 @@ function sizeText(item: HostedImage): string {
       @toggle-all="toggleSelectAll"
       @clear="exitSelectMode"
     >
-      <NDropdown trigger="click" :options="copyOptions" @select="onBatchCopySelect">
-        <NButton size="tiny">复制</NButton>
+      <NDropdown
+        trigger="click"
+        :options="copyOptions"
+        :disabled="batchBusy"
+        @select="onBatchCopySelect"
+      >
+        <NButton size="tiny" :disabled="batchBusy">复制</NButton>
       </NDropdown>
-      <NButton size="tiny" type="error" ghost @click="batchDelete">删除</NButton>
+      <NButton size="tiny" type="error" ghost :disabled="batchBusy" @click="batchDelete">
+        删除
+      </NButton>
     </SelectionBar>
 
     <div ref="contentHostRef" class="content">
@@ -926,6 +962,7 @@ function sizeText(item: HostedImage): string {
       :loading-more="trashLoadingMore"
       :has-more="trashHasMore"
       :total="trashTotal"
+      :busy="batchBusy"
       unit="张"
       empty-text="回收站是空的"
       empty-hint="删除的图片会先来到这里"

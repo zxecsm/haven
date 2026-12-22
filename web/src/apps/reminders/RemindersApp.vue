@@ -25,6 +25,7 @@ import { useRealtimeStore } from '@/stores/realtime';
 import { useRemindersIntentStore } from '@/stores/remindersIntent';
 import { useSettingsStore } from '@/stores/settings';
 import type { Reminder } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import ReminderRow from './ReminderRow.vue';
 
@@ -61,7 +62,6 @@ interface RemindersRealtimeEvent {
 
 /** 单次拉取的条数（服务端单页上限 100）；滚动到底时继续按游标加载下一页 */
 const PAGE_SIZE = 50;
-const MAX_SELECT = 200;
 /** 通知定位时最多向前翻多少页，避免异常情况下把整列拉完 */
 const MAX_SCAN_PAGES = 20;
 const LIST_KEYS = ['due', 'plain', 'done'] as const;
@@ -651,12 +651,7 @@ function selectRange(fromId: string, toId: string): void {
   const to = ids.indexOf(toId);
   if (from < 0 || to < 0) return;
 
-  let range = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
-  if (range.length > MAX_SELECT) {
-    range = range.slice(0, MAX_SELECT);
-    message.warning(`一次最多选择 ${MAX_SELECT} 项`);
-  }
-  state.selected = range;
+  state.selected = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
 }
 
 function onSelect(item: Reminder, event: MouseEvent): void {
@@ -671,11 +666,6 @@ function onSelect(item: Reminder, event: MouseEvent): void {
   if (state.selected.includes(item.id)) {
     state.selected = state.selected.filter((id) => id !== item.id);
     state.anchorId = item.id;
-    return;
-  }
-
-  if (state.selected.length >= MAX_SELECT) {
-    message.warning(`一次最多选择 ${MAX_SELECT} 项`);
     return;
   }
 
@@ -733,7 +723,7 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
   clearSelection();
 
   try {
-    await remindersApi.batch(action, ids);
+    await runBatched(ids, (batch) => remindersApi.batch(action, batch));
     void loadSummary();
   } catch (error) {
     message.error((error as Error).message);

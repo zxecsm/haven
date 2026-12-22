@@ -26,6 +26,7 @@ import TopProgress from '@/components/TopProgress.vue';
 import VirtualList from '@/components/VirtualList.vue';
 import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import type { ShareItem, ShareKind } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { writeClipboardText } from '@/utils/clipboard';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -34,8 +35,6 @@ import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 
 import ShareEditDialog from './ShareEditDialog.vue';
-
-const BATCH_LIMIT = 200;
 
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -78,6 +77,7 @@ let suppressRealtimeUntil = 0;
 const selectedIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
 const selecting = ref(false);
+const batchBusy = ref(false);
 const editOpen = ref(false);
 const editTarget = ref<ShareItem | null>(null);
 
@@ -285,10 +285,6 @@ function toggleSelected(id: string): void {
   if (next.has(id)) {
     next.delete(id);
   } else {
-    if (next.size >= BATCH_LIMIT) {
-      message.warning(`一次最多选择 ${BATCH_LIMIT} 条分享`);
-      return;
-    }
     next.add(id);
   }
   selectedIds.value = next;
@@ -309,11 +305,8 @@ function selectRange(id: string): void {
   const start = Math.min(from, to);
   const end = Math.max(from, to);
   const range = list.slice(start, end + 1);
-  selectedIds.value = new Set(range.slice(0, BATCH_LIMIT));
+  selectedIds.value = new Set(range);
   selectionAnchor.value = id;
-  if (range.length > BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 条分享`);
-  }
 }
 
 function onPick(item: ShareItem, event: MouseEvent): void {
@@ -346,7 +339,7 @@ function toggleAll(): void {
     clearSelection();
     return;
   }
-  selectedIds.value = new Set(pageIds.value.slice(0, BATCH_LIMIT));
+  selectedIds.value = new Set(pageIds.value);
   selectionAnchor.value = pageIds.value[0] ?? null;
 }
 
@@ -417,20 +410,32 @@ function revoke(item: ShareItem): void {
 
 function revokeSelected(): void {
   const ids = [...selectedIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
   dialog.warning({
     title: '批量取消分享',
     content: `确定取消选中的 ${ids.length} 条分享吗？取消后链接立即失效。`,
     positiveText: '全部取消',
     negativeText: '保留',
     onPositiveClick: async () => {
+      batchBusy.value = true;
+      const succeeded: string[] = [];
       try {
-        const result = await sharesApi.revokeMany(ids);
+        const results = await runBatched(ids, async (batch) => {
+          const result = await sharesApi.revokeMany(batch);
+          succeeded.push(...batch);
+          return result;
+        });
+        const revoked = results.reduce((sum, result) => sum + result.revoked, 0);
         markSelfWrite();
-        message.success(`已取消 ${result.revoked} 条分享`);
-        removeLocal(ids);
+        message.success(`已取消 ${revoked} 条分享`);
       } catch (err) {
         message.error((err as Error).message);
+      } finally {
+        if (succeeded.length > 0) {
+          markSelfWrite();
+          removeLocal(succeeded);
+        }
+        batchBusy.value = false;
       }
     },
   });
@@ -501,7 +506,9 @@ onMounted(() => void load());
       @toggle-all="toggleAll"
       @clear="exitSelectMode"
     >
-      <NButton size="tiny" type="error" ghost @click="revokeSelected">取消分享</NButton>
+      <NButton size="tiny" type="error" ghost :disabled="batchBusy" @click="revokeSelected">
+        取消分享
+      </NButton>
     </SelectionBar>
 
     <ListSkeleton v-if="initialLoading" variant="list" :count="8" />

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { verifyPassword } from '../../auth/password.js';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { sendFileResponse } from '../files/serve.js';
@@ -46,7 +47,7 @@ const UpdateShareInput = z.object({
 });
 
 const BatchShareInput = z.object({
-  ids: z.array(idString).min(1).max(200),
+  ids: z.array(idString).min(1).max(BATCH_LIMIT),
 });
 
 export const shareRoutes = Router();

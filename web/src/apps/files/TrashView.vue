@@ -16,6 +16,7 @@ import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { TaskView, TrashItem } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { fileIcon, formatSize } from './icons';
@@ -57,8 +58,7 @@ const trashBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settin
 const propsItem = ref<TrashItem | null>(null);
 const propsOpen = ref(false);
 
-/** 和后端批量操作保持一致：一次最多 200 条 */
-const SELECT_LIMIT = 200;
+const batchBusy = ref(false);
 
 function openProperties(item: TrashItem): void {
   propsItem.value = item;
@@ -115,11 +115,6 @@ function toggleSelect(id: string): void {
     return;
   }
 
-  if (selected.value.length >= SELECT_LIMIT) {
-    message.warning(`一次最多选择 ${SELECT_LIMIT} 项`);
-    return;
-  }
-
   selected.value = [...selected.value, id];
   selectionAnchor.value = id;
 }
@@ -138,14 +133,7 @@ function selectRange(id: string): void {
     return;
   }
 
-  const start = Math.min(from, to);
-  const end = Math.max(from, to);
-  const range = list.slice(start, end + 1);
-  if (range.length > SELECT_LIMIT) {
-    message.warning(`一次最多选择 ${SELECT_LIMIT} 项`);
-    return;
-  }
-  selected.value = range;
+  selected.value = list.slice(Math.min(from, to), Math.max(from, to) + 1);
 }
 
 /** 勾选热区由单元格处理，点偏一点也不会漏选 */
@@ -180,13 +168,7 @@ function toggleSelectAll(): void {
   }
 
   const pageIds = items.value.map((item) => item.id);
-  const merged = [...new Set([...selected.value, ...pageIds])];
-  if (merged.length > SELECT_LIMIT) {
-    selected.value = merged.slice(0, SELECT_LIMIT);
-    message.warning(`一次最多选择 ${SELECT_LIMIT} 项，已取消多余的选中`);
-    return;
-  }
-  selected.value = merged;
+  selected.value = [...new Set([...selected.value, ...pageIds])];
 }
 
 function clearAllLocally(): void {
@@ -302,8 +284,8 @@ async function load(): Promise<void> {
 }
 
 function restoreSelected(): void {
-  const ids = selected.value.slice(0, SELECT_LIMIT);
-  if (ids.length === 0) return;
+  const ids = [...selected.value];
+  if (ids.length === 0 || batchBusy.value) return;
 
   dialog.warning({
     title: '批量恢复',
@@ -311,21 +293,27 @@ function restoreSelected(): void {
     positiveText: '恢复',
     negativeText: '取消',
     onPositiveClick: async () => {
+      if (batchBusy.value) return;
+      batchBusy.value = true;
       try {
-        const { task } = await filesApi.restoreMany(ids, 'rename');
-        pendingTaskIds.set(task.id, ids);
-        tasks.receive(task);
+        await runBatched(ids, async (batch) => {
+          const { task } = await filesApi.restoreMany(batch, 'rename');
+          pendingTaskIds.set(task.id, batch);
+          tasks.receive(task);
+        });
         message.success('已开始恢复');
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        batchBusy.value = false;
       }
     },
   });
 }
 
 function purgeSelected(): void {
-  const ids = selected.value.slice(0, SELECT_LIMIT);
-  if (ids.length === 0) return;
+  const ids = [...selected.value];
+  if (ids.length === 0 || batchBusy.value) return;
 
   dialog.warning({
     title: '彻底删除',
@@ -333,25 +321,31 @@ function purgeSelected(): void {
     positiveText: '彻底删除',
     negativeText: '取消',
     onPositiveClick: async () => {
+      if (batchBusy.value) return;
+      batchBusy.value = true;
       try {
-        const { task } = await filesApi.purgeMany(ids);
-        pendingTaskIds.set(task.id, ids);
-        // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除
-        if (task.status !== 'queued') {
-          startedTasks.add(task.id);
-          removeIdsLocally(ids);
-        }
-        tasks.receive(task);
+        await runBatched(ids, async (batch) => {
+          const { task } = await filesApi.purgeMany(batch);
+          pendingTaskIds.set(task.id, batch);
+          // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除
+          if (task.status !== 'queued') {
+            startedTasks.add(task.id);
+            removeIdsLocally(batch);
+          }
+          tasks.receive(task);
+        });
         message.success('已开始彻底删除');
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        batchBusy.value = false;
       }
     },
   });
 }
 
 function empty(): void {
-  if (total.value === 0) return;
+  if (total.value === 0 || batchBusy.value) return;
 
   dialog.warning({
     title: '清空回收站',
@@ -359,6 +353,8 @@ function empty(): void {
     positiveText: '清空',
     negativeText: '取消',
     onPositiveClick: async () => {
+      if (batchBusy.value) return;
+      batchBusy.value = true;
       try {
         const { task } = await filesApi.emptyTrash();
         if (task.status !== 'queued') {
@@ -368,6 +364,8 @@ function empty(): void {
         tasks.receive(task);
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        batchBusy.value = false;
       }
     },
   });
@@ -381,7 +379,7 @@ onMounted(load);
     <TopProgress :active="refreshing" />
     <header class="head">
       <span class="title">回收站</span>
-      <button class="empty-btn" :disabled="total === 0" @click="empty">
+      <button class="empty-btn" :disabled="total === 0 || batchBusy" @click="empty">
         <TrashIcon />
         清空回收站
       </button>
@@ -390,13 +388,24 @@ onMounted(load);
     <SelectionBar
       v-if="selected.length > 0"
       :count="selected.length"
-      :count-text="`已选 ${selected.length} / ${SELECT_LIMIT} 项`"
+      :count-text="`已选 ${selected.length} 项`"
       :all-selected="allSelected"
       @toggle-all="toggleSelectAll"
       @clear="selected = []"
     >
-      <NButton size="tiny" @click="restoreSelected">恢复</NButton>
-      <NButton size="tiny" type="error" ghost @click="purgeSelected">彻底删除</NButton>
+      <NButton size="tiny" :loading="batchBusy" :disabled="batchBusy" @click="restoreSelected">
+        恢复
+      </NButton>
+      <NButton
+        size="tiny"
+        type="error"
+        ghost
+        :loading="batchBusy"
+        :disabled="batchBusy"
+        @click="purgeSelected"
+      >
+        彻底删除
+      </NButton>
     </SelectionBar>
 
     <div ref="bodyRef" class="body">

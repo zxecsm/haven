@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { publishToUser } from '../../realtime/hub.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { sshQuickService } from './quick.js';
@@ -68,7 +69,7 @@ const sshTestLimiter = rateLimit({
   },
 });
 
-const TreeBatchInput = z.object({ ids: z.array(idString).min(1).max(200) });
+const TreeBatchInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
 const TreeAnchorInput = z
   .object({ beforeId: idString.nullish(), afterId: idString.nullish() })
   .refine((value) => !(value.beforeId && value.afterId), '不能同时指定前后锚点');
@@ -125,7 +126,7 @@ const ImportQuickCommandInput = z.object({
 const ImportQuickGroupInput = z.object({
   title: z.string().trim().min(1).max(64),
   sortOrder: z.number().int().optional(),
-  commands: z.array(ImportQuickCommandInput).max(200).optional(),
+  commands: z.array(ImportQuickCommandInput).max(BATCH_LIMIT).optional(),
 });
 
 const ImportConfigInput = z.object({
@@ -134,7 +135,7 @@ const ImportConfigInput = z.object({
   exportedAt: z.string().optional(),
   hosts: z
     .object({
-      groups: z.array(ImportGroupInput).max(200).optional(),
+      groups: z.array(ImportGroupInput).max(BATCH_LIMIT).optional(),
       items: z.array(ImportHostInput).max(1000).optional(),
     })
     .optional(),
@@ -284,7 +285,7 @@ const QuickCommandInput = z.object({
   command: z.string().min(1).max(2000),
   enter: z.boolean().default(false),
 });
-const QuickIdsInput = z.object({ ids: z.array(idString).min(1).max(200) });
+const QuickIdsInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
 const PositionInput = z
   .object({ beforeId: idString.nullish(), afterId: idString.nullish() })
   .refine((value) => !(value.beforeId && value.afterId), '不能同时指定前后锚点');
@@ -546,7 +547,7 @@ sshRoutes.post('/sftp/rename', async (req, res) => {
 
 sshRoutes.post('/sftp/delete', async (req, res) => {
   const { sessionId: id, paths } = z
-    .object({ sessionId, paths: z.array(sftpPath).min(1).max(200) })
+    .object({ sessionId, paths: z.array(sftpPath).min(1).max(BATCH_LIMIT) })
     .parse(req.body ?? {});
   const session = getSftpSession(req.user!.id, id);
   await removePaths(session.sftp, paths);

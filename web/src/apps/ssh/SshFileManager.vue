@@ -27,6 +27,7 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import type { SshRemoteItem } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { scrollListToTop } from '@/utils/scroll';
@@ -502,14 +503,17 @@ function deleteSelected(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await sshApi.sftpDelete(
-          sessionId.value,
-          names.map((name) => joinPath(path.value, name)),
+        await runBatched(names, (batch) =>
+          sshApi.sftpDelete(
+            sessionId.value,
+            batch.map((name) => joinPath(path.value, name)),
+          ),
         );
         selectionAnchor.value = null;
-        await load();
       } catch (err) {
         message.error((err as Error).message);
+      } finally {
+        await load();
       }
     },
   });

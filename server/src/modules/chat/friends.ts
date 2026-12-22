@@ -445,7 +445,7 @@ export const friendService = {
     return { friendId, muted };
   },
 
-  /** 批量开启 / 关闭勿扰，最多 200 个好友 */
+  /** 批量开启 / 关闭勿扰，最多 500 个好友 */
   setMutedMany(userId: string, friendIds: string[], muted: boolean) {
     const ids = friendRepo.friendIdsAmong(userId, [...new Set(friendIds)]);
     transaction(() => {

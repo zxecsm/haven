@@ -1,5 +1,6 @@
 import { getConfig } from '../../config/index.js';
 import { imageRepo } from '../../db/repos/image.repo.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 
 export const IMAGE_LIMITS = {
@@ -7,7 +8,7 @@ export const IMAGE_LIMITS = {
     return getConfig().limits.images.count;
   },
   get batch() {
-    return getConfig().limits.batch;
+    return BATCH_LIMIT;
   },
   get pageSize() {
     return getConfig().limits.pageSize;

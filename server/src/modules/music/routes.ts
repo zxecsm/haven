@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { uploadTempDir } from '../uploads/service.js';
@@ -80,7 +81,7 @@ musicRoutes.get('/tracks/counts', (req, res) => {
   res.json(musicService.counts(req.user!.id));
 });
 
-const TrackIdsInput = z.object({ ids: z.array(idString).min(1).max(200) });
+const TrackIdsInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
 
 musicRoutes.post('/tracks/batch/favorite', (req, res) => {
   const input = TrackIdsInput.extend({ favorite: z.boolean() }).parse(req.body ?? {});

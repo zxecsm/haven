@@ -863,7 +863,7 @@ describe('笔记回收站与批量操作', () => {
     );
   });
 
-  it('批量移动、批量删除，单次最多 200 条', async () => {
+  it('批量移动、批量删除，单次最多 500 条', async () => {
     const folder = await request(app)
       .post('/api/notebooks')
       .set('Cookie', cookie)
@@ -907,7 +907,7 @@ describe('笔记回收站与批量操作', () => {
       2,
     );
 
-    const tooMany = Array.from({ length: 201 }, () => first.body.id);
+    const tooMany = Array.from({ length: 501 }, () => first.body.id);
     await request(app)
       .post('/api/notes/batch/delete')
       .set('Cookie', cookie)

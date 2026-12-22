@@ -42,6 +42,7 @@ import type {
   BookmarkListResult,
   BookmarkTrashListResult,
 } from '@/types/api';
+import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -1291,6 +1292,22 @@ function toggleSelectAll(): void {
   selectedIds.value = new Set(items.value.map((bookmark) => bookmark.id));
 }
 
+async function moveBookmarksInBatches(
+  ids: string[],
+  groupId: string | null,
+): Promise<string[]> {
+  const succeeded: string[] = [];
+  try {
+    await runBatched(ids, async (batch) => {
+      await bookmarksApi.move(batch, groupId);
+      succeeded.push(...batch);
+    });
+  } finally {
+    if (succeeded.length > 0) applyMoveLocally(succeeded, groupId);
+  }
+  return succeeded;
+}
+
 async function batchMove(): Promise<void> {
   const ids = [...selectedIds.value];
   if (ids.length === 0 || batchBusy.value) return;
@@ -1299,10 +1316,9 @@ async function batchMove(): Promise<void> {
   batchBusy.value = 'move';
   markSelfWrite(ids);
   try {
-    await bookmarksApi.move(ids, groupId);
+    const moved = await moveBookmarksInBatches(ids, groupId);
     clearSelection();
-    applyMoveLocally(ids, groupId);
-    message.success(`已移动 ${ids.length} 个书签`);
+    message.success(`已移动 ${moved.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1312,22 +1328,33 @@ async function batchMove(): Promise<void> {
 
 function batchTrash(): void {
   const ids = [...selectedIds.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
   dialog.warning({
     title: '批量移入回收站',
     content: `选中的 ${ids.length} 个书签将移入回收站。`,
     positiveText: '移入回收站',
     negativeText: '取消',
     onPositiveClick: async () => {
+      batchBusy.value = 'trash';
+      markSelfWrite(ids);
+      const succeeded: string[] = [];
       try {
-        markSelfWrite(ids);
-        await bookmarksApi.trash(ids);
+        await runBatched(ids, async (batch) => {
+          await bookmarksApi.trash(batch);
+          succeeded.push(...batch);
+        });
         clearSelection();
-        const removed = removeLocalItems(ids);
+        const removed = removeLocalItems(succeeded);
         applyTrashedCounts(removed);
-        message.success(`已移入回收站 ${ids.length} 个书签`);
+        message.success(`已移入回收站 ${removed.length} 个书签`);
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        if (succeeded.length > 0) {
+          const removed = removeLocalItems(succeeded);
+          applyTrashedCounts(removed);
+        }
+        batchBusy.value = '';
       }
     },
   });
@@ -1338,16 +1365,24 @@ async function restoreBookmarks(ids: string[]): Promise<void> {
 
   batchBusy.value = 'restore';
   markSelfWrite(ids);
+  const succeeded: string[] = [];
   try {
-    await bookmarksApi.restore(ids);
+    await runBatched(ids, async (batch) => {
+      await bookmarksApi.restore(batch);
+      succeeded.push(...batch);
+    });
     clearSelection();
-    // 恢复后书签回到原来的分组，不再出现在回收站列表中
-    const removed = removeLocalItems(ids);
+    const removed = removeLocalItems(succeeded);
     applyRestoredCounts(removed);
-    message.success(`已恢复 ${ids.length} 个书签`);
+    message.success(`已恢复 ${removed.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (succeeded.length > 0) {
+      // 恢复后书签回到原来的分组，不再出现在回收站列表中
+      const removed = removeLocalItems(succeeded);
+      applyRestoredCounts(removed);
+    }
     batchBusy.value = '';
   }
 }
@@ -1361,17 +1396,28 @@ function restoreOne(bookmark: Bookmark): void {
 }
 
 async function purgeBookmarks(ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
+  batchBusy.value = 'purge';
   markSelfWrite(ids);
+  const succeeded: string[] = [];
   try {
-    await bookmarksApi.purge(ids);
+    await runBatched(ids, async (batch) => {
+      await bookmarksApi.purge(batch);
+      succeeded.push(...batch);
+    });
     clearSelection();
-    const removed = removeLocalItems(ids);
+    const removed = removeLocalItems(succeeded);
     // 回收站里的书签本来就不计入未分类 / 分组 / 缺图标，只需减少回收站计数
     if (removed.length > 0) adjustCounts({ trash: -removed.length });
-    message.success(`已彻底删除 ${ids.length} 个书签`);
+    message.success(`已彻底删除 ${removed.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
+  } finally {
+    if (succeeded.length > 0) {
+      const removed = removeLocalItems(succeeded);
+      if (removed.length > 0) adjustCounts({ trash: -removed.length });
+    }
+    batchBusy.value = '';
   }
 }
 
@@ -1402,12 +1448,14 @@ function confirmPurgeOne(bookmark: Bookmark): void {
 }
 
 function confirmEmptyTrash(): void {
+  if (batchBusy.value) return;
   dialog.warning({
     title: '清空回收站',
     content: '回收站里的所有书签都会被永久删除，无法恢复。',
     positiveText: '清空',
     negativeText: '取消',
     onPositiveClick: async () => {
+      batchBusy.value = 'empty';
       try {
         const result = await bookmarksApi.emptyTrash();
         clearSelection();
@@ -1418,6 +1466,8 @@ function confirmEmptyTrash(): void {
         message.success(`已清空 ${result.purged} 个书签`);
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        batchBusy.value = '';
       }
     },
   });
@@ -1489,6 +1539,22 @@ function deleteGroup(id: string): void {
 
 /* ------------------------------- 分组批量操作 ------------------------------- */
 
+async function reorderGroupsInBatches(
+  ids: string[],
+  parentId: string | null,
+): Promise<string[]> {
+  const succeeded: string[] = [];
+  try {
+    await runBatched(ids, async (batch) => {
+      await bookmarksApi.reorderGroups(batch, parentId);
+      succeeded.push(...batch);
+    });
+  } finally {
+    if (succeeded.length > 0) applyGroupOrder(succeeded, parentId);
+  }
+  return succeeded;
+}
+
 async function batchMoveGroups(): Promise<void> {
   const ids = [...groupSelection.value];
   if (ids.length === 0 || batchBusy.value) return;
@@ -1497,10 +1563,9 @@ async function batchMoveGroups(): Promise<void> {
   batchBusy.value = 'moveGroups';
   markSelfWrite(ids);
   try {
-    await bookmarksApi.reorderGroups(ids, parentId);
-    message.success(`已移动 ${ids.length} 个分组`);
+    const moved = await reorderGroupsInBatches(ids, parentId);
+    message.success(`已移动 ${moved.length} 个分组`);
     if (parentId) expanded.value[parentId] = true;
-    applyGroupOrder(ids, parentId);
     clearGroupSelection();
   } catch (error) {
     message.error((error as Error).message);
@@ -1511,7 +1576,7 @@ async function batchMoveGroups(): Promise<void> {
 
 function confirmBatchDeleteGroups(): void {
   const ids = [...groupSelection.value];
-  if (ids.length === 0) return;
+  if (ids.length === 0 || batchBusy.value) return;
 
   dialog.warning({
     title: '批量删除分组',
@@ -1519,15 +1584,34 @@ function confirmBatchDeleteGroups(): void {
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
+      batchBusy.value = 'deleteGroups';
+      const selected = new Set(ids);
+      const groupById = new Map(groups.value.map((group) => [group.id, group]));
+      const topmost = ids.filter((id) => {
+        let parent = groupById.get(id)?.parentId ?? null;
+        while (parent) {
+          if (selected.has(parent)) return false;
+          parent = groupById.get(parent)?.parentId ?? null;
+        }
+        return true;
+      });
+      const removedIds = new Set<string>();
+      let removed = 0;
+      markSelfWrite(collectGroupIds(ids));
       try {
-        const removedIds = collectGroupIds(ids);
-        markSelfWrite(removedIds);
-        const result = await bookmarksApi.removeGroups(ids);
-        message.success(`已删除 ${result.removed} 个分组`);
-        removeLocalGroups(removedIds);
+        await runBatched(topmost, async (batch) => {
+          const batchRemovedIds = collectGroupIds(batch);
+          const result = await bookmarksApi.removeGroups(batch);
+          removed += result.removed;
+          for (const id of batchRemovedIds) removedIds.add(id);
+        });
+        message.success(`已删除 ${removed} 个分组`);
         clearGroupSelection();
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        if (removedIds.size > 0) removeLocalGroups(removedIds);
+        batchBusy.value = '';
       }
     },
   });
@@ -1619,10 +1703,9 @@ async function onCardDrop(bookmark: Bookmark, event?: DragEvent): Promise<void> 
       if (sameGroup) return;
 
       markSelfWrite(ids);
-      await bookmarksApi.move(ids, targetGroup);
+      const moved = await moveBookmarksInBatches(ids, targetGroup);
       clearSelection();
-      applyMoveLocally(ids, targetGroup);
-      message.success(`已移动 ${ids.length} 个书签`);
+      message.success(`已移动 ${moved.length} 个书签`);
       return;
     }
 
@@ -1670,10 +1753,9 @@ async function onGridDrop(): Promise<void> {
     if (ids.length > 1) {
       if (query.value.trim() || group === 'all' || group === 'trash') return;
       markSelfWrite(ids);
-      await bookmarksApi.move(ids, group === null ? null : group);
+      const moved = await moveBookmarksInBatches(ids, group === null ? null : group);
       clearSelection();
-      applyMoveLocally(ids, group === null ? null : group);
-      message.success(`已移动 ${ids.length} 个书签`);
+      message.success(`已移动 ${moved.length} 个书签`);
       return;
     }
 
@@ -1704,10 +1786,9 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
       const ids = drag.ids ?? [drag.id];
       if (ids.length > 1) {
         markSelfWrite(ids);
-        await bookmarksApi.move(ids, targetId);
+        const moved = await moveBookmarksInBatches(ids, targetId);
         clearSelection();
-        applyMoveLocally(ids, targetId);
-        message.success(`已移动 ${ids.length} 个书签到${targetId ? '目标分组' : '未分类'}`);
+        message.success(`已移动 ${moved.length} 个书签到${targetId ? '目标分组' : '未分类'}`);
         return;
       }
 
@@ -1739,8 +1820,7 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
     }
 
     markSelfWrite(ids);
-    await bookmarksApi.reorderGroups(ids, parentId);
-    applyGroupOrder(ids, parentId);
+    await reorderGroupsInBatches(ids, parentId);
   } catch (error) {
     message.error((error as Error).message);
   }

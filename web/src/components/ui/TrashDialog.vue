@@ -26,6 +26,7 @@ const props = withDefaults(
     emptyHint?: string;
     hasMore?: boolean;
     loadingMore?: boolean;
+    busy?: boolean;
   }>(),
   {
     loading: false,
@@ -35,6 +36,7 @@ const props = withDefaults(
     emptyHint: '删除的内容会先来到这里',
     hasMore: false,
     loadingMore: false,
+    busy: false,
   },
 );
 
@@ -147,13 +149,13 @@ function toggleAll(): void {
 }
 
 function restore(): void {
-  if (selectedCount.value === 0) return;
+  if (selectedCount.value === 0 || props.busy) return;
   emit('restore', [...selectedIds.value]);
   selectedIds.value = new Set();
 }
 
 function confirmPurge(ids: string[]): void {
-  if (ids.length === 0) return;
+  if (ids.length === 0 || props.busy) return;
   dialog.warning({
     title: '彻底删除',
     content: `选中的 ${ids.length} ${props.unit}将无法恢复，确定继续吗？`,
@@ -171,7 +173,7 @@ function purgeSelected(): void {
 }
 
 function emptyTrash(): void {
-  if (props.total <= 0) return;
+  if (props.total <= 0 || props.busy) return;
   dialog.warning({
     title: '清空回收站',
     content: '回收站中的所有内容将被彻底删除，无法恢复。',
@@ -247,7 +249,7 @@ defineExpose({ capturePosition, restorePosition });
       class="trash-dialog"
       :data-long-press-select="selectedCount > 0 ? '' : undefined"
     >
-      <TopProgress :active="(loading || loadingMore) && items.length > 0" />
+      <TopProgress :active="busy || ((loading || loadingMore) && items.length > 0)" />
       <slot name="tabs" />
       <p class="trash-hint">回收站中的内容仍占用数量上限，且不会自动清理，彻底删除后释放。</p>
 
@@ -260,8 +262,10 @@ defineExpose({ capturePosition, restorePosition });
         @toggle-all="toggleAll"
         @clear="selectedIds = new Set()"
       >
-        <NButton size="tiny" @click="restore">恢复</NButton>
-        <NButton size="tiny" type="error" ghost @click="purgeSelected">彻底删除</NButton>
+        <NButton size="tiny" :disabled="busy" @click="restore">恢复</NButton>
+        <NButton size="tiny" type="error" ghost :disabled="busy" @click="purgeSelected">
+          彻底删除
+        </NButton>
       </SelectionBar>
 
       <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="6" />
@@ -302,7 +306,14 @@ defineExpose({ capturePosition, restorePosition });
 
     <template #footer>
       <div class="trash-footer">
-        <NButton size="small" type="error" ghost :disabled="total <= 0" @click="emptyTrash">
+        <NButton
+          size="small"
+          type="error"
+          ghost
+          :disabled="busy || total <= 0"
+          :loading="busy"
+          @click="emptyTrash"
+        >
           清空回收站
         </NButton>
         <NButton size="small" @click="close">关闭</NButton>

@@ -1,5 +1,6 @@
 import { getConfig } from '../../config/index.js';
 import { musicRepo } from '../../db/repos/music.repo.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 
 export const MUSIC_LIMITS = {
@@ -23,7 +24,7 @@ export const MUSIC_LIMITS = {
     return getConfig().limits.music.favoritePlaylists;
   },
   get batch() {
-    return getConfig().limits.batch;
+    return BATCH_LIMIT;
   },
 };
 

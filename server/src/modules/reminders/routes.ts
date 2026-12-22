@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import { requireAuth } from '../../middleware/auth.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { isUlid } from '../../utils/id.js';
 import { reminderService } from './service.js';
 
@@ -32,7 +33,7 @@ const PageQuery = z.object({
 
 const BatchInput = z.object({
   action: z.enum(['complete', 'uncomplete', 'pin', 'unpin', 'delete']),
-  ids: z.array(idString).min(1).max(200),
+  ids: z.array(idString).min(1).max(BATCH_LIMIT),
 });
 
 reminderRoutes.get('/', (req, res) => {

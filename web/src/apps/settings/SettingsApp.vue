@@ -339,7 +339,6 @@ const THUMB_SCOPE_OPTIONS: Array<{ value: ThumbnailScope; label: string }> = [
 const thumbScopes = ref<ThumbnailScope[]>(THUMB_SCOPE_OPTIONS.map((item) => item.value));
 
 const DEFAULT_LIMITS: LimitsConfig = {
-  batch: 200,
   pageSize: 200,
   notes: { count: 10_000, folders: 1_000, depth: 8, direct: 1_000 },
   bookmarks: { count: 20_000, groups: 1_000, depth: 8 },
@@ -2479,10 +2478,6 @@ function showAvatar(url: string | null | undefined): boolean {
                     v-model:value="configForm.limits.files.searchSnapshotsPerUser"
                     :min="1"
                     :max="32"
-                /></label>
-                <label class="field"
-                  ><span>批量操作上限</span
-                  ><NInputNumber v-model:value="configForm.limits.batch" :min="1" :max="1000"
                 /></label>
                 <label class="field"
                   ><span>列表每页上限</span

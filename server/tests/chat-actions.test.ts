@@ -192,9 +192,14 @@ describe('撤回与清空', () => {
     });
   });
 
-  it('一次最多处理 200 条', async () => {
+  it('一次最多处理 500 条', async () => {
     const { ulid } = await import('../src/utils/id.js');
-    const ids = Array.from({ length: 201 }, () => ulid());
+    const accepted = await aliceAgent
+      .post(`/api/chat/conversations/${aliceConvId}/messages/recall`)
+      .send({ ids: Array.from({ length: 500 }, () => ulid()) });
+    expect(accepted.status).toBe(200);
+
+    const ids = Array.from({ length: 501 }, () => ulid());
     const res = await aliceAgent
       .post(`/api/chat/conversations/${aliceConvId}/messages/recall`)
       .send({ ids });

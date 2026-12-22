@@ -111,7 +111,6 @@ function limitedInt(min: number, max: number, fallback: number) {
 }
 
 const LIMIT_DEFAULTS = {
-  batch: 200,
   pageSize: 200,
   notes: { count: 10_000, folders: 1_000, depth: 8, direct: 1_000 },
   bookmarks: { count: 20_000, groups: 1_000, depth: 8 },
@@ -221,7 +220,6 @@ export const ConfigFileSchema = z.object({
   /** 用户内容配额与文件/接口限制 */
   limits: z
     .object({
-      batch: limitedInt(1, 1_000, LIMIT_DEFAULTS.batch),
       pageSize: limitedInt(1, 500, LIMIT_DEFAULTS.pageSize),
       notes: z
         .object({

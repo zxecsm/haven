@@ -1463,7 +1463,7 @@ export const chatService = {
     return previous;
   },
 
-  /** 批量已读：一次最多 200 个会话，事务内逐条清理 */
+  /** 批量已读：一次最多 500 个会话，事务内逐条清理 */
   markReadMany(userId: string, conversationIds: string[]): { read: number; conversations: number } {
     const ids = [...new Set(conversationIds)];
     if (ids.length === 0) return { read: 0, conversations: 0 };

@@ -273,7 +273,7 @@ describe('待办', () => {
     }
   });
 
-  it('批量完成、恢复和删除最多 200 条', async () => {
+  it('批量完成、恢复和删除最多 500 条', async () => {
     const ids: string[] = [];
     for (let i = 0; i < 3; i += 1) {
       const created = await agent
@@ -300,6 +300,13 @@ describe('待办', () => {
 
     const removed = await agent.post('/api/reminders/batch').send({ action: 'delete', ids });
     expect(removed.body.affected).toBe(3);
+
+    const { ulid } = await import('../src/utils/id.js');
+    const tooMany = Array.from({ length: 501 }, () => ulid());
+    await agent
+      .post('/api/reminders/batch')
+      .send({ action: 'delete', ids: tooMany })
+      .expect(400);
 
     const summary = await agent.get('/api/reminders/summary');
     expect(summary.body.pending).toBe(0);
@@ -579,7 +586,7 @@ describe('图床', () => {
     expect(second.body.items[0].id).not.toBe(first.body.items[0].id);
 
     const { ulid } = await import('../src/utils/id.js');
-    const tooMany = Array.from({ length: 201 }, () => ulid());
+    const tooMany = Array.from({ length: 501 }, () => ulid());
     await agent.post('/api/images/batch/delete').send({ ids: tooMany }).expect(400);
 
     const removed = await agent.post('/api/images/batch/delete').send({ ids });

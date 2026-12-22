@@ -21,6 +21,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import type { AdminUser, AdminUserList, UserSession } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
+import { runBatched } from '@/utils/batch';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { scrollListToTop } from '@/utils/scroll';
@@ -295,7 +296,7 @@ function toggle(id: string): void {
   selectionAnchor.value = id;
 }
 
-/** Shift 范围选择：只取当前页、当前可管理的用户，最多 200 人 */
+/** Shift 范围选择：只取当前页、当前可管理的用户 */
 function selectRange(id: string): void {
   const manageable = pageIds.value;
   const anchor = selectionAnchor.value;
@@ -310,12 +311,8 @@ function selectRange(id: string): void {
 
   const start = Math.min(from, to);
   const end = Math.max(from, to);
-  const range = manageable.slice(start, end + 1);
-  selected.value = new Set(range.slice(0, 200));
+  selected.value = new Set(manageable.slice(start, end + 1));
   selectionAnchor.value = id;
-  if (range.length > 200) {
-    message.warning('一次最多选择 200 人');
-  }
 }
 
 function onSelectClick(user: AdminUser, event: MouseEvent): void {
@@ -359,7 +356,7 @@ function toggleAll(): void {
     clearSelection();
     return;
   }
-  selected.value = new Set(pageIds.value.slice(0, 200));
+  selected.value = new Set(pageIds.value);
   selectionAnchor.value = null;
 }
 
@@ -691,51 +688,63 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       busy.value = true;
+      let updatedTotal = 0;
+      const skippedAll: Array<{ id: string; reason: string }> = [];
+      const applyResult = (
+        batch: string[],
+        result: { updated: number; skipped: Array<{ id: string; reason: string }> },
+      ): void => {
+        updatedTotal += result.updated;
+        skippedAll.push(...result.skipped);
+        const skippedIds = new Set(result.skipped.map((item) => item.id));
+        const affected = batch.filter((id) => !skippedIds.has(id));
+        if (action === 'delete') {
+          removeUsers(affected);
+          return;
+        }
+        const status = action === 'disable' ? 'disabled' : 'active';
+        for (const id of affected) {
+          const current = data.value?.items.find((user) => user.id === id);
+          if (!current) continue;
+          if (action === 'reset2fa') {
+            patchUser(id, {
+              twoFactorEnabled: false,
+              sessionCount: 0,
+              online: false,
+              lastSeenAt: null,
+            });
+            if (current.online) adjustSummary({ online: -1 });
+            continue;
+          }
+          // 停用会清空会话，服务端已同步退出所有设备
+          patchUser(id, {
+            status,
+            ...(status === 'disabled'
+              ? { sessionCount: 0, online: false, lastSeenAt: null }
+              : {}),
+          });
+          adjustSummary({
+            active: status === 'active' ? 1 : -1,
+            disabled: status === 'disabled' ? 1 : -1,
+            online: status === 'disabled' && current.online ? -1 : 0,
+          });
+          if (!matchesQuery({ ...current, status })) dropFromView([id]);
+        }
+      };
       try {
-        const result = await adminApi.batchUsers(action, ids);
-        const skipped = result.skipped.length;
-        message.success(`已处理 ${result.updated} 个${skipped ? `，跳过 ${skipped} 个` : ''}`);
+        await runBatched(ids, async (batch) => {
+          const result = await adminApi.batchUsers(action, batch);
+          applyResult(batch, result);
+        });
+        const skipped = skippedAll.length;
+        message.success(`已处理 ${updatedTotal} 个${skipped ? `，跳过 ${skipped} 个` : ''}`);
         if (skipped > 0) {
           message.warning(
-            result.skipped
+            skippedAll
               .map((item) => item.reason)
               .slice(0, 3)
               .join('；'),
           );
-        }
-        const skippedIds = new Set(result.skipped.map((item) => item.id));
-        const affected = ids.filter((id) => !skippedIds.has(id));
-        if (action === 'delete') {
-          removeUsers(affected);
-        } else {
-          const status = action === 'disable' ? 'disabled' : 'active';
-          for (const id of affected) {
-            const current = data.value?.items.find((user) => user.id === id);
-            if (!current) continue;
-            if (action === 'reset2fa') {
-              patchUser(id, {
-                twoFactorEnabled: false,
-                sessionCount: 0,
-                online: false,
-                lastSeenAt: null,
-              });
-              if (current.online) adjustSummary({ online: -1 });
-              continue;
-            }
-            // 停用会清空会话，服务端已同步退出所有设备
-            patchUser(id, {
-              status,
-              ...(status === 'disabled'
-                ? { sessionCount: 0, online: false, lastSeenAt: null }
-                : {}),
-            });
-            adjustSummary({
-              active: status === 'active' ? 1 : -1,
-              disabled: status === 'disabled' ? 1 : -1,
-              online: status === 'disabled' && current.online ? -1 : 0,
-            });
-            if (!matchesQuery({ ...current, status })) dropFromView([id]);
-          }
         }
       } catch (error) {
         message.error(errorText(error));

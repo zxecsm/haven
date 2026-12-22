@@ -81,6 +81,7 @@ import type {
 } from '@/types/api';
 import { useUploadStore } from '@/uploads/queue';
 import { avatarOriginal, avatarThumb } from '@/utils/avatar';
+import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
@@ -125,7 +126,6 @@ const CONTACTS_PAGE_SIZE = 200;
 let contactLoadSeq = 0;
 let contactReorderTimer: ReturnType<typeof setTimeout> | null = null;
 
-const BATCH_LIMIT = 200;
 const selectMode = ref(false);
 const selectedContactIds = ref<string[]>([]);
 const lastSelectedContactId = ref('');
@@ -844,14 +844,10 @@ function toggleContactSelection(id: string): void {
     selectedContactIds.value = selectedContactIds.value.filter((item) => item !== id);
     return;
   }
-  if (selectedContactIds.value.length >= BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 个会话`);
-    return;
-  }
   selectedContactIds.value = [...selectedContactIds.value, id];
 }
 
-/** Shift 连选的区间按当前已加载的会话顺序计算，最多 200 个 */
+/** Shift 连选的区间按当前已加载的会话顺序计算 */
 function selectContactRange(fromId: string, toId: string): void {
   const ids = contacts.value.filter(isSelectableContact).map((contact) => contact.id);
   const start = ids.indexOf(fromId);
@@ -863,15 +859,7 @@ function selectContactRange(fromId: string, toId: string): void {
 
   const [from, to] = start <= end ? [start, end] : [end, start];
   const next = new Set(selectedContactIds.value);
-  let limited = false;
-  for (const id of ids.slice(from, to + 1)) {
-    if (next.size >= BATCH_LIMIT) {
-      limited = true;
-      break;
-    }
-    next.add(id);
-  }
-  if (limited) message.warning(`一次最多选择 ${BATCH_LIMIT} 个会话`);
+  for (const id of ids.slice(from, to + 1)) next.add(id);
 
   selectedContactIds.value = [...next];
   lastSelectedContactId.value = toId;
@@ -945,20 +933,28 @@ async function markSelectedRead(): Promise<void> {
   if (ids.length === 0 || batchBusy.value) return;
 
   batchBusy.value = true;
+  const succeeded: string[] = [];
+  let conversations = 0;
   try {
-    const result = await chatApi.markReadBatch(ids);
-    const target = new Set(ids);
-    contacts.value = contacts.value.map((contact) =>
-      target.has(contact.id) && contact.unread > 0 ? { ...contact, unread: 0 } : contact,
-    );
-    if (peer.value && target.has(peer.value.id) && peer.value.unread > 0) {
-      peer.value = { ...peer.value, unread: 0 };
-    }
-    await refreshTotalUnread();
-    message.success(`已标记 ${result.conversations} 个会话为已读`);
+    await runBatched(ids, async (batch) => {
+      const result = await chatApi.markReadBatch(batch);
+      conversations += result.conversations;
+      succeeded.push(...batch);
+    });
+    message.success(`已标记 ${conversations} 个会话为已读`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (succeeded.length > 0) {
+      const target = new Set(succeeded);
+      contacts.value = contacts.value.map((contact) =>
+        target.has(contact.id) && contact.unread > 0 ? { ...contact, unread: 0 } : contact,
+      );
+      if (peer.value && target.has(peer.value.id) && peer.value.unread > 0) {
+        peer.value = { ...peer.value, unread: 0 };
+      }
+      await refreshTotalUnread();
+    }
     batchBusy.value = false;
   }
 }
@@ -969,22 +965,30 @@ async function toggleSelectedPinned(): Promise<void> {
 
   const pinned = !selectedAllPinned.value;
   batchBusy.value = true;
+  const succeeded: string[] = [];
+  let updated = 0;
   try {
-    const result = await chatApi.setConversationsPinnedBatch(ids, pinned);
-    const target = new Set(ids);
-    contacts.value = contacts.value.map((contact) =>
-      target.has(contact.id) ? { ...contact, pinned } : contact,
-    );
-    if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, pinned };
-    if (profileContact.value && target.has(profileContact.value.id)) {
-      profileContact.value = { ...profileContact.value, pinned };
-    }
-    if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
-    else pendingContactReorder.value = true;
-    message.success(`${pinned ? '已置顶' : '已取消置顶'} ${result.updated} 个会话`);
+    await runBatched(ids, async (batch) => {
+      const result = await chatApi.setConversationsPinnedBatch(batch, pinned);
+      updated += result.updated;
+      succeeded.push(...batch);
+    });
+    message.success(`${pinned ? '已置顶' : '已取消置顶'} ${updated} 个会话`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (succeeded.length > 0) {
+      const target = new Set(succeeded);
+      contacts.value = contacts.value.map((contact) =>
+        target.has(contact.id) ? { ...contact, pinned } : contact,
+      );
+      if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, pinned };
+      if (profileContact.value && target.has(profileContact.value.id)) {
+        profileContact.value = { ...profileContact.value, pinned };
+      }
+      if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
+      else pendingContactReorder.value = true;
+    }
     batchBusy.value = false;
   }
 }
@@ -995,20 +999,28 @@ async function toggleSelectedMuted(): Promise<void> {
 
   const muted = !selectedAllMuted.value;
   batchBusy.value = true;
+  const succeeded: string[] = [];
+  let updated = 0;
   try {
-    const result = await chatApi.setConversationsMutedBatch(ids, muted);
-    const target = new Set(ids);
-    contacts.value = contacts.value.map((contact) =>
-      target.has(contact.id) ? { ...contact, muted } : contact,
-    );
-    if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, muted };
-    if (profileContact.value && target.has(profileContact.value.id)) {
-      profileContact.value = { ...profileContact.value, muted };
-    }
-    message.success(`${muted ? '已开启' : '已关闭'}勿扰（${result.updated} 个会话）`);
+    await runBatched(ids, async (batch) => {
+      const result = await chatApi.setConversationsMutedBatch(batch, muted);
+      updated += result.updated;
+      succeeded.push(...batch);
+    });
+    message.success(`${muted ? '已开启' : '已关闭'}勿扰（${updated} 个会话）`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    if (succeeded.length > 0) {
+      const target = new Set(succeeded);
+      contacts.value = contacts.value.map((contact) =>
+        target.has(contact.id) ? { ...contact, muted } : contact,
+      );
+      if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, muted };
+      if (profileContact.value && target.has(profileContact.value.id)) {
+        profileContact.value = { ...profileContact.value, muted };
+      }
+    }
     batchBusy.value = false;
   }
 }
@@ -2862,9 +2874,6 @@ async function jumpToMessage(target: { id: string; createdAt: number }): Promise
 
 /* ------------------------------- 多选操作 ------------------------------- */
 
-/** 一次最多选择 200 条，和后端批量撤回/转发的上限保持一致 */
-const SELECT_LIMIT = 200;
-
 function toggleSelectionMode(): void {
   selectionMode.value = !selectionMode.value;
   selectedIds.value = [];
@@ -2886,12 +2895,8 @@ function toggleMessageSelected(id: string, shiftKey = false): void {
     if (from >= 0 && to >= 0) {
       const start = Math.min(from, to);
       const end = Math.max(from, to);
-      const range = list.slice(start, end + 1);
-      selectedIds.value = range.slice(0, SELECT_LIMIT);
+      selectedIds.value = list.slice(start, end + 1);
       messageAnchor.value = id;
-      if (range.length > SELECT_LIMIT) {
-        message.warning(`一次最多选择 ${SELECT_LIMIT} 条消息`);
-      }
       return;
     }
   }
@@ -2899,10 +2904,6 @@ function toggleMessageSelected(id: string, shiftKey = false): void {
   if (selectedSet.value.has(id)) {
     selectedIds.value = selectedIds.value.filter((item) => item !== id);
     messageAnchor.value = id;
-    return;
-  }
-  if (selectedIds.value.length >= SELECT_LIMIT) {
-    message.warning(`一次最多选择 ${SELECT_LIMIT} 条消息`);
     return;
   }
   selectedIds.value = [...selectedIds.value, id];
@@ -2972,17 +2973,14 @@ const visibleMessagePool = computed(() =>
   (searchMode.value ? searchResults.value : messages.value).filter((msg) => msg.type !== 'system'),
 );
 const allVisibleMessagesSelected = computed(() => {
-  const pool = visibleMessagePool.value.slice(0, SELECT_LIMIT);
+  const pool = visibleMessagePool.value;
   return pool.length > 0 && pool.every((msg) => selectedSet.value.has(msg.id));
 });
 
 function selectAllVisible(): void {
   const pool = visibleMessagePool.value;
-  selectedIds.value = pool.slice(0, SELECT_LIMIT).map((msg) => msg.id);
+  selectedIds.value = pool.map((msg) => msg.id);
   messageAnchor.value = null;
-  if (pool.length > SELECT_LIMIT) {
-    message.warning(`一次最多选择 ${SELECT_LIMIT} 条，已选择前 ${SELECT_LIMIT} 条`);
-  }
 }
 
 function toggleMessageSelectAll(): void {
@@ -3018,20 +3016,30 @@ function recallSelected(): void {
     positiveText: '撤回',
     negativeText: '取消',
     onPositiveClick: async () => {
+      const succeeded: string[] = [];
+      const updatedMessages: ChatMessage[] = [];
+      let recalled = 0;
       try {
-        const result = await chatApi.recall(
-          target.id,
+        await runBatched(
           own.map((msg) => msg.id),
+          async (batch) => {
+            const result = await chatApi.recall(target.id, batch);
+            recalled += result.recalled.length;
+            if (result.messages?.length) updatedMessages.push(...result.messages);
+            succeeded.push(...batch);
+          },
         );
-        if (result.messages?.length) {
-          applyMessageUpdates(target.id, result.messages);
-        }
-        selectedIds.value = [];
-        selectionMode.value = false;
-        message.success(`已撤回 ${result.recalled.length} 条消息`);
-        void refreshTotalUnread();
+        message.success(`已撤回 ${recalled} 条消息`);
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        if (updatedMessages.length) applyMessageUpdates(target.id, updatedMessages);
+        if (succeeded.length > 0) {
+          const done = new Set(succeeded);
+          selectedIds.value = selectedIds.value.filter((id) => !done.has(id));
+          if (selectedIds.value.length === 0) selectionMode.value = false;
+          void refreshTotalUnread();
+        }
       }
     },
   });
@@ -3140,26 +3148,33 @@ function applyForwardSearch(): void {
 
 async function doForward(): Promise<void> {
   const target = peer.value;
-  if (!target || !forwardTargetId.value) return;
+  const targetId = forwardTargetId.value;
+  const ids = [...selectedIds.value];
+  if (!target || !targetId || ids.length === 0) return;
 
   forwarding.value = true;
+  let forwardedTotal = 0;
+  let lastForwarded: ChatMessage | undefined;
   try {
-    const result = await chatApi.forward(target.id, forwardTargetId.value, selectedIds.value);
-    message.success(`已转发 ${result.forwarded} 条消息`);
+    await runBatched(ids, async (batch) => {
+      const result = await chatApi.forward(target.id, targetId, batch);
+      forwardedTotal += result.forwarded;
+      const forwarded = result.messages.at(-1);
+      if (forwarded) lastForwarded = forwarded;
+    });
+    message.success(`已转发 ${forwardedTotal} 条消息`);
     forwardOpen.value = false;
     selectionMode.value = false;
     selectedIds.value = [];
-    // 本地更新被转发联系人的预览，不重拉联系人列表
-    const forwarded = result.messages.at(-1);
-    if (forwarded) {
-      const targetId = forwardTargetId.value;
-      patchContact(targetId, { lastMessage: forwarded });
-      if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
-      else pendingContactReorder.value = true;
-    }
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    // 本地更新被转发联系人的预览，不重拉联系人列表
+    if (lastForwarded) {
+      patchContact(targetId, { lastMessage: lastForwarded });
+      if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
+      else pendingContactReorder.value = true;
+    }
     forwarding.value = false;
   }
 }
@@ -4301,7 +4316,7 @@ onBeforeUnmount(() => {
       <SelectionBar
         v-if="selectMode"
         :count="selectedContactIds.length"
-        :count-text="`已选 ${selectedContactIds.length}/${BATCH_LIMIT} 个`"
+        :count-text="`已选 ${selectedContactIds.length} 个`"
         :show-select-all="false"
         @clear="toggleSelectMode"
       >
@@ -4848,7 +4863,7 @@ onBeforeUnmount(() => {
         <SelectionBar
           v-if="selectionMode"
           :count="selectedIds.length"
-          :count-text="`已选 ${selectedIds.length} / ${SELECT_LIMIT} 条`"
+          :count-text="`已选 ${selectedIds.length} 条`"
           :all-selected="allVisibleMessagesSelected"
           @toggle-all="toggleMessageSelectAll"
           @clear="toggleSelectionMode"

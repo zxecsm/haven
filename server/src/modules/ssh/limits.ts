@@ -1,4 +1,5 @@
 import { getConfig } from '../../config/index.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 
 export const SSH_LIMITS = {
@@ -21,7 +22,7 @@ export const SSH_LIMITS = {
     return getConfig().limits.ssh.quickCommandsTotal;
   },
   get batch() {
-    return getConfig().limits.batch;
+    return BATCH_LIMIT;
   },
 };
 

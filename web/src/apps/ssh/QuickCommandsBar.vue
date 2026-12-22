@@ -25,6 +25,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import type { SshQuickCommand, SshQuickGroup } from '@/types/api';
+import { chunkList, runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 
 const emit = defineEmits<{
@@ -477,14 +478,19 @@ async function dropOnGroup(group: SshQuickGroup): Promise<void> {
 
   try {
     if (commandIds.length > 0) {
-      await sshApi.moveQuickCommands(commandIds, group.id);
+      await runBatched(commandIds, (batch) => sshApi.moveQuickCommands(batch, group.id));
       activeGroupId.value = group.id;
       await load();
     } else if (groupIds.length > 0) {
-      await sshApi.positionQuickGroups(groupIds, {
-        beforeId: position === 'before' ? group.id : null,
-        afterId: position === 'after' ? group.id : null,
-      });
+      const batches = chunkList(groupIds);
+      // afterId 锚点固定：倒序提交分片才能保持原始顺序
+      if (position === 'after') batches.reverse();
+      for (const batch of batches) {
+        await sshApi.positionQuickGroups(batch, {
+          beforeId: position === 'before' ? group.id : null,
+          afterId: position === 'after' ? group.id : null,
+        });
+      }
       await load();
     }
   } catch (error) {
@@ -520,10 +526,15 @@ async function dropOnCommand(target: SshQuickCommand): Promise<void> {
   if (ids.length === 0 || ids.includes(target.id) || !activeGroup.value) return;
 
   try {
-    await sshApi.positionQuickCommands(activeGroup.value.id, ids, {
-      beforeId: position === 'before' ? target.id : null,
-      afterId: position === 'after' ? target.id : null,
-    });
+    const batches = chunkList(ids);
+    // afterId 锚点固定：倒序提交分片才能保持原始顺序
+    if (position === 'after') batches.reverse();
+    for (const batch of batches) {
+      await sshApi.positionQuickCommands(activeGroup.value.id, batch, {
+        beforeId: position === 'before' ? target.id : null,
+        afterId: position === 'after' ? target.id : null,
+      });
+    }
     await load();
   } catch (error) {
     message.error((error as Error).message);
@@ -559,10 +570,11 @@ function removeSelectedGroups(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await sshApi.removeQuickGroups(ids);
-        await load();
+        await runBatched(ids, (batch) => sshApi.removeQuickGroups(batch));
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        await load();
       }
     },
   });
@@ -578,10 +590,11 @@ function removeSelectedCommands(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await sshApi.removeQuickCommands(ids);
-        await load();
+        await runBatched(ids, (batch) => sshApi.removeQuickCommands(batch));
       } catch (error) {
         message.error((error as Error).message);
+      } finally {
+        await load();
       }
     },
   });
@@ -591,7 +604,7 @@ async function moveSelectedCommands(): Promise<void> {
   const ids = [...selectedCommandIds.value];
   if (ids.length === 0 || !moveTargetGroupId.value) return;
   try {
-    await sshApi.moveQuickCommands(ids, moveTargetGroupId.value);
+    await runBatched(ids, (batch) => sshApi.moveQuickCommands(batch, moveTargetGroupId.value));
     activeGroupId.value = moveTargetGroupId.value;
     await load();
   } catch (error) {

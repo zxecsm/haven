@@ -5,6 +5,7 @@ import { transaction } from '../../db/client.js';
 import { noteRepo } from '../../db/repos/note.repo.js';
 import { notebookRepo, type NotebookRow } from '../../db/repos/notebook.repo.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid, ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
@@ -256,7 +257,9 @@ notebookRoutes.patch('/:id', (req, res) => {
 });
 
 notebookRoutes.post('/restore-batch', (req, res) => {
-  const { ids } = z.object({ ids: z.array(idString).min(1).max(200) }).parse(req.body ?? {});
+  const { ids } = z
+    .object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) })
+    .parse(req.body ?? {});
   const userId = req.user!.id;
   let restored = 0;
   let skipped = 0;
@@ -292,7 +295,9 @@ notebookRoutes.post('/restore-batch', (req, res) => {
 });
 
 notebookRoutes.post('/purge', (req, res) => {
-  const { ids } = z.object({ ids: z.array(idString).min(1).max(200) }).parse(req.body ?? {});
+  const { ids } = z
+    .object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) })
+    .parse(req.body ?? {});
   const userId = req.user!.id;
   let folders = 0;
   let notes = 0;

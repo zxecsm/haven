@@ -1,5 +1,6 @@
 import { getConfig } from '../../config/index.js';
 import { wallpaperRepo } from '../../db/repos/wallpaper.repo.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 
 export const WALLPAPER_LIMITS = {
@@ -7,7 +8,7 @@ export const WALLPAPER_LIMITS = {
     return getConfig().limits.wallpapers.count;
   },
   get batch() {
-    return getConfig().limits.batch;
+    return BATCH_LIMIT;
   },
   get pageSize() {
     return getConfig().limits.pageSize;

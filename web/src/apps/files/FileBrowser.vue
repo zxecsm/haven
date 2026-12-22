@@ -69,6 +69,7 @@ import type {
   TaskStatus,
   TaskView,
 } from '@/types/api';
+import { chunkList } from '@/utils/batch';
 import { writeClipboardText } from '@/utils/clipboard';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -375,6 +376,21 @@ async function submitTask(
     message.error((error as Error).message);
     return false;
   }
+}
+
+/** 批量任务按固定上限串行提交；每个批次各自生成任务和本地变更记录 */
+async function submitPathBatches(
+  paths: string[],
+  request: (batch: string[]) => Promise<{ task: TaskView }>,
+  mutation?: (batch: string[]) => PendingTaskMutation,
+): Promise<{ ok: boolean; succeeded: string[] }> {
+  const succeeded: string[] = [];
+  for (const batch of chunkList(paths)) {
+    const ok = await submitTask(request(batch), mutation?.(batch));
+    if (!ok) return { ok: false, succeeded };
+    succeeded.push(...batch);
+  }
+  return { ok: true, succeeded };
 }
 
 async function handleFinishedTask(task: TaskView): Promise<void> {
@@ -1032,7 +1048,7 @@ const allSelected = computed(
     visibleEntries.value.every((entry) => selectedSet.value.has(entry.path)),
 );
 
-// 单次向服务端请求的条数；后端批量删除/移动一次最多 200 个
+// 列表分页单次拉取条数；批量操作会按 500 条分批提交
 const pageSize = useStorage('haven:files:pageSize', 100);
 
 function snapshotKey(path: string): string {
@@ -1503,7 +1519,7 @@ function selectRange(path: string): void {
 }
 
 function selectAllEntries(): void {
-  const list = visibleEntries.value.slice(0, 200).map((entry) => entry.path);
+  const list = visibleEntries.value.map((entry) => entry.path);
   selected.value = list;
   selectionAnchor.value = list[0] ?? null;
 }
@@ -1734,12 +1750,14 @@ async function applyMode(): Promise<void> {
     return;
   }
   const paths = permTargets.value.map((entry) => entry.path);
+  const mode = permMode.value;
+  const recursive = permRecursive.value;
   closePermNow();
-  await submitTask(filesApi.setMode(paths, permMode.value, permRecursive.value), {
+  await submitPathBatches(
     paths,
-    mode: permMode.value,
-    recursive: permRecursive.value,
-  });
+    (batch) => filesApi.setMode(batch, mode, recursive),
+    (batch) => ({ paths: batch, mode, recursive }),
+  );
 }
 
 async function applyOwner(): Promise<void> {
@@ -1748,13 +1766,15 @@ async function applyOwner(): Promise<void> {
     return;
   }
   const paths = permTargets.value.map((entry) => entry.path);
+  const uid = permUid.value;
+  const gid = permGid.value;
+  const recursive = permRecursive.value;
   closePermNow();
-  await submitTask(filesApi.setOwner(paths, permUid.value, permGid.value, permRecursive.value), {
+  await submitPathBatches(
     paths,
-    uid: permUid.value,
-    gid: permGid.value,
-    recursive: permRecursive.value,
-  });
+    (batch) => filesApi.setOwner(batch, uid, gid, recursive),
+    (batch) => ({ paths: batch, uid, gid, recursive }),
+  );
 }
 
 /* ------------------------------- 上传 ------------------------------- */
@@ -2241,14 +2261,25 @@ async function paste(): Promise<void> {
   }
 
   if (clip.mode === 'copy') {
-    await submitTask(filesApi.copy(clip.paths, props.path, conflict), { to: props.path });
+    await submitPathBatches(
+      clip.paths,
+      (batch) => filesApi.copy(batch, props.path, conflict),
+      () => ({ to: props.path }),
+    );
   } else {
-    const ok = await submitTask(filesApi.move(clip.paths, props.path, conflict), {
-      paths: clip.paths,
-      to: props.path,
-    });
-    // 只有移动任务提交成功才清空剪贴板；失败时保留，方便重试
-    if (ok) emit('set-clipboard', null);
+    const result = await submitPathBatches(
+      clip.paths,
+      (batch) => filesApi.move(batch, props.path, conflict),
+      (batch) => ({ paths: batch, to: props.path }),
+    );
+    // 全部提交成功才清空剪贴板；部分成功时只保留尚未移动的路径，方便重试
+    if (result.ok) {
+      emit('set-clipboard', null);
+    } else if (result.succeeded.length > 0) {
+      const moved = new Set(result.succeeded);
+      const remaining = clip.paths.filter((path) => !moved.has(path));
+      emit('set-clipboard', remaining.length > 0 ? { mode: 'cut', paths: remaining } : null);
+    }
   }
 }
 
@@ -2274,9 +2305,22 @@ async function createZip(): Promise<void> {
   }
   zipBusy.value = true;
   const paths = zipEntries.value.map((entry) => entry.path);
+  const name = zipName.value.trim();
+  const batches = chunkList(paths);
   closeZipNow();
   try {
-    await submitTask(filesApi.zip(paths, props.path, zipName.value.trim()), { to: props.path });
+    if (batches.length <= 1) {
+      await submitTask(filesApi.zip(paths, props.path, name), { to: props.path });
+    } else {
+      const base = name.toLowerCase().endsWith('.zip') ? name.slice(0, -4) : name;
+      for (let index = 0; index < batches.length; index += 1) {
+        const ok = await submitTask(
+          filesApi.zip(batches[index]!, props.path, `${base}-part${index + 1}.zip`),
+          { to: props.path },
+        );
+        if (!ok) break;
+      }
+    }
   } finally {
     zipBusy.value = false;
   }
@@ -2451,23 +2495,28 @@ function confirmTrash(entriesToDelete: FileEntry[]): void {
 
 async function startDelete(entriesToDelete: FileEntry[], mode: 'trash' | 'delete'): Promise<void> {
   const paths = entriesToDelete.map((entry) => entry.path);
+  const succeeded: string[] = [];
 
   try {
-    const { task } = mode === 'trash' ? await filesApi.trash(paths) : await filesApi.remove(paths);
-    pendingTaskMutations.set(task.id, { paths });
-    // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除，
-    // 别让一个已经改名进隔离区的文件夹继续挂在列表里
-    if (task.status !== 'queued') {
-      startedTasks.add(task.id);
-      removeEntriesLocally(paths);
+    for (const batch of chunkList(paths)) {
+      const { task } =
+        mode === 'trash' ? await filesApi.trash(batch) : await filesApi.remove(batch);
+      pendingTaskMutations.set(task.id, { paths: batch });
+      // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除，
+      // 别让一个已经改名进隔离区的文件夹继续挂在列表里
+      if (task.status !== 'queued') {
+        startedTasks.add(task.id);
+        removeEntriesLocally(batch);
+      }
+      tasks.receive(task);
+      succeeded.push(...batch);
     }
-    tasks.receive(task);
     message.success(mode === 'trash' ? '已开始移入回收站' : '已开始删除');
-
-    // 相关标签页先关掉，任务完成后按记录的路径从本地列表移除
-    emit('trashed', paths);
   } catch (err) {
     message.error((err as Error).message);
+  } finally {
+    // 相关标签页先关掉，任务完成后按记录的路径从本地列表移除
+    if (succeeded.length > 0) emit('trashed', succeeded);
   }
 }
 

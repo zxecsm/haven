@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { ZipArchive } from 'archiver';
 import { requireAuth } from '../../middleware/auth.js';
+import { BATCH_LIMIT } from '../../utils/batch.js';
 import { isUlid } from '../../utils/id.js';
 import {
   NoteCreateInput,
@@ -40,7 +41,7 @@ const NoteImportInput = z.object({
       }),
     )
     .min(1)
-    .max(200),
+    .max(BATCH_LIMIT),
 }).refine(
   (value) => value.files.reduce((sum, file) => sum + file.content.length, 0) <= 10_000_000,
   '导入内容总量过大（最多约 1000 万字符）',
@@ -80,9 +81,11 @@ noteRoutes.get('/export', async (req, res) => {
   await sendNotesZip(res, req.user!.id);
 });
 
-/** 选中的笔记批量下载为 ZIP（最多 200 篇） */
+/** 选中的笔记批量下载为 ZIP（单次最多 500 篇） */
 noteRoutes.post('/export', async (req, res) => {
-  const { ids } = z.object({ ids: z.array(noteId).min(1).max(200) }).parse(req.body ?? {});
+  const { ids } = z
+    .object({ ids: z.array(noteId).min(1).max(BATCH_LIMIT) })
+    .parse(req.body ?? {});
   await sendNotesZip(res, req.user!.id, ids);
 });
 
@@ -162,7 +165,7 @@ noteRoutes.post('/trash/restore', (req, res) => {
   res.json({ restored: noteService.restore(req.user!.id, id) });
 });
 
-const TrashIds = z.array(noteId).min(1).max(200);
+const TrashIds = z.array(noteId).min(1).max(BATCH_LIMIT);
 
 noteRoutes.post('/trash/restore-batch', (req, res) => {
   const { ids } = z.object({ ids: TrashIds }).parse(req.body ?? {});
@@ -186,7 +189,7 @@ noteRoutes.delete('/trash', (req, res) => {
 
 /* ----------------------------- 批量操作 ----------------------------- */
 
-const BatchIds = z.array(noteId).min(1).max(200);
+const BatchIds = z.array(noteId).min(1).max(BATCH_LIMIT);
 
 noteRoutes.post('/batch/delete', (req, res) => {
   const { ids } = z.object({ ids: BatchIds }).parse(req.body ?? {});
