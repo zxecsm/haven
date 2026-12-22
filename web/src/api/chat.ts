@@ -191,6 +191,20 @@ export const chatApi = {
     return post<{ read: number }>('/chat/read/all', {}, { silent: true });
   },
 
+  setConversationsPinnedBatch(
+    conversationIds: string[],
+    pinned: boolean,
+  ): Promise<{ updated: number; pinned: boolean }> {
+    return post('/chat/conversations/batch/pin', { conversationIds, pinned });
+  },
+
+  setConversationsMutedBatch(
+    conversationIds: string[],
+    muted: boolean,
+  ): Promise<{ updated: number; muted: boolean }> {
+    return post('/chat/conversations/batch/mute', { conversationIds, muted });
+  },
+
   setFriendMuted(peerId: string, muted: boolean): Promise<{ friendId: string; muted: boolean }> {
     return patch(`/chat/friends/${peerId}/muted`, { muted });
   },

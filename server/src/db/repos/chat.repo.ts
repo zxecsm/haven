@@ -59,6 +59,7 @@ export interface ChatThreadRow {
   last_read_id: string | null;
   cleared_at: number | null;
   cleared_id: string | null;
+  pinned_at: number | null;
   updated_at: number;
 }
 
@@ -82,6 +83,9 @@ export interface ChatConversationListRow {
   conversation_id: string;
   peer_id: string | null;
   last_message_at: number;
+  pinned_at: number | null;
+  /** 排序分组：0 置顶、1 未置顶的文件传输助手、2 其他会话 */
+  sort_rank: number;
   unread: number;
   last_message_kind: string;
   last_message_preview: string;
@@ -150,9 +154,16 @@ export function directKey(a: string, b: string): string {
   return a < b ? `${a}:${b}` : `${b}:${a}`;
 }
 
+const THREAD_RANK = `CASE
+  WHEN t.pinned_at IS NOT NULL THEN 0
+  WHEN t.peer_id = t.user_id THEN 1
+  ELSE 2
+END`;
+
 const THREAD_SELECT = `
   SELECT
     t.conversation_id, t.peer_id, t.last_message_at, t.unread,
+    t.pinned_at, ${THREAD_RANK} AS sort_rank,
     t.last_message_kind, t.last_message_preview, t.last_message_from,
     c.type AS conversation_type, c.name AS conversation_name,
     c.avatar AS conversation_avatar, c.announcement, c.owner_id, c.member_count,
@@ -193,7 +204,7 @@ const THREAD_SELECT = `
 
 const THREAD_FILTER = `
   WHERE t.user_id = ?
-    AND (t.peer_id IS NULL OR t.peer_id <> t.user_id)
+    AND ((t.peer_id IS NULL OR t.peer_id <> t.user_id) OR ? = '')
     AND (
       ? = ''
       OR c.name LIKE ? ESCAPE '\\'
@@ -782,6 +793,12 @@ export const chatRepo = {
     return rows.length;
   },
 
+  setThreadPinned(userId: string, conversationId: string, pinnedAt: number | null): number {
+    return stmt<[number | null, string, string]>(
+      'UPDATE chat_thread SET pinned_at = ? WHERE user_id = ? AND conversation_id = ?',
+    ).run(pinnedAt, userId, conversationId).changes;
+  },
+
   /** 清空聊天：只设置自己的游标水位，消息本身保留 */
   clearThread(input: {
     userId: string;
@@ -908,14 +925,15 @@ export const chatRepo = {
   ): ChatConversationListRow[] {
     const pattern = `%${escapeLike(query.keyword)}%`;
     return stmt<
-      [string, string, string, string, string, string, string, number, number],
+      [string, string, string, string, string, string, string, string, number, number],
       ChatConversationListRow
     >(
       `${THREAD_SELECT}${THREAD_FILTER}
-       ORDER BY t.last_message_at DESC, t.conversation_id ASC
+       ORDER BY ${THREAD_RANK} ASC, t.last_message_at DESC, t.conversation_id ASC
        LIMIT ? OFFSET ?`,
     ).all(
       userId,
+      query.keyword,
       query.keyword,
       pattern,
       pattern,
@@ -929,25 +947,52 @@ export const chatRepo = {
 
   listThreadsAfter(
     userId: string,
-    query: { limit: number; keyword: string; lastMessageAt: number; conversationId: string },
+    query: {
+      limit: number;
+      keyword: string;
+      rank: number;
+      lastMessageAt: number;
+      conversationId: string;
+    },
   ): ChatConversationListRow[] {
     const pattern = `%${escapeLike(query.keyword)}%`;
     return stmt<
-      [string, string, string, string, string, string, string, number, number, string, number],
+      [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        number,
+        number,
+        number,
+        number,
+        string,
+        number,
+      ],
       ChatConversationListRow
     >(
       `${THREAD_SELECT}${THREAD_FILTER}
-         AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.conversation_id > ?))
-       ORDER BY t.last_message_at DESC, t.conversation_id ASC
+         AND (
+           ${THREAD_RANK} > ?
+           OR (${THREAD_RANK} = ? AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.conversation_id > ?)))
+         )
+       ORDER BY ${THREAD_RANK} ASC, t.last_message_at DESC, t.conversation_id ASC
        LIMIT ?`,
     ).all(
       userId,
+      query.keyword,
       query.keyword,
       pattern,
       pattern,
       pattern,
       pattern,
       pattern,
+      query.rank,
+      query.rank,
       query.lastMessageAt,
       query.lastMessageAt,
       query.conversationId,
@@ -957,7 +1002,10 @@ export const chatRepo = {
 
   countThreads(userId: string, keyword: string): number {
     const pattern = `%${escapeLike(keyword)}%`;
-    const row = stmt<[string, string, string, string, string, string, string], { count: number }>(
+    const row = stmt<
+      [string, string, string, string, string, string, string, string],
+      { count: number }
+    >(
       `SELECT COUNT(*) AS count
        FROM chat_thread t
        JOIN chat_conversation c ON c.id = t.conversation_id
@@ -965,7 +1013,7 @@ export const chatRepo = {
        LEFT JOIN user p ON p.id = t.peer_id
        LEFT JOIN friendship f ON f.user_id = t.user_id AND f.friend_id = t.peer_id
        ${THREAD_FILTER}`,
-    ).get(userId, keyword, pattern, pattern, pattern, pattern, pattern);
+    ).get(userId, keyword, keyword, pattern, pattern, pattern, pattern, pattern);
     return row?.count ?? 0;
   },
 

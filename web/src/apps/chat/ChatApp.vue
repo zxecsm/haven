@@ -18,6 +18,7 @@ import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconMoreVertical from '~icons/lucide/more-vertical';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconPaperclip from '~icons/lucide/paperclip';
+import IconPin from '~icons/lucide/pin';
 import IconPlay from '~icons/lucide/play';
 import IconSearch from '~icons/lucide/search';
 import IconSend from '~icons/lucide/send';
@@ -137,6 +138,10 @@ const selectedContacts = computed(() => {
 const selectedAllMuted = computed(
   () =>
     selectedContacts.value.length > 0 && selectedContacts.value.every((contact) => contact.muted),
+);
+const selectedAllPinned = computed(
+  () =>
+    selectedContacts.value.length > 0 && selectedContacts.value.every((contact) => contact.pinned),
 );
 const peer = ref<ChatContact | null>(null);
 const isGroupChat = computed(() => peer.value?.type === 'group');
@@ -704,20 +709,23 @@ async function refreshContactsInPlace(): Promise<void> {
   }
 }
 
+/** 排序分组与服务端一致：置顶 → 未置顶的文件传输助手 → 其他会话 */
+function contactSortRank(contact: ChatContact): number {
+  if (contact.pinned) return 0;
+  return contact.self ? 1 : 2;
+}
+
 /**
- * 本地按最后一条消息时间重排好友列表（文件传输助手固定在最前）。
+ * 本地按置顶和最后一条消息时间重排会话列表。
  * 只调整已加载的数据，不重新请求，也不改变滚动位置。
  */
 function reorderContacts(): void {
-  const self = contacts.value.find((contact) => contact.self);
-  const others = contacts.value
-    .filter((contact) => !contact.self)
-    .sort(
-      (a, b) =>
-        (b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0) ||
-        a.id.localeCompare(b.id),
-    );
-  contacts.value = self ? [self, ...others] : others;
+  contacts.value = [...contacts.value].sort(
+    (a, b) =>
+      contactSortRank(a) - contactSortRank(b) ||
+      (b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0) ||
+      a.id.localeCompare(b.id),
+  );
   pendingContactReorder.value = false;
 }
 
@@ -807,7 +815,11 @@ async function refreshTotalUnread(): Promise<void> {
   }
 }
 
-/* ---------------------------- 好友批量操作 ---------------------------- */
+/* ---------------------------- 会话批量操作 ---------------------------- */
+
+function isSelectableContact(contact: ChatContact): boolean {
+  return !contact.self;
+}
 
 function toggleSelectMode(): void {
   selectMode.value = !selectMode.value;
@@ -826,17 +838,15 @@ function toggleContactSelection(id: string): void {
     return;
   }
   if (selectedContactIds.value.length >= BATCH_LIMIT) {
-    message.warning(`一次最多选择 ${BATCH_LIMIT} 位好友`);
+    message.warning(`一次最多选择 ${BATCH_LIMIT} 个会话`);
     return;
   }
   selectedContactIds.value = [...selectedContactIds.value, id];
 }
 
-/** Shift 连选的区间按当前已加载的联系人顺序计算，最多 200 人 */
+/** Shift 连选的区间按当前已加载的会话顺序计算，最多 200 个 */
 function selectContactRange(fromId: string, toId: string): void {
-  const ids = contacts.value
-    .filter((contact) => !contact.self && contact.type === 'direct')
-    .map((contact) => contact.id);
+  const ids = contacts.value.filter(isSelectableContact).map((contact) => contact.id);
   const start = ids.indexOf(fromId);
   const end = ids.indexOf(toId);
   if (start < 0 || end < 0) {
@@ -854,7 +864,7 @@ function selectContactRange(fromId: string, toId: string): void {
     }
     next.add(id);
   }
-  if (limited) message.warning(`一次最多选择 ${BATCH_LIMIT} 位好友`);
+  if (limited) message.warning(`一次最多选择 ${BATCH_LIMIT} 个会话`);
 
   selectedContactIds.value = [...next];
   lastSelectedContactId.value = toId;
@@ -868,9 +878,9 @@ function onContactClick(contact: ChatContact, event: MouseEvent): void {
     return;
   }
 
-  // 自己的会话和群聊不参与批量好友多选；在选择模式外仍按普通点击处理
-  if (contact.self || contact.type === 'group') {
-    if (!selectMode.value || contact.type === 'group') void selectContact(contact);
+  // 文件传输助手不参与多选；在选择模式外仍按普通点击处理
+  if (!isSelectableContact(contact)) {
+    if (!selectMode.value) void selectContact(contact);
     return;
   }
 
@@ -886,7 +896,7 @@ function onContactClick(contact: ChatContact, event: MouseEvent): void {
 
 /** 触摸端长按会话：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onContactLongPress(contact: ChatContact): void {
-  if (contact.self || contact.type === 'group') return;
+  if (!isSelectableContact(contact)) return;
   if (!selectMode.value || selectedContactIds.value.length === 0 || !lastSelectedContactId.value) {
     return;
   }
@@ -916,24 +926,22 @@ async function markEverythingRead(): Promise<void> {
   }
 }
 
-async function toggleSelectedMuted(): Promise<void> {
+async function markSelectedRead(): Promise<void> {
   const ids = [...selectedContactIds.value];
   if (ids.length === 0 || batchBusy.value) return;
 
-  const targetContacts = contacts.value.filter((contact) => ids.includes(contact.id));
-  const friendIds = targetContacts.map((contact) => contact.peerId).filter(Boolean);
-  if (friendIds.length === 0) return;
-  const muted = !selectedAllMuted.value;
   batchBusy.value = true;
   try {
-    const result = await chatApi.setFriendsMutedBatch(friendIds, muted);
+    const result = await chatApi.markReadBatch(ids);
     const target = new Set(ids);
     contacts.value = contacts.value.map((contact) =>
-      target.has(contact.id) ? { ...contact, muted } : contact,
+      target.has(contact.id) && contact.unread > 0 ? { ...contact, unread: 0 } : contact,
     );
-    if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, muted };
-    message.success(`${muted ? '已开启' : '已关闭'}勿扰（${result.updated} 位好友）`);
-    clearContactSelection();
+    if (peer.value && target.has(peer.value.id) && peer.value.unread > 0) {
+      peer.value = { ...peer.value, unread: 0 };
+    }
+    await refreshTotalUnread();
+    message.success(`已标记 ${result.conversations} 个会话为已读`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -941,45 +949,54 @@ async function toggleSelectedMuted(): Promise<void> {
   }
 }
 
-function removeSelectedContacts(): void {
-  const ids = selectedContactIds.value;
+async function toggleSelectedPinned(): Promise<void> {
+  const ids = [...selectedContactIds.value];
   if (ids.length === 0 || batchBusy.value) return;
 
-  const targetContacts = contacts.value.filter(
-    (contact) => ids.includes(contact.id) && contact.type === 'direct' && !contact.self,
-  );
-  const friendIds = targetContacts.map((contact) => contact.peerId).filter(Boolean);
-  if (friendIds.length === 0) return;
-  const target = new Set(targetContacts.map((contact) => contact.id));
+  const pinned = !selectedAllPinned.value;
+  batchBusy.value = true;
+  try {
+    const result = await chatApi.setConversationsPinnedBatch(ids, pinned);
+    const target = new Set(ids);
+    contacts.value = contacts.value.map((contact) =>
+      target.has(contact.id) ? { ...contact, pinned } : contact,
+    );
+    if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, pinned };
+    if (profileContact.value && target.has(profileContact.value.id)) {
+      profileContact.value = { ...profileContact.value, pinned };
+    }
+    if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
+    else pendingContactReorder.value = true;
+    message.success(`${pinned ? '已置顶' : '已取消置顶'} ${result.updated} 个会话`);
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    batchBusy.value = false;
+  }
+}
 
-  dialog.warning({
-    title: '批量删除好友',
-    content: `将删除选中的 ${friendIds.length} 位好友，双方聊天记录会一起清空，此操作不可恢复。`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      batchBusy.value = true;
-      try {
-        const result = await chatApi.removeFriendsBatch(friendIds);
-        contacts.value = contacts.value.filter((contact) => !target.has(contact.id));
-        contactsTotal.value = Math.max(0, contactsTotal.value - result.removed);
-        if (peer.value && target.has(peer.value.id)) {
-          peer.value = null;
-          messages.value = [];
-          hasMore.value = false;
-        }
-        clearContactSelection();
-        selectMode.value = false;
-        // 本地已移除选中的好友，重拉整表会让分页退回首屏并丢失滚动位置
-        await Promise.all([loadRequestCount(), refreshTotalUnread()]);
-        message.success(`已删除 ${result.removed} 位好友`);
-      } catch (error) {
-        message.error((error as Error).message);
-      } finally {
-        batchBusy.value = false;
-      }
-    },
-  });
+async function toggleSelectedMuted(): Promise<void> {
+  const ids = [...selectedContactIds.value];
+  if (ids.length === 0 || batchBusy.value) return;
+
+  const muted = !selectedAllMuted.value;
+  batchBusy.value = true;
+  try {
+    const result = await chatApi.setConversationsMutedBatch(ids, muted);
+    const target = new Set(ids);
+    contacts.value = contacts.value.map((contact) =>
+      target.has(contact.id) ? { ...contact, muted } : contact,
+    );
+    if (peer.value && target.has(peer.value.id)) peer.value = { ...peer.value, muted };
+    if (profileContact.value && target.has(profileContact.value.id)) {
+      profileContact.value = { ...profileContact.value, muted };
+    }
+    message.success(`${muted ? '已开启' : '已关闭'}勿扰（${result.updated} 个会话）`);
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    batchBusy.value = false;
+  }
 }
 
 let requestCountPromise: Promise<void> | null = null;
@@ -3388,6 +3405,7 @@ watch(
       online?: boolean;
       remark?: string;
       muted?: boolean;
+      pinned?: boolean;
       conversationId?: string;
       conversationIds?: string[];
       peerId?: string;
@@ -3487,6 +3505,24 @@ watch(
       );
       if (peer.value && read.has(peer.value.id)) peer.value = { ...peer.value, unread: 0 };
       void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind === 'conversation-pinned') {
+      const ids = new Set<string>();
+      if (data.conversationId) ids.add(data.conversationId);
+      for (const id of data.conversationIds ?? []) ids.add(id);
+      if (ids.size === 0) return;
+      const pinned = data.pinned === true;
+      contacts.value = contacts.value.map((contact) =>
+        ids.has(contact.id) ? { ...contact, pinned } : contact,
+      );
+      if (peer.value && ids.has(peer.value.id)) peer.value = { ...peer.value, pinned };
+      if (profileContact.value && ids.has(profileContact.value.id)) {
+        profileContact.value = { ...profileContact.value, pinned };
+      }
+      if (contactsScrollTop <= 8 && !contactsLoading.value) reorderContactsSoon();
+      else pendingContactReorder.value = true;
       return;
     }
 
@@ -4151,7 +4187,7 @@ onBeforeUnmount(() => {
           <button
             class="head-btn"
             :class="{ active: selectMode }"
-            :title="selectMode ? '退出多选' : '多选好友'"
+            :title="selectMode ? '退出多选' : '多选会话'"
             @click="toggleSelectMode"
           >
             <IconListChecks />
@@ -4181,25 +4217,30 @@ onBeforeUnmount(() => {
       <SelectionBar
         v-if="selectMode"
         :count="selectedContactIds.length"
-        :count-text="`已选 ${selectedContactIds.length}/${BATCH_LIMIT} 位`"
+        :count-text="`已选 ${selectedContactIds.length}/${BATCH_LIMIT} 个`"
         :show-select-all="false"
         @clear="toggleSelectMode"
       >
         <NButton
           size="tiny"
           :disabled="selectedContactIds.length === 0 || batchBusy"
-          @click="toggleSelectedMuted"
+          @click="markSelectedRead"
         >
-          {{ selectedAllMuted ? '取消勿扰' : '开启勿扰' }}
+          标为已读
         </NButton>
         <NButton
           size="tiny"
-          type="error"
-          ghost
           :disabled="selectedContactIds.length === 0 || batchBusy"
-          @click="removeSelectedContacts"
+          @click="toggleSelectedPinned"
         >
-          删除
+          {{ selectedAllPinned ? '取消置顶' : '置顶' }}
+        </NButton>
+        <NButton
+          size="tiny"
+          :disabled="selectedContactIds.length === 0 || batchBusy"
+          @click="toggleSelectedMuted"
+        >
+          {{ selectedAllMuted ? '取消勿扰' : '开启勿扰' }}
         </NButton>
       </SelectionBar>
 
@@ -4251,7 +4292,7 @@ onBeforeUnmount(() => {
                 @click="onContactClick(contact, $event)"
               >
                 <SelectionCheck
-                  v-if="selectMode && !contact.self && contact.type === 'direct'"
+                  v-if="selectMode && isSelectableContact(contact)"
                   class="pick"
                   :checked="checkedContacts.has(contact.id)"
                   :label="`选择 ${contact.displayName}`"
@@ -4306,6 +4347,7 @@ onBeforeUnmount(() => {
                         <template v-else>{{ part.text }}</template>
                       </template>
                     </span>
+                    <IconPin v-if="contact.pinned" class="pin-mark" title="已置顶" />
                     <IconBellOff
                       v-if="contact.muted && !contact.self"
                       class="muted-mark"
@@ -5844,6 +5886,13 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   font-size: 0.5625rem;
   color: var(--h-text-dim);
+}
+
+.pin-mark {
+  flex-shrink: 0;
+  width: 0.8125rem;
+  height: 0.8125rem;
+  color: var(--h-primary);
 }
 
 .muted-mark {

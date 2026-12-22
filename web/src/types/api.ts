@@ -665,6 +665,7 @@ export interface ChatConversation {
   self: boolean;
   online: boolean;
   muted: boolean;
+  pinned: boolean;
   unread: number;
   draft: string;
   lastMessage: ChatMessage | null;

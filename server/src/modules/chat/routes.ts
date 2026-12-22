@@ -157,6 +157,20 @@ chatRoutes.post('/read/all', (req, res) => {
   res.json(chatService.markAllRead(req.user!.id));
 });
 
+chatRoutes.post('/conversations/batch/pin', (req, res) => {
+  const { conversationIds, pinned } = z
+    .object({ conversationIds: z.array(idString).min(1).max(200), pinned: z.boolean() })
+    .parse(req.body ?? {});
+  res.json(chatService.setPinnedMany(req.user!.id, conversationIds, pinned));
+});
+
+chatRoutes.post('/conversations/batch/mute', (req, res) => {
+  const { conversationIds, muted } = z
+    .object({ conversationIds: z.array(idString).min(1).max(200), muted: z.boolean() })
+    .parse(req.body ?? {});
+  res.json(chatService.setMutedMany(req.user!.id, conversationIds, muted));
+});
+
 /* ------------------------------ 群聊 ------------------------------ */
 
 const GroupCreateInput = z.object({

@@ -22,6 +22,7 @@ interface ContactItem {
   self: boolean;
   unread: number;
   muted: boolean;
+  pinned: boolean;
   lastMessage: {
     id: string;
     content: string;
@@ -392,6 +393,106 @@ describe('会话列表与分页', () => {
     const refreshed = (contacts.body.items as ContactItem[]).find((item) => item.self);
     expect(refreshed?.unread).toBe(0);
     expect(refreshed?.lastMessage?.content).toBe('给自己留个便签');
+  });
+
+  it('批量置顶好友和群聊，置顶优先且游标分页不重不漏', async () => {
+    const friendConv = await findConversation(adminAgent, peerId);
+    expect(friendConv).toBeTruthy();
+    const created = await adminAgent
+      .post('/api/chat/groups')
+      .send({ name: '置顶测试群', memberIds: [peerId] })
+      .expect(201);
+    const groupConvId = created.body.id as string;
+
+    const pinned = await adminAgent
+      .post('/api/chat/conversations/batch/pin')
+      .send({ conversationIds: [friendConv!.id, groupConvId], pinned: true });
+    expect(pinned.status).toBe(200);
+    expect(pinned.body).toEqual({ updated: 2, pinned: true });
+
+    const list = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
+    const items = list.body.items as ContactItem[];
+    expect(items.slice(0, 2).map((item) => item.id).sort()).toEqual(
+      [friendConv!.id, groupConvId].sort(),
+    );
+    expect(items.slice(0, 2).every((item) => item.pinned)).toBe(true);
+    expect(items[2]?.self).toBe(true);
+    expect(items.slice(3).every((item) => !item.pinned)).toBe(true);
+
+    // 置顶之外到达新消息也不会把会话顶到置顶前面
+    const secondConv = await findConversation(adminAgent, friendIds[1]!);
+    expect(secondConv).toBeTruthy();
+    const secondAgent = request.agent(app);
+    await secondAgent
+      .post('/api/auth/login')
+      .send({ username: 'friend2', password: PASSWORD })
+      .expect(200);
+    await secondAgent
+      .post(`/api/chat/conversations/${secondConv!.id}/messages`)
+      .send({ type: 'text', text: '新消息不越过置顶' })
+      .expect(201);
+    const afterMessage = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
+    const afterItems = afterMessage.body.items as ContactItem[];
+    expect(afterItems.slice(0, 2).every((item) => item.pinned)).toBe(true);
+    expect(afterItems[2]?.self).toBe(true);
+
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let guard = 0; guard < 20; guard += 1) {
+      const res = await adminAgent
+        .get('/api/chat/conversations')
+        .query(cursor ? { limit: 2, cursor } : { limit: 2 });
+      expect(res.status).toBe(200);
+      seen.push(...(res.body.items as ContactItem[]).map((item) => item.id));
+      cursor = res.body.nextCursor as string | null;
+      if (!cursor) break;
+    }
+    expect(cursor).toBeNull();
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen.slice(0, 2).sort()).toEqual([friendConv!.id, groupConvId].sort());
+
+    const unpinned = await adminAgent
+      .post('/api/chat/conversations/batch/pin')
+      .send({ conversationIds: [friendConv!.id, groupConvId], pinned: false });
+    expect(unpinned.status).toBe(200);
+    expect(unpinned.body).toEqual({ updated: 2, pinned: false });
+    const cleared = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
+    expect((cleared.body.items as ContactItem[]).every((item) => !item.pinned)).toBe(true);
+
+    await adminAgent.post(`/api/chat/groups/${groupConvId}/dissolve`).expect(200);
+  });
+
+  it('会话级批量免打扰：好友和群聊统一处理，文件传输助手跳过', async () => {
+    const friendConv = await findConversation(adminAgent, friendIds[2]!);
+    expect(friendConv).toBeTruthy();
+    const created = await adminAgent
+      .post('/api/chat/groups')
+      .send({ name: '免打扰测试群', memberIds: [peerId] })
+      .expect(201);
+    const groupConvId = created.body.id as string;
+    const self = (await adminAgent.get('/api/chat/conversations')).body.items.find(
+      (item: ContactItem) => item.self,
+    ) as ContactItem;
+
+    const on = await adminAgent
+      .post('/api/chat/conversations/batch/mute')
+      .send({ conversationIds: [friendConv!.id, groupConvId, self.id], muted: true });
+    expect(on.status).toBe(200);
+    expect(on.body).toEqual({ updated: 2, muted: true });
+
+    const list = await adminAgent.get('/api/chat/conversations').query({ pageSize: 200 });
+    const items = list.body.items as ContactItem[];
+    expect(items.find((item) => item.id === friendConv!.id)?.muted).toBe(true);
+    expect(items.find((item) => item.id === groupConvId)?.muted).toBe(true);
+    expect(items.find((item) => item.id === self.id)?.muted).toBe(false);
+
+    const off = await adminAgent
+      .post('/api/chat/conversations/batch/mute')
+      .send({ conversationIds: [friendConv!.id, groupConvId], muted: false });
+    expect(off.status).toBe(200);
+    expect(off.body).toEqual({ updated: 2, muted: false });
+
+    await adminAgent.post(`/api/chat/groups/${groupConvId}/dissolve`).expect(200);
   });
 
   it('批量删除好友，单次最多 200 条', async () => {

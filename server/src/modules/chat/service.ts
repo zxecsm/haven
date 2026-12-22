@@ -621,6 +621,7 @@ function toPublicConversation(
     self,
     online: direct && !self && online.has(peerId) && row.peer_stealth !== 1,
     muted: row.muted === 1,
+    pinned: row.pinned_at !== null,
     unread: row.unread,
     draft,
     lastMessage,
@@ -934,23 +935,8 @@ export const chatService = {
     const scope = `chat:conversations:${keyword}`;
     ensureSelfConversation(userId);
 
-    const self = keyword ? null : userRepo.findById(userId);
-    const includeSelf = self !== null;
-    const total = chatRepo.countThreads(userId, keyword) + (includeSelf ? 1 : 0);
+    const total = chatRepo.countThreads(userId, keyword);
     const cache = createDisplayCache();
-
-    const selfConversation = () => {
-      if (!self) return null;
-      const row = chatRepo.findThreadRowByPeer(userId, userId);
-      if (!row) return null;
-      return toPublicConversation(
-        row,
-        userId,
-        online,
-        chatRepo.getDraft(userId, row.conversation_id)?.content ?? '',
-        cache,
-      );
-    };
 
     const mapRows = (rows: ChatConversationListRow[]) => {
       preloadReplyTargets(
@@ -972,18 +958,24 @@ export const chatService = {
 
     if (options.cursor) {
       const values = decodeCursor(options.cursor, scope);
-      if (!values || typeof values[0] !== 'number' || typeof values[1] !== 'string') {
+      if (
+        !values ||
+        typeof values[0] !== 'number' ||
+        typeof values[1] !== 'number' ||
+        typeof values[2] !== 'string'
+      ) {
         throw AppError.badRequest('分页游标无效', 'CURSOR_INVALID');
       }
       const pageData = toCursorPage(
         chatRepo.listThreadsAfter(userId, {
           limit: pageSize + 1,
           keyword,
-          lastMessageAt: values[0],
-          conversationId: values[1],
+          rank: values[0],
+          lastMessageAt: values[1],
+          conversationId: values[2],
         }),
         pageSize,
-        (row) => encodeCursor(scope, [row.last_message_at, row.conversation_id]),
+        (row) => encodeCursor(scope, [row.sort_rank, row.last_message_at, row.conversation_id]),
       );
       return {
         items: mapRows(pageData.items),
@@ -996,23 +988,18 @@ export const chatService = {
 
     const pageCount = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(Math.max(1, Math.trunc(options.page ?? 1) || 1), pageCount);
-    const offset = includeSelf ? Math.max(0, (page - 1) * pageSize - 1) : (page - 1) * pageSize;
-    const limit = includeSelf && page === 1 ? Math.max(0, pageSize - 1) : pageSize;
-    const rows = limit > 0 ? chatRepo.listThreads(userId, { limit, offset, keyword }) : [];
-
-    const items = mapRows(rows);
-    const contact = selfConversation();
-    if (includeSelf && page === 1 && contact) items.unshift(contact);
+    const offset = (page - 1) * pageSize;
+    const rows = chatRepo.listThreads(userId, { limit: pageSize, offset, keyword });
     const last = rows[rows.length - 1];
 
     return {
-      items,
+      items: mapRows(rows),
       total,
       page,
       pageSize,
       nextCursor:
         page * pageSize < total && last
-          ? encodeCursor(scope, [last.last_message_at, last.conversation_id])
+          ? encodeCursor(scope, [last.sort_rank, last.last_message_at, last.conversation_id])
           : null,
     };
   },
@@ -1504,6 +1491,70 @@ export const chatService = {
 
     publishToUser(userId, 'chat', { kind: 'conversation-read', conversationIds: ids });
     return { read, conversations: count };
+  },
+
+  /** 批量置顶 / 取消置顶：只影响当前用户自己的会话列表 */
+  setPinnedMany(
+    userId: string,
+    conversationIds: string[],
+    pinned: boolean,
+  ): { updated: number; pinned: boolean } {
+    const ids = [...new Set(conversationIds)];
+    const now = nowMs();
+    let updated = 0;
+    transaction(() => {
+      for (const conversationId of ids) {
+        const conversation = chatRepo.findConversation(conversationId);
+        if (!conversation) continue;
+        if (!chatRepo.findActiveMember(conversationId, userId)) continue;
+        chatRepo.ensureThread({
+          userId,
+          conversationId,
+          peerId: conversation.type === 'direct' ? directPeerId(conversationId, userId) : null,
+          now,
+        });
+        updated += chatRepo.setThreadPinned(userId, conversationId, pinned ? now : null);
+      }
+    });
+    if (updated > 0) {
+      publishToUser(userId, 'chat', { kind: 'conversation-pinned', conversationIds: ids, pinned });
+    }
+    return { updated, pinned };
+  },
+
+  /** 批量免打扰：按会话类型复用好友 / 群聊现有的免打扰存储 */
+  setMutedMany(
+    userId: string,
+    conversationIds: string[],
+    muted: boolean,
+  ): { updated: number; muted: boolean } {
+    const ids = [...new Set(conversationIds)];
+    const friendIds: string[] = [];
+    const groupIds: string[] = [];
+    transaction(() => {
+      for (const conversationId of ids) {
+        const conversation = chatRepo.findConversation(conversationId);
+        if (!conversation) continue;
+        if (!chatRepo.findActiveMember(conversationId, userId)) continue;
+        if (conversation.type === 'group') {
+          chatRepo.setMemberMuted(conversationId, userId, muted);
+          groupIds.push(conversationId);
+          continue;
+        }
+        const peerId = directPeerId(conversationId, userId);
+        if (!peerId || peerId === userId) continue;
+        if (!friendRepo.isFriend(userId, peerId)) continue;
+        friendRepo.setMuted(userId, peerId, muted);
+        friendIds.push(peerId);
+      }
+    });
+    if (friendIds.length > 0) {
+      publishToUser(userId, 'chat', { kind: 'friend-muted', friendIds, muted });
+    }
+    for (const conversationId of groupIds) {
+      publishToUser(userId, 'chat', { kind: 'group-muted', conversationId, muted });
+    }
+    return { updated: friendIds.length + groupIds.length, muted };
   },
 
   /** 一键全部已读：所有会话的未读数清零 */

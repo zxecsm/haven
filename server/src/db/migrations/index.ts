@@ -890,4 +890,11 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 2,
+    name: 'chat-thread-pin',
+    sql: `
+ALTER TABLE chat_thread ADD COLUMN pinned_at INTEGER;
+`,
+  },
 ];
