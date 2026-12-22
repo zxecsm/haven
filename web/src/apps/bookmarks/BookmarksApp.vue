@@ -1344,9 +1344,7 @@ function batchTrash(): void {
           succeeded.push(...batch);
         });
         clearSelection();
-        const removed = removeLocalItems(succeeded);
-        applyTrashedCounts(removed);
-        message.success(`已移入回收站 ${removed.length} 个书签`);
+        message.success(`已移入回收站 ${succeeded.length} 个书签`);
       } catch (error) {
         message.error((error as Error).message);
       } finally {
@@ -1372,9 +1370,7 @@ async function restoreBookmarks(ids: string[]): Promise<void> {
       succeeded.push(...batch);
     });
     clearSelection();
-    const removed = removeLocalItems(succeeded);
-    applyRestoredCounts(removed);
-    message.success(`已恢复 ${removed.length} 个书签`);
+    message.success(`已恢复 ${succeeded.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1406,10 +1402,7 @@ async function purgeBookmarks(ids: string[]): Promise<void> {
       succeeded.push(...batch);
     });
     clearSelection();
-    const removed = removeLocalItems(succeeded);
-    // 回收站里的书签本来就不计入未分类 / 分组 / 缺图标，只需减少回收站计数
-    if (removed.length > 0) adjustCounts({ trash: -removed.length });
-    message.success(`已彻底删除 ${removed.length} 个书签`);
+    message.success(`已彻底删除 ${succeeded.length} 个书签`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {

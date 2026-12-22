@@ -2316,12 +2316,15 @@ async function submitBatchMove(): Promise<void> {
   let moved = 0;
   try {
     if (!(await flushSave())) return;
-    await runBatched(ids, async (batch) => {
+    // 移动接口每次都会把本批放到目标容器最上方（后一批 sortOrder 更高），
+    // 超过 500 条时倒序提交分片，最终显示顺序才和原始选中顺序一致
+    const batches = chunkList(ids).reverse();
+    for (const batch of batches) {
       const result = await notesApi.moveMany(batch, target);
       moved += result.moved;
       movedNotes.push(...result.notes);
       succeeded.push(...batch);
-    });
+    }
     message.success(`已移动 ${moved} 篇笔记`);
     moveOpen.value = false;
     exitBatch();
