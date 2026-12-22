@@ -26,6 +26,7 @@ import IconServer from '~icons/lucide/server';
 import IconSearch from '~icons/lucide/search';
 import IconX from '~icons/lucide/x';
 import CatEmpty from '@/components/CatEmpty.vue';
+import FolderSelect from '@/components/FolderSelect.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import {
@@ -35,7 +36,6 @@ import {
   NInput,
   NRadioButton,
   NRadioGroup,
-  NSelect,
   useMessage,
   type DropdownOption,
 } from 'naive-ui';
@@ -62,7 +62,7 @@ import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import QuickCommandsBar from './QuickCommandsBar.vue';
 import SshFileManager from './SshFileManager.vue';
 import SshGroupNodeItem from './SshGroupNodeItem.vue';
-import { buildSshTree, flattenSshGroups, ungroupedHosts, type SshGroupNode } from './tree';
+import { buildSshTree, ungroupedHosts, type SshGroupNode } from './tree';
 
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -95,10 +95,6 @@ function clearHostSearch(): void {
   hostSearchDraft.value = '';
   hostSearch.value = '';
 }
-
-const applyHostSearchDebounced = useDebounceFn(applyHostSearch, 220);
-
-watch(hostSearchDraft, () => applyHostSearchDebounced());
 
 function matchesHost(host: SshHost, keyword: string): boolean {
   return (
@@ -134,12 +130,6 @@ const filteredLoose = computed(() => {
   const keyword = hostSearch.value.trim().toLowerCase();
   return keyword ? loose.value.filter((host) => matchesHost(host, keyword)) : loose.value;
 });
-const groupOptions = computed(() =>
-  flattenSshGroups(tree.value).map((group) => ({
-    label: `${'　'.repeat(group.depth)}${group.name}`,
-    value: group.id,
-  })),
-);
 
 /* ----------------------------- 主机树选择 / 拖拽 ----------------------------- */
 
@@ -174,7 +164,6 @@ const treeDrag = ref<TreeDragPayload | null>(null);
 const treeDropTarget = ref<TreeDropTarget | null>(null);
 
 const selectedHostCount = computed(() => selectedHostIds.value.size);
-const treeMoveOptions = computed(() => [{ label: '根目录', value: '' }, ...groupOptions.value]);
 const treeDropId = computed(() =>
   treeDropTarget.value && treeDropTarget.value.kind !== 'root' ? treeDropTarget.value.id : null,
 );
@@ -2292,8 +2281,6 @@ watch(
         <SearchInput
           v-model="hostSearchDraft"
           placeholder="搜索主机名称或地址"
-          :show-button="false"
-          :debounce="300"
           @search="applyHostSearch"
           @clear="clearHostSearch"
         />
@@ -2307,13 +2294,16 @@ watch(
         @toggle-all="toggleAllTreeHosts"
         @clear="exitSelectMode"
       >
-        <NSelect
-          v-model:value="treeMoveTarget"
+        <FolderSelect
+          v-model="treeMoveTarget"
           size="tiny"
-          :options="treeMoveOptions"
-          :virtual-scroll="false"
+          :nodes="groups"
+          root-label="根目录"
+          root-value=""
           class="tree-move-select"
           placeholder="移动到"
+          search-placeholder="搜索分组…"
+          empty-text="没有匹配的分组"
         />
         <NButton size="tiny" :disabled="treeMoving" @click="moveSelectedTree">移动</NButton>
         <NButton size="tiny" type="error" ghost @click="removeSelectedTree">删除</NButton>
@@ -2802,15 +2792,16 @@ watch(
             <NInput v-model:value="hostForm.title" placeholder="我的服务器" />
           </FormField>
           <FormField label="分组">
-            <NSelect
-              :virtual-scroll="false"
-              v-model:value="hostForm.groupId"
-              :options="groupOptions"
+            <FolderSelect
+              :model-value="hostForm.groupId ?? ''"
+              :nodes="groups"
+              root-label="未分组"
+              root-value=""
               placeholder="未分组"
-              clearable
-            >
-              <template #empty>还没有分组，可直接保存到「未分组」</template>
-            </NSelect>
+              search-placeholder="搜索分组…"
+              empty-text="还没有分组，可直接保存到「未分组」"
+              @update:model-value="(value) => (hostForm.groupId = value || null)"
+            />
           </FormField>
         </div>
 
@@ -2918,12 +2909,15 @@ watch(
           />
         </FormField>
         <FormField v-if="!editingGroup" label="上级分组">
-          <NSelect
-            :virtual-scroll="false"
-            v-model:value="groupForm.parentId"
-            :options="groupOptions"
+          <FolderSelect
+            :model-value="groupForm.parentId ?? ''"
+            :nodes="groups"
+            root-label="顶层分组"
+            root-value=""
             placeholder="顶层分组"
-            clearable
+            search-placeholder="搜索分组…"
+            empty-text="还没有分组"
+            @update:model-value="(value) => (groupForm.parentId = value || null)"
           />
         </FormField>
       </NForm>
@@ -3006,7 +3000,8 @@ watch(
 }
 
 .tree-move-select {
-  width: 7.5rem;
+  width: 10rem;
+  max-width: 100%;
 }
 
 .side-hint {

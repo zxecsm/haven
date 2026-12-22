@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { useEventListener } from '@vueuse/core';
-import { NInput, NPopover, NVirtualList } from 'naive-ui';
+import { useEventListener, useWindowSize } from '@vueuse/core';
+import { NPopover, NVirtualList } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 import IconChevronDown from '~icons/lucide/chevron-down';
 
 import HighlightText from '@/components/HighlightText.vue';
+import SearchInput from '@/components/SearchInput.vue';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { useSettingsStore } from '@/stores/settings';
 
@@ -19,6 +20,7 @@ import { useSettingsStore } from '@/stores/settings';
  * - 输入扁平节点，内部按 parentId 建树后 DFS 拍平，label 使用「A / B / C」路径
  * - 本地模式直接过滤 nodes；remote 模式把输入交给父级搜索
  * - 选项始终虚拟滚动，上千条也只渲染视口附近的行
+ * - 搜索框使用项目统一 SearchInput，点击搜索按钮或回车后才应用关键词
  */
 export interface FolderSelectNode {
   id: string;
@@ -72,19 +74,27 @@ const emits = defineEmits<{
 }>();
 
 const settings = useSettingsStore();
+const { width: viewportWidth, height: viewportHeight } = useWindowSize();
 
 const open = ref(false);
+const searchDraft = ref('');
 const pattern = ref('');
 const pendingIndex = ref(0);
 const triggerRef = ref<HTMLButtonElement | null>(null);
+const triggerWidth = ref(0);
 const panelRef = ref<HTMLElement | null>(null);
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const searchRef = ref<{ focus: () => void } | null>(null);
 
-const rowSize = computed(() =>
-  Math.round((props.size === 'tiny' ? 1.75 : 2) * BASE_FONT_SIZE * settings.scale),
-);
-const maxPanelHeight = computed(() => Math.round(16 * BASE_FONT_SIZE * settings.scale));
+const rootFontSize = computed(() => BASE_FONT_SIZE * settings.scale);
+const rowSize = computed(() => Math.round((props.size === 'tiny' ? 1.75 : 2) * rootFontSize.value));
+const maxListHeight = computed(() => {
+  const preferred = Math.round(16 * rootFontSize.value);
+  const viewport =
+    viewportHeight.value || (typeof window !== 'undefined' ? window.innerHeight : 800);
+  const available = Math.round(viewport / 2 - 4.5 * rootFontSize.value);
+  return Math.max(rowSize.value * 3, Math.min(preferred, available));
+});
 
 const rows = computed(() => {
   const byId = new Map(props.nodes.map((node) => [node.id, node]));
@@ -136,10 +146,46 @@ const visibleRows = computed(() => {
   return rows.value.filter((row) => row.label.toLowerCase().includes(needle));
 });
 
+const maxPanelWidth = computed(() => {
+  const viewport =
+    viewportWidth.value || (typeof window !== 'undefined' ? window.innerWidth : 1024);
+  const margin = Math.round(0.75 * rootFontSize.value);
+  return Math.max(
+    Math.round(8 * rootFontSize.value),
+    Math.min(Math.round(24 * rootFontSize.value), viewport - margin * 2),
+  );
+});
+const minPanelWidth = computed(() =>
+  Math.min(Math.round(15 * rootFontSize.value), maxPanelWidth.value),
+);
+const labelFontSize = computed(
+  () =>
+    (props.size === 'tiny' ? 0.6875 : props.size === 'medium' ? 0.8125 : 0.75) * rootFontSize.value,
+);
+
+function visualUnits(text: string): number {
+  let units = 0;
+  for (const char of text) {
+    units += (char.codePointAt(0) ?? 0) >= 0x2e80 ? 1 : 0.58;
+  }
+  return units;
+}
+
+/** 弹层宽度不再绑定触发器：至少能放下完整选项，必要时加宽，同时限制在视口内 */
+const panelWidth = computed(() => {
+  let width = Math.max(triggerWidth.value, minPanelWidth.value);
+  const extra = Math.round(3.25 * rootFontSize.value);
+  for (const row of visibleRows.value) {
+    width = Math.max(width, Math.ceil(visualUnits(row.label) * labelFontSize.value + extra));
+    if (width >= maxPanelWidth.value) return maxPanelWidth.value;
+  }
+  return Math.min(Math.round(width), maxPanelWidth.value);
+});
+
 const listHeight = computed(() => {
   const count = visibleRows.value.length;
   if (count === 0) return 0;
-  return Math.min(Math.max(count, 1) * rowSize.value, maxPanelHeight.value);
+  return Math.min(Math.max(count, 1) * rowSize.value, maxListHeight.value);
 });
 
 /** 远程搜索替换选项后，保留当前已选项的 label，避免触发器显示原始 id */
@@ -176,9 +222,15 @@ watch(
   },
 );
 
+function measureTrigger(): void {
+  triggerWidth.value = triggerRef.value?.getBoundingClientRect().width ?? 0;
+}
+
 function openPanel(): void {
   if (props.disabled || open.value) return;
+  measureTrigger();
   open.value = true;
+  searchDraft.value = '';
   pattern.value = '';
   if (props.remote) emits('search', '');
   pendingIndex.value = Math.max(
@@ -195,6 +247,7 @@ function openPanel(): void {
 function closePanel(refocus = false): void {
   if (!open.value) return;
   open.value = false;
+  searchDraft.value = '';
   pattern.value = '';
   if (refocus) triggerRef.value?.focus();
 }
@@ -208,11 +261,23 @@ function onPopoverShow(show: boolean): void {
   if (!show && open.value) closePanel();
 }
 
-function onPatternInput(value: string): void {
-  pattern.value = value;
-  pendingIndex.value = 0;
-  if (!props.remote) return;
-  emits('search', value);
+function applySearch(): void {
+  pattern.value = searchDraft.value.trim();
+  pendingIndex.value = Math.max(
+    0,
+    visibleRows.value.findIndex((row) => row.value === model.value),
+  );
+  if (props.remote) emits('search', pattern.value);
+  scrollToPending();
+}
+
+function onSearchKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  // 关键词没变时再按回车，直接确认当前高亮项
+  if (pattern.value && searchDraft.value.trim() === pattern.value && visibleRows.value.length) {
+    event.preventDefault();
+    choosePending();
+  }
 }
 
 function movePending(delta: number): void {
@@ -241,6 +306,7 @@ function choosePending(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (event.defaultPrevented) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     closePanel(true);
@@ -256,7 +322,7 @@ function onKeydown(event: KeyboardEvent): void {
     movePending(-1);
     return;
   }
-  if (event.key === 'Enter' && props.filterable) {
+  if (event.key === 'Enter' && !props.filterable) {
     event.preventDefault();
     choosePending();
   }
@@ -294,7 +360,7 @@ useEventListener(
       :show="open"
       trigger="manual"
       placement="bottom-start"
-      width="trigger"
+      :width="panelWidth"
       :show-arrow="false"
       :scrollable="false"
       raw
@@ -306,6 +372,7 @@ useEventListener(
           type="button"
           class="fs-trigger"
           :disabled="disabled"
+          :title="showPlaceholder ? placeholder : selectedLabel"
           aria-haspopup="listbox"
           :aria-expanded="open"
           @click="togglePanel"
@@ -319,13 +386,13 @@ useEventListener(
 
       <div ref="panelRef" class="fs-panel" tabindex="-1" @keydown="onKeydown">
         <div v-if="filterable" class="fs-search">
-          <NInput
+          <SearchInput
             ref="searchRef"
-            :value="pattern"
+            v-model="searchDraft"
             :size="size === 'tiny' ? 'tiny' : 'small'"
             :placeholder="remote ? '输入名称搜索…' : searchPlaceholder"
-            clearable
-            @update:value="onPatternInput"
+            @search="applySearch"
+            @keydown="onSearchKeydown"
           />
         </div>
 
@@ -361,7 +428,7 @@ useEventListener(
         </NVirtualList>
 
         <div v-else-if="!loading" class="fs-status">
-          {{ remote && !pattern.trim() ? '输入名称搜索分组…' : emptyText }}
+          {{ remote && !pattern.trim() ? '输入名称并搜索分组…' : emptyText }}
         </div>
       </div>
     </NPopover>
@@ -453,6 +520,8 @@ useEventListener(
 .fs-panel {
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
   max-width: 100%;
   overflow: hidden;
   background: var(--h-surface);
@@ -463,12 +532,29 @@ useEventListener(
 }
 
 .fs-search {
+  flex: none;
   padding: 0.375rem;
   border-bottom: 1px solid var(--h-border);
 }
 
 .fs-list {
   flex: none;
+  width: 100%;
+}
+
+.fs-panel .fs-list::-webkit-scrollbar {
+  width: 0.5rem !important;
+  height: 0 !important;
+}
+
+.fs-panel .fs-list::-webkit-scrollbar-track {
+  margin: 0.25rem 0;
+}
+
+.fs-panel .fs-list::-webkit-scrollbar-thumb {
+  border: 0.125rem solid transparent;
+  background-clip: content-box;
+  border-radius: 999rem;
 }
 
 .fs-option {

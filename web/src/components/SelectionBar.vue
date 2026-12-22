@@ -162,7 +162,7 @@ onMounted(() => {
 
 .selection-actions :deep(.n-select),
 .selection-actions :deep(.folder-select) {
-  max-width: 10rem;
+  max-width: min(13rem, 100%);
 }
 
 .selection-actions :deep(.n-button) {

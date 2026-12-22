@@ -7,7 +7,6 @@ import {
   NDropdown,
   NForm,
   NInput,
-  NSelect,
   NSwitch,
   useMessage,
   type DropdownOption,
@@ -19,6 +18,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
 import CatEmpty from '@/components/CatEmpty.vue';
+import FolderSelect from '@/components/FolderSelect.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -337,8 +337,12 @@ const commandGuard = useDirtyForm(
 );
 const { closeNow: closeQuickCommandNow, confirmMaskClose: confirmQuickCommandMask } = commandGuard;
 
-const groupOptions = computed(() =>
-  groups.value.map((group) => ({ label: group.title, value: group.id })),
+const groupSelectNodes = computed(() =>
+  groups.value.map((group) => ({
+    id: group.id,
+    name: group.title,
+    sortOrder: group.sortOrder,
+  })),
 );
 
 function openCommandModal(command: SshQuickCommand | null, groupId?: string): void {
@@ -699,13 +703,14 @@ function runCommand(command: SshQuickCommand): void {
       @toggle-all="toggleAllCommands"
       @clear="exitSelectMode"
     >
-      <NSelect
-        v-model:value="moveTargetGroupId"
-        size="small"
-        :options="groupOptions"
+      <FolderSelect
+        v-model="moveTargetGroupId"
+        size="tiny"
+        :nodes="groupSelectNodes"
         placeholder="移动到分组"
+        search-placeholder="搜索分组…"
+        empty-text="没有匹配的分组"
         class="quick-move-select"
-        :virtual-scroll="false"
       />
       <NButton size="tiny" :disabled="!moveTargetGroupId" @click="moveSelectedCommands">
         移动
@@ -831,10 +836,12 @@ function runCommand(command: SshQuickCommand): void {
         </FormField>
         <div class="form-inline">
           <FormField label="分组" class="grow">
-            <NSelect
-              :virtual-scroll="false"
-              v-model:value="commandForm.groupId"
-              :options="groupOptions"
+            <FolderSelect
+              v-model="commandForm.groupId"
+              :nodes="groupSelectNodes"
+              placeholder="选择分组"
+              search-placeholder="搜索分组…"
+              empty-text="还没有分组"
             />
           </FormField>
           <FormField label="自动回车" class="enter-switch">
@@ -945,7 +952,8 @@ function runCommand(command: SshQuickCommand): void {
 }
 
 .quick-move-select {
-  width: 9rem;
+  width: 10rem;
+  max-width: 100%;
 }
 
 .quick-group {
