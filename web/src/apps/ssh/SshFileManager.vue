@@ -460,13 +460,9 @@ function onRowClick(item: SshRemoteItem, event: MouseEvent): void {
   openEntry(item);
 }
 
-/** 触摸端长按文件行：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按文件行：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onRowLongPress(item: SshRemoteItem): void {
-  if (selected.value.size === 0 || !selectionAnchor.value) {
-    selected.value = new Set([item.name]);
-    selectionAnchor.value = item.name;
-    return;
-  }
+  if (selected.value.size === 0 || !selectionAnchor.value) return;
   if (selected.value.has(item.name)) {
     selectionAnchor.value = item.name;
     return;
@@ -812,7 +808,12 @@ async function copyPath(): Promise<void> {
           <NButton size="tiny" type="error" ghost @click="deleteSelected">删除选中</NButton>
         </SelectionBar>
 
-        <div class="fm-list-wrap" @dragover.prevent @drop.prevent="onDrop">
+        <div
+          class="fm-list-wrap"
+          :data-long-press-select="selected.size > 0 ? '' : undefined"
+          @dragover.prevent
+          @drop.prevent="onDrop"
+        >
           <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="8" />
           <p v-else-if="error" class="fm-hint error">{{ error }}</p>
           <CatEmpty

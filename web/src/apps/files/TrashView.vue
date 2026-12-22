@@ -158,13 +158,9 @@ function onCheckboxClick(id: string, event: MouseEvent): void {
   toggleSelect(id);
 }
 
-/** 触摸端长按：未进入多选时选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onRowLongPress(id: string): void {
-  if (selected.value.length === 0 || !selectionAnchor.value) {
-    selected.value = [id];
-    selectionAnchor.value = id;
-    return;
-  }
+  if (selected.value.length === 0 || !selectionAnchor.value) return;
   if (selectedSet.value.has(id)) {
     selectionAnchor.value = id;
     return;
@@ -381,7 +377,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="trash">
+  <div class="trash" :data-long-press-select="selected.length > 0 ? '' : undefined">
     <TopProgress :active="refreshing" />
     <header class="head">
       <span class="title">回收站</span>

@@ -269,15 +269,10 @@ function onTreeSelect(kind: TreeItemKind, id: string, event: MouseEvent): void {
   toggleTreeSelection(kind, id);
 }
 
-/** 触摸端长按主机树节点：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按主机树节点：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onTreeLongPress(kind: TreeItemKind, id: string): void {
   const target = kind === 'host' ? selectedHostIds.value : selectedGroupIds.value;
-  if (!selecting.value || selectedTreeCount.value === 0 || !treeAnchor.value) {
-    selecting.value = true;
-    replaceTreeSelection([{ kind, id }]);
-    treeAnchor.value = { kind, id };
-    return;
-  }
+  if (!selecting.value || selectedTreeCount.value === 0 || !treeAnchor.value) return;
   if (target.has(id)) {
     treeAnchor.value = { kind, id };
     return;
@@ -2271,6 +2266,7 @@ watch(
         ref="treeRef"
         class="tree"
         :class="{ 'root-drop': treeRootDrop }"
+        :data-long-press-select="selecting && selectedTreeCount > 0 ? '' : undefined"
         @dragstart="onTreeDragStart"
         @dragover.prevent="onTreeDragOver"
         @dragleave="onTreeDragLeave"

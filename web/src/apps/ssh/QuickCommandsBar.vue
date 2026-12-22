@@ -170,15 +170,9 @@ function onCommandClick(event: MouseEvent, command: SshQuickCommand): void {
   toggleCommandSelection(command.id);
 }
 
-/** 触摸端长按快捷分组：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按快捷分组：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onGroupLongPress(group: SshQuickGroup): void {
-  if (!selectMode.value || selectedGroupIds.value.size === 0 || !groupAnchor.value) {
-    selectMode.value = true;
-    clearCommandSelection();
-    selectedGroupIds.value = new Set([group.id]);
-    groupAnchor.value = group.id;
-    return;
-  }
+  if (!selectMode.value || selectedGroupIds.value.size === 0 || !groupAnchor.value) return;
   if (selectedGroupIds.value.has(group.id)) {
     groupAnchor.value = group.id;
     return;
@@ -186,15 +180,9 @@ function onGroupLongPress(group: SshQuickGroup): void {
   selectGroupRange(group.id);
 }
 
-/** 触摸端长按快捷命令：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按快捷命令：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onCommandLongPress(command: SshQuickCommand): void {
-  if (!selectMode.value || selectedCommandIds.value.size === 0 || !commandAnchor.value) {
-    selectMode.value = true;
-    clearGroupSelection();
-    selectedCommandIds.value = new Set([command.id]);
-    commandAnchor.value = command.id;
-    return;
-  }
+  if (!selectMode.value || selectedCommandIds.value.size === 0 || !commandAnchor.value) return;
   if (selectedCommandIds.value.has(command.id)) {
     commandAnchor.value = command.id;
     return;
@@ -611,7 +599,12 @@ function runCommand(command: SshQuickCommand): void {
 
 <template>
   <section class="quick-bar">
-    <div class="quick-groups">
+    <div
+      class="quick-groups"
+      :data-long-press-select="
+        selectMode && selectedGroupIds.size > 0 ? '' : undefined
+      "
+    >
       <div
         v-for="group in groups"
         :key="group.id"
@@ -702,7 +695,12 @@ function runCommand(command: SshQuickCommand): void {
       <NButton size="tiny" type="error" ghost @click="removeSelectedCommands"> 删除 </NButton>
     </SelectionBar>
 
-    <div class="quick-commands">
+    <div
+      class="quick-commands"
+      :data-long-press-select="
+        selectMode && selectedCommandIds.size > 0 ? '' : undefined
+      "
+    >
       <div
         v-for="command in activeGroup?.commands ?? []"
         :key="command.id"

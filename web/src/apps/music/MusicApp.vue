@@ -875,15 +875,9 @@ function onTrackRowClick(track: MusicTrack, event: MouseEvent): void {
   toggleTrackSelect(track.id);
 }
 
-/** 触摸端长按歌曲：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按歌曲：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onTrackLongPress(track: MusicTrack): void {
-  if (!trackSelecting.value || selectedTrackIds.value.size === 0 || !selectionAnchor.value) {
-    if (playlistSelecting.value) exitPlaylistSelectMode();
-    trackSelecting.value = true;
-    selectedTrackIds.value = new Set([track.id]);
-    selectionAnchor.value = track.id;
-    return;
-  }
+  if (!trackSelecting.value || selectedTrackIds.value.size === 0 || !selectionAnchor.value) return;
   if (selectedTrackIds.value.has(track.id)) {
     selectionAnchor.value = track.id;
     return;
@@ -3463,17 +3457,13 @@ function onPlaylistPick(playlist: MusicPlaylist, event: MouseEvent): void {
   else togglePlaylistSelection(playlist.id);
 }
 
-/** 触摸端长按歌单：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按歌单：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onPlaylistLongPress(playlist: MusicPlaylist): void {
   if (
     !playlistSelecting.value ||
     selectedPlaylistIds.value.size === 0 ||
     !playlistSelectionAnchor.value
   ) {
-    if (trackSelecting.value) exitTrackSelectMode();
-    playlistSelecting.value = true;
-    selectedPlaylistIds.value = new Set([playlist.id]);
-    playlistSelectionAnchor.value = playlist.id;
     return;
   }
   if (selectedPlaylistIds.value.has(playlist.id)) {
@@ -4245,7 +4235,12 @@ function onFileChange(event: Event): void {
         <NButton size="tiny" type="error" ghost @click="batchDeletePlaylists">删除</NButton>
       </SelectionBar>
 
-      <div class="playlists">
+      <div
+        class="playlists"
+        :data-long-press-select="
+          playlistSelecting && selectedPlaylistIds.size > 0 ? '' : undefined
+        "
+      >
         <NVirtualList
           v-if="playlists.length > 0"
           ref="playlistListRef"
@@ -4782,7 +4777,13 @@ function onFileChange(event: Event): void {
             </NVirtualList>
           </div>
 
-          <div v-else class="track-list">
+          <div
+            v-else
+            class="track-list"
+            :data-long-press-select="
+              trackSelecting && selectedTrackIds.size > 0 ? '' : undefined
+            "
+          >
             <NVirtualList
               ref="trackListRef"
               class="track-virtual h-vl-inset-x"

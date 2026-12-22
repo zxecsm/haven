@@ -1550,13 +1550,9 @@ function onRowClick(entry: FileEntry, event: MouseEvent): void {
   open(entry);
 }
 
-/** 触摸端长按：未进入多选时选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onRowLongPress(entry: FileEntry): void {
-  if (selected.value.length === 0 || !selectionAnchor.value) {
-    selected.value = [entry.path];
-    selectionAnchor.value = entry.path;
-    return;
-  }
+  if (selected.value.length === 0 || !selectionAnchor.value) return;
   if (selectedSet.value.has(entry.path)) {
     selectionAnchor.value = entry.path;
     return;
@@ -2759,6 +2755,7 @@ onBeforeUnmount(() => {
   <div
     ref="rootRef"
     class="browser"
+    :data-long-press-select="selected.length > 0 ? '' : undefined"
     @dragover.prevent="onRootDragOver"
     @dragleave.self="dragging = false"
     @drop.prevent="onDrop"

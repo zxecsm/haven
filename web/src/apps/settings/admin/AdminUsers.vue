@@ -343,14 +343,10 @@ function onRowClick(user: AdminUser, event: MouseEvent): void {
   else toggle(user.id);
 }
 
-/** 触摸端长按用户行：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按用户行：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onRowLongPress(user: AdminUser): void {
   if (!canManage(user)) return;
-  if (selected.value.size === 0 || !selectionAnchor.value) {
-    selected.value = new Set([user.id]);
-    selectionAnchor.value = user.id;
-    return;
-  }
+  if (selected.value.size === 0 || !selectionAnchor.value) return;
   if (selected.value.has(user.id)) {
     selectionAnchor.value = user.id;
     return;
@@ -796,7 +792,10 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
       {{ data.summary.online }}
     </p>
 
-    <div class="table-wrap">
+    <div
+      class="table-wrap"
+      :data-long-press-select="selected.size > 0 ? '' : undefined"
+    >
       <div class="table-scroll" @wheel.capture="onTableWheel">
         <div class="user-table">
           <div class="table-head">

@@ -2230,14 +2230,9 @@ function toggleSelectMode(): void {
   }
 }
 
-/** 触摸端长按笔记：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按笔记：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onTreeLongPress(id: string): void {
-  if (!selecting.value || batchSelected.value.length === 0 || !batchAnchor.value) {
-    selecting.value = true;
-    batchSelected.value = [id];
-    batchAnchor.value = id;
-    return;
-  }
+  if (!selecting.value || batchSelected.value.length === 0 || !batchAnchor.value) return;
   if (batchSet.value.has(id)) {
     batchAnchor.value = id;
     return;
@@ -2602,14 +2597,9 @@ function exitTrashSelectMode(): void {
   trashSelecting.value = false;
 }
 
-/** 触摸端长按回收站行：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按回收站行：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onTrashLongPress(id: string): void {
-  if (!trashSelecting.value || trashSelected.value.length === 0 || !trashAnchor.value) {
-    trashSelecting.value = true;
-    trashSelected.value = [id];
-    trashAnchor.value = id;
-    return;
-  }
+  if (!trashSelecting.value || trashSelected.value.length === 0 || !trashAnchor.value) return;
   if (trashSet.value.has(id)) {
     trashAnchor.value = id;
     return;
@@ -3175,6 +3165,9 @@ useEventListener(window, 'drop', () => {
 
       <div
         class="side-scroll"
+        :data-long-press-select="
+          selecting && batchSelected.length > 0 ? '' : undefined
+        "
         @click="onSideClick"
         @dragover.prevent="onTreeDragOver"
         @dragleave="onTreeDragLeave"
@@ -3470,7 +3463,13 @@ useEventListener(window, 'drop', () => {
         text="回收站空空的"
         hint="删除的笔记会先来这里待着"
       />
-      <div v-else class="trash-body">
+      <div
+        v-else
+        class="trash-body"
+        :data-long-press-select="
+          trashSelecting && trashSelected.length > 0 ? '' : undefined
+        "
+      >
         <TopProgress :active="(trashLoading || trashLoadingMore) && trashItems.length > 0" />
         <div class="trash-toolbar">
           <span>共 {{ trashTotal }} 项</span>

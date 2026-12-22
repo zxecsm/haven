@@ -481,12 +481,9 @@ function onExtraRowClick(item: ExtraItem, event: MouseEvent): void {
   toggleExtraSelect(item.id);
 }
 
-/** 触摸端长按：未进入多选时进入多选并选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onExtraLongPress(id: string): void {
   if (!extraSelecting.value || selectedExtraIds.value.size === 0 || !extraSelectionAnchor.value) {
-    extraSelecting.value = true;
-    selectedExtraIds.value = new Set([id]);
-    extraSelectionAnchor.value = id;
     return;
   }
   if (selectedExtraIds.value.has(id)) {
@@ -693,7 +690,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="dir-tree">
+  <div
+    class="dir-tree"
+    :data-long-press-select="
+      extraSelecting && selectedExtraIds.size > 0 ? '' : undefined
+    "
+  >
     <div class="tree-head">
       <button class="head-tab" :class="{ active: tab === 'tree' }" @click="switchTab('tree')">
         <IconFolderTree />

@@ -619,14 +619,9 @@ function onCardClick(item: Wallpaper, event: MouseEvent): void {
   toggleSelected(item.id);
 }
 
-/** 触摸端长按壁纸卡片：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按壁纸卡片：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onCardLongPress(item: Wallpaper): void {
-  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) {
-    selecting.value = true;
-    selectedIds.value = new Set([item.id]);
-    selectionAnchor.value = item.id;
-    return;
-  }
+  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) return;
   if (selectedIds.value.has(item.id)) {
     selectionAnchor.value = item.id;
     return;
@@ -715,13 +710,10 @@ function onHistoryEntryClick(entry: WallpaperHistoryEntry, event: MouseEvent): v
   onHistoryPick(entry, event);
 }
 
-/** 触摸端长按历史记录：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按历史记录：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onHistoryLongPress(entry: WallpaperHistoryEntry): void {
   const key = historyKey(entry);
   if (!historySelecting.value || historySelected.value.size === 0 || !historyAnchor.value) {
-    historySelecting.value = true;
-    historySelected.value = new Set([key]);
-    historyAnchor.value = key;
     return;
   }
   if (historySelected.value.has(key)) {
@@ -1470,7 +1462,13 @@ function onCoverLoad(id: string): void {
         text="还没有切换记录"
         hint="应用过的壁纸会按时间出现在这里"
       />
-      <div v-else class="history-list">
+      <div
+        v-else
+        class="history-list"
+        :data-long-press-select="
+          historySelecting && historySelected.size > 0 ? '' : undefined
+        "
+      >
         <article
           v-for="entry in historyEntries"
           :key="`${entry.wallpaper.id}-${entry.appliedAt}`"
@@ -1578,6 +1576,7 @@ function onCoverLoad(id: string): void {
         v-else
         ref="gridRef"
         class="wallpaper-grid"
+        :data-long-press-select="selecting && selectedIds.size > 0 ? '' : undefined"
         :items="gridRows"
         :item-size="gridRowSize"
         item-resizable

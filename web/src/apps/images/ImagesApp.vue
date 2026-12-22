@@ -237,14 +237,9 @@ function onCardClick(item: HostedImage, event: MouseEvent): void {
   toggleSelected(item.id);
 }
 
-/** 触摸端长按图片卡片：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按图片卡片：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onCardLongPress(item: HostedImage): void {
-  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) {
-    selecting.value = true;
-    selectedIds.value = new Set([item.id]);
-    selectionAnchor.value = item.id;
-    return;
-  }
+  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) return;
   if (selectedIds.value.has(item.id)) {
     selectionAnchor.value = item.id;
     return;
@@ -738,6 +733,7 @@ function sizeText(item: HostedImage): string {
         v-else
         ref="gridRef"
         class="image-grid"
+        :data-long-press-select="selecting && selectedIds.size > 0 ? '' : undefined"
         :items="gridRows"
         :item-size="gridRowSize"
         item-resizable

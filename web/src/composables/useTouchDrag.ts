@@ -1,4 +1,9 @@
-import { LONG_PRESS_EVENT, LONG_PRESS_MS, suppressClickWithin } from '@/utils/longPress';
+import {
+  isLongPressSelectActive,
+  LONG_PRESS_EVENT,
+  LONG_PRESS_MS,
+  suppressClickWithin,
+} from '@/utils/longPress';
 
 /**
  * 触摸屏长按拖拽兜底。
@@ -6,8 +11,9 @@ import { LONG_PRESS_EVENT, LONG_PRESS_MS, suppressClickWithin } from '@/utils/lo
  * 桌面继续使用原生 HTML5 拖拽；触摸端没有可靠的 dragstart，所以这里用
  * Pointer Events + 合成 DragEvent 复用各页面已有的 @dragstart/@dragover/@drop 逻辑。
  *
- * 长按到点先派发 haven-long-press（各列表据此进入多选 / 区间选择），
- * 手指继续移动才真正开始拖拽，避免长按选中后立刻把行拖走。
+ * 未进入多选时，长按到点直接开始拖拽（不触发多选）；
+ * 已进入多选且存在选中项（批量操作栏已出现）时，长按到点先派发 haven-long-press
+ * 作为 Shift 区间选择，手指继续移动才转为拖拽。
  */
 let installed = false;
 let lastPointerType = 'mouse';
@@ -249,7 +255,11 @@ export function installTouchDrag(): void {
     lastY = startY;
     clearPressTimer();
     pressFired = false;
-    pressTimer = window.setTimeout(notifyLongPress, LONG_PRESS_MS);
+    // 已进入多选时长按派发区间选择；未进入多选时按原逻辑长按后开始拖拽
+    pressTimer = window.setTimeout(
+      isLongPressSelectActive(element) ? notifyLongPress : beginDrag,
+      LONG_PRESS_MS,
+    );
     document.removeEventListener('touchmove', preventScroll);
     window.addEventListener('touchmove', preventScroll, { passive: false });
   }

@@ -131,13 +131,9 @@ function onSelect(id: string, event: MouseEvent): void {
   toggle(id);
 }
 
-/** 触摸端长按：未进入多选时选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onLongPress(id: string): void {
-  if (selectedIds.value.size === 0 || !selectionAnchor.value) {
-    selectedIds.value = new Set([id]);
-    selectionAnchor.value = id;
-    return;
-  }
+  if (selectedIds.value.size === 0 || !selectionAnchor.value) return;
   if (selectedIds.value.has(id)) {
     selectionAnchor.value = id;
     return;
@@ -246,7 +242,11 @@ defineExpose({ capturePosition, restorePosition });
     :close-on-esc="!previewOpen"
     @update:show="emit('update:show', $event)"
   >
-    <div ref="rootRef" class="trash-dialog">
+    <div
+      ref="rootRef"
+      class="trash-dialog"
+      :data-long-press-select="selectedCount > 0 ? '' : undefined"
+    >
       <TopProgress :active="(loading || loadingMore) && items.length > 0" />
       <slot name="tabs" />
       <p class="trash-hint">回收站中的内容仍占用数量上限，且不会自动清理，彻底删除后释放。</p>

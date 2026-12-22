@@ -879,13 +879,10 @@ function onContactClick(contact: ChatContact, event: MouseEvent): void {
   }
 }
 
-/** 触摸端长按会话：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按会话：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onContactLongPress(contact: ChatContact): void {
   if (contact.self || contact.type === 'group') return;
   if (!selectMode.value || selectedContactIds.value.length === 0 || !lastSelectedContactId.value) {
-    selectMode.value = true;
-    selectedContactIds.value = [contact.id];
-    lastSelectedContactId.value = contact.id;
     return;
   }
   if (selectedContactIds.value.includes(contact.id)) {
@@ -2821,17 +2818,10 @@ function onMessageContentClick(msg: ChatMessage, event: MouseEvent, action: () =
   action();
 }
 
-/** 触摸端长按消息：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+/** 触摸端长按消息：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onMessageLongPress(msg: ChatMessage): void {
   if (msg.type === 'system') return;
-  if (!selectionMode.value || selectedIds.value.length === 0 || !messageAnchor.value) {
-    selectionMode.value = true;
-    searchMode.value = false;
-    searchOpen.value = false;
-    selectedIds.value = [msg.id];
-    messageAnchor.value = msg.id;
-    return;
-  }
+  if (!selectionMode.value || selectedIds.value.length === 0 || !messageAnchor.value) return;
   if (selectedSet.value.has(msg.id)) {
     messageAnchor.value = msg.id;
     return;
@@ -4202,7 +4192,12 @@ onBeforeUnmount(() => {
         </NButton>
       </SelectionBar>
 
-      <div class="contacts">
+      <div
+        class="contacts"
+        :data-long-press-select="
+          selectMode && selectedContactIds.length > 0 ? '' : undefined
+        "
+      >
         <button v-if="pendingContactReorder" class="reorder-hint" @click="jumpToLatestContacts">
           有新消息 ↑
         </button>
@@ -4433,6 +4428,9 @@ onBeforeUnmount(() => {
           v-if="!searchMode"
           ref="messagesListRef"
           class="messages"
+          :data-long-press-select="
+            selectionMode && selectedIds.length > 0 ? '' : undefined
+          "
           padding-x="1rem"
           :items="messageListItems"
           :item-size="messageItemSize"

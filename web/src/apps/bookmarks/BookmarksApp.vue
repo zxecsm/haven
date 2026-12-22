@@ -991,16 +991,10 @@ function onGroupSelect(id: string): void {
   void selectGroup(id);
 }
 
-/** 触摸端长按分组：未进入分组多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按分组：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onGroupLongPress(id: string): void {
   if (SPECIAL_GROUP_IDS.has(id)) return;
-  if (!groupSelecting.value || groupSelection.value.size === 0 || !groupAnchor.value) {
-    if (selecting.value) exitSelectMode();
-    groupSelecting.value = true;
-    groupSelection.value = new Set([id]);
-    groupAnchor.value = id;
-    return;
-  }
+  if (!groupSelecting.value || groupSelection.value.size === 0 || !groupAnchor.value) return;
   if (groupSelection.value.has(id)) {
     groupAnchor.value = id;
     return;
@@ -1244,15 +1238,9 @@ function onCardClick(bookmark: Bookmark, event: MouseEvent): void {
   toggleSelect(bookmark.id);
 }
 
-/** 触摸端长按书签卡片：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按书签卡片：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onCardLongPress(bookmark: Bookmark): void {
-  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) {
-    if (groupSelecting.value) exitGroupSelectMode();
-    selecting.value = true;
-    selectedIds.value = new Set([bookmark.id]);
-    selectionAnchor.value = bookmark.id;
-    return;
-  }
+  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) return;
   if (selectedIds.value.has(bookmark.id)) {
     selectionAnchor.value = bookmark.id;
     return;
@@ -1880,6 +1868,9 @@ async function exportBookmarksFile(): Promise<void> {
 
       <BookmarkGroupTree
         ref="treeRef"
+        :data-long-press-select="
+          groupSelecting && groupSelection.size > 0 ? '' : undefined
+        "
         :groups="groups"
         :selected-id="selected"
         :selected-group-ids="groupSelection"
@@ -2019,7 +2010,11 @@ async function exportBookmarksFile(): Promise<void> {
         </div>
       </div>
 
-      <div ref="contentRef" class="content">
+      <div
+        ref="contentRef"
+        class="content"
+        :data-long-press-select="selecting && selectedIds.size > 0 ? '' : undefined"
+      >
         <SelectionBar
           v-if="selectedCount > 0"
           :count="selectedCount"

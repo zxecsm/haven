@@ -683,15 +683,11 @@ function onSelect(item: Reminder, event: MouseEvent): void {
   state.anchorId = item.id;
 }
 
-/** 触摸端长按待办：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按待办：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onLongPress(item: Reminder): void {
   const state = activeList.value;
   const anchor = state.anchorId;
-  if (state.selected.length === 0 || !anchor) {
-    state.selected = [item.id];
-    state.anchorId = item.id;
-    return;
-  }
+  if (state.selected.length === 0 || !anchor) return;
   if (state.selected.includes(item.id)) {
     state.anchorId = item.id;
     return;
@@ -1202,6 +1198,7 @@ onBeforeUnmount(() => {
         v-else
         ref="listRef"
         class="reminder-list h-vl-inset-x"
+        :data-long-press-select="activeList.selected.length > 0 ? '' : undefined"
         :items="activeList.items"
         :item-size="reminderRowSize"
         key-field="id"

@@ -637,14 +637,10 @@ function onSessionRowClick(item: UserSession, event: MouseEvent): void {
   }
 }
 
-/** 触摸端长按登录设备：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+/** 触摸端长按登录设备：仅在已进入多选且存在选中项时从锚点做区间选择 */
 function onSessionLongPress(item: UserSession): void {
   if (item.current) return;
-  if (selectedSessionIds.value.size === 0 || !sessionSelectionAnchor.value) {
-    selectedSessionIds.value = new Set([item.id]);
-    sessionSelectionAnchor.value = item.id;
-    return;
-  }
+  if (selectedSessionIds.value.size === 0 || !sessionSelectionAnchor.value) return;
   if (selectedSessionIds.value.has(item.id)) {
     sessionSelectionAnchor.value = item.id;
     return;
@@ -1740,6 +1736,7 @@ function showAvatar(url: string | null | undefined): boolean {
 
             <VirtualList
               class="session-list"
+              :data-long-press-select="selectedSessionIds.size > 0 ? '' : undefined"
               padding-right="0.75rem"
               :items="pagedSessions"
               :item-size="sessionRowSize"
