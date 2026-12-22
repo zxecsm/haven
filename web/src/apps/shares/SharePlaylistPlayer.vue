@@ -22,10 +22,10 @@ import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { useSettingsStore } from '@/stores/settings';
 import type { PublicPlaylistShare } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { usePlayModePref, useVolumePref } from '@/utils/musicPrefs';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 
 type ShareTrack = PublicPlaylistShare['tracks'][number];
-type PlayMode = 'all' | 'one' | 'shuffle';
 
 const props = withDefaults(
   defineProps<{
@@ -52,9 +52,10 @@ const playing = ref(false);
 const buffering = ref(false);
 const currentTime = ref(0);
 const duration = ref(0);
-const volume = ref(0.8);
+/** 音量和播放模式与音乐播放器共用同一份 localStorage 偏好 */
+const volume = useVolumePref();
 const rate = ref(1);
-const mode = ref<PlayMode>('all');
+const mode = usePlayModePref();
 const error = ref('');
 const showLyrics = ref(true);
 const showTranslation = ref(true);

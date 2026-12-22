@@ -54,6 +54,7 @@ import type {
   MusicPlaybackState,
   MusicPlaylist,
   MusicRemoteCommand,
+  MusicRepeat,
   MusicTrack,
   MusicVisibility,
 } from '@/types/api';
@@ -65,6 +66,7 @@ import { deviceLabel } from '@/utils/device';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { onMusicCommand, type MusicCommand } from '@/utils/musicCommands';
 import { musicCoverThumb } from '@/utils/musicCover';
+import { toPlayMode, usePlayModePref, useVolumePref } from '@/utils/musicPrefs';
 import { useUploadStore } from '@/uploads/queue';
 import PlayerBar from './components/PlayerBar.vue';
 import PlayerPanel from './components/PlayerPanel.vue';
@@ -250,10 +252,13 @@ const playing = ref(false);
 const buffering = ref(false);
 const currentTime = ref(0);
 const duration = ref(0);
-const volume = useStorage(clientStorageKey('volume'), 0.8, sessionStorage);
+/** 音量和播放模式跨窗口持久化；倍速等其余播放状态仍按窗口存 sessionStorage */
+const volume = useVolumePref();
+const playModePref = usePlayModePref();
 const playbackRate = useStorage(clientStorageKey('rate'), 1, sessionStorage);
-const repeat = useStorage<'off' | 'all' | 'one'>(clientStorageKey('repeat'), 'all', sessionStorage);
-const shuffle = useStorage(clientStorageKey('shuffle'), false, sessionStorage);
+const initialPlayMode = playModePref.value;
+const repeat = ref<MusicRepeat>(initialPlayMode === 'one' ? 'one' : 'all');
+const shuffle = ref(initialPlayMode === 'shuffle');
 const uploadVisibility = useStorage<MusicVisibility>('haven:music:uploadVisibility', 'private');
 const lastTrackId = useStorage(clientStorageKey('last'), '', sessionStorage);
 
@@ -2725,10 +2730,9 @@ function closePlayerPanel(): void {
   panelOpen.value = false;
 }
 
-const playMode = computed<'all' | 'one' | 'shuffle'>(() => {
-  if (shuffle.value) return 'shuffle';
-  return repeat.value === 'one' ? 'one' : 'all';
-});
+const playMode = computed<'all' | 'one' | 'shuffle'>(() =>
+  toPlayMode(repeat.value, shuffle.value),
+);
 
 function cyclePlayMode(): void {
   const next = playMode.value === 'all' ? 'one' : playMode.value === 'one' ? 'shuffle' : 'all';
@@ -2803,6 +2807,12 @@ function clearQueue(): void {
 watch(volume, (value) => {
   if (audio.value) audio.value.volume = value;
   scheduleDeviceUpdate();
+});
+
+/** 播放模式写回偏好；repeat='off' 只可能来自远端命令，不是 UI 选项，不写回避免污染偏好 */
+watch([repeat, shuffle], () => {
+  if (repeat.value === 'off') return;
+  playModePref.value = toPlayMode(repeat.value, shuffle.value);
 });
 
 watch(
