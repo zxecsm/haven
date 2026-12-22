@@ -951,7 +951,8 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
       v-if="selected.size > 0"
       :count="selected.size"
       unit="人"
-      :show-select-all="false"
+      :all-selected="allChecked"
+      @toggle-all="toggleAll"
       @clear="clearSelection"
     >
       <NButton size="tiny" @click="batch('disable')">停用</NButton>

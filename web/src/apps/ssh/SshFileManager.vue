@@ -24,6 +24,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import type { SshRemoteItem } from '@/types/api';
@@ -790,16 +791,14 @@ async function copyPath(): Promise<void> {
           <div class="fm-search">
             <SearchInput v-model="query" placeholder="筛选当前目录…" :show-button="false" />
           </div>
-          <NButton
+          <SelectAllButton
             v-if="selected.size === 0"
-            text
-            size="tiny"
-            class="fm-text-btn"
+            class="fm-select-all"
+            :all-selected="allPageSelected"
             :disabled="totalCount === 0"
-            @click="toggleSelectAll"
-          >
-            {{ totalCount > pageSize ? '全选本页' : '全选' }}
-          </NButton>
+            :select-title="totalCount > pageSize ? '全选本页' : '全选'"
+            @toggle="toggleSelectAll"
+          />
         </div>
 
         <SelectionBar
@@ -1220,37 +1219,6 @@ async function copyPath(): Promise<void> {
 .fm-search {
   flex: 1 1 14rem;
   min-width: 0;
-}
-
-.fm-text-btn {
-  flex-shrink: 0;
-  padding: 0.1875rem 0.4375rem;
-  font-family: inherit;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  white-space: nowrap;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.3125rem;
-}
-
-.fm-text-btn:hover:not(:disabled) {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-}
-
-.fm-text-btn.danger {
-  color: var(--h-danger);
-}
-
-.fm-text-btn.danger:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--h-danger) 14%, transparent);
-}
-
-.fm-text-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
 }
 
 .fm-pager {

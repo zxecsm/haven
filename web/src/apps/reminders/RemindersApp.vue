@@ -692,6 +692,24 @@ function clearSelection(): void {
   state.anchorId = null;
 }
 
+const allRemindersSelected = computed(() => {
+  const state = activeList.value;
+  return (
+    state.items.length > 0 && state.items.every((item) => state.selected.includes(item.id))
+  );
+});
+
+function toggleSelectAll(): void {
+  const state = activeList.value;
+  if (state.items.length === 0) return;
+  if (allRemindersSelected.value) {
+    clearSelection();
+    return;
+  }
+  state.selected = state.items.map((item) => item.id);
+  state.anchorId = state.items[0]?.id ?? null;
+}
+
 async function runBatch(action: ReminderBatchAction): Promise<void> {
   if (action === 'delete') {
     const count = activeList.value.selected.length;
@@ -1153,7 +1171,8 @@ onBeforeUnmount(() => {
     <SelectionBar
       v-if="activeList.selected.length"
       :count="activeList.selected.length"
-      :show-select-all="false"
+      :all-selected="allRemindersSelected"
+      @toggle-all="toggleSelectAll"
       @clear="clearSelection"
     >
       <NButton

@@ -2,6 +2,7 @@
 import IconX from '~icons/lucide/x';
 import { NButton } from 'naive-ui';
 import { computed, onMounted, ref } from 'vue';
+import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -10,6 +11,7 @@ const props = withDefaults(
     countText?: string;
     allSelected?: boolean;
     showSelectAll?: boolean;
+    selectAllDisabled?: boolean;
     /** 按普通文档流渲染（弹窗、内嵌面板、组件预览用），默认悬浮在窗口底部 */
     inline?: boolean;
   }>(),
@@ -18,6 +20,7 @@ const props = withDefaults(
     countText: '',
     allSelected: false,
     showSelectAll: true,
+    selectAllDisabled: false,
     inline: false,
   },
 );
@@ -66,16 +69,13 @@ onMounted(() => {
         <span class="selection-count__text">{{ displayText }}</span>
       </span>
 
-      <NButton
+      <SelectAllButton
         v-if="showSelectAll"
         class="selection-all"
-        text
-        type="primary"
-        size="tiny"
-        @click="$emit('toggleAll')"
-      >
-        {{ allSelected ? '取消全选' : '全选' }}
-      </NButton>
+        :all-selected="allSelected"
+        :disabled="selectAllDisabled"
+        @toggle="$emit('toggleAll')"
+      />
 
       <div class="selection-actions">
         <slot />
@@ -145,8 +145,9 @@ onMounted(() => {
 }
 
 .selection-all {
-  padding: 0 0.4375rem;
-  border-radius: 0.375rem;
+  width: 1.625rem !important;
+  height: 1.625rem !important;
+  color: var(--h-text-dim);
 }
 
 /* 操作按钮直接参与外层换行，只有整行真的放不下时才换行 */
@@ -196,7 +197,8 @@ onMounted(() => {
   }
 
   .selection-all {
-    padding: 0 0.5rem;
+    width: 2rem !important;
+    height: 2rem !important;
   }
 
   .selection-actions :deep(.n-button) {

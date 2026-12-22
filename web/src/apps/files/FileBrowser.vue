@@ -56,6 +56,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import { isTouchPointer } from '@/composables/useTouchDrag';
+import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -3042,9 +3043,13 @@ onBeforeUnmount(() => {
         </SearchInput>
       </div>
 
-      <NButton v-if="selected.length === 0" text size="tiny" @click="toggleSelectAll">
-        {{ allSelected ? '取消全选' : totalCount > visibleEntries.length ? '全选已加载' : '全选' }}
-      </NButton>
+      <SelectAllButton
+        v-if="selected.length === 0"
+        :all-selected="allSelected"
+        :disabled="visibleEntries.length === 0"
+        :select-title="totalCount > visibleEntries.length ? '全选已加载' : '全选'"
+        @toggle="toggleSelectAll"
+      />
     </div>
 
     <div v-if="query && searchSnapshotId && !searching" class="search-meta">

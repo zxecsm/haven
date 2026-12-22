@@ -828,6 +828,26 @@ function isSelectableContact(contact: ChatContact): boolean {
   return !contact.self;
 }
 
+const selectableContactIds = computed(() =>
+  contacts.value.filter(isSelectableContact).map((contact) => contact.id),
+);
+const allContactsSelected = computed(
+  () =>
+    selectableContactIds.value.length > 0 &&
+    selectableContactIds.value.every((id) => checkedContacts.value.has(id)),
+);
+
+function toggleContactSelectAll(): void {
+  const ids = selectableContactIds.value;
+  if (ids.length === 0) return;
+  if (allContactsSelected.value) {
+    clearContactSelection();
+    return;
+  }
+  selectedContactIds.value = ids;
+  lastSelectedContactId.value = ids[ids.length - 1] ?? '';
+}
+
 function toggleSelectMode(): void {
   selectMode.value = !selectMode.value;
   if (!selectMode.value) clearContactSelection();
@@ -4317,7 +4337,9 @@ onBeforeUnmount(() => {
         v-if="selectMode"
         :count="selectedContactIds.length"
         :count-text="`已选 ${selectedContactIds.length} 个`"
-        :show-select-all="false"
+        :all-selected="allContactsSelected"
+        :select-all-disabled="selectableContactIds.length === 0"
+        @toggle-all="toggleContactSelectAll"
         @clear="toggleSelectMode"
       >
         <NButton
