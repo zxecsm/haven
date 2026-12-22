@@ -48,6 +48,12 @@ export function installTouchDrag(): void {
   let dragEndHost: HTMLElement | null = null;
   /** 指针是否已显式捕获到稳定的 documentElement 上 */
   let pointerCaptured = false;
+  /**
+   * 最初按下的触摸目标。触摸事件始终派发给 touchstart 的原始目标，
+   * 即使该节点被虚拟列表卸载；只在 window 上拦截 touchmove 会收不到事件，
+   * 导致浏览器接管为原生滚动并触发 pointercancel。
+   */
+  let touchMoveTarget: Element | null = null;
   let scrollFrame = 0;
   let dragging = false;
   let pressFired = false;
@@ -246,6 +252,10 @@ export function installTouchDrag(): void {
       scrollFrame = 0;
     }
     window.removeEventListener('touchmove', preventScroll);
+    if (touchMoveTarget) {
+      touchMoveTarget.removeEventListener('touchmove', preventScroll as EventListener);
+      touchMoveTarget = null;
+    }
     document.removeEventListener('contextmenu', preventContextMenu, true);
     if (ghost) {
       ghost.remove();
@@ -304,6 +314,13 @@ export function installTouchDrag(): void {
     );
     window.removeEventListener('touchmove', preventScroll);
     window.addEventListener('touchmove', preventScroll, { passive: false });
+    if (touchMoveTarget) {
+      touchMoveTarget.removeEventListener('touchmove', preventScroll as EventListener);
+    }
+    touchMoveTarget = event.target instanceof Element ? event.target : element;
+    touchMoveTarget.addEventListener('touchmove', preventScroll as EventListener, {
+      passive: false,
+    });
   }
 
   function onPointerMove(event: PointerEvent): void {
@@ -318,6 +335,10 @@ export function installTouchDrag(): void {
       }
       clearPressTimer();
       window.removeEventListener('touchmove', preventScroll);
+      if (touchMoveTarget) {
+        touchMoveTarget.removeEventListener('touchmove', preventScroll as EventListener);
+        touchMoveTarget = null;
+      }
       source = null;
       pointerId = -1;
       return;
