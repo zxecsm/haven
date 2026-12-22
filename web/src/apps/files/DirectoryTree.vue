@@ -481,6 +481,21 @@ function onExtraRowClick(item: ExtraItem, event: MouseEvent): void {
   toggleExtraSelect(item.id);
 }
 
+/** 触摸端长按：未进入多选时进入多选并选中当前项，已进入多选时从锚点做区间选择 */
+function onExtraLongPress(id: string): void {
+  if (!extraSelecting.value || selectedExtraIds.value.size === 0 || !extraSelectionAnchor.value) {
+    extraSelecting.value = true;
+    selectedExtraIds.value = new Set([id]);
+    extraSelectionAnchor.value = id;
+    return;
+  }
+  if (selectedExtraIds.value.has(id)) {
+    extraSelectionAnchor.value = id;
+    return;
+  }
+  selectExtraRange(id);
+}
+
 function toggleExtraSelectAll(): void {
   extraSelectionAnchor.value = null;
   if (allExtraSelected.value) {
@@ -787,7 +802,6 @@ onBeforeUnmount(() => {
           v-if="selectedExtraCount > 0"
           :count="selectedExtraCount"
           :all-selected="allExtraSelected"
-          class="extra-selection"
           @toggle-all="toggleExtraSelectAll"
           @clear="exitExtraSelectMode"
         >
@@ -819,7 +833,11 @@ onBeforeUnmount(() => {
             :label="`选择 ${item.name}`"
             @pick="onExtraPick(item.id, $event)"
           />
-          <button class="extra-row" @click="onExtraRowClick(item, $event)">
+          <button
+            class="extra-row"
+            v-long-press="() => onExtraLongPress(item.id)"
+            @click="onExtraRowClick(item, $event)"
+          >
             <span class="extra-main">
               <span class="extra-name">{{ item.name }}</span>
               <span class="extra-path">{{ item.path }}</span>
@@ -866,7 +884,6 @@ onBeforeUnmount(() => {
           :count="selectedExtraCount"
           unit="条"
           :all-selected="allExtraSelected"
-          class="extra-selection"
           @toggle-all="toggleExtraSelectAll"
           @clear="exitExtraSelectMode"
         >
@@ -898,7 +915,11 @@ onBeforeUnmount(() => {
             :label="`选择 ${item.name}`"
             @pick="onExtraPick(item.id, $event)"
           />
-          <button class="extra-row" @click="onExtraRowClick(item, $event)">
+          <button
+            class="extra-row"
+            v-long-press="() => onExtraLongPress(item.id)"
+            @click="onExtraRowClick(item, $event)"
+          >
             <span class="extra-main">
               <span class="extra-name">{{ item.name }}</span>
               <span class="extra-path">{{ item.path }}</span>
@@ -1088,11 +1109,6 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 0.125rem;
   align-items: center;
-}
-
-.extra-selection {
-  flex-shrink: 0;
-  margin-bottom: 0.25rem;
 }
 
 .extra-item {

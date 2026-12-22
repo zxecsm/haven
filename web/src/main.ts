@@ -4,11 +4,13 @@ import { createApp } from 'vue';
 import 'virtual:uno.css';
 import './styles/tokens.css';
 import './styles/overlays.css';
+import './styles/interactions.css';
 
 import App from './App.vue';
 import { initPwaInstall } from './composables/usePwaInstall';
 import { installShiftSelectionGuard } from './composables/useShiftSelectionGuard';
 import { applyImageFallback, vImageFallback } from './directives/imageFallback';
+import { vLongPress } from './directives/longPress';
 import { router } from './router';
 import { useSettingsStore } from './stores/settings';
 import { injectCustomCode } from './utils/customCode';
@@ -20,6 +22,7 @@ const pinia = createPinia();
 
 app.use(pinia);
 app.directive('image-fallback', vImageFallback);
+app.directive('long-press', vLongPress);
 
 const HAVEN_BANNER = [
   ' _   _   _     ______   _',

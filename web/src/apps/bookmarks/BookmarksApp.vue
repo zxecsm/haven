@@ -13,6 +13,7 @@ import { NButton, NDropdown, NForm, NInput, NVirtualList, useMessage } from 'nai
 import type { DropdownOption } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { isTouchPointer } from '@/composables/useTouchDrag';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
@@ -546,9 +547,7 @@ function applyMoveLocally(ids: string[], targetGroupId: string | null): void {
     return;
   }
   // 手动排序视图与服务端 move 一致：按传入顺序追加到目标分组末尾
-  const moved = ids
-    .map((id) => updated.get(id))
-    .filter((item): item is Bookmark => Boolean(item));
+  const moved = ids.map((id) => updated.get(id)).filter((item): item is Bookmark => Boolean(item));
   items.value = [...items.value.filter((item) => !idSet.has(item.id)), ...moved];
 }
 
@@ -626,15 +625,11 @@ function removeLocalGroups(ids: Set<string>): void {
     }
   } else {
     // 当前具体分组被删时会切回全部并重新加载；这里先过滤掉属于被删分组的条目
-    items.value = items.value.filter(
-      (item) => !(item.groupId && targetIds.has(item.groupId)),
-    );
+    items.value = items.value.filter((item) => !(item.groupId && targetIds.has(item.groupId)));
   }
 
   if (groupSelection.value.size > 0) {
-    groupSelection.value = new Set(
-      [...groupSelection.value].filter((id) => !targetIds.has(id)),
-    );
+    groupSelection.value = new Set([...groupSelection.value].filter((id) => !targetIds.has(id)));
     if (groupAnchor.value && targetIds.has(groupAnchor.value)) groupAnchor.value = null;
   }
   if (batchGroupParent.value !== '__root__' && targetIds.has(batchGroupParent.value)) {
@@ -988,8 +983,29 @@ function pickGroup(id: string, event: MouseEvent): void {
 }
 
 function onGroupSelect(id: string): void {
-  // 行点击只切换当前查看的分组；Ctrl / Shift 多选只由前面的复选框按钮处理
+  // 桌面端行点击只切换当前查看的分组；触摸端在分组多选状态下点击行切换选中
+  if (groupSelecting.value && isTouchPointer() && !SPECIAL_GROUP_IDS.has(id)) {
+    toggleGroupSelection(id);
+    return;
+  }
   void selectGroup(id);
+}
+
+/** 触摸端长按分组：未进入分组多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onGroupLongPress(id: string): void {
+  if (SPECIAL_GROUP_IDS.has(id)) return;
+  if (!groupSelecting.value || groupSelection.value.size === 0 || !groupAnchor.value) {
+    if (selecting.value) exitSelectMode();
+    groupSelecting.value = true;
+    groupSelection.value = new Set([id]);
+    groupAnchor.value = id;
+    return;
+  }
+  if (groupSelection.value.has(id)) {
+    groupAnchor.value = id;
+    return;
+  }
+  rangeGroupSelection(id);
 }
 
 function clearGroupSelection(): void {
@@ -1105,9 +1121,7 @@ async function fetchIcon(bookmark: Bookmark): Promise<void> {
       if (!isTrash.value && (current.icon === '') !== (updated.icon === '')) {
         adjustCounts({ missingIcons: current.icon === '' ? -1 : 1 });
       }
-      items.value = items.value.map((item, itemIndex) =>
-        itemIndex === index ? updated : item,
-      );
+      items.value = items.value.map((item, itemIndex) => (itemIndex === index ? updated : item));
     }
     message.success('图标已更新');
   } catch (error) {
@@ -1228,6 +1242,22 @@ function onCardClick(bookmark: Bookmark, event: MouseEvent): void {
     return;
   }
   toggleSelect(bookmark.id);
+}
+
+/** 触摸端长按书签卡片：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onCardLongPress(bookmark: Bookmark): void {
+  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) {
+    if (groupSelecting.value) exitGroupSelectMode();
+    selecting.value = true;
+    selectedIds.value = new Set([bookmark.id]);
+    selectionAnchor.value = bookmark.id;
+    return;
+  }
+  if (selectedIds.value.has(bookmark.id)) {
+    selectionAnchor.value = bookmark.id;
+    return;
+  }
+  selectRange(bookmark.id);
 }
 
 function clearSelection(): void {
@@ -1816,7 +1846,6 @@ async function exportBookmarksFile(): Promise<void> {
         :count="selectedGroupCount"
         unit="个分组"
         :all-selected="allGroupsSelected"
-        class="group-selection"
         @toggle-all="toggleAllGroups"
         @clear="exitGroupSelectMode"
       >
@@ -1870,6 +1899,7 @@ async function exportBookmarksFile(): Promise<void> {
         @drag-start="startGroupDrag"
         @drag-end="endDrag"
         @drop-on-group="dropOnGroup"
+        @long-press="onGroupLongPress"
       />
 
       <footer class="side-foot">
@@ -1994,7 +2024,6 @@ async function exportBookmarksFile(): Promise<void> {
           v-if="selectedCount > 0"
           :count="selectedCount"
           :all-selected="allPageSelected"
-          class="batch-host"
           @toggle-all="toggleSelectAll"
           @clear="exitSelectMode"
         >
@@ -2108,6 +2137,7 @@ async function exportBookmarksFile(): Promise<void> {
                   }"
                   :title="bookmark.url"
                   :draggable="!isTrash"
+                  v-long-press="() => onCardLongPress(bookmark)"
                   @dragstart="startBookmarkDrag(bookmark, $event)"
                   @dragend="endDrag"
                   @dragover="onCardDragOver(bookmark, $event)"
@@ -2325,14 +2355,8 @@ async function exportBookmarksFile(): Promise<void> {
   background: var(--h-hover);
 }
 
-.group-selection {
-  flex-shrink: 0;
-  margin: 0 0.375rem 0.25rem;
-}
-
 .group-move-select {
-  flex: 1 1 100%;
-  width: 100%;
+  width: 9rem;
   max-width: 100%;
 }
 
@@ -2551,10 +2575,6 @@ async function exportBookmarksFile(): Promise<void> {
   color: var(--h-danger);
   background: color-mix(in oklab, var(--h-danger) 12%, transparent);
   border-color: color-mix(in oklab, var(--h-danger) 35%, transparent);
-}
-
-.batch-host {
-  margin-bottom: 0.5rem;
 }
 
 .batch-select {

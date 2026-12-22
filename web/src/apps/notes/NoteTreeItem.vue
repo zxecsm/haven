@@ -44,6 +44,7 @@ const emit = defineEmits<{
   'delete-folder': [id: string];
   'share-folder': [id: string];
   'toggle-select': [id: string, shiftKey: boolean];
+  'long-press': [id: string];
   'move-node': [
     payload: {
       sourceKind: 'folder' | 'note';
@@ -196,6 +197,12 @@ function onDblClick(): void {
   emit('start-rename', props.node.id);
 }
 
+/** 触摸端长按笔记行：进入多选或扩展区间选择 */
+function onLongPress(): void {
+  if (props.renaming || props.node.kind !== 'note') return;
+  emit('long-press', props.node.id);
+}
+
 function onRenameInput(event: Event): void {
   emit('update-rename-draft', (event.target as HTMLInputElement).value);
 }
@@ -254,6 +261,7 @@ function onFolderMore(key: string | number): void {
       }"
       :style="{ paddingLeft: `${0.5 + depth * 0.875}rem` }"
       :draggable="!renaming && !batchMode && !isGroup"
+      v-long-press="onLongPress"
       @click="onClick($event)"
       @dblclick="onDblClick"
       @dragstart="onDragStart"

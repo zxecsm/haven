@@ -2230,6 +2230,21 @@ function toggleSelectMode(): void {
   }
 }
 
+/** 触摸端长按笔记：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+function onTreeLongPress(id: string): void {
+  if (!selecting.value || batchSelected.value.length === 0 || !batchAnchor.value) {
+    selecting.value = true;
+    batchSelected.value = [id];
+    batchAnchor.value = id;
+    return;
+  }
+  if (batchSet.value.has(id)) {
+    batchAnchor.value = id;
+    return;
+  }
+  toggleBatchSelect(id, true);
+}
+
 onKeyStroke('Escape', () => {
   if (selecting.value) exitBatch();
   if (renamingId.value) cancelRename();
@@ -2585,6 +2600,21 @@ function toggleTrashSelectMode(): void {
 function exitTrashSelectMode(): void {
   clearTrashSelection();
   trashSelecting.value = false;
+}
+
+/** 触摸端长按回收站行：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+function onTrashLongPress(id: string): void {
+  if (!trashSelecting.value || trashSelected.value.length === 0 || !trashAnchor.value) {
+    trashSelecting.value = true;
+    trashSelected.value = [id];
+    trashAnchor.value = id;
+    return;
+  }
+  if (trashSet.value.has(id)) {
+    trashAnchor.value = id;
+    return;
+  }
+  toggleTrashSelect(id, true);
 }
 
 function toggleTrashSelect(id: string, shiftKey = false): void {
@@ -3119,7 +3149,6 @@ useEventListener(window, 'drop', () => {
       <SelectionBar
         v-if="batchSelected.length > 0"
         :count="batchSelected.length"
-        class="batch-host"
         @toggle-all="selectAllNotes"
         @clear="exitBatch"
       >
@@ -3229,6 +3258,7 @@ useEventListener(window, 'drop', () => {
                 @delete-folder="deleteFolder"
                 @share-folder="openFolderShare"
                 @toggle-select="toggleBatchSelect"
+                @long-press="onTreeLongPress"
                 @move-node="moveNode"
               />
               <TreeAutoLoad
@@ -3448,8 +3478,8 @@ useEventListener(window, 'drop', () => {
         </div>
         <SelectionBar
           v-if="trashSelecting && trashSelected.length > 0"
+          inline
           :count="trashSelected.length"
-          class="batch-host"
           @toggle-all="selectAllTrash"
           @clear="exitTrashSelectMode"
         >
@@ -3487,6 +3517,7 @@ useEventListener(window, 'drop', () => {
             <div
               class="trash-row"
               :class="{ picked: trashSet.has(item.id) }"
+              v-long-press="() => onTrashLongPress(item.id)"
               @click="trashSelecting && toggleTrashSelect(item.id, $event.shiftKey)"
             >
               <SelectionCheck
@@ -3762,10 +3793,6 @@ useEventListener(window, 'drop', () => {
   display: flex;
   gap: 0.125rem;
   align-items: center;
-}
-
-.batch-host {
-  margin-bottom: 0.5rem;
 }
 
 .trash-body {

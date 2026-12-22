@@ -118,6 +118,7 @@ function submit(): void {
 
     <NCard title="批量操作" :bordered="false" class="ui-card">
       <SelectionBar
+        inline
         :count="3"
         all-selected
         @toggle-all="message.info('全选')"

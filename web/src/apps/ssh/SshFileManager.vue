@@ -10,6 +10,7 @@ import IconUpload from '~icons/lucide/upload';
 import IconX from '~icons/lucide/x';
 import { NButton, NDropdown, NForm, NInput, useMessage, type DropdownOption } from 'naive-ui';
 import { useElementSize, useStorage } from '@vueuse/core';
+import { isTouchPointer } from '@/composables/useTouchDrag';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
@@ -452,7 +453,25 @@ function onRowClick(item: SshRemoteItem, event: MouseEvent): void {
     toggleSelect(item.name, event.shiftKey);
     return;
   }
+  if (selected.value.size > 0 && isTouchPointer()) {
+    toggleSelect(item.name);
+    return;
+  }
   openEntry(item);
+}
+
+/** 触摸端长按文件行：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onRowLongPress(item: SshRemoteItem): void {
+  if (selected.value.size === 0 || !selectionAnchor.value) {
+    selected.value = new Set([item.name]);
+    selectionAnchor.value = item.name;
+    return;
+  }
+  if (selected.value.has(item.name)) {
+    selectionAnchor.value = item.name;
+    return;
+  }
+  toggleSelect(item.name, true);
 }
 
 function clearSelection(): void {
@@ -785,7 +804,6 @@ async function copyPath(): Promise<void> {
 
         <SelectionBar
           v-if="selected.size > 0"
-          class="fm-selection"
           :count="selected.size"
           :all-selected="allPageSelected"
           @toggle-all="toggleSelectAll"
@@ -847,6 +865,7 @@ async function copyPath(): Promise<void> {
                     'is-opening': isOpening(item),
                   }"
                   :aria-busy="isOpening(item) || undefined"
+                  v-long-press="() => onRowLongPress(item)"
                   @click="onRowClick(item, $event)"
                 >
                   <td class="check-col">
@@ -1227,11 +1246,6 @@ async function copyPath(): Promise<void> {
 .fm-text-btn:disabled {
   cursor: not-allowed;
   opacity: 0.4;
-}
-
-.fm-selection {
-  flex-shrink: 0;
-  margin-bottom: 0.5rem;
 }
 
 .fm-pager {

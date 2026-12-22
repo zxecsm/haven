@@ -47,6 +47,7 @@ import type { UploadConflict } from '@/api/uploads';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import VirtualList from '@/components/VirtualList.vue';
@@ -54,7 +55,7 @@ import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
-import SelectionBar from '@/components/SelectionBar.vue';
+import { isTouchPointer } from '@/composables/useTouchDrag';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -1541,7 +1542,26 @@ function onRowClick(entry: FileEntry, event: MouseEvent): void {
     toggleSelect(entry.path);
     return;
   }
+  // 触摸端进入多选后，单击切换选中状态；桌面端仍保持单击打开
+  if (selected.value.length > 0 && isTouchPointer()) {
+    toggleSelect(entry.path);
+    return;
+  }
   open(entry);
+}
+
+/** 触摸端长按：未进入多选时选中当前项，已进入多选时从锚点做区间选择 */
+function onRowLongPress(entry: FileEntry): void {
+  if (selected.value.length === 0 || !selectionAnchor.value) {
+    selected.value = [entry.path];
+    selectionAnchor.value = entry.path;
+    return;
+  }
+  if (selectedSet.value.has(entry.path)) {
+    selectionAnchor.value = entry.path;
+    return;
+  }
+  selectRange(entry.path);
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -2994,7 +3014,6 @@ onBeforeUnmount(() => {
 
     <SelectionBar
       v-if="selected.length > 0"
-      class="selection-host"
       :count="selected.length"
       :all-selected="allSelected"
       @toggle-all="toggleSelectAll"
@@ -3080,6 +3099,7 @@ onBeforeUnmount(() => {
                 :aria-busy="isOpening(entry) || undefined"
                 draggable="true"
                 @click="onRowClick(entry, $event)"
+                v-long-press="() => onRowLongPress(entry)"
                 @dragstart="onEntryDragStart(entry, $event)"
                 @dragend="onEntryDragEnd"
                 @dragover="onDirDragOver(entry, $event)"
@@ -3223,6 +3243,7 @@ onBeforeUnmount(() => {
                 :aria-busy="isOpening(entry) || undefined"
                 draggable="true"
                 @click="onRowClick(entry, $event)"
+                v-long-press="() => onRowLongPress(entry)"
                 @dragstart="onEntryDragStart(entry, $event)"
                 @dragend="onEntryDragEnd"
                 @dragover="onDirDragOver(entry, $event)"
@@ -4096,11 +4117,6 @@ onBeforeUnmount(() => {
 
 .search-go:hover {
   background: color-mix(in oklab, var(--h-primary) 18%, transparent);
-}
-
-.selection-host {
-  flex-shrink: 0;
-  margin: 0 0 0.5rem;
 }
 
 .text-btn {

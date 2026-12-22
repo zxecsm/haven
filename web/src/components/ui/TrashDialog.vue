@@ -131,6 +131,20 @@ function onSelect(id: string, event: MouseEvent): void {
   toggle(id);
 }
 
+/** 触摸端长按：未进入多选时选中当前项，已进入多选时从锚点做区间选择 */
+function onLongPress(id: string): void {
+  if (selectedIds.value.size === 0 || !selectionAnchor.value) {
+    selectedIds.value = new Set([id]);
+    selectionAnchor.value = id;
+    return;
+  }
+  if (selectedIds.value.has(id)) {
+    selectionAnchor.value = id;
+    return;
+  }
+  selectRange(id);
+}
+
 function toggleAll(): void {
   selectionAnchor.value = null;
   selectedIds.value = allSelected.value ? new Set() : new Set(props.items.map((item) => item.id));
@@ -239,10 +253,10 @@ defineExpose({ capturePosition, restorePosition });
 
       <SelectionBar
         v-if="selectedCount > 0"
+        inline
         :count="selectedCount"
         :unit="unit"
         :all-selected="allSelected"
-        class="trash-selection"
         @toggle-all="toggleAll"
         @clear="selectedIds = new Set()"
       >
@@ -267,6 +281,7 @@ defineExpose({ capturePosition, restorePosition });
       >
         <template #default="{ item }">
           <TrashRow
+            v-long-press="() => onLongPress(item.id)"
             :item="item"
             :selected="selectedIds.has(item.id)"
             :previewable="Boolean(item.src)"
@@ -309,10 +324,6 @@ defineExpose({ capturePosition, restorePosition });
   margin: 0;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-}
-
-.trash-selection {
-  flex-shrink: 0;
 }
 
 .trash-list {

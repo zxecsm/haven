@@ -170,6 +170,38 @@ function onCommandClick(event: MouseEvent, command: SshQuickCommand): void {
   toggleCommandSelection(command.id);
 }
 
+/** 触摸端长按快捷分组：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onGroupLongPress(group: SshQuickGroup): void {
+  if (!selectMode.value || selectedGroupIds.value.size === 0 || !groupAnchor.value) {
+    selectMode.value = true;
+    clearCommandSelection();
+    selectedGroupIds.value = new Set([group.id]);
+    groupAnchor.value = group.id;
+    return;
+  }
+  if (selectedGroupIds.value.has(group.id)) {
+    groupAnchor.value = group.id;
+    return;
+  }
+  selectGroupRange(group.id);
+}
+
+/** 触摸端长按快捷命令：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onCommandLongPress(command: SshQuickCommand): void {
+  if (!selectMode.value || selectedCommandIds.value.size === 0 || !commandAnchor.value) {
+    selectMode.value = true;
+    clearGroupSelection();
+    selectedCommandIds.value = new Set([command.id]);
+    commandAnchor.value = command.id;
+    return;
+  }
+  if (selectedCommandIds.value.has(command.id)) {
+    commandAnchor.value = command.id;
+    return;
+  }
+  selectCommandRange(command.id);
+}
+
 async function load(): Promise<void> {
   loading.value = true;
   try {
@@ -592,6 +624,7 @@ function runCommand(command: SshQuickCommand): void {
           'drop-after': groupDropId === group.id && groupDropPosition === 'after',
         }"
         draggable="true"
+        v-long-press="() => onGroupLongPress(group)"
         @dragstart="onGroupDragStart($event, group)"
         @dragend="resetDrag"
         @dragover="onGroupDragOver($event, group)"
@@ -605,7 +638,9 @@ function runCommand(command: SshQuickCommand): void {
           :label="`选择分组 ${group.title}`"
           @pick="onGroupClick($event, group)"
         />
-        <button class="group-title" @click="onGroupClick($event, group)">{{ group.title }}</button>
+        <button class="group-title" data-allow-long-press @click="onGroupClick($event, group)">
+          {{ group.title }}
+        </button>
         <NDropdown
           trigger="click"
           size="small"
@@ -640,7 +675,6 @@ function runCommand(command: SshQuickCommand): void {
       v-if="selectedGroupIds.size > 0"
       :count="selectedGroupIds.size"
       :all-selected="allGroupsSelected"
-      class="quick-selection"
       @toggle-all="toggleAllGroups"
       @clear="exitSelectMode"
     >
@@ -651,7 +685,6 @@ function runCommand(command: SshQuickCommand): void {
       v-if="selectedCommandIds.size > 0"
       :count="selectedCommandIds.size"
       :all-selected="allCommandsSelected"
-      class="quick-selection"
       @toggle-all="toggleAllCommands"
       @clear="exitSelectMode"
     >
@@ -682,6 +715,7 @@ function runCommand(command: SshQuickCommand): void {
         }"
         :title="`${command.command}\n自动回车：${command.enter ? '是' : '否'}`"
         draggable="true"
+        v-long-press="() => onCommandLongPress(command)"
         @dragstart="onCommandDragStart($event, command)"
         @dragend="resetDrag"
         @dragover="onCommandDragOver($event, command)"
@@ -890,11 +924,6 @@ function runCommand(command: SshQuickCommand): void {
 .group-menu:hover {
   background: var(--h-hover);
   opacity: 1;
-}
-
-.quick-selection {
-  flex-shrink: 0;
-  margin: 0 0.625rem 0.375rem;
 }
 
 .quick-check {

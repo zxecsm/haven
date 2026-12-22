@@ -1,16 +1,26 @@
+import { LONG_PRESS_EVENT, LONG_PRESS_MS, suppressClickWithin } from '@/utils/longPress';
+
 /**
  * 触摸屏长按拖拽兜底。
  *
  * 桌面继续使用原生 HTML5 拖拽；触摸端没有可靠的 dragstart，所以这里用
  * Pointer Events + 合成 DragEvent 复用各页面已有的 @dragstart/@dragover/@drop 逻辑。
+ *
+ * 长按到点先派发 haven-long-press（各列表据此进入多选 / 区间选择），
+ * 手指继续移动才真正开始拖拽，避免长按选中后立刻把行拖走。
  */
 let installed = false;
+let lastPointerType = 'mouse';
+
+/** 最近一次指针按下是否来自触摸 / 触控笔，用来让触摸点击沿用桌面端的修饰键逻辑 */
+export function isTouchPointer(): boolean {
+  return lastPointerType !== 'mouse';
+}
 
 export function installTouchDrag(): void {
   if (installed || typeof window === 'undefined' || typeof DataTransfer === 'undefined') return;
   installed = true;
 
-  const LONG_PRESS_MS = 350;
   const MOVE_CANCEL_PX = 8;
   const EDGE_SCROLL_PX = 60;
 
@@ -30,6 +40,7 @@ export function installTouchDrag(): void {
   let scrollElement: HTMLElement | null = null;
   let scrollFrame = 0;
   let dragging = false;
+  let pressFired = false;
 
   function clearPressTimer(): void {
     if (pressTimer !== null) {
@@ -127,11 +138,28 @@ export function installTouchDrag(): void {
     scrollFrame = requestAnimationFrame(autoScroll);
   }
 
+  function notifyLongPress(): void {
+    if (!source || !source.isConnected) return;
+    pressFired = true;
+    try {
+      navigator.vibrate?.(10);
+    } catch {
+      // 部分浏览器在无用户手势或权限受限时会抛错，忽略即可
+    }
+    document.addEventListener('contextmenu', preventContextMenu, true);
+    source.dispatchEvent(
+      new CustomEvent(LONG_PRESS_EVENT, {
+        bubbles: true,
+        composed: true,
+        detail: { clientX: startX, clientY: startY },
+      }),
+    );
+  }
+
   function beginDrag(): void {
     if (!source || !source.isConnected) return;
     dragging = true;
     clearPressTimer();
-    navigator.vibrate?.(10);
     dataTransfer = new DataTransfer();
     scrollElement = findScrollParent(source);
     const rect = source.getBoundingClientRect();
@@ -154,11 +182,11 @@ export function installTouchDrag(): void {
   }
 
   function preventScroll(event: TouchEvent): void {
-    if (dragging) event.preventDefault();
+    if (dragging || pressFired) event.preventDefault();
   }
 
   function preventContextMenu(event: Event): void {
-    if (dragging) event.preventDefault();
+    if (dragging || pressFired) event.preventDefault();
   }
 
   function cleanup(sendDragEnd = true): void {
@@ -185,36 +213,33 @@ export function installTouchDrag(): void {
     hoverAccepted = false;
     dataTransfer = null;
     dragging = false;
+    pressFired = false;
     source = null;
     scrollElement = null;
     pointerId = -1;
   }
 
-  function suppressNextClick(): void {
-    const suppress = (event: MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      window.removeEventListener('click', suppress, true);
-    };
-    window.addEventListener('click', suppress, true);
-    window.setTimeout(() => {
-      window.removeEventListener('click', suppress, true);
-    }, 400);
-  }
-
   function onPointerDown(event: PointerEvent): void {
+    lastPointerType = event.pointerType;
     if (event.pointerType === 'mouse' || !event.isPrimary) return;
-    if (
-      event.target instanceof Element &&
-      event.target.closest('input, textarea, select, [data-no-touch-drag]')
-    ) {
-      return;
-    }
     const element =
       event.target instanceof Element
         ? (event.target.closest('[draggable="true"]') as HTMLElement | null)
         : null;
     if (!element) return;
+    if (event.target instanceof Element) {
+      const interactive = event.target.closest(
+        'input, textarea, select, button, a, label, [contenteditable], [role="checkbox"], [role="button"], [role="switch"], [data-no-touch-drag]',
+      );
+      if (
+        interactive &&
+        interactive !== element &&
+        element.contains(interactive) &&
+        !interactive.hasAttribute('data-allow-long-press')
+      ) {
+        return;
+      }
+    }
 
     source = element;
     pointerId = event.pointerId;
@@ -223,7 +248,8 @@ export function installTouchDrag(): void {
     lastX = startX;
     lastY = startY;
     clearPressTimer();
-    pressTimer = window.setTimeout(beginDrag, LONG_PRESS_MS);
+    pressFired = false;
+    pressTimer = window.setTimeout(notifyLongPress, LONG_PRESS_MS);
     document.removeEventListener('touchmove', preventScroll);
     window.addEventListener('touchmove', preventScroll, { passive: false });
   }
@@ -231,12 +257,17 @@ export function installTouchDrag(): void {
   function onPointerMove(event: PointerEvent): void {
     if (event.pointerId !== pointerId) return;
     if (!dragging) {
-      if (Math.hypot(event.clientX - startX, event.clientY - startY) > MOVE_CANCEL_PX) {
-        clearPressTimer();
-        document.removeEventListener('touchmove', preventScroll);
-        source = null;
-        pointerId = -1;
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) <= MOVE_CANCEL_PX) return;
+      if (pressFired && source) {
+        lastX = event.clientX;
+        lastY = event.clientY;
+        beginDrag();
+        return;
       }
+      clearPressTimer();
+      document.removeEventListener('touchmove', preventScroll);
+      source = null;
+      pointerId = -1;
       return;
     }
 
@@ -252,7 +283,9 @@ export function installTouchDrag(): void {
 
   function onPointerUp(event: PointerEvent): void {
     if (event.pointerId !== pointerId) return;
+    const src = source;
     if (!dragging) {
+      if (pressFired && src) suppressClickWithin(src);
       cleanup(false);
       return;
     }
@@ -261,13 +294,13 @@ export function installTouchDrag(): void {
     if (target && accepted && dataTransfer) {
       target.dispatchEvent(createDragEvent('drop', lastX, lastY));
     }
-    suppressNextClick();
+    if (src) suppressClickWithin(src);
     cleanup(true);
   }
 
   function onPointerCancel(event: PointerEvent): void {
     if (event.pointerId !== pointerId) return;
-    cleanup(true);
+    cleanup(dragging);
   }
 
   document.addEventListener('pointerdown', onPointerDown, true);

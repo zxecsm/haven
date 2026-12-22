@@ -25,6 +25,7 @@ const emit = defineEmits<{
   pin: [item: Reminder];
   select: [item: Reminder, event: MouseEvent];
   menu: [item: Reminder, key: string | number];
+  'long-press': [item: Reminder];
 }>();
 
 const now = inject<Ref<Date>>('reminderNow');
@@ -97,6 +98,11 @@ const options = computed<DropdownOption[]>(() => {
 function onMenu(key: string | number): void {
   emit('menu', props.item, key);
 }
+
+/** 触摸端长按待办行：交给父级进入多选或扩展区间选择 */
+function onLongPress(): void {
+  emit('long-press', props.item);
+}
 </script>
 
 <template>
@@ -111,6 +117,7 @@ function onMenu(key: string | number): void {
       overdue: !item.doneAt && remaining?.tone === 'overdue',
     }"
     :data-reminder-id="item.id"
+    v-long-press="onLongPress"
     @click="emit('select', item, $event)"
   >
     <button class="check" :class="{ checked: item.doneAt }" @click.stop="emit('toggle', item)">

@@ -34,6 +34,7 @@ const emit = defineEmits<{
   'drag-start': [id: string];
   'drag-end': [];
   'drop-on-group': [id: string | null, position: 'before' | 'inside' | 'after'];
+  'long-press': [id: string];
 }>();
 
 const settings = useSettingsStore();
@@ -244,6 +245,7 @@ defineExpose({ capturePosition, restorePosition });
             @drag-start="emit('drag-start', $event)"
             @drag-end="emit('drag-end')"
             @drop-on-group="(id, position) => forwardDrop(id, position)"
+            @long-press="(id) => emit('long-press', id)"
           />
         </template>
       </NVirtualList>

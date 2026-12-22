@@ -41,6 +41,7 @@ const emit = defineEmits<{
   'drag-start': [id: string];
   'drag-end': [];
   'drop-on-group': [id: string, position: 'before' | 'inside' | 'after'];
+  'long-press': [id: string];
 }>();
 
 const isOpen = computed(() => props.expanded[props.node.id] ?? true);
@@ -130,6 +131,12 @@ function onMore(key: string | number): void {
   if (key === 'rename') startRename();
   else if (key === 'delete') emit('delete', props.node.id);
 }
+
+/** 触摸端长按分组行：进入分组多选或扩展区间选择 */
+function onLongPress(): void {
+  if (props.renaming) return;
+  emit('long-press', props.node.id);
+}
 </script>
 
 <template>
@@ -146,6 +153,7 @@ function onMore(key: string | number): void {
       }"
       :style="{ paddingLeft: `${0.375 + depth * 0.875}rem` }"
       :draggable="!renaming"
+      v-long-press="onLongPress"
       @click="emit('select', node.id, $event)"
       @dblclick="startRename"
       @dragstart="onDragStart"

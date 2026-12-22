@@ -16,6 +16,7 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import VirtualList from '@/components/VirtualList.vue';
 import type { VirtualListAnchor } from '@/composables/useVirtualListController';
+import { isTouchPointer } from '@/composables/useTouchDrag';
 import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import type { AdminUser, AdminUserList, UserSession } from '@/types/api';
@@ -327,13 +328,34 @@ function onSelectClick(user: AdminUser, event: MouseEvent): void {
 }
 
 function onRowClick(user: AdminUser, event: MouseEvent): void {
-  if (!event.shiftKey && !event.ctrlKey && !event.metaKey) return;
   const target = event.target as HTMLElement | null;
   if (target?.closest('button, a, input, .n-checkbox, .row-actions')) return;
+  if (!event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    if (selected.value.size > 0 && isTouchPointer() && canManage(user)) {
+      event.preventDefault();
+      toggle(user.id);
+    }
+    return;
+  }
   event.preventDefault();
   if (!canManage(user)) return;
   if (event.shiftKey) selectRange(user.id);
   else toggle(user.id);
+}
+
+/** 触摸端长按用户行：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onRowLongPress(user: AdminUser): void {
+  if (!canManage(user)) return;
+  if (selected.value.size === 0 || !selectionAnchor.value) {
+    selected.value = new Set([user.id]);
+    selectionAnchor.value = user.id;
+    return;
+  }
+  if (selected.value.has(user.id)) {
+    selectionAnchor.value = user.id;
+    return;
+  }
+  selectRange(user.id);
 }
 
 function toggleAll(): void {
@@ -808,6 +830,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
               <div
                 class="user-row"
                 :class="{ disabled: user.status === 'disabled' }"
+                v-long-press="() => onRowLongPress(user)"
                 @click="onRowClick(user, $event)"
               >
                 <span class="select-cell" @click.capture="onSelectClick(user, $event)">
@@ -920,7 +943,6 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
       v-if="selected.size > 0"
       :count="selected.size"
       unit="人"
-      class="batch-bar"
       :show-select-all="false"
       @clear="clearSelection"
     >
@@ -1271,14 +1293,6 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
   font-size: 0.6875rem;
   color: var(--h-text-dim);
   text-align: center;
-}
-
-.batch-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 5;
-  padding: 0.5rem 0.75rem;
-  box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, 0.28);
 }
 
 .tip {

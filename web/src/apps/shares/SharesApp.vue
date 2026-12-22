@@ -331,6 +331,21 @@ function onRowClick(item: ShareItem, event: MouseEvent): void {
   else toggleSelected(item.id);
 }
 
+/** 触摸端长按分享行：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onRowLongPress(item: ShareItem): void {
+  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) {
+    selecting.value = true;
+    selectedIds.value = new Set([item.id]);
+    selectionAnchor.value = item.id;
+    return;
+  }
+  if (selectedIds.value.has(item.id)) {
+    selectionAnchor.value = item.id;
+    return;
+  }
+  selectRange(item.id);
+}
+
 function toggleAll(): void {
   if (allSelected.value) {
     clearSelection();
@@ -516,6 +531,7 @@ onMounted(() => void load());
         <article
           class="row"
           :class="{ selected: selectedIds.has(item.id), expired: isExpired(item) }"
+          v-long-press="() => onRowLongPress(item)"
           @click="onRowClick(item, $event)"
         >
           <SelectionCheck

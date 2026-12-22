@@ -153,10 +153,10 @@ const chatWindowActive = computed(() => {
 function isActivelyViewing(conversationId = peer.value?.id ?? ''): boolean {
   return Boolean(
     conversationId &&
-      peer.value?.id === conversationId &&
-      chatWindowActive.value &&
-      document.visibilityState === 'visible' &&
-      document.hasFocus(),
+    peer.value?.id === conversationId &&
+    chatWindowActive.value &&
+    document.visibilityState === 'visible' &&
+    document.hasFocus(),
   );
 }
 // 消息对象是不可变的，用 shallowRef 避免成千上万条消息全部变成深层响应式对象
@@ -877,6 +877,22 @@ function onContactClick(contact: ChatContact, event: MouseEvent): void {
     toggleContactSelection(contact.id);
     lastSelectedContactId.value = contact.id;
   }
+}
+
+/** 触摸端长按会话：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+function onContactLongPress(contact: ChatContact): void {
+  if (contact.self || contact.type === 'group') return;
+  if (!selectMode.value || selectedContactIds.value.length === 0 || !lastSelectedContactId.value) {
+    selectMode.value = true;
+    selectedContactIds.value = [contact.id];
+    lastSelectedContactId.value = contact.id;
+    return;
+  }
+  if (selectedContactIds.value.includes(contact.id)) {
+    lastSelectedContactId.value = contact.id;
+    return;
+  }
+  selectContactRange(lastSelectedContactId.value, contact.id);
 }
 
 async function markEverythingRead(): Promise<void> {
@@ -2805,6 +2821,24 @@ function onMessageContentClick(msg: ChatMessage, event: MouseEvent, action: () =
   action();
 }
 
+/** 触摸端长按消息：未进入多选时进入并选中当前项，已进入多选时从锚点做区间选择 */
+function onMessageLongPress(msg: ChatMessage): void {
+  if (msg.type === 'system') return;
+  if (!selectionMode.value || selectedIds.value.length === 0 || !messageAnchor.value) {
+    selectionMode.value = true;
+    searchMode.value = false;
+    searchOpen.value = false;
+    selectedIds.value = [msg.id];
+    messageAnchor.value = msg.id;
+    return;
+  }
+  if (selectedSet.value.has(msg.id)) {
+    messageAnchor.value = msg.id;
+    return;
+  }
+  toggleMessageSelected(msg.id, true);
+}
+
 function openVideoMessage(msg: ChatMessage): void {
   const src = chatFileUrl(msg);
   windows.open('video', {
@@ -3959,9 +3993,7 @@ function formatDayLabel(ms: number): string {
   if (dayDiff === 0) return '今天';
   if (dayDiff === 1) return '昨天';
   const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`;
-  return date.getFullYear() === now.getFullYear()
-    ? monthDay
-    : `${date.getFullYear()}年${monthDay}`;
+  return date.getFullYear() === now.getFullYear() ? monthDay : `${date.getFullYear()}年${monthDay}`;
 }
 
 function formatTime(ms: number): string {
@@ -4147,7 +4179,6 @@ onBeforeUnmount(() => {
 
       <SelectionBar
         v-if="selectMode"
-        class="contact-selection"
         :count="selectedContactIds.length"
         :count-text="`已选 ${selectedContactIds.length}/${BATCH_LIMIT} 位`"
         :show-select-all="false"
@@ -4210,6 +4241,7 @@ onBeforeUnmount(() => {
                   active: peer?.id === contact.id,
                   selected: checkedContacts.has(contact.id),
                 }"
+                v-long-press="() => onContactLongPress(contact)"
                 @click="onContactClick(contact, $event)"
               >
                 <SelectionCheck
@@ -4437,6 +4469,7 @@ onBeforeUnmount(() => {
                 picked: selectedSet.has(item.msg.id),
               }"
               :data-msg-id="item.msg.id"
+              v-long-press="() => onMessageLongPress(item.msg)"
               @click="onMessageClick(item.msg, $event)"
             >
               <SelectionCheck
@@ -4528,8 +4561,8 @@ onBeforeUnmount(() => {
                         :text="segment.text"
                         :query="searchQuery"
                       />
-                      <template v-else>{{ segment.text }}</template>
-                    </template><span class="msg-time">{{ formatClock(item.msg.createdAt) }}</span>
+                      <template v-else>{{ segment.text }}</template> </template
+                    ><span class="msg-time">{{ formatClock(item.msg.createdAt) }}</span>
                   </p>
 
                   <div v-else-if="item.msg.type === 'image'" class="image-wrap">
@@ -4586,7 +4619,9 @@ onBeforeUnmount(() => {
                       <span class="file-card-size">{{
                         item.msg.size ? formatSize(item.msg.size) : '未知大小'
                       }}</span>
-                      <span class="msg-time file-card-time">{{ formatClock(item.msg.createdAt) }}</span>
+                      <span class="msg-time file-card-time">{{
+                        formatClock(item.msg.createdAt)
+                      }}</span>
                       <span class="file-card-download"><IconDownload /> 下载</span>
                     </span>
                   </a>
@@ -4675,7 +4710,6 @@ onBeforeUnmount(() => {
 
         <SelectionBar
           v-if="selectionMode"
-          class="message-selection"
           :count="selectedIds.length"
           :count-text="`已选 ${selectedIds.length} / ${SELECT_LIMIT} 条`"
           :all-selected="allVisibleMessagesSelected"
@@ -5626,11 +5660,6 @@ onBeforeUnmount(() => {
   margin: 0 0.625rem 0.375rem;
 }
 
-.contact-selection {
-  flex-shrink: 0;
-  margin: 0 0.625rem 0.5rem;
-}
-
 .contacts {
   display: flex;
   flex: 1;
@@ -6094,11 +6123,6 @@ onBeforeUnmount(() => {
   color: var(--h-text);
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.message-selection {
-  flex-shrink: 0;
-  margin: 0 0.75rem 0.5rem;
 }
 
 .forward-tip {

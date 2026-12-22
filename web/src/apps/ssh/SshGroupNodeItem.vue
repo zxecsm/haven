@@ -37,6 +37,7 @@ const emit = defineEmits<{
   'edit-host': [host: SshHost];
   'delete-host': [host: SshHost];
   select: [kind: 'group' | 'host', id: string, event: MouseEvent];
+  'long-press': [kind: 'group' | 'host', id: string];
 }>();
 
 const isOpen = computed(() => props.expanded[props.node.id] ?? true);
@@ -110,6 +111,16 @@ function onHostCheck(event: MouseEvent, host: SshHost): void {
   emit('select', 'host', host.id, event);
 }
 
+/** 触摸端长按分组行：交给父级进入多选或扩展区间选择 */
+function onGroupLongPress(): void {
+  emit('long-press', 'group', props.node.id);
+}
+
+/** 触摸端长按主机行：交给父级进入多选或扩展区间选择 */
+function onHostLongPress(host: SshHost): void {
+  emit('long-press', 'host', host.id);
+}
+
 function handleHostMenu(key: string, host: SshHost): void {
   if (key === 'edit') emit('edit-host', host);
   else if (key === 'delete') emit('delete-host', host);
@@ -144,6 +155,7 @@ function commitRename(): void {
       :data-ssh-id="node.id"
       :data-ssh-parent-id="node.parentId ?? ''"
       draggable="true"
+      v-long-press="onGroupLongPress"
       @click="onGroupClick"
       @dblclick="startRename"
     >
@@ -204,6 +216,7 @@ function commitRename(): void {
         :data-ssh-id="host.id"
         :data-ssh-group-id="host.groupId ?? ''"
         draggable="true"
+        v-long-press="() => onHostLongPress(host)"
         @click="onHostClick($event, host)"
       >
         <SelectionCheck
@@ -254,6 +267,7 @@ function commitRename(): void {
         @edit-host="emit('edit-host', $event)"
         @delete-host="emit('delete-host', $event)"
         @select="(kind, id, event) => emit('select', kind, id, event)"
+        @long-press="(kind, id) => emit('long-press', kind, id)"
       />
     </div>
   </div>

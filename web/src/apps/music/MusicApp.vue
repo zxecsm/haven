@@ -217,8 +217,7 @@ const filterLoading = ref(false);
 /** 音乐上传任务未结束时暂停实时刷新，避免整表重拉覆盖本地插入的歌曲 */
 const uploadBusy = computed(() =>
   uploads.tasks.some(
-    (task) =>
-      task.target === 'music' && (task.status === 'queued' || task.status === 'uploading'),
+    (task) => task.target === 'music' && (task.status === 'queued' || task.status === 'uploading'),
   ),
 );
 const uploadDialog = ref(false);
@@ -876,6 +875,22 @@ function onTrackRowClick(track: MusicTrack, event: MouseEvent): void {
   toggleTrackSelect(track.id);
 }
 
+/** 触摸端长按歌曲：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onTrackLongPress(track: MusicTrack): void {
+  if (!trackSelecting.value || selectedTrackIds.value.size === 0 || !selectionAnchor.value) {
+    if (playlistSelecting.value) exitPlaylistSelectMode();
+    trackSelecting.value = true;
+    selectedTrackIds.value = new Set([track.id]);
+    selectionAnchor.value = track.id;
+    return;
+  }
+  if (selectedTrackIds.value.has(track.id)) {
+    selectionAnchor.value = track.id;
+    return;
+  }
+  selectTrackRange(track.id);
+}
+
 function toggleSelectAllTracks(): void {
   if (
     visibleTracks.value.length > 0 &&
@@ -1405,13 +1420,9 @@ async function purgeMusicTrash(ids: string[]): Promise<void> {
   const isTracks = trashTab.value === 'tracks';
   markSelfWrite();
   try {
-    const result = isTracks
-      ? await musicApi.purgeTracks(ids)
-      : await musicApi.purgePlaylists(ids);
+    const result = isTracks ? await musicApi.purgeTracks(ids) : await musicApi.purgePlaylists(ids);
     message.success(
-      isTracks
-        ? `已彻底删除 ${result.purged} 首歌曲`
-        : `已彻底删除 ${result.purged} 个歌单`,
+      isTracks ? `已彻底删除 ${result.purged} 首歌曲` : `已彻底删除 ${result.purged} 个歌单`,
     );
     if (isTracks) {
       for (const id of ids) trashTrackCache.delete(id);
@@ -2803,9 +2814,7 @@ function closePlayerPanel(): void {
   panelOpen.value = false;
 }
 
-const playMode = computed<'all' | 'one' | 'shuffle'>(() =>
-  toPlayMode(repeat.value, shuffle.value),
-);
+const playMode = computed<'all' | 'one' | 'shuffle'>(() => toPlayMode(repeat.value, shuffle.value));
 
 function cyclePlayMode(): void {
   const next = playMode.value === 'all' ? 'one' : playMode.value === 'one' ? 'shuffle' : 'all';
@@ -3452,6 +3461,26 @@ function onPlaylistPick(playlist: MusicPlaylist, event: MouseEvent): void {
   event.preventDefault();
   if (event.shiftKey) selectPlaylistRange(playlist.id);
   else togglePlaylistSelection(playlist.id);
+}
+
+/** 触摸端长按歌单：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onPlaylistLongPress(playlist: MusicPlaylist): void {
+  if (
+    !playlistSelecting.value ||
+    selectedPlaylistIds.value.size === 0 ||
+    !playlistSelectionAnchor.value
+  ) {
+    if (trackSelecting.value) exitTrackSelectMode();
+    playlistSelecting.value = true;
+    selectedPlaylistIds.value = new Set([playlist.id]);
+    playlistSelectionAnchor.value = playlist.id;
+    return;
+  }
+  if (selectedPlaylistIds.value.has(playlist.id)) {
+    playlistSelectionAnchor.value = playlist.id;
+    return;
+  }
+  selectPlaylistRange(playlist.id);
 }
 
 async function batchPlaylistVisibility(value: string | number): Promise<void> {
@@ -4202,7 +4231,6 @@ function onFileChange(event: Event): void {
         v-if="selectedPlaylistCount > 0"
         :count="selectedPlaylistCount"
         :all-selected="allPlaylistsSelected"
-        class="playlist-selection"
         @toggle-all="togglePlaylistSelectAll"
         @clear="exitPlaylistSelectMode"
       >
@@ -4242,6 +4270,7 @@ function onFileChange(event: Event): void {
                 'drop-after': dropPlaylistId === playlist.id && dropPlaylistPosition === 'after',
               }"
               draggable="true"
+              v-long-press="() => onPlaylistLongPress(playlist)"
               @click="onPlaylistRowClick(playlist, $event)"
               @dragstart="onPlaylistDragStart(playlist, $event)"
               @dragend="resetDragState"
@@ -4616,7 +4645,6 @@ function onFileChange(event: Event): void {
             :count="selectedCount"
             unit="首"
             :all-selected="allSelectedTracks"
-            class="batch-host"
             @toggle-all="toggleSelectAllTracks"
             @clear="exitTrackSelectMode"
           >
@@ -4778,6 +4806,7 @@ function onFileChange(event: Event): void {
                     'drop-after': dropTrackId === track.id && dropTrackPosition === 'after',
                   }"
                   :draggable="!currentPublicPlaylistId"
+                  v-long-press="() => onTrackLongPress(track)"
                   @click="onTrackRowClick(track, $event)"
                   @dragstart="onTrackDragStart(track, $event)"
                   @dragend="resetDragState"
@@ -5460,11 +5489,6 @@ function onFileChange(event: Event): void {
 .playlist-more:hover {
   color: var(--h-text-strong);
   background: var(--h-hover);
-}
-
-.playlist-selection {
-  flex-shrink: 0;
-  margin: 0 0.5rem 0.375rem;
 }
 
 .playlist .count {
@@ -6479,10 +6503,6 @@ function onFileChange(event: Event): void {
 .sort-select {
   width: 7.5rem;
   margin-left: auto;
-}
-
-.batch-host {
-  margin-bottom: 0.5rem;
 }
 
 .playlist {

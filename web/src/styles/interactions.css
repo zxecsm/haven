@@ -1,0 +1,33 @@
+/*
+ * 批量操作栏统一底部栏：SelectionBar 会 Teleport 到所属 .frame-body 末尾的
+ * .selection-bar-layer，作为正常文档流中的底部栏占位，内容区自动让出高度，
+ * 因此滚动到底部时最后一项也不会被操作栏遮住；无操作栏时收起不占空间。
+ */
+.selection-bar-layer {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  pointer-events: none;
+}
+
+.selection-bar-layer:empty {
+  display: none;
+}
+
+.selection-bar-layer > .selection-bar {
+  pointer-events: auto;
+}
+
+/*
+ * 触摸端长按列表项：禁用系统长按菜单与文字选择，
+ * 避免长按选中时弹出浏览器菜单或拖出选区。
+ */
+@media (pointer: coarse) {
+  [data-haven-long-press] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

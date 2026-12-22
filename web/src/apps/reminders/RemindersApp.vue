@@ -683,6 +683,23 @@ function onSelect(item: Reminder, event: MouseEvent): void {
   state.anchorId = item.id;
 }
 
+/** 触摸端长按待办：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onLongPress(item: Reminder): void {
+  const state = activeList.value;
+  const anchor = state.anchorId;
+  if (state.selected.length === 0 || !anchor) {
+    state.selected = [item.id];
+    state.anchorId = item.id;
+    return;
+  }
+  if (state.selected.includes(item.id)) {
+    state.anchorId = item.id;
+    return;
+  }
+  selectRange(anchor, item.id);
+  state.anchorId = item.id;
+}
+
 function clearSelection(): void {
   const state = activeList.value;
   state.selected = [];
@@ -994,10 +1011,7 @@ async function scrollToLocated(key: ListKey, index: number, id: string): Promise
   const container = listRef.value?.getScrollContainer();
   if (container) {
     const top = index * reminderRowSize.value;
-    container.scrollTop = Math.max(
-      0,
-      top - (container.clientHeight - reminderRowSize.value) / 2,
-    );
+    container.scrollTop = Math.max(0, top - (container.clientHeight - reminderRowSize.value) / 2);
   }
 }
 
@@ -1154,7 +1168,6 @@ onBeforeUnmount(() => {
       v-if="activeList.selected.length"
       :count="activeList.selected.length"
       :show-select-all="false"
-      class="batch-host"
       @clear="clearSelection"
     >
       <NButton
@@ -1206,11 +1219,15 @@ onBeforeUnmount(() => {
             @pin="togglePin"
             @select="onSelect"
             @menu="onMenu"
+            @long-press="onLongPress"
           />
         </template>
       </NVirtualList>
       <p v-if="activeList.loadingMore" class="load-more">加载中…</p>
-      <p v-else-if="activeList.error && activeList.items.length" class="load-more load-error-inline">
+      <p
+        v-else-if="activeList.error && activeList.items.length"
+        class="load-more load-error-inline"
+      >
         <span>加载失败：{{ activeList.error }}</span>
         <button type="button" @click="retryLoad">重试</button>
       </p>
@@ -1236,10 +1253,7 @@ onBeforeUnmount(() => {
             :autosize="{ minRows: 3, maxRows: 6 }"
           />
         </FormField>
-        <FormField
-          label="时间（可选）"
-          hint="待办会按这个时间排序，到点后通知；清除后归入无期限。"
-        >
+        <FormField label="时间（可选）" hint="待办会按这个时间排序，到点后通知；清除后归入无期限。">
           <NDatePicker
             v-model:value="editDue"
             type="datetime"
@@ -1699,10 +1713,6 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 2rem;
   padding: 0;
-}
-
-.batch-host {
-  margin: 0 0.75rem 0.5rem;
 }
 
 .load-error {

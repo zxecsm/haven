@@ -619,6 +619,21 @@ function onCardClick(item: Wallpaper, event: MouseEvent): void {
   toggleSelected(item.id);
 }
 
+/** 触摸端长按壁纸卡片：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onCardLongPress(item: Wallpaper): void {
+  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) {
+    selecting.value = true;
+    selectedIds.value = new Set([item.id]);
+    selectionAnchor.value = item.id;
+    return;
+  }
+  if (selectedIds.value.has(item.id)) {
+    selectionAnchor.value = item.id;
+    return;
+  }
+  selectRange(item.id);
+}
+
 function toggleSelectAll(): void {
   if (allSelected.value) {
     clearSelection();
@@ -698,6 +713,22 @@ function onHistoryEntryClick(entry: WallpaperHistoryEntry, event: MouseEvent): v
     return;
   }
   onHistoryPick(entry, event);
+}
+
+/** 触摸端长按历史记录：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onHistoryLongPress(entry: WallpaperHistoryEntry): void {
+  const key = historyKey(entry);
+  if (!historySelecting.value || historySelected.value.size === 0 || !historyAnchor.value) {
+    historySelecting.value = true;
+    historySelected.value = new Set([key]);
+    historyAnchor.value = key;
+    return;
+  }
+  if (historySelected.value.has(key)) {
+    historyAnchor.value = key;
+    return;
+  }
+  selectHistoryRange(entry);
 }
 
 function openPreview(item: Wallpaper): void {
@@ -1408,7 +1439,6 @@ function onCoverLoad(id: string): void {
       :count="historySelectedCount"
       unit="条"
       :all-selected="historyAllSelected"
-      class="batch-host"
       @toggle-all="toggleHistorySelectAll"
       @clear="exitSelectMode"
     >
@@ -1450,6 +1480,7 @@ function onCoverLoad(id: string): void {
             selected: historySelected.has(historyKey(entry)),
             selecting: historySelecting,
           }"
+          v-long-press="() => onHistoryLongPress(entry)"
           @click="onHistoryEntryClick(entry, $event)"
         >
           <SelectionCheck
@@ -1515,7 +1546,6 @@ function onCoverLoad(id: string): void {
       :count="selectedCount"
       unit="张"
       :all-selected="allSelected"
-      class="batch-host"
       @toggle-all="toggleSelectAll"
       @clear="exitSelectMode"
     >
@@ -1580,6 +1610,7 @@ function onCoverLoad(id: string): void {
                 mobile: item.type === 'mobile',
                 selected: selectedIds.has(item.id),
               }"
+              v-long-press="() => onCardLongPress(item)"
               @click="onCardClick(item, $event)"
             >
               <SelectionCheck
@@ -1905,10 +1936,6 @@ function onCoverLoad(id: string): void {
 
 .scope-bar {
   flex-shrink: 0;
-  margin: 0.5rem 0.75rem 0;
-}
-
-.batch-host {
   margin: 0.5rem 0.75rem 0;
 }
 

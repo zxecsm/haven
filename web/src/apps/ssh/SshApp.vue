@@ -269,6 +269,29 @@ function onTreeSelect(kind: TreeItemKind, id: string, event: MouseEvent): void {
   toggleTreeSelection(kind, id);
 }
 
+/** 触摸端长按主机树节点：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onTreeLongPress(kind: TreeItemKind, id: string): void {
+  const target = kind === 'host' ? selectedHostIds.value : selectedGroupIds.value;
+  if (!selecting.value || selectedTreeCount.value === 0 || !treeAnchor.value) {
+    selecting.value = true;
+    replaceTreeSelection([{ kind, id }]);
+    treeAnchor.value = { kind, id };
+    return;
+  }
+  if (target.has(id)) {
+    treeAnchor.value = { kind, id };
+    return;
+  }
+  const items = visibleTreeItems.value;
+  const to = items.findIndex((item) => item.kind === kind && item.id === id);
+  if (to < 0) return;
+  const anchor = treeAnchor.value;
+  const from = items.findIndex((item) => item.kind === anchor.kind && item.id === anchor.id);
+  if (from < 0) replaceTreeSelection([{ kind, id }]);
+  else replaceTreeSelection(items.slice(Math.min(from, to), Math.max(from, to) + 1));
+  treeAnchor.value = { kind, id };
+}
+
 async function moveSelectedTree(): Promise<void> {
   const hostIds = [...selectedHostIds.value];
   const groupIds = [...selectedGroupIds.value];
@@ -2228,7 +2251,6 @@ watch(
 
       <SelectionBar
         v-if="selectedTreeCount > 0"
-        class="tree-selection"
         :count="selectedTreeCount"
         @toggle-all="selectAllTree"
         @clear="exitSelectMode"
@@ -2284,6 +2306,7 @@ watch(
           @delete-group="removeGroup"
           @edit-host="startEditHost"
           @delete-host="removeHost"
+          @long-press="onTreeLongPress"
         />
 
         <div
@@ -2300,6 +2323,7 @@ watch(
           :data-ssh-id="host.id"
           :data-ssh-group-id="''"
           draggable="true"
+          v-long-press="() => onTreeLongPress('host', host.id)"
           @click="onLooseHostClick($event, host)"
         >
           <SelectionCheck
@@ -2918,11 +2942,6 @@ watch(
 .tree.root-drop {
   background: color-mix(in oklab, var(--h-primary) 8%, transparent);
   box-shadow: inset 0 0 0 1px var(--h-primary-border);
-}
-
-.tree-selection {
-  flex-shrink: 0;
-  margin: 0.25rem 0.5rem 0.5rem;
 }
 
 .tree-move-select {

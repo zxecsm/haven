@@ -237,6 +237,21 @@ function onCardClick(item: HostedImage, event: MouseEvent): void {
   toggleSelected(item.id);
 }
 
+/** 触摸端长按图片卡片：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onCardLongPress(item: HostedImage): void {
+  if (!selecting.value || selectedIds.value.size === 0 || !selectionAnchor.value) {
+    selecting.value = true;
+    selectedIds.value = new Set([item.id]);
+    selectionAnchor.value = item.id;
+    return;
+  }
+  if (selectedIds.value.has(item.id)) {
+    selectionAnchor.value = item.id;
+    return;
+  }
+  selectRange(item.id);
+}
+
 function toggleSelectAll(): void {
   if (allSelected.value) {
     clearSelection();
@@ -707,7 +722,6 @@ function sizeText(item: HostedImage): string {
       :count="selectedCount"
       unit="张"
       :all-selected="allSelected"
-      class="batch-host"
       @toggle-all="toggleSelectAll"
       @clear="exitSelectMode"
     >
@@ -752,6 +766,7 @@ function sizeText(item: HostedImage): string {
               :key="item.id"
               class="card"
               :class="{ selected: selectedIds.has(item.id) }"
+              v-long-press="() => onCardLongPress(item)"
               @click="onCardClick(item, $event)"
             >
               <SelectionCheck
@@ -945,10 +960,6 @@ function sizeText(item: HostedImage): string {
   height: 3rem;
   padding: 0 0.75rem;
   border-bottom: 1px solid var(--h-border);
-}
-
-.batch-host {
-  margin: 0.5rem 0.75rem 0;
 }
 
 .upload-btn {

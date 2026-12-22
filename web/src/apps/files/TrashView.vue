@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { NButton, NVirtualList, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
+import { isTouchPointer } from '@/composables/useTouchDrag';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
 import { filesApi } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -154,6 +156,24 @@ function onCheckboxClick(id: string, event: MouseEvent): void {
     return;
   }
   toggleSelect(id);
+}
+
+/** 触摸端长按：未进入多选时选中当前项，已进入多选时从锚点做区间选择 */
+function onRowLongPress(id: string): void {
+  if (selected.value.length === 0 || !selectionAnchor.value) {
+    selected.value = [id];
+    selectionAnchor.value = id;
+    return;
+  }
+  if (selectedSet.value.has(id)) {
+    selectionAnchor.value = id;
+    return;
+  }
+  selectRange(id);
+}
+
+function onRowClick(id: string): void {
+  if (selected.value.length > 0 && isTouchPointer()) toggleSelect(id);
 }
 
 function toggleSelectAll(): void {
@@ -371,15 +391,17 @@ onMounted(load);
       </button>
     </header>
 
-    <div class="selectbar">
-      <span class="select-hint">选中后操作</span>
-      <template v-if="selected.length > 0">
-        <span class="count">已选 {{ selected.length }} / {{ SELECT_LIMIT }} 项</span>
-        <button class="text-btn" @click="restoreSelected">恢复</button>
-        <button class="text-btn danger" @click="purgeSelected">彻底删除</button>
-        <button class="text-btn" @click="selected = []">取消</button>
-      </template>
-    </div>
+    <SelectionBar
+      v-if="selected.length > 0"
+      :count="selected.length"
+      :count-text="`已选 ${selected.length} / ${SELECT_LIMIT} 项`"
+      :all-selected="allSelected"
+      @toggle-all="toggleSelectAll"
+      @clear="selected = []"
+    >
+      <NButton size="tiny" @click="restoreSelected">恢复</NButton>
+      <NButton size="tiny" type="error" ghost @click="purgeSelected">彻底删除</NButton>
+    </SelectionBar>
 
     <div ref="bodyRef" class="body">
       <ListSkeleton v-if="initialLoading" variant="list" :count="8" />
@@ -418,7 +440,11 @@ onMounted(load);
           @scroll="onListScroll"
         >
           <template #default="{ item }">
-            <div class="list-row">
+            <div
+              class="list-row"
+              v-long-press="() => onRowLongPress(item.id)"
+              @click="onRowClick(item.id)"
+            >
               <div class="check-col">
                 <SelectionCheck
                   :checked="selectedSet.has(item.id)"
@@ -520,52 +546,6 @@ onMounted(load);
   display: flex;
   gap: 0.375rem;
   align-items: center;
-}
-
-.selectbar {
-  display: flex;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-  min-height: 2.25rem;
-  padding: 0.25rem 0.75rem;
-  border-bottom: 1px solid var(--h-border);
-}
-
-.select-hint {
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-}
-
-.count {
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-}
-
-.text-btn {
-  padding: 0.1875rem 0.4375rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  white-space: nowrap;
-  cursor: pointer;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 0.3125rem;
-}
-
-.text-btn:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-}
-
-.text-btn.danger {
-  color: var(--h-danger);
-}
-
-.text-btn.danger:hover {
-  color: var(--h-danger);
-  background: color-mix(in oklab, var(--h-danger) 12%, transparent);
 }
 
 .check-col {

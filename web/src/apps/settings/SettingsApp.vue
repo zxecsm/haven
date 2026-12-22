@@ -12,6 +12,7 @@ import {
 } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { isTouchPointer } from '@/composables/useTouchDrag';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
@@ -622,10 +623,32 @@ function onSessionCheckClick(id: string, event: MouseEvent): void {
 }
 
 function onSessionRowClick(item: UserSession, event: MouseEvent): void {
-  if (!event.shiftKey || item.current) return;
+  if (item.current) return;
   const target = event.target as HTMLElement | null;
   if (target?.closest('button, a, input, .session-check-wrap')) return;
-  event.preventDefault();
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectSessionRange(item.id);
+    return;
+  }
+  if (selectedSessionIds.value.size > 0 && isTouchPointer()) {
+    event.preventDefault();
+    toggleSession(item.id);
+  }
+}
+
+/** 触摸端长按登录设备：未进入多选时进入并选中当前项，已进入时从锚点做区间选择 */
+function onSessionLongPress(item: UserSession): void {
+  if (item.current) return;
+  if (selectedSessionIds.value.size === 0 || !sessionSelectionAnchor.value) {
+    selectedSessionIds.value = new Set([item.id]);
+    sessionSelectionAnchor.value = item.id;
+    return;
+  }
+  if (selectedSessionIds.value.has(item.id)) {
+    sessionSelectionAnchor.value = item.id;
+    return;
+  }
   selectSessionRange(item.id);
 }
 
@@ -1707,7 +1730,6 @@ function showAvatar(url: string | null | undefined): boolean {
               :count="selectedSessionIds.size"
               unit="台"
               :all-selected="allSessionsSelected"
-              class="session-selection"
               @toggle-all="toggleAllSessions"
               @clear="clearSessionSelection"
             >
@@ -1732,6 +1754,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 <div
                   class="session-row"
                   :class="{ current: item.current, selected: selectedSessionIds.has(item.id) }"
+                  v-long-press="() => onSessionLongPress(item)"
                   @click="onSessionRowClick(item, $event)"
                 >
                   <span
@@ -3145,10 +3168,6 @@ function showAvatar(url: string | null | undefined): boolean {
   /* 抵消 .block 右内边距，让虚拟列表滚动条贴到卡片最右侧 */
   flex: none;
   margin-right: -0.75rem;
-}
-
-.session-selection {
-  margin-bottom: 0.375rem;
 }
 
 .session-check-placeholder {
