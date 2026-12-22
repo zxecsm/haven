@@ -136,11 +136,16 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.selection-all {
+.selection-all,
+.selection-actions :deep(.n-button) {
   flex: 0 0 auto;
+  box-sizing: border-box;
   height: 1.625rem;
-  padding: 0 0.4375rem;
   font-size: 0.6875rem;
+}
+
+.selection-all {
+  padding: 0 0.4375rem;
   border-radius: 0.375rem;
 }
 
@@ -160,18 +165,16 @@ onMounted(() => {
 }
 
 .selection-actions :deep(.n-button) {
-  height: 1.75rem;
   padding: 0 0.625rem;
-  font-size: 0.6875rem;
   border-radius: 0.5rem;
 }
 
 .selection-clear {
   flex: 0 0 auto;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 1.625rem !important;
+  height: 1.625rem !important;
   color: var(--h-text-dim);
-  border-radius: 0.5rem;
+  border-radius: 0.375rem !important;
 }
 
 .selection-clear:hover {
@@ -186,21 +189,23 @@ onMounted(() => {
 }
 
 @media (pointer: coarse) {
-  .selection-all {
+  .selection-all,
+  .selection-actions :deep(.n-button) {
     height: 2rem;
-    padding: 0 0.5rem;
     font-size: 0.75rem;
+  }
+
+  .selection-all {
+    padding: 0 0.5rem;
   }
 
   .selection-actions :deep(.n-button) {
-    height: 2.125rem;
     padding: 0 0.75rem;
-    font-size: 0.75rem;
   }
 
   .selection-clear {
-    width: 2rem;
-    height: 2rem;
+    width: 2rem !important;
+    height: 2rem !important;
   }
 }
 </style>
