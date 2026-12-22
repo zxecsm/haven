@@ -23,6 +23,7 @@ import { useSettingsStore } from '@/stores/settings';
 import type { PublicPlaylistShare } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { usePlayModePref, useVolumePref } from '@/utils/musicPrefs';
+import { createShuffleOrder, stepShuffleOrder, syncShuffleOrder } from '@/utils/musicShuffle';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 
 type ShareTrack = PublicPlaylistShare['tracks'][number];
@@ -47,6 +48,8 @@ const emit = defineEmits<{
 
 const audio = ref<HTMLAudioElement | null>(null);
 const currentIndex = ref(0);
+/** 本次随机会话的播放顺序；离开随机模式即丢弃，再次进入重新生成 */
+const shuffleOrder = ref<string[]>([]);
 const playing = ref(false);
 /** 缓冲中：已经发出播放指令，浏览器还没攒够可播放的数据 */
 const buffering = ref(false);
@@ -89,6 +92,43 @@ const currentSubtitle = computed(() => {
   if (!track) return '';
   return [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手';
 });
+
+function resetShuffleOrder(): void {
+  if (mode.value !== 'shuffle') {
+    shuffleOrder.value = [];
+    return;
+  }
+  shuffleOrder.value = createShuffleOrder(
+    props.tracks.map((track) => track.id),
+    currentTrack.value?.id ?? null,
+  );
+}
+
+function reconcileShuffleOrder(): void {
+  if (mode.value !== 'shuffle') {
+    shuffleOrder.value = [];
+    return;
+  }
+  const ids = props.tracks.map((track) => track.id);
+  shuffleOrder.value =
+    shuffleOrder.value.length > 0
+      ? syncShuffleOrder(shuffleOrder.value, ids, currentTrack.value?.id ?? null)
+      : createShuffleOrder(ids, currentTrack.value?.id ?? null);
+}
+
+watch(
+  mode,
+  (value) => {
+    if (value === 'shuffle') resetShuffleOrder();
+    else shuffleOrder.value = [];
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.tracks.map((track) => track.id),
+  () => reconcileShuffleOrder(),
+);
 
 watch(volume, (value) => {
   if (audio.value) audio.value.volume = value;
@@ -193,19 +233,18 @@ async function selectTrack(index: number): Promise<void> {
 
 async function next(auto = false): Promise<void> {
   if (props.tracks.length === 0) return;
-  if (mode.value === 'shuffle' && props.tracks.length > 1) {
-    let index = currentIndex.value;
-    while (index === currentIndex.value) {
-      index = Math.floor(Math.random() * props.tracks.length);
-    }
-    await selectTrack(index);
-    return;
-  }
-
   if (auto && mode.value === 'one') {
     currentTime.value = 0;
     if (audio.value) audio.value.currentTime = 0;
     await playAudio();
+    return;
+  }
+
+  if (mode.value === 'shuffle') {
+    if (shuffleOrder.value.length === 0) resetShuffleOrder();
+    const nextId = stepShuffleOrder(shuffleOrder.value, currentTrack.value?.id ?? null, 1);
+    const index = nextId ? props.tracks.findIndex((track) => track.id === nextId) : -1;
+    if (index >= 0) await selectTrack(index);
     return;
   }
 
@@ -219,6 +258,13 @@ function previous(): void {
   if (element.currentTime > 3) {
     element.currentTime = 0;
     currentTime.value = 0;
+    return;
+  }
+  if (mode.value === 'shuffle') {
+    if (shuffleOrder.value.length === 0) resetShuffleOrder();
+    const prevId = stepShuffleOrder(shuffleOrder.value, currentTrack.value?.id ?? null, -1);
+    const index = prevId ? props.tracks.findIndex((track) => track.id === prevId) : -1;
+    if (index >= 0) void selectTrack(index);
     return;
   }
   const index = currentIndex.value - 1;

@@ -67,6 +67,7 @@ import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { onMusicCommand, type MusicCommand } from '@/utils/musicCommands';
 import { musicCoverThumb } from '@/utils/musicCover';
 import { toPlayMode, usePlayModePref, useVolumePref } from '@/utils/musicPrefs';
+import { createShuffleOrder, stepShuffleOrder, syncShuffleOrder } from '@/utils/musicShuffle';
 import { useUploadStore } from '@/uploads/queue';
 import PlayerBar from './components/PlayerBar.vue';
 import PlayerPanel from './components/PlayerPanel.vue';
@@ -246,6 +247,8 @@ const playlistVisibilityBusy = ref(false);
 
 const current = ref<MusicTrack | null>(null);
 const queue = ref<MusicTrack[]>([]);
+/** 本次随机会话的播放顺序，只在当前播放端内存中维护，不对应服务端队列顺序 */
+const shuffleOrder = ref<string[]>([]);
 const audio = ref<HTMLAudioElement>();
 const playing = ref(false);
 /** 正在缓冲：已经发出播放指令，但浏览器还没攒够可以出声的数据 */
@@ -367,6 +370,49 @@ const remoteRate = computed(() =>
 const displayPlaying = computed(() =>
   isRemoteControlling.value ? remotePlaying.value : playing.value,
 );
+
+/** 进入随机模式时重新生成随机顺序；退出时直接丢弃，下次进入再生成新的 */
+function resetShuffleOrder(): void {
+  if (!shuffle.value) {
+    shuffleOrder.value = [];
+    return;
+  }
+  shuffleOrder.value = createShuffleOrder(
+    queue.value.map((track) => track.id),
+    current.value?.id ?? null,
+  );
+}
+
+/** 队列运行时增删歌曲后同步随机顺序：移除失效项，新增项随机插入 */
+function reconcileShuffleOrder(): void {
+  if (!shuffle.value) {
+    shuffleOrder.value = [];
+    return;
+  }
+  const ids = queue.value.map((track) => track.id);
+  shuffleOrder.value =
+    shuffleOrder.value.length > 0
+      ? syncShuffleOrder(shuffleOrder.value, ids, current.value?.id ?? null)
+      : createShuffleOrder(ids, current.value?.id ?? null);
+}
+
+watch(shuffle, (enabled) => {
+  if (enabled) resetShuffleOrder();
+  else shuffleOrder.value = [];
+});
+
+/** 本机作为播放端时，随机模式下队列面板按实际随机顺序展示 */
+const displayQueue = computed(() => {
+  if (!shuffle.value || !isActiveDevice.value || shuffleOrder.value.length === 0) {
+    return queue.value;
+  }
+  const byId = new Map(queue.value.map((track) => [track.id, track]));
+  const ordered = shuffleOrder.value
+    .map((id) => byId.get(id))
+    .filter((track): track is MusicTrack => Boolean(track));
+  const seen = new Set(ordered.map((track) => track.id));
+  return [...ordered, ...queue.value.filter((track) => !seen.has(track.id))];
+});
 
 const panelOpen = ref(false);
 const editOpen = ref(false);
@@ -1488,6 +1534,7 @@ async function load(): Promise<void> {
         await setCurrent(last, false, false);
         if (seq !== fullLoadSeq) return;
         queue.value = [...visibleTracks.value];
+        resetShuffleOrder();
       }
     }
   } catch (error) {
@@ -1819,6 +1866,14 @@ async function remotePlayTrack(
   if (!nextQueue.some((item) => item.id === track.id)) nextQueue = [track, ...nextQueue];
 
   queue.value = nextQueue;
+  if (shuffle.value) {
+    shuffleOrder.value = createShuffleOrder(
+      queue.value.map((item) => item.id),
+      track.id,
+    );
+  } else {
+    shuffleOrder.value = [];
+  }
   await setCurrent(track, true);
 }
 
@@ -1923,6 +1978,7 @@ async function applyRemoteCommand(command: MusicRemoteCommand, fromName: string)
 onMounted(async () => {
   await load();
   await loadPlayback();
+  if (shuffle.value) resetShuffleOrder();
   musicCommandOff = onMusicCommand(handleMusicCommand);
   if (realtime.status === 'open') hasOpenedRealtime = true;
   registerOwnDevice();
@@ -2141,6 +2197,7 @@ function syncQueue(next: MusicTrack[]): void {
     return;
   }
   queue.value = next;
+  reconcileShuffleOrder();
 }
 
 async function loadPlayback(): Promise<void> {
@@ -2488,6 +2545,14 @@ async function playTrack(track: MusicTrack): Promise<void> {
   }
 
   queue.value = [...visibleTracks.value];
+  if (shuffle.value) {
+    shuffleOrder.value = createShuffleOrder(
+      queue.value.map((item) => item.id),
+      track.id,
+    );
+  } else {
+    shuffleOrder.value = [];
+  }
   await setCurrent(track, true);
 }
 
@@ -2522,8 +2587,16 @@ function step(offset: number): void {
   if (!current.value || queue.value.length === 0) return;
 
   if (shuffle.value) {
-    const index = Math.floor(Math.random() * queue.value.length);
-    void setCurrent(queue.value[index] as MusicTrack, true);
+    if (shuffleOrder.value.length === 0) resetShuffleOrder();
+    const nextId = stepShuffleOrder(
+      shuffleOrder.value,
+      current.value.id,
+      offset,
+      repeat.value === 'all',
+    );
+    if (!nextId) return;
+    const next = queue.value.find((track) => track.id === nextId);
+    if (next) void setCurrent(next, true);
     return;
   }
 
@@ -2779,10 +2852,15 @@ function removeQueueTrack(trackId: string): void {
 
   const index = queue.value.findIndex((track) => track.id === trackId);
   const wasCurrent = current.value?.id === trackId;
+  const shuffleNextId =
+    wasCurrent && shuffle.value ? stepShuffleOrder(shuffleOrder.value, trackId, 1) : null;
   queue.value = queue.value.filter((track) => track.id !== trackId);
+  reconcileShuffleOrder();
 
   if (wasCurrent) {
-    const next = queue.value[Math.min(Math.max(index, 0), queue.value.length - 1)];
+    const next =
+      (shuffleNextId ? queue.value.find((track) => track.id === shuffleNextId) : undefined) ??
+      queue.value[Math.min(Math.max(index, 0), queue.value.length - 1)];
     if (next) {
       void setCurrent(next, playing.value);
     } else {
@@ -2801,6 +2879,7 @@ function removeQueueTrack(trackId: string): void {
 function clearQueue(): void {
   if (!isActiveDevice.value) return;
   queue.value = current.value ? [current.value] : [];
+  reconcileShuffleOrder();
   schedulePushState(80);
 }
 
@@ -3017,8 +3096,11 @@ function removeTracksLocally(ids: string[]): void {
     audio.value?.pause();
     current.value = null;
     queue.value = [];
+    shuffleOrder.value = [];
     panelOpen.value = false;
     setLyrics(null);
+  } else {
+    reconcileShuffleOrder();
   }
 }
 
@@ -3532,8 +3614,15 @@ function addTracksToQueue(ids: string[]): void {
 
   queue.value = [...queue.value, ...fresh];
   if (!current.value) {
+    if (shuffle.value) {
+      shuffleOrder.value = createShuffleOrder(
+        queue.value.map((track) => track.id),
+        fresh[0]!.id,
+      );
+    }
     void setCurrent(fresh[0]!, false);
   } else {
+    reconcileShuffleOrder();
     schedulePushState(80);
   }
   message.success(`已添加 ${fresh.length} 首到播放列表`);
@@ -4825,7 +4914,7 @@ function onFileChange(event: Event): void {
         :rate="remoteRate"
         :mode="playMode"
         :lyrics="lyricsLines"
-        :queue="queue"
+        :queue="displayQueue"
         :can-edit="current ? canEditTrack(current) : false"
         :can-delete="current ? canDeleteTrack(current) : false"
         :favorite-busy="current ? trackPending.isPending(current.id) : false"
