@@ -19,6 +19,7 @@ const props = defineProps<{
   node: SshGroupNode;
   depth: number;
   selectedHostId: string | null;
+  selectedGroupId: string | null;
   expanded: Record<string, boolean>;
   selectedIds: Set<string>;
   selectMode?: boolean;
@@ -37,11 +38,14 @@ const emit = defineEmits<{
   'edit-host': [host: SshHost];
   'delete-host': [host: SshHost];
   select: [id: string, event: MouseEvent];
+  'select-group': [id: string];
   'long-press': [id: string];
 }>();
 
 const isOpen = computed(() => props.expanded[props.node.id] ?? true);
 const total = computed(() => props.node.hosts.length + props.node.children.length);
+/** 空分组保持闭合状态（箭头收起、图标闭合） */
+const showOpen = computed(() => isOpen.value && total.value > 0);
 
 const editing = ref(false);
 const draft = ref('');
@@ -62,6 +66,7 @@ const hostMenuOptions: DropdownOption[] = [
 ];
 
 const groupClasses = computed(() => ({
+  active: props.selectedGroupId === props.node.id,
   'drop-before': props.dropTargetId === props.node.id && props.dropPosition === 'before',
   'drop-after': props.dropTargetId === props.node.id && props.dropPosition === 'after',
   'drop-inside': props.dropTargetId === props.node.id && props.dropPosition === 'inside',
@@ -69,11 +74,11 @@ const groupClasses = computed(() => ({
 
 function toggle(event: MouseEvent): void {
   event.stopPropagation();
-  emit('toggle', props.node.id, !isOpen.value);
+  emit('toggle', props.node.id, !showOpen.value);
 }
 
-function onGroupClick(event: MouseEvent): void {
-  toggle(event);
+function onGroupClick(): void {
+  emit('select-group', props.node.id);
 }
 
 function handleGroupMenu(key: string): void {
@@ -107,8 +112,7 @@ function handleHostMenu(key: string, host: SshHost): void {
   else if (key === 'delete') emit('delete-host', host);
 }
 
-function startRename(event?: MouseEvent): void {
-  event?.stopPropagation();
+function startRename(): void {
   draft.value = props.node.name;
   editing.value = true;
   void nextTick(() => {
@@ -137,12 +141,17 @@ function commitRename(): void {
       :data-ssh-parent-id="node.parentId ?? ''"
       :draggable="!editing && !selectMode"
       @click="onGroupClick"
-      @dblclick="startRename"
     >
-      <button class="chevron" :class="{ open: isOpen }" @click="toggle">
+      <button
+        class="chevron"
+        :class="{ open: showOpen }"
+        :title="showOpen ? '收起' : '展开'"
+        :aria-expanded="showOpen"
+        @click="toggle"
+      >
         <IconChevronRight />
       </button>
-      <component :is="isOpen ? IconFolderOpen : IconFolder" class="icon" />
+      <component :is="showOpen ? IconFolderOpen : IconFolder" class="icon" />
 
       <input
         v-if="editing"
@@ -173,7 +182,7 @@ function commitRename(): void {
       </span>
     </div>
 
-    <div v-if="isOpen">
+    <div v-if="showOpen">
       <div
         v-for="host in node.hosts"
         :key="host.id"
@@ -225,6 +234,7 @@ function commitRename(): void {
         :node="child"
         :depth="depth + 1"
         :selected-host-id="selectedHostId"
+        :selected-group-id="selectedGroupId"
         :expanded="expanded"
         :selected-ids="selectedIds"
         :select-mode="selectMode"
@@ -240,6 +250,7 @@ function commitRename(): void {
         @edit-host="emit('edit-host', $event)"
         @delete-host="emit('delete-host', $event)"
         @select="(id, event) => emit('select', id, event)"
+        @select-group="(id) => emit('select-group', id)"
         @long-press="(id) => emit('long-press', id)"
       />
     </div>
@@ -269,6 +280,7 @@ function commitRename(): void {
   background: color-mix(in oklab, var(--h-primary) 12%, transparent);
 }
 
+.group-row.active,
 .host-row.active {
   color: var(--h-text-strong);
   background: var(--h-primary-soft);
@@ -295,14 +307,23 @@ function commitRename(): void {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 0.8125rem;
-  height: 0.8125rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0 -0.125rem;
   padding: 0;
+  font-size: 0.875rem;
   color: var(--h-text-dim);
   cursor: pointer;
   background: transparent;
   border: 0;
-  transition: transform 0.15s ease;
+  border-radius: 0.25rem;
+  transition:
+    transform 0.15s ease,
+    background 0.12s ease;
+}
+
+.chevron:hover {
+  background: var(--h-hover);
 }
 
 .chevron.open {

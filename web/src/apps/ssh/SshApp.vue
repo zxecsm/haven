@@ -153,6 +153,7 @@ interface TreeDropTarget {
 }
 
 const treeRef = ref<HTMLElement>();
+const selectedGroupId = ref<string | null>(null);
 const selectedHostIds = ref<Set<string>>(new Set());
 const treeAnchor = ref<string | null>(null);
 const treeSelecting = ref(false);
@@ -364,8 +365,7 @@ function onTreeDragStart(event: DragEvent): void {
   const id = row.dataset.sshId;
   if ((kind !== 'host' && kind !== 'group') || !id) return;
 
-  const ids =
-    kind === 'host' && selectedHostIds.value.has(id) ? selectedOrderedHostIds() : [id];
+  const ids = kind === 'host' && selectedHostIds.value.has(id) ? selectedOrderedHostIds() : [id];
   treeDrag.value = { kind, ids };
   event.dataTransfer?.setData('application/x-haven-ssh', JSON.stringify({ kind, ids }));
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
@@ -499,6 +499,12 @@ async function loadTree(): Promise<void> {
     const result = await sshApi.tree();
     groups.value = result.groups;
     hosts.value = result.hosts;
+    if (
+      selectedGroupId.value &&
+      !result.groups.some((group) => group.id === selectedGroupId.value)
+    ) {
+      selectedGroupId.value = null;
+    }
     pruneTreeSelection();
     syncOpenTabs();
   } catch (error) {
@@ -539,6 +545,10 @@ onMounted(async () => {
 
 function toggleGroup(id: string, open: boolean): void {
   expanded[id] = open;
+}
+
+function selectGroup(id: string): void {
+  selectedGroupId.value = id;
 }
 
 function onLooseHostClick(event: MouseEvent, host: SshHost): void {
@@ -2361,6 +2371,7 @@ watch(
           :node="node"
           :depth="0"
           :selected-host-id="activeTab?.host.id ?? null"
+          :selected-group-id="selectedGroupId"
           :expanded="expanded"
           :selected-ids="selectedHostIds"
           :select-mode="treeSelecting"
@@ -2370,6 +2381,7 @@ watch(
           @open-host="openHost"
           @toggle="toggleGroup"
           @select="onTreeSelect"
+          @select-group="selectGroup"
           @add-host="startAddHost"
           @add-group="startAddGroup"
           @rename-group="startRenameGroup"
