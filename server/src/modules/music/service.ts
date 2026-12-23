@@ -1434,7 +1434,7 @@ export const musicService = {
       throw AppError.badRequest('歌单可见性不正确');
     }
     const now = nowMs();
-    return transaction(() => {
+    const result = transaction(() => {
       let updated = 0;
       let skipped = 0;
       for (const id of unique) {
@@ -1445,15 +1445,16 @@ export const musicService = {
         musicRepo.updatePlaylist(id, { visibility }, now);
         updated += 1;
       }
-      if (updated > 0) publishPlaylists(userId);
       return { updated, skipped };
     });
+    if (result.updated > 0) publishPlaylists(userId);
+    return result;
   },
 
   removePlaylists(userId: string, ids: string[]): { removed: number; skipped: number } {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    return transaction(() => {
+    const result = transaction(() => {
       let removed = 0;
       let skipped = 0;
       for (const id of unique) {
@@ -1465,9 +1466,10 @@ export const musicService = {
         revokeSharesForTarget(userId, 'playlist', id);
         removed += 1;
       }
-      if (removed > 0) publishPlaylists(userId);
       return { removed, skipped };
     });
+    if (result.removed > 0) publishPlaylists(userId);
+    return result;
   },
 
   trashTracks(userId: string, page = 1, pageSize = 100, rawCursor?: string) {
@@ -1539,15 +1541,14 @@ export const musicService = {
     assertBatchSize(unique.length);
     const removed = transaction(() => {
       const rows: MusicTrackRow[] = [];
-      const playbackUsers = new Set<string>();
       for (const id of unique) {
         const row = musicRepo.findAnyTrack(id);
         if (!row || row.deleted_at == null) continue;
         if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
-        for (const uid of removeTracksFromPlayback([id])) playbackUsers.add(uid);
-        musicRepo.removeTrack(id);
         rows.push(row);
       }
+      const playbackUsers = removeTracksFromPlayback(rows.map((row) => row.id));
+      for (const row of rows) musicRepo.removeTrack(row.id);
       return { rows, playbackUsers };
     });
     for (const row of removed.rows) {
@@ -1571,8 +1572,8 @@ export const musicService = {
 
   async emptyTrackTrash(userId: string) {
     const rows = musicRepo.emptyTrackTrash(userId);
+    const playbackUsers = removeTracksFromPlayback(rows.map((row) => row.id));
     for (const row of rows) {
-      const playbackUsers = removeTracksFromPlayback([row.id]);
       if (libraryService.isBlobHash(row.path)) {
         await libraryService.removeRef('music', row.id);
       }
@@ -1582,10 +1583,10 @@ export const musicService = {
       if (row.video_path && libraryService.isBlobHash(row.video_path)) {
         await libraryService.removeRef('music_video', row.id);
       }
-      for (const playbackUserId of playbackUsers) {
-        const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
-        publishToUser(playbackUserId, 'music', { type: 'playback', state });
-      }
+    }
+    for (const playbackUserId of playbackUsers) {
+      const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
+      publishToUser(playbackUserId, 'music', { type: 'playback', state });
     }
     if (rows.length > 0) publishLibrary(userId);
     return { purged: rows.length };
@@ -1671,7 +1672,7 @@ export const musicService = {
   purgePlaylists(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    return transaction(() => {
+    const result = transaction(() => {
       let purged = 0;
       for (const id of unique) {
         const row = musicRepo.findAnyPlaylistById(id);
@@ -1681,9 +1682,10 @@ export const musicService = {
         revokeSharesForTarget(row.user_id, 'playlist', id);
         purged += 1;
       }
-      if (purged > 0) publishPlaylists(userId);
       return { purged };
     });
+    if (result.purged > 0) publishPlaylists(userId);
+    return result;
   },
 
   emptyPlaylistTrash(userId: string) {
@@ -1930,21 +1932,23 @@ export const musicService = {
   async removeTracks(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    for (const id of unique) {
-      const row = requireTrack(id);
-      if (row.user_id !== userId && !userIsSuperadmin(userId)) {
-        throw AppError.forbidden('只能删除自己的歌曲');
-      }
-    }
     const owners = new Set<string>([userId]);
-    const playbackUsers = new Set<string>();
-    transaction(() => {
+    const now = nowMs();
+    const { playbackUsers } = transaction(() => {
+      const rows: MusicTrackRow[] = [];
       for (const id of unique) {
         const row = requireTrack(id);
-        owners.add(row.user_id);
-        for (const uid of removeTracksFromPlayback([id])) playbackUsers.add(uid);
-        musicRepo.softDeleteTrack(id, nowMs());
+        if (row.user_id !== userId && !userIsSuperadmin(userId)) {
+          throw AppError.forbidden('只能删除自己的歌曲');
+        }
+        rows.push(row);
       }
+      const playbackUsers = removeTracksFromPlayback(rows.map((row) => row.id));
+      for (const row of rows) {
+        owners.add(row.user_id);
+        musicRepo.softDeleteTrack(row.id, now);
+      }
+      return { playbackUsers };
     });
     for (const playbackUserId of playbackUsers) {
       const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);

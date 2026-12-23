@@ -542,7 +542,7 @@ export const wallpaperService = {
     return transaction(() => {
       const ownerIds = new Set<string>();
       for (const id of unique) {
-        const row = wallpaperRepo.findById(id);
+        const row = wallpaperRepo.findAnyById(id);
         if (!row) throw AppError.notFound('壁纸不存在');
         if (row.user_id !== userId && !userIsSuperadmin(userId)) {
           throw AppError.forbidden('只能删除自己的壁纸');
@@ -550,7 +550,7 @@ export const wallpaperService = {
         ownerIds.add(row.user_id);
       }
       for (const id of unique) {
-        const row = wallpaperRepo.findById(id);
+        const row = wallpaperRepo.findAnyById(id);
         if (!row) continue;
         wallpaperRepo.softDelete(row.user_id, id, now);
       }

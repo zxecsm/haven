@@ -1213,15 +1213,20 @@ export const musicRepo = {
   listPlaybackUsersByTrackIds(trackIds: string[]): string[] {
     const unique = [...new Set(trackIds)];
     if (unique.length === 0) return [];
-    const clauses = unique.map(() => '(track_id = ? OR queue LIKE ?)').join(' OR ');
-    const params: unknown[] = [];
-    for (const id of unique) {
-      params.push(id, `%"${id}"%`);
+    // 每个 id 会生成一个 OR 分支，必须分片，否则超过约 999 个 id 会触发
+    // SQLite 的 "Expression tree is too large (maximum depth 1000)"
+    const users = new Set<string>();
+    for (const chunk of chunkInternal(unique)) {
+      const clauses = chunk.map(() => '(track_id = ? OR queue LIKE ?)').join(' OR ');
+      const params: unknown[] = [];
+      for (const id of chunk) {
+        params.push(id, `%"${id}"%`);
+      }
+      const rows = stmt<unknown[], { user_id: string }>(
+        `SELECT DISTINCT user_id FROM music_playback WHERE ${clauses}`,
+      ).all(...params);
+      for (const row of rows) users.add(row.user_id);
     }
-    return stmt<unknown[], { user_id: string }>(
-      `SELECT DISTINCT user_id FROM music_playback WHERE ${clauses}`,
-    )
-      .all(...params)
-      .map((row) => row.user_id);
+    return [...users];
   },
 };

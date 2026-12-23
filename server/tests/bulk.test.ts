@@ -367,6 +367,21 @@ describe('统一批量操作', () => {
     ).toHaveLength(520);
   });
 
+  it('批量设置歌曲可见性超过 999 首不会触发 SQLite 表达式深度上限', async () => {
+    const trackIds = await seedTracks(1000, '批量可见性');
+    const publicRes = await agent
+      .post('/api/music/tracks/batch/visibility')
+      .send({ ids: trackIds, visibility: 'public' })
+      .expect(200);
+    expect(publicRes.body).toEqual({ updated: 1000, skipped: 0 });
+
+    const privateRes = await agent
+      .post('/api/music/tracks/batch/visibility')
+      .send({ ids: trackIds, visibility: 'private' })
+      .expect(200);
+    expect(privateRes.body).toEqual({ updated: 1000, skipped: 0 });
+  });
+
   it('Subsonic 歌单列表返回超过 500 个完整歌单', async () => {
     const trackIds = await seedTracks(3, 'subsonic 批量');
     const playlist = await agent
