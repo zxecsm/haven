@@ -15,6 +15,7 @@ import IconPlus from '~icons/lucide/plus';
 import IconUpload from '~icons/lucide/upload';
 import {
   NButton,
+  NCheckbox,
   NDropdown,
   NForm,
   NInput,
