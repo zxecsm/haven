@@ -1260,8 +1260,10 @@ function clearSelection(): void {
 
 function toggleSelectMode(): void {
   selecting.value = !selecting.value;
-  if (selecting.value) exitGroupSelectMode();
-  else clearSelection();
+  if (selecting.value) {
+    endDrag();
+    exitGroupSelectMode();
+  } else clearSelection();
 }
 
 function exitSelectMode(): void {
@@ -1272,8 +1274,10 @@ function exitSelectMode(): void {
 
 function toggleGroupSelectMode(): void {
   groupSelecting.value = !groupSelecting.value;
-  if (groupSelecting.value) exitSelectMode();
-  else clearGroupSelection();
+  if (groupSelecting.value) {
+    endDrag();
+    exitSelectMode();
+  } else clearGroupSelection();
 }
 
 function exitGroupSelectMode(): void {
@@ -1616,6 +1620,10 @@ function confirmBatchDeleteGroups(): void {
 
 /* ------------------------------- 拖拽排序 ------------------------------- */
 
+/** 回收站、多选或分组多选时禁止拖拽排序 */
+const canDragBookmark = computed(() => !isTrash.value && !selecting.value);
+const canDragGroup = computed(() => !groupSelecting.value);
+
 function siblingGroups(parentId: string | null): BookmarkGroup[] {
   return groups.value
     .filter((group) => group.parentId === parentId)
@@ -1623,7 +1631,7 @@ function siblingGroups(parentId: string | null): BookmarkGroup[] {
 }
 
 function startBookmarkDrag(bookmark: Bookmark, event: DragEvent): void {
-  if (isTrash.value || selecting.value) return;
+  if (!canDragBookmark.value) return;
   const ids = selectedIds.value.has(bookmark.id) ? [...selectedIds.value] : [bookmark.id];
   dragging.value = { type: 'bookmark', id: bookmark.id, ids };
   if (event.dataTransfer) {
@@ -1637,7 +1645,7 @@ function startBookmarkDrag(bookmark: Bookmark, event: DragEvent): void {
 }
 
 function startGroupDrag(id: string): void {
-  if (groupSelecting.value) return;
+  if (!canDragGroup.value) return;
   dragging.value = { type: 'group', id };
 }
 
@@ -1656,7 +1664,7 @@ function cardDropPosition(target: HTMLElement, event: DragEvent): 'before' | 'af
 }
 
 function onCardDragOver(bookmark: Bookmark, event: DragEvent): void {
-  if (dragging.value?.type !== 'bookmark' || isTrash.value) return;
+  if (!canDragBookmark.value || dragging.value?.type !== 'bookmark') return;
   if (dragging.value.id === bookmark.id || dragging.value.ids?.includes(bookmark.id)) {
     clearCardDropTarget();
     return;
@@ -1688,7 +1696,7 @@ async function onCardDrop(bookmark: Bookmark, event?: DragEvent): Promise<void> 
   const target = cardDropTarget.value;
   cardDropTarget.value = null;
   dragging.value = null;
-  if (drag?.type !== 'bookmark' || isTrash.value) return;
+  if (drag?.type !== 'bookmark' || !canDragBookmark.value) return;
   if (drag.id === bookmark.id || drag.ids?.includes(bookmark.id)) return;
 
   const ids = drag.ids ?? [drag.id];
@@ -1729,7 +1737,7 @@ async function onCardDrop(bookmark: Bookmark, event?: DragEvent): Promise<void> 
 }
 
 function onGridDragOver(event: DragEvent): void {
-  if (dragging.value?.type !== 'bookmark' || isTrash.value) return;
+  if (!canDragBookmark.value || dragging.value?.type !== 'bookmark') return;
   if (isMultiDrag.value) {
     if (!canDropMultiOnCard.value) return;
   } else if (!canReorder.value) {
@@ -1744,7 +1752,7 @@ async function onGridDrop(): Promise<void> {
   const group = currentGroupKey.value;
   dragging.value = null;
   cardDropTarget.value = null;
-  if (drag?.type !== 'bookmark' || isTrash.value) return;
+  if (drag?.type !== 'bookmark' || !canDragBookmark.value) return;
 
   const ids = drag.ids ?? [drag.id];
 
@@ -1778,7 +1786,7 @@ async function dropOnGroup(targetId: string | null, position: DropPosition): Pro
   const drag = dragging.value;
   dragging.value = null;
   cardDropTarget.value = null;
-  if (!drag) return;
+  if (!drag || groupSelecting.value || (drag.type === 'bookmark' && !canDragBookmark.value)) return;
 
   try {
     if (drag.type === 'bookmark') {
@@ -2211,7 +2219,7 @@ async function exportBookmarksFile(): Promise<void> {
                     'is-trash': isTrash,
                   }"
                   :title="bookmark.url"
-                  :draggable="!isTrash && !selecting"
+                  :draggable="canDragBookmark"
                   v-long-press="() => onCardLongPress(bookmark)"
                   @dragstart="startBookmarkDrag(bookmark, $event)"
                   @dragover="onCardDragOver(bookmark, $event)"

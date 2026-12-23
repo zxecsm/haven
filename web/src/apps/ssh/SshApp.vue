@@ -163,6 +163,7 @@ const treeMoving = ref(false);
 const treeDrag = ref<TreeDragPayload | null>(null);
 const treeDropTarget = ref<TreeDropTarget | null>(null);
 
+const canDragTree = computed(() => !treeSelecting.value);
 const selectedHostCount = computed(() => selectedHostIds.value.size);
 const treeDropId = computed(() =>
   treeDropTarget.value && treeDropTarget.value.kind !== 'root' ? treeDropTarget.value.id : null,
@@ -210,13 +211,18 @@ function pruneTreeSelection(): void {
 
 function toggleSelectMode(): void {
   treeSelecting.value = !treeSelecting.value;
-  if (treeSelecting.value) quickSelecting.value = false;
-  else clearTreeSelection();
+  if (treeSelecting.value) {
+    resetTreeDrag();
+    quickSelecting.value = false;
+  } else clearTreeSelection();
 }
 
 function toggleQuickSelectMode(): void {
   quickSelecting.value = !quickSelecting.value;
-  if (quickSelecting.value) exitSelectMode();
+  if (quickSelecting.value) {
+    resetTreeDrag();
+    exitSelectMode();
+  }
 }
 
 watch(treeSelecting, (value) => {
@@ -339,7 +345,7 @@ function treeRowFromTarget(target: EventTarget | null): HTMLElement | null {
 }
 
 function onTreeDragStart(event: DragEvent): void {
-  if (treeSelecting.value) return;
+  if (!canDragTree.value) return;
   const row = treeRowFromTarget(event.target);
   if (!row) return;
   const kind = row.dataset.sshKind as TreeItemKind | undefined;
@@ -353,6 +359,7 @@ function onTreeDragStart(event: DragEvent): void {
 }
 
 function onTreeDragOver(event: DragEvent): void {
+  if (!canDragTree.value) return;
   const drag = treeDrag.value;
   if (!drag) return;
   event.preventDefault();
@@ -431,6 +438,10 @@ function resetTreeDrag(): void {
 
 async function onTreeDrop(event: DragEvent): Promise<void> {
   event.preventDefault();
+  if (!canDragTree.value) {
+    resetTreeDrag();
+    return;
+  }
   const drag = treeDrag.value;
   const drop = treeDropTarget.value;
   if (
@@ -2396,7 +2407,7 @@ watch(
           :data-ssh-kind="'host'"
           :data-ssh-id="host.id"
           :data-ssh-group-id="''"
-          :draggable="!treeSelecting"
+          :draggable="canDragTree"
           v-long-press="() => onTreeLongPress(host.id)"
           @click="onLooseHostClick($event, host)"
         >

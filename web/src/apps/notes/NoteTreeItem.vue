@@ -56,6 +56,8 @@ const emit = defineEmits<{
 const isFolder = computed(() => props.node.kind === 'folder');
 const isGroup = computed(() => props.node.kind === 'group');
 const hasChildren = computed(() => props.node.hasChildren || props.node.children.length > 0);
+/** 多选或重命名时禁止拖拽排序，分组行只负责展开 */
+const canDrag = computed(() => !props.renaming && !props.batchMode && !isGroup.value);
 
 // 懒加载：默认全部闭合，只有用户展开过或恢复路径时才打开；「未分类」分组默认展开
 const isOpen = computed(() => props.expanded[props.node.id] ?? isGroup.value);
@@ -93,7 +95,7 @@ watch(
 );
 
 function onDragStart(event: DragEvent): void {
-  if (props.renaming || props.batchMode) return;
+  if (!canDrag.value) return;
   if (props.node.kind !== 'folder' && props.node.kind !== 'note') return;
   event.stopPropagation();
   const payload = {
@@ -111,7 +113,7 @@ function onDragEnd(): void {
 }
 
 function onDragOver(event: DragEvent): void {
-  if (isGroup.value) {
+  if (isGroup.value || props.batchMode) {
     dropPosition.value = null;
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
     return;
@@ -145,7 +147,7 @@ function onDragOver(event: DragEvent): void {
 function onDrop(event: DragEvent): void {
   const position = dropPosition.value ?? 'inside';
   dropPosition.value = null;
-  if (props.node.kind === 'group') return;
+  if (props.node.kind === 'group' || props.batchMode) return;
   const raw = event.dataTransfer?.getData('application/x-haven-note');
   if (!raw) return;
   try {
@@ -257,7 +259,7 @@ function onFolderMore(key: string | number): void {
         'drop-after': dropPosition === 'after',
       }"
       :style="{ paddingLeft: `${0.5 + depth * 0.875}rem` }"
-      :draggable="!renaming && !batchMode && !isGroup"
+      :draggable="canDrag"
       v-long-press="onLongPress"
       @click="onClick($event)"
       @dblclick="onDblClick"

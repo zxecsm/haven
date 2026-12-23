@@ -852,8 +852,10 @@ function clearTrackSelection(): void {
 
 function toggleTrackSelectMode(): void {
   trackSelecting.value = !trackSelecting.value;
-  if (trackSelecting.value) exitPlaylistSelectMode();
-  else clearTrackSelection();
+  if (trackSelecting.value) {
+    resetDragState();
+    exitPlaylistSelectMode();
+  } else clearTrackSelection();
 }
 
 function exitTrackSelectMode(): void {
@@ -3640,8 +3642,10 @@ function togglePlaylistSelectAll(): void {
 
 function togglePlaylistSelectMode(): void {
   playlistSelecting.value = !playlistSelecting.value;
-  if (playlistSelecting.value) exitTrackSelectMode();
-  else clearPlaylistSelection();
+  if (playlistSelecting.value) {
+    resetDragState();
+    exitTrackSelectMode();
+  } else clearPlaylistSelection();
 }
 
 function exitPlaylistSelectMode(): void {
@@ -4106,6 +4110,10 @@ function batchDeleteTracks(): void {
   });
 }
 
+/** 歌单多选或歌曲多选 / 公开歌单视图下禁止拖拽排序 */
+const canDragPlaylist = computed(() => !playlistSelecting.value);
+const canDragTrack = computed(() => !currentPublicPlaylistId.value && !trackSelecting.value);
+
 function resetDragState(): void {
   draggingTrackIds.value = [];
   draggingPlaylistId.value = null;
@@ -4116,7 +4124,7 @@ function resetDragState(): void {
 }
 
 function onTrackDragStart(track: MusicTrack, event: DragEvent): void {
-  if (trackSelecting.value || currentPublicPlaylistId.value) return;
+  if (!canDragTrack.value) return;
   const ids = selectedTrackIds.value.has(track.id) ? [...selectedTrackIds.value] : [track.id];
   draggingTrackIds.value = ids;
   draggingPlaylistId.value = null;
@@ -4127,7 +4135,7 @@ function onTrackDragStart(track: MusicTrack, event: DragEvent): void {
 }
 
 function onPlaylistDragStart(playlist: MusicPlaylist, event: DragEvent): void {
-  if (playlistSelecting.value) return;
+  if (!canDragPlaylist.value) return;
   draggingPlaylistId.value = playlist.id;
   draggingTrackIds.value = [];
   if (event.dataTransfer) {
@@ -4137,7 +4145,7 @@ function onPlaylistDragStart(playlist: MusicPlaylist, event: DragEvent): void {
 }
 
 function onPlaylistDragOver(playlist: MusicPlaylist, event: DragEvent): void {
-  if (!draggingTrackIds.value.length && !draggingPlaylistId.value) return;
+  if (!canDragPlaylist.value || (!draggingTrackIds.value.length && !draggingPlaylistId.value)) return;
   if (draggingPlaylistId.value === playlist.id) {
     dropPlaylistId.value = '';
     dropPlaylistPosition.value = null;
@@ -4163,6 +4171,10 @@ function onPlaylistDragLeave(playlist: MusicPlaylist): void {
 }
 
 async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
+  if (!canDragPlaylist.value) {
+    resetDragState();
+    return;
+  }
   const trackIds = [...draggingTrackIds.value];
   const playlistId = draggingPlaylistId.value;
   const position = dropPlaylistPosition.value;
@@ -4219,7 +4231,7 @@ async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
 }
 
 function onTrackDragOver(track: MusicTrack, event: DragEvent): void {
-  if (!manualPlaylistOrder.value || !draggingTrackIds.value.length) return;
+  if (!canDragTrack.value || !manualPlaylistOrder.value || !draggingTrackIds.value.length) return;
   if (draggingTrackIds.value.includes(track.id)) return;
   event.preventDefault();
   event.stopPropagation();
@@ -4236,6 +4248,10 @@ function onTrackDragLeave(track: MusicTrack): void {
 }
 
 async function onTrackDrop(track: MusicTrack): Promise<void> {
+  if (!canDragTrack.value) {
+    resetDragState();
+    return;
+  }
   const playlistId = currentPlaylistId.value;
   const ids = draggingTrackIds.value.filter((id) => id !== track.id);
   const position = dropTrackPosition.value ?? 'before';
@@ -4588,7 +4604,7 @@ function onFileChange(event: Event): void {
                 'drop-before': dropPlaylistId === playlist.id && dropPlaylistPosition === 'before',
                 'drop-after': dropPlaylistId === playlist.id && dropPlaylistPosition === 'after',
               }"
-              :draggable="!playlistSelecting"
+              :draggable="canDragPlaylist"
               v-long-press="() => onPlaylistLongPress(playlist)"
               @click="onPlaylistRowClick(playlist, $event)"
               @dragstart="onPlaylistDragStart(playlist, $event)"
@@ -5153,7 +5169,7 @@ function onFileChange(event: Event): void {
                     'drop-before': dropTrackId === track.id && dropTrackPosition === 'before',
                     'drop-after': dropTrackId === track.id && dropTrackPosition === 'after',
                   }"
-                  :draggable="!currentPublicPlaylistId && !trackSelecting"
+                  :draggable="canDragTrack"
                   v-long-press="() => onTrackLongPress(track)"
                   @click="onTrackRowClick(track, $event)"
                   @dragstart="onTrackDragStart(track, $event)"

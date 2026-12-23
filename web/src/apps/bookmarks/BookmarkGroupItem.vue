@@ -47,6 +47,8 @@ const emit = defineEmits<{
 const isOpen = computed(() => props.expanded[props.node.id] ?? true);
 const count = computed(() => props.counts.get(props.node.id) ?? 0);
 const isPicked = computed(() => props.selectedGroupIds.has(props.node.id));
+/** 多选或重命名时禁止拖拽排序 */
+const canDrag = computed(() => !props.renaming && !props.selectMode);
 const dropHint = ref<'before' | 'inside' | 'after' | null>(null);
 const inputRef = ref<HTMLInputElement>();
 
@@ -69,7 +71,7 @@ const moreOptions: DropdownOption[] = [
 ];
 
 function onDragOver(event: DragEvent): void {
-  if (!props.dragType) return;
+  if (!props.dragType || props.selectMode) return;
   if (props.dragType === 'group' && props.draggingId === props.node.id) {
     dropHint.value = null;
     return;
@@ -89,7 +91,7 @@ function onDragOver(event: DragEvent): void {
 }
 
 function onDrop(event: DragEvent): void {
-  if (!props.dragType) return;
+  if (!props.dragType || props.selectMode) return;
   event.preventDefault();
   event.stopPropagation();
   const position = props.dragType === 'bookmark' ? 'inside' : (dropHint.value ?? 'inside');
@@ -98,7 +100,7 @@ function onDrop(event: DragEvent): void {
 }
 
 function onDragStart(event: DragEvent): void {
-  if (props.renaming || props.selectMode) return;
+  if (!canDrag.value) return;
   event.stopPropagation();
   emit('drag-start', props.node.id);
 }
@@ -153,7 +155,7 @@ function onLongPress(): void {
         'drop-after': dropHint === 'after',
       }"
       :style="{ paddingLeft: `${0.375 + depth * 0.875}rem` }"
-      :draggable="!renaming && !selectMode"
+      :draggable="canDrag"
       v-long-press="onLongPress"
       @click="emit('select', node.id, $event)"
       @dblclick="startRename"

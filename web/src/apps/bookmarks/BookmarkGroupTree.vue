@@ -111,12 +111,14 @@ function cancelRename(): void {
 
 function onRootDrop(): void {
   stopDragScroll();
-  if (props.dragType === 'group') emit('drop-on-group', null, 'inside');
+  if (props.selectMode || props.dragType !== 'group') return;
+  emit('drop-on-group', null, 'inside');
 }
 
 /** 行收到拖放后也停止边缘自动滚动：书签拖拽的 dragend 发生在内容区，不会冒泡到这里 */
 function forwardDrop(id: string | null, position: 'before' | 'inside' | 'after'): void {
   stopDragScroll();
+  if (props.selectMode) return;
   emit('drop-on-group', id, position);
 }
 
@@ -152,7 +154,7 @@ function stopDragScroll(): void {
 
 function onTreeDragOver(event: DragEvent): void {
   const element = treeScrollElement();
-  if (!element || !props.dragType) {
+  if (!element || !props.dragType || props.selectMode) {
     stopDragScroll();
     return;
   }

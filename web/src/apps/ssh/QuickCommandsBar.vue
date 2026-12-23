@@ -87,10 +87,12 @@ function exitSelectMode(): void {
 }
 
 watch(selectMode, (value) => {
-  if (!value) {
-    clearGroupSelection();
-    clearCommandSelection();
+  if (value) {
+    resetDrag();
+    return;
   }
+  clearGroupSelection();
+  clearCommandSelection();
 });
 
 onKeyStroke('Escape', () => {
@@ -417,6 +419,8 @@ function removeCommand(command: SshQuickCommand): void {
 
 /* -------------------------------- 拖拽 / 批量 -------------------------------- */
 
+/** 多选状态下禁止拖拽排序 */
+const canDrag = computed(() => !selectMode.value);
 const dragGroupIds = ref<string[]>([]);
 const dragCommandIds = ref<string[]>([]);
 const groupDropId = ref('');
@@ -434,7 +438,7 @@ function resetDrag(): void {
 }
 
 function onGroupDragStart(event: DragEvent, group: SshQuickGroup): void {
-  if (selectMode.value) return;
+  if (!canDrag.value) return;
   const ids = selectedGroupIds.value.has(group.id) ? [...selectedGroupIds.value] : [group.id];
   dragGroupIds.value = ids;
   dragCommandIds.value = [];
@@ -442,7 +446,7 @@ function onGroupDragStart(event: DragEvent, group: SshQuickGroup): void {
 }
 
 function onCommandDragStart(event: DragEvent, command: SshQuickCommand): void {
-  if (selectMode.value) return;
+  if (!canDrag.value) return;
   const ids = selectedCommandIds.value.has(command.id)
     ? [...selectedCommandIds.value]
     : [command.id];
@@ -452,6 +456,7 @@ function onCommandDragStart(event: DragEvent, command: SshQuickCommand): void {
 }
 
 function onGroupDragOver(event: DragEvent, group: SshQuickGroup): void {
+  if (!canDrag.value) return;
   if (dragGroupIds.value.length === 0 && dragCommandIds.value.length === 0) return;
   if (dragGroupIds.value.includes(group.id)) {
     groupDropId.value = '';
@@ -476,6 +481,10 @@ function onGroupDragLeave(group: SshQuickGroup): void {
 }
 
 async function dropOnGroup(group: SshQuickGroup): Promise<void> {
+  if (!canDrag.value) {
+    resetDrag();
+    return;
+  }
   const commandIds = [...dragCommandIds.value];
   const groupIds = [...dragGroupIds.value];
   const position = groupDropPosition.value;
@@ -505,7 +514,7 @@ async function dropOnGroup(group: SshQuickGroup): Promise<void> {
 }
 
 function onCommandDragOver(event: DragEvent, command: SshQuickCommand): void {
-  if (dragCommandIds.value.length === 0) return;
+  if (!canDrag.value || dragCommandIds.value.length === 0) return;
   if (dragCommandIds.value.includes(command.id)) {
     commandDropId.value = '';
     commandDropPosition.value = null;
@@ -526,6 +535,10 @@ function onCommandDragLeave(command: SshQuickCommand): void {
 }
 
 async function dropOnCommand(target: SshQuickCommand): Promise<void> {
+  if (!canDrag.value) {
+    resetDrag();
+    return;
+  }
   const ids = [...dragCommandIds.value];
   const position = commandDropPosition.value ?? 'before';
   resetDrag();
@@ -640,7 +653,7 @@ function runCommand(command: SshQuickCommand): void {
           'drop-before': groupDropId === group.id && groupDropPosition === 'before',
           'drop-after': groupDropId === group.id && groupDropPosition === 'after',
         }"
-        :draggable="!selectMode"
+        :draggable="canDrag"
         v-long-press="() => onGroupLongPress(group)"
         @dragstart="onGroupDragStart($event, group)"
         @dragend="resetDrag"
@@ -735,7 +748,7 @@ function runCommand(command: SshQuickCommand): void {
           'drop-after': commandDropId === command.id && commandDropPosition === 'after',
         }"
         :title="`${command.command}\n自动回车：${command.enter ? '是' : '否'}`"
-        :draggable="!selectMode"
+        :draggable="canDrag"
         v-long-press="() => onCommandLongPress(command)"
         @dragstart="onCommandDragStart($event, command)"
         @dragend="resetDrag"

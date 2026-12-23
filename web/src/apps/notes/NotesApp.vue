@@ -609,6 +609,7 @@ function stopDragScroll(): void {
 }
 
 function onTreeDragOver(event: DragEvent): void {
+  if (selecting.value) return;
   const element = treeScrollElement();
   if (!element) return;
 
@@ -2209,7 +2210,10 @@ function exitBatch(): void {
 
 function toggleSelectMode(): void {
   selecting.value = !selecting.value;
-  if (!selecting.value) {
+  if (selecting.value) {
+    setActiveNoteDrag(null);
+    stopDragScroll();
+  } else {
     batchSelected.value = [];
     batchAnchor.value = null;
   }
@@ -2933,6 +2937,7 @@ async function moveNode(payload: MovePayload): Promise<void> {
 function onRootDrop(event: DragEvent): void {
   setActiveNoteDrag(null);
   stopDragScroll();
+  if (selecting.value) return;
   const raw = event.dataTransfer?.getData('application/x-haven-note');
   if (!raw) return;
   try {
