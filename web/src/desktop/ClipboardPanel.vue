@@ -74,8 +74,6 @@ function clipboardPreview(text: string): string {
 }
 
 function handleIncomingClipboard(content: NonNullable<ReturnType<typeof clipboard.receive>>): void {
-  const title = content.source ? `剪贴板（${content.source}）` : '剪贴板';
-
   if (!pageIsHidden()) {
     clipboard.showIncoming(content);
     playNotificationSound();
@@ -85,7 +83,7 @@ function handleIncomingClipboard(content: NonNullable<ReturnType<typeof clipboar
   notifyPageIcon();
   const shown = showBrowserAlert({
     id: `clipboard:${content.updatedAt}`,
-    title,
+    title: content.source ? `剪贴板（${content.source}）` : '剪贴板',
     body: clipboardPreview(content.text),
     icon: '/icons/icon-192.png',
     onClick: () => clipboard.openPanel(),

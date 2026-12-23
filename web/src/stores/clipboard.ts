@@ -106,6 +106,7 @@ export const useClipboardStore = defineStore('clipboard', () => {
     return content;
   }
 
+  /** 展示收到的剪贴板弹窗 */
   function showIncoming(content: ClipboardContent): void {
     incoming.value = content;
   }
