@@ -1608,8 +1608,11 @@ async function load(): Promise<void> {
       if (last) {
         await setCurrent(last, false, false);
         if (seq !== fullLoadSeq) return;
-        queue.value = [...visibleTracks.value];
-        resetShuffleOrder();
+        // 播放队列以服务端保存的播放状态或当前实际队列为准，不从当前视图歌单重建
+        if (queue.value.length === 0) {
+          queue.value = [last];
+          reconcileShuffleOrder();
+        }
       }
     }
   } catch (error) {
@@ -2335,6 +2338,7 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     remoteAnchor.value = { position: 0, at: remoteClockNow(), playing: false };
     audio.value?.pause();
     current.value = null;
+    lastTrackId.value = '';
     currentTime.value = 0;
     duration.value = 0;
     pendingSeek.value = null;
@@ -2942,32 +2946,54 @@ function playQueueTrack(track: MusicTrack): void {
   void setCurrent(track, true);
 }
 
-function removeQueueTrack(trackId: string): void {
-  if (!isActiveDevice.value) return;
+/** 从播放队列移除歌曲；删到当前歌曲时按随机顺序/原队列位置切到下一首并保持播放状态 */
+function removeTracksFromQueue(ids: Iterable<string>, options: { advance?: boolean } = {}): void {
+  const removed = new Set(ids);
+  if (removed.size === 0) return;
 
-  const index = queue.value.findIndex((track) => track.id === trackId);
-  const wasCurrent = current.value?.id === trackId;
-  const shuffleNextId =
-    wasCurrent && shuffle.value ? stepShuffleOrder(shuffleOrder.value, trackId, 1) : null;
-  queue.value = queue.value.filter((track) => track.id !== trackId);
-  reconcileShuffleOrder();
-
-  if (wasCurrent) {
-    const next =
-      (shuffleNextId ? queue.value.find((track) => track.id === shuffleNextId) : undefined) ??
-      queue.value[Math.min(Math.max(index, 0), queue.value.length - 1)];
-    if (next) {
-      void setCurrent(next, playing.value);
-    } else {
-      audio.value?.pause();
-      current.value = null;
-      currentTime.value = 0;
-      duration.value = 0;
-      setLyrics(null);
-      clearMediaSession();
+  const currentId = current.value?.id;
+  const currentRemoved = Boolean(currentId && removed.has(currentId));
+  const index = currentId ? queue.value.findIndex((track) => track.id === currentId) : -1;
+  let shuffleNextId: string | null = null;
+  if (currentRemoved && currentId && shuffle.value) {
+    const start = shuffleOrder.value.indexOf(currentId);
+    if (start >= 0) {
+      for (let offset = 1; offset < shuffleOrder.value.length; offset += 1) {
+        const id = shuffleOrder.value[(start + offset) % shuffleOrder.value.length];
+        if (id && !removed.has(id)) {
+          shuffleNextId = id;
+          break;
+        }
+      }
     }
   }
 
+  queue.value = queue.value.filter((track) => !removed.has(track.id));
+  reconcileShuffleOrder();
+
+  if (!currentRemoved || options.advance === false) return;
+
+  const next =
+    (shuffleNextId ? queue.value.find((track) => track.id === shuffleNextId) : undefined) ??
+    queue.value[Math.min(Math.max(index, 0), queue.value.length - 1)];
+  if (next) {
+    void setCurrent(next, playing.value);
+    return;
+  }
+
+  audio.value?.pause();
+  current.value = null;
+  lastTrackId.value = '';
+  currentTime.value = 0;
+  duration.value = 0;
+  pendingSeek.value = null;
+  setLyrics(null);
+  clearMediaSession();
+}
+
+function removeQueueTrack(trackId: string): void {
+  if (!isActiveDevice.value) return;
+  removeTracksFromQueue([trackId]);
   schedulePushState(120);
 }
 
@@ -3175,13 +3201,11 @@ function removeTracksLocally(ids: string[]): void {
   const libraryRemoved = tracks.value.filter((track) => removed.has(track.id)).length;
   const playlistRemoved = playlistTracks.value.filter((track) => removed.has(track.id)).length;
   const publicRemoved = publicPlaylistTracks.value.filter((track) => removed.has(track.id)).length;
-  const currentDeleted = Boolean(current.value && removed.has(current.value.id));
 
   tracks.value = tracks.value.filter((track) => !removed.has(track.id));
   favoriteTracks.value = favoriteTracks.value.filter((track) => !removed.has(track.id));
   playlistTracks.value = playlistTracks.value.filter((track) => !removed.has(track.id));
   publicPlaylistTracks.value = publicPlaylistTracks.value.filter((track) => !removed.has(track.id));
-  queue.value = queue.value.filter((track) => !removed.has(track.id));
 
   if (libraryRemoved > 0) libraryTotal.value = Math.max(0, libraryTotal.value - libraryRemoved);
   if (playlistRemoved > 0 && currentPlaylistId.value) {
@@ -3191,16 +3215,8 @@ function removeTracksLocally(ids: string[]): void {
     adjustPlaylistTrackCount(currentPublicPlaylistId.value, -publicRemoved);
   }
 
-  if (currentDeleted) {
-    audio.value?.pause();
-    current.value = null;
-    queue.value = [];
-    shuffleOrder.value = [];
-    panelOpen.value = false;
-    setLyrics(null);
-  } else {
-    reconcileShuffleOrder();
-  }
+  // 只从当前播放队列移除被删歌曲；删到正在播放的歌曲时接续下一首，不重建整个队列
+  removeTracksFromQueue(removed, { advance: isActiveDevice.value });
 }
 
 /** 从本地歌单列表移除歌单，替代重新拉取歌单列表 */

@@ -519,6 +519,63 @@ function refreshPlaybackAccessForTracks(trackIds: string[]): void {
   }
 }
 
+/**
+ * 歌曲被删除后同步清理所有受影响用户的播放状态：
+ * 从队列移除被删歌曲；当前歌曲被删时按原队列顺序接续下一首并保持播放状态。
+ * 返回需要广播播放状态的用户 ID。
+ */
+function removeTracksFromPlayback(trackIds: string[]): string[] {
+  const removed = new Set(trackIds.filter(Boolean));
+  if (removed.size === 0) return [];
+  const users = musicRepo.listPlaybackUsersByTrackIds([...removed]);
+  const now = nowMs();
+  for (const userId of users) {
+    const row = musicRepo.findPlayback(userId);
+    if (!row) continue;
+    const queueIds = parseQueue(row.queue);
+    const nextQueue = queueIds.filter((id) => !removed.has(id));
+    const currentRemoved = Boolean(row.track_id && removed.has(row.track_id));
+    if (nextQueue.length === queueIds.length && !currentRemoved) continue;
+
+    let nextTrackId = row.track_id;
+    let nextPosition = row.position;
+    let nextPlaying = row.playing;
+    if (currentRemoved) {
+      const index = row.track_id ? queueIds.indexOf(row.track_id) : -1;
+      let picked: string | null = null;
+      for (let i = Math.max(index + 1, 0); i < queueIds.length; i += 1) {
+        const id = queueIds[i];
+        if (id && !removed.has(id)) {
+          picked = id;
+          break;
+        }
+      }
+      if (!picked) {
+        picked = nextQueue[Math.min(Math.max(index, 0), nextQueue.length - 1)] ?? null;
+      }
+      const freshPlaying =
+        row.playing === 1 && now - row.updated_at <= PLAYBACK_STALE_MS;
+      nextTrackId = picked;
+      nextPosition = 0;
+      nextPlaying = picked && freshPlaying ? 1 : 0;
+    }
+
+    musicRepo.savePlayback({
+      userId,
+      trackId: nextTrackId,
+      queue: JSON.stringify(nextQueue),
+      position: nextPosition,
+      playing: nextPlaying === 1,
+      repeat: row.repeat,
+      shuffle: row.shuffle === 1,
+      deviceId: row.device_id,
+      deviceName: row.device_name,
+      now,
+    });
+  }
+  return users;
+}
+
 function playlistTracksForViewer(playlist: MusicPlaylistRow, viewerId: string) {
   // 超级管理员查看他人歌单时与歌单所有者视图一致，包含其私密曲目
   if (userIsSuperadmin(viewerId) && playlist.user_id !== viewerId) {
@@ -1080,8 +1137,7 @@ export const musicService = {
       throw AppError.forbidden('只能删除自己的歌曲');
     }
 
-    const playbackUsers = musicRepo.listPlaybackUsersByTrack(id);
-    musicRepo.clearPlaybackTrack(id);
+    const playbackUsers = removeTracksFromPlayback([id]);
     musicRepo.softDeleteTrack(id, nowMs());
 
     for (const playbackUserId of playbackUsers) {
@@ -1475,8 +1531,7 @@ export const musicService = {
       if (!row || row.deleted_at == null) continue;
       if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
 
-      const playbackUsers = musicRepo.listPlaybackUsersByTrack(id);
-      musicRepo.clearPlaybackTrack(id);
+      const playbackUsers = removeTracksFromPlayback([id]);
       musicRepo.removeTrack(id);
       if (libraryService.isBlobHash(row.path)) {
         await libraryService.removeRef('music', id);
@@ -1500,8 +1555,7 @@ export const musicService = {
   async emptyTrackTrash(userId: string) {
     const rows = musicRepo.emptyTrackTrash(userId);
     for (const row of rows) {
-      const playbackUsers = musicRepo.listPlaybackUsersByTrack(row.id);
-      musicRepo.clearPlaybackTrack(row.id);
+      const playbackUsers = removeTracksFromPlayback([row.id]);
       if (libraryService.isBlobHash(row.path)) {
         await libraryService.removeRef('music', row.id);
       }

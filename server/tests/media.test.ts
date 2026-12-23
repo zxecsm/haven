@@ -1874,3 +1874,71 @@ describe('聊天', () => {
     expect(cleared.body.content).toBe('');
   });
 });
+
+describe('音乐删除后续播', () => {
+  it('删除当前歌曲后只从队列移除该曲并接着播放下一首', async () => {
+    const uploads = await Promise.all(
+      [0x9101, 0x9102, 0x9103].map((seed) =>
+        agent
+          .post('/api/music/upload')
+          .attach('file', seededWavBuffer(seed), {
+            filename: `playback-${seed}.wav`,
+            contentType: 'audio/wav',
+          }),
+      ),
+    );
+    const ids = uploads.map((res) => res.body.id as string);
+    const [firstId, secondId, thirdId] = ids as [string, string, string];
+    try {
+      await agent
+        .put('/api/music/playback')
+        .send({
+          trackId: secondId,
+          queue: ids,
+          position: 10,
+          playing: true,
+          repeat: 'all',
+          shuffle: false,
+          deviceId: 'delete-device',
+          deviceName: '删除测试端',
+          claim: true,
+        })
+        .expect(200);
+
+      // 删除非当前歌曲：当前歌曲与进度不受影响，只从队列移除被删歌曲
+      await agent.delete(`/api/music/tracks/${firstId}`).expect(204);
+      const afterRemovedQueueTrack = await agent.get('/api/music/playback').expect(200);
+      expect(afterRemovedQueueTrack.body.track.id).toBe(secondId);
+      expect(afterRemovedQueueTrack.body.queue.map((track: { id: string }) => track.id)).toEqual([
+        secondId,
+        thirdId,
+      ]);
+      expect(afterRemovedQueueTrack.body.position).toBeCloseTo(10);
+      expect(afterRemovedQueueTrack.body.playing).toBe(true);
+
+      // 删除当前歌曲：按原队列顺序接续下一首并保持播放状态
+      await agent.delete(`/api/music/tracks/${secondId}`).expect(204);
+      const afterRemovedCurrent = await agent.get('/api/music/playback').expect(200);
+      expect(afterRemovedCurrent.body.track.id).toBe(thirdId);
+      expect(afterRemovedCurrent.body.queue.map((track: { id: string }) => track.id)).toEqual([
+        thirdId,
+      ]);
+      expect(afterRemovedCurrent.body.position).toBe(0);
+      expect(afterRemovedCurrent.body.playing).toBe(true);
+    } finally {
+      for (const id of ids) {
+        await agent.delete(`/api/music/tracks/${id}`);
+        await agent.post('/api/music/tracks/trash/purge').send({ ids: [id] });
+      }
+      await agent
+        .put('/api/music/playback')
+        .send({
+          trackId: null,
+          queue: [],
+          deviceId: 'delete-device',
+          claim: true,
+        })
+        .catch(() => undefined);
+    }
+  });
+});

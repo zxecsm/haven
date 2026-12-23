@@ -1196,20 +1196,6 @@ export const musicRepo = {
     return row;
   },
 
-  clearPlaybackTrack(trackId: string): void {
-    stmt<[string]>('UPDATE music_playback SET track_id = NULL, playing = 0 WHERE track_id = ?').run(
-      trackId,
-    );
-  },
-
-  listPlaybackUsersByTrack(trackId: string): string[] {
-    return stmt<[string], { user_id: string }>(
-      'SELECT user_id FROM music_playback WHERE track_id = ?',
-    )
-      .all(trackId)
-      .map((row) => row.user_id);
-  },
-
   /** 当前播放或队列中包含这些歌曲的播放状态所属用户 */
   listPlaybackUsersByTrackIds(trackIds: string[]): string[] {
     const unique = [...new Set(trackIds)];
