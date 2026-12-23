@@ -58,6 +58,25 @@ macOS 的红绿灯只属于桌面窗口标题栏（`WindowFrame.vue`）：只有
 <FormField label="访问密码" hint="留空表示不需要密码">...</FormField>
 ```
 
+### Select
+
+统一的自定义下拉选择组件（替代 Naive UI 的 `NSelect`），基于 `NPopover` + `NVirtualList` + `SearchInput`，支持搜索、键盘操作、长列表和清除：
+
+```vue
+<Select v-model:value="type" :options="typeOptions" />
+<Select v-model:value="playlistId" :options="playlistOptions" clearable placeholder="不加入歌单" />
+```
+
+- 沿用 `NSelect` 的常用属性命名：`v-model:value`、`options`、`size`、`placeholder`、`clearable`、`disabled`
+- 选项格式为 `{ label, value, disabled? }`，值支持字符串、数字和 `null`
+- `searchable` 默认 `auto`：选项多于 5 条时显示搜索框；可传 `true` / `false` 强制切换
+- 默认 `search-mode="instant"` 输入即过滤；需要点按钮 / 回车才应用关键词时传 `submit`
+- 弹层宽度随触发器与选项内容自适应，并限制在视口内；长列表使用虚拟滚动
+- 支持上下键、Home / End、回车、Esc，Esc 只关闭下拉不会误关外层弹窗
+- 弹层由 `NPopover` 挂到 body，自动复用任务栏高度和层级规则；不要再给组件外面套 `NSelect` 的样式覆盖
+
+`FolderSelect` 基于 `Select` 封装：保留目录树拍平、路径展示、远程搜索和显式提交关键词，外观、搜索框、键盘操作统一由 `Select` 提供。
+
 ### FormActions
 
 统一「取消 / 保存」的右侧布局和 loading / danger 状态：
@@ -86,7 +105,7 @@ macOS 的红绿灯只属于桌面窗口标题栏（`WindowFrame.vue`）：只有
 - `size`：`tiny` / `small` / `medium` / `large`
 - `variant="flat"`：去掉输入框自身背景和边框，用于浮动查找栏
 - `submit-title`：右侧按钮的 title / aria-label，输入框兼作地址栏时传「打开」
-- `FolderSelect` 等下拉列表里的搜索框也复用 `SearchInput`，默认显示搜索按钮，只在点击按钮、回车或清空时才应用关键词 / 触发远程搜索，输入过程中不实时过滤
+- 下拉列表里的搜索框也复用 `SearchInput`：`Select` 默认 `search-mode="instant"` 时隐藏搜索按钮、边输入边过滤；`FolderSelect` 和 `search-mode="submit"` 保留搜索按钮，只在点击按钮、回车或清空时才应用关键词 / 触发远程搜索
 
 ### SelectionBar
 
@@ -97,7 +116,7 @@ macOS 的红绿灯只属于桌面窗口标题栏（`WindowFrame.vue`）：只有
 - 清除按钮固定在操作区末尾，不占用额外宽度
 - 触摸端通过勾选框或顶部「多选」按钮进入多选后，长按列表项做 Shift 区间选择，单击切换选中状态。无拖拽冲突的列表挂 `data-long-press-always`（聊天侧栏会话、群聊邀请成员候选列表、笔记回收站、待办、文件回收站、文件收藏/最近、回收站弹窗、图床、壁纸与壁纸历史、分享、SSH 文件管理、登录设备、管理员用户），未进入多选时长按会选中该项、设为锚点并进入多选，之后长按做区间选择。可拖拽的行由 `useTouchDrag` 派发同名长按事件：未进入多选时长按到点直接开始拖拽，不接管为多选（文件浏览、笔记树、书签分组/卡片、音乐歌单/歌曲、SSH 主机树与快捷命令只通过按钮或勾选进入多选）；已进入多选且存在选中项时长按派发区间选择，继续移动才转为拖拽。聊天消息列表保留系统长按用于选择文本，通过菜单进入多选；未标记 `data-long-press-always` 且不可拖拽的列表，未进入多选时也不接管长按
 - `v-long-press` 的绑定值必须是函数或箭头函数（如 `v-long-press="() => select(item)"`），不能写成立即调用形式 `v-long-press="select(item)"`，否则会在每次渲染时直接执行
-- 批量栏里的选择下拉框统一使用 `FolderSelect`（虚拟滚动 + 搜索 + 路径展示），弹层宽度按选项内容自适应并限制在视口内，不要再用窄触发器限制弹层宽度的 `NSelect`
+- 批量栏里的选择下拉框统一使用 `Select` 或基于它的 `FolderSelect`（虚拟滚动 + 搜索 + 路径展示），弹层宽度按选项内容自适应并限制在视口内，不要再用窄触发器限制弹层宽度的 `NSelect`
 
 ### ToolButton
 

@@ -23,11 +23,11 @@ import IconWrapText from '~icons/lucide/wrap-text';
 import IconX from '~icons/lucide/x';
 import { useStorage } from '@vueuse/core';
 import { basicSetup } from 'codemirror';
-import { NSelect } from 'naive-ui';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import EditorFoot from '@/components/EditorFoot.vue';
 import EditorSearch from '@/components/EditorSearch.vue';
+import Select from '@/components/ui/Select.vue';
 import { useEditorStats } from '@/composables/useEditorStats';
 import { useSettingsStore } from '@/stores/settings';
 import { applySearchQuery, countSearchMatches, selectSearchMatch } from '@/utils/editorSearch';
@@ -419,14 +419,11 @@ onBeforeUnmount(() => {
       </button>
       <div class="tool-field">
         Tab
-        <NSelect
+        <Select
           v-model:value="tabSize"
           size="tiny"
           :options="tabSizeOptions"
-          :virtual-scroll="false"
-          :consistent-menu-width="false"
           class="tab-size-select"
-          :menu-props="{ class: 'tab-size-select-menu' }"
         />
       </div>
       <div class="zoom-group" title="字号">

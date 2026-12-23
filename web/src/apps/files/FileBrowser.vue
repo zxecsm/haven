@@ -30,7 +30,6 @@ import {
   NForm,
   NInput,
   NInputNumber,
-  NSelect,
   NVirtualList,
   useMessage,
   type DropdownOption,
@@ -58,6 +57,7 @@ import FormField from '@/components/ui/FormField.vue';
 import { isTouchPointer } from '@/composables/useTouchDrag';
 import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import Select from '@/components/ui/Select.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
@@ -3455,9 +3455,8 @@ onBeforeUnmount(() => {
       </div>
       <div class="choice-radio">
         <span class="choice-radio-label">重名时</span>
-        <NSelect
+        <Select
           class="conflict-select"
-          :virtual-scroll="false"
           v-model:value="uploadConflict"
           :options="uploadConflictOptions"
         />
@@ -3672,7 +3671,7 @@ onBeforeUnmount(() => {
           <NInput :value="shareName" readonly />
         </FormField>
         <FormField label="有效期">
-          <NSelect :virtual-scroll="false" v-model:value="shareExpiry" :options="expiryOptions" />
+          <Select v-model:value="shareExpiry" :options="expiryOptions" />
         </FormField>
         <FormField label="访问密码">
           <NInput
@@ -3714,25 +3713,15 @@ onBeforeUnmount(() => {
           <NCheckbox v-model:checked="mediaKeepOriginal">保留原文件</NCheckbox>
         </FormField>
         <FormField label="可见性">
-          <NSelect
-            :virtual-scroll="false"
-            v-model:value="mediaVisibility"
-            :options="mediaVisibilityOptions"
-          />
+          <Select v-model:value="mediaVisibility" :options="mediaVisibilityOptions" />
         </FormField>
         <FormField v-if="mediaKind === 'wallpaper'" label="壁纸类型">
-          <NSelect
-            :virtual-scroll="false"
-            v-model:value="mediaWallpaperType"
-            :options="mediaWallpaperOptions"
-          />
+          <Select v-model:value="mediaWallpaperType" :options="mediaWallpaperOptions" />
         </FormField>
         <FormField v-if="mediaKind === 'music' && mediaPlaylists.length > 0" label="同时加入歌单">
-          <NSelect
+          <Select
             v-model:value="mediaPlaylistId"
             clearable
-            filterable
-            :virtual-scroll="false"
             placeholder="不加入歌单"
             :options="mediaPlaylistOptions"
           />
@@ -4714,15 +4703,6 @@ onBeforeUnmount(() => {
 .conflict-select {
   flex: 0 0 6.5rem;
   width: 6.5rem;
-}
-
-.conflict-select :deep(.n-base-selection-label),
-.conflict-select :deep(.n-base-selection-input) {
-  white-space: nowrap;
-}
-
-.conflict-select :deep(.n-base-select-option__content) {
-  white-space: nowrap;
 }
 
 .props {

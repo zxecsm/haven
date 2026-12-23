@@ -160,7 +160,7 @@ onMounted(() => {
   box-sizing: border-box;
 }
 
-.selection-actions :deep(.n-select),
+.selection-actions :deep(.h-select),
 .selection-actions :deep(.folder-select) {
   max-width: min(13rem, 100%);
 }

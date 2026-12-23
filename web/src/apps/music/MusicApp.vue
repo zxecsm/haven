@@ -19,7 +19,6 @@ import {
   NDropdown,
   NForm,
   NInput,
-  NSelect,
   NVirtualList,
   useMessage,
   type DropdownOption,
@@ -44,6 +43,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
+import Select from '@/components/ui/Select.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
@@ -4957,12 +4957,11 @@ function onFileChange(event: Event): void {
                 清空历史
               </NButton>
             </span>
-            <NSelect
+            <Select
               v-if="!mvMode"
               v-model:value="sortKey"
               size="small"
               :options="SORT_OPTIONS"
-              :virtual-scroll="false"
               class="sort-select"
             />
             <span class="library-count">
@@ -5360,10 +5359,9 @@ function onFileChange(event: Event): void {
     >
       <NForm label-placement="top" size="small" @submit.prevent="confirmUpload">
         <FormField label="上传到歌单">
-          <NSelect
+          <Select
             v-model:value="uploadPlaylistId"
             :options="uploadPlaylistOptions"
-            :virtual-scroll="false"
             placeholder="不加入歌单"
           />
         </FormField>
@@ -5548,10 +5546,9 @@ function onFileChange(event: Event): void {
           />
         </FormField>
         <FormField label="可见性">
-          <NSelect
+          <Select
             v-model:value="playlistVisibility"
             :options="playlistVisibilityOptions"
-            :virtual-scroll="false"
             placeholder="可见性"
           />
         </FormField>

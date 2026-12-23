@@ -24,7 +24,7 @@ import IconWrapText from '~icons/lucide/wrap-text';
 import IconX from '~icons/lucide/x';
 import { useStorage } from '@vueuse/core';
 import { basicSetup } from 'codemirror';
-import { NButton, NSelect, useMessage } from 'naive-ui';
+import { NButton, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
@@ -40,6 +40,7 @@ import { editorAutocomplete } from '@/utils/editorCompletion';
 import { editorLanguage } from '@/utils/editorLanguage';
 import DiffView from '@/components/DiffView.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
+import Select from '@/components/ui/Select.vue';
 import { recallEditorMemory, rememberEditorMemory } from './tabMemory';
 
 const props = defineProps<{
@@ -589,14 +590,11 @@ const saveStatus = computed(() => {
       </button>
       <div class="tool-field">
         Tab
-        <NSelect
+        <Select
           v-model:value="tabSize"
           size="tiny"
           :options="tabSizeOptions"
-          :virtual-scroll="false"
-          :consistent-menu-width="false"
           class="tab-size-select"
-          :menu-props="{ class: 'tab-size-select-menu' }"
         />
       </div>
       <div class="zoom-group" title="字号">

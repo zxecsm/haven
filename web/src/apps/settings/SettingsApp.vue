@@ -6,7 +6,6 @@ import {
   NForm,
   NInput,
   NInputNumber,
-  NSelect,
   NSwitch,
   useMessage,
 } from 'naive-ui';
@@ -58,6 +57,7 @@ import VirtualList from '@/components/VirtualList.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import Select from '@/components/ui/Select.vue';
 import { avatarOriginal } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
@@ -1935,15 +1935,13 @@ function showAvatar(url: string | null | undefined): boolean {
 
           <div class="grid">
             <FormField label="请求方法"
-              ><NSelect
-                :virtual-scroll="false"
+              ><Select
                 v-model:value="notify.forward.method"
                 :options="methodOptions"
               />
             </FormField>
             <FormField label="请求体类型"
-              ><NSelect
-                :virtual-scroll="false"
+              ><Select
                 v-model:value="notify.forward.contentType"
                 :options="contentTypeOptions"
               />

@@ -2,15 +2,16 @@
 import IconPlus from '~icons/lucide/plus';
 import IconRefreshCw from '~icons/lucide/refresh-cw';
 import IconTrash2 from '~icons/lucide/trash-2';
-import { NButton, NCheckbox, NCard, NForm, NInput, NSelect, NSwitch, useMessage } from 'naive-ui';
+import { NButton, NCheckbox, NCard, NForm, NInput, NSwitch, useMessage } from 'naive-ui';
 import { ref } from 'vue';
 
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
-import MarqueeText from '@/components/ui/MarqueeText.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
+import Select from '@/components/ui/Select.vue';
 import ToolButton from '@/components/ui/ToolButton.vue';
 
 const message = useMessage();
@@ -26,6 +27,17 @@ const selectOptions = [
   { label: '管理员', value: 'admin' },
   { label: '超级管理员', value: 'superadmin' },
 ];
+const longSelectOptions = [
+  { label: '工作', value: 'work' },
+  { label: '个人', value: 'personal' },
+  { label: '学习笔记', value: 'study' },
+  { label: '项目资料', value: 'project' },
+  { label: '设计灵感', value: 'design' },
+  { label: '阅读清单', value: 'reading' },
+  { label: '待办事项', value: 'todo' },
+  { label: '归档', value: 'archive' },
+];
+const longSelect = ref('personal');
 
 function submit(): void {
   message.success('这是 UI 预览，不会保存');
@@ -66,8 +78,11 @@ function submit(): void {
         <FormField label="文本输入" hint="统一的输入框高度和圆角">
           <NInput v-model:value="input" placeholder="请输入内容" />
         </FormField>
-        <FormField label="下拉选择">
-          <NSelect v-model:value="select" :options="selectOptions" :virtual-scroll="false" />
+        <FormField label="下拉选择" hint="选项较少时自动隐藏搜索框">
+          <Select v-model:value="select" :options="selectOptions" />
+        </FormField>
+        <FormField label="搜索下拉选择" hint="选项较多时显示搜索框，支持清除">
+          <Select v-model:value="longSelect" :options="longSelectOptions" clearable />
         </FormField>
         <div class="ui-inline">
           <NCheckbox v-model:checked="checked">复选框</NCheckbox>
@@ -141,7 +156,7 @@ function submit(): void {
         <NInput v-model:value="input" placeholder="请输入名称" />
       </FormField>
       <FormField label="类型">
-        <NSelect v-model:value="select" :options="selectOptions" :virtual-scroll="false" />
+        <Select v-model:value="select" :options="selectOptions" />
       </FormField>
     </NForm>
     <template #footer>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NCheckbox, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { NCheckbox, NForm, NInput, useMessage } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 
 import { sharesApi } from '@/api/shares';
@@ -8,6 +8,7 @@ import type { ShareItem } from '@/types/api';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import Select from '@/components/ui/Select.vue';
 
 const props = defineProps<{
   show: boolean;
@@ -124,7 +125,7 @@ async function submit(): Promise<void> {
 
       <NForm label-placement="top" size="small">
         <FormField label="有效期">
-          <NSelect v-model:value="expiresHours" :options="expiryOptions" :virtual-scroll="false" />
+          <Select v-model:value="expiresHours" :options="expiryOptions" />
         </FormField>
 
         <FormField label="访问密码">

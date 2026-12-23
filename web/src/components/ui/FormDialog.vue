@@ -39,7 +39,6 @@ const bodyRef = ref<HTMLElement | null>(null);
 const FLOATING_LAYER_SELECTOR = [
   '.n-popover',
   '.n-dropdown',
-  '.n-base-select-menu',
   '.n-date-panel',
   '.n-time-picker-panel',
   '.n-color-picker-panel',
@@ -127,9 +126,5 @@ function handleMaskClick(event: MouseEvent): void {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-}
-
-.form-dialog-body :deep(.n-select) {
-  min-width: 8rem;
 }
 </style>

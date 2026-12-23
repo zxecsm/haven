@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { NButton, NInput, NSelect, useMessage } from 'naive-ui';
+import { NButton, NInput, useMessage } from 'naive-ui';
 import FormField from '@/components/ui/FormField.vue';
+import Select from '@/components/ui/Select.vue';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 
@@ -260,12 +261,7 @@ onBeforeUnmount(clearPoll);
 
         <div class="form">
           <FormField label="日志级别" :hint="LOG_LEVEL_HELP[form.logLevel]">
-            <NSelect
-              :virtual-scroll="false"
-              v-model:value="form.logLevel"
-              size="small"
-              :options="logLevelOptions"
-            />
+            <Select v-model:value="form.logLevel" size="small" :options="logLevelOptions" />
           </FormField>
 
           <div class="level-help">
@@ -280,23 +276,13 @@ onBeforeUnmount(clearPoll);
               label="Cookie Secure"
               hint="默认 auto，按请求协议自动判断。HTTP 部署选 always 会导致无法登录；HTTPS 选 never 会降低安全性。"
             >
-              <NSelect
-                :virtual-scroll="false"
-                v-model:value="form.cookieSecure"
-                size="small"
-                :options="cookieSecureOptions"
-              />
+              <Select v-model:value="form.cookieSecure" size="small" :options="cookieSecureOptions" />
             </FormField>
             <FormField
               label="Trust Proxy"
               hint="修改后需重启服务；不确定时选 off，反向代理一般选 loopback / uniquelocal / 1。"
             >
-              <NSelect
-                :virtual-scroll="false"
-                v-model:value="trustProxyMode"
-                size="small"
-                :options="trustProxyOptions"
-              />
+              <Select v-model:value="trustProxyMode" size="small" :options="trustProxyOptions" />
               <NInput
                 v-if="trustProxyMode === TRUST_PROXY_CUSTOM"
                 v-model:value="trustProxyCustom"

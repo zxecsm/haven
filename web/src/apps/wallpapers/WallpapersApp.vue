@@ -16,7 +16,6 @@ import {
   NDropdown,
   NForm,
   NInput,
-  NSelect,
   useMessage,
   type DropdownOption,
 } from 'naive-ui';
@@ -35,6 +34,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
+import Select from '@/components/ui/Select.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import VirtualList from '@/components/VirtualList.vue';
@@ -1845,14 +1845,10 @@ function onCoverLoad(id: string): void {
           <NInput v-model:value="editTitle" />
         </FormField>
         <FormField label="分类">
-          <NSelect :virtual-scroll="false" v-model:value="editType" :options="typeOptions" />
+          <Select v-model:value="editType" :options="typeOptions" />
         </FormField>
         <FormField label="可见性">
-          <NSelect
-            :virtual-scroll="false"
-            v-model:value="editVisibility"
-            :options="visibilityOptions"
-          />
+          <Select v-model:value="editVisibility" :options="visibilityOptions" />
         </FormField>
       </NForm>
       <template #footer>

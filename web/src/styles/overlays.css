@@ -27,7 +27,6 @@ body.has-desktop-taskbar #v-binder-view-measurer {
  */
 body.has-desktop-taskbar .n-popover,
 body.has-desktop-taskbar .n-dropdown,
-body.has-desktop-taskbar .n-base-select-menu,
 body.has-desktop-taskbar .n-date-panel,
 body.has-desktop-taskbar .n-time-picker-panel,
 body.has-desktop-taskbar .n-color-picker-panel {
@@ -42,11 +41,6 @@ body.has-desktop-taskbar .n-color-picker-panel {
  */
 .n-message-container {
   z-index: 9500 !important;
-}
-
-/* 下拉选项不换行，避免“重命名”等在窄选择器里被拆成两行 */
-.n-base-select-option__content {
-  white-space: nowrap;
 }
 
 /*

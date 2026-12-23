@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NCheckbox, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { NButton, NCheckbox, NForm, NInput, useMessage } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 
 import IconCopy from '~icons/lucide/copy';
@@ -12,6 +12,7 @@ import { writeClipboardText } from '@/utils/clipboard';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import Select from '@/components/ui/Select.vue';
 
 const props = defineProps<{
   show: boolean;
@@ -172,7 +173,7 @@ watch(
 
       <NForm label-placement="top" size="small">
         <FormField label="有效期">
-          <NSelect v-model:value="expiresHours" :options="expiryOptions" :virtual-scroll="false" />
+          <Select v-model:value="expiresHours" :options="expiryOptions" />
         </FormField>
 
         <FormField label="访问密码">

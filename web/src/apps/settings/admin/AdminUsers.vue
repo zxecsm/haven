@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import IconPlus from '~icons/lucide/plus';
 import IconRefresh from '~icons/lucide/refresh-cw';
-import { NButton, NCheckbox, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { NButton, NCheckbox, NForm, NInput, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { computed, onMounted, reactive, ref } from 'vue';
@@ -29,6 +29,7 @@ import { scrollListToTop } from '@/utils/scroll';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import Select from '@/components/ui/Select.vue';
 
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -85,6 +86,16 @@ const roleOptions = [
   { label: '管理员', value: 'admin' },
   { label: '成员', value: 'member' },
 ];
+
+function onStatusFilterChange(value: string | number | null): void {
+  query.status = value === 'active' || value === 'disabled' ? value : '';
+  applyFilters();
+}
+
+function onRoleFilterChange(value: string | number | null): void {
+  query.role = value === 'superadmin' || value === 'admin' || value === 'member' ? value : '';
+  applyFilters();
+}
 
 const addOpen = ref(false);
 const addForm = reactive({
@@ -778,17 +789,15 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
           :busy="loading"
           @search="applyFilters"
         />
-        <NSelect
-          :virtual-scroll="false"
-          v-model:value="query.status"
+        <Select
+          :value="query.status"
           :options="statusOptions"
-          @update:value="applyFilters"
+          @update:value="onStatusFilterChange"
         />
-        <NSelect
-          :virtual-scroll="false"
-          v-model:value="query.role"
+        <Select
+          :value="query.role"
           :options="roleOptions"
-          @update:value="applyFilters"
+          @update:value="onRoleFilterChange"
         />
         <NButton class="h-icon-btn" quaternary size="small" :loading="loading" @click="load">
           <template #icon><IconRefresh /></template>
@@ -992,8 +1001,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
           <NInput v-model:value="addForm.password" type="password" show-password-on="click" />
         </FormField>
         <FormField label="角色">
-          <NSelect
-            :virtual-scroll="false"
+          <Select
             v-model:value="addForm.role"
             :options="[
               { label: '成员', value: 'member' },
@@ -1118,7 +1126,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
   min-width: 12rem;
 }
 
-.filters .n-select {
+.filters .h-select {
   width: 7.5rem;
 }
 
@@ -1381,7 +1389,7 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
     flex-wrap: wrap;
   }
 
-  .filters .n-select {
+  .filters .h-select {
     width: calc(50% - 0.25rem);
   }
 }

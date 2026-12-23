@@ -432,19 +432,6 @@ select option {
   background: var(--h-surface);
 }
 
-/* Naive UI 的 Select 统一高度、字号和圆角 */
-.n-select .n-base-selection {
-  --n-height: 2rem !important;
-  --n-font-size: 0.75rem !important;
-  --n-border-radius: 0.5rem !important;
-}
-
-.n-base-select-menu {
-  --n-border-radius: 0.5rem !important;
-  --n-option-height: 2rem !important;
-  --n-option-font-size: 0.75rem !important;
-}
-
 /* ------------------------------- 触摸拖拽 ------------------------------- */
 [draggable='true'] {
   -webkit-touch-callout: none;
@@ -536,15 +523,4 @@ body.touch-drag-active {
 
 .h-icon-btn.is-active:hover {
   background-color: var(--h-primary-soft-hover) !important;
-}
-
-/* 编辑器工具栏的 Tab 选择：下拉选项行更紧凑，收紧横向留白，
-   避免窄触发框下文字被勾选预留空间挤没 */
-.tab-size-select-menu .n-base-select-option {
-  min-height: 1.5rem;
-  padding: 0 0.5rem;
-}
-
-.tab-size-select-menu .n-base-select-option--show-checkmark {
-  padding-right: 1.75rem;
 }

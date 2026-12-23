@@ -5,7 +5,7 @@ import IconMusic from '~icons/lucide/music';
 import IconPlay from '~icons/lucide/play';
 import IconTrash2 from '~icons/lucide/trash-2';
 import IconUpload from '~icons/lucide/upload';
-import { NButton, NForm, NInput, NSelect, useMessage } from 'naive-ui';
+import { NButton, NForm, NInput, useMessage } from 'naive-ui';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { musicApi, type MusicUpdateInput } from '@/api/music';
@@ -23,6 +23,7 @@ import { useUploadStore } from '@/uploads/queue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import Select from '@/components/ui/Select.vue';
 
 const props = defineProps<{
   show: boolean;
@@ -393,10 +394,9 @@ async function save(): Promise<void> {
         />
       </FormField>
       <FormField label="歌曲可见性">
-        <NSelect
+        <Select
           v-model:value="form.visibility"
           :options="visibilityOptions"
-          :virtual-scroll="false"
           :disabled="loading"
         />
       </FormField>

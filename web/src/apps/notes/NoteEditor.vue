@@ -26,7 +26,6 @@ import {
   NForm,
   NInput,
   NInputNumber,
-  NSelect,
   useMessage,
   type InputInst,
 } from 'naive-ui';
@@ -50,6 +49,7 @@ import type { ViewerImage } from '@/components/ImageViewer.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import Select from '@/components/ui/Select.vue';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { useEditorStats } from '@/composables/useEditorStats';
 import { useNoteImagePreview } from '@/composables/useNoteImagePreview';
@@ -1140,14 +1140,11 @@ defineExpose({ focus });
         </button>
         <div class="tab-field" title="Tab 宽度">
           Tab
-          <NSelect
+          <Select
             v-model:value="tabSize"
             size="tiny"
             :options="tabSizeOptions"
-            :virtual-scroll="false"
-            :consistent-menu-width="false"
             class="tab-size-select"
-            :menu-props="{ class: 'tab-size-select-menu' }"
           />
         </div>
         <span class="divider" />
