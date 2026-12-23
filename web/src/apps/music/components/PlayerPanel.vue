@@ -10,16 +10,19 @@ import IconHeart from '~icons/lucide/heart';
 import IconListPlus from '~icons/lucide/list-plus';
 import IconMaximize2 from '~icons/lucide/maximize-2';
 import IconMinimize2 from '~icons/lucide/minimize-2';
+import IconMinus from '~icons/lucide/minus';
 import IconMusic from '~icons/lucide/music';
 import IconPencil from '~icons/lucide/pencil';
+import IconPlus from '~icons/lucide/plus';
 import IconRepeat from '~icons/lucide/repeat';
 import IconRepeat1 from '~icons/lucide/repeat-1';
+import IconSettings from '~icons/lucide/settings';
 import IconShuffle from '~icons/lucide/shuffle';
 import IconTrash2 from '~icons/lucide/trash-2';
-import { NDropdown, type DropdownOption } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
+import FormDialog from '@/components/ui/FormDialog.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import type { MusicDevice, MusicTrack } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
@@ -99,9 +102,19 @@ const lyricsAlign = useStorage<LyricAlign>(
   'center',
   sessionStorage,
 );
+const LYRICS_FONT_MIN = 0.7;
+const LYRICS_FONT_MAX = 2;
+const LYRICS_FONT_STEP = 0.1;
+const lyricsFontScale = useStorage<number>(
+  `haven:music:lyricsFontScale:${props.clientId}`,
+  1,
+  sessionStorage,
+);
 
 /** 全屏歌词：隐藏左侧封面区和底部控制区，只保留歌词面板 */
 const lyricsFullscreen = ref(false);
+/** 歌词设置弹窗 */
+const lyricsSettingsOpen = ref(false);
 
 watch(rightTab, (tab) => {
   if (tab !== 'lyrics') lyricsFullscreen.value = false;
@@ -114,20 +127,21 @@ watch(
   },
 );
 
-const alignLabel = computed(
-  () => ({ left: '靠左', center: '居中', right: '靠右' })[lyricsAlign.value],
-);
 const modeLabel = computed(
   () => ({ all: '列表循环', one: '单曲循环', shuffle: '随机播放' })[props.mode],
 );
-const alignOptions = computed<DropdownOption[]>(() => [
-  { label: `${lyricsAlign.value === 'left' ? '✓ ' : ''}靠左`, key: 'left' },
-  { label: `${lyricsAlign.value === 'center' ? '✓ ' : ''}居中`, key: 'center' },
-  { label: `${lyricsAlign.value === 'right' ? '✓ ' : ''}靠右`, key: 'right' },
-]);
+const alignOptions = [
+  { key: 'left', label: '靠左', icon: IconAlignLeft },
+  { key: 'center', label: '居中', icon: IconAlignCenter },
+  { key: 'right', label: '靠右', icon: IconAlignRight },
+] as const;
+const clampedFontScale = computed(() =>
+  Math.min(LYRICS_FONT_MAX, Math.max(LYRICS_FONT_MIN, Number(lyricsFontScale.value) || 1)),
+);
 
-function selectAlign(key: string | number): void {
-  if (key === 'left' || key === 'center' || key === 'right') lyricsAlign.value = key;
+function adjustFontScale(delta: number): void {
+  const next = Math.round((clampedFontScale.value + delta) * 100) / 100;
+  lyricsFontScale.value = Math.min(LYRICS_FONT_MAX, Math.max(LYRICS_FONT_MIN, next));
 }
 
 function coverStyle(): Record<string, string> {
@@ -265,19 +279,15 @@ function coverStyle(): Record<string, string> {
               >
                 译
               </button>
-              <NDropdown
-                trigger="click"
-                size="small"
-                placement="bottom-end"
-                :options="alignOptions"
-                @select="selectAlign"
+              <button
+                class="translation-toggle"
+                :class="{ on: lyricsSettingsOpen }"
+                title="歌词设置"
+                aria-label="歌词设置"
+                @click="lyricsSettingsOpen = true"
               >
-                <button class="translation-toggle" :title="`歌词对齐：${alignLabel}`">
-                  <IconAlignLeft v-if="lyricsAlign === 'left'" />
-                  <IconAlignCenter v-else-if="lyricsAlign === 'center'" />
-                  <IconAlignRight v-else />
-                </button>
-              </NDropdown>
+                <IconSettings />
+              </button>
               <button
                 class="translation-toggle"
                 :class="{ on: lyricsFullscreen }"
@@ -298,6 +308,7 @@ function coverStyle(): Record<string, string> {
               :lines="lyrics"
               :align="lyricsAlign"
               :show-translation="showTranslation"
+              :font-scale="clampedFontScale"
               :current-time="currentTime"
               :empty-text="canEdit ? '暂无歌词' : '这首歌还没有歌词'"
               :empty-hint="canEdit ? '点「编辑」，把 LRC 歌词粘贴进去' : ''"
@@ -369,6 +380,70 @@ function coverStyle(): Record<string, string> {
           </div>
         </div>
       </footer>
+
+      <FormDialog
+        v-model:show="lyricsSettingsOpen"
+        title="歌词设置"
+        width="sm"
+        mask-closable
+        close-on-esc
+      >
+        <div class="lyrics-settings">
+          <div class="setting-row">
+            <span class="setting-label">对齐方式</span>
+            <div class="align-options" role="radiogroup" aria-label="歌词对齐方式">
+              <button
+                v-for="option in alignOptions"
+                :key="option.key"
+                type="button"
+                class="align-option"
+                :class="{ active: lyricsAlign === option.key }"
+                role="radio"
+                :aria-checked="lyricsAlign === option.key"
+                @click="lyricsAlign = option.key"
+              >
+                <component :is="option.icon" />
+                <span>{{ option.label }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <span class="setting-label">字体大小</span>
+            <div class="font-size-control">
+              <button
+                type="button"
+                class="font-btn"
+                title="缩小歌词字体"
+                aria-label="缩小歌词字体"
+                :disabled="clampedFontScale <= LYRICS_FONT_MIN"
+                @click="adjustFontScale(-LYRICS_FONT_STEP)"
+              >
+                <IconMinus />
+              </button>
+              <span class="font-value">{{ Math.round(clampedFontScale * 100) }}%</span>
+              <button
+                type="button"
+                class="font-btn"
+                title="放大歌词字体"
+                aria-label="放大歌词字体"
+                :disabled="clampedFontScale >= LYRICS_FONT_MAX"
+                @click="adjustFontScale(LYRICS_FONT_STEP)"
+              >
+                <IconPlus />
+              </button>
+              <button
+                type="button"
+                class="font-reset"
+                :disabled="clampedFontScale === 1"
+                @click="lyricsFontScale = 1"
+              >
+                重置
+              </button>
+            </div>
+          </div>
+        </div>
+      </FormDialog>
     </template>
   </section>
 </template>
@@ -681,6 +756,127 @@ function coverStyle(): Record<string, string> {
   gap: 0.3125rem;
   align-items: center;
   margin-left: auto;
+}
+
+.lyrics-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.setting-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--h-text-dim);
+}
+
+.align-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+.align-option {
+  display: flex;
+  gap: 0.3125rem;
+  align-items: center;
+  justify-content: center;
+  height: 2rem;
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.align-option svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.align-option:hover {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.align-option.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.font-size-control {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+.font-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  color: var(--h-text);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.font-btn svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.font-btn:hover:not(:disabled) {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+}
+
+.font-btn:disabled,
+.font-reset:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.font-value {
+  min-width: 3.25rem;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-strong);
+  text-align: center;
+}
+
+.font-reset {
+  height: 2rem;
+  padding: 0 0.625rem;
+  margin-left: auto;
+  font: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.font-reset:hover:not(:disabled) {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
 }
 
 .right-body {

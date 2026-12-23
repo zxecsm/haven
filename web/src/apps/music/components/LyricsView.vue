@@ -9,6 +9,7 @@ const props = defineProps<{
   currentTime: number;
   align?: 'left' | 'center' | 'right';
   showTranslation?: boolean;
+  fontScale?: number;
   emptyText?: string;
   emptyHint?: string;
 }>();
@@ -19,6 +20,9 @@ const emit = defineEmits<{
 
 const root = ref<HTMLElement>();
 const active = computed(() => props.lines.findLastIndex((line) => line.time <= props.currentTime));
+const viewStyle = computed<Record<string, string>>(() => ({
+  '--lyrics-scale': String(props.fontScale ?? 1),
+}));
 
 function scrollToActive(behavior: ScrollBehavior = 'smooth'): void {
   const container = root.value;
@@ -57,13 +61,18 @@ watch(
   () => reposition(),
 );
 
+watch(
+  () => props.fontScale,
+  () => reposition(),
+);
+
 onMounted(() => {
   void nextTick(() => scrollToActive('auto'));
 });
 </script>
 
 <template>
-  <div ref="root" class="lyrics-view" :class="`align-${align ?? 'center'}`">
+  <div ref="root" class="lyrics-view" :class="`align-${align ?? 'center'}`" :style="viewStyle">
     <CatEmpty
       v-if="lines.length === 0"
       size="xs"
@@ -94,7 +103,7 @@ onMounted(() => {
   min-height: 0;
   padding: 2rem 1.25rem;
   overflow-y: auto;
-  font-size: 0.875rem;
+  font-size: calc(0.875rem * var(--lyrics-scale, 1));
   line-height: 2;
   color: var(--h-text-dim);
   text-align: center;
@@ -130,7 +139,7 @@ onMounted(() => {
 }
 
 .lyric-translation {
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--lyrics-scale, 1));
   line-height: 1.6;
   color: var(--h-text-dim);
   opacity: 0.8;
@@ -139,7 +148,7 @@ onMounted(() => {
 
 /* 只高亮原文，翻译保持辅助文字样式 */
 .lyric.active .lyric-text {
-  font-size: 1rem;
+  font-size: calc(1rem * var(--lyrics-scale, 1));
   font-weight: 600;
   color: var(--h-primary);
 }
@@ -154,11 +163,11 @@ onMounted(() => {
 @media (max-width: 767px) {
   .lyrics-view {
     padding: 1.25rem 0.75rem;
-    font-size: 0.8125rem;
+    font-size: calc(0.8125rem * var(--lyrics-scale, 1));
   }
 
   .lyric.active .lyric-text {
-    font-size: 0.9375rem;
+    font-size: calc(0.9375rem * var(--lyrics-scale, 1));
   }
 }
 </style>
