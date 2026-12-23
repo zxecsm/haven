@@ -45,6 +45,9 @@ const emit = defineEmits<{
 }>();
 
 const isOpen = computed(() => props.expanded[props.node.id] ?? true);
+/** 只有存在子项时才认定为已展开；空文件夹即使持久化为 true 也显示闭合图标 */
+const hasChildren = computed(() => props.node.children.length > 0);
+const isExpandedWithChildren = computed(() => isOpen.value && hasChildren.value);
 const count = computed(() => props.counts.get(props.node.id) ?? 0);
 const isPicked = computed(() => props.selectedGroupIds.has(props.node.id));
 /** 多选或重命名时禁止拖拽排序 */
@@ -110,8 +113,7 @@ function toggle(event: MouseEvent): void {
   emit('toggle', props.node.id, !isOpen.value);
 }
 
-function startRename(event?: MouseEvent): void {
-  event?.stopPropagation();
+function startRename(): void {
   emit('start-rename', props.node.id);
 }
 
@@ -158,7 +160,6 @@ function onLongPress(): void {
       :draggable="canDrag"
       v-long-press="onLongPress"
       @click="emit('select', node.id, $event)"
-      @dblclick="startRename"
       @dragstart="onDragStart"
       @dragend="emit('drag-end')"
       @dragover="onDragOver"
@@ -174,16 +175,18 @@ function onLongPress(): void {
       />
 
       <button
-        v-if="node.children.length > 0"
+        v-if="hasChildren"
         class="chevron"
-        :class="{ open: isOpen }"
+        :class="{ open: isExpandedWithChildren }"
+        :title="isExpandedWithChildren ? '收起' : '展开'"
+        :aria-expanded="isExpandedWithChildren"
         @click="toggle"
       >
         <IconChevronRight />
       </button>
-      <span v-else class="chevron placeholder" />
+      <span v-else class="chevron placeholder" aria-hidden="true" />
 
-      <component :is="isOpen ? IconFolderOpen : IconFolder" class="icon" />
+      <component :is="isExpandedWithChildren ? IconFolderOpen : IconFolder" class="icon" />
 
       <input
         v-if="renaming"
@@ -287,14 +290,23 @@ function onLongPress(): void {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 0.875rem;
-  height: 0.875rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0 -0.125rem;
   padding: 0;
+  font-size: 0.875rem;
   color: var(--h-text-dim);
   cursor: pointer;
   background: transparent;
   border: 0;
-  transition: transform 0.15s ease;
+  border-radius: 0.25rem;
+  transition:
+    transform 0.15s ease,
+    background 0.12s ease;
+}
+
+.chevron:hover {
+  background: var(--h-hover);
 }
 
 .chevron.open {

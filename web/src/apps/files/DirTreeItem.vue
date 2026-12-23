@@ -15,8 +15,8 @@ const props = defineProps<{
   activePath: string | null;
   expanded: boolean;
   loading: boolean;
-  /** 根目录行点击时整体收起 / 展开所有子项，而不是只选中 */
-  toggleOnClick?: boolean;
+  /** 目录是否能展开 / 收起（有子项或还没加载完时）；空目录不显示箭头 */
+  expandable: boolean;
   /** 这一行是否允许作为拖拽来源（根目录和系统保留目录不允许） */
   dragSource?: boolean;
   dropTarget?: boolean;
@@ -34,6 +34,7 @@ const emit = defineEmits<{
 }>();
 
 const isDir = computed(() => props.node.kind === 'dir');
+const canExpand = computed(() => isDir.value && props.expandable);
 
 function handleDragStart(event: DragEvent): void {
   if (!props.dragSource) {
@@ -67,13 +68,7 @@ function select(): void {
     emit('open-file', props.node.path);
     return;
   }
-  if (props.toggleOnClick) {
-    emit('open', props.node.path);
-    emit('toggle', props.node.path);
-    return;
-  }
   emit('open', props.node.path);
-  if (!props.expanded) emit('toggle', props.node.path);
 }
 
 function handleChevron(event: MouseEvent): void {
@@ -99,13 +94,26 @@ function handleChevron(event: MouseEvent): void {
       @dragleave="handleDragLeave"
       @drop="handleDrop"
     >
-      <button v-if="isDir" class="chevron" :class="{ open: expanded }" @click="handleChevron">
+      <button
+        v-if="canExpand"
+        class="chevron"
+        :class="{ open: expanded }"
+        :title="expanded ? '收起' : '展开'"
+        :aria-expanded="expanded"
+        @click="handleChevron"
+      >
         <IconChevronRight />
       </button>
       <span v-else class="chevron-spacer" />
 
       <component
-        :is="isDir ? (expanded ? IconFolderOpen : IconFolder) : fileIcon(node.name, 'file')"
+        :is="
+          isDir
+            ? expanded && canExpand
+              ? IconFolderOpen
+              : IconFolder
+            : fileIcon(node.name, 'file')
+        "
         class="icon"
         :class="{ 'file-icon': !isDir }"
       />
@@ -160,14 +168,23 @@ function handleChevron(event: MouseEvent): void {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 0.875rem;
-  height: 0.875rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0 -0.125rem;
   padding: 0;
+  font-size: 0.875rem;
   color: var(--h-text-dim);
   cursor: pointer;
   background: transparent;
   border: 0;
-  transition: transform 0.15s ease;
+  border-radius: 0.25rem;
+  transition:
+    transform 0.15s ease,
+    background 0.12s ease;
+}
+
+.chevron:hover {
+  background: var(--h-hover);
 }
 
 .chevron.open {
@@ -178,6 +195,7 @@ function handleChevron(event: MouseEvent): void {
   flex-shrink: 0;
   width: 0.875rem;
   height: 0.875rem;
+  margin: 0 0.0625rem;
 }
 
 .icon {

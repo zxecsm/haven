@@ -143,6 +143,19 @@ function isDragSource(node: DirTreeNode): boolean {
   return isMovablePath(node.path);
 }
 
+/**
+ * 目录是否显示箭头 / 可展开：
+ * 还没加载过、正在加载、还有下一页时都可能展开；加载完且有子项才可展开；
+ * 空目录不可展开，图标也保持闭合。
+ */
+function isDirExpandable(node: DirTreeNode): boolean {
+  if (node.kind !== 'dir') return false;
+  const path = node.path;
+  if (loadingByPath.value[path] || moreByPath.value[path]) return true;
+  const children = childrenByPath.value[path];
+  return children === undefined || children.length > 0;
+}
+
 function canDropOnDir(targetPath: string): boolean {
   return normalizeMovePaths(draggedPaths.value, targetPath).length > 0;
 }
@@ -707,9 +720,7 @@ onBeforeUnmount(() => {
   <div
     class="dir-tree"
     data-long-press-always
-    :data-long-press-select="
-      extraSelecting && selectedExtraIds.size > 0 ? '' : undefined
-    "
+    :data-long-press-select="extraSelecting && selectedExtraIds.size > 0 ? '' : undefined"
     @dragend="onTreeDragEnd"
   >
     <div class="tree-head">
@@ -751,7 +762,7 @@ onBeforeUnmount(() => {
             :active-path="activePath"
             :expanded="Boolean(expanded[row.node.path])"
             :loading="Boolean(loadingByPath[row.node.path])"
-            :toggle-on-click="row.node.path === root.path"
+            :expandable="isDirExpandable(row.node)"
             :drag-source="isDragSource(row.node)"
             :drop-target="dropTargetPath === row.node.path"
             :dragging="draggedPaths.includes(row.node.path)"

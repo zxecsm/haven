@@ -64,6 +64,8 @@ const canDrag = computed(() => !props.renaming && !props.batchMode && !isGroup.v
 
 // 懒加载：默认全部闭合，只有用户展开过或恢复路径时才打开；「未分类」分组默认展开
 const isOpen = computed(() => props.expanded[props.node.id] ?? isGroup.value);
+/** 只有存在子项时才认定为已展开；空文件夹即使持久化为 true 也显示闭合图标 */
+const isExpandedWithChildren = computed(() => isOpen.value && hasChildren.value);
 
 /** 正在编辑的笔记：与操作目标解耦，点击文件夹或空白不会让它失去高亮 */
 const isOpenNote = computed(() => props.node.kind === 'note' && props.openNoteId === props.node.id);
@@ -78,7 +80,7 @@ const isTarget = computed(() => {
 const icon = computed(() => {
   if (!isFolder.value && !isGroup.value) return IconFileText;
   // 空文件夹（没有子项）始终用闭合图标，即使展开状态被持久化为 true
-  return isOpen.value && hasChildren.value ? IconFolderOpen : IconFolder;
+  return isExpandedWithChildren.value ? IconFolderOpen : IconFolder;
 });
 
 const title = computed(() => (props.node.kind === 'note' ? props.node.title : props.node.name));
@@ -188,7 +190,7 @@ function onDrop(event: DragEvent): void {
 
 function toggle(): void {
   if (!hasChildren.value) return;
-  emit('toggle', props.node.id, !isOpen.value);
+  emit('toggle', props.node.id, !isExpandedWithChildren.value);
 }
 
 function onClick(event: MouseEvent): void {
@@ -209,12 +211,6 @@ function onClick(event: MouseEvent): void {
   }
 
   emit('select-folder', props.node.id);
-  toggle();
-}
-
-function onDblClick(): void {
-  if (!isFolder.value) return;
-  emit('start-rename', props.node.id);
 }
 
 /** 触摸端长按笔记行：进入多选或扩展区间选择 */
@@ -304,7 +300,6 @@ function onFolderMore(key: string | number): void {
       :draggable="canDrag"
       v-long-press="onLongPress"
       @click="onClick($event)"
-      @dblclick="onDblClick"
       @dragstart="onDragStart"
       @dragend="onDragEnd"
       @dragover.prevent="onDragOver"
@@ -322,8 +317,9 @@ function onFolderMore(key: string | number): void {
       <button
         v-if="hasChildren"
         class="chevron"
-        :class="{ open: isOpen }"
-        :title="isOpen ? '收起' : '展开'"
+        :class="{ open: isExpandedWithChildren }"
+        :title="isExpandedWithChildren ? '收起' : '展开'"
+        :aria-expanded="isExpandedWithChildren"
         @click.stop="toggle"
       >
         <IconChevronRight />
@@ -438,15 +434,23 @@ function onFolderMore(key: string | number): void {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 1rem;
-  height: 1rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0 -0.125rem;
   padding: 0;
+  font-size: 0.875rem;
   color: var(--h-text-dim);
   cursor: pointer;
   background: transparent;
   border: 0;
   border-radius: 0.25rem;
-  transition: transform 0.15s ease;
+  transition:
+    transform 0.15s ease,
+    background 0.12s ease;
+}
+
+.chevron:hover {
+  background: var(--h-hover);
 }
 
 .chevron.open {
