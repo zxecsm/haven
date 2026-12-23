@@ -72,8 +72,6 @@ export interface FileTreeEntry {
   name: string;
   path: string;
   kind: FileKind;
-  /** 目录是否至少有一个可见子项（文件或子目录）；懒加载的侧栏靠它提前决定是否显示展开箭头 */
-  hasChildren?: boolean;
 }
 
 export interface FileTreePage {
@@ -833,25 +831,6 @@ export const filesService = {
     const parent = await resolveExistingDir(userId, rel);
     const dirents = await readdir(parent.abs, { withFileTypes: true });
 
-    /**
-     * 目录是否有可见子项：只 readdir 一次，不递归、不 stat 子项；
-     * 跟目录树过滤规则一致（跳过隐藏项、根目录保留项、非法路径名）。
-     * 读不了（无权限等）按空处理，用户仍可点开由列表接口给出真实结果。
-     */
-    const dirHasChildren = async (childRel: string): Promise<boolean> => {
-      try {
-        const childAbs = await resolveExistingDir(userId, childRel);
-        const entries = await readdir(childAbs.abs, { withFileTypes: true });
-        // 与 tree() 的候选规则保持一致：只排除根目录保留名和非法路径名
-        return entries.some((entry) => {
-          if (childAbs.rel === '/' && isReservedName(entry.name)) return false;
-          return safeChildRel(childAbs.rel, entry.name) !== null;
-        });
-      } catch {
-        return false;
-      }
-    };
-
     // 普通目录直接相信 Dirent，不再 stat；普通文件不需要额外校验。
     // 符号链接 / junction 仍需完整校验，只有指向根内的项才显示。
     const candidates = dirents.filter((dirent) => {
@@ -861,17 +840,12 @@ export const filesService = {
     });
 
     const children = (
-      await mapLimit(candidates, 32, async (dirent): Promise<FileTreeEntry | null> => {
+      await mapLimit(candidates, 32, async (dirent) => {
         const childRel = safeChildRel(parent.rel, dirent.name);
         if (!childRel) return null;
 
         if (dirent.isDirectory()) {
-          return {
-            name: dirent.name,
-            path: childRel,
-            kind: 'dir' as const,
-            hasChildren: await dirHasChildren(childRel),
-          };
+          return { name: dirent.name, path: childRel, kind: 'dir' as const };
         }
 
         if (!dirent.isSymbolicLink()) {
@@ -881,12 +855,7 @@ export const filesService = {
         const target = await describeChild(userId, parent, dirent.name).catch(() => null);
         if (!target || target.external || !target.targetStat) return null;
         if (target.targetStat.isDirectory()) {
-          return {
-            name: dirent.name,
-            path: childRel,
-            kind: 'dir' as const,
-            hasChildren: await dirHasChildren(childRel),
-          };
+          return { name: dirent.name, path: childRel, kind: 'dir' as const };
         }
         return includeFiles ? { name: dirent.name, path: childRel, kind: 'file' as const } : null;
       })

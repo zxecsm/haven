@@ -15,8 +15,6 @@ const props = defineProps<{
   activePath: string | null;
   expanded: boolean;
   loading: boolean;
-  /** 目录是否能展开 / 收起（有子项或还没加载完时）；空目录不显示箭头 */
-  expandable: boolean;
   /** 这一行是否允许作为拖拽来源（根目录和系统保留目录不允许） */
   dragSource?: boolean;
   dropTarget?: boolean;
@@ -34,7 +32,6 @@ const emit = defineEmits<{
 }>();
 
 const isDir = computed(() => props.node.kind === 'dir');
-const canExpand = computed(() => isDir.value && props.expandable);
 
 function handleDragStart(event: DragEvent): void {
   if (!props.dragSource) {
@@ -95,7 +92,7 @@ function handleChevron(event: MouseEvent): void {
       @drop="handleDrop"
     >
       <button
-        v-if="canExpand"
+        v-if="isDir"
         class="chevron"
         :class="{ open: expanded }"
         :title="expanded ? '收起' : '展开'"
@@ -107,13 +104,7 @@ function handleChevron(event: MouseEvent): void {
       <span v-else class="chevron-spacer" />
 
       <component
-        :is="
-          isDir
-            ? expanded && canExpand
-              ? IconFolderOpen
-              : IconFolder
-            : fileIcon(node.name, 'file')
-        "
+        :is="isDir ? (expanded ? IconFolderOpen : IconFolder) : fileIcon(node.name, 'file')"
         class="icon"
         :class="{ 'file-icon': !isDir }"
       />

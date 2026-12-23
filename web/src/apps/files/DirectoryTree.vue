@@ -125,7 +125,13 @@ const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * setting
 let treeScrollTop = 0;
 
 const visibleRows = computed(() =>
-  flattenVisibleDirTree(root, childrenByPath.value, expanded.value, moreByPath.value),
+  flattenVisibleDirTree(
+    root,
+    childrenByPath.value,
+    expanded.value,
+    loadingByPath.value,
+    moreByPath.value,
+  ),
 );
 
 /* ------------------------------- 目录拖拽 ------------------------------- */
@@ -135,21 +141,6 @@ const draggedPaths = computed(() => activeFileDrag.value?.paths ?? []);
 
 function isDragSource(node: DirTreeNode): boolean {
   return isMovablePath(node.path);
-}
-
-/**
- * 目录是否显示箭头 / 可展开：
- * - 已经加载过的看实际子项；加载中 / 还有下一页时可展开；
- * - 还没加载过时看服务端返回的 hasChildren，未知（旧接口）才按可展开处理。
- * 空目录不可展开、不显示箭头，图标也保持闭合。
- */
-function isDirExpandable(node: DirTreeNode): boolean {
-  if (node.kind !== 'dir') return false;
-  const path = node.path;
-  if (loadingByPath.value[path] || moreByPath.value[path]) return true;
-  const children = childrenByPath.value[path];
-  if (children !== undefined) return children.length > 0;
-  return node.hasChildren !== false;
 }
 
 function canDropOnDir(targetPath: string): boolean {
@@ -758,7 +749,6 @@ onBeforeUnmount(() => {
             :active-path="activePath"
             :expanded="Boolean(expanded[row.node.path])"
             :loading="Boolean(loadingByPath[row.node.path])"
-            :expandable="isDirExpandable(row.node)"
             :drag-source="isDragSource(row.node)"
             :drop-target="dropTargetPath === row.node.path"
             :dragging="draggedPaths.includes(row.node.path)"
@@ -781,11 +771,18 @@ onBeforeUnmount(() => {
             {{ loadingMoreByPath[row.path] ? '加载中…' : '加载更多…' }}
           </button>
           <p
-            v-else
+            v-else-if="row.type === 'loading'"
             class="tree-placeholder"
             :style="{ paddingLeft: `${1.25 + row.depth * 0.875}rem` }"
           >
             加载中…
+          </p>
+          <p
+            v-else
+            class="tree-placeholder"
+            :style="{ paddingLeft: `${1.25 + row.depth * 0.875}rem` }"
+          >
+            空目录
           </p>
         </template>
       </NVirtualList>
