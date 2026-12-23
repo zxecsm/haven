@@ -54,6 +54,7 @@ const distance = computed(() => textWidth.value + props.gap);
 
 const trackStyle = computed<Record<string, string>>(() => ({
   '--marquee-gap': `${props.gap}px`,
+  '--marquee-shift': `-${distance.value}px`,
   '--marquee-duration': `${Math.max(3, distance.value / Math.max(props.speed, 1)).toFixed(2)}s`,
 }));
 
@@ -122,7 +123,7 @@ function onLeave(): void {
           <template v-else>{{ text }}</template>
         </span>
       </span>
-      <span v-if="running" class="marquee__item" aria-hidden="true">
+      <span v-if="running" class="marquee__item marquee__item--clone" aria-hidden="true">
         <span class="marquee__text">
           <slot v-if="$slots.default" />
           <template v-else>{{ text }}</template>
@@ -142,6 +143,7 @@ function onLeave(): void {
 }
 
 .marquee__track {
+  position: relative;
   display: inline-flex;
   max-width: none;
   vertical-align: top;
@@ -150,8 +152,14 @@ function onLeave(): void {
 
 .marquee__item {
   flex: none;
-  padding-right: var(--marquee-gap, 2.5rem);
   white-space: nowrap;
+}
+
+/* 滚动副本脱离文档流：不吃布局宽度，避免把居中文本挤偏或让自动宽度容器多出间距 */
+.marquee__item--clone {
+  position: absolute;
+  top: 0;
+  left: calc(100% + var(--marquee-gap, 2.5rem));
 }
 
 .marquee__text {
@@ -198,7 +206,7 @@ function onLeave(): void {
   }
 
   to {
-    transform: translateX(-50%);
+    transform: translateX(var(--marquee-shift, -50%));
   }
 }
 

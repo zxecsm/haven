@@ -11,7 +11,6 @@ import logoPaw from '@/assets/images/logo-paw.png';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import HighlightText from '@/components/HighlightText.vue';
-import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useLauncherStore } from '@/stores/launcher';
@@ -126,9 +125,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             <div v-for="app in apps" :key="app.key" class="launcher-item">
               <button class="launcher-app" @click="launch(app.key)">
                 <span class="app-glyph"><component :is="app.icon" /></span>
-                <MarqueeText class="app-name" mode="hover" :speed="30">
-                  <HighlightText :text="app.title" :query="query" />
-                </MarqueeText>
+                <span class="app-name"><HighlightText :text="app.title" :query="query" /></span>
                 <span v-if="app.shortcut" class="app-key"
                   ><HighlightText :text="app.shortcut.toUpperCase()" :query="query"
                 /></span>
@@ -404,9 +401,11 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 }
 
 .app-name {
-  min-width: 0;
   max-width: 100%;
+  overflow: hidden;
   font-size: 0.6875rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .launcher-empty {
