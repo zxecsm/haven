@@ -434,6 +434,7 @@ function resetDrag(): void {
 }
 
 function onGroupDragStart(event: DragEvent, group: SshQuickGroup): void {
+  if (selectMode.value) return;
   const ids = selectedGroupIds.value.has(group.id) ? [...selectedGroupIds.value] : [group.id];
   dragGroupIds.value = ids;
   dragCommandIds.value = [];
@@ -441,6 +442,7 @@ function onGroupDragStart(event: DragEvent, group: SshQuickGroup): void {
 }
 
 function onCommandDragStart(event: DragEvent, command: SshQuickCommand): void {
+  if (selectMode.value) return;
   const ids = selectedCommandIds.value.has(command.id)
     ? [...selectedCommandIds.value]
     : [command.id];
@@ -638,7 +640,7 @@ function runCommand(command: SshQuickCommand): void {
           'drop-before': groupDropId === group.id && groupDropPosition === 'before',
           'drop-after': groupDropId === group.id && groupDropPosition === 'after',
         }"
-        draggable="true"
+        :draggable="!selectMode"
         v-long-press="() => onGroupLongPress(group)"
         @dragstart="onGroupDragStart($event, group)"
         @dragend="resetDrag"
@@ -733,7 +735,7 @@ function runCommand(command: SshQuickCommand): void {
           'drop-after': commandDropId === command.id && commandDropPosition === 'after',
         }"
         :title="`${command.command}\n自动回车：${command.enter ? '是' : '否'}`"
-        draggable="true"
+        :draggable="!selectMode"
         v-long-press="() => onCommandLongPress(command)"
         @dragstart="onCommandDragStart($event, command)"
         @dragend="resetDrag"

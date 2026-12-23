@@ -135,7 +135,7 @@ function commitRename(): void {
       :data-ssh-kind="'group'"
       :data-ssh-id="node.id"
       :data-ssh-parent-id="node.parentId ?? ''"
-      draggable="true"
+      :draggable="!editing && !selectMode"
       @click="onGroupClick"
       @dblclick="startRename"
     >
@@ -188,7 +188,7 @@ function commitRename(): void {
         :data-ssh-kind="'host'"
         :data-ssh-id="host.id"
         :data-ssh-group-id="host.groupId ?? ''"
-        draggable="true"
+        :draggable="!selectMode"
         v-long-press="() => onHostLongPress(host)"
         @click="onHostClick($event, host)"
       >

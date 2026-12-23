@@ -1623,6 +1623,7 @@ function siblingGroups(parentId: string | null): BookmarkGroup[] {
 }
 
 function startBookmarkDrag(bookmark: Bookmark, event: DragEvent): void {
+  if (isTrash.value || selecting.value) return;
   const ids = selectedIds.value.has(bookmark.id) ? [...selectedIds.value] : [bookmark.id];
   dragging.value = { type: 'bookmark', id: bookmark.id, ids };
   if (event.dataTransfer) {
@@ -1636,6 +1637,7 @@ function startBookmarkDrag(bookmark: Bookmark, event: DragEvent): void {
 }
 
 function startGroupDrag(id: string): void {
+  if (groupSelecting.value) return;
   dragging.value = { type: 'group', id };
 }
 
@@ -2209,7 +2211,7 @@ async function exportBookmarksFile(): Promise<void> {
                     'is-trash': isTrash,
                   }"
                   :title="bookmark.url"
-                  :draggable="!isTrash"
+                  :draggable="!isTrash && !selecting"
                   v-long-press="() => onCardLongPress(bookmark)"
                   @dragstart="startBookmarkDrag(bookmark, $event)"
                   @dragover="onCardDragOver(bookmark, $event)"

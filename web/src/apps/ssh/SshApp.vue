@@ -339,6 +339,7 @@ function treeRowFromTarget(target: EventTarget | null): HTMLElement | null {
 }
 
 function onTreeDragStart(event: DragEvent): void {
+  if (treeSelecting.value) return;
   const row = treeRowFromTarget(event.target);
   if (!row) return;
   const kind = row.dataset.sshKind as TreeItemKind | undefined;
@@ -2395,7 +2396,7 @@ watch(
           :data-ssh-kind="'host'"
           :data-ssh-id="host.id"
           :data-ssh-group-id="''"
-          draggable="true"
+          :draggable="!treeSelecting"
           v-long-press="() => onTreeLongPress(host.id)"
           @click="onLooseHostClick($event, host)"
         >

@@ -98,6 +98,7 @@ function onDrop(event: DragEvent): void {
 }
 
 function onDragStart(event: DragEvent): void {
+  if (props.renaming || props.selectMode) return;
   event.stopPropagation();
   emit('drag-start', props.node.id);
 }
@@ -152,7 +153,7 @@ function onLongPress(): void {
         'drop-after': dropHint === 'after',
       }"
       :style="{ paddingLeft: `${0.375 + depth * 0.875}rem` }"
-      :draggable="!renaming"
+      :draggable="!renaming && !selectMode"
       v-long-press="onLongPress"
       @click="emit('select', node.id, $event)"
       @dblclick="startRename"

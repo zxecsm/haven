@@ -93,7 +93,7 @@ watch(
 );
 
 function onDragStart(event: DragEvent): void {
-  if (props.renaming) return;
+  if (props.renaming || props.batchMode) return;
   if (props.node.kind !== 'folder' && props.node.kind !== 'note') return;
   event.stopPropagation();
   const payload = {
