@@ -410,6 +410,7 @@ onBeforeUnmount(() => {
         <PlayerProgress :current-time="currentTime" :duration="duration" @seek="seek" />
 
         <div class="now-controls">
+          <PlayerRate :rate="rate" @update:rate="rate = $event" />
           <PlayerControls
             :playing="playing"
             :buffering="buffering"
@@ -418,6 +419,17 @@ onBeforeUnmount(() => {
             @previous="previous"
             @next="next()"
           />
+          <button
+            class="mode-btn"
+            :class="{ on: mode !== 'all' }"
+            :title="modeLabel"
+            :aria-label="modeLabel"
+            @click="cycleMode"
+          >
+            <IconShuffle v-if="mode === 'shuffle'" />
+            <IconRepeat1 v-else-if="mode === 'one'" />
+            <IconRepeat v-else />
+          </button>
           <div class="now-tools">
             <button
               v-if="currentTrack.hasVideo"
@@ -439,20 +451,8 @@ onBeforeUnmount(() => {
             >
               歌词
             </button>
-            <PlayerRate :rate="rate" @update:rate="rate = $event" />
-            <button
-              class="mode-btn"
-              :class="{ on: mode !== 'all' }"
-              :title="modeLabel"
-              :aria-label="modeLabel"
-              @click="cycleMode"
-            >
-              <IconShuffle v-if="mode === 'shuffle'" />
-              <IconRepeat1 v-else-if="mode === 'one'" />
-              <IconRepeat v-else />
-            </button>
-            <PlayerVolume :volume="volume" @update:volume="volume = $event" />
           </div>
+          <PlayerVolume :volume="volume" @update:volume="volume = $event" />
         </div>
 
         <p v-if="error" class="now-error">{{ error }}</p>
@@ -700,7 +700,7 @@ onBeforeUnmount(() => {
 .now-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
+  gap: 0.375rem 0.5rem;
   align-items: center;
   justify-content: space-between;
   margin-top: 0.5rem;
@@ -710,7 +710,6 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 0.375rem;
   align-items: center;
-  margin-left: auto;
 }
 
 .mode-btn {
