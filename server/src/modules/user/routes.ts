@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { SESSION_COOKIE, sessionCookieOptions } from '../../auth/cookie.js';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { USERNAME_PATTERN, USERNAME_RULE } from '../../utils/username.js';
@@ -92,7 +92,7 @@ userRoutes.get('/sessions', (req, res) => {
 
 userRoutes.delete('/sessions/batch', (req, res) => {
   const { ids } = z
-    .object({ ids: z.array(z.string().min(1)).min(1).max(BATCH_LIMIT) })
+    .object({ ids: withBulkLimit(z.array(z.string().min(1)).min(1)) })
     .parse(req.body ?? {});
   const revoked = userSessionService.revokeMany(req.user!.id, ids);
   res.json({ revoked });

@@ -81,7 +81,6 @@ import type {
 } from '@/types/api';
 import { useUploadStore } from '@/uploads/queue';
 import { avatarOriginal, avatarThumb } from '@/utils/avatar';
-import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
@@ -956,11 +955,9 @@ async function markSelectedRead(): Promise<void> {
   const succeeded: string[] = [];
   let conversations = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await chatApi.markReadBatch(batch);
-      conversations += result.conversations;
-      succeeded.push(...batch);
-    });
+    const result = await chatApi.markReadBatch(ids);
+    conversations += result.conversations;
+    succeeded.push(...ids);
     message.success(`已标记 ${conversations} 个会话为已读`);
   } catch (error) {
     message.error((error as Error).message);
@@ -988,11 +985,9 @@ async function toggleSelectedPinned(): Promise<void> {
   const succeeded: string[] = [];
   let updated = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await chatApi.setConversationsPinnedBatch(batch, pinned);
-      updated += result.updated;
-      succeeded.push(...batch);
-    });
+    const result = await chatApi.setConversationsPinnedBatch(ids, pinned);
+    updated += result.updated;
+    succeeded.push(...ids);
     message.success(`${pinned ? '已置顶' : '已取消置顶'} ${updated} 个会话`);
   } catch (error) {
     message.error((error as Error).message);
@@ -1022,11 +1017,9 @@ async function toggleSelectedMuted(): Promise<void> {
   const succeeded: string[] = [];
   let updated = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await chatApi.setConversationsMutedBatch(batch, muted);
-      updated += result.updated;
-      succeeded.push(...batch);
-    });
+    const result = await chatApi.setConversationsMutedBatch(ids, muted);
+    updated += result.updated;
+    succeeded.push(...ids);
     message.success(`${muted ? '已开启' : '已关闭'}勿扰（${updated} 个会话）`);
   } catch (error) {
     message.error((error as Error).message);
@@ -3016,6 +3009,14 @@ function clearSelection(): void {
   messageAnchor.value = null;
 }
 
+/** 按当前展示顺序收集选中的消息 ID，避免依赖点击顺序 */
+function selectedMessageIds(): string[] {
+  const selected = selectedSet.value;
+  return visibleMessagePool.value
+    .filter((msg) => selected.has(msg.id))
+    .map((msg) => msg.id);
+}
+
 function recallSelected(): void {
   const target = peer.value;
   if (!target) return;
@@ -3040,15 +3041,11 @@ function recallSelected(): void {
       const updatedMessages: ChatMessage[] = [];
       let recalled = 0;
       try {
-        await runBatched(
-          own.map((msg) => msg.id),
-          async (batch) => {
-            const result = await chatApi.recall(target.id, batch);
-            recalled += result.recalled.length;
-            if (result.messages?.length) updatedMessages.push(...result.messages);
-            succeeded.push(...batch);
-          },
-        );
+        const batch = own.map((msg) => msg.id);
+        const result = await chatApi.recall(target.id, batch);
+        recalled += result.recalled.length;
+        if (result.messages?.length) updatedMessages.push(...result.messages);
+        succeeded.push(...batch);
         message.success(`已撤回 ${recalled} 条消息`);
       } catch (error) {
         message.error((error as Error).message);
@@ -3170,19 +3167,17 @@ function applyForwardSearch(): void {
 async function doForward(): Promise<void> {
   const target = peer.value;
   const targetId = forwardTargetId.value;
-  const ids = [...selectedIds.value];
+  const ids = selectedMessageIds();
   if (!target || !targetId || ids.length === 0) return;
 
   forwarding.value = true;
   let forwardedTotal = 0;
   let lastForwarded: ChatMessage | undefined;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await chatApi.forward(target.id, targetId, batch);
-      forwardedTotal += result.forwarded;
-      const forwarded = result.messages.at(-1);
-      if (forwarded) lastForwarded = forwarded;
-    });
+    const result = await chatApi.forward(target.id, targetId, ids);
+    forwardedTotal += result.forwarded;
+    const forwarded = result.messages.at(-1);
+    if (forwarded) lastForwarded = forwarded;
     message.success(`已转发 ${forwardedTotal} 条消息`);
     forwardOpen.value = false;
     selectionMode.value = false;

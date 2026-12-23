@@ -825,6 +825,7 @@ export interface UploadConfig {
 
 export interface LimitsConfig {
   pageSize: number;
+  bulk: number;
   notes: { count: number; folders: number; depth: number; direct: number };
   bookmarks: { count: number; groups: number; depth: number };
   images: { count: number };

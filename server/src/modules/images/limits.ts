@@ -1,6 +1,6 @@
 import { getConfig } from '../../config/index.js';
 import { imageRepo } from '../../db/repos/image.repo.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { assertBulkSize, getBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 
 export const IMAGE_LIMITS = {
@@ -8,7 +8,7 @@ export const IMAGE_LIMITS = {
     return getConfig().limits.images.count;
   },
   get batch() {
-    return BATCH_LIMIT;
+    return getBulkLimit();
   },
   get pageSize() {
     return getConfig().limits.pageSize;
@@ -23,7 +23,5 @@ export function assertCanCreateImages(userId: string, count = 1): void {
 }
 
 export function assertBatchSize(count: number): void {
-  if (count > IMAGE_LIMITS.batch) {
-    throw AppError.badRequest(`一次最多操作 ${IMAGE_LIMITS.batch} 张图片`);
-  }
+  assertBulkSize(count, '张图片');
 }

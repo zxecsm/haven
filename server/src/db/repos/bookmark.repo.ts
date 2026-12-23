@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export interface BookmarkGroupRow {
   id: string;
@@ -55,6 +56,14 @@ export interface BookmarkListCursor {
 export interface BookmarkTrashCursor {
   deletedAt: number;
   id: string;
+}
+
+function compareManualOrder(a: BookmarkRow, b: BookmarkRow): number {
+  return (
+    a.sort_order - b.sort_order ||
+    b.updated_at - a.updated_at ||
+    (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  );
 }
 
 function filterClause(
@@ -296,22 +305,28 @@ export const bookmarkRepo = {
   ): { rows: BookmarkRow[]; total: number } {
     if (groupIds.length === 0) return { rows: [], total: 0 };
 
-    const placeholders = groupIds.map(() => '?').join(', ');
-    const values: unknown[] = [userId, ...groupIds];
-    const total =
-      stmt<unknown[], { count: number }>(
-        `SELECT COUNT(*) AS count FROM bookmark
-         WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})`,
-      ).get(...values)?.count ?? 0;
+    let total = 0;
+    const rows: BookmarkRow[] = [];
+    const fetchLimit = offset + limit;
+    for (const chunk of chunkInternal(groupIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      total +=
+        stmt<unknown[], { count: number }>(
+          `SELECT COUNT(*) AS count FROM bookmark
+           WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})`,
+        ).get(userId, ...chunk)?.count ?? 0;
+      rows.push(
+        ...stmt<unknown[], BookmarkRow>(
+          `SELECT * FROM bookmark
+           WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})
+           ORDER BY sort_order, updated_at DESC, id DESC
+           LIMIT ?`,
+        ).all(userId, ...chunk, fetchLimit),
+      );
+    }
 
-    const rows = stmt<unknown[], BookmarkRow>(
-      `SELECT * FROM bookmark
-       WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})
-       ORDER BY sort_order, updated_at DESC, id DESC
-       LIMIT ? OFFSET ?`,
-    ).all(...values, limit, offset);
-
-    return { rows, total };
+    rows.sort(compareManualOrder);
+    return { rows: rows.slice(offset, offset + limit), total };
   },
 
   listAfterByGroups(
@@ -323,37 +338,47 @@ export const bookmarkRepo = {
     if (groupIds.length === 0) return [];
     if (cursor.sortOrder === null) throw new Error('手动排序游标缺少 sort_order');
 
-    const placeholders = groupIds.map(() => '?').join(', ');
-    return stmt<unknown[], BookmarkRow>(
-      `SELECT * FROM bookmark
-       WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})
-         AND (
-           sort_order > ?
-           OR (sort_order = ? AND (updated_at < ? OR (updated_at = ? AND id < ?)))
-         )
-       ORDER BY sort_order, updated_at DESC, id DESC
-       LIMIT ?`,
-    ).all(
-      userId,
-      ...groupIds,
-      cursor.sortOrder,
-      cursor.sortOrder,
-      cursor.timestamp,
-      cursor.timestamp,
-      cursor.id,
-      limit,
-    );
+    const rows: BookmarkRow[] = [];
+    for (const chunk of chunkInternal(groupIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], BookmarkRow>(
+          `SELECT * FROM bookmark
+           WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})
+             AND (
+               sort_order > ?
+               OR (sort_order = ? AND (updated_at < ? OR (updated_at = ? AND id < ?)))
+             )
+           ORDER BY sort_order, updated_at DESC, id DESC
+           LIMIT ?`,
+        ).all(
+          userId,
+          ...chunk,
+          cursor.sortOrder,
+          cursor.sortOrder,
+          cursor.timestamp,
+          cursor.timestamp,
+          cursor.id,
+          limit,
+        ),
+      );
+    }
+    rows.sort(compareManualOrder);
+    return rows.slice(0, limit);
   },
 
   countByGroups(userId: string, groupIds: string[]): number {
     if (groupIds.length === 0) return 0;
-    const placeholders = groupIds.map(() => '?').join(', ');
-    return (
-      stmt<unknown[], { count: number }>(
-        `SELECT COUNT(*) AS count FROM bookmark
-         WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})`,
-      ).get(userId, ...groupIds)?.count ?? 0
-    );
+    let total = 0;
+    for (const chunk of chunkInternal(groupIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      total +=
+        stmt<unknown[], { count: number }>(
+          `SELECT COUNT(*) AS count FROM bookmark
+           WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (${placeholders})`,
+        ).get(userId, ...chunk)?.count ?? 0;
+    }
+    return total;
   },
 
   counts(userId: string): BookmarkCountsRow {

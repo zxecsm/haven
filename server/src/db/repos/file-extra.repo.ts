@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export interface FileFavoriteRow {
   id: string;
@@ -100,10 +101,14 @@ export const fileFavoriteRepo = {
   removeByIds(userId: string, ids: string[]): number {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return 0;
-    const placeholders = unique.map(() => '?').join(', ');
-    return stmt<string[]>(
-      `DELETE FROM file_favorite WHERE user_id = ? AND id IN (${placeholders})`,
-    ).run(userId, ...unique).changes;
+    let changes = 0;
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      changes += stmt<string[]>(
+        `DELETE FROM file_favorite WHERE user_id = ? AND id IN (${placeholders})`,
+      ).run(userId, ...chunk).changes;
+    }
+    return changes;
   },
 
   clear(userId: string): number {
@@ -147,10 +152,14 @@ export const fileHistoryRepo = {
   removeByIds(userId: string, ids: string[]): number {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return 0;
-    const placeholders = unique.map(() => '?').join(', ');
-    return stmt<string[]>(
-      `DELETE FROM file_history WHERE user_id = ? AND id IN (${placeholders})`,
-    ).run(userId, ...unique).changes;
+    let changes = 0;
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      changes += stmt<string[]>(
+        `DELETE FROM file_history WHERE user_id = ? AND id IN (${placeholders})`,
+      ).run(userId, ...chunk).changes;
+    }
+    return changes;
   },
 
   clear(userId: string): number {

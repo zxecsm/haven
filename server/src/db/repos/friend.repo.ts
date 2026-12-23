@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 import type { UserRow } from '../../modules/user/types.js';
 
 export type FriendRequestStatus = 'pending' | 'accepted' | 'rejected' | 'cancelled';
@@ -46,26 +47,41 @@ export const friendRepo = {
   /** 批量判断搜索结果里哪些已经是好友 */
   friendIdsAmong(userId: string, ids: string[]): string[] {
     if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(', ');
-    return stmt<unknown[], { friend_id: string }>(
-      `SELECT friend_id FROM friendship WHERE user_id = ? AND friend_id IN (${placeholders})`,
-    )
-      .all(userId, ...ids)
-      .map((row) => row.friend_id);
+    const result: string[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      result.push(
+        ...stmt<unknown[], { friend_id: string }>(
+          `SELECT friend_id FROM friendship WHERE user_id = ? AND friend_id IN (${placeholders})`,
+        )
+          .all(userId, ...chunk)
+          .map((row) => row.friend_id),
+      );
+    }
+    return result;
   },
 
   /** 批量取搜索结果里与当前用户相关的待处理申请（按时间倒序），只认未过期的申请 */
   pendingAmong(userId: string, ids: string[], createdAfter: number): FriendRequestRow[] {
     if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(', ');
-    return stmt<unknown[], FriendRequestRow>(
-      `SELECT * FROM friend_request
-       WHERE status = 'pending'
-         AND created_at > ?
-         AND ((from_id = ? AND to_id IN (${placeholders}))
-           OR (to_id = ? AND from_id IN (${placeholders})))
-       ORDER BY created_at DESC`,
-    ).all(createdAfter, userId, ...ids, userId, ...ids);
+    const rows: FriendRequestRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], FriendRequestRow>(
+          `SELECT * FROM friend_request
+           WHERE status = 'pending'
+             AND created_at > ?
+             AND ((from_id = ? AND to_id IN (${placeholders}))
+               OR (to_id = ? AND from_id IN (${placeholders})))`,
+        ).all(createdAfter, userId, ...chunk, userId, ...chunk),
+      );
+    }
+    return rows.sort(
+      (a, b) =>
+        b.created_at - a.created_at ||
+        (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+    );
   },
 
   listIncoming(toId: string, createdAfter: number): FriendRequestRow[] {

@@ -340,6 +340,7 @@ const thumbScopes = ref<ThumbnailScope[]>(THUMB_SCOPE_OPTIONS.map((item) => item
 
 const DEFAULT_LIMITS: LimitsConfig = {
   pageSize: 200,
+  bulk: 5000,
   notes: { count: 10_000, folders: 1_000, depth: 8, direct: 1_000 },
   bookmarks: { count: 20_000, groups: 1_000, depth: 8 },
   images: { count: 10_000 },
@@ -2491,6 +2492,13 @@ function showAvatar(url: string | null | undefined): boolean {
                 <label class="field"
                   ><span>列表每页上限</span
                   ><NInputNumber v-model:value="configForm.limits.pageSize" :min="1" :max="500"
+                /></label>
+                <label class="field"
+                  ><span>批量操作上限</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.bulk"
+                    :min="1"
+                    :max="1000000"
                 /></label>
                 <label class="field"
                   ><span>分享最长有效期（天）</span

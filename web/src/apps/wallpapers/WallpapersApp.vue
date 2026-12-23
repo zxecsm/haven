@@ -45,7 +45,6 @@ import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 import { useWallpaperStore, type WallpaperHistoryEntry } from '@/stores/wallpaper';
 import type { Wallpaper, WallpaperVisibility } from '@/types/api';
-import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
@@ -326,13 +325,10 @@ async function batchHistoryFavorite(favorite: boolean): Promise<void> {
   historyBatchBusy.value = true;
   const succeeded: string[] = [];
   try {
-    const results = await runBatched(ids, async (batch) => {
-      const result = await wallpapersApi.batchFavorite(batch, favorite);
-      succeeded.push(...batch);
-      return result;
-    });
-    const updated = results.reduce((sum, result) => sum + result.updated, 0);
-    const copied = results.reduce((sum, result) => sum + result.copied, 0);
+    const result = await wallpapersApi.batchFavorite(ids, favorite);
+    succeeded.push(...ids);
+    const updated = result.updated;
+    const copied = result.copied;
     message.success(
       favorite
         ? copied > 0
@@ -376,10 +372,8 @@ async function confirmBatchHistoryRemove(): Promise<void> {
   const removedIds: string[] = [];
   try {
     if (removableIds.length > 0) {
-      await runBatched(removableIds, async (batch) => {
-        await wallpapersApi.batchRemove(batch);
-        removedIds.push(...batch);
-      });
+      await wallpapersApi.batchRemove(removableIds);
+      removedIds.push(...removableIds);
     }
     wallpaperStore.removeHistoryMany(userId.value, entries);
     clearHistorySelection();
@@ -979,12 +973,9 @@ async function restoreTrash(ids: string[]): Promise<void> {
   trashBusy.value = true;
   const succeeded: string[] = [];
   try {
-    const results = await runBatched(ids, async (batch) => {
-      const result = await wallpapersApi.restore(batch);
-      succeeded.push(...batch);
-      return result;
-    });
-    const restored = results.reduce((sum, result) => sum + result.restored, 0);
+    const result = await wallpapersApi.restore(ids);
+    succeeded.push(...ids);
+    const restored = result.restored;
     message.success(`已恢复 ${restored} 张壁纸`);
   } catch (error) {
     message.error((error as Error).message);
@@ -1005,12 +996,9 @@ async function purgeTrash(ids: string[]): Promise<void> {
   trashBusy.value = true;
   const succeeded: string[] = [];
   try {
-    const results = await runBatched(ids, async (batch) => {
-      const result = await wallpapersApi.purge(batch);
-      succeeded.push(...batch);
-      return result;
-    });
-    const purged = results.reduce((sum, result) => sum + result.purged, 0);
+    const result = await wallpapersApi.purge(ids);
+    succeeded.push(...ids);
+    const purged = result.purged;
     message.success(`已彻底删除 ${purged} 张壁纸`);
   } catch (error) {
     message.error((error as Error).message);
@@ -1307,13 +1295,10 @@ async function batchVisibility(value: string | number): Promise<void> {
   batchBusy.value = true;
   const succeeded: string[] = [];
   try {
-    const results = await runBatched(ids, async (batch) => {
-      const result = await wallpapersApi.batchVisibility(batch, visibility);
-      succeeded.push(...batch);
-      return result;
-    });
-    const updated = results.reduce((sum, result) => sum + result.updated, 0);
-    const skipped = results.reduce((sum, result) => sum + result.skipped, 0);
+    const result = await wallpapersApi.batchVisibility(ids, visibility);
+    succeeded.push(...ids);
+    const updated = result.updated;
+    const skipped = result.skipped;
     message.success(
       `已将 ${updated} 张壁纸设为${visibility === 'public' ? '公开' : '私密'}${
         skipped > 0 ? `，跳过 ${skipped} 张` : ''
@@ -1340,13 +1325,10 @@ async function batchFavorite(favorite: boolean): Promise<void> {
   batchFavoriteBusy.value = true;
   const succeeded: string[] = [];
   try {
-    const results = await runBatched(ids, async (batch) => {
-      const result = await wallpapersApi.batchFavorite(batch, favorite);
-      succeeded.push(...batch);
-      return result;
-    });
-    const updated = results.reduce((sum, result) => sum + result.updated, 0);
-    const copied = results.reduce((sum, result) => sum + result.copied, 0);
+    const result = await wallpapersApi.batchFavorite(ids, favorite);
+    succeeded.push(...ids);
+    const updated = result.updated;
+    const copied = result.copied;
     message.success(
       favorite
         ? copied > 0
@@ -1384,12 +1366,9 @@ function batchDelete(): void {
       batchBusy.value = true;
       const succeeded: string[] = [];
       try {
-        const results = await runBatched(ids, async (batch) => {
-          const result = await wallpapersApi.batchRemove(batch);
-          succeeded.push(...batch);
-          return result;
-        });
-        const removed = results.reduce((sum, result) => sum + result.removed, 0);
+        const result = await wallpapersApi.batchRemove(ids);
+        succeeded.push(...ids);
+        const removed = result.removed;
         message.success(`已删除 ${removed} 张壁纸`);
       } catch (error) {
         message.error((error as Error).message);

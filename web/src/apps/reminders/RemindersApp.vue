@@ -25,7 +25,6 @@ import { useRealtimeStore } from '@/stores/realtime';
 import { useRemindersIntentStore } from '@/stores/remindersIntent';
 import { useSettingsStore } from '@/stores/settings';
 import type { Reminder } from '@/types/api';
-import { runBatched } from '@/utils/batch';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import ReminderRow from './ReminderRow.vue';
@@ -751,7 +750,7 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
   clearSelection();
 
   try {
-    await runBatched(ids, (batch) => remindersApi.batch(action, batch));
+    await remindersApi.batch(action, ids);
     void loadSummary();
   } catch (error) {
     message.error((error as Error).message);

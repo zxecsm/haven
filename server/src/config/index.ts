@@ -112,6 +112,7 @@ function limitedInt(min: number, max: number, fallback: number) {
 
 const LIMIT_DEFAULTS = {
   pageSize: 200,
+  bulk: 5_000,
   notes: { count: 10_000, folders: 1_000, depth: 8, direct: 1_000 },
   bookmarks: { count: 20_000, groups: 1_000, depth: 8 },
   images: { count: 10_000 },
@@ -221,6 +222,7 @@ export const ConfigFileSchema = z.object({
   limits: z
     .object({
       pageSize: limitedInt(1, 500, LIMIT_DEFAULTS.pageSize),
+      bulk: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.bulk),
       notes: z
         .object({
           count: limitedInt(1, 1_000_000, LIMIT_DEFAULTS.notes.count),

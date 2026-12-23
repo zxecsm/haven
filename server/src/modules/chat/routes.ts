@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { chatRepo } from '../../db/repos/chat.repo.js';
 import { requireAuth } from '../../middleware/auth.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { sendFileResponse } from '../files/serve.js';
@@ -19,8 +19,8 @@ export const chatRoutes = Router();
 chatRoutes.use(requireAuth);
 
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
-const IdList = z.array(idString).min(1).max(BATCH_LIMIT);
-/** 群成员 ID 列表：实际上限由 limits.chat.groupMembers 在服务层动态校验 */
+const IdList = withBulkLimit(z.array(idString).min(1));
+/** 群成员 ID 列表：这里仅设置配置允许的最大群成员数，实际上限由 limits.chat.groupMembers 在服务层动态校验 */
 const GroupMemberIdList = z.array(idString).min(1).max(10_000);
 
 /** 群聊用户选择列表：与「添加朋友」搜索同款游标分页参数 */
@@ -155,7 +155,7 @@ chatRoutes.patch('/conversations/:id/draft', (req, res) => {
 
 chatRoutes.post('/read/batch', (req, res) => {
   const { conversationIds } = z
-    .object({ conversationIds: z.array(idString).min(1).max(BATCH_LIMIT) })
+    .object({ conversationIds: withBulkLimit(z.array(idString).min(1)) })
     .parse(req.body ?? {});
   res.json(chatService.markReadMany(req.user!.id, conversationIds));
 });
@@ -166,14 +166,14 @@ chatRoutes.post('/read/all', (req, res) => {
 
 chatRoutes.post('/conversations/batch/pin', (req, res) => {
   const { conversationIds, pinned } = z
-    .object({ conversationIds: z.array(idString).min(1).max(BATCH_LIMIT), pinned: z.boolean() })
+    .object({ conversationIds: withBulkLimit(z.array(idString).min(1)), pinned: z.boolean() })
     .parse(req.body ?? {});
   res.json(chatService.setPinnedMany(req.user!.id, conversationIds, pinned));
 });
 
 chatRoutes.post('/conversations/batch/mute', (req, res) => {
   const { conversationIds, muted } = z
-    .object({ conversationIds: z.array(idString).min(1).max(BATCH_LIMIT), muted: z.boolean() })
+    .object({ conversationIds: withBulkLimit(z.array(idString).min(1)), muted: z.boolean() })
     .parse(req.body ?? {});
   res.json(chatService.setMutedMany(req.user!.id, conversationIds, muted));
 });
@@ -340,14 +340,14 @@ chatRoutes.delete('/friends/:userId', async (req, res) => {
 
 chatRoutes.post('/friends/batch-delete', async (req, res) => {
   const { friendIds } = z
-    .object({ friendIds: z.array(idString).min(1).max(BATCH_LIMIT) })
+    .object({ friendIds: withBulkLimit(z.array(idString).min(1)) })
     .parse(req.body ?? {});
   res.json(await friendService.removeMany(req.user!.id, friendIds));
 });
 
 chatRoutes.post('/friends/batch-mute', (req, res) => {
   const { friendIds, muted } = z
-    .object({ friendIds: z.array(idString).min(1).max(BATCH_LIMIT), muted: z.boolean() })
+    .object({ friendIds: withBulkLimit(z.array(idString).min(1)), muted: z.boolean() })
     .parse(req.body ?? {});
   res.json(friendService.setMutedMany(req.user!.id, friendIds, muted));
 });

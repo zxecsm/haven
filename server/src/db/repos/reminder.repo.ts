@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 import type {
   DoneReminderCursor,
   PendingGroup,
@@ -144,56 +145,84 @@ export const reminderRepo = {
 
   /** 批量设为已完成 */
   completeMany(userId: string, ids: string[], now: number): ReminderRow[] {
-    if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(',');
-    return stmt<unknown[], ReminderRow>(
-      `UPDATE reminder SET done_at = ?, updated_at = ?
-       WHERE user_id = ? AND done_at IS NULL AND id IN (${placeholders})
-       RETURNING *`,
-    ).all(now, now, userId, ...ids);
+    const rows: ReminderRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(',');
+      rows.push(
+        ...stmt<unknown[], ReminderRow>(
+          `UPDATE reminder SET done_at = ?, updated_at = ?
+           WHERE user_id = ? AND done_at IS NULL AND id IN (${placeholders})
+           RETURNING *`,
+        ).all(now, now, userId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   /** 批量恢复为未完成，同时清除已通知标记以便恢复后按规则重新提醒 */
   uncompleteMany(userId: string, ids: string[], now: number): ReminderRow[] {
-    if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(',');
-    return stmt<unknown[], ReminderRow>(
-      `UPDATE reminder SET done_at = NULL, notified_at = NULL, updated_at = ?
-       WHERE user_id = ? AND done_at IS NOT NULL AND id IN (${placeholders})
-       RETURNING *`,
-    ).all(now, userId, ...ids);
+    const rows: ReminderRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(',');
+      rows.push(
+        ...stmt<unknown[], ReminderRow>(
+          `UPDATE reminder SET done_at = NULL, notified_at = NULL, updated_at = ?
+           WHERE user_id = ? AND done_at IS NOT NULL AND id IN (${placeholders})
+           RETURNING *`,
+        ).all(now, userId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   /** 统计给定 id 中属于该用户且已完成的条数 */
   countDoneOwned(userId: string, ids: string[]): number {
-    if (ids.length === 0) return 0;
-    const placeholders = ids.map(() => '?').join(',');
-    const row = stmt<unknown[], { count: number }>(
-      `SELECT COUNT(*) AS count FROM reminder
-       WHERE user_id = ? AND done_at IS NOT NULL AND id IN (${placeholders})`,
-    ).get(userId, ...ids);
-    return row?.count ?? 0;
+    let total = 0;
+    for (const chunk of chunkInternal(ids)) {
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(',');
+      const row = stmt<unknown[], { count: number }>(
+        `SELECT COUNT(*) AS count FROM reminder
+         WHERE user_id = ? AND done_at IS NOT NULL AND id IN (${placeholders})`,
+      ).get(userId, ...chunk);
+      total += row?.count ?? 0;
+    }
+    return total;
   },
 
   /** 批量置顶 / 取消置顶 */
   pinMany(userId: string, ids: string[], pinned: boolean, now: number): ReminderRow[] {
-    if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(',');
-    return stmt<unknown[], ReminderRow>(
-      `UPDATE reminder SET pinned = ?, updated_at = ?
-       WHERE user_id = ? AND id IN (${placeholders})
-       RETURNING *`,
-    ).all(pinned ? 1 : 0, now, userId, ...ids);
+    const rows: ReminderRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(',');
+      rows.push(
+        ...stmt<unknown[], ReminderRow>(
+          `UPDATE reminder SET pinned = ?, updated_at = ?
+           WHERE user_id = ? AND id IN (${placeholders})
+           RETURNING *`,
+        ).all(pinned ? 1 : 0, now, userId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   /** 批量删除 */
   removeMany(userId: string, ids: string[]): ReminderRow[] {
-    if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(',');
-    return stmt<unknown[], ReminderRow>(
-      `DELETE FROM reminder WHERE user_id = ? AND id IN (${placeholders})
-       RETURNING *`,
-    ).all(userId, ...ids);
+    const rows: ReminderRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(',');
+      rows.push(
+        ...stmt<unknown[], ReminderRow>(
+          `DELETE FROM reminder WHERE user_id = ? AND id IN (${placeholders})
+           RETURNING *`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   listDue(now: number, limit: number): ReminderRow[] {

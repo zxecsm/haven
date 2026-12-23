@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { publishToUser } from '../../realtime/hub.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { sshQuickService } from './quick.js';
@@ -69,7 +69,7 @@ const sshTestLimiter = rateLimit({
   },
 });
 
-const TreeBatchInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
+const TreeBatchInput = z.object({ ids: withBulkLimit(z.array(idString).min(1)) });
 const TreeAnchorInput = z
   .object({ beforeId: idString.nullish(), afterId: idString.nullish() })
   .refine((value) => !(value.beforeId && value.afterId), '不能同时指定前后锚点');
@@ -126,7 +126,7 @@ const ImportQuickCommandInput = z.object({
 const ImportQuickGroupInput = z.object({
   title: z.string().trim().min(1).max(64),
   sortOrder: z.number().int().optional(),
-  commands: z.array(ImportQuickCommandInput).max(BATCH_LIMIT).optional(),
+  commands: withBulkLimit(z.array(ImportQuickCommandInput)).optional(),
 });
 
 const ImportConfigInput = z.object({
@@ -135,13 +135,13 @@ const ImportConfigInput = z.object({
   exportedAt: z.string().optional(),
   hosts: z
     .object({
-      groups: z.array(ImportGroupInput).max(BATCH_LIMIT).optional(),
-      items: z.array(ImportHostInput).max(1000).optional(),
+      groups: withBulkLimit(z.array(ImportGroupInput)).optional(),
+      items: withBulkLimit(z.array(ImportHostInput)).optional(),
     })
     .optional(),
   quickCommands: z
     .object({
-      groups: z.array(ImportQuickGroupInput).max(100).optional(),
+      groups: withBulkLimit(z.array(ImportQuickGroupInput)).optional(),
     })
     .optional(),
 });
@@ -285,7 +285,7 @@ const QuickCommandInput = z.object({
   command: z.string().min(1).max(2000),
   enter: z.boolean().default(false),
 });
-const QuickIdsInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
+const QuickIdsInput = z.object({ ids: withBulkLimit(z.array(idString).min(1)) });
 const PositionInput = z
   .object({ beforeId: idString.nullish(), afterId: idString.nullish() })
   .refine((value) => !(value.beforeId && value.afterId), '不能同时指定前后锚点');
@@ -547,7 +547,7 @@ sshRoutes.post('/sftp/rename', async (req, res) => {
 
 sshRoutes.post('/sftp/delete', async (req, res) => {
   const { sessionId: id, paths } = z
-    .object({ sessionId, paths: z.array(sftpPath).min(1).max(BATCH_LIMIT) })
+    .object({ sessionId, paths: withBulkLimit(z.array(sftpPath).min(1)) })
     .parse(req.body ?? {});
   const session = getSftpSession(req.user!.id, id);
   await removePaths(session.sftp, paths);

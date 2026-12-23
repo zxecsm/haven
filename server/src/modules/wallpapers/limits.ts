@@ -1,6 +1,6 @@
 import { getConfig } from '../../config/index.js';
 import { wallpaperRepo } from '../../db/repos/wallpaper.repo.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { assertBulkSize, getBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 
 export const WALLPAPER_LIMITS = {
@@ -8,7 +8,7 @@ export const WALLPAPER_LIMITS = {
     return getConfig().limits.wallpapers.count;
   },
   get batch() {
-    return BATCH_LIMIT;
+    return getBulkLimit();
   },
   get pageSize() {
     return getConfig().limits.pageSize;
@@ -23,7 +23,5 @@ export function assertCanCreateWallpapers(userId: string, count = 1): void {
 }
 
 export function assertBatchSize(count: number): void {
-  if (count > WALLPAPER_LIMITS.batch) {
-    throw AppError.badRequest(`一次最多操作 ${WALLPAPER_LIMITS.batch} 张壁纸`);
-  }
+  assertBulkSize(count, '张壁纸');
 }

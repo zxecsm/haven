@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export interface NoteDraftRow {
   user_id: string;
@@ -44,10 +45,14 @@ export const noteDraftRepo = {
   /** 删除指定笔记集合的草稿，用于删除子树时统一清理 */
   removeByNotes(userId: string, noteIds: string[]): number {
     if (noteIds.length === 0) return 0;
-    const placeholders = noteIds.map(() => '?').join(', ');
-    return stmt<unknown[], { changes: number }>(
-      `DELETE FROM note_draft WHERE user_id = ? AND note_id IN (${placeholders})`,
-    ).run(userId, ...noteIds).changes;
+    let changes = 0;
+    for (const chunk of chunkInternal(noteIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      changes += stmt<unknown[], { changes: number }>(
+        `DELETE FROM note_draft WHERE user_id = ? AND note_id IN (${placeholders})`,
+      ).run(userId, ...chunk).changes;
+    }
+    return changes;
   },
 
   remove(userId: string, noteId: string): number {

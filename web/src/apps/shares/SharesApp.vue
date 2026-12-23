@@ -26,7 +26,6 @@ import TopProgress from '@/components/TopProgress.vue';
 import VirtualList from '@/components/VirtualList.vue';
 import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import type { ShareItem, ShareKind } from '@/types/api';
-import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { writeClipboardText } from '@/utils/clipboard';
@@ -432,12 +431,9 @@ function revokeSelected(): void {
       batchBusy.value = true;
       const succeeded: string[] = [];
       try {
-        const results = await runBatched(ids, async (batch) => {
-          const result = await sharesApi.revokeMany(batch);
-          succeeded.push(...batch);
-          return result;
-        });
-        const revoked = results.reduce((sum, result) => sum + result.revoked, 0);
+        const result = await sharesApi.revokeMany(ids);
+        succeeded.push(...ids);
+        const revoked = result.revoked;
         markSelfWrite();
         message.success(`已取消 ${revoked} 条分享`);
       } catch (err) {

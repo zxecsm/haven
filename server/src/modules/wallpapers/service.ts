@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
 import { getConfig } from '../../config/index.js';
+import { transaction } from '../../db/client.js';
 import {
   wallpaperRepo,
   type WallpaperListCursor,
@@ -537,19 +538,24 @@ export const wallpaperService = {
   async removeMany(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    const ownerIds = new Set<string>();
-    for (const id of unique) {
-      const row = wallpaperRepo.findById(id);
-      if (!row) throw AppError.notFound('壁纸不存在');
-      if (row.user_id !== userId && !userIsSuperadmin(userId)) {
-        throw AppError.forbidden('只能删除自己的壁纸');
+    const now = nowMs();
+    return transaction(() => {
+      const ownerIds = new Set<string>();
+      for (const id of unique) {
+        const row = wallpaperRepo.findById(id);
+        if (!row) throw AppError.notFound('壁纸不存在');
+        if (row.user_id !== userId && !userIsSuperadmin(userId)) {
+          throw AppError.forbidden('只能删除自己的壁纸');
+        }
+        ownerIds.add(row.user_id);
       }
-      ownerIds.add(row.user_id);
-    }
-    for (const id of unique) {
-      await wallpaperService.remove(userId, id);
-    }
-    return { removed: unique.length, ownerIds: [...ownerIds] };
+      for (const id of unique) {
+        const row = wallpaperRepo.findById(id);
+        if (!row) continue;
+        wallpaperRepo.softDelete(row.user_id, id, now);
+      }
+      return { removed: unique.length, ownerIds: [...ownerIds] };
+    });
   },
 
   trashList(userId: string, page = 1, pageSize = 60, rawCursor?: string) {
@@ -588,44 +594,55 @@ export const wallpaperService = {
   restore(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    const rows: WallpaperRow[] = [];
-    for (const id of unique) {
-      const row = wallpaperRepo.findAnyById(id);
-      if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) {
-        throw AppError.notFound('壁纸不存在');
+    return transaction(() => {
+      const rows: WallpaperRow[] = [];
+      for (const id of unique) {
+        const row = wallpaperRepo.findAnyById(id);
+        if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) {
+          throw AppError.notFound('壁纸不存在');
+        }
+        rows.push(row);
       }
-      rows.push(row);
-    }
-    let restored = 0;
-    const ownerIds = new Set<string>();
-    for (const row of rows) {
-      ownerIds.add(row.user_id);
-      restored += wallpaperRepo.restore(row.user_id, row.id);
-    }
-    return { restored, ownerIds: [...ownerIds] };
+      let restored = 0;
+      const ownerIds = new Set<string>();
+      for (const row of rows) {
+        ownerIds.add(row.user_id);
+        restored += wallpaperRepo.restore(row.user_id, row.id);
+      }
+      return { restored, ownerIds: [...ownerIds] };
+    });
   },
 
   async purge(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let purged = 0;
-    const ownerIds = new Set<string>();
-    const slotUserIds = new Set<string>();
-    for (const id of unique) {
-      const row = wallpaperRepo.findAnyById(id);
-      if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) continue;
-      // 只允许彻底删除回收站里的记录，防止绕过软删除直接抹掉活跃壁纸
-      if (row.deleted_at === null) continue;
-      for (const uid of userRepo.findSlotUsers(id)) slotUserIds.add(uid);
-      const removed = wallpaperRepo.purge(row.user_id, id);
-      if (!removed) continue;
-      ownerIds.add(row.user_id);
-      if (libraryService.isBlobHash(row.path)) {
-        await libraryService.removeRef('wallpaper', id);
+    const removed = transaction(() => {
+      const ownerIds = new Set<string>();
+      const slotUserIds = new Set<string>();
+      const rows: WallpaperRow[] = [];
+      for (const id of unique) {
+        const row = wallpaperRepo.findAnyById(id);
+        if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) continue;
+        // 只允许彻底删除回收站里的记录，防止绕过软删除直接抹掉活跃壁纸
+        if (row.deleted_at === null) continue;
+        for (const uid of userRepo.findSlotUsers(id)) slotUserIds.add(uid);
+        const count = wallpaperRepo.purge(row.user_id, id);
+        if (!count) continue;
+        ownerIds.add(row.user_id);
+        rows.push(row);
       }
-      purged += 1;
+      return { rows, ownerIds: [...ownerIds], slotUserIds: [...slotUserIds] };
+    });
+    for (const row of removed.rows) {
+      if (libraryService.isBlobHash(row.path)) {
+        await libraryService.removeRef('wallpaper', row.id);
+      }
     }
-    return { purged, ownerIds: [...ownerIds], slotUserIds: [...slotUserIds] };
+    return {
+      purged: removed.rows.length,
+      ownerIds: removed.ownerIds,
+      slotUserIds: removed.slotUserIds,
+    };
   },
 
   async emptyTrash(userId: string) {
@@ -651,21 +668,22 @@ export const wallpaperService = {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
     const next = validateVisibility(visibility);
-    let updated = 0;
-    let skipped = 0;
     const now = nowMs();
 
-    for (const id of unique) {
-      const row = wallpaperRepo.findById(id);
-      // 权限只认壁纸所有者，管理员也不能修改别人的可见性
-      if (!row || row.user_id !== userId) {
-        skipped += 1;
-        continue;
+    return transaction(() => {
+      let updated = 0;
+      let skipped = 0;
+      for (const id of unique) {
+        const row = wallpaperRepo.findById(id);
+        // 权限只认壁纸所有者，管理员也不能修改别人的可见性
+        if (!row || row.user_id !== userId) {
+          skipped += 1;
+          continue;
+        }
+        wallpaperRepo.update(id, { visibility: next }, now);
+        updated += 1;
       }
-      wallpaperRepo.update(id, { visibility: next }, now);
-      updated += 1;
-    }
-
-    return { updated, skipped };
+      return { updated, skipped };
+    });
   },
 };

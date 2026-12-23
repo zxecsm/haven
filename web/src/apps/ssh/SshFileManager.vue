@@ -28,7 +28,6 @@ import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import type { SshRemoteItem } from '@/types/api';
-import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
@@ -515,11 +514,9 @@ function deleteSelected(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await runBatched(names, (batch) =>
-          sshApi.sftpDelete(
-            sessionId.value,
-            batch.map((name) => joinPath(path.value, name)),
-          ),
+        await sshApi.sftpDelete(
+          sessionId.value,
+          names.map((name) => joinPath(path.value, name)),
         );
         selectionAnchor.value = null;
       } catch (err) {

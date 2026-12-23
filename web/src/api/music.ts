@@ -340,6 +340,18 @@ export const musicApi = {
     });
   },
 
+  positionPlaylistTracks(
+    playlistId: string,
+    ids: string[],
+    input: { beforeId?: string | null; afterId?: string | null },
+  ): Promise<{ ok: boolean }> {
+    return httpPatch<{ ok: boolean }>(`/music/playlists/${playlistId}/tracks/position`, {
+      ids,
+      beforeId: input.beforeId ?? null,
+      afterId: input.afterId ?? null,
+    });
+  },
+
   positionPlaylist(
     id: string,
     input: { beforeId?: string | null; afterId?: string | null },

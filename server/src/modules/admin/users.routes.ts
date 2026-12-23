@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { USERNAME_PATTERN, USERNAME_RULE } from '../../utils/username.js';
@@ -52,7 +52,7 @@ adminUserRoutes.post('/batch', async (req, res) => {
   const input = z
     .object({
       action: z.enum(['disable', 'enable', 'reset2fa', 'delete']),
-      ids: z.array(idString).min(1).max(BATCH_LIMIT),
+      ids: withBulkLimit(z.array(idString).min(1)),
     })
     .parse(req.body ?? {});
   res.json(await adminUserService.batch(req.user!.id, input.action, input.ids));

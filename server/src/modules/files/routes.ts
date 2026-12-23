@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import { requireAuth } from '../../middleware/auth.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { isSuperadmin } from '../user/roles.js';
@@ -59,7 +59,7 @@ const renameSchema = z.object({
 const conflictSchema = z.enum(['error', 'overwrite', 'rename']).default('error');
 
 const batchSchema = z.object({
-  paths: z.array(z.string().min(1).max(1024)).min(1).max(BATCH_LIMIT),
+  paths: withBulkLimit(z.array(z.string().min(1).max(1024)).min(1)),
   to: z.string().max(1024).default('/'),
   conflict: conflictSchema,
 });
@@ -99,7 +99,7 @@ fileRoutes.post('/exists', async (req, res) => {
   const input = z
     .object({
       path: z.string().max(1024).default('/'),
-      names: z.array(z.string().min(1).max(255)).min(1).max(5000),
+      names: withBulkLimit(z.array(z.string().min(1).max(255)).min(1)),
     })
     .parse(req.body ?? {});
   res.json({ existing: await filesService.existingNames(req.user!.id, input.path, input.names) });
@@ -261,7 +261,7 @@ fileRoutes.post('/size', (req, res) => {
 });
 
 const modeInput = z.object({
-  paths: z.array(z.string().min(1).max(1024)).min(1).max(BATCH_LIMIT),
+  paths: withBulkLimit(z.array(z.string().min(1).max(1024)).min(1)),
   mode: z.string().regex(/^[0-7]{3}$/, '权限必须是三位八进制数字'),
   recursive: z.boolean().default(false),
 });
@@ -279,7 +279,7 @@ fileRoutes.post('/mode', (req, res) => {
 });
 
 const ownerInput = z.object({
-  paths: z.array(z.string().min(1).max(1024)).min(1).max(BATCH_LIMIT),
+  paths: withBulkLimit(z.array(z.string().min(1).max(1024)).min(1)),
   uid: z.number().int().min(0).max(4_294_967_295),
   gid: z.number().int().min(0).max(4_294_967_295),
   recursive: z.boolean().default(false),
@@ -308,7 +308,7 @@ fileRoutes.post('/chown', (req, res) => {
 
 fileRoutes.post('/trash', (req, res) => {
   const input = z
-    .object({ paths: z.array(z.string().min(1).max(1024)).min(1).max(BATCH_LIMIT) })
+    .object({ paths: withBulkLimit(z.array(z.string().min(1).max(1024)).min(1)) })
     .parse(req.body ?? {});
   const task = startTask(
     req.user!.id,
@@ -321,7 +321,7 @@ fileRoutes.post('/trash', (req, res) => {
 /** 直接从磁盘删除，不经过回收站 */
 fileRoutes.delete('/', (req, res) => {
   const input = z
-    .object({ paths: z.array(z.string().min(1).max(1024)).min(1).max(BATCH_LIMIT) })
+    .object({ paths: withBulkLimit(z.array(z.string().min(1).max(1024)).min(1)) })
     .parse(req.body ?? {});
   const task = startTask(
     req.user!.id,
@@ -358,7 +358,7 @@ fileRoutes.post('/trash/restore', async (req, res) => {
 fileRoutes.post('/trash/restore-batch', (req, res) => {
   const input = z
     .object({
-      ids: z.array(z.string().length(26)).min(1).max(BATCH_LIMIT),
+      ids: withBulkLimit(z.array(z.string().length(26)).min(1)),
       conflict: z.enum(['error', 'rename', 'overwrite']).default('rename'),
     })
     .parse(req.body ?? {});
@@ -373,7 +373,7 @@ fileRoutes.post('/trash/restore-batch', (req, res) => {
 /** 批量彻底删除（任务） */
 fileRoutes.post('/trash/purge', (req, res) => {
   const input = z
-    .object({ ids: z.array(z.string().length(26)).min(1).max(BATCH_LIMIT) })
+    .object({ ids: withBulkLimit(z.array(z.string().length(26)).min(1)) })
     .parse(req.body ?? {});
   const task = startTask(
     req.user!.id,
@@ -404,7 +404,7 @@ fileRoutes.delete('/trash', (req, res) => {
 /* --------------------------- 压缩 / 下载 --------------------------- */
 
 const ZipInput = z.object({
-  paths: z.array(z.string().min(1).max(1024)).min(1).max(BATCH_LIMIT),
+  paths: withBulkLimit(z.array(z.string().min(1).max(1024)).min(1)),
   dest: z.string().max(1024).default('/'),
   name: z.string().trim().min(1).max(200),
 });
@@ -453,7 +453,7 @@ fileRoutes.post('/offline', (req, res) => {
 /* ------------------------------- 收藏 / 历史 ------------------------------- */
 
 const extraIdsSchema = z.object({
-  ids: z.array(z.string().min(1).max(100)).min(1).max(BATCH_LIMIT),
+  ids: withBulkLimit(z.array(z.string().min(1).max(100)).min(1)),
 });
 
 fileRoutes.get('/favorites', (req, res) => {

@@ -24,7 +24,6 @@ import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 import type { HostedImage } from '@/types/api';
-import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
@@ -481,12 +480,9 @@ async function restoreTrash(ids: string[]): Promise<void> {
   batchBusy.value = true;
   const succeeded: string[] = [];
   try {
-    const results = await runBatched(ids, async (batch) => {
-      const result = await imagesApi.restore(batch);
-      succeeded.push(...batch);
-      return result;
-    });
-    const restored = results.reduce((sum, result) => sum + result.restored, 0);
+    const result = await imagesApi.restore(ids);
+    succeeded.push(...ids);
+    const restored = result.restored;
     message.success(`已恢复 ${restored} 张图片`);
   } catch (error) {
     message.error((error as Error).message);
@@ -507,12 +503,9 @@ async function purgeTrash(ids: string[]): Promise<void> {
   batchBusy.value = true;
   const succeeded: string[] = [];
   try {
-    const results = await runBatched(ids, async (batch) => {
-      const result = await imagesApi.purge(batch);
-      succeeded.push(...batch);
-      return result;
-    });
-    const purged = results.reduce((sum, result) => sum + result.purged, 0);
+    const result = await imagesApi.purge(ids);
+    succeeded.push(...ids);
+    const purged = result.purged;
     message.success(`已彻底删除 ${purged} 张图片`);
   } catch (error) {
     message.error((error as Error).message);
@@ -698,12 +691,9 @@ function batchDelete(): void {
       batchBusy.value = true;
       const succeeded: string[] = [];
       try {
-        const results = await runBatched(ids, async (batch) => {
-          const result = await imagesApi.batchRemove(batch);
-          succeeded.push(...batch);
-          return result;
-        });
-        const removed = results.reduce((sum, result) => sum + result.removed, 0);
+        const result = await imagesApi.batchRemove(ids);
+        succeeded.push(...ids);
+        const removed = result.removed;
         message.success(`已删除 ${removed} 张图片`);
       } catch (error) {
         message.error((error as Error).message);

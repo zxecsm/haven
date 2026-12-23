@@ -600,16 +600,18 @@ export const sshService = {
   removeHosts(userId: string, ids: string[]): { removed: number } {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    const existing = unique.map((id) => {
-      const row = sshHostRepo.findOwned(userId, id);
-      if (!row) throw AppError.notFound('SSH 配置不存在');
-      return row;
+    return transaction(() => {
+      const existing = unique.map((id) => {
+        const row = sshHostRepo.findOwned(userId, id);
+        if (!row) throw AppError.notFound('SSH 配置不存在');
+        return row;
+      });
+      for (const id of unique) sshHostRepo.remove(userId, id);
+      for (const row of existing) {
+        sshKnownHostRepo.removeHost(userId, row.host.trim().toLowerCase(), row.port);
+      }
+      return { removed: unique.length };
     });
-    for (const id of unique) sshHostRepo.remove(userId, id);
-    for (const row of existing) {
-      sshKnownHostRepo.removeHost(userId, row.host.trim().toLowerCase(), row.port);
-    }
-    return { removed: unique.length };
   },
 
   positionHosts(
@@ -624,11 +626,13 @@ export const sshService = {
 
     const selected = new Set(unique);
     const all = sshHostRepo.listByUser(userId);
-    if (all.filter((host) => selected.has(host.id)).length !== unique.length) {
-      throw AppError.notFound('SSH 配置不存在');
+    const byId = new Map(all.map((host) => [host.id, host]));
+    for (const id of unique) {
+      if (!byId.has(id)) throw AppError.notFound('SSH 配置不存在');
     }
 
-    const moving = all.filter((host) => selected.has(host.id));
+    // 传入 ids 的顺序即目标顺序
+    const moving = unique.map((id) => byId.get(id)!);
     const target = all.filter((host) => host.group_id === groupId && !selected.has(host.id));
     const anchorId = input.beforeId ?? input.afterId ?? null;
     if (anchorId && selected.has(anchorId)) return { ok: true };
@@ -637,11 +641,13 @@ export const sshService = {
     if (input.afterId && anchorId) index += 1;
     target.splice(index, 0, ...moving);
 
-    const now = nowMs();
-    target.forEach((host, sortOrder) => {
-      if (host.group_id !== groupId || host.sort_order !== sortOrder) {
-        sshHostRepo.update(host.id, { groupId, sortOrder }, now);
-      }
+    transaction(() => {
+      const now = nowMs();
+      target.forEach((host, sortOrder) => {
+        if (host.group_id !== groupId || host.sort_order !== sortOrder) {
+          sshHostRepo.update(host.id, { groupId, sortOrder }, now);
+        }
+      });
     });
     return { ok: true };
   },
@@ -698,11 +704,13 @@ export const sshService = {
   removeGroups(userId: string, ids: string[]): { removed: number } {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    for (const id of unique) {
-      if (!sshGroupRepo.findOwned(userId, id)) throw AppError.notFound('分组不存在');
-    }
-    for (const id of unique) sshGroupRepo.remove(userId, id);
-    return { removed: unique.length };
+    return transaction(() => {
+      for (const id of unique) {
+        if (!sshGroupRepo.findOwned(userId, id)) throw AppError.notFound('分组不存在');
+      }
+      for (const id of unique) sshGroupRepo.remove(userId, id);
+      return { removed: unique.length };
+    });
   },
 
   positionGroups(
@@ -716,8 +724,9 @@ export const sshService = {
 
     const all = sshGroupRepo.listByUser(userId);
     const selected = new Set(unique);
-    if (all.filter((group) => selected.has(group.id)).length !== unique.length) {
-      throw AppError.notFound('分组不存在');
+    const byId = new Map(all.map((group) => [group.id, group]));
+    for (const id of unique) {
+      if (!byId.has(id)) throw AppError.notFound('分组不存在');
     }
 
     if (parentId && selected.has(parentId)) return { ok: true };
@@ -727,7 +736,7 @@ export const sshService = {
     }
     assertGroupMoveDepth(userId, unique, parentId, all);
 
-    const moving = all.filter((group) => selected.has(group.id));
+    const moving = unique.map((id) => byId.get(id)!);
     const target = all.filter((group) => group.parent_id === parentId && !selected.has(group.id));
     const anchorId = input.beforeId ?? input.afterId ?? null;
     if (anchorId && selected.has(anchorId)) return { ok: true };
@@ -736,11 +745,13 @@ export const sshService = {
     if (input.afterId && anchorId) index += 1;
     target.splice(index, 0, ...moving);
 
-    const now = nowMs();
-    target.forEach((group, sortOrder) => {
-      if (group.parent_id !== parentId || group.sort_order !== sortOrder) {
-        sshGroupRepo.update(group.id, { parentId, sortOrder }, now);
-      }
+    transaction(() => {
+      const now = nowMs();
+      target.forEach((group, sortOrder) => {
+        if (group.parent_id !== parentId || group.sort_order !== sortOrder) {
+          sshGroupRepo.update(group.id, { parentId, sortOrder }, now);
+        }
+      });
     });
     return { ok: true };
   },

@@ -70,7 +70,6 @@ import type {
   TaskStatus,
   TaskView,
 } from '@/types/api';
-import { chunkList } from '@/utils/batch';
 import { writeClipboardText } from '@/utils/clipboard';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -379,19 +378,15 @@ async function submitTask(
   }
 }
 
-/** 批量任务按固定上限串行提交；每个批次各自生成任务和本地变更记录 */
+/** 批量操作一次性提交完整列表，由后端任务内部拆分处理 */
 async function submitPathBatches(
   paths: string[],
   request: (batch: string[]) => Promise<{ task: TaskView }>,
   mutation?: (batch: string[]) => PendingTaskMutation,
 ): Promise<{ ok: boolean; succeeded: string[] }> {
-  const succeeded: string[] = [];
-  for (const batch of chunkList(paths)) {
-    const ok = await submitTask(request(batch), mutation?.(batch));
-    if (!ok) return { ok: false, succeeded };
-    succeeded.push(...batch);
-  }
-  return { ok: true, succeeded };
+  if (paths.length === 0) return { ok: true, succeeded: [] };
+  const ok = await submitTask(request(paths), mutation?.(paths));
+  return ok ? { ok: true, succeeded: paths } : { ok: false, succeeded: [] };
 }
 
 async function handleFinishedTask(task: TaskView): Promise<void> {
@@ -1049,7 +1044,7 @@ const allSelected = computed(
     visibleEntries.value.every((entry) => selectedSet.value.has(entry.path)),
 );
 
-// 列表分页单次拉取条数；批量操作会按 500 条分批提交
+// 列表分页单次拉取条数；批量操作单次提交完整列表，由后端按 limits.bulk 校验
 const pageSize = useStorage('haven:files:pageSize', 100);
 
 function snapshotKey(path: string): string {
@@ -2307,21 +2302,9 @@ async function createZip(): Promise<void> {
   zipBusy.value = true;
   const paths = zipEntries.value.map((entry) => entry.path);
   const name = zipName.value.trim();
-  const batches = chunkList(paths);
   closeZipNow();
   try {
-    if (batches.length <= 1) {
-      await submitTask(filesApi.zip(paths, props.path, name), { to: props.path });
-    } else {
-      const base = name.toLowerCase().endsWith('.zip') ? name.slice(0, -4) : name;
-      for (let index = 0; index < batches.length; index += 1) {
-        const ok = await submitTask(
-          filesApi.zip(batches[index]!, props.path, `${base}-part${index + 1}.zip`),
-          { to: props.path },
-        );
-        if (!ok) break;
-      }
-    }
+    await submitTask(filesApi.zip(paths, props.path, name), { to: props.path });
   } finally {
     zipBusy.value = false;
   }
@@ -2499,19 +2482,17 @@ async function startDelete(entriesToDelete: FileEntry[], mode: 'trash' | 'delete
   const succeeded: string[] = [];
 
   try {
-    for (const batch of chunkList(paths)) {
-      const { task } =
-        mode === 'trash' ? await filesApi.trash(batch) : await filesApi.remove(batch);
-      pendingTaskMutations.set(task.id, { paths: batch });
-      // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除，
-      // 别让一个已经改名进隔离区的文件夹继续挂在列表里
-      if (task.status !== 'queued') {
-        startedTasks.add(task.id);
-        removeEntriesLocally(batch);
-      }
-      tasks.receive(task);
-      succeeded.push(...batch);
+    const { task } =
+      mode === 'trash' ? await filesApi.trash(paths) : await filesApi.remove(paths);
+    pendingTaskMutations.set(task.id, { paths });
+    // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除，
+    // 别让一个已经改名进隔离区的文件夹继续挂在列表里
+    if (task.status !== 'queued') {
+      startedTasks.add(task.id);
+      removeEntriesLocally(paths);
     }
+    tasks.receive(task);
+    succeeded.push(...paths);
     message.success(mode === 'trash' ? '已开始移入回收站' : '已开始删除');
   } catch (err) {
     message.error((err as Error).message);

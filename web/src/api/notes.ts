@@ -122,7 +122,7 @@ export const notesApi = {
     return del(`/notes/${id}`);
   },
 
-  /** 批量移入回收站（最多 500 条） */
+  /** 批量移入回收站（单次上限由 limits.bulk 动态控制） */
   removeMany(ids: string[]): Promise<{ removed: number }> {
     return post<{ removed: number }>('/notes/batch/delete', { ids });
   },

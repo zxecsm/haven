@@ -19,7 +19,6 @@ import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { FileFavorite, FileHistoryEntry } from '@/types/api';
-import { runBatched } from '@/utils/batch';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import DirTreeItem from './DirTreeItem.vue';
@@ -531,11 +530,9 @@ async function removeExtras(kind: ExtraKind, ids: string[]): Promise<void> {
   batchBusy.value = true;
   const succeeded: string[] = [];
   try {
-    await runBatched(ids, async (batch) => {
-      if (kind === 'favorites') await filesApi.removeFavorites(batch);
-      else await filesApi.removeHistory(batch);
-      succeeded.push(...batch);
-    });
+    if (kind === 'favorites') await filesApi.removeFavorites(ids);
+    else await filesApi.removeHistory(ids);
+    succeeded.push(...ids);
     message.success(
       ids.length === 1
         ? kind === 'favorites'

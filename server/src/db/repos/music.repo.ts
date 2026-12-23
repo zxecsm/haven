@@ -1,4 +1,5 @@
 import { stmt, transaction } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export type MusicVisibility = 'public' | 'private';
 export type MusicRepeat = 'off' | 'all' | 'one';
@@ -375,10 +376,16 @@ export const musicRepo = {
   findTracksForViewer(viewerId: string, ids: string[]): MusicTrackRow[] {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return [];
-    const placeholders = unique.map(() => '?').join(', ');
-    return stmt<unknown[], MusicTrackRow>(
-      `${TRACK_SELECT} WHERE t.id IN (${placeholders}) AND t.deleted_at IS NULL`,
-    ).all(viewerId, ...unique);
+    const rows: MusicTrackRow[] = [];
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], MusicTrackRow>(
+          `${TRACK_SELECT} WHERE t.id IN (${placeholders}) AND t.deleted_at IS NULL`,
+        ).all(viewerId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   findByOwnerAndPath(userId: string, path: string): MusicTrackRow | null {
@@ -601,14 +608,20 @@ export const musicRepo = {
   },
 
   favoriteTrackIds(userId: string, trackIds: string[]): string[] {
-    if (trackIds.length === 0) return [];
-    const placeholders = trackIds.map(() => '?').join(', ');
-    return stmt<unknown[], { track_id: string }>(
-      `SELECT track_id FROM music_favorite
-       WHERE user_id = ? AND track_id IN (${placeholders})`,
-    )
-      .all(userId, ...trackIds)
-      .map((row) => row.track_id);
+    const result: string[] = [];
+    for (const chunk of chunkInternal(trackIds)) {
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(', ');
+      result.push(
+        ...stmt<unknown[], { track_id: string }>(
+          `SELECT track_id FROM music_favorite
+           WHERE user_id = ? AND track_id IN (${placeholders})`,
+        )
+          .all(userId, ...chunk)
+          .map((row) => row.track_id),
+      );
+    }
+    return result;
   },
 
   listPlaylists(userId: string, limit?: number, offset = 0): MusicPlaylistRow[] {

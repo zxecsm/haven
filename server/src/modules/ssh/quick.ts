@@ -5,6 +5,7 @@ import {
   type SshQuickCommandRow,
   type SshQuickGroupRow,
 } from '../../db/repos/ssh-extra.repo.js';
+import { transaction } from '../../db/client.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
@@ -191,35 +192,42 @@ export const sshQuickService = {
   removeGroups(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    for (const id of unique) {
-      if (!sshQuickGroupRepo.findOwned(userId, id)) throw AppError.notFound('快捷命令分组不存在');
-    }
-    for (const id of unique) sshQuickGroupRepo.remove(userId, id);
-    return { removed: unique.length };
+    return transaction(() => {
+      for (const id of unique) {
+        if (!sshQuickGroupRepo.findOwned(userId, id)) throw AppError.notFound('快捷命令分组不存在');
+      }
+      for (const id of unique) sshQuickGroupRepo.remove(userId, id);
+      return { removed: unique.length };
+    });
   },
 
   removeCommands(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    for (const id of unique) {
-      if (!sshQuickCommandRepo.findOwned(userId, id)) throw AppError.notFound('快捷命令不存在');
-    }
-    for (const id of unique) sshQuickCommandRepo.remove(userId, id);
-    return { removed: unique.length };
+    return transaction(() => {
+      for (const id of unique) {
+        if (!sshQuickCommandRepo.findOwned(userId, id)) throw AppError.notFound('快捷命令不存在');
+      }
+      for (const id of unique) sshQuickCommandRepo.remove(userId, id);
+      return { removed: unique.length };
+    });
   },
 
   moveCommands(userId: string, ids: string[], toGroupId: string) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    const group = sshQuickGroupRepo.findOwned(userId, toGroupId);
-    if (!group) throw AppError.badRequest('快捷命令分组不存在');
-    for (const id of unique) {
-      if (!sshQuickCommandRepo.findOwned(userId, id)) throw AppError.notFound('快捷命令不存在');
-    }
-    for (const id of unique) {
-      sshQuickCommandRepo.moveToGroup(userId, id, group.id, nowMs());
-    }
-    return { moved: unique.length, groupId: group.id };
+    return transaction(() => {
+      const group = sshQuickGroupRepo.findOwned(userId, toGroupId);
+      if (!group) throw AppError.badRequest('快捷命令分组不存在');
+      for (const id of unique) {
+        if (!sshQuickCommandRepo.findOwned(userId, id)) throw AppError.notFound('快捷命令不存在');
+      }
+      const now = nowMs();
+      for (const id of unique) {
+        sshQuickCommandRepo.moveToGroup(userId, id, group.id, now);
+      }
+      return { moved: unique.length, groupId: group.id };
+    });
   },
 
   positionGroups(
@@ -231,22 +239,25 @@ export const sshQuickService = {
     assertBatchSize(unique.length);
     const all = sshQuickGroupRepo.listByUser(userId);
     const selected = new Set(unique);
-    if (all.filter((group) => selected.has(group.id)).length !== unique.length) {
-      throw AppError.notFound('快捷命令分组不存在');
+    const byId = new Map(all.map((group) => [group.id, group]));
+    for (const id of unique) {
+      if (!byId.has(id)) throw AppError.notFound('快捷命令分组不存在');
     }
     const anchorId = input.beforeId ?? input.afterId ?? null;
     if (anchorId && selected.has(anchorId)) return { ok: true };
-    const moving = all.filter((group) => selected.has(group.id));
+    const moving = unique.map((id) => byId.get(id)!);
     const rest = all.filter((group) => !selected.has(group.id));
     let index = anchorId ? rest.findIndex((group) => group.id === anchorId) : rest.length;
     if (index < 0) throw AppError.badRequest('目标分组不存在');
     if (input.afterId && anchorId) index += 1;
     rest.splice(index, 0, ...moving);
-    const now = nowMs();
-    rest.forEach((group, sortOrder) => {
-      if (group.sort_order !== sortOrder) {
-        sshQuickGroupRepo.update(group.id, { sortOrder }, now);
-      }
+    transaction(() => {
+      const now = nowMs();
+      rest.forEach((group, sortOrder) => {
+        if (group.sort_order !== sortOrder) {
+          sshQuickGroupRepo.update(group.id, { sortOrder }, now);
+        }
+      });
     });
     return { ok: true };
   },
@@ -263,22 +274,25 @@ export const sshQuickService = {
     if (!group) throw AppError.notFound('快捷命令分组不存在');
     const all = sshQuickCommandRepo.listByUser(userId).filter((item) => item.group_id === groupId);
     const selected = new Set(unique);
-    if (all.filter((item) => selected.has(item.id)).length !== unique.length) {
-      throw AppError.notFound('快捷命令不存在');
+    const byId = new Map(all.map((item) => [item.id, item]));
+    for (const id of unique) {
+      if (!byId.has(id)) throw AppError.notFound('快捷命令不存在');
     }
     const anchorId = input.beforeId ?? input.afterId ?? null;
     if (anchorId && selected.has(anchorId)) return { ok: true };
-    const moving = all.filter((item) => selected.has(item.id));
+    const moving = unique.map((id) => byId.get(id)!);
     const rest = all.filter((item) => !selected.has(item.id));
     let index = anchorId ? rest.findIndex((item) => item.id === anchorId) : rest.length;
     if (index < 0) throw AppError.badRequest('目标快捷命令不存在');
     if (input.afterId && anchorId) index += 1;
     rest.splice(index, 0, ...moving);
-    const now = nowMs();
-    rest.forEach((item, sortOrder) => {
-      if (item.sort_order !== sortOrder) {
-        sshQuickCommandRepo.update(item.id, { sortOrder }, now);
-      }
+    transaction(() => {
+      const now = nowMs();
+      rest.forEach((item, sortOrder) => {
+        if (item.sort_order !== sortOrder) {
+          sshQuickCommandRepo.update(item.id, { sortOrder }, now);
+        }
+      });
     });
     return { ok: true };
   },

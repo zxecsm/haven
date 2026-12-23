@@ -3,6 +3,7 @@ import { relative, sep } from 'node:path';
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { getConfig } from '../../config/index.js';
 import { CONFIG_DIR_NAME } from '../../config/paths.js';
+import { transaction } from '../../db/client.js';
 import { bookmarkGroupRepo, bookmarkRepo, type BookmarkRow } from '../../db/repos/bookmark.repo.js';
 import { musicRepo } from '../../db/repos/music.repo.js';
 import { noteRepo } from '../../db/repos/note.repo.js';
@@ -728,11 +729,13 @@ export const shareService = {
   },
 
   revokeMany(userId: string, ids: string[]): number {
-    let removed = 0;
+    const unique = [...new Set(ids)];
     const now = nowMs();
-    for (const id of new Set(ids)) {
-      removed += shareRepo.remove(userId, id, now);
-    }
+    const removed = transaction(() => {
+      let count = 0;
+      for (const id of unique) count += shareRepo.remove(userId, id, now);
+      return count;
+    });
     if (removed > 0) publishShares(userId);
     return removed;
   },

@@ -1424,8 +1424,8 @@ describe('压缩、分享、收藏与历史', () => {
 });
 
 describe('回收站', () => {
-  it('一次最多删除 500 个', async () => {
-    const paths = Array.from({ length: 501 }, (_, index) => `/bulk-${index}.txt`);
+  it('一次最多删除单次上限个文件', async () => {
+    const paths = Array.from({ length: 5001 }, (_, index) => `/bulk-${index}.txt`);
     const res = await api().post('/api/files/trash').send({ paths });
     expect(res.status).toBe(400);
   });

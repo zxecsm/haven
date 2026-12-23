@@ -1,5 +1,6 @@
 import { nowMs } from '../../utils/time.js';
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export interface SessionRow {
   id: string;
@@ -136,8 +137,10 @@ export const sessionRepo = {
     const ids = rows.map((row) => row.id);
     if (ids.length === 0) return [];
 
-    const placeholders = ids.map(() => '?').join(', ');
-    stmt<string[], unknown>(`DELETE FROM session WHERE id IN (${placeholders})`).run(...ids);
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      stmt<string[], unknown>(`DELETE FROM session WHERE id IN (${placeholders})`).run(...chunk);
+    }
     return ids;
   },
 };

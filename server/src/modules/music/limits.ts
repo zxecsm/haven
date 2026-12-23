@@ -1,6 +1,6 @@
 import { getConfig } from '../../config/index.js';
 import { musicRepo } from '../../db/repos/music.repo.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { assertBulkSize, getBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 
 export const MUSIC_LIMITS = {
@@ -24,7 +24,7 @@ export const MUSIC_LIMITS = {
     return getConfig().limits.music.favoritePlaylists;
   },
   get batch() {
-    return BATCH_LIMIT;
+    return getBulkLimit();
   },
 };
 
@@ -73,7 +73,5 @@ export function assertCanFavoritePlaylist(userId: string): void {
 }
 
 export function assertBatchSize(count: number): void {
-  if (count > MUSIC_LIMITS.batch) {
-    throw AppError.badRequest(`一次最多操作 ${MUSIC_LIMITS.batch} 首歌曲`);
-  }
+  assertBulkSize(count, '首歌曲');
 }

@@ -9,7 +9,7 @@ import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { uploadTempDir } from '../uploads/service.js';
@@ -81,7 +81,7 @@ musicRoutes.get('/tracks/counts', (req, res) => {
   res.json(musicService.counts(req.user!.id));
 });
 
-const TrackIdsInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
+const TrackIdsInput = z.object({ ids: withBulkLimit(z.array(idString).min(1)) });
 
 musicRoutes.post('/tracks/batch/favorite', (req, res) => {
   const input = TrackIdsInput.extend({ favorite: z.boolean() }).parse(req.body ?? {});
@@ -502,6 +502,21 @@ musicRoutes.post('/playlists/:id/tracks/batch-remove', (req, res) => {
   const { id } = z.object({ id: idString }).parse(req.params);
   const input = TrackIdsInput.parse(req.body ?? {});
   res.json(musicService.removePlaylistTracks(req.user!.id, id, input.ids));
+});
+
+musicRoutes.patch('/playlists/:id/tracks/position', (req, res) => {
+  const { id } = z.object({ id: idString }).parse(req.params);
+  const input = TrackIdsInput.merge(
+    z
+      .object({ beforeId: idString.nullish(), afterId: idString.nullish() })
+      .refine((value) => !(value.beforeId && value.afterId), '不能同时指定前后锚点'),
+  ).parse(req.body ?? {});
+  res.json(
+    musicService.positionPlaylistTracks(req.user!.id, id, input.ids, {
+      beforeId: input.beforeId ?? null,
+      afterId: input.afterId ?? null,
+    }),
+  );
 });
 
 musicRoutes.patch('/playlists/:id/tracks/:trackId/position', (req, res) => {

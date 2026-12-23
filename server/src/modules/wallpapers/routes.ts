@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { publishToUser } from '../../realtime/hub.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
 import { wallpaperService, type WallpaperType } from './service.js';
@@ -101,7 +101,7 @@ wallpaperRoutes.get('/thumb/:id', async (req, res) => {
   res.sendFile(file, { dotfiles: 'allow' });
 });
 
-const WallpaperIdsInput = z.object({ ids: z.array(idString).min(1).max(BATCH_LIMIT) });
+const WallpaperIdsInput = z.object({ ids: withBulkLimit(z.array(idString).min(1)) });
 
 wallpaperRoutes.get('/trash', (req, res) => {
   const query = z

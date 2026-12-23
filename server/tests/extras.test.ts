@@ -273,7 +273,7 @@ describe('待办', () => {
     }
   });
 
-  it('批量完成、恢复和删除最多 500 条', async () => {
+  it('批量完成、恢复和删除，超过单次上限会被拒绝', async () => {
     const ids: string[] = [];
     for (let i = 0; i < 3; i += 1) {
       const created = await agent
@@ -302,7 +302,7 @@ describe('待办', () => {
     expect(removed.body.affected).toBe(3);
 
     const { ulid } = await import('../src/utils/id.js');
-    const tooMany = Array.from({ length: 501 }, () => ulid());
+    const tooMany = Array.from({ length: 5001 }, () => ulid());
     await agent
       .post('/api/reminders/batch')
       .send({ action: 'delete', ids: tooMany })
@@ -586,10 +586,13 @@ describe('图床', () => {
     expect(second.body.items[0].id).not.toBe(first.body.items[0].id);
 
     const { ulid } = await import('../src/utils/id.js');
-    const tooMany = Array.from({ length: 501 }, () => ulid());
+    const tooMany = Array.from({ length: 5001 }, () => ulid());
     await agent.post('/api/images/batch/delete').send({ ids: tooMany }).expect(400);
 
-    const removed = await agent.post('/api/images/batch/delete').send({ ids });
+    // 超过旧版 500 条上限但未超过默认上限时，后端去重后一次处理
+    const removed = await agent
+      .post('/api/images/batch/delete')
+      .send({ ids: Array.from({ length: 600 }, (_, i) => ids[i % ids.length]) });
     expect(removed.body).toEqual({ removed: 3 });
     expect((await agent.get('/api/images')).body.items).toHaveLength(0);
   });

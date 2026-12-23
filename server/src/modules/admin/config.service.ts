@@ -84,12 +84,13 @@ function mergeLimits(
   input: DeepPartial<AppConfig['limits']> | undefined,
 ): AppConfig['limits'] {
   if (!input) return current;
-  const nested = <K extends Exclude<keyof AppConfig['limits'], 'pageSize'>>(key: K) => ({
+  const nested = <K extends Exclude<keyof AppConfig['limits'], 'pageSize' | 'bulk'>>(key: K) => ({
     ...current[key],
     ...((input[key] as Partial<AppConfig['limits'][K]> | undefined) ?? {}),
   });
   return {
     pageSize: input.pageSize ?? current.pageSize,
+    bulk: input.bulk ?? current.bulk,
     notes: nested('notes'),
     bookmarks: nested('bookmarks'),
     images: nested('images'),

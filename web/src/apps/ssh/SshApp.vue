@@ -55,7 +55,6 @@ import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useRealtimeStore } from '@/stores/realtime';
 import type { SshExportConfig, SshGroup, SshHost, SshImportResult } from '@/types/api';
-import { chunkList, runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 
@@ -190,6 +189,19 @@ const visibleTreeItems = computed<FlatTreeItem[]>(() => {
 const visibleHostIds = computed(() =>
   visibleTreeItems.value.filter((item) => item.kind === 'host').map((item) => item.id),
 );
+
+/** 按当前展示顺序收集选中的主机 ID，折叠隐藏的残留选中项追加在后面 */
+function selectedOrderedHostIds(): string[] {
+  const ordered = visibleHostIds.value.filter((id) => selectedHostIds.value.has(id));
+  const seen = new Set(ordered);
+  for (const id of selectedHostIds.value) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
 const allVisibleHostsSelected = computed(
   () =>
     visibleHostIds.value.length > 0 &&
@@ -302,13 +314,13 @@ function onTreeLongPress(id: string): void {
 }
 
 async function moveSelectedTree(): Promise<void> {
-  const hostIds = [...selectedHostIds.value];
+  const hostIds = selectedOrderedHostIds();
   if (hostIds.length === 0) return;
   const target = treeMoveTarget.value || null;
 
   treeMoving.value = true;
   try {
-    await runBatched(hostIds, (batch) => sshApi.positionHosts(batch, target, {}));
+    await sshApi.positionHosts(hostIds, target, {});
     await loadTree();
     message.success('已移动');
   } catch (error) {
@@ -319,7 +331,7 @@ async function moveSelectedTree(): Promise<void> {
 }
 
 function removeSelectedTree(): void {
-  const hostIds = [...selectedHostIds.value];
+  const hostIds = selectedOrderedHostIds();
   if (hostIds.length === 0) return;
   dialog.warning({
     title: '删除选中主机',
@@ -328,7 +340,7 @@ function removeSelectedTree(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await runBatched(hostIds, (batch) => sshApi.removeHosts(batch));
+        await sshApi.removeHosts(hostIds);
         await loadTree();
         message.success('已删除');
       } catch (error) {
@@ -352,7 +364,8 @@ function onTreeDragStart(event: DragEvent): void {
   const id = row.dataset.sshId;
   if ((kind !== 'host' && kind !== 'group') || !id) return;
 
-  const ids = kind === 'host' && selectedHostIds.value.has(id) ? [...selectedHostIds.value] : [id];
+  const ids =
+    kind === 'host' && selectedHostIds.value.has(id) ? selectedOrderedHostIds() : [id];
   treeDrag.value = { kind, ids };
   event.dataTransfer?.setData('application/x-haven-ssh', JSON.stringify({ kind, ids }));
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
@@ -459,25 +472,18 @@ async function onTreeDrop(event: DragEvent): Promise<void> {
       ? drop.id
       : null;
   try {
-    const batches = chunkList(drag.ids);
-    // afterId 锚点固定：倒序提交分片才能保持原始顺序
-    if (drop.position === 'after') batches.reverse();
     if (drag.kind === 'host') {
       const groupId = drop.kind === 'root' ? null : (drop.groupId ?? null);
-      for (const batch of batches) {
-        await sshApi.positionHosts(batch, groupId, {
-          beforeId: drop.position === 'before' ? anchor : null,
-          afterId: drop.position === 'after' ? anchor : null,
-        });
-      }
+      await sshApi.positionHosts(drag.ids, groupId, {
+        beforeId: drop.position === 'before' ? anchor : null,
+        afterId: drop.position === 'after' ? anchor : null,
+      });
     } else {
       const parentId = drop.kind === 'root' ? null : (drop.parentId ?? null);
-      for (const batch of batches) {
-        await sshApi.positionGroups(batch, parentId, {
-          beforeId: drop.position === 'before' ? anchor : null,
-          afterId: drop.position === 'after' ? anchor : null,
-        });
-      }
+      await sshApi.positionGroups(drag.ids, parentId, {
+        beforeId: drop.position === 'before' ? anchor : null,
+        afterId: drop.position === 'after' ? anchor : null,
+      });
     }
     await loadTree();
   } catch (error) {
@@ -1080,29 +1086,10 @@ async function onImportConfigChange(event: Event): Promise<void> {
         version: 1 as const,
         exportedAt: data.exportedAt,
       };
-      const payloads: SshExportConfig[] = [];
-      if (scope === 'hosts') {
-        const source = data.hosts!;
-        for (const batch of chunkList(source.groups)) {
-          payloads.push({ ...base, hosts: { groups: batch, items: [] } });
-        }
-        for (const batch of chunkList(source.items)) {
-          payloads.push({ ...base, hosts: { groups: [], items: batch } });
-        }
-      } else {
-        const entries = data.quickCommands!.groups.flatMap((group) => {
-          const batches = chunkList(group.commands ?? []);
-          if (batches.length === 0) return [{ ...group, commands: [] }];
-          return batches.map((commands) => ({ ...group, commands }));
-        });
-        // 后端单次导入请求的分组数组最多 100 项
-        for (let offset = 0; offset < entries.length; offset += 100) {
-          payloads.push({
-            ...base,
-            quickCommands: { groups: entries.slice(offset, offset + 100) },
-          });
-        }
-      }
+      const payload: SshExportConfig = {
+        ...base,
+        ...(scope === 'hosts' ? { hosts: data.hosts } : { quickCommands: data.quickCommands }),
+      };
       const total: SshImportResult = {
         groupsCreated: 0,
         hostsImported: 0,
@@ -1113,16 +1100,14 @@ async function onImportConfigChange(event: Event): Promise<void> {
       };
       let importedAny = false;
       try {
-        for (const payload of payloads) {
-          const result = await sshApi.importConfig(payload);
-          importedAny = true;
-          total.groupsCreated += result.groupsCreated;
-          total.hostsImported += result.hostsImported;
-          total.hostsSkipped += result.hostsSkipped;
-          total.quickGroupsCreated += result.quickGroupsCreated;
-          total.commandsImported += result.commandsImported;
-          total.commandsSkipped += result.commandsSkipped;
-        }
+        const result = await sshApi.importConfig(payload);
+        importedAny = true;
+        total.groupsCreated += result.groupsCreated;
+        total.hostsImported += result.hostsImported;
+        total.hostsSkipped += result.hostsSkipped;
+        total.quickGroupsCreated += result.quickGroupsCreated;
+        total.commandsImported += result.commandsImported;
+        total.commandsSkipped += result.commandsSkipped;
         message.success(
           scope === 'hosts'
             ? `导入完成：新增主机 ${total.hostsImported} 台，跳过 ${total.hostsSkipped} 台`

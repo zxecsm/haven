@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export type ChatConversationType = 'direct' | 'group';
 export type ChatMemberRole = 'owner' | 'admin' | 'member';
@@ -493,22 +494,35 @@ export const chatRepo = {
   findMessagesByIds(ids: string[]): ChatMessageRow[] {
     const unique = [...new Set(ids)].filter(Boolean);
     if (unique.length === 0) return [];
-    const placeholders = unique.map(() => '?').join(', ');
-    return stmt<string[], ChatMessageRow>(
-      `SELECT rowid AS rowid, * FROM chat_message WHERE id IN (${placeholders})`,
-    ).all(...unique);
+    const rows: ChatMessageRow[] = [];
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<string[], ChatMessageRow>(
+          `SELECT rowid AS rowid, * FROM chat_message WHERE id IN (${placeholders})`,
+        ).all(...chunk),
+      );
+    }
+    return rows;
   },
 
   /** 引用了指定消息的回复消息（撤回后需要把引用状态同步给在线客户端） */
   findRepliesTo(messageIds: string[]): ChatMessageRow[] {
     const unique = [...new Set(messageIds)].filter(Boolean);
     if (unique.length === 0) return [];
-    const placeholders = unique.map(() => '?').join(', ');
-    return stmt<string[], ChatMessageRow>(
-      `SELECT * FROM chat_message
-       WHERE reply_to_id IN (${placeholders})
-       ORDER BY created_at ASC, id ASC`,
-    ).all(...unique);
+    const rows: ChatMessageRow[] = [];
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<string[], ChatMessageRow>(
+          `SELECT * FROM chat_message
+           WHERE reply_to_id IN (${placeholders})`,
+        ).all(...chunk),
+      );
+    }
+    return rows.sort(
+      (a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
   },
 
   deleteMessage(id: string): number {
@@ -519,9 +533,14 @@ export const chatRepo = {
   deleteMessagesByIds(ids: string[]): number {
     const unique = [...new Set(ids)].filter(Boolean);
     if (unique.length === 0) return 0;
-    const placeholders = unique.map(() => '?').join(', ');
-    return stmt<string[]>(`DELETE FROM chat_message WHERE id IN (${placeholders})`).run(...unique)
-      .changes;
+    let changes = 0;
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      changes += stmt<string[]>(`DELETE FROM chat_message WHERE id IN (${placeholders})`).run(
+        ...chunk,
+      ).changes;
+    }
+    return changes;
   },
 
   /**
@@ -1065,9 +1084,15 @@ export const chatRepo = {
 
   draftsFor(userId: string, conversationIds: string[]): ChatDraftRow[] {
     if (conversationIds.length === 0) return [];
-    const placeholders = conversationIds.map(() => '?').join(', ');
-    return stmt<unknown[], ChatDraftRow>(
-      `SELECT * FROM chat_draft WHERE user_id = ? AND conversation_id IN (${placeholders})`,
-    ).all(userId, ...conversationIds);
+    const rows: ChatDraftRow[] = [];
+    for (const chunk of chunkInternal(conversationIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], ChatDraftRow>(
+          `SELECT * FROM chat_draft WHERE user_id = ? AND conversation_id IN (${placeholders})`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows;
   },
 };

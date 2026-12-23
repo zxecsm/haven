@@ -48,7 +48,6 @@ import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { usePendingSet } from '@/composables/usePendingSet';
-import { runBatched } from '@/utils/batch';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -653,6 +652,35 @@ const listRefreshing = computed(
 const selectedTracks = computed(() =>
   visibleTracks.value.filter((track) => selectedTrackIds.value.has(track.id)),
 );
+
+/** 按当前展示顺序收集选中的歌曲 ID */
+function selectedOrderedTrackIds(): string[] {
+  const ordered = selectedTracks.value.map((track) => track.id);
+  const seen = new Set(ordered);
+  for (const id of selectedTrackIds.value) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
+
+/** 按当前展示顺序收集选中的歌单 ID */
+function selectedOrderedPlaylistIds(): string[] {
+  const ordered = playlists.value
+    .filter((playlist) => selectedPlaylistIds.value.has(playlist.id))
+    .map((playlist) => playlist.id);
+  const seen = new Set(ordered);
+  for (const id of selectedPlaylistIds.value) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
+
 const selectedPlaylistCount = computed(() => selectedPlaylistIds.value.size);
 const allPlaylistsSelected = computed(
   () =>
@@ -1421,16 +1449,13 @@ async function restoreMusicTrash(ids: string[]): Promise<void> {
   if (ids.length === 0 || trashBusy.value) return;
   trashBusy.value = true;
   markSelfWrite();
-  const succeeded: string[] = [];
+  const succeeded = [...ids];
   let restoredCount = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const restored = isTracks
-        ? await musicApi.restoreTracks(batch)
-        : await musicApi.restorePlaylists(batch);
-      restoredCount += restored.restored;
-      succeeded.push(...batch);
-    });
+    const restored = isTracks
+      ? await musicApi.restoreTracks(ids)
+      : await musicApi.restorePlaylists(ids);
+    restoredCount = restored.restored;
     message.success(
       isTracks ? `已恢复 ${restoredCount} 首歌曲` : `已恢复 ${restoredCount} 个歌单`,
     );
@@ -1469,16 +1494,13 @@ async function purgeMusicTrash(ids: string[]): Promise<void> {
   if (ids.length === 0 || trashBusy.value) return;
   trashBusy.value = true;
   markSelfWrite();
-  const succeeded: string[] = [];
+  const succeeded = [...ids];
   let purgedCount = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = isTracks
-        ? await musicApi.purgeTracks(batch)
-        : await musicApi.purgePlaylists(batch);
-      purgedCount += result.purged;
-      succeeded.push(...batch);
-    });
+    const result = isTracks
+      ? await musicApi.purgeTracks(ids)
+      : await musicApi.purgePlaylists(ids);
+    purgedCount = result.purged;
     message.success(
       isTracks ? `已彻底删除 ${purgedCount} 首歌曲` : `已彻底删除 ${purgedCount} 个歌单`,
     );
@@ -3545,11 +3567,9 @@ async function confirmHistoryBatchRemove(): Promise<void> {
   try {
     if (alsoRemove) {
       markSelfWrite();
-      await runBatched(ids, async (batch) => {
-        const result = await musicApi.removeTracks(batch);
-        removed += result.removed;
-        removedIds.push(...batch);
-      });
+      const result = await musicApi.removeTracks(ids);
+      removed = result.removed;
+      removedIds.push(...ids);
       applyRemovedHistoryTracks(removedIds, tracks);
     } else {
       musicHistory.removeByTrackIds(userId.value, ids);
@@ -3695,21 +3715,18 @@ function onPlaylistLongPress(playlist: MusicPlaylist): void {
 }
 
 async function batchPlaylistVisibility(value: string | number): Promise<void> {
-  const ids = [...selectedPlaylistIds.value];
+  const ids = selectedOrderedPlaylistIds();
   if (ids.length === 0 || batchPlaylistBusy.value) return;
   const visibility = value === 'public' ? 'public' : 'private';
   batchPlaylistBusy.value = true;
   markSelfWrite();
-  const succeeded: string[] = [];
+  const succeeded = [...ids];
   let updated = 0;
   let skipped = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await musicApi.batchPlaylistVisibility(batch, visibility);
-      updated += result.updated;
-      skipped += result.skipped;
-      succeeded.push(...batch);
-    });
+    const result = await musicApi.batchPlaylistVisibility(ids, visibility);
+    updated = result.updated;
+    skipped = result.skipped;
     message.success(
       `已将 ${updated} 个歌单设为${visibility === 'public' ? '公开' : '私密'}${
         skipped > 0 ? `，跳过 ${skipped} 个` : ''
@@ -3735,7 +3752,7 @@ async function batchPlaylistVisibility(value: string | number): Promise<void> {
 }
 
 function batchDeletePlaylists(): void {
-  const ids = [...selectedPlaylistIds.value];
+  const ids = selectedOrderedPlaylistIds();
   if (ids.length === 0 || batchPlaylistBusy.value) return;
   dialog.warning({
     title: '批量删除歌单',
@@ -3748,11 +3765,9 @@ function batchDeletePlaylists(): void {
       const succeeded: string[] = [];
       let removed = 0;
       try {
-        await runBatched(ids, async (batch) => {
-          const result = await musicApi.batchRemovePlaylists(batch);
-          removed += result.removed;
-          succeeded.push(...batch);
-        });
+        const result = await musicApi.batchRemovePlaylists(ids);
+        removed = result.removed;
+        succeeded.push(...ids);
         message.success(`已删除 ${removed} 个歌单`);
       } catch (error) {
         message.error((error as Error).message);
@@ -3907,12 +3922,10 @@ async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
       added = result.added;
       processedIds.push(...ids);
     } else {
-      await runBatched(ids, async (batch) => {
-        const result = await musicApi.addToPlaylistBatch(playlist.id, batch);
-        added += result.added;
-        skipped += result.skipped;
-        processedIds.push(...batch);
-      });
+      const result = await musicApi.addToPlaylistBatch(playlist.id, ids);
+      added = result.added;
+      skipped = result.skipped;
+      processedIds.push(...ids);
     }
     message.success(
       skipped > 0
@@ -3955,18 +3968,16 @@ async function removeFromCurrentPlaylist(track: MusicTrack): Promise<void> {
 
 async function batchRemoveFromCurrentPlaylist(): Promise<void> {
   const playlistId = currentPlaylistId.value;
-  const ids = [...selectedTrackIds.value];
+  const ids = selectedOrderedTrackIds();
   if (!playlistId || ids.length === 0 || batchTrackBusy.value) return;
   batchTrackBusy.value = true;
   markSelfWrite();
   const succeeded: string[] = [];
   let removed = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await musicApi.removeFromPlaylistBatch(playlistId, batch);
-      removed += result.removed;
-      succeeded.push(...batch);
-    });
+    const result = await musicApi.removeFromPlaylistBatch(playlistId, ids);
+    removed = result.removed;
+    succeeded.push(...ids);
     message.success(`已从歌单移除 ${removed} 首`);
   } catch (error) {
     message.error((error as Error).message);
@@ -3982,22 +3993,19 @@ async function batchRemoveFromCurrentPlaylist(): Promise<void> {
 }
 
 async function batchSetVisibility(value: string | number): Promise<void> {
-  const ids = [...selectedTrackIds.value];
+  const ids = selectedOrderedTrackIds();
   if (ids.length === 0 || batchTrackBusy.value) return;
   const visibility: MusicVisibility = value === 'public' ? 'public' : 'private';
   batchTrackBusy.value = true;
   markSelfWrite();
   const localIds = selectedTracks.value.filter(canEditTrack).map((track) => track.id);
-  const succeeded: string[] = [];
+  const succeeded = [...ids];
   let updated = 0;
   let skipped = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await musicApi.batchTrackVisibility(batch, visibility);
-      updated += result.updated;
-      skipped += result.skipped;
-      succeeded.push(...batch);
-    });
+    const result = await musicApi.batchTrackVisibility(ids, visibility);
+    updated = result.updated;
+    skipped = result.skipped;
     if (updated > 0) {
       message.success(
         `已将 ${updated} 首歌曲设为${visibility === 'public' ? '公开' : '私密'}${
@@ -4021,19 +4029,16 @@ async function batchSetVisibility(value: string | number): Promise<void> {
 }
 
 async function batchSetFavorite(favorite: boolean): Promise<void> {
-  const ids = [...selectedTrackIds.value];
+  const ids = selectedOrderedTrackIds();
   if (ids.length === 0 || batchFavoriteBusy.value) return;
 
   batchFavoriteBusy.value = true;
   markSelfWrite();
-  const succeeded: string[] = [];
+  const succeeded = [...ids];
   let updated = 0;
   try {
-    await runBatched(ids, async (batch) => {
-      const result = await musicApi.setTracksFavorite(batch, favorite);
-      updated += result.updated;
-      succeeded.push(...batch);
-    });
+    const result = await musicApi.setTracksFavorite(ids, favorite);
+    updated = result.updated;
     message.success(favorite ? `已收藏 ${updated} 首` : `已取消收藏 ${updated} 首`);
   } catch (error) {
     message.error((error as Error).message);
@@ -4073,7 +4078,7 @@ function onBatchMoreSelect(key: string | number): void {
 }
 
 function batchDeleteTracks(): void {
-  const ids = [...selectedTrackIds.value];
+  const ids = selectedOrderedTrackIds();
   if (ids.length === 0 || batchTrackBusy.value) return;
   if (!canBatchDelete.value) {
     message.warning('选中的歌曲里有不能删除的歌曲');
@@ -4090,11 +4095,9 @@ function batchDeleteTracks(): void {
       const succeeded: string[] = [];
       let removed = 0;
       try {
-        await runBatched(ids, async (batch) => {
-          const result = await musicApi.removeTracks(batch);
-          removed += result.removed;
-          succeeded.push(...batch);
-        });
+        const result = await musicApi.removeTracks(ids);
+        removed = result.removed;
+        succeeded.push(...ids);
         message.success(`已删除 ${removed} 首歌曲`);
       } catch (error) {
         message.error((error as Error).message);
@@ -4125,7 +4128,7 @@ function resetDragState(): void {
 
 function onTrackDragStart(track: MusicTrack, event: DragEvent): void {
   if (!canDragTrack.value) return;
-  const ids = selectedTrackIds.value.has(track.id) ? [...selectedTrackIds.value] : [track.id];
+  const ids = selectedTrackIds.value.has(track.id) ? selectedOrderedTrackIds() : [track.id];
   draggingTrackIds.value = ids;
   draggingPlaylistId.value = null;
   if (event.dataTransfer) {
@@ -4188,12 +4191,10 @@ async function onPlaylistDrop(playlist: MusicPlaylist): Promise<void> {
       let skipped = 0;
       const processedIds: string[] = [];
       try {
-        await runBatched(trackIds, async (batch) => {
-          const result = await musicApi.addToPlaylistBatch(playlist.id, batch);
-          added += result.added;
-          skipped += result.skipped;
-          processedIds.push(...batch);
-        });
+        const result = await musicApi.addToPlaylistBatch(playlist.id, trackIds);
+        added = result.added;
+        skipped = result.skipped;
+        processedIds.push(...trackIds);
         message.success(
           skipped > 0
             ? `已添加 ${added} 首到「${playlist.name}」，跳过 ${skipped} 首重复歌曲`
@@ -4260,14 +4261,10 @@ async function onTrackDrop(track: MusicTrack): Promise<void> {
 
   markSelfWrite();
   try {
-    for (let index = 0; index < ids.length; index += 1) {
-      const id = ids[index]!;
-      const anchor = index === 0 ? track.id : ids[index - 1]!;
-      await musicApi.positionPlaylistTrack(playlistId, id, {
-        beforeId: index === 0 && position === 'before' ? anchor : null,
-        afterId: index === 0 ? (position === 'after' ? anchor : null) : anchor,
-      });
-    }
+    await musicApi.positionPlaylistTracks(playlistId, ids, {
+      beforeId: position === 'before' ? track.id : null,
+      afterId: position === 'after' ? track.id : null,
+    });
     reorderPlaylistTracksLocally(ids, track.id, position);
     clearTrackSelection();
   } catch (error) {
@@ -5019,7 +5016,7 @@ function onFileChange(event: Event): void {
               trigger="click"
               :options="addMenuOptions"
               :disabled="batchFavoriteBusy || batchTrackBusy"
-              @select="(key) => onAddMenuSelect([...selectedTrackIds], key)"
+              @select="(key) => onAddMenuSelect(selectedOrderedTrackIds(), key)"
             >
               <NButton size="tiny" :disabled="batchFavoriteBusy || batchTrackBusy">添加</NButton>
             </NDropdown>

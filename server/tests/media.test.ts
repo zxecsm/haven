@@ -416,9 +416,9 @@ describe('壁纸分页与批量', () => {
       .expect(200);
   });
 
-  it('批量操作超过 500 张会被拒绝', async () => {
+  it('批量操作超过单次上限会被拒绝', async () => {
     const { ulid } = await import('../src/utils/id.js');
-    const many = Array.from({ length: 501 }, () => ulid());
+    const many = Array.from({ length: 5001 }, () => ulid());
     await agent
       .post('/api/wallpapers/batch/favorite')
       .send({ ids: many, favorite: true })
@@ -1461,12 +1461,12 @@ describe('音乐批量与排序', () => {
     expect(remaining.body.items.map((track: { id: string }) => track.id)).toEqual([thirdId]);
   });
 
-  it('批量操作超过 500 首会被拒绝', async () => {
+  it('批量操作超过单次上限会被拒绝', async () => {
     const { ulid } = await import('../src/utils/id.js');
-    const ids = Array.from({ length: 501 }, () => ulid());
+    const ids = Array.from({ length: 5001 }, () => ulid());
     const res = await agent.post('/api/music/tracks/batch/favorite').send({ ids, favorite: true });
     expect(res.status).toBe(400);
-    expect(res.body.detail).toContain('500');
+    expect(res.body.detail).toContain('5000');
   });
 
   it('播放队列上限跟随单歌单上限（默认 2000 首）', async () => {

@@ -1,4 +1,5 @@
 import { getConfig } from '../../config/index.js';
+import { transaction } from '../../db/client.js';
 import { sessionRepo, type SessionRow } from '../../db/repos/session.repo.js';
 import {
   closeAllSessionConnections,
@@ -58,14 +59,16 @@ export const userSessionService = {
 
   revokeMany(userId: string, sessionIds: string[]): number {
     const unique = [...new Set(sessionIds)];
-    let removed = 0;
-    for (const sessionId of unique) {
-      if (!sessionRepo.findOwned(userId, sessionId)) continue;
-      sessionRepo.deleteOwned(userId, sessionId);
-      closeAllSessionConnections(sessionId);
-      removed += 1;
-    }
-    return removed;
+    const revoked: string[] = [];
+    transaction(() => {
+      for (const sessionId of unique) {
+        if (!sessionRepo.findOwned(userId, sessionId)) continue;
+        sessionRepo.deleteOwned(userId, sessionId);
+        revoked.push(sessionId);
+      }
+    });
+    for (const sessionId of revoked) closeAllSessionConnections(sessionId);
+    return revoked.length;
   },
 
   revokeOthers(userId: string, currentSessionId: string): number {

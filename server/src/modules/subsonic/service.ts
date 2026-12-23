@@ -7,7 +7,6 @@ import {
 import { userRepo } from '../../db/repos/user.repo.js';
 import { libraryService } from '../library/service.js';
 import { musicService } from '../music/service.js';
-import { MUSIC_LIMITS } from '../music/limits.js';
 import type { SubsonicSession } from './auth.js';
 import { SUBSONIC_ERROR, SubsonicError } from './envelope.js';
 import {
@@ -317,23 +316,12 @@ function requirePlaylist(viewer: Viewer, rawId: string): MusicPlaylistRow {
 }
 
 function addTracksInBatches(userId: string, playlistId: string, ids: string[]): void {
-  const batch = MUSIC_LIMITS.batch;
   const unique = [...new Set(ids)];
-  // 每次批量添加会整体置顶，从后往前写批次才能保持客户端传入的歌曲顺序
-  for (let end = unique.length; end > 0; end -= batch) {
-    const start = Math.max(0, end - batch);
-    musicService.addPlaylistTracks(userId, playlistId, unique.slice(start, end));
-  }
+  musicService.addPlaylistTracks(userId, playlistId, unique);
 }
 
 function removeTracksInBatches(userId: string, playlistId: string, ids: string[]): void {
-  for (let index = 0; index < ids.length; index += MUSIC_LIMITS.batch) {
-    musicService.removePlaylistTracks(
-      userId,
-      playlistId,
-      ids.slice(index, index + MUSIC_LIMITS.batch),
-    );
-  }
+  musicService.removePlaylistTracks(userId, playlistId, ids);
 }
 
 function collectTrackIds(params: SubsonicParams, viewer: Viewer): string[] {
@@ -369,7 +357,7 @@ function collectTrackIds(params: SubsonicParams, viewer: Viewer): string[] {
     }
   }
 
-  return [...ids].slice(0, MUSIC_LIMITS.batch);
+  return [...ids];
 }
 
 function coverTrackForId(viewer: Viewer, rawId: string): MusicTrackRow {
@@ -754,7 +742,7 @@ export const subsonicService = {
 
   getPlaylists(session: SubsonicSession): Record<string, unknown> {
     const viewer = viewerOf(session);
-    const rows = musicRepo.listPlaylists(viewer.id, 500);
+    const rows = musicRepo.listPlaylists(viewer.id);
     return { playlists: { playlist: rows.map(playlistPayload) } };
   },
 

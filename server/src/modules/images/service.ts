@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
 import { getConfig } from '../../config/index.js';
+import { transaction } from '../../db/client.js';
 import {
   imageRepo,
   type ImageHostRow,
@@ -214,12 +215,14 @@ export const imageService = {
   async removeMany(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    for (const id of unique) {
-      if (!imageRepo.findOwned(userId, id)) throw AppError.notFound('图片不存在');
-    }
     const now = nowMs();
-    for (const id of unique) imageRepo.softDelete(userId, id, now);
-    return { removed: unique.length };
+    return transaction(() => {
+      for (const id of unique) {
+        if (!imageRepo.findOwned(userId, id)) throw AppError.notFound('图片不存在');
+      }
+      for (const id of unique) imageRepo.softDelete(userId, id, now);
+      return { removed: unique.length };
+    });
   },
 
   trashList(userId: string, page = 1, pageSize = 60, rawCursor?: string) {
@@ -258,27 +261,33 @@ export const imageService = {
   restore(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    for (const id of unique) {
-      if (!imageRepo.findAnyOwned(userId, id)) throw AppError.notFound('图片不存在');
-    }
-    let restored = 0;
-    for (const id of unique) restored += imageRepo.restore(userId, id);
-    return { restored };
+    return transaction(() => {
+      for (const id of unique) {
+        if (!imageRepo.findAnyOwned(userId, id)) throw AppError.notFound('图片不存在');
+      }
+      let restored = 0;
+      for (const id of unique) restored += imageRepo.restore(userId, id);
+      return { restored };
+    });
   },
 
   async purge(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let purged = 0;
-    for (const id of unique) {
-      const row = imageRepo.purge(userId, id);
-      if (!row) continue;
-      if (libraryService.isBlobHash(row.path)) {
-        await libraryService.removeRef('image', id);
+    const removed = transaction(() => {
+      const rows: ImageHostRow[] = [];
+      for (const id of unique) {
+        const row = imageRepo.purge(userId, id);
+        if (row) rows.push(row);
       }
-      purged += 1;
+      return rows;
+    });
+    for (const row of removed) {
+      if (libraryService.isBlobHash(row.path)) {
+        await libraryService.removeRef('image', row.id);
+      }
     }
-    return { purged };
+    return { purged: removed.length };
   },
 
   async emptyTrash(userId: string) {

@@ -15,6 +15,7 @@ import {
   type OwnPlaylistCursor,
   type PublicPlaylistCursor,
 } from '../../db/repos/music.repo.js';
+import { transaction } from '../../db/client.js';
 import { libraryBlobRepo } from '../../db/repos/library.repo.js';
 import { userRepo } from '../../db/repos/user.repo.js';
 import { isUserDeviceOnline, listUserDevices, publishToUser } from '../../realtime/hub.js';
@@ -1433,36 +1434,40 @@ export const musicService = {
       throw AppError.badRequest('歌单可见性不正确');
     }
     const now = nowMs();
-    let updated = 0;
-    let skipped = 0;
-    for (const id of unique) {
-      if (!musicRepo.findPlaylist(userId, id)) {
-        skipped += 1;
-        continue;
+    return transaction(() => {
+      let updated = 0;
+      let skipped = 0;
+      for (const id of unique) {
+        if (!musicRepo.findPlaylist(userId, id)) {
+          skipped += 1;
+          continue;
+        }
+        musicRepo.updatePlaylist(id, { visibility }, now);
+        updated += 1;
       }
-      musicRepo.updatePlaylist(id, { visibility }, now);
-      updated += 1;
-    }
-    if (updated > 0) publishPlaylists(userId);
-    return { updated, skipped };
+      if (updated > 0) publishPlaylists(userId);
+      return { updated, skipped };
+    });
   },
 
   removePlaylists(userId: string, ids: string[]): { removed: number; skipped: number } {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let removed = 0;
-    let skipped = 0;
-    for (const id of unique) {
-      if (!musicRepo.findPlaylist(userId, id)) {
-        skipped += 1;
-        continue;
+    return transaction(() => {
+      let removed = 0;
+      let skipped = 0;
+      for (const id of unique) {
+        if (!musicRepo.findPlaylist(userId, id)) {
+          skipped += 1;
+          continue;
+        }
+        musicRepo.softDeletePlaylist(userId, id, nowMs());
+        revokeSharesForTarget(userId, 'playlist', id);
+        removed += 1;
       }
-      musicRepo.softDeletePlaylist(userId, id, nowMs());
-      revokeSharesForTarget(userId, 'playlist', id);
-      removed += 1;
-    }
-    if (removed > 0) publishPlaylists(userId);
-    return { removed, skipped };
+      if (removed > 0) publishPlaylists(userId);
+      return { removed, skipped };
+    });
   },
 
   trashTracks(userId: string, page = 1, pageSize = 100, rawCursor?: string) {
@@ -1510,46 +1515,58 @@ export const musicService = {
   restoreTracks(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let restored = 0;
-    for (const id of unique) {
-      const row = musicRepo.findAnyTrack(id);
-      if (!row || row.deleted_at == null) continue;
-      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
-      restored += musicRepo.restoreTrack(id, nowMs());
-      publishLibrary(row.user_id);
+    const owners = new Set<string>();
+    const restored = transaction(() => {
+      let count = 0;
+      for (const id of unique) {
+        const row = musicRepo.findAnyTrack(id);
+        if (!row || row.deleted_at == null) continue;
+        if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+        count += musicRepo.restoreTrack(id, nowMs());
+        owners.add(row.user_id);
+      }
+      return count;
+    });
+    if (restored > 0) {
+      owners.add(userId);
+      for (const owner of owners) publishLibrary(owner);
     }
-    if (restored > 0) publishLibrary(userId);
     return { restored };
   },
 
   async purgeTracks(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let purged = 0;
-    for (const id of unique) {
-      const row = musicRepo.findAnyTrack(id);
-      if (!row || row.deleted_at == null) continue;
-      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
-
-      const playbackUsers = removeTracksFromPlayback([id]);
-      musicRepo.removeTrack(id);
+    const removed = transaction(() => {
+      const rows: MusicTrackRow[] = [];
+      const playbackUsers = new Set<string>();
+      for (const id of unique) {
+        const row = musicRepo.findAnyTrack(id);
+        if (!row || row.deleted_at == null) continue;
+        if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+        for (const uid of removeTracksFromPlayback([id])) playbackUsers.add(uid);
+        musicRepo.removeTrack(id);
+        rows.push(row);
+      }
+      return { rows, playbackUsers };
+    });
+    for (const row of removed.rows) {
       if (libraryService.isBlobHash(row.path)) {
-        await libraryService.removeRef('music', id);
+        await libraryService.removeRef('music', row.id);
       }
       if (row.cover && libraryService.isBlobHash(row.cover)) {
-        await libraryService.removeRef('music_cover', id);
+        await libraryService.removeRef('music_cover', row.id);
       }
       if (row.video_path && libraryService.isBlobHash(row.video_path)) {
-        await libraryService.removeRef('music_video', id);
+        await libraryService.removeRef('music_video', row.id);
       }
-      for (const playbackUserId of playbackUsers) {
-        const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
-        publishToUser(playbackUserId, 'music', { type: 'playback', state });
-      }
-      purged += 1;
     }
-    if (purged > 0) publishLibrary(userId);
-    return { purged };
+    for (const playbackUserId of removed.playbackUsers) {
+      const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
+      publishToUser(playbackUserId, 'music', { type: 'playback', state });
+    }
+    if (removed.rows.length > 0) publishLibrary(userId);
+    return { purged: removed.rows.length };
   },
 
   async emptyTrackTrash(userId: string) {
@@ -1631,16 +1648,19 @@ export const musicService = {
   restorePlaylists(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let restored = 0;
     const now = nowMs();
     const owners = new Set<string>();
-    for (const id of unique) {
-      const row = musicRepo.findAnyPlaylistById(id);
-      if (!row || row.deleted_at == null) continue;
-      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
-      restored += musicRepo.restorePlaylist(row.user_id, id, now);
-      if (restored > 0) owners.add(row.user_id);
-    }
+    const restored = transaction(() => {
+      let count = 0;
+      for (const id of unique) {
+        const row = musicRepo.findAnyPlaylistById(id);
+        if (!row || row.deleted_at == null) continue;
+        if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+        count += musicRepo.restorePlaylist(row.user_id, id, now);
+        owners.add(row.user_id);
+      }
+      return count;
+    });
     if (restored > 0) {
       owners.add(userId);
       for (const owner of owners) publishPlaylists(owner);
@@ -1651,17 +1671,19 @@ export const musicService = {
   purgePlaylists(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    let purged = 0;
-    for (const id of unique) {
-      const row = musicRepo.findAnyPlaylistById(id);
-      if (!row || row.deleted_at == null) continue;
-      if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
-      musicRepo.removePlaylist(row.user_id, id);
-      revokeSharesForTarget(row.user_id, 'playlist', id);
-      purged += 1;
-    }
-    if (purged > 0) publishPlaylists(userId);
-    return { purged };
+    return transaction(() => {
+      let purged = 0;
+      for (const id of unique) {
+        const row = musicRepo.findAnyPlaylistById(id);
+        if (!row || row.deleted_at == null) continue;
+        if (row.user_id !== userId && !userIsSuperadmin(userId)) continue;
+        musicRepo.removePlaylist(row.user_id, id);
+        revokeSharesForTarget(row.user_id, 'playlist', id);
+        purged += 1;
+      }
+      if (purged > 0) publishPlaylists(userId);
+      return { purged };
+    });
   },
 
   emptyPlaylistTrash(userId: string) {
@@ -1727,14 +1749,19 @@ export const musicService = {
     assertBatchSize(ids.length);
     const playlist = musicRepo.findPlaylist(userId, playlistId);
     if (!playlist) throw AppError.notFound('歌单不存在');
-    for (const id of ids) requireTrackAccess(userId, id);
-    const existing = new Set(musicRepo.playlistItemOrder(playlistId).map((item) => item.track_id));
-    const fresh = ids.filter((id) => !existing.has(id));
-    assertCanAddPlaylistTracks(playlistId, fresh.length);
-    const added = musicRepo.addPlaylistTracks(playlistId, fresh);
-    if (added > 0) musicRepo.touchPlaylist(playlistId, nowMs());
+    const result = transaction(() => {
+      for (const id of ids) requireTrackAccess(userId, id);
+      const existing = new Set(
+        musicRepo.playlistItemOrder(playlistId).map((item) => item.track_id),
+      );
+      const fresh = ids.filter((id) => !existing.has(id));
+      assertCanAddPlaylistTracks(playlistId, fresh.length);
+      const added = musicRepo.addPlaylistTracks(playlistId, fresh);
+      if (added > 0) musicRepo.touchPlaylist(playlistId, nowMs());
+      return { added, skipped: ids.length - added };
+    });
     publishPlaylists(userId);
-    return { added, skipped: ids.length - added };
+    return result;
   },
 
   removePlaylistTrack(userId: string, playlistId: string, trackId: string) {
@@ -1751,8 +1778,11 @@ export const musicService = {
     assertBatchSize(ids.length);
     const playlist = musicRepo.findPlaylist(userId, playlistId);
     if (!playlist) throw AppError.notFound('歌单不存在');
-    const removed = musicRepo.removePlaylistTracks(playlistId, ids);
-    if (removed > 0) musicRepo.touchPlaylist(playlistId, nowMs());
+    const removed = transaction(() => {
+      const count = musicRepo.removePlaylistTracks(playlistId, ids);
+      if (count > 0) musicRepo.touchPlaylist(playlistId, nowMs());
+      return count;
+    });
     publishPlaylists(userId);
     return { removed };
   },
@@ -1815,6 +1845,49 @@ export const musicService = {
     return { ok: true };
   },
 
+  /** 批量拖动歌单曲目：ids 的顺序即目标顺序，整批一次事务完成 */
+  positionPlaylistTracks(
+    userId: string,
+    playlistId: string,
+    trackIds: string[],
+    input: { beforeId?: string | null; afterId?: string | null },
+  ) {
+    const unique = [...new Set(trackIds)];
+    assertBatchSize(unique.length);
+    const playlist = musicRepo.findPlaylist(userId, playlistId);
+    if (!playlist) throw AppError.notFound('歌单不存在');
+    const order = musicRepo.playlistItemOrder(playlistId);
+    const byId = new Map(order.map((item) => [item.track_id, item]));
+    for (const id of unique) {
+      if (!byId.has(id)) throw AppError.notFound('歌曲不在歌单中');
+    }
+    const selected = new Set(unique);
+    const anchorId = input.beforeId ?? input.afterId ?? null;
+    if (anchorId && selected.has(anchorId)) return { ok: true };
+    if (anchorId && !byId.has(anchorId)) {
+      throw AppError.badRequest('目标歌曲不在歌单中');
+    }
+
+    const moving = unique.map((id) => byId.get(id)!);
+    const rest = order.filter((item) => !selected.has(item.track_id));
+    let index = anchorId ? rest.findIndex((item) => item.track_id === anchorId) : rest.length;
+    if (anchorId && index < 0) index = rest.length;
+    if (input.afterId && anchorId) index += 1;
+    rest.splice(index, 0, ...moving);
+
+    transaction(() => {
+      rest.forEach((item, itemIndex) => {
+        const value = (itemIndex + 1) * 1024;
+        if (item.sort_order !== value) {
+          musicRepo.setPlaylistItemSortOrder(playlistId, item.track_id, value);
+        }
+      });
+      musicRepo.touchPlaylist(playlistId, nowMs());
+    });
+    publishPlaylists(userId);
+    return { ok: true };
+  },
+
   setTracksFavorite(userId: string, ids: string[], favorite: boolean) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
@@ -1823,7 +1896,10 @@ export const musicService = {
       const existing = new Set(musicRepo.favoriteTrackIds(userId, unique));
       assertCanFavorite(userId, unique.filter((id) => !existing.has(id)).length);
     }
-    for (const id of unique) musicRepo.setFavorite(userId, id, favorite, nowMs());
+    const now = nowMs();
+    transaction(() => {
+      for (const id of unique) musicRepo.setFavorite(userId, id, favorite, now);
+    });
     publishFavorite(userId, unique, favorite);
     return { updated: unique.length };
   },
@@ -1835,24 +1911,20 @@ export const musicService = {
       throw AppError.badRequest('歌曲可见性不正确');
     }
     const now = nowMs();
-    let updated = 0;
-    let skipped = 0;
     const updatedIds: string[] = [];
-    for (const id of unique) {
-      const track = musicRepo.findTrack(id);
-      if (!track || track.user_id !== userId) {
-        skipped += 1;
-        continue;
+    transaction(() => {
+      for (const id of unique) {
+        const track = musicRepo.findTrack(id);
+        if (!track || track.user_id !== userId) continue;
+        musicRepo.updateTrack(id, { visibility }, now);
+        updatedIds.push(id);
       }
-      musicRepo.updateTrack(id, { visibility }, now);
-      updatedIds.push(id);
-      updated += 1;
-    }
-    if (updated > 0) {
+    });
+    if (updatedIds.length > 0) {
       publishLibrary(userId);
       refreshPlaybackAccessForTracks(updatedIds);
     }
-    return { updated, skipped };
+    return { updated: updatedIds.length, skipped: unique.length - updatedIds.length };
   },
 
   async removeTracks(userId: string, ids: string[]) {
@@ -1864,11 +1936,20 @@ export const musicService = {
         throw AppError.forbidden('只能删除自己的歌曲');
       }
     }
-    const owners = new Set<string>();
-    for (const id of unique) {
-      owners.add(await musicService.remove(userId, id, { publishLibrary: false }));
+    const owners = new Set<string>([userId]);
+    const playbackUsers = new Set<string>();
+    transaction(() => {
+      for (const id of unique) {
+        const row = requireTrack(id);
+        owners.add(row.user_id);
+        for (const uid of removeTracksFromPlayback([id])) playbackUsers.add(uid);
+        musicRepo.softDeleteTrack(id, nowMs());
+      }
+    });
+    for (const playbackUserId of playbackUsers) {
+      const state = toPublicPlayback(musicRepo.findPlayback(playbackUserId), playbackUserId);
+      publishToUser(playbackUserId, 'music', { type: 'playback', state });
     }
-    owners.add(userId);
     for (const owner of owners) publishLibrary(owner);
     return { removed: unique.length };
   },

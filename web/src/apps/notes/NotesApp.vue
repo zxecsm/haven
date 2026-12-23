@@ -3,7 +3,6 @@ import { onKeyStroke, useElementSize, useEventListener, useStorage } from '@vueu
 import { NButton, NForm, NInput, NVirtualList, useMessage } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { chunkList, runBatched } from '@/utils/batch';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import IconFolderPlus from '~icons/lucide/folder-plus';
@@ -2160,12 +2159,25 @@ function collectSubtreeIds(id: string): string[] {
   return out;
 }
 
-/** 当前树里实际渲染出来的笔记顺序（用于 Shift 连选） */
+/** 当前树里实际渲染出来的笔记顺序（用于 Shift 连选与按展示顺序提交） */
 const visibleNoteIds = computed(() =>
   visibleRows.value
     .filter((row): row is FlatNoteNodeRow => row.type === 'node' && row.node.kind === 'note')
     .map((row) => row.node.id),
 );
+
+/** 按当前展示顺序收集选中的笔记 ID，折叠隐藏的残留选中项追加在后面 */
+function selectedBatchNoteIds(): string[] {
+  const ordered = visibleNoteIds.value.filter((id) => batchSet.value.has(id));
+  const seen = new Set(ordered);
+  for (const id of batchSelected.value) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
 
 function toggleBatchSelect(id: string, shiftKey = false): void {
   // 只有笔记能进入批量选择，合成的「未分类」分组和文件夹都不算
@@ -2310,7 +2322,7 @@ function onMoveFolderSearch(query: string): void {
 }
 
 async function submitBatchMove(): Promise<void> {
-  const ids = [...batchSelected.value];
+  const ids = selectedBatchNoteIds();
   if (ids.length === 0 || batchBusy.value) return;
 
   batchBusy.value = true;
@@ -2320,15 +2332,10 @@ async function submitBatchMove(): Promise<void> {
   let moved = 0;
   try {
     if (!(await flushSave())) return;
-    // 移动接口每次都会把本批放到目标容器最上方（后一批 sortOrder 更高），
-    // 超过 500 条时倒序提交分片，最终显示顺序才和原始选中顺序一致
-    const batches = chunkList(ids).reverse();
-    for (const batch of batches) {
-      const result = await notesApi.moveMany(batch, target);
-      moved += result.moved;
-      movedNotes.push(...result.notes);
-      succeeded.push(...batch);
-    }
+    const result = await notesApi.moveMany(ids, target);
+    moved = result.moved;
+    movedNotes.push(...result.notes);
+    succeeded.push(...ids);
     message.success(`已移动 ${moved} 篇笔记`);
     moveOpen.value = false;
     exitBatch();
@@ -2347,7 +2354,7 @@ async function submitBatchMove(): Promise<void> {
 }
 
 function batchDelete(): void {
-  const ids = [...batchSelected.value];
+  const ids = selectedBatchNoteIds();
   if (ids.length === 0 || batchBusy.value) return;
 
   const affected = new Set<string>();
@@ -2373,11 +2380,9 @@ function batchDelete(): void {
         if (!(await flushSave())) return;
         cancelDraftTimer();
         if (draftInFlight) await draftInFlight.catch(() => false);
-        await runBatched(ids, async (batch) => {
-          const result = await notesApi.removeMany(batch);
-          removed += result.removed;
-          succeeded.push(...batch);
-        });
+        const result = await notesApi.removeMany(ids);
+        removed += result.removed;
+        succeeded.push(...ids);
         exitBatch();
         message.success(`已移入回收站 ${removed} 篇笔记`);
       } catch (error) {
@@ -2398,25 +2403,19 @@ function batchDelete(): void {
 }
 
 async function batchDownload(): Promise<void> {
-  const ids = [...batchSelected.value];
+  const ids = selectedBatchNoteIds();
   if (ids.length === 0 || batchBusy.value) return;
 
   batchBusy.value = true;
   try {
-    const batches = chunkList(ids);
+    const blob = await notesApi.exportSelected(ids);
     const date = new Date().toISOString().slice(0, 10);
-    for (let index = 0; index < batches.length; index += 1) {
-      const blob = await notesApi.exportSelected(batches[index]!);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download =
-        batches.length > 1
-          ? `notes-${date}-part${index + 1}.zip`
-          : `notes-${date}.zip`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `notes-${date}.zip`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -2693,16 +2692,12 @@ async function restoreTrashSelected(): Promise<void> {
   try {
     let restored = 0;
     if (noteIds.length > 0) {
-      await runBatched(noteIds, async (batch) => {
-        restored += (await notesApi.restoreMany(batch)).restored;
-        restoredIds.push(...batch);
-      });
+      restored += (await notesApi.restoreMany(noteIds)).restored;
+      restoredIds.push(...noteIds);
     }
     if (folderIds.length > 0) {
-      await runBatched(folderIds, async (batch) => {
-        restored += (await notesApi.restoreFolders(batch)).restored;
-        restoredIds.push(...batch);
-      });
+      restored += (await notesApi.restoreFolders(folderIds)).restored;
+      restoredIds.push(...folderIds);
     }
     message.success(`已恢复 ${restored} 项`);
   } catch (error) {
@@ -2732,16 +2727,12 @@ function purgeTrashSelected(): void {
       trashBusy.value = true;
       try {
         if (noteIds.length > 0) {
-          await runBatched(noteIds, async (batch) => {
-            await notesApi.purgeMany(batch);
-            removedIds.push(...batch);
-          });
+          await notesApi.purgeMany(noteIds);
+          removedIds.push(...noteIds);
         }
         if (folderIds.length > 0) {
-          await runBatched(folderIds, async (batch) => {
-            await notesApi.purgeFolders(batch);
-            removedIds.push(...batch);
-          });
+          await notesApi.purgeFolders(folderIds);
+          removedIds.push(...folderIds);
         }
         message.success('已彻底删除选中项');
       } catch (error) {

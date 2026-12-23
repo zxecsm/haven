@@ -16,7 +16,6 @@ import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { TaskView, TrashItem } from '@/types/api';
-import { runBatched } from '@/utils/batch';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
@@ -307,11 +306,9 @@ function restoreSelected(): void {
       if (batchBusy.value) return;
       batchBusy.value = true;
       try {
-        await runBatched(ids, async (batch) => {
-          const { task } = await filesApi.restoreMany(batch, 'rename');
-          pendingTaskIds.set(task.id, batch);
-          tasks.receive(task);
-        });
+        const { task } = await filesApi.restoreMany(ids, 'rename');
+        pendingTaskIds.set(task.id, ids);
+        tasks.receive(task);
         message.success('已开始恢复');
       } catch (error) {
         message.error((error as Error).message);
@@ -335,16 +332,14 @@ function purgeSelected(): void {
       if (batchBusy.value) return;
       batchBusy.value = true;
       try {
-        await runBatched(ids, async (batch) => {
-          const { task } = await filesApi.purgeMany(batch);
-          pendingTaskIds.set(task.id, batch);
-          // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除
-          if (task.status !== 'queued') {
-            startedTasks.add(task.id);
-            removeIdsLocally(batch);
-          }
-          tasks.receive(task);
-        });
+        const { task } = await filesApi.purgeMany(ids);
+        pendingTaskIds.set(task.id, ids);
+        // WS 推送通常早于接口响应：任务已经在跑时这里补一次本地移除
+        if (task.status !== 'queued') {
+          startedTasks.add(task.id);
+          removeIdsLocally(ids);
+        }
+        tasks.receive(task);
         message.success('已开始彻底删除');
       } catch (error) {
         message.error((error as Error).message);

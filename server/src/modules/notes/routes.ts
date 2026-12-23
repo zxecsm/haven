@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { ZipArchive } from 'archiver';
 import { requireAuth } from '../../middleware/auth.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { withBulkLimit } from '../../utils/batch.js';
 import { isUlid } from '../../utils/id.js';
 import {
   NoteCreateInput,
@@ -33,15 +33,16 @@ const noteId = z.string().refine(isUlid, 'ID 格式不正确');
 
 const NoteImportInput = z.object({
   notebookId: noteId.nullish(),
-  files: z
-    .array(
-      z.object({
-        name: z.string().trim().min(1).max(255),
-        content: z.string().max(2_000_000),
-      }),
-    )
-    .min(1)
-    .max(BATCH_LIMIT),
+  files: withBulkLimit(
+    z
+      .array(
+        z.object({
+          name: z.string().trim().min(1).max(255),
+          content: z.string().max(2_000_000),
+        }),
+      )
+      .min(1),
+  ),
 }).refine(
   (value) => value.files.reduce((sum, file) => sum + file.content.length, 0) <= 10_000_000,
   '导入内容总量过大（最多约 1000 万字符）',
@@ -81,10 +82,10 @@ noteRoutes.get('/export', async (req, res) => {
   await sendNotesZip(res, req.user!.id);
 });
 
-/** 选中的笔记批量下载为 ZIP（单次最多 500 篇） */
+/** 选中的笔记批量下载为 ZIP（单次上限由 limits.bulk 动态控制） */
 noteRoutes.post('/export', async (req, res) => {
   const { ids } = z
-    .object({ ids: z.array(noteId).min(1).max(BATCH_LIMIT) })
+    .object({ ids: withBulkLimit(z.array(noteId).min(1)) })
     .parse(req.body ?? {});
   await sendNotesZip(res, req.user!.id, ids);
 });
@@ -165,7 +166,7 @@ noteRoutes.post('/trash/restore', (req, res) => {
   res.json({ restored: noteService.restore(req.user!.id, id) });
 });
 
-const TrashIds = z.array(noteId).min(1).max(BATCH_LIMIT);
+const TrashIds = withBulkLimit(z.array(noteId).min(1));
 
 noteRoutes.post('/trash/restore-batch', (req, res) => {
   const { ids } = z.object({ ids: TrashIds }).parse(req.body ?? {});
@@ -189,7 +190,7 @@ noteRoutes.delete('/trash', (req, res) => {
 
 /* ----------------------------- 批量操作 ----------------------------- */
 
-const BatchIds = z.array(noteId).min(1).max(BATCH_LIMIT);
+const BatchIds = withBulkLimit(z.array(noteId).min(1));
 
 noteRoutes.post('/batch/delete', (req, res) => {
   const { ids } = z.object({ ids: BatchIds }).parse(req.body ?? {});

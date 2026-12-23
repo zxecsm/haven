@@ -173,7 +173,7 @@ export async function createApp(): Promise<Express> {
     }),
   );
 
-  const jsonParser = express.json({ limit: '5mb' });
+  const jsonParser = express.json({ limit: '16mb' });
   app.use((req, res, next) => {
     // 笔记正文上限 200 万字符（中文约 6MB），导入还支持批量文件，由笔记路由单独配置更高的 JSON 限制
     if (req.path === '/api/notes' || req.path.startsWith('/api/notes/')) return next();

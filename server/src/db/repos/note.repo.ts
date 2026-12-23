@@ -1,4 +1,5 @@
 import { stmt, transaction } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 import type {
   NoteCursor,
   NoteRow,
@@ -200,12 +201,18 @@ export const noteRepo = {
   /** 指定分类（含子分类）内的所有笔记 id，用于分类删除时撤销笔记分享 */
   idsByNotebookIds(userId: string, notebookIds: string[]): string[] {
     if (notebookIds.length === 0) return [];
-    const placeholders = notebookIds.map(() => '?').join(', ');
-    return stmt<unknown[], { id: string }>(
-      `SELECT id FROM note WHERE user_id = ? AND notebook_id IN (${placeholders})`,
-    )
-      .all(userId, ...notebookIds)
-      .map((row) => row.id);
+    const result: string[] = [];
+    for (const chunk of chunkInternal(notebookIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      result.push(
+        ...stmt<unknown[], { id: string }>(
+          `SELECT id FROM note WHERE user_id = ? AND notebook_id IN (${placeholders})`,
+        )
+          .all(userId, ...chunk)
+          .map((row) => row.id),
+      );
+    }
+    return result;
   },
 
   /** 某篇笔记的整棵子树 id（含自己），用于删除时统一清理附属数据 */
@@ -550,15 +557,22 @@ export const noteRepo = {
   /** 导出用：只取指定 id 的未删除笔记，避免全库正文加载 */
   listByIdsWithContent(userId: string, ids: string[]): NoteRow[] {
     if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(', ');
-    return stmt<unknown[], NoteRow>(
-      `SELECT * FROM note n
-       WHERE user_id = ? AND status = 'active' AND id IN (${placeholders})
-         AND (notebook_id IS NULL OR EXISTS (
-           SELECT 1 FROM notebook b WHERE b.id = n.notebook_id AND b.deleted_at IS NULL
-         ))
-       ORDER BY updated_at DESC, id DESC`,
-    ).all(userId, ...ids);
+    const rows: NoteRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], NoteRow>(
+          `SELECT * FROM note n
+           WHERE user_id = ? AND status = 'active' AND id IN (${placeholders})
+             AND (notebook_id IS NULL OR EXISTS (
+               SELECT 1 FROM notebook b WHERE b.id = n.notebook_id AND b.deleted_at IS NULL
+             ))`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows.sort(
+      (a, b) => b.updated_at - a.updated_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+    );
   },
 
   /**
@@ -666,19 +680,21 @@ export const noteRepo = {
     const result = new Map<string, string[]>();
     if (noteIds.length === 0) return result;
 
-    const placeholders = noteIds.map(() => '?').join(',');
-    const rows = stmt<unknown[], { note_id: string; name: string }>(
-      `SELECT nt.note_id, t.name
-       FROM note_tag nt
-       JOIN tag t ON t.id = nt.tag_id
-       WHERE nt.note_id IN (${placeholders})
-       ORDER BY t.name`,
-    ).all(...noteIds);
+    for (const chunk of chunkInternal(noteIds)) {
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = stmt<unknown[], { note_id: string; name: string }>(
+        `SELECT nt.note_id, t.name
+         FROM note_tag nt
+         JOIN tag t ON t.id = nt.tag_id
+         WHERE nt.note_id IN (${placeholders})
+         ORDER BY t.name`,
+      ).all(...chunk);
 
-    for (const row of rows) {
-      const list = result.get(row.note_id) ?? [];
-      list.push(row.name);
-      result.set(row.note_id, list);
+      for (const row of rows) {
+        const list = result.get(row.note_id) ?? [];
+        list.push(row.name);
+        result.set(row.note_id, list);
+      }
     }
     return result;
   },

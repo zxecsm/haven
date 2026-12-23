@@ -1,8 +1,9 @@
+import { transaction } from '../../db/client.js';
 import { reminderRepo, type ReminderRow } from '../../db/repos/reminder.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
-import { BATCH_LIMIT } from '../../utils/batch.js';
+import { assertBulkSize } from '../../utils/batch.js';
 import { nowMs } from '../../utils/time.js';
 import {
   decodeReminderCursor,
@@ -129,47 +130,50 @@ export const reminderService = {
   ): { affected: number } {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return { affected: 0 };
-    if (unique.length > BATCH_LIMIT) throw AppError.badRequest(`一次最多操作 ${BATCH_LIMIT} 条`);
+    assertBulkSize(unique.length, '条');
 
     const now = nowMs();
-    let rows: ReminderRow[] = [];
-    let doneAt: number | null | undefined;
-    let pinned: boolean | undefined;
+    const outcome = transaction(() => {
+      let rows: ReminderRow[] = [];
+      let doneAt: number | null | undefined;
+      let pinned: boolean | undefined;
 
-    if (action === 'complete') {
-      rows = reminderRepo.completeMany(userId, unique, now);
-      doneAt = now;
-    } else if (action === 'uncomplete') {
-      const restoring = reminderRepo.countDoneOwned(userId, unique);
-      const current = reminderRepo.counts(userId);
-      if (restoring > 0 && current.pending + restoring > REMINDER_LIMITS.pending) {
-        throw AppError.badRequest(
-          `未完成待办已达上限（${REMINDER_LIMITS.pending} 条），无法恢复 ${restoring} 条待办`,
-        );
+      if (action === 'complete') {
+        rows = reminderRepo.completeMany(userId, unique, now);
+        doneAt = now;
+      } else if (action === 'uncomplete') {
+        const restoring = reminderRepo.countDoneOwned(userId, unique);
+        const current = reminderRepo.counts(userId);
+        if (restoring > 0 && current.pending + restoring > REMINDER_LIMITS.pending) {
+          throw AppError.badRequest(
+            `未完成待办已达上限（${REMINDER_LIMITS.pending} 条），无法恢复 ${restoring} 条待办`,
+          );
+        }
+        rows = reminderRepo.uncompleteMany(userId, unique, now);
+        doneAt = null;
+      } else if (action === 'pin') {
+        rows = reminderRepo.pinMany(userId, unique, true, now);
+        pinned = true;
+      } else if (action === 'unpin') {
+        rows = reminderRepo.pinMany(userId, unique, false, now);
+        pinned = false;
+      } else {
+        rows = reminderRepo.removeMany(userId, unique);
       }
-      rows = reminderRepo.uncompleteMany(userId, unique, now);
-      doneAt = null;
-    } else if (action === 'pin') {
-      rows = reminderRepo.pinMany(userId, unique, true, now);
-      pinned = true;
-    } else if (action === 'unpin') {
-      rows = reminderRepo.pinMany(userId, unique, false, now);
-      pinned = false;
-    } else {
-      rows = reminderRepo.removeMany(userId, unique);
-    }
+      return { rows, doneAt, pinned };
+    });
 
-    if (rows.length > 0) {
+    if (outcome.rows.length > 0) {
       publishReminderChange(userId, {
         kind: 'reminder-bulk',
         action,
-        ids: rows.map((row) => row.id),
-        ...(doneAt !== undefined ? { doneAt } : {}),
-        ...(pinned !== undefined ? { pinned } : {}),
+        ids: outcome.rows.map((row) => row.id),
+        ...(outcome.doneAt !== undefined ? { doneAt: outcome.doneAt } : {}),
+        ...(outcome.pinned !== undefined ? { pinned: outcome.pinned } : {}),
       });
     }
 
-    return { affected: rows.length };
+    return { affected: outcome.rows.length };
   },
 
   create(userId: string, input: ReminderInput) {

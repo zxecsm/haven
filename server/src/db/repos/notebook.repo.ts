@@ -1,6 +1,7 @@
 import { stmt, transaction } from '../client.js';
 import { nowMs } from '../../utils/time.js';
 import { escapeLike } from '../../utils/text.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export interface NotebookRow {
   id: string;
@@ -46,11 +47,17 @@ export const notebookRepo = {
   /** 按 id 批量取分类，用于给搜索结果补齐祖先路径 */
   listByIds(userId: string, ids: string[]): NotebookRow[] {
     if (ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(', ');
-    return stmt<unknown[], NotebookRow>(
-      `SELECT * FROM notebook
-       WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
-    ).all(userId, ...ids);
+    const rows: NotebookRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], NotebookRow>(
+          `SELECT * FROM notebook
+           WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   /** 懒加载树：只取某个分类的直接子分类，并带上是否还有子节点 */

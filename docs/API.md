@@ -278,7 +278,7 @@ GET /api/notes/stats
 - `PATCH /:id` 支持 `baseUpdatedAt`（乐观锁）；冲突时返回 `409`，错误码 `NOTE_CONFLICT`。
 - `PATCH /:id/position`：`{ notebookId?, parentNoteId?, beforeId?, afterId? }`，`beforeId` 与 `afterId` 不能同时传。
 - `POST /batch/move`：`{ ids, notebookId }`，返回 `{ moved, notes: NoteSummary[] }`。
-- 导入：`{ files: [{ name, content }], notebookId? }`，单次最多 500 个文件。
+- 导入：`{ files: [{ name, content }], notebookId? }`，单次上限由 `limits.bulk` 动态控制（默认 5000）。
 - 草稿：`{ title, content, tags }`。
 
 ---
@@ -596,6 +596,7 @@ GET /api/notes/stats
 | POST   | `/playlists/:id/tracks/batch-remove`      | 批量移除 `{ ids }`         |
 | DELETE | `/playlists/:id/tracks/:trackId`          | 移除单曲                   |
 | PATCH  | `/playlists/:id/tracks/:trackId/position` | 曲目排序                   |
+| PATCH  | `/playlists/:id/tracks/position`          | 批量整体重排 `{ ids }`     |
 | PATCH  | `/playlists/:id/position`                 | 歌单排序                   |
 | POST   | `/playlists/:id/favorite`                 | 收藏 `{ favorite }`        |
 | POST   | `/playlists/:id/copy`                     | 复制 `{ name? }`           |
@@ -663,12 +664,12 @@ GET /api/notes/stats
 - 会话列表：`page`、`pageSize`（最大 200）、`limit`、`cursor`、`q`；返回 `items / total / page / pageSize / nextCursor`。排序为：文件传输助手始终在最前，其后是置顶会话（`pinned: true`），其余按最后消息时间倒序；置顶只影响当前用户自己的列表
 - 消息列表：`before?`、`beforeId?`、`after?`、`afterId?`、`limit`（最大 200，默认 50）、`q?`、`from?`、`to?`；按 `(created_at, id)` 游标翻页，已清空的历史不会返回
 - 发送：`{ type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
-- 撤回：`{ ids }`（最多 500 条）；只能撤回自己的消息，别人的消息跳过并计入 `skipped`。撤回不删除消息行，而是保留原 ID、位置和时间，原地改成 `type: "system"` 的系统提示（内容为 `发送者展示名 撤回了一条消息`），同时清理附件字段和附件引用；响应返回 `{ recalled, skipped, messages }`，实时事件 `messages-recalled` 会带上按查看者解析后的 `messages` 列表
-- 转发：`{ toConversationId, ids }`（最多 500 条）
-- 批量已读：`{ conversationIds }`（最多 500 个）
+- 撤回：`{ ids }`（单次上限为 `limits.bulk`，默认 5000 条）；只能撤回自己的消息，别人的消息跳过并计入 `skipped`。撤回不删除消息行，而是保留原 ID、位置和时间，原地改成 `type: "system"` 的系统提示（内容为 `发送者展示名 撤回了一条消息`），同时清理附件字段和附件引用；响应返回 `{ recalled, skipped, messages }`，实时事件 `messages-recalled` 会带上按查看者解析后的 `messages` 列表
+- 转发：`{ toConversationId, ids }`（上限 `limits.bulk`，默认 5000 条）
+- 批量已读：`{ conversationIds }`（上限 `limits.bulk`，默认 5000 个）
 - 单会话置顶：`{ pinned }`，返回 `{ conversationId, pinned }`，文件传输助手不支持置顶；推送实时事件 `conversation-pinned`
-- 批量置顶：`{ conversationIds, pinned }`（最多 500 个），返回 `{ updated, pinned }`，自动跳过文件传输助手；推送实时事件 `conversation-pinned`
-- 批量免打扰：`{ conversationIds, muted }`（最多 500 个），单聊复用好友免打扰、群聊复用群成员免打扰，文件传输助手会被跳过；返回 `{ updated, muted }`
+- 批量置顶：`{ conversationIds, pinned }`（上限 `limits.bulk`，默认 5000 个），返回 `{ updated, pinned }`，自动跳过文件传输助手；推送实时事件 `conversation-pinned`
+- 批量免打扰：`{ conversationIds, muted }`（上限 `limits.bulk`，默认 5000 个），单聊复用好友免打扰、群聊复用群成员免打扰，文件传输助手会被跳过；返回 `{ updated, muted }`
 - 草稿：`{ content }`
 - 清空：只设置当前用户的清空水位并重置其未读、删除草稿，其他成员视图不受影响，也不会向对方或群成员推送事件；当会话内所有当前有效成员的水位都覆盖到某条消息后，该消息及其不再被引用的附件会被后台回收（启动时及每日也会全量回收一次）
 - 展示名优先级：好友备注 > 群昵称 > 用户昵称（`displayName`）> 用户名；单聊会话名、群消息发送者 / 会话预览 / 通知、系统消息和搜索都按当前查看者应用该优先级
@@ -731,7 +732,7 @@ GET /api/notes/stats
 - 好友申请有效期 30 天：超期未处理的申请自动静默取消（不发送通知），不再出现在申请列表和关系判断中，并允许重新发起申请；已处理（同意 / 拒绝 / 取消）的记录保留 90 天后删除
 - 接受申请：`{ friend, conversation }`，同时创建/恢复单聊会话
 - 删除好友：解除双方好友关系并删除对应单聊会话（同时推送 `conversation-removed`）并同步清理好友关系
-- 批量删除：`{ friendIds }`（最多 500）
+- 批量删除：`{ friendIds }`（上限 `limits.bulk`，默认 5000）
 - 免打扰：`{ muted }`；批量免打扰：`{ friendIds, muted }`
 - 备注：`{ remark }`
 - 群聊不依赖好友关系，好友仅用于单聊与好友管理

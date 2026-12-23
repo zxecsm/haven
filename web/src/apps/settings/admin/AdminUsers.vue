@@ -21,7 +21,6 @@ import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import type { AdminUser, AdminUserList, UserSession } from '@/types/api';
 import { avatarThumb } from '@/utils/avatar';
-import { runBatched } from '@/utils/batch';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -754,10 +753,8 @@ function batch(action: 'disable' | 'enable' | 'reset2fa' | 'delete'): void {
         }
       };
       try {
-        await runBatched(ids, async (batch) => {
-          const result = await adminApi.batchUsers(action, batch);
-          applyResult(batch, result);
-        });
+        const result = await adminApi.batchUsers(action, ids);
+        applyResult(ids, result);
         const skipped = skippedAll.length;
         message.success(`已处理 ${updatedTotal} 个${skipped ? `，跳过 ${skipped} 个` : ''}`);
         if (skipped > 0) {

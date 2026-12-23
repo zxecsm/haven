@@ -528,11 +528,12 @@ export const bookmarkService = {
   },
 
   trash(userId: string, ids: string[]): number {
-    for (const id of ids) {
+    const unique = [...new Set(ids)];
+    for (const id of unique) {
       if (!bookmarkRepo.findOwned(userId, id)) throw AppError.notFound('书签不存在');
     }
-    const count = bookmarkRepo.trash(userId, ids, nowMs());
-    emit(userId, { kind: 'bookmark-trashed', ids });
+    const count = transaction(() => bookmarkRepo.trash(userId, unique, nowMs()));
+    emit(userId, { kind: 'bookmark-trashed', ids: unique });
     return count;
   },
 
@@ -545,24 +546,26 @@ export const bookmarkService = {
   },
 
   restore(userId: string, ids: string[]): number {
-    for (const id of ids) {
+    const unique = [...new Set(ids)];
+    for (const id of unique) {
       if (!bookmarkRepo.findTrashed(userId, id)) throw AppError.notFound('回收站里没有这个书签');
     }
-    const count = bookmarkRepo.restore(userId, ids, nowMs());
-    emit(userId, { kind: 'bookmark-restored', ids });
+    const count = transaction(() => bookmarkRepo.restore(userId, unique, nowMs()));
+    emit(userId, { kind: 'bookmark-restored', ids: unique });
     return count;
   },
 
   async purge(userId: string, ids: string[]): Promise<number> {
+    const unique = [...new Set(ids)];
     const rows = [];
-    for (const id of ids) {
+    for (const id of unique) {
       const row = bookmarkRepo.findTrashed(userId, id);
       if (!row) throw AppError.notFound('回收站里没有这个书签');
       rows.push(row);
     }
-    const count = bookmarkRepo.purge(userId, ids);
+    const count = transaction(() => bookmarkRepo.purge(userId, unique));
     await removeIconRefs(userId, rows);
-    emit(userId, { kind: 'bookmark-purged', ids });
+    emit(userId, { kind: 'bookmark-purged', ids: unique });
     return count;
   },
 
@@ -774,11 +777,12 @@ export const bookmarkService = {
 
   move(userId: string, ids: string[], groupId: string | null): number {
     assertGroup(userId, groupId);
-    for (const id of ids) {
+    const unique = [...new Set(ids)];
+    for (const id of unique) {
       if (!bookmarkRepo.findOwned(userId, id)) throw AppError.notFound('书签不存在');
     }
-    const moved = bookmarkRepo.move(ids, groupId, userId, nowMs());
-    emit(userId, { kind: 'bookmark-moved', ids, groupId });
+    const moved = transaction(() => bookmarkRepo.move(unique, groupId, userId, nowMs()));
+    emit(userId, { kind: 'bookmark-moved', ids: unique, groupId });
     return moved;
   },
 
@@ -848,11 +852,12 @@ export const bookmarkService = {
   /** 拖拽排序：ids 是目标分组里完整的顺序（包含被拖动项） */
   reorder(userId: string, ids: string[], groupId: string | null): number {
     assertGroup(userId, groupId);
-    for (const id of ids) {
+    const unique = [...new Set(ids)];
+    for (const id of unique) {
       if (!bookmarkRepo.findOwned(userId, id)) throw AppError.notFound('书签不存在');
     }
-    const moved = bookmarkRepo.reorder(ids, groupId, userId, nowMs());
-    emit(userId, { kind: 'bookmark-reordered', ids, groupId });
+    const moved = transaction(() => bookmarkRepo.reorder(unique, groupId, userId, nowMs()));
+    emit(userId, { kind: 'bookmark-reordered', ids: unique, groupId });
     return moved;
   },
 
@@ -885,7 +890,9 @@ export const bookmarkService = {
       if (parentId) assertGroupParent(userId, id, parentId);
       assertCanMoveGroup(userId, id, parentId);
     }
-    const moved = bookmarkGroupRepo.reorder(userId, unique, parentId, nowMs());
+    const moved = transaction(() =>
+      bookmarkGroupRepo.reorder(userId, unique, parentId, nowMs()),
+    );
     emit(userId, { kind: 'group-reordered', ids: unique, parentId });
     return moved;
   },
