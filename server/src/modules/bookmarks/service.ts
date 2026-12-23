@@ -398,9 +398,7 @@ export const bookmarkService = {
       page,
       pageSize,
       nextCursor:
-        page * pageSize < total && last
-          ? encodeCursor(scope, [last.deleted_at, last.id])
-          : null,
+        page * pageSize < total && last ? encodeCursor(scope, [last.deleted_at, last.id]) : null,
     };
   },
 
@@ -475,8 +473,7 @@ export const bookmarkService = {
     if (input.groupId !== undefined) assertGroup(userId, input.groupId);
 
     const nextGroupId = input.groupId !== undefined ? (input.groupId ?? null) : existing.group_id;
-    const groupChanged =
-      input.groupId !== undefined && nextGroupId !== (existing.group_id ?? null);
+    const groupChanged = input.groupId !== undefined && nextGroupId !== (existing.group_id ?? null);
     const url = input.url !== undefined ? normalizeUrl(input.url) : undefined;
     const title =
       input.title !== undefined
@@ -529,8 +526,8 @@ export const bookmarkService = {
 
   trash(userId: string, ids: string[]): number {
     const unique = [...new Set(ids)];
-    for (const id of unique) {
-      if (!bookmarkRepo.findOwned(userId, id)) throw AppError.notFound('书签不存在');
+    if (bookmarkRepo.findOwnedMany(userId, unique).length !== unique.length) {
+      throw AppError.notFound('书签不存在');
     }
     const count = transaction(() => bookmarkRepo.trash(userId, unique, nowMs()));
     emit(userId, { kind: 'bookmark-trashed', ids: unique });
@@ -547,8 +544,8 @@ export const bookmarkService = {
 
   restore(userId: string, ids: string[]): number {
     const unique = [...new Set(ids)];
-    for (const id of unique) {
-      if (!bookmarkRepo.findTrashed(userId, id)) throw AppError.notFound('回收站里没有这个书签');
+    if (bookmarkRepo.findTrashedMany(userId, unique).length !== unique.length) {
+      throw AppError.notFound('回收站里没有这个书签');
     }
     const count = transaction(() => bookmarkRepo.restore(userId, unique, nowMs()));
     emit(userId, { kind: 'bookmark-restored', ids: unique });
@@ -557,12 +554,8 @@ export const bookmarkService = {
 
   async purge(userId: string, ids: string[]): Promise<number> {
     const unique = [...new Set(ids)];
-    const rows = [];
-    for (const id of unique) {
-      const row = bookmarkRepo.findTrashed(userId, id);
-      if (!row) throw AppError.notFound('回收站里没有这个书签');
-      rows.push(row);
-    }
+    const rows = bookmarkRepo.findTrashedMany(userId, unique);
+    if (rows.length !== unique.length) throw AppError.notFound('回收站里没有这个书签');
     const count = transaction(() => bookmarkRepo.purge(userId, unique));
     await removeIconRefs(userId, rows);
     emit(userId, { kind: 'bookmark-purged', ids: unique });
@@ -890,9 +883,7 @@ export const bookmarkService = {
       if (parentId) assertGroupParent(userId, id, parentId);
       assertCanMoveGroup(userId, id, parentId);
     }
-    const moved = transaction(() =>
-      bookmarkGroupRepo.reorder(userId, unique, parentId, nowMs()),
-    );
+    const moved = transaction(() => bookmarkGroupRepo.reorder(userId, unique, parentId, nowMs()));
     emit(userId, { kind: 'group-reordered', ids: unique, parentId });
     return moved;
   },
@@ -946,10 +937,7 @@ export const bookmarkService = {
   ): { group: PublicBookmarkGroup; bookmarks: number } {
     if (parentId) assertGroup(userId, parentId);
 
-    const groupsById = new Map<
-      string,
-      { id: string; parentId: string | null; name: string }
-    >();
+    const groupsById = new Map<string, { id: string; parentId: string | null; name: string }>();
     for (const group of input.groups) {
       if (!group || typeof group.id !== 'string' || !group.id || groupsById.has(group.id)) {
         throw AppError.badRequest('分享分组结构不完整');
@@ -1285,12 +1273,7 @@ interface ImportedRoot {
 
 function decodeCodePoint(raw: string, radix: number): string {
   const code = parseInt(raw, radix);
-  if (
-    !Number.isFinite(code) ||
-    code < 0 ||
-    code > 0x10ffff ||
-    (code >= 0xd800 && code <= 0xdfff)
-  ) {
+  if (!Number.isFinite(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
     return '\uFFFD';
   }
   try {

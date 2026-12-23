@@ -49,6 +49,49 @@ const inflight = new Map<string, Promise<void>>();
 /** 失败负缓存：target -> 过期时间戳 */
 const failures = new Map<string, number>();
 
+/**
+ * 生成与清理互斥：清理开始后阻塞新的缩略图生成，并等待已在进行的任务结束，
+ * 避免清理完成后又被旧任务写回缓存，或生成中的临时文件被清理打断。
+ */
+let activeUses = 0;
+let maintenance: Promise<void> | null = null;
+const idleWaiters: Array<() => void> = [];
+
+async function beginThumbnailUse(): Promise<() => void> {
+  while (maintenance) await maintenance;
+  activeUses += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeUses -= 1;
+    if (activeUses === 0) {
+      for (const wake of idleWaiters.splice(0)) wake();
+    }
+  };
+}
+
+async function withMaintenanceLock<T>(fn: () => Promise<T>): Promise<T> {
+  while (maintenance) await maintenance;
+  let release!: () => void;
+  maintenance = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    while (activeUses > 0) {
+      await new Promise<void>((resolve) => idleWaiters.push(resolve));
+    }
+    return await fn();
+  } finally {
+    maintenance = null;
+    release();
+  }
+}
+
+export async function withThumbnailMaintenance<T>(fn: () => Promise<T>): Promise<T> {
+  return withMaintenanceLock(fn);
+}
+
 let tempSeq = 0;
 let activeCount = 0;
 const waiting: Array<() => void> = [];
@@ -111,7 +154,14 @@ export async function ensureThumbnail(task: ThumbnailTask): Promise<void> {
   const pending = inflight.get(task.target);
   if (pending) return pending;
 
-  const run = runTask(task).finally(() => inflight.delete(task.target));
+  const run = (async () => {
+    const release = await beginThumbnailUse();
+    try {
+      await runTask(task);
+    } finally {
+      release();
+    }
+  })().finally(() => inflight.delete(task.target));
   inflight.set(task.target, run);
   return run;
 }

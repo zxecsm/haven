@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import busboy from 'busboy';
 import { z } from 'zod';
 
 import { SESSION_COOKIE, sessionCookieOptions } from '../../auth/cookie.js';
@@ -8,6 +7,7 @@ import { requireAuth } from '../../middleware/auth.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { readMultipartSingleFile } from '../../utils/multipart.js';
 import { USERNAME_PATTERN, USERNAME_RULE } from '../../utils/username.js';
 import { avatarService } from './avatar.js';
 import { userService } from './service.js';
@@ -127,52 +127,19 @@ userRoutes.delete('/sessions/:id', (req, res) => {
 
 /* --------------------------------- 头像 --------------------------------- */
 
-userRoutes.post('/avatar', (req, res, next) => {
-  const parser = busboy({
-    headers: req.headers,
-    limits: { files: 1, fileSize: getConfig().uploads.avatar, fields: 2 },
-  });
-
-  let mime = '';
-  let buffer: Buffer | null = null;
-  let exceeded = false;
-  let aborted = false;
-
-  req.on('aborted', () => {
-    aborted = true;
-  });
-  res.on('close', () => {
-    if (!res.writableEnded) aborted = true;
-  });
-
-  parser.on('file', (_name, stream, info) => {
-    mime = info.mimeType ?? '';
-    const chunks: Buffer[] = [];
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-    stream.on('limit', () => {
-      exceeded = true;
+userRoutes.post('/avatar', async (req, res, next) => {
+  try {
+    const form = await readMultipartSingleFile(req, res, {
+      fileSize: getConfig().uploads.avatar,
+      maxFields: 2,
+      sizeMessage: '头像大小超过系统限制',
     });
-    stream.on('end', () => {
-      if (!exceeded) buffer = Buffer.concat(chunks);
-    });
-  });
-
-  parser.on('error', (error) => next(error));
-
-  parser.on('close', () => {
-    void (async () => {
-      if (aborted) return;
-      try {
-        if (exceeded) throw AppError.badRequest('头像大小超过系统限制');
-        if (!buffer) throw AppError.badRequest('请选择图片');
-        res.status(201).json(await avatarService.save(req.user!.id, buffer, mime));
-      } catch (error) {
-        next(error);
-      }
-    })();
-  });
-
-  req.pipe(parser);
+    if (form.aborted) return;
+    if (!form.file) throw AppError.badRequest('请选择图片');
+    res.status(201).json(await avatarService.save(req.user!.id, form.file.buffer, form.file.mime));
+  } catch (error) {
+    next(error);
+  }
 });
 
 userRoutes.delete('/avatar', async (req, res) => {

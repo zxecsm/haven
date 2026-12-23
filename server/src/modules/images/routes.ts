@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
-import busboy from 'busboy';
 import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
@@ -10,6 +9,7 @@ import { publishToUser } from '../../realtime/hub.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { readMultipartSingleFile } from '../../utils/multipart.js';
 import { imageService } from './service.js';
 
 export const imageRoutes = Router();
@@ -109,61 +109,23 @@ imageRoutes.delete('/:id', async (req, res) => {
   res.status(204).end();
 });
 
-imageRoutes.post('/upload', (req, res, next) => {
-  const parser = busboy({
-    headers: req.headers,
-    limits: { files: 1, fileSize: getConfig().uploads.imageHost, fields: 5 },
-  });
-
-  let title = '';
-  let mime = '';
-  let buffer: Buffer | null = null;
-  let exceeded = false;
-  let aborted = false;
-
-  // 客户端取消时跳过落库
-  req.on('aborted', () => {
-    aborted = true;
-  });
-  res.on('close', () => {
-    if (!res.writableEnded) aborted = true;
-  });
-
-  parser.on('field', (name, value) => {
-    if (name === 'title') title = value;
-  });
-
-  parser.on('file', (_name, stream, info) => {
-    mime = info.mimeType ?? '';
-    title = title || (info.filename ?? '');
-    const chunks: Buffer[] = [];
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-    stream.on('limit', () => {
-      exceeded = true;
+imageRoutes.post('/upload', async (req, res, next) => {
+  try {
+    const form = await readMultipartSingleFile(req, res, {
+      fileSize: getConfig().uploads.imageHost,
+      maxFields: 5,
+      sizeMessage: '图片大小超过系统限制',
     });
-    stream.on('end', () => {
-      if (!exceeded) buffer = Buffer.concat(chunks);
-    });
-  });
-
-  parser.on('error', (error) => next(error));
-
-  parser.on('close', () => {
-    void (async () => {
-      if (aborted) return;
-      try {
-        if (exceeded) throw AppError.badRequest('图片大小超过系统限制');
-        if (!buffer) throw AppError.badRequest('请选择图片');
-        const item = await imageService.save(req.user!.id, buffer, mime, title);
-        notifyImageLibrary(req.user!.id);
-        res.status(201).json(item);
-      } catch (error) {
-        next(error);
-      }
-    })();
-  });
-
-  req.pipe(parser);
+    // 客户端取消上传时跳过落库
+    if (form.aborted) return;
+    if (!form.file) throw AppError.badRequest('请选择图片');
+    const title = form.fields.title || form.file.filename;
+    const item = await imageService.save(req.user!.id, form.file.buffer, form.file.mime, title);
+    notifyImageLibrary(req.user!.id);
+    res.status(201).json(item);
+  } catch (error) {
+    next(error);
+  }
 });
 
 /** 公开图床访问，不走登录 */

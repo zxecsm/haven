@@ -724,30 +724,66 @@ export const bookmarkRepo = {
     return row?.count ?? 0;
   },
 
+  findOwnedMany(userId: string, ids: string[]): string[] {
+    const found: string[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = stmt<string[], { id: string }>(
+        `SELECT id FROM bookmark
+         WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+      ).all(userId, ...chunk);
+      for (const row of rows) found.push(row.id);
+    }
+    return found;
+  },
+
+  findTrashedMany(userId: string, ids: string[]): BookmarkRow[] {
+    const found: BookmarkRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      found.push(
+        ...stmt<string[], BookmarkRow>(
+          `SELECT * FROM bookmark
+           WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return found;
+  },
+
   trash(userId: string, ids: string[], now: number): number {
-    const run = stmt<[number, number, string, string]>(
-      'UPDATE bookmark SET deleted_at = ?, pinned = 0, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
-    );
     let count = 0;
-    for (const id of ids) count += run.run(now, now, id, userId).changes;
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      count += stmt<unknown[], { changes: number }>(
+        `UPDATE bookmark SET deleted_at = ?, pinned = 0, updated_at = ?
+         WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+      ).run(now, now, userId, ...chunk).changes;
+    }
     return count;
   },
 
   restore(userId: string, ids: string[], now: number): number {
-    const run = stmt<[number, string, string]>(
-      'UPDATE bookmark SET deleted_at = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL',
-    );
     let count = 0;
-    for (const id of ids) count += run.run(now, id, userId).changes;
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      count += stmt<unknown[], { changes: number }>(
+        `UPDATE bookmark SET deleted_at = NULL, updated_at = ?
+         WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})`,
+      ).run(now, userId, ...chunk).changes;
+    }
     return count;
   },
 
   purge(userId: string, ids: string[]): number {
-    const run = stmt<[string, string]>(
-      'DELETE FROM bookmark WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL',
-    );
     let count = 0;
-    for (const id of ids) count += run.run(id, userId).changes;
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      count += stmt<unknown[], { changes: number }>(
+        `DELETE FROM bookmark
+         WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})`,
+      ).run(userId, ...chunk).changes;
+    }
     return count;
   },
 

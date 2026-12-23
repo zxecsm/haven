@@ -1119,11 +1119,24 @@ export const musicRepo = {
   },
 
   addPlaylistTracks(playlistId: string, trackIds: string[]): number {
+    if (trackIds.length === 0) return 0;
     return transaction(() => {
+      const base = this.minPlaylistItemSortOrder(playlistId) ?? 1024;
       let added = 0;
-      // 倒序逐首插到最前面，最终保持传入顺序并整体位于原有歌曲之前
-      for (let index = trackIds.length - 1; index >= 0; index -= 1) {
-        if (this.addPlaylistTrack(playlistId, trackIds[index]!)) added += 1;
+      // 批量插到最前面，并保持传入顺序；超过分片大小时分批执行
+      const batch = 200;
+      for (let offset = 0; offset < trackIds.length; offset += batch) {
+        const slice = trackIds.slice(offset, offset + batch);
+        const placeholders = slice.map(() => '(?, ?, ?)').join(', ');
+        const values: Array<string | number> = [];
+        for (let i = 0; i < slice.length; i += 1) {
+          const globalIndex = offset + i;
+          values.push(playlistId, slice[i]!, base - (trackIds.length - globalIndex) * 1024);
+        }
+        added += stmt<Array<string | number>, { changes: number }>(
+          `INSERT OR IGNORE INTO music_playlist_item (playlist_id, track_id, sort_order)
+           VALUES ${placeholders}`,
+        ).run(...values).changes;
       }
       return added;
     });
@@ -1136,12 +1149,16 @@ export const musicRepo = {
   },
 
   removePlaylistTracks(playlistId: string, trackIds: string[]): number {
+    if (trackIds.length === 0) return 0;
     return transaction(() => {
-      const run = stmt<[string, string]>(
-        'DELETE FROM music_playlist_item WHERE playlist_id = ? AND track_id = ?',
-      );
       let removed = 0;
-      for (const trackId of trackIds) removed += run.run(playlistId, trackId).changes;
+      for (const chunk of chunkInternal(trackIds)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        removed += stmt<unknown[], { changes: number }>(
+          `DELETE FROM music_playlist_item
+           WHERE playlist_id = ? AND track_id IN (${placeholders})`,
+        ).run(playlistId, ...chunk).changes;
+      }
       return removed;
     });
   },

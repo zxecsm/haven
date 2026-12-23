@@ -2,6 +2,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { appPath } from '../../config/paths.js';
+import { withThumbnailMaintenance } from '../../utils/thumbnail.js';
 import { deleteTree } from '../files/dispose.js';
 import { throwIfAborted, type TaskContext } from '../tasks/service.js';
 
@@ -55,7 +56,14 @@ async function userThumbnailDirs(): Promise<string[]> {
 }
 
 /** 直接删除指定范围的缩略图缓存，不做有效性判断 */
-export async function cleanupThumbnails(
+export function cleanupThumbnails(
+  scopes: ThumbnailScope[],
+  context: TaskContext,
+): Promise<ThumbnailCleanupResult> {
+  return withThumbnailMaintenance(() => cleanupThumbnailsLocked(scopes, context));
+}
+
+async function cleanupThumbnailsLocked(
   scopes: ThumbnailScope[],
   context: TaskContext,
 ): Promise<ThumbnailCleanupResult> {
@@ -114,14 +122,18 @@ function removeMatching(dir: string, predicate: (name: string) => boolean): Prom
 }
 
 /** 删除某个用户的文件管理器缩略图 */
-export async function clearUserFileThumbnails(userId: string): Promise<void> {
-  await rm(thumbnailDir(userId), { recursive: true, force: true }).catch(() => undefined);
+export function clearUserFileThumbnails(userId: string): Promise<void> {
+  return withThumbnailMaintenance(async () => {
+    await rm(thumbnailDir(userId), { recursive: true, force: true }).catch(() => undefined);
+  });
 }
 
 /** 删除某个用户的头像缩略图（含旧版本和临时文件） */
-export async function clearUserAvatarThumbnails(userId: string): Promise<void> {
-  await removeMatching(
-    thumbnailDir('avatars'),
-    (name) => name.startsWith(`${userId}-`) || name.startsWith(`.${userId}-`),
-  );
+export function clearUserAvatarThumbnails(userId: string): Promise<void> {
+  return withThumbnailMaintenance(async () => {
+    await removeMatching(
+      thumbnailDir('avatars'),
+      (name) => name.startsWith(`${userId}-`) || name.startsWith(`.${userId}-`),
+    );
+  });
 }

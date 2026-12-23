@@ -1,3 +1,4 @@
+import { chunkInternal } from '../../utils/batch.js';
 import { nowMs } from '../../utils/time.js';
 import { stmt } from '../client.js';
 import type { UserRow } from '../../modules/user/types.js';
@@ -413,11 +414,36 @@ export const userRepo = {
   },
 
   findSlotUsers(wallpaperId: string): string[] {
-    const rows = stmt<[string, string], { id: string }>(
-      `SELECT DISTINCT id FROM user
-       WHERE desktop_wallpaper_id = ? OR mobile_wallpaper_id = ?`,
-    ).all(wallpaperId, wallpaperId);
-    return rows.map((row) => row.id);
+    return this.findSlotUsersMany([wallpaperId]).get(wallpaperId) ?? [];
+  },
+
+  /** 批量查出每张壁纸被哪些用户设为桌面/移动端槽位 */
+  findSlotUsersMany(wallpaperIds: string[]): Map<string, string[]> {
+    const result = new Map<string, Set<string>>();
+    for (const chunk of chunkInternal(wallpaperIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = stmt<
+        unknown[],
+        {
+          id: string;
+          desktop_wallpaper_id: string | null;
+          mobile_wallpaper_id: string | null;
+        }
+      >(
+        `SELECT id, desktop_wallpaper_id, mobile_wallpaper_id FROM user
+         WHERE desktop_wallpaper_id IN (${placeholders})
+            OR mobile_wallpaper_id IN (${placeholders})`,
+      ).all(...chunk, ...chunk);
+      for (const row of rows) {
+        for (const id of [row.desktop_wallpaper_id, row.mobile_wallpaper_id]) {
+          if (!id) continue;
+          const users = result.get(id) ?? new Set<string>();
+          users.add(row.id);
+          result.set(id, users);
+        }
+      }
+    }
+    return new Map([...result].map(([id, users]) => [id, [...users]]));
   },
 
   setWallpaperSlot(

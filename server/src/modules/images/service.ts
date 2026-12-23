@@ -217,10 +217,10 @@ export const imageService = {
     assertBatchSize(unique.length);
     const now = nowMs();
     return transaction(() => {
-      for (const id of unique) {
-        if (!imageRepo.findOwned(userId, id)) throw AppError.notFound('图片不存在');
+      if (imageRepo.findOwnedMany(userId, unique).length !== unique.length) {
+        throw AppError.notFound('图片不存在');
       }
-      for (const id of unique) imageRepo.softDelete(userId, id, now);
+      imageRepo.softDeleteMany(userId, unique, now);
       return { removed: unique.length };
     });
   },
@@ -262,26 +262,17 @@ export const imageService = {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
     return transaction(() => {
-      for (const id of unique) {
-        if (!imageRepo.findAnyOwned(userId, id)) throw AppError.notFound('图片不存在');
+      if (imageRepo.findAnyOwnedMany(userId, unique).length !== unique.length) {
+        throw AppError.notFound('图片不存在');
       }
-      let restored = 0;
-      for (const id of unique) restored += imageRepo.restore(userId, id);
-      return { restored };
+      return { restored: imageRepo.restoreMany(userId, unique) };
     });
   },
 
   async purge(userId: string, ids: string[]) {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
-    const removed = transaction(() => {
-      const rows: ImageHostRow[] = [];
-      for (const id of unique) {
-        const row = imageRepo.purge(userId, id);
-        if (row) rows.push(row);
-      }
-      return rows;
-    });
+    const removed = transaction(() => imageRepo.purgeMany(userId, unique));
     for (const row of removed) {
       if (libraryService.isBlobHash(row.path)) {
         await libraryService.removeRef('image', row.id);

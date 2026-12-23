@@ -4,7 +4,6 @@ import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { Router } from 'express';
-import busboy from 'busboy';
 import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
@@ -12,6 +11,7 @@ import { requireAuth } from '../../middleware/auth.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { createMultipartParser, readMultipartSingleFile } from '../../utils/multipart.js';
 import { uploadTempDir } from '../uploads/service.js';
 import { sendFileResponse } from '../files/serve.js';
 import { subsonicAccountService } from '../subsonic/account.js';
@@ -288,69 +288,36 @@ musicRoutes.put('/playback', (req, res) => {
 
 /* ------------------------------ 自己编辑歌曲 ------------------------------ */
 
-musicRoutes.post('/tracks/:id/edit', (req, res, next) => {
+musicRoutes.post('/tracks/:id/edit', async (req, res, next) => {
   const { id } = z.object({ id: idString }).parse(req.params);
-  const parser = busboy({
-    headers: req.headers,
-    limits: { files: 1, fileSize: getConfig().uploads.musicCover, fields: 10 },
-  });
-
-  const fields: Record<string, string> = {};
-  let cover: Buffer | null = null;
-  let coverMime = '';
-  let exceeded = false;
-
-  parser.on('field', (name, value) => {
-    fields[name] = value;
-  });
-
-  parser.on('file', (name, stream, info) => {
-    if (name !== 'cover') {
-      stream.resume();
-      return;
-    }
-    if (!/^image\//i.test(info.mimeType ?? '')) {
-      stream.resume();
-      return;
-    }
-    coverMime = info.mimeType ?? 'image/jpeg';
-    const chunks: Buffer[] = [];
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-    stream.on('limit', () => {
-      exceeded = true;
+  try {
+    const form = await readMultipartSingleFile(req, res, {
+      fileSize: getConfig().uploads.musicCover,
+      maxFields: 10,
+      sizeMessage: '封面大小超过系统限制',
+      // 只接收封面字段；其它文件字段忽略
+      fileFilter: (name, mime) => name === 'cover' && /^image\//i.test(mime),
     });
-    stream.on('end', () => {
-      if (!exceeded) cover = Buffer.concat(chunks);
-    });
-  });
-
-  parser.on('error', (error) => next(error));
-  parser.on('close', () => {
-    void (async () => {
-      try {
-        if (exceeded) throw AppError.badRequest('封面大小超过系统限制');
-        const result = await musicService.updateWithCover(
-          req.user!.id,
-          id,
-          {
-            ...(fields.title !== undefined ? { title: fields.title } : {}),
-            ...(fields.artist !== undefined ? { artist: fields.artist } : {}),
-            ...(fields.album !== undefined ? { album: fields.album } : {}),
-            ...(fields.lyrics !== undefined ? { lyrics: fields.lyrics } : {}),
-            ...(fields.visibility !== undefined
-              ? { visibility: fields.visibility as 'public' | 'private' }
-              : {}),
-          },
-          cover ? { buffer: cover, mime: coverMime } : undefined,
-        );
-        res.json(result);
-      } catch (error) {
-        next(error);
-      }
-    })();
-  });
-
-  req.pipe(parser);
+    if (form.aborted) return;
+    const fields = form.fields;
+    const result = await musicService.updateWithCover(
+      req.user!.id,
+      id,
+      {
+        ...(fields.title !== undefined ? { title: fields.title } : {}),
+        ...(fields.artist !== undefined ? { artist: fields.artist } : {}),
+        ...(fields.album !== undefined ? { album: fields.album } : {}),
+        ...(fields.lyrics !== undefined ? { lyrics: fields.lyrics } : {}),
+        ...(fields.visibility !== undefined
+          ? { visibility: fields.visibility as 'public' | 'private' }
+          : {}),
+      },
+      form.file ? { buffer: form.file.buffer, mime: form.file.mime || 'image/jpeg' } : undefined,
+    );
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
 });
 
 /* --------------------------------- 歌单 --------------------------------- */
@@ -573,9 +540,10 @@ musicRoutes.post('/playlists/:id/copy', (req, res) => {
 /* --------------------------------- 上传 --------------------------------- */
 
 musicRoutes.post('/upload', (req, res, next) => {
-  const parser = busboy({
-    headers: req.headers,
-    limits: { files: 1, fileSize: getConfig().uploads.music, fields: 10 },
+  const { parser, isAborted } = createMultipartParser(req, res, {
+    files: 1,
+    fileSize: getConfig().uploads.music,
+    fields: 10,
   });
 
   const dir = uploadTempDir(req.user!.id);
@@ -589,7 +557,6 @@ musicRoutes.post('/upload', (req, res, next) => {
   let writeStream: ReturnType<typeof createWriteStream> | null = null;
   let writeDone: Promise<void> | null = null;
   let uploadError: AppError | null = null;
-  let aborted = false;
   let settled = false;
 
   function cleanupTemp(): Promise<void> {
@@ -603,14 +570,6 @@ musicRoutes.post('/upload', (req, res, next) => {
     if (writeDone) await writeDone.catch(() => undefined);
     await cleanupTemp();
   }
-
-  // 客户端取消上传时清理临时文件，不能把半截音频存成曲目
-  req.on('aborted', () => {
-    aborted = true;
-  });
-  res.on('close', () => {
-    if (!res.writableEnded) aborted = true;
-  });
 
   try {
     mkdirSync(dir, { recursive: true });
@@ -665,14 +624,14 @@ musicRoutes.post('/upload', (req, res, next) => {
     settled = true;
     void (async () => {
       await discardWrite();
-      if (!aborted) next(error);
+      if (!isAborted()) next(error);
     })();
   });
 
   parser.on('close', () => {
     void (async () => {
       if (settled) return;
-      if (aborted) {
+      if (isAborted()) {
         settled = true;
         await discardWrite();
         return;

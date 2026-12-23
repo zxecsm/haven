@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export interface ImageHostRow {
   id: string;
@@ -189,6 +190,76 @@ export const imageRepo = {
 
     if (!row) throw new Error('保存图片失败');
     return row;
+  },
+
+  findOwnedMany(userId: string, ids: string[]): string[] {
+    const found: string[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      found.push(
+        ...stmt<string[], { id: string }>(
+          `SELECT id FROM image_host
+           WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+        )
+          .all(userId, ...chunk)
+          .map((row) => row.id),
+      );
+    }
+    return found;
+  },
+
+  findAnyOwnedMany(userId: string, ids: string[]): string[] {
+    const found: string[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      found.push(
+        ...stmt<string[], { id: string }>(
+          `SELECT id FROM image_host WHERE user_id = ? AND id IN (${placeholders})`,
+        )
+          .all(userId, ...chunk)
+          .map((row) => row.id),
+      );
+    }
+    return found;
+  },
+
+  softDeleteMany(userId: string, ids: string[], now: number): number {
+    let count = 0;
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      count += stmt<unknown[], { changes: number }>(
+        `UPDATE image_host SET deleted_at = ?
+         WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+      ).run(now, userId, ...chunk).changes;
+    }
+    return count;
+  },
+
+  restoreMany(userId: string, ids: string[]): number {
+    let count = 0;
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      count += stmt<unknown[], { changes: number }>(
+        `UPDATE image_host SET deleted_at = NULL
+         WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})`,
+      ).run(userId, ...chunk).changes;
+    }
+    return count;
+  },
+
+  purgeMany(userId: string, ids: string[]): ImageHostRow[] {
+    const rows: ImageHostRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], ImageHostRow>(
+          `DELETE FROM image_host
+           WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})
+           RETURNING *`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   softDelete(userId: string, id: string, now: number): number {

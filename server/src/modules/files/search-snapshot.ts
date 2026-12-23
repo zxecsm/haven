@@ -69,6 +69,8 @@ const inflight = new Map<string, string>();
 const MAX_PAGE_SIZE = 500;
 const DIR_BATCH = 8;
 const ENTRY_CONCURRENCY = 32;
+/** 所有用户快照的总行数预算，避免多个大目录扫描同时占满内存 */
+const MAX_GLOBAL_SNAPSHOT_ROWS = 1_000_000;
 
 function snapshotTtlMs(): number {
   return getConfig().limits.files.searchSnapshotTtlSec * 1000;
@@ -94,7 +96,7 @@ function removeSnapshot(snapshot: SearchSnapshot): void {
   if (snapshotIdsByKey.get(key) === snapshot.id) snapshotIdsByKey.delete(key);
 }
 
-function pruneSnapshots(): void {
+function pruneSnapshots(incomingRows = 0): void {
   const now = Date.now();
   for (const snapshot of [...snapshots.values()]) {
     if (snapshot.expiresAt <= now) removeSnapshot(snapshot);
@@ -115,15 +117,29 @@ function pruneSnapshots(): void {
       removeSnapshot(oldest);
     }
   }
+
+  // 再按全局行数预算淘汰最旧快照；单次特别大的快照本身仍会保留
+  let totalRows = 0;
+  for (const snapshot of snapshots.values()) totalRows += snapshot.rows.length;
+  if (totalRows + incomingRows <= MAX_GLOBAL_SNAPSHOT_ROWS) return;
+  const oldestFirst = [...snapshots.values()].sort((a, b) => a.builtAt - b.builtAt);
+  for (const snapshot of oldestFirst) {
+    if (totalRows + incomingRows <= MAX_GLOBAL_SNAPSHOT_ROWS) break;
+    removeSnapshot(snapshot);
+    totalRows -= snapshot.rows.length;
+  }
 }
 
 function storeSnapshot(snapshot: SearchSnapshot): void {
-  pruneSnapshots();
+  const key = snapshotKey(snapshot.userId, snapshot.root, snapshot.deep, snapshot.revision);
+  const oldId = snapshotIdsByKey.get(key);
+  if (oldId && oldId !== snapshot.id) {
+    const old = snapshots.get(oldId);
+    if (old) removeSnapshot(old);
+  }
+  pruneSnapshots(snapshot.rows.length);
   snapshots.set(snapshot.id, snapshot);
-  snapshotIdsByKey.set(
-    snapshotKey(snapshot.userId, snapshot.root, snapshot.deep, snapshot.revision),
-    snapshot.id,
-  );
+  snapshotIdsByKey.set(key, snapshot.id);
   pruneSnapshots();
 }
 

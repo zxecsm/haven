@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import busboy from 'busboy';
 import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
@@ -8,6 +7,7 @@ import { publishToUser } from '../../realtime/hub.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { readMultipartSingleFile } from '../../utils/multipart.js';
 import { wallpaperService, type WallpaperType } from './service.js';
 
 export const wallpaperRoutes = Router();
@@ -224,78 +224,34 @@ wallpaperRoutes.delete('/:id', async (req, res) => {
 });
 
 /** 上传：单张图片，字段 type/title/visibility */
-wallpaperRoutes.post('/upload', (req, res, next) => {
-  const parser = busboy({
-    headers: req.headers,
-    limits: { files: 1, fileSize: getConfig().uploads.wallpaper, fields: 10 },
-  });
-
-  let type: WallpaperType | undefined;
-  let title = '';
-  let visibility: 'public' | 'private' = 'private';
-  let contentType = '';
-  let filename = '';
-  let buffer: Buffer | null = null;
-  let sizeExceeded = false;
-  let aborted = false;
-
-  // 客户端取消（xhr.abort）时不要把半截图片落库
-  req.on('aborted', () => {
-    aborted = true;
-  });
-  res.on('close', () => {
-    if (!res.writableEnded) aborted = true;
-  });
-
-  parser.on('field', (name, value) => {
-    if (name === 'type' && (value === 'desktop' || value === 'mobile')) type = value;
-    if (name === 'title') title = value;
-    if (name === 'visibility' && (value === 'public' || value === 'private')) visibility = value;
-  });
-
-  parser.on('file', (_name, stream, info) => {
-    contentType = info.mimeType ?? '';
-    filename = info.filename ?? '';
-    const chunks: Buffer[] = [];
-
-    stream.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
+wallpaperRoutes.post('/upload', async (req, res, next) => {
+  try {
+    const form = await readMultipartSingleFile(req, res, {
+      fileSize: getConfig().uploads.wallpaper,
+      maxFields: 10,
+      sizeMessage: '图片大小超过系统限制',
     });
+    if (form.aborted) return;
+    if (!form.file) throw AppError.badRequest('请选择图片文件');
 
-    stream.on('end', () => {
-      if (!sizeExceeded) buffer = Buffer.concat(chunks);
-    });
-
-    stream.on('limit', () => {
-      sizeExceeded = true;
-    });
-  });
-
-  parser.on('error', (error) => next(error));
-
-  parser.on('close', () => {
-    void (async () => {
-      if (aborted) return;
-      try {
-        if (sizeExceeded) throw AppError.badRequest('图片大小超过系统限制');
-        if (!buffer) throw AppError.badRequest('请选择图片文件');
-
-        const fallback = filename.replace(/\.[^.]+$/, '');
-        const item = await wallpaperService.save(
-          req.user!.id,
-          buffer,
-          contentType,
-          title || fallback,
-          type,
-          visibility,
-        );
-        notifyWallpaperChange(req.user!.id);
-        res.status(201).json(item);
-      } catch (error) {
-        next(error);
-      }
-    })();
-  });
-
-  req.pipe(parser);
+    const rawType = form.fields.type;
+    const type: WallpaperType | undefined =
+      rawType === 'desktop' || rawType === 'mobile' ? rawType : undefined;
+    const rawVisibility = form.fields.visibility;
+    const visibility: 'public' | 'private' =
+      rawVisibility === 'public' || rawVisibility === 'private' ? rawVisibility : 'private';
+    const fallback = form.file.filename.replace(/\.[^.]+$/, '');
+    const item = await wallpaperService.save(
+      req.user!.id,
+      form.file.buffer,
+      form.file.mime,
+      form.fields.title || fallback,
+      type,
+      visibility,
+    );
+    notifyWallpaperChange(req.user!.id);
+    res.status(201).json(item);
+  } catch (error) {
+    next(error);
+  }
 });

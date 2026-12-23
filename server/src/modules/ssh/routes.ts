@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
-import busboy from 'busboy';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 
@@ -11,6 +10,7 @@ import { publishToUser } from '../../realtime/hub.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { createMultipartParser } from '../../utils/multipart.js';
 import { sshQuickService } from './quick.js';
 import { sshService } from './service.js';
 import {
@@ -577,7 +577,7 @@ sshRoutes.post('/sftp/upload', async (req, res) => {
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const parser = busboy({ headers: req.headers, limits: { files: 1 } });
+      const { parser } = createMultipartParser(req, res, { files: 1 });
       parser.on('file', (_name, file) => {
         if (started) {
           file.resume();

@@ -540,20 +540,22 @@ export const wallpaperService = {
     assertBatchSize(unique.length);
     const now = nowMs();
     return transaction(() => {
+      const rows = wallpaperRepo.findAnyByIds(unique);
+      const byId = new Map(rows.map((row) => [row.id, row]));
       const ownerIds = new Set<string>();
+      const idsByOwner = new Map<string, string[]>();
       for (const id of unique) {
-        const row = wallpaperRepo.findAnyById(id);
+        const row = byId.get(id);
         if (!row) throw AppError.notFound('壁纸不存在');
         if (row.user_id !== userId && !userIsSuperadmin(userId)) {
           throw AppError.forbidden('只能删除自己的壁纸');
         }
         ownerIds.add(row.user_id);
+        const ids = idsByOwner.get(row.user_id) ?? [];
+        ids.push(id);
+        idsByOwner.set(row.user_id, ids);
       }
-      for (const id of unique) {
-        const row = wallpaperRepo.findAnyById(id);
-        if (!row) continue;
-        wallpaperRepo.softDelete(row.user_id, id, now);
-      }
+      for (const [owner, ids] of idsByOwner) wallpaperRepo.softDeleteMany(owner, ids, now);
       return { removed: unique.length, ownerIds: [...ownerIds] };
     });
   },
@@ -595,20 +597,22 @@ export const wallpaperService = {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
     return transaction(() => {
-      const rows: WallpaperRow[] = [];
+      const rows = wallpaperRepo.findAnyByIds(unique);
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      const ownerIds = new Set<string>();
+      const idsByOwner = new Map<string, string[]>();
       for (const id of unique) {
-        const row = wallpaperRepo.findAnyById(id);
+        const row = byId.get(id);
         if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) {
           throw AppError.notFound('壁纸不存在');
         }
-        rows.push(row);
+        ownerIds.add(row.user_id);
+        const ids = idsByOwner.get(row.user_id) ?? [];
+        ids.push(id);
+        idsByOwner.set(row.user_id, ids);
       }
       let restored = 0;
-      const ownerIds = new Set<string>();
-      for (const row of rows) {
-        ownerIds.add(row.user_id);
-        restored += wallpaperRepo.restore(row.user_id, row.id);
-      }
+      for (const [owner, ids] of idsByOwner) restored += wallpaperRepo.restoreMany(owner, ids);
       return { restored, ownerIds: [...ownerIds] };
     });
   },
@@ -617,19 +621,31 @@ export const wallpaperService = {
     const unique = [...new Set(ids)];
     assertBatchSize(unique.length);
     const removed = transaction(() => {
-      const ownerIds = new Set<string>();
-      const slotUserIds = new Set<string>();
-      const rows: WallpaperRow[] = [];
+      const all = wallpaperRepo.findAnyByIds(unique);
+      const byId = new Map(all.map((row) => [row.id, row]));
+      const eligible: WallpaperRow[] = [];
+      const idsByOwner = new Map<string, string[]>();
       for (const id of unique) {
-        const row = wallpaperRepo.findAnyById(id);
+        const row = byId.get(id);
         if (!row || (row.user_id !== userId && !userIsSuperadmin(userId))) continue;
         // 只允许彻底删除回收站里的记录，防止绕过软删除直接抹掉活跃壁纸
         if (row.deleted_at === null) continue;
-        for (const uid of userRepo.findSlotUsers(id)) slotUserIds.add(uid);
-        const count = wallpaperRepo.purge(row.user_id, id);
-        if (!count) continue;
-        ownerIds.add(row.user_id);
-        rows.push(row);
+        eligible.push(row);
+        const ids = idsByOwner.get(row.user_id) ?? [];
+        ids.push(id);
+        idsByOwner.set(row.user_id, ids);
+      }
+      const slotMap = userRepo.findSlotUsersMany(eligible.map((row) => row.id));
+      const slotUserIds = new Set<string>();
+      for (const users of slotMap.values()) for (const uid of users) slotUserIds.add(uid);
+      const rows: WallpaperRow[] = [];
+      const ownerIds = new Set<string>();
+      for (const [owner, ids] of idsByOwner) {
+        const deleted = wallpaperRepo.purgeMany(owner, ids);
+        for (const row of deleted) {
+          ownerIds.add(row.user_id);
+          rows.push(row);
+        }
       }
       return { rows, ownerIds: [...ownerIds], slotUserIds: [...slotUserIds] };
     });
@@ -648,8 +664,8 @@ export const wallpaperService = {
   async emptyTrash(userId: string) {
     const pending = wallpaperRepo.findAllTrash(userId);
     const slotUserIds = new Set<string>();
-    for (const row of pending) {
-      for (const uid of userRepo.findSlotUsers(row.id)) slotUserIds.add(uid);
+    for (const users of userRepo.findSlotUsersMany(pending.map((row) => row.id)).values()) {
+      for (const uid of users) slotUserIds.add(uid);
     }
     const rows = wallpaperRepo.emptyTrash(userId);
     for (const row of rows) {

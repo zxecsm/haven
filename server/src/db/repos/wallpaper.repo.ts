@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 import { nowMs } from '../../utils/time.js';
 
 export type WallpaperType = 'desktop' | 'mobile';
@@ -312,6 +313,58 @@ export const wallpaperRepo = {
 
     if (!row) throw new Error('更新壁纸失败');
     return row;
+  },
+
+  findAnyByIds(ids: string[]): WallpaperRow[] {
+    const rows: WallpaperRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<string[], WallpaperRow>(
+          `SELECT * FROM wallpaper WHERE id IN (${placeholders})`,
+        ).all(...chunk),
+      );
+    }
+    return rows;
+  },
+
+  softDeleteMany(ownerUserId: string, ids: string[], now: number): number {
+    let count = 0;
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      count += stmt<unknown[], { changes: number }>(
+        `UPDATE wallpaper SET deleted_at = ?
+         WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+      ).run(now, ownerUserId, ...chunk).changes;
+    }
+    return count;
+  },
+
+  restoreMany(ownerUserId: string, ids: string[]): number {
+    let count = 0;
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      count += stmt<unknown[], { changes: number }>(
+        `UPDATE wallpaper SET deleted_at = NULL
+         WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})`,
+      ).run(ownerUserId, ...chunk).changes;
+    }
+    return count;
+  },
+
+  purgeMany(ownerUserId: string, ids: string[]): WallpaperRow[] {
+    const rows: WallpaperRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], WallpaperRow>(
+          `DELETE FROM wallpaper
+           WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})
+           RETURNING *`,
+        ).all(ownerUserId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   softDelete(ownerUserId: string, id: string, now: number): number {
