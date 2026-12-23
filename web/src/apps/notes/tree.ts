@@ -39,6 +39,15 @@ export type TreeNode = FolderTreeNode | NoteTreeNode | GroupTreeNode;
 /** 「未分类」分组行的固定 id，展开状态和其它节点一样持久化 */
 export const UNCATEGORIZED_GROUP_ID = '__uncategorized__';
 
+/**
+ * 侧栏的操作目标：新建、导入等动作的落点。
+ * - root：根目录（「未分类」行）
+ * - folder：某个具体分类
+ * - note：当前操作围绕某篇笔记展开（新建同级笔记放到它所在分类）
+ */
+export type NoteTreeTarget =
+  { kind: 'root' } | { kind: 'folder'; id: string } | { kind: 'note'; id: string };
+
 function sortNodes(nodes: TreeNode[]): void {
   nodes.sort((a, b) => {
     // 文件夹永远排在笔记前面
@@ -227,18 +236,17 @@ export function flattenVisibleNoteTree(
   const groupExpanded = expanded[UNCATEGORIZED_GROUP_ID] ?? true;
 
   if (options.groupRootNotes) {
-    if (nodes.length > 0 || moreByParent[rootKey]) {
-      const group: GroupTreeNode = {
-        kind: 'group',
-        id: UNCATEGORIZED_GROUP_ID,
-        name: '未分类',
-        children: nodes,
-        hasChildren: true,
-      };
-      rows.push({ type: 'node', key: `n:${treeNodeKey(group)}`, node: group, depth: 0 });
-      // 「未分类」是根目录：默认展开，和顶层分类 / 笔记平级显示，收起后隐藏下面所有项
-      if (groupExpanded) walk(nodes, 0);
-    }
+    // 根目录行始终存在（空树也显示），这样默认选中、新建和拖入根目录都有落点
+    const group: GroupTreeNode = {
+      kind: 'group',
+      id: UNCATEGORIZED_GROUP_ID,
+      name: '未分类',
+      children: nodes,
+      hasChildren: nodes.length > 0 || Boolean(moreByParent[rootKey]),
+    };
+    rows.push({ type: 'node', key: `n:${treeNodeKey(group)}`, node: group, depth: 0 });
+    // 「未分类」是根目录：默认展开，和顶层分类 / 笔记平级显示，收起后隐藏下面所有项
+    if (groupExpanded) walk(nodes, 0);
   } else {
     walk(nodes, 0);
   }

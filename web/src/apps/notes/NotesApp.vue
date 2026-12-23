@@ -64,6 +64,7 @@ import {
   UNCATEGORIZED_GROUP_ID,
   type FlatNoteNodeRow,
   type NoteTreeNode,
+  type NoteTreeTarget,
   type TreeNode,
 } from './tree';
 
@@ -113,8 +114,8 @@ const visibleRows = computed(() =>
   ),
 );
 
-const selectedId = ref<string | null>(null);
-const selectedFolderId = ref<string | null>(null);
+/** 当前打开的笔记单独保存在 current 里，始终高亮；treeTarget 决定新建 / 导入的落点 */
+const treeTarget = ref<NoteTreeTarget>({ kind: 'root' });
 const current = ref<NoteDetail | null>(null);
 const shareOpen = ref(false);
 const folderShareOpen = ref(false);
@@ -502,8 +503,12 @@ async function loadTree(): Promise<void> {
     // 整树刷新时顺带更新底部总数，不额外等待
     void loadStats();
 
-    const target = selectedId.value ?? lastNoteId.value ?? current.value?.id ?? null;
-    if (target) await revealNote(target);
+    const revealId =
+      (treeTarget.value.kind === 'note' ? treeTarget.value.id : null) ??
+      lastNoteId.value ??
+      current.value?.id ??
+      null;
+    if (revealId) await revealNote(revealId);
   } catch (error) {
     // 失败时保留旧树，避免刷新把用户正在看的目录清空
     if (token === treeLoadToken) message.error((error as Error).message);
@@ -564,7 +569,7 @@ async function scrollToTreeNote(id: string): Promise<void> {
   await scrollToTreeRow(`n:note:${id}`);
 }
 
-/** 点击树/搜索列表之外的空间时取消选择 */
+/** 点击树/搜索列表之外的空间时把操作目标切回根目录（当前打开的笔记保持高亮） */
 function onSideClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
   if (
@@ -574,7 +579,7 @@ function onSideClick(event: MouseEvent): void {
   ) {
     return;
   }
-  clearSelection();
+  selectRoot();
 }
 
 /* -------------------- 拖拽到边缘时自动滚动 -------------------- */
@@ -638,9 +643,8 @@ onMounted(async () => {
 
 async function openNote(id: string): Promise<void> {
   if (current.value?.id === id) {
-    // 选中的笔记被其他操作清掉选中态时，再点一次也要恢复高亮
-    selectedId.value = id;
-    selectedFolderId.value = null;
+    // 再点一次当前笔记：恢复操作目标到这篇笔记，但不影响它的常驻高亮
+    treeTarget.value = { kind: 'note', id };
     lastNoteId.value = id;
     await scrollToTreeNote(id);
     if (compact.value) sidebarOpen.value = false;
@@ -667,8 +671,7 @@ async function openNote(id: string): Promise<void> {
 
     resetEditorState();
     current.value = note;
-    selectedId.value = note.id;
-    selectedFolderId.value = null;
+    treeTarget.value = { kind: 'note', id: note.id };
     const initialContent = normalizeText(note.content);
     title.value = note.title;
     content.value = initialContent;
@@ -707,15 +710,10 @@ function resetEditorState(): void {
   editVersion += 1;
 }
 
-/** 顶栏“新建”建同级笔记；树上的 + 才建子笔记 */
+/** 顶栏“新建”按操作目标落点；树上的 + 才建子笔记 */
 function defaultContext(): { notebookId: string | null; parentNoteId: string | null } {
-  if (selectedId.value && current.value) {
-    return { notebookId: current.value.notebookId, parentNoteId: null };
-  }
-  if (selectedFolderId.value) {
-    return { notebookId: selectedFolderId.value, parentNoteId: null };
-  }
-  return { notebookId: null, parentNoteId: null };
+  if (treeTarget.value.kind === 'root') return { notebookId: null, parentNoteId: null };
+  return { notebookId: targetFolderId(), parentNoteId: null };
 }
 
 async function createNote(
@@ -1459,7 +1457,7 @@ function closeCurrentNote(): void {
   cancelDraftTimer();
   editVersion += 1;
   current.value = null;
-  selectedId.value = null;
+  if (treeTarget.value.kind === 'note') treeTarget.value = { kind: 'root' };
   lastNoteId.value = null;
   title.value = '';
   content.value = '';
@@ -1496,6 +1494,12 @@ function removeNotesFromTree(ids: string[]): void {
   if (hadSearchHits) void search.reload();
   if (batchSelected.value.some((id) => affected.has(id))) {
     batchSelected.value = batchSelected.value.filter((id) => !affected.has(id));
+  }
+  if (treeTarget.value.kind === 'folder' && affected.has(treeTarget.value.id)) {
+    treeTarget.value = { kind: 'root' };
+  }
+  if (treeTarget.value.kind === 'note' && affected.has(treeTarget.value.id)) {
+    treeTarget.value = { kind: 'root' };
   }
   if (current.value && affected.has(current.value.id)) {
     closeCurrentNote();
@@ -1586,8 +1590,11 @@ function onFoldersRemoved(ids: string[]): void {
   if (batchSelected.value.some((id) => removedNoteIds.has(id))) {
     batchSelected.value = batchSelected.value.filter((id) => !removedNoteIds.has(id));
   }
-  if (selectedFolderId.value && affected.has(selectedFolderId.value)) {
-    selectedFolderId.value = null;
+  if (treeTarget.value.kind === 'folder' && affected.has(treeTarget.value.id)) {
+    treeTarget.value = { kind: 'root' };
+  }
+  if (treeTarget.value.kind === 'note' && removedNoteIds.has(treeTarget.value.id)) {
+    treeTarget.value = { kind: 'root' };
   }
   if (renamingId.value && affected.has(renamingId.value)) cancelRename();
   if (current.value?.notebookId && affected.has(current.value.notebookId)) {
@@ -1969,20 +1976,24 @@ async function loadMoreSearch(): Promise<void> {
 
 /* ============================== 树操作 ============================== */
 
-function selectFolder(id: string): void {
-  // 再次点击已选中的文件夹就取消选中
-  if (selectedFolderId.value === id && selectedId.value === null) {
-    selectedFolderId.value = null;
-    return;
-  }
-  selectedFolderId.value = id;
-  selectedId.value = null;
+function selectRoot(): void {
+  treeTarget.value = { kind: 'root' };
 }
 
-/** 点击空白处取消树里的选中项 */
-function clearSelection(): void {
-  selectedFolderId.value = null;
-  selectedId.value = null;
+function selectFolder(id: string): void {
+  // 只切换操作目标，不取消当前打开笔记的高亮
+  treeTarget.value = { kind: 'folder', id };
+}
+
+/** 当前操作目标对应的分类 id（根目录为 null；目标为笔记时取它所在分类） */
+function targetFolderId(): string | null {
+  if (treeTarget.value.kind === 'folder') return treeTarget.value.id;
+  if (treeTarget.value.kind === 'note') {
+    const id = treeTarget.value.id;
+    if (current.value?.id === id) return current.value.notebookId;
+    return treeData.value.notes.find((note) => note.id === id)?.notebookId ?? null;
+  }
+  return null;
 }
 
 async function renameFolder(id: string, name: string): Promise<void> {
@@ -2056,12 +2067,12 @@ function deleteFolder(id: string): void {
     onPositiveClick: async () => {
       try {
         await notesApi.removeNotebook(id);
-        if (selectedFolderId.value && subtree.has(selectedFolderId.value)) {
-          selectedFolderId.value = null;
+        if (treeTarget.value.kind === 'folder' && subtree.has(treeTarget.value.id)) {
+          treeTarget.value = { kind: 'root' };
         }
         if (current.value?.notebookId && subtree.has(current.value.notebookId)) {
           current.value = null;
-          selectedId.value = null;
+          if (treeTarget.value.kind === 'note') treeTarget.value = { kind: 'root' };
           lastNoteId.value = null;
         }
         onFoldersRemoved([...subtree]);
@@ -2073,11 +2084,9 @@ function deleteFolder(id: string): void {
   });
 }
 
-/** 没有显式选中分类时，当前笔记所在分类作为默认新建位置（仅作默认值，弹窗里仍可修改） */
+/** 新建文件夹弹窗的默认父级：跟随当前操作目标（根目录为 null） */
 function defaultFolderParent(): string | null {
-  if (selectedFolderId.value) return selectedFolderId.value;
-  if (selectedId.value && current.value) return current.value.notebookId;
-  return null;
+  return targetFolderId();
 }
 
 function openFolderDialog(parentId: string | null = defaultFolderParent()): void {
@@ -2111,8 +2120,7 @@ async function submitFolder(): Promise<void> {
     onFolderCreated(folder);
     expanded.value[folder.id] = true;
     if (parentId) expanded.value[parentId] = true;
-    selectedFolderId.value = folder.id;
-    selectedId.value = null;
+    treeTarget.value = { kind: 'folder', id: folder.id };
     await scrollToTreeRow(`n:folder:${folder.id}`);
   } catch (error) {
     message.error((error as Error).message);
@@ -2657,9 +2665,7 @@ function toggleTrashSelect(id: string, shiftKey = false): void {
 
 /** 回收站分页加载，全选只覆盖已加载的条目 */
 const allTrashSelected = computed(
-  () =>
-    trashItems.value.length > 0 &&
-    trashItems.value.every((item) => trashSet.value.has(item.id)),
+  () => trashItems.value.length > 0 && trashItems.value.every((item) => trashSet.value.has(item.id)),
 );
 
 function toggleAllTrash(): void {
@@ -2964,10 +2970,7 @@ async function onImportFiles(event: Event): Promise<void> {
     const payload = await Promise.all(
       files.map(async (file) => ({ name: file.name, content: await file.text() })),
     );
-    const result = await notesApi.import(
-      payload,
-      selectedFolderId.value ?? current.value?.notebookId ?? null,
-    );
+    const result = await notesApi.import(payload, targetFolderId());
     if (result.imported > 0) message.success(`已导入 ${result.imported} 篇笔记`);
     if (result.failed.length > 0) {
       message.error(`${result.failed.length} 个文件导入失败：${result.failed[0]?.error ?? ''}`);
@@ -3259,8 +3262,8 @@ useEventListener(window, 'drop', () => {
                 v-if="row.type === 'node'"
                 :node="row.node"
                 :depth="row.depth"
-                :selected-id="selectedId"
-                :selected-folder-id="selectedFolderId"
+                :open-note-id="current?.id ?? null"
+                :target="treeTarget"
                 :expanded="expanded"
                 :batch-mode="batchMode"
                 :selected-ids="batchSelected"
@@ -3268,6 +3271,7 @@ useEventListener(window, 'drop', () => {
                 :rename-draft="renameDraft"
                 @select-note="openNote"
                 @select-folder="selectFolder"
+                @select-root="selectRoot"
                 @toggle="toggleNode"
                 @create-note="createNote"
                 @create-folder="openFolderDialog"

@@ -11,15 +11,17 @@ import { computed, nextTick, ref, watch } from 'vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { getActiveNoteDrag, setActiveNoteDrag } from './drag';
-import type { TreeNode } from './tree';
+import type { NoteTreeTarget, TreeNode } from './tree';
 
 defineOptions({ name: 'NoteTreeItem' });
 
 const props = defineProps<{
   node: TreeNode;
   depth: number;
-  selectedId: string | null;
-  selectedFolderId: string | null;
+  /** 编辑区当前打开的笔记，始终保留高亮 */
+  openNoteId: string | null;
+  /** 新建 / 导入等操作的目标落点 */
+  target: NoteTreeTarget;
   expanded: Record<string, boolean>;
   batchMode?: boolean;
   selectedIds?: string[];
@@ -31,6 +33,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'select-note': [id: string];
   'select-folder': [id: string];
+  'select-root': [];
   toggle: [id: string, open: boolean];
   'create-note': [context: { notebookId: string | null; parentNoteId: string | null }];
   'create-folder': [parentId: string | null];
@@ -62,13 +65,15 @@ const canDrag = computed(() => !props.renaming && !props.batchMode && !isGroup.v
 // 懒加载：默认全部闭合，只有用户展开过或恢复路径时才打开；「未分类」分组默认展开
 const isOpen = computed(() => props.expanded[props.node.id] ?? isGroup.value);
 
-const isActive = computed(() => {
-  // 根目录「未分类」只是合成的分组行，不参与选中
-  if (isGroup.value) return false;
-  if (isFolder.value) {
-    return props.selectedFolderId === props.node.id && props.selectedId === null;
+/** 正在编辑的笔记：与操作目标解耦，点击文件夹或空白不会让它失去高亮 */
+const isOpenNote = computed(() => props.node.kind === 'note' && props.openNoteId === props.node.id);
+
+const isTarget = computed(() => {
+  if (isGroup.value) return props.target.kind === 'root';
+  if (props.node.kind === 'folder') {
+    return props.target.kind === 'folder' && props.target.id === props.node.id;
   }
-  return props.selectedId === props.node.id;
+  return props.target.kind === 'note' && props.target.id === props.node.id;
 });
 
 const icon = computed(() => {
@@ -113,15 +118,22 @@ function onDragEnd(): void {
 }
 
 function onDragOver(event: DragEvent): void {
-  if (isGroup.value || props.batchMode) {
+  if (props.batchMode) {
     dropPosition.value = null;
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
     return;
   }
   const active = getActiveNoteDrag();
-  if (active?.sourceId === props.node.id) {
+  if (!isGroup.value && active?.sourceId === props.node.id) {
     dropPosition.value = null;
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+    return;
+  }
+
+  // 根目录「未分类」接收所有笔记 / 文件夹，放到最顶层
+  if (isGroup.value) {
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    dropPosition.value = 'inside';
     return;
   }
 
@@ -147,11 +159,21 @@ function onDragOver(event: DragEvent): void {
 function onDrop(event: DragEvent): void {
   const position = dropPosition.value ?? 'inside';
   dropPosition.value = null;
-  if (props.node.kind === 'group' || props.batchMode) return;
+  if (props.batchMode) return;
   const raw = event.dataTransfer?.getData('application/x-haven-note');
   if (!raw) return;
   try {
     const source = JSON.parse(raw) as { sourceKind: 'folder' | 'note'; sourceId: string };
+    if (props.node.kind === 'group') {
+      emit('move-node', {
+        sourceKind: source.sourceKind,
+        sourceId: source.sourceId,
+        targetKind: null,
+        targetId: null,
+        position: 'inside',
+      });
+      return;
+    }
     if (source.sourceKind === 'folder' && props.node.kind === 'note') return;
     emit('move-node', {
       sourceKind: source.sourceKind,
@@ -174,7 +196,7 @@ function onClick(event: MouseEvent): void {
   if (props.renaming) return;
 
   if (isGroup.value) {
-    toggle();
+    emit('select-root');
     return;
   }
 
@@ -218,7 +240,10 @@ function onRenameKeydown(event: KeyboardEvent): void {
 }
 
 function createChild(): void {
-  if (props.node.kind === 'group') return;
+  if (props.node.kind === 'group') {
+    emit('create-note', { notebookId: null, parentNoteId: null });
+    return;
+  }
   if (props.node.kind === 'folder') {
     emit('create-note', { notebookId: props.node.id, parentNoteId: null });
     return;
@@ -237,12 +262,29 @@ const folderMoreOptions: DropdownOption[] = [
   { label: '删除文件夹', key: 'delete', props: { style: 'color: var(--h-danger)' } },
 ];
 
+/** 根目录只能新建，不提供重命名 / 分享 / 删除 */
+const rootMoreOptions: DropdownOption[] = [
+  { label: '新建子笔记', key: 'create-note' },
+  { label: '新建子文件夹', key: 'create-folder' },
+];
+
+const moreOptions = computed(() => (isGroup.value ? rootMoreOptions : folderMoreOptions));
+
 function onFolderMore(key: string | number): void {
-  if (key === 'create-note') emit('create-note', { notebookId: props.node.id, parentNoteId: null });
-  else if (key === 'create-folder') emit('create-folder', props.node.id);
-  else if (key === 'rename') emit('start-rename', props.node.id);
-  else if (key === 'share') emit('share-folder', props.node.id);
-  else if (key === 'delete') emit('delete-folder', props.node.id);
+  if (key === 'create-note') {
+    emit(
+      'create-note',
+      props.node.kind === 'group'
+        ? { notebookId: null, parentNoteId: null }
+        : { notebookId: props.node.id, parentNoteId: null },
+    );
+  } else if (key === 'create-folder') {
+    emit('create-folder', props.node.kind === 'group' ? null : props.node.id);
+  } else if (props.node.kind === 'folder') {
+    if (key === 'rename') emit('start-rename', props.node.id);
+    else if (key === 'share') emit('share-folder', props.node.id);
+    else if (key === 'delete') emit('delete-folder', props.node.id);
+  }
 }
 </script>
 
@@ -253,7 +295,8 @@ function onFolderMore(key: string | number): void {
       :class="{
         'is-folder': isFolder,
         'is-group': isGroup,
-        'is-active': isActive,
+        'is-open': isOpenNote,
+        'is-target': isTarget,
         'drop-before': dropPosition === 'before',
         'drop-inside': dropPosition === 'inside',
         'drop-after': dropPosition === 'after',
@@ -303,14 +346,14 @@ function onFolderMore(key: string | number): void {
       <MarqueeText v-else class="node-title" mode="hover" :speed="30" :text="title" />
 
       <span class="actions">
-        <button v-if="!isGroup" class="action" title="新建子笔记" @click.stop="createChild">
+        <button class="action" title="新建子笔记" @click.stop="createChild">
           <IconPlus />
         </button>
         <NDropdown
-          v-if="isFolder"
+          v-if="isFolder || isGroup"
           trigger="click"
           size="small"
-          :options="folderMoreOptions"
+          :options="moreOptions"
           @select="onFolderMore"
         >
           <button class="action" title="更多" @click.stop>
@@ -348,9 +391,19 @@ function onFolderMore(key: string | number): void {
   background: var(--h-hover);
 }
 
-.row.is-active {
+.row.is-target {
   color: var(--h-text-strong);
   background: var(--h-primary-soft);
+}
+
+/* 正在编辑的笔记用左侧竖条 + 主色图标标记，可以和目标文件夹的填充底色同时存在 */
+.row.is-open {
+  color: var(--h-text-strong);
+  box-shadow: inset 2px 0 0 var(--h-primary);
+}
+
+.row.is-open .node-icon {
+  color: var(--h-primary);
 }
 
 .row.is-folder {
