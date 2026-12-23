@@ -615,7 +615,7 @@ const hostGuard = useDirtyForm(
 );
 const { closeNow: closeHostNow, confirmMaskClose: confirmHostMask } = hostGuard;
 
-function startAddHost(groupId: string | null): void {
+function startAddHost(groupId: string | null = selectedGroupId.value): void {
   editingHost.value = null;
   Object.assign(hostForm, {
     title: '',
@@ -782,7 +782,7 @@ const groupGuard = useDirtyForm(
 );
 const { closeNow: closeSshGroupNow, confirmMaskClose: confirmSshGroupMask } = groupGuard;
 
-function startAddGroup(parentId: string | null): void {
+function startAddGroup(parentId: string | null = selectedGroupId.value): void {
   editingGroup.value = null;
   groupForm.name = '';
   groupForm.parentId = parentId;
@@ -2289,7 +2289,7 @@ watch(
           size="small"
           title="新建分组"
           aria-label="新建分组"
-          @click="startAddGroup(null)"
+          @click="startAddGroup()"
         >
           <template #icon><IconFolderPlus /></template>
         </NButton>
@@ -2300,7 +2300,7 @@ watch(
           size="small"
           title="新建主机"
           aria-label="新建主机"
-          @click="startAddHost(null)"
+          @click="startAddHost()"
         >
           <template #icon><IconPlus /></template>
         </NButton>
@@ -2493,7 +2493,7 @@ watch(
             size="small"
             title="新建连接"
             aria-label="新建连接"
-            @click="startAddHost(null)"
+            @click="startAddHost()"
           >
             <template #icon><IconPlus /></template>
           </NButton>
@@ -2528,7 +2528,7 @@ watch(
 
             <div v-if="!tabs.length" class="placeholder">
               <CatEmpty text="终端还空着" hint="从左侧选一台主机，或先新建连接">
-                <NButton size="small" type="primary" @click="startAddHost(null)">
+                <NButton size="small" type="primary" @click="startAddHost()">
                   <template #icon><IconPlus /></template>
                   新建连接
                 </NButton>
