@@ -224,6 +224,7 @@ function exitSelectMode(): void {
 onKeyStroke('Escape', () => {
   if (treeSelecting.value) exitSelectMode();
   if (quickSelecting.value) quickSelecting.value = false;
+  historyOpen.value = false;
 });
 
 function toggleHostSelection(id: string): void {
@@ -1341,8 +1342,10 @@ const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDT
 const treeOpen = ref(false);
 
 const command = ref('');
+const commandInputRef = ref<HTMLInputElement>();
 const history = ref<string[]>([]);
 const historyIndex = ref(-1);
+const historyOpen = ref(false);
 const ctrlActive = ref(false);
 const altActive = ref(false);
 const fileManagerOpen = ref(false);
@@ -2012,6 +2015,22 @@ function resetModifiers(): void {
   altActive.value = false;
 }
 
+function focusActiveTerminal(): void {
+  const session = currentSession();
+  if (session && activeTab.value?.status === 'open') session.term.focus();
+}
+
+function toggleModifier(key: 'ctrl' | 'alt'): void {
+  if (key === 'ctrl') {
+    ctrlActive.value = !ctrlActive.value;
+    altActive.value = false;
+  } else {
+    altActive.value = !altActive.value;
+    ctrlActive.value = false;
+  }
+  focusActiveTerminal();
+}
+
 function sendToTerminal(text: string, enter = false, focusTerminal = true): boolean {
   const session = currentSession();
   if (
@@ -2034,6 +2053,7 @@ function runCommandLine(): void {
 
   command.value = '';
   historyIndex.value = -1;
+  historyOpen.value = false;
   if (!value.trim()) return;
 
   void sshApi
@@ -2042,6 +2062,12 @@ function runCommandLine(): void {
       history.value = items;
     })
     .catch(() => undefined);
+}
+
+function clearCommand(): void {
+  command.value = '';
+  historyIndex.value = -1;
+  void nextTick(() => commandInputRef.value?.focus());
 }
 
 function handleCommandKey(event: KeyboardEvent): void {
@@ -2077,12 +2103,9 @@ function sendKey(key: string): void {
   if (sequence) sendToTerminal(sequence, false);
 }
 
-const historyOptions = computed(() =>
-  history.value.map((value, index) => ({ label: value, key: String(index) })),
-);
-
-function selectHistory(key: string): void {
-  command.value = history.value[Number(key)] ?? '';
+function selectHistory(index: number): void {
+  command.value = history.value[index] ?? '';
+  historyOpen.value = false;
 }
 
 let repeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -2529,6 +2552,7 @@ watch(
             <div class="command-input" :class="{ focus: command.length > 0 }">
               <span class="prompt">$</span>
               <input
+                ref="commandInputRef"
                 v-model="command"
                 type="text"
                 autocomplete="off"
@@ -2542,7 +2566,8 @@ watch(
                 class="input-clear h-icon-btn"
                 title="清空"
                 aria-label="清空"
-                @click="command = ''"
+                @mousedown.prevent
+                @click="clearCommand"
               >
                 <template #icon><IconX /></template>
               </NButton>
@@ -2560,23 +2585,19 @@ watch(
               <template #icon><IconSend /></template>
             </NButton>
 
-            <NDropdown
-              trigger="click"
-              size="small"
-              :options="historyOptions"
-              @select="selectHistory"
+            <NButton
+              class="h-icon-btn"
+              :class="{ 'is-active': historyOpen }"
+              quaternary
+              size="tiny"
+              title="历史命令"
+              aria-label="历史命令"
+              :aria-expanded="historyOpen"
+              :disabled="history.length === 0"
+              @click="historyOpen = !historyOpen"
             >
-              <NButton
-                class="h-icon-btn"
-                quaternary
-                size="tiny"
-                title="历史命令"
-                aria-label="历史命令"
-                :disabled="history.length === 0"
-              >
-                <template #icon><IconHistory /></template>
-              </NButton>
-            </NDropdown>
+              <template #icon><IconHistory /></template>
+            </NButton>
             <NButton
               class="h-icon-btn"
               quaternary
@@ -2630,6 +2651,25 @@ watch(
               </template>
             </NButton>
           </div>
+
+          <div v-if="historyOpen" class="history-layer" @click.self="historyOpen = false">
+            <div class="history-panel" role="menu" aria-label="历史命令">
+              <div class="history-head">历史命令</div>
+              <div class="history-list">
+                <button
+                  v-for="(item, index) in history"
+                  :key="`${index}:${item}`"
+                  type="button"
+                  class="history-item"
+                  role="menuitem"
+                  :title="item"
+                  @click="selectHistory(index)"
+                >
+                  {{ item }}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="quick-footer" :style="{ height: `${quickPercent}%` }">
@@ -2640,20 +2680,16 @@ watch(
               <button
                 class="key-btn"
                 :class="{ active: ctrlActive }"
-                @click="
-                  ctrlActive = !ctrlActive;
-                  altActive = false;
-                "
+                @mousedown.prevent
+                @click="toggleModifier('ctrl')"
               >
                 Ctrl
               </button>
               <button
                 class="key-btn"
                 :class="{ active: altActive }"
-                @click="
-                  altActive = !altActive;
-                  ctrlActive = false;
-                "
+                @mousedown.prevent
+                @click="toggleModifier('alt')"
               >
                 Alt
               </button>
@@ -3376,6 +3412,80 @@ watch(
   border-top: 1px solid var(--h-border);
 }
 
+.history-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0.5rem 0.5rem 3.125rem;
+}
+
+.history-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(24rem, 100%);
+  max-height: min(20rem, calc(100% - 3.625rem));
+  overflow: hidden;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+  box-shadow: var(--h-shadow-strong);
+}
+
+.history-head {
+  flex-shrink: 0;
+  padding: 0.5rem 0.625rem 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--h-text-dim);
+  border-bottom: 1px solid var(--h-border);
+}
+
+.history-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.history-item {
+  display: -webkit-box;
+  flex-shrink: 0;
+  width: 100%;
+  padding: 0.4375rem 0.5rem;
+  overflow: hidden;
+  font-family: var(--h-font-mono, monospace);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--h-text);
+  text-align: left;
+  word-break: break-word;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0.3125rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.history-item:active {
+  background: var(--h-hover);
+}
+
+@media (hover: hover) {
+  .history-item:hover {
+    color: var(--h-text-strong);
+    background: var(--h-hover);
+  }
+}
+
 .command-input {
   display: flex;
   flex: 1;
@@ -3555,6 +3665,7 @@ watch(
 }
 
 .terminal-shell {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
