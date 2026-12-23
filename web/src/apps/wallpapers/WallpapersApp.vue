@@ -32,6 +32,7 @@ import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import Select from '@/components/ui/Select.vue';
@@ -1715,7 +1716,7 @@ function onCoverLoad(id: string): void {
                 私密
               </span>
               <figcaption>
-                <span class="title" :title="item.title">{{ item.title }}</span>
+                <MarqueeText class="title" mode="hover" :speed="30" :text="item.title" />
                 <span class="meta">
                   {{ sizeText(item) }}
                   <template v-if="!isOwn(item)"> · {{ item.ownerName || '未知用户' }}</template>
@@ -2546,11 +2547,9 @@ figcaption {
 }
 
 .title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .meta {

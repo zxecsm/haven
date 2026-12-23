@@ -8,6 +8,7 @@ import { computed, nextTick, onMounted, ref } from 'vue';
 
 import { formatDuration } from '@/api/music';
 import CatEmpty from '@/components/CatEmpty.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { useSettingsStore } from '@/stores/settings';
 import type { MusicTrack } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
@@ -119,8 +120,13 @@ onMounted(() => {
               </span>
             </span>
             <span class="queue-info">
-              <span class="queue-name">{{ track.title }}</span>
-              <span class="queue-artist">{{ track.artist || '未知歌手' }}</span>
+              <MarqueeText class="queue-name" mode="hover" :speed="30" :text="track.title" />
+              <MarqueeText
+                class="queue-artist"
+                mode="hover"
+                :speed="30"
+                :text="track.artist || '未知歌手'"
+              />
             </span>
             <span class="queue-time">{{ formatDuration(track.duration) }}</span>
             <button
@@ -279,11 +285,9 @@ onMounted(() => {
 }
 
 .queue-name {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .queue-item.current .queue-name {
@@ -292,11 +296,9 @@ onMounted(() => {
 }
 
 .queue-artist {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .queue-time {

@@ -23,6 +23,7 @@ import SearchInput from '@/components/SearchInput.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -903,9 +904,9 @@ async function copyPath(): Promise<void> {
                         :class="{ 'link-broken': item.linkBroken }"
                       />
                       <span class="row-name" :title="rowTitle(item)">
-                        <span class="row-name-text">
+                        <MarqueeText class="row-name-text" mode="hover" :speed="30">
                           <HighlightText :text="item.name" :query="query" />
-                        </span>
+                        </MarqueeText>
                         <span
                           v-if="item.fileType === 'symlink'"
                           class="link-target"
@@ -1370,6 +1371,12 @@ async function copyPath(): Promise<void> {
   line-height: 1.4;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.row-name .row-name-text {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: bottom;
 }
 
 .link-target {

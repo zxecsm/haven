@@ -33,6 +33,7 @@ import { useCursorList } from '@/composables/useCursorList';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
@@ -3223,9 +3224,9 @@ useEventListener(window, 'drop', () => {
           >
             <template #default="{ item }">
               <button class="result" @click="openNote(item.id)">
-                <span class="result-title">
+                <MarqueeText class="result-title" mode="hover" :speed="30">
                   <HighlightText :text="item.title" :query="submittedQuery" />
-                </span>
+                </MarqueeText>
                 <span class="result-snippet">
                   <NoteSnippet :text="item.snippet || item.excerpt" />
                 </span>
@@ -3560,10 +3561,10 @@ useEventListener(window, 'drop', () => {
                 @pick="toggleTrashSelect(item.id, $event.shiftKey)"
               />
               <div class="trash-main">
-                <span class="trash-title">
+                <MarqueeText class="trash-title" mode="hover" :speed="30">
                   <span v-if="item.kind === 'folder'" class="trash-kind">分类</span>
                   {{ item.title }}
-                </span>
+                </MarqueeText>
                 <span class="trash-meta">
                   删除于 {{ formatDateTime(item.deletedAt ?? 0) }}
                   <template v-if="item.childCount > 0">
@@ -3889,11 +3890,9 @@ useEventListener(window, 'drop', () => {
 }
 
 .trash-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .trash-kind {
@@ -4118,11 +4117,9 @@ useEventListener(window, 'drop', () => {
 }
 
 .result-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.8125rem;
   color: var(--h-text-strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .result-snippet {

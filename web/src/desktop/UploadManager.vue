@@ -6,6 +6,7 @@ import IconRotateCcw from '~icons/lucide/rotate-ccw';
 import IconUpload from '~icons/lucide/upload';
 import IconX from '~icons/lucide/x';
 
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { useUploadStore } from '@/uploads/queue';
 import type { UploadTarget, UploadTask } from '@/uploads/types';
 
@@ -95,7 +96,7 @@ function runningLabel(): string {
               :data-status="task.status"
             >
               <div class="upload-row">
-                <span class="upload-name" :title="task.name">{{ task.name }}</span>
+                <MarqueeText class="upload-name" mode="hover" :speed="30" :text="task.name" />
 
                 <span v-if="task.status === 'uploading'" class="upload-percent">
                   {{ percent(task) }}%
@@ -141,7 +142,12 @@ function runningLabel(): string {
 
               <div class="upload-meta">
                 <span>{{ targetLabels[task.target] }} · {{ formatSize(task.size) }}</span>
-                <span class="upload-status" :title="statusText(task)">{{ statusText(task) }}</span>
+                <MarqueeText
+                  class="upload-status"
+                  mode="hover"
+                  :speed="30"
+                  :text="statusText(task)"
+                />
               </div>
             </div>
           </div>
@@ -309,11 +315,8 @@ function runningLabel(): string {
 .upload-name {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
   font-size: 0.75rem;
   color: var(--h-text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .upload-percent {
@@ -393,9 +396,7 @@ function runningLabel(): string {
 }
 
 .upload-status {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .upload-item[data-status='error'] .upload-status {

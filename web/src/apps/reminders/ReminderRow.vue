@@ -6,6 +6,7 @@ import { NDropdown, type DropdownOption } from 'naive-ui';
 import { computed, inject, type Ref } from 'vue';
 
 import { REMINDER_SOON_MS } from '@/api/reminders';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import type { Reminder } from '@/types/api';
 import { dangerOption } from '@/utils/dropdown';
 
@@ -125,7 +126,7 @@ function onLongPress(): void {
     </button>
 
     <div class="todo-main">
-      <span class="todo-title">{{ item.title }}</span>
+      <MarqueeText class="todo-title" mode="hover" :speed="30" :text="item.title" />
       <span v-if="item.note" class="todo-note">{{ item.note }}</span>
     </div>
 
@@ -236,11 +237,9 @@ function onLongPress(): void {
 }
 
 .todo-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.8125rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .todo-note {

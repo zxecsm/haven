@@ -6,6 +6,7 @@ import IconChevronDown from '~icons/lucide/chevron-down';
 import IconX from '~icons/lucide/x';
 import { computed, onMounted, ref, watch } from 'vue';
 
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useTaskStore } from '@/stores/tasks';
@@ -296,7 +297,7 @@ watch(showDock, (visible) => {
               :data-status="row.task.status"
             >
               <div class="task-row">
-                <span class="task-name" :title="row.task.title">{{ row.task.title }}</span>
+                <MarqueeText class="task-name" mode="hover" :speed="30" :text="row.task.title" />
 
                 <IconCheck v-if="row.task.status === 'done'" class="task-state success" />
                 <IconAlertCircle
@@ -322,13 +323,14 @@ watch(showDock, (visible) => {
                 </button>
               </div>
 
-              <div
+              <MarqueeText
                 v-if="row.message"
                 class="task-message"
                 :class="{ error: row.task.status === 'error' }"
-              >
-                {{ row.message }}
-              </div>
+                mode="hover"
+                :speed="30"
+                :text="row.message"
+              />
 
               <div
                 v-if="isActive(row.task)"
@@ -499,11 +501,8 @@ watch(showDock, (visible) => {
 .task-name {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
   font-size: 0.75rem;
   color: var(--h-text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .task-state {
@@ -540,12 +539,10 @@ watch(showDock, (visible) => {
 }
 
 .task-message {
+  min-width: 0;
   margin-top: 0.25rem;
-  overflow: hidden;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .task-message.error {

@@ -54,6 +54,7 @@ import type { VirtualListAnchor } from '@/composables/useVirtualListController';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { isTouchPointer } from '@/composables/useTouchDrag';
 import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -3190,7 +3191,9 @@ onBeforeUnmount(() => {
                     title="已收藏"
                     aria-label="已收藏"
                   />
-                  <HighlightText :text="entry.name" :query="query" />
+                  <MarqueeText class="card-name-text" mode="hover" :speed="30">
+                    <HighlightText :text="entry.name" :query="query" />
+                  </MarqueeText>
                 </span>
                 <span
                   class="card-meta"
@@ -3317,9 +3320,9 @@ onBeforeUnmount(() => {
                           : entry.name
                       "
                     >
-                      <span class="row-name-text">
+                      <MarqueeText class="row-name-text" mode="hover" :speed="30">
                         <HighlightText :text="entry.name" :query="query" />
-                      </span>
+                      </MarqueeText>
                       <span
                         v-if="entry.isSymlink"
                         class="link-target"
@@ -4420,17 +4423,27 @@ onBeforeUnmount(() => {
 }
 
 .row-name {
+  display: flex;
   flex: 1 1 auto;
+  align-items: center;
   min-width: 0;
   overflow: hidden;
   line-height: 1.4;
   white-space: nowrap;
-  text-overflow: ellipsis;
+}
+
+.row-name-text {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .link-target {
+  flex: 0 1 auto;
+  min-width: 0;
   padding-left: 0.5rem;
+  overflow: hidden;
   color: var(--h-warning);
+  text-overflow: ellipsis;
   word-break: break-all;
 }
 
@@ -4473,9 +4486,8 @@ onBeforeUnmount(() => {
 }
 
 .card-name .fav-star {
-  display: inline-block;
+  flex-shrink: 0;
   margin-right: 0.25rem;
-  vertical-align: -0.125rem;
 }
 
 .meta-icon {
@@ -4880,12 +4892,17 @@ onBeforeUnmount(() => {
 }
 
 .card-name {
+  display: flex;
+  align-items: center;
   width: 100%;
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+}
+
+.card-name-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .card-meta {

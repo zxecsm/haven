@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import { useMarqueeEnvironment } from '@/composables/useMarqueeEnvironment';
+
 const props = withDefaults(
   defineProps<{
-    text: string;
+    /** 纯文本内容；需要保留搜索高亮等富文本时改用默认插槽 */
+    text?: string;
     /** always：溢出就常驻滚动；hover：鼠标悬停或键盘聚焦时才滚动 */
     mode?: 'always' | 'hover';
     /** 滚动速度（像素/秒） */
@@ -14,13 +17,17 @@ const props = withDefaults(
     tolerance?: number;
     /** 渲染成什么标签，默认 span */
     as?: string;
+    /** 由父级（例如整行 hover）控制是否开始滚动 */
+    active?: boolean;
   }>(),
   {
+    text: '',
     mode: 'hover',
     speed: 32,
     gap: 40,
     tolerance: 2,
     as: 'span',
+    active: false,
   },
 );
 
@@ -31,8 +38,7 @@ const overflowing = ref(false);
 const textWidth = ref(0);
 const hovered = ref(false);
 const visible = ref(true);
-const pageVisible = ref(!document.hidden);
-const reduceMotion = ref(false);
+const { pageVisible, reduceMotion } = useMarqueeEnvironment();
 
 /** 只有真正需要时才挂第二份文本并播放动画 */
 const running = computed(
@@ -41,7 +47,7 @@ const running = computed(
     visible.value &&
     pageVisible.value &&
     !reduceMotion.value &&
-    (props.mode === 'always' || hovered.value),
+    (props.mode === 'always' || hovered.value || props.active),
 );
 
 const distance = computed(() => textWidth.value + props.gap);
@@ -62,22 +68,8 @@ function recalc(): void {
 
 let resizeObserver: ResizeObserver | null = null;
 let intersectionObserver: IntersectionObserver | null = null;
-let motionQuery: MediaQueryList | null = null;
-
-function onMotionChange(): void {
-  reduceMotion.value = motionQuery?.matches ?? false;
-}
-
-function onVisibilityChange(): void {
-  pageVisible.value = !document.hidden;
-}
 
 onMounted(() => {
-  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  onMotionChange();
-  motionQuery.addEventListener('change', onMotionChange);
-  document.addEventListener('visibilitychange', onVisibilityChange);
-
   resizeObserver = new ResizeObserver(recalc);
   if (root.value) resizeObserver.observe(root.value);
   if (textEl.value) resizeObserver.observe(textEl.value);
@@ -94,8 +86,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   intersectionObserver?.disconnect();
-  motionQuery?.removeEventListener('change', onMotionChange);
-  document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 
 watch(
@@ -127,10 +117,16 @@ function onLeave(): void {
   >
     <span class="marquee__track" :style="trackStyle">
       <span class="marquee__item">
-        <span ref="textEl" class="marquee__text">{{ text }}</span>
+        <span ref="textEl" class="marquee__text">
+          <slot v-if="$slots.default" />
+          <template v-else>{{ text }}</template>
+        </span>
       </span>
       <span v-if="running" class="marquee__item" aria-hidden="true">
-        <span class="marquee__text">{{ text }}</span>
+        <span class="marquee__text">
+          <slot v-if="$slots.default" />
+          <template v-else>{{ text }}</template>
+        </span>
       </span>
     </span>
   </component>
@@ -149,6 +145,7 @@ function onLeave(): void {
   display: inline-flex;
   max-width: none;
   vertical-align: top;
+  text-decoration: inherit;
 }
 
 .marquee__item {

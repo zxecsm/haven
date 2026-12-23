@@ -9,6 +9,7 @@ import { computed, nextTick, ref } from 'vue';
 
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import HighlightText from '@/components/HighlightText.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import type { SshHost } from '@/types/api';
 import type { SshGroupNode } from './tree';
@@ -163,9 +164,9 @@ function commitRename(): void {
         @keydown.esc.prevent="editing = false"
         @blur="commitRename"
       />
-      <span v-else class="name">
+      <MarqueeText v-else class="name" mode="hover" :speed="30">
         <HighlightText :text="node.name" :query="query" />
-      </span>
+      </MarqueeText>
 
       <span class="count">{{ total }}</span>
 
@@ -210,10 +211,12 @@ function commitRename(): void {
         />
         <IconServer class="icon host-icon" />
         <span class="host-text">
-          <span class="name"><HighlightText :text="host.title" :query="query" /></span>
-          <span class="host-address">
+          <MarqueeText class="name" mode="hover" :speed="30">
+            <HighlightText :text="host.title" :query="query" />
+          </MarqueeText>
+          <MarqueeText class="host-address" mode="hover" :speed="30">
             <HighlightText :text="`${host.username}@${host.host}:${host.port}`" :query="query" />
-          </span>
+          </MarqueeText>
         </span>
         <span class="actions" @click.stop @dragstart.stop data-no-touch-drag>
           <NDropdown
@@ -342,17 +345,13 @@ function commitRename(): void {
 
 .name {
   flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .host-address {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.53125rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .count {

@@ -13,6 +13,7 @@ import IconX from '~icons/lucide/x';
 import { useEventListener } from '@vueuse/core';
 import { NIcon } from 'naive-ui';
 import CatEmpty from '@/components/CatEmpty.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import VirtualList from '@/components/VirtualList.vue';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { computed, ref, watch } from 'vue';
@@ -416,7 +417,12 @@ watch(
 
                   <span class="notif-main">
                     <span class="notif-item-top">
-                      <span class="notif-item-title" :title="item.title">{{ item.title }}</span>
+                      <MarqueeText
+                        class="notif-item-title"
+                        mode="hover"
+                        :speed="30"
+                        :text="item.title"
+                      />
                       <span class="notif-time">{{ formatTime(item.updatedAt) }}</span>
                     </span>
                     <span
@@ -479,7 +485,7 @@ watch(
           </span>
 
           <span class="toast-main">
-            <span class="toast-title" :title="toast.title">{{ toast.title }}</span>
+            <MarqueeText class="toast-title" mode="hover" :speed="30" :text="toast.title" />
             <span v-if="toast.body" class="toast-body" :title="toast.body">{{ toast.body }}</span>
           </span>
 
@@ -716,12 +722,10 @@ watch(
 
 .notif-item-title {
   flex: 1;
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--h-text-strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .notif-time {
@@ -845,12 +849,10 @@ watch(
 }
 
 .toast-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--h-text-strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .toast-body {

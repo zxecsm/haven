@@ -4,6 +4,7 @@ import IconFolder from '~icons/lucide/folder';
 import IconFolderOpen from '~icons/lucide/folder-open';
 import { computed } from 'vue';
 
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { fileIcon } from './icons';
 import type { DirTreeNode } from './dirTree';
 
@@ -108,7 +109,7 @@ function handleChevron(event: MouseEvent): void {
         class="icon"
         :class="{ 'file-icon': !isDir }"
       />
-      <span class="name">{{ node.name }}</span>
+      <MarqueeText class="name" mode="hover" :speed="30" :text="node.name" />
       <span v-if="loading" class="loading" />
     </div>
   </div>
@@ -200,9 +201,7 @@ function handleChevron(event: MouseEvent): void {
 }
 
 .name {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .loading {

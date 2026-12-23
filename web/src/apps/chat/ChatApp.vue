@@ -4457,7 +4457,7 @@ onBeforeUnmount(() => {
 
                 <span class="contact-main">
                   <span class="contact-top">
-                    <span class="contact-name">
+                    <MarqueeText class="contact-name" mode="hover" :speed="30">
                       <template
                         v-for="(part, partIndex) in highlightParts(contact.displayName)"
                         :key="partIndex"
@@ -4465,7 +4465,7 @@ onBeforeUnmount(() => {
                         <mark v-if="part.mark">{{ part.text }}</mark>
                         <template v-else>{{ part.text }}</template>
                       </template>
-                    </span>
+                    </MarqueeText>
                     <IconPin v-if="contact.pinned" class="pin-mark" title="已置顶" />
                     <IconBellOff
                       v-if="contact.muted && !contact.self"
@@ -4477,10 +4477,20 @@ onBeforeUnmount(() => {
                     </span>
                   </span>
                   <span class="contact-bottom">
-                    <span v-if="contact.draft" class="contact-preview draft">
-                      [草稿] {{ contact.draft }}
-                    </span>
-                    <span v-else class="contact-preview">{{ previewText(contact) }}</span>
+                    <MarqueeText
+                      v-if="contact.draft"
+                      class="contact-preview draft"
+                      mode="hover"
+                      :speed="30"
+                      :text="`[草稿] ${contact.draft}`"
+                    />
+                    <MarqueeText
+                      v-else
+                      class="contact-preview"
+                      mode="hover"
+                      :speed="30"
+                      :text="previewText(contact)"
+                    />
                     <span v-if="contact.unread > 0" class="unread">{{
                       formatUnreadCount(contact.unread)
                     }}</span>
@@ -5990,11 +6000,9 @@ onBeforeUnmount(() => {
 
 .contact-name {
   flex: 1;
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.8125rem;
   color: var(--h-text-strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .contact-name mark {
@@ -6026,11 +6034,9 @@ onBeforeUnmount(() => {
 
 .contact-preview {
   flex: 1;
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.6875rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .contact-preview.draft {

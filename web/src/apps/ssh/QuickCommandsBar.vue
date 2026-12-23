@@ -24,6 +24,7 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import type { SshQuickCommand, SshQuickGroup } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 
@@ -780,7 +781,7 @@ function runCommand(command: SshQuickCommand): void {
           @pick="onCommandClick($event, command)"
         />
         <IconTerminal class="command-icon" />
-        <span class="command-title">{{ command.title }}</span>
+        <MarqueeText class="command-title" mode="hover" :speed="30" :text="command.title" />
         <NDropdown
           trigger="click"
           size="small"
@@ -1115,11 +1116,9 @@ function runCommand(command: SshQuickCommand): void {
 
 .command-title {
   flex: 1;
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.6875rem;
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .command-action {

@@ -33,6 +33,7 @@ import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import HighlightText from '@/components/HighlightText.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -4626,7 +4627,7 @@ function onFileChange(event: Event): void {
                 />
                 <IconMusic v-else class="playlist-icon" />
               </span>
-              <span class="playlist-name">{{ playlist.name }}</span>
+              <MarqueeText class="playlist-name" mode="hover" :speed="30" :text="playlist.name" />
               <span v-if="playlist.visibility === 'private'" class="playlist-visibility">私密</span>
               <span class="count">{{ playlist.trackCount }}</span>
               <NDropdown
@@ -4767,9 +4768,9 @@ function onFileChange(event: Event): void {
                   <HavenLogo v-else class="public-playlist-face" />
                 </span>
                 <span class="public-playlist-info">
-                  <span class="public-playlist-name">
+                  <MarqueeText class="public-playlist-name" mode="hover" :speed="30">
                     <HighlightText :text="playlist.name" :query="search" />
-                  </span>
+                  </MarqueeText>
                   <span class="public-playlist-meta">
                     <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
                     {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
@@ -4848,9 +4849,9 @@ function onFileChange(event: Event): void {
                   <HavenLogo v-else class="public-playlist-face" />
                 </span>
                 <span class="public-playlist-info">
-                  <span class="public-playlist-name">
+                  <MarqueeText class="public-playlist-name" mode="hover" :speed="30">
                     <HighlightText :text="playlist.name" :query="search" />
-                  </span>
+                  </MarqueeText>
                   <span class="public-playlist-meta">
                     <HighlightText :text="playlist.ownerName || '未知用户'" :query="search" /> ·
                     {{ playlist.trackCount }} 首 · {{ playlist.favoriteCount }} 人收藏
@@ -5119,17 +5120,17 @@ function onFileChange(event: Event): void {
                       </span>
                     </div>
                     <div class="mv-info">
-                      <span class="mv-title">
+                      <MarqueeText class="mv-title" mode="hover" :speed="30">
                         <HighlightText :text="track.title" :query="search" />
-                      </span>
-                      <span class="mv-sub">
+                      </MarqueeText>
+                      <MarqueeText class="mv-sub" mode="hover" :speed="30">
                         <HighlightText
                           :text="track.artist || '未知歌手'"
                           :query="search"
                         /><template v-if="!isOwnTrack(track) && track.ownerName">
                           · <HighlightText :text="track.ownerName" :query="search"
                         /></template>
-                      </span>
+                      </MarqueeText>
                     </div>
                   </article>
                 </div>
@@ -5196,13 +5197,13 @@ function onFileChange(event: Event): void {
                     </span>
                   </div>
                   <div class="track-info">
-                    <span class="track-title">
+                    <MarqueeText class="track-title" mode="hover" :speed="30">
                       <HighlightText :text="track.title" :query="search" />
-                    </span>
+                    </MarqueeText>
                     <span class="track-sub">
-                      <span class="track-artist">
+                      <MarqueeText class="track-artist" mode="hover" :speed="30">
                         <HighlightText :text="trackSubtitle(track)" :query="search" />
-                      </span>
+                      </MarqueeText>
                       <span
                         v-if="view === 'history' && historyTimeText(track.id)"
                         class="track-history-time"
@@ -5885,9 +5886,7 @@ function onFileChange(event: Event): void {
 
 .playlist-name {
   flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .playlist-visibility {
@@ -6377,11 +6376,9 @@ function onFileChange(event: Event): void {
 }
 
 .public-playlist-name {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.8125rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .public-playlist-meta {
@@ -6534,19 +6531,15 @@ function onFileChange(event: Event): void {
 }
 
 .mv-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--h-text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .mv-sub {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .track {
@@ -6611,10 +6604,8 @@ function onFileChange(event: Event): void {
 }
 
 .track-title {
-  overflow: hidden;
+  min-width: 0;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .track.playing .track-title {
@@ -6632,9 +6623,7 @@ function onFileChange(event: Event): void {
 }
 
 .track-artist {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .track-history-time {

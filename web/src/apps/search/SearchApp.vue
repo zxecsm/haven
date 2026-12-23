@@ -28,6 +28,7 @@ import { imageFailed, markImageFailed } from '@/utils/imageError';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import HighlightText from '@/components/HighlightText.vue';
 
 type ResultMode = 'split' | 'bookmarks' | 'history';
@@ -1110,12 +1111,12 @@ function openManager(): void {
               >
                 <span class="row-icon"><IconBookmark /></span>
                 <span class="row-main">
-                  <span class="row-title">
+                  <MarqueeText class="row-title" mode="hover" :speed="30">
                     <HighlightText :text="item.title" :query="query" />
-                  </span>
-                  <span class="row-sub">
+                  </MarqueeText>
+                  <MarqueeText class="row-sub" mode="hover" :speed="30">
                     <HighlightText :text="hostOf(item.url)" :query="query" />
-                  </span>
+                  </MarqueeText>
                 </span>
                 <IconArrowUpRight class="row-external" />
               </button>
@@ -1153,19 +1154,19 @@ function openManager(): void {
                   <IconHistory v-else />
                 </span>
                 <span class="row-main">
-                  <span class="row-title">
+                  <MarqueeText class="row-title" mode="hover" :speed="30">
                     <HighlightText
                       :text="item.kind === 'url' ? displayAddress(item.query) : item.query"
                       :query="query"
                     />
-                  </span>
-                  <span class="row-sub"
+                  </MarqueeText>
+                  <MarqueeText class="row-sub" mode="hover" :speed="30"
                     >{{
                       item.kind === 'url'
                         ? '直接访问'
                         : item.engineName || engineName(item.engineId)
                     }}
-                    · {{ formatTime(item.time) }}</span
+                    · {{ formatTime(item.time) }}</MarqueeText
                   >
                 </span>
                 <button
@@ -1248,8 +1249,13 @@ function openManager(): void {
               />
               <span v-else class="bookmark-letter">{{ (item.title[0] ?? '?').toUpperCase() }}</span>
               <span class="bookmark-text">
-                <span class="bookmark-name">{{ item.title }}</span>
-                <span class="bookmark-host">{{ hostOf(item.url) }}</span>
+                <MarqueeText class="bookmark-name" mode="hover" :speed="30" :text="item.title" />
+                <MarqueeText
+                  class="bookmark-host"
+                  mode="hover"
+                  :speed="30"
+                  :text="hostOf(item.url)"
+                />
               </span>
             </button>
           </div>
@@ -1804,19 +1810,15 @@ h1 {
 }
 
 .row-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.8125rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .row-sub {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .row-external {
@@ -1920,11 +1922,9 @@ h1 {
 }
 
 .bookmark-name {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.6875rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .hint {
@@ -2180,10 +2180,8 @@ h1 {
 }
 
 .bookmark-host {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 </style>

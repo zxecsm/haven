@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import IconEye from '~icons/lucide/eye';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem } from '@/components/ui/trash';
@@ -45,8 +46,14 @@ const emit = defineEmits<{
       </span>
     </span>
     <span class="trash-main">
-      <span class="trash-title">{{ item.title }}</span>
-      <span v-if="item.subtitle" class="trash-subtitle">{{ item.subtitle }}</span>
+      <MarqueeText class="trash-title" mode="hover" :speed="30" :text="item.title" />
+      <MarqueeText
+        v-if="item.subtitle"
+        class="trash-subtitle"
+        mode="hover"
+        :speed="30"
+        :text="item.subtitle"
+      />
     </span>
   </div>
 </template>
@@ -130,19 +137,15 @@ const emit = defineEmits<{
 }
 
 .trash-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--h-text-strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .trash-subtitle {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 </style>

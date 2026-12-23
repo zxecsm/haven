@@ -8,6 +8,7 @@ import { NDropdown } from 'naive-ui';
 import type { DropdownOption } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import type { GroupNode } from './tree';
 
@@ -198,7 +199,7 @@ function onLongPress(): void {
         @keydown="onRenameKeydown"
         @blur="emit('commit-rename', node.id)"
       />
-      <span v-else class="name">{{ node.name }}</span>
+      <MarqueeText v-else class="name" mode="hover" :speed="30" :text="node.name" />
 
       <span v-if="count > 0" class="count">{{ count }}</span>
 
@@ -325,9 +326,7 @@ function onLongPress(): void {
 
 .name {
   flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .rename {

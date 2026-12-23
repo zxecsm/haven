@@ -29,6 +29,7 @@ import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
@@ -2243,12 +2244,12 @@ async function exportBookmarksFile(): Promise<void> {
                     />
 
                     <div class="card-meta">
-                      <span class="card-title">
+                      <MarqueeText class="card-title" mode="hover" :speed="30">
                         <HighlightText :text="bookmark.title" :query="query" />
-                      </span>
-                      <span class="card-host">
+                      </MarqueeText>
+                      <MarqueeText class="card-host" mode="hover" :speed="30">
                         <HighlightText :text="hostOf(bookmark.url)" :query="query" />
-                      </span>
+                      </MarqueeText>
                     </div>
 
                     <NDropdown
@@ -2803,20 +2804,16 @@ async function exportBookmarksFile(): Promise<void> {
 }
 
 .card-title {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.875rem;
   font-weight: 600;
   color: var(--h-text-strong);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .card-host {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.6875rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .card-desc {

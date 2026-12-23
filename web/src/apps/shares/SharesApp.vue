@@ -18,6 +18,7 @@ import IconRefresh from '~icons/lucide/refresh-cw';
 import { sharesApi } from '@/api/shares';
 import { useClock } from '@/composables/useClock';
 import CatEmpty from '@/components/CatEmpty.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
@@ -556,7 +557,7 @@ onMounted(() => void load());
           <span class="kind-icon"><component :is="kindIcon(item.kind)" /></span>
           <div class="body">
             <div class="line">
-              <span class="name">{{ item.title }}</span>
+              <MarqueeText class="name" mode="hover" :speed="30" :text="item.title" />
               <span class="kind">{{ kindLabel(item.kind) }}</span>
               <span v-if="item.hasPassword" class="badge"><IconLock /> 密码</span>
             </div>
@@ -805,12 +806,10 @@ onMounted(() => void load());
 }
 
 .name {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--h-text-strong);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .kind {

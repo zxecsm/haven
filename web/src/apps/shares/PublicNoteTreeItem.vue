@@ -5,6 +5,7 @@ import IconFolder from '~icons/lucide/folder';
 import IconFolderOpen from '~icons/lucide/folder-open';
 import { computed } from 'vue';
 
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import type { TreeNode } from '@/apps/notes/tree';
 
 defineOptions({ name: 'PublicNoteTreeItem' });
@@ -58,7 +59,7 @@ function onClick(): void {
       </button>
       <span v-else class="chevron-placeholder" />
       <component :is="icon" class="node-icon" :class="{ folder: isFolder }" />
-      <span class="node-title">{{ title }}</span>
+      <MarqueeText class="node-title" mode="hover" :speed="30" :text="title" />
     </div>
   </div>
 </template>
@@ -125,8 +126,6 @@ function onClick(): void {
 
 .node-title {
   flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 </style>

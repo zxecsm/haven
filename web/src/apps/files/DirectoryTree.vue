@@ -11,6 +11,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { filesApi } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
@@ -853,8 +854,8 @@ onBeforeUnmount(() => {
             @click="onExtraRowClick(item, $event)"
           >
             <span class="extra-main">
-              <span class="extra-name">{{ item.name }}</span>
-              <span class="extra-path">{{ item.path }}</span>
+              <MarqueeText class="extra-name" mode="hover" :speed="30" :text="item.name" />
+              <MarqueeText class="extra-path" mode="hover" :speed="30" :text="item.path" />
             </span>
           </button>
           <NButton
@@ -935,8 +936,8 @@ onBeforeUnmount(() => {
             @click="onExtraRowClick(item, $event)"
           >
             <span class="extra-main">
-              <span class="extra-name">{{ item.name }}</span>
-              <span class="extra-path">{{ item.path }}</span>
+              <MarqueeText class="extra-name" mode="hover" :speed="30" :text="item.name" />
+              <MarqueeText class="extra-path" mode="hover" :speed="30" :text="item.path" />
             </span>
           </button>
           <NButton
@@ -1175,19 +1176,15 @@ onBeforeUnmount(() => {
 }
 
 .extra-name {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--h-text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .extra-path {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.5625rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .row-remove {

@@ -499,7 +499,7 @@ onBeforeUnmount(() => {
       >
         <template #default="{ item: track, index }">
           <div class="track" :class="{ active: currentTrack?.id === track.id }">
-            <button class="track-main" :title="track.title" @click="selectTrack(index)">
+            <button class="track-main" @click="selectTrack(index)">
               <span class="track-index">
                 <IconPause v-if="currentTrack?.id === track.id && playing" />
                 <IconPlay v-else-if="currentTrack?.id === track.id" />
@@ -514,10 +514,18 @@ onBeforeUnmount(() => {
               />
               <span v-else class="track-cover blank"><IconMusic /></span>
               <span class="track-title">
-                <b>{{ track.title }}</b>
-                <small>{{
-                  [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手'
-                }}</small>
+                <MarqueeText
+                  class="track-title-name"
+                  mode="hover"
+                  :speed="30"
+                  :text="track.title"
+                />
+                <MarqueeText
+                  class="track-title-sub"
+                  mode="hover"
+                  :speed="30"
+                  :text="[track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手'"
+                />
               </span>
             </button>
             <div class="track-side">
@@ -1034,20 +1042,16 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.track-title b {
-  overflow: hidden;
+.track-title-name {
+  min-width: 0;
   font-size: 0.75rem;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.track-title small {
-  overflow: hidden;
+.track-title-sub {
+  min-width: 0;
   font-size: 0.625rem;
   color: var(--h-text-dim);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .track-time {

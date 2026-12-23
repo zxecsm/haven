@@ -49,6 +49,7 @@ import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
+import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -2417,13 +2418,15 @@ watch(
           />
           <IconServer class="loose-icon" />
           <span class="loose-text">
-            <span class="loose-name"><HighlightText :text="host.title" :query="hostSearch" /></span>
-            <span class="loose-address">
+            <MarqueeText class="loose-name" mode="hover" :speed="30">
+              <HighlightText :text="host.title" :query="hostSearch" />
+            </MarqueeText>
+            <MarqueeText class="loose-address" mode="hover" :speed="30">
               <HighlightText
                 :text="`${host.username}@${host.host}:${host.port}`"
                 :query="hostSearch"
               />
-            </span>
+            </MarqueeText>
           </span>
           <span class="loose-actions" @click.stop @dragstart.stop data-no-touch-drag>
             <NDropdown
@@ -2481,7 +2484,7 @@ watch(
             @pointercancel="clearTabPressTimer"
           >
             <i class="status-dot" :class="tab.status" />
-            <span class="tab-name">{{ tab.title }}</span>
+            <MarqueeText class="tab-name" mode="hover" :speed="30" :text="tab.title" />
             <span class="tab-close" title="关闭" @pointerdown.stop @click.stop="closeTab(tab.id)">
               <IconX />
             </span>
@@ -3126,18 +3129,14 @@ watch(
 }
 
 .loose-name {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.8125rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .loose-address {
-  overflow: hidden;
+  min-width: 0;
   font-size: 0.5625rem;
   color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .loose-act {
@@ -3289,9 +3288,7 @@ watch(
 
 .tab-name {
   flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .tab-close {
