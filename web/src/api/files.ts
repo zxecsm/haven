@@ -50,6 +50,8 @@ export interface FileTreeEntry {
   name: string;
   path: string;
   kind: 'dir' | 'file';
+  /** 目录是否至少有一个可见子项；老接口 / 非目录可能没有 */
+  hasChildren?: boolean;
 }
 
 export interface FileTreePage {

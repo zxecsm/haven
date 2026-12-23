@@ -936,12 +936,21 @@ describe('文件 CRUD', () => {
       .send({ path: '/', name: 'tree-file.txt', content: 'x' })
       .expect(201);
 
+    await api()
+      .post('/api/files/file')
+      .send({ path: '/tree-dir', name: 'inside.txt', content: 'x' })
+      .expect(201);
+    await api().post('/api/files/dir').send({ path: '/', name: 'tree-empty' }).expect(201);
+
     const tree = await api().get('/api/files/tree').query({ path: '/' });
-    expect(
-      tree.body.some(
-        (item: { name: string; kind: string }) => item.name === 'tree-dir' && item.kind === 'dir',
-      ),
-    ).toBe(true);
+    const treeDir = tree.body.find(
+      (item: { name: string; kind: string }) => item.name === 'tree-dir' && item.kind === 'dir',
+    );
+    expect(treeDir?.hasChildren).toBe(true);
+    const treeEmpty = tree.body.find(
+      (item: { name: string; kind: string }) => item.name === 'tree-empty' && item.kind === 'dir',
+    );
+    expect(treeEmpty?.hasChildren).toBe(false);
     expect(tree.body.some((item: { name: string }) => item.name === 'tree-file.txt')).toBe(false);
 
     const withFiles = await api().get('/api/files/tree').query({ path: '/', includeFiles: 1 });

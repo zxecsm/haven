@@ -125,13 +125,7 @@ const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * setting
 let treeScrollTop = 0;
 
 const visibleRows = computed(() =>
-  flattenVisibleDirTree(
-    root,
-    childrenByPath.value,
-    expanded.value,
-    loadingByPath.value,
-    moreByPath.value,
-  ),
+  flattenVisibleDirTree(root, childrenByPath.value, expanded.value, moreByPath.value),
 );
 
 /* ------------------------------- 目录拖拽 ------------------------------- */
@@ -145,15 +139,17 @@ function isDragSource(node: DirTreeNode): boolean {
 
 /**
  * 目录是否显示箭头 / 可展开：
- * 还没加载过、正在加载、还有下一页时都可能展开；加载完且有子项才可展开；
- * 空目录不可展开，图标也保持闭合。
+ * - 已经加载过的看实际子项；加载中 / 还有下一页时可展开；
+ * - 还没加载过时看服务端返回的 hasChildren，未知（旧接口）才按可展开处理。
+ * 空目录不可展开、不显示箭头，图标也保持闭合。
  */
 function isDirExpandable(node: DirTreeNode): boolean {
   if (node.kind !== 'dir') return false;
   const path = node.path;
   if (loadingByPath.value[path] || moreByPath.value[path]) return true;
   const children = childrenByPath.value[path];
-  return children === undefined || children.length > 0;
+  if (children !== undefined) return children.length > 0;
+  return node.hasChildren !== false;
 }
 
 function canDropOnDir(targetPath: string): boolean {
@@ -785,18 +781,11 @@ onBeforeUnmount(() => {
             {{ loadingMoreByPath[row.path] ? '加载中…' : '加载更多…' }}
           </button>
           <p
-            v-else-if="row.type === 'loading'"
-            class="tree-placeholder"
-            :style="{ paddingLeft: `${1.25 + row.depth * 0.875}rem` }"
-          >
-            加载中…
-          </p>
-          <p
             v-else
             class="tree-placeholder"
             :style="{ paddingLeft: `${1.25 + row.depth * 0.875}rem` }"
           >
-            空目录
+            加载中…
           </p>
         </template>
       </NVirtualList>

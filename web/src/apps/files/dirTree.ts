@@ -4,6 +4,8 @@ export interface DirTreeNode {
   path: string;
   name: string;
   kind: 'dir' | 'file';
+  /** 服务端返回的目录是否有子项；undefined 表示未知（旧接口），按可展开处理 */
+  hasChildren?: boolean;
 }
 
 export interface FlatDirNodeRow {
@@ -21,14 +23,6 @@ export interface FlatDirLoadingRow {
   depth: number;
 }
 
-/** 展开的空目录 */
-export interface FlatDirEmptyRow {
-  type: 'empty';
-  key: string;
-  path: string;
-  depth: number;
-}
-
 /** 某个目录还有下一页时，在子项末尾插入的「加载更多」行 */
 export interface FlatDirMoreRow {
   type: 'more';
@@ -37,19 +31,19 @@ export interface FlatDirMoreRow {
   depth: number;
 }
 
-export type FlatDirRow = FlatDirNodeRow | FlatDirLoadingRow | FlatDirEmptyRow | FlatDirMoreRow;
+export type FlatDirRow = FlatDirNodeRow | FlatDirLoadingRow | FlatDirMoreRow;
 
 /**
  * 把已加载的目录树按展开状态拍平成可见行。
  *
- * 行高必须一致，所以加载中、空目录、加载更多也作为普通行返回；
- * 收起的分支不会遍历，虚拟列表只渲染视口附近的行。
+ * 行高必须一致，所以加载中、加载更多也作为普通行返回；
+ * 空目录不会插入占位行（箭头已按 hasChildren 隐藏），收起的分支不会遍历，
+ * 虚拟列表只渲染视口附近的行。
  */
 export function flattenVisibleDirTree(
   root: DirTreeNode,
   childrenByPath: Record<string, DirTreeNode[] | undefined>,
   expanded: Record<string, boolean>,
-  loadingByPath: Record<string, boolean>,
   moreByPath: Record<string, string | null> = {},
 ): FlatDirRow[] {
   const rows: FlatDirRow[] = [];
@@ -71,8 +65,6 @@ export function flattenVisibleDirTree(
 
     if (moreByPath[node.path]) {
       rows.push({ type: 'more', key: `m:${node.path}`, path: node.path, depth });
-    } else if (children.length === 0 && !loadingByPath[node.path]) {
-      rows.push({ type: 'empty', key: `e:${node.path}`, path: node.path, depth });
     }
   };
 
@@ -90,8 +82,6 @@ export function flattenVisibleDirTree(
       rows.push({ type: 'loading', key: `l:${root.path}`, path: root.path, depth: 0 });
     } else if (moreByPath[root.path]) {
       rows.push({ type: 'more', key: `m:${root.path}`, path: root.path, depth: 0 });
-    } else if (childrenByPath[root.path]?.length === 0 && !loadingByPath[root.path]) {
-      rows.push({ type: 'empty', key: `e:${root.path}`, path: root.path, depth: 0 });
     }
   }
 
