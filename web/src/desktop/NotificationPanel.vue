@@ -3,7 +3,6 @@ import IconActivity from '~icons/lucide/activity';
 import IconBell from '~icons/lucide/bell';
 import IconCalendarClock from '~icons/lucide/calendar-clock';
 import IconCheckCheck from '~icons/lucide/check-check';
-import IconClipboard from '~icons/lucide/clipboard';
 import IconInbox from '~icons/lucide/inbox';
 import IconLogIn from '~icons/lucide/log-in';
 import IconMessageCircle from '~icons/lucide/message-circle';
@@ -28,6 +27,7 @@ import { useRemindersIntentStore } from '@/stores/remindersIntent';
 import { useSettingsStore } from '@/stores/settings';
 import { useWindowStore } from '@/stores/window';
 import type { AppNotification } from '@/types/api';
+import { pageIsHidden, showBrowserAlert } from '@/utils/desktopAlert';
 import { notifyPageIcon } from '@/utils/pageIcon';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { appRegistry, type AppKey } from './registry';
@@ -138,7 +138,6 @@ function iconFor(kind: string) {
   if (kind === 'friend') return IconUserPlus;
   if (kind === 'presence') return IconActivity;
   if (kind === 'music') return IconMusic;
-  if (kind === 'clipboard') return IconClipboard;
   if (kind === 'reminder') return IconCalendarClock;
   if (kind === 'external') return IconInbox;
   if (kind === 'login') return IconLogIn;
@@ -179,11 +178,6 @@ async function activate(notification: AppNotification): Promise<void> {
 
   await notifications.markRead(notification.id);
   notifications.closePanel();
-
-  if (notification.kind === 'clipboard') {
-    clipboard.openPanel();
-    return;
-  }
 
   if (notification.kind === 'external') {
     notifications.openPanel();
@@ -237,10 +231,6 @@ useEventListener(window, 'keydown', () => notifications.requestBrowserPermission
   once: true,
 });
 
-function pageIsHidden(): boolean {
-  return document.visibilityState === 'hidden' || !document.hasFocus();
-}
-
 /** 通知图标优先使用发送者头像；转成 128px 居中方图，避免系统裁切和鉴权失败 */
 async function resolveNotificationIcon(value: unknown): Promise<string | undefined> {
   if (typeof value !== 'string' || !value) return undefined;
@@ -278,55 +268,25 @@ async function resolveNotificationIcon(value: unknown): Promise<string | undefin
 async function showBrowserNotification(notification: AppNotification): Promise<boolean> {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
 
-  try {
-    const payload = notification.payload as { avatar?: unknown };
-    const icon = await resolveNotificationIcon(payload.avatar);
-
-    const native = new Notification(notification.title, {
-      body: notification.body || undefined,
-      tag: notification.id,
-      icon,
-    });
-
-    native.onclick = () => {
-      window.focus();
-      void activate(notification);
-      native.close();
-    };
-
-    // 浏览器通知本身不会被页面管理，手动兜底关闭，避免一直挂在系统里
-    setTimeout(() => native.close(), 15_000);
-    return true;
-  } catch {
-    return false;
-  }
+  const payload = notification.payload as { avatar?: unknown };
+  const icon = await resolveNotificationIcon(payload.avatar);
+  return showBrowserAlert({
+    id: notification.id,
+    title: notification.title,
+    body: notification.body,
+    icon,
+    onClick: () => void activate(notification),
+  });
 }
 
-async function showLoginBrowserNotification(
-  id: string,
-  title: string,
-  body: string,
-): Promise<boolean> {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
-
-  try {
-    const native = new Notification(title, {
-      body,
-      tag: id,
-      icon: '/icons/icon-192.png',
-    });
-
-    native.onclick = () => {
-      window.focus();
-      notifications.dismissToast(id);
-      native.close();
-    };
-
-    setTimeout(() => native.close(), 15_000);
-    return true;
-  } catch {
-    return false;
-  }
+function showLoginBrowserNotification(id: string, title: string, body: string): boolean {
+  return showBrowserAlert({
+    id,
+    title,
+    body,
+    icon: '/icons/icon-192.png',
+    onClick: () => notifications.dismissToast(id),
+  });
 }
 
 function chatConversationId(notification: AppNotification): string {

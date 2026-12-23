@@ -311,7 +311,6 @@ const forwardKindOptions: Array<{ label: string; value: ForwardKind }> = [
   { label: '好友上下线', value: 'presence' },
   { label: '任务失败', value: 'task' },
   { label: '外部收信通知', value: 'external' },
-  { label: '剪贴板同步', value: 'clipboard' },
 ];
 
 const receiveUrl = computed(() =>

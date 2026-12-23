@@ -1058,8 +1058,7 @@ export interface AdminLogStats {
 export type ForwardMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type ForwardContentType =
   'application/json' | 'application/x-www-form-urlencoded' | 'text/plain';
-export type ForwardKind =
-  'chat' | 'reminder' | 'friend' | 'presence' | 'task' | 'clipboard' | 'external';
+export type ForwardKind = 'chat' | 'reminder' | 'friend' | 'presence' | 'task' | 'external';
 
 export interface NotificationForwardConfig {
   enabled: boolean;

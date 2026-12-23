@@ -952,14 +952,13 @@ async function main(): Promise<void> {
 
   /* 3. 通知（未读 / 已读 / 多种类型） */
   transaction(() => {
-    const kinds = ['chat', 'friend', 'reminder', 'share', 'system', 'clipboard'] as const;
+    const kinds = ['chat', 'friend', 'reminder', 'share', 'system'] as const;
     const apps: Record<(typeof kinds)[number], string> = {
       chat: 'chat',
       friend: 'chat',
       reminder: 'reminders',
       share: 'shares',
       system: 'system',
-      clipboard: '',
     };
     for (let index = 1; index <= NOTIFICATION_COUNT; index += 1) {
       const at = now - index * 5 * 60_000;

@@ -162,30 +162,18 @@ describe('剪贴板', () => {
     expect((await adminAgent.get('/api/clipboard')).body.text).toBe('管理员的秘密');
   });
 
-  it('会写入通知中心并只保留最新一条记录', async () => {
+  it('不会写入通知中心，也不产生未读通知', async () => {
+    const before = await aliceAgent.get('/api/notifications');
     await aliceAgent
       .post('/api/clipboard')
       .send({ text: '一段很长的剪贴板内容\n带换行', source: 'Mac 客户端' });
-
-    const first = await aliceAgent.get('/api/notifications');
-    const notice = first.body.items.find((item: { kind: string }) => item.kind === 'clipboard');
-    expect(notice).toBeTruthy();
-    expect(notice.title).toBe('剪贴板（Mac 客户端）');
-    expect(notice.body).toBe('一段很长的剪贴板内容 带换行');
-    expect(notice.readAt).toBeNull();
-    const unreadAfterFirst = first.body.unread;
-    const firstId = notice.id;
-
     await aliceAgent.post('/api/clipboard').send({ text: '再次发送', source: 'Mac 客户端' });
-    const second = await aliceAgent.get('/api/notifications');
-    expect(second.body.unread).toBe(unreadAfterFirst);
-    expect(
-      second.body.items.filter((item: { kind: string }) => item.kind === 'clipboard'),
-    ).toHaveLength(1);
 
-    const latest = second.body.items.find((item: { kind: string }) => item.kind === 'clipboard');
-    expect(latest.id).not.toBe(firstId);
-    expect(latest.body).toBe('再次发送');
+    const after = await aliceAgent.get('/api/notifications');
+    expect(after.body.unread).toBe(before.body.unread);
+    expect(
+      after.body.items.filter((item: { kind: string }) => item.kind === 'clipboard'),
+    ).toHaveLength(0);
   });
 
   it('会把内容推给同账号的其它连接，发送连接自己不收', async () => {

@@ -212,20 +212,6 @@ export const useNotificationStore = defineStore('notifications', () => {
       }
     }
 
-    // 剪贴板只保留最新一条：本地列表也同步清掉旧记录
-    if (notification.kind === 'clipboard') {
-      const removedUnread = items.value.filter(
-        (item) => item.kind === 'clipboard' && item.readAt === null,
-      ).length;
-      items.value = items.value.filter((item) => item.kind !== 'clipboard');
-      [...toasts.value]
-        .filter((item) => item.kind === 'clipboard')
-        .forEach((item) => dismissToast(item.id));
-      if (removedUnread > 0) {
-        unreadTotal.value = Math.max(0, unreadTotal.value - removedUnread);
-      }
-    }
-
     const index = items.value.findIndex((item) => item.id === notification.id);
     const wasUnread = index >= 0 && items.value[index]?.readAt === null;
     if (index >= 0) items.value.splice(index, 1);

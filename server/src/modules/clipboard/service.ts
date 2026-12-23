@@ -1,15 +1,12 @@
 import { getConfig } from '../../config/index.js';
 import { clipboardRepo, type ClipboardRow } from '../../db/repos/clipboard.repo.js';
-import { notificationRepo } from '../../db/repos/notification.repo.js';
 import { isUserConnection, publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
 import { nowMs } from '../../utils/time.js';
-import { notificationService } from '../notifications/service.js';
 
 function clipboardMaxBytes(): number {
   return getConfig().limits.clipboard.maxMb * 1024 * 1024;
 }
-const PREVIEW_LENGTH = 300;
 
 export interface ClipboardPublic {
   text: string;
@@ -20,12 +17,6 @@ export interface ClipboardPublic {
 function toPublic(row: ClipboardRow | null): ClipboardPublic {
   if (!row) return { text: '', source: '', updatedAt: 0 };
   return { text: row.text, source: row.source, updatedAt: row.updated_at };
-}
-
-/** 通知中心只放预览，完整内容仍从剪贴板接口读取 */
-function preview(text: string): string {
-  const single = text.replace(/\s+/g, ' ').trim();
-  return single.length > PREVIEW_LENGTH ? `${single.slice(0, PREVIEW_LENGTH)}…` : single;
 }
 
 export const clipboardService = {
@@ -59,19 +50,8 @@ export const clipboardService = {
     const verifiedConnId = isUserConnection(userId, clientConnId) ? clientConnId : '';
     const excludeConnId = verifiedConnId || undefined;
 
+    // 剪贴板只通过实时事件通知在线设备，不写入通知中心
     publishToUser(userId, 'clipboard', { ...data, fromConnId: verifiedConnId }, excludeConnId);
-
-    // 剪贴板只保留最新一条，通知中心也同步只留最新记录
-    notificationRepo.clearKind(userId, 'clipboard');
-    notificationService.push({
-      userId,
-      kind: 'clipboard',
-      title: source ? `剪贴板（${source}）` : '剪贴板',
-      body: preview(text),
-      app: '',
-      payload: { source, fromConnId: verifiedConnId },
-      excludeConnId,
-    });
 
     return data;
   },

@@ -797,6 +797,7 @@ GET /api/notes/stats
 
 - 写入：`{ text, source?, clientConnId? }`
 - `clientConnId` 是发送端的 WebSocket 连接 ID，用于避免自己收到自己的广播
+- 只通过 WebSocket `clipboard` 主题推送给其它在线设备，不写入通知中心
 - 返回 `{ text, source, updatedAt }`
 
 ---

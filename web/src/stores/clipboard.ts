@@ -88,13 +88,13 @@ export const useClipboardStore = defineStore('clipboard', () => {
     }
   }
 
-  /** WebSocket 推送到达：更新本地内容并弹出接收窗口 */
-  function receive(data: ClipboardEventData): void {
+  /** WebSocket 推送到达：更新本地内容，返回新内容由界面决定如何提醒 */
+  function receive(data: ClipboardEventData): ClipboardContent | null {
     const nextText = typeof data.text === 'string' ? data.text : '';
-    if (!nextText) return;
+    if (!nextText) return null;
 
     const fromConnId = typeof data.fromConnId === 'string' ? data.fromConnId : '';
-    if (fromConnId && fromConnId === realtime.connId) return;
+    if (fromConnId && fromConnId === realtime.connId) return null;
 
     const content: ClipboardContent = {
       text: nextText,
@@ -103,6 +103,10 @@ export const useClipboardStore = defineStore('clipboard', () => {
     };
 
     apply(content);
+    return content;
+  }
+
+  function showIncoming(content: ClipboardContent): void {
     incoming.value = content;
   }
 
@@ -147,6 +151,7 @@ export const useClipboardStore = defineStore('clipboard', () => {
     load,
     send,
     receive,
+    showIncoming,
     openPanel,
     closePanel,
     toggle,

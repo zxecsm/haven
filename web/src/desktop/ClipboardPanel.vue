@@ -7,11 +7,15 @@ import IconClipboard from '~icons/lucide/clipboard';
 import IconRefresh from '~icons/lucide/refresh-cw';
 import IconX from '~icons/lucide/x';
 
+import { playNotificationSound } from '@/composables/useNotificationSound';
 import { useClipboardStore } from '@/stores/clipboard';
 import { useNotificationStore } from '@/stores/notifications';
 import { useRealtimeStore } from '@/stores/realtime';
 import { readClipboardText, writeClipboardText } from '@/utils/clipboard';
+import { pageIsHidden, showBrowserAlert } from '@/utils/desktopAlert';
+import { notifyPageIcon } from '@/utils/pageIcon';
 
+const CLIPBOARD_PREVIEW_LENGTH = 300;
 const clipboard = useClipboardStore();
 const notifications = useNotificationStore();
 const realtime = useRealtimeStore();
@@ -62,11 +66,39 @@ watch(
   },
 );
 
+function clipboardPreview(text: string): string {
+  const single = text.replace(/\s+/g, ' ').trim();
+  return single.length > CLIPBOARD_PREVIEW_LENGTH
+    ? `${single.slice(0, CLIPBOARD_PREVIEW_LENGTH)}…`
+    : single;
+}
+
+function handleIncomingClipboard(content: NonNullable<ReturnType<typeof clipboard.receive>>): void {
+  const title = content.source ? `剪贴板（${content.source}）` : '剪贴板';
+
+  if (!pageIsHidden()) {
+    clipboard.showIncoming(content);
+    playNotificationSound();
+    return;
+  }
+
+  notifyPageIcon();
+  const shown = showBrowserAlert({
+    id: `clipboard:${content.updatedAt}`,
+    title,
+    body: clipboardPreview(content.text),
+    icon: '/icons/icon-192.png',
+    onClick: () => clipboard.openPanel(),
+  });
+  if (!shown) playNotificationSound();
+}
+
 watch(
   () => realtime.lastEvent,
   (event) => {
     if (!event || event.topic !== 'clipboard') return;
-    clipboard.receive(event.data as Parameters<typeof clipboard.receive>[0]);
+    const content = clipboard.receive(event.data as Parameters<typeof clipboard.receive>[0]);
+    if (content) handleIncomingClipboard(content);
   },
 );
 

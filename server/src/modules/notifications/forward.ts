@@ -17,8 +17,7 @@ import {
 export type ForwardMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type ForwardContentType =
   'application/json' | 'application/x-www-form-urlencoded' | 'text/plain';
-export type ForwardKind =
-  'chat' | 'reminder' | 'friend' | 'presence' | 'task' | 'clipboard' | 'external';
+export type ForwardKind = 'chat' | 'reminder' | 'friend' | 'presence' | 'task' | 'external';
 
 export const FORWARD_METHODS: ForwardMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 export const FORWARD_CONTENT_TYPES: ForwardContentType[] = [
@@ -32,7 +31,6 @@ export const FORWARD_KINDS: ForwardKind[] = [
   'friend',
   'presence',
   'task',
-  'clipboard',
   'external',
 ];
 export const DEFAULT_FORWARD_KINDS: ForwardKind[] = ['chat', 'presence', 'reminder'];
@@ -226,7 +224,6 @@ export function buildForwardContext(notification: NotificationLike): ForwardCont
     friend: 'friend.event',
     presence: 'presence.change',
     task: 'task.event',
-    clipboard: 'clipboard.copy',
     external: 'external.receive',
   };
 

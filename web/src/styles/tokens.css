@@ -538,9 +538,13 @@ body.touch-drag-active {
   background-color: var(--h-primary-soft-hover) !important;
 }
 
-/* 编辑器工具栏的 Tab 选择：下拉选项行更紧凑 */
+/* 编辑器工具栏的 Tab 选择：下拉选项行更紧凑，收紧横向留白，
+   避免窄触发框下文字被勾选预留空间挤没 */
 .tab-size-select-menu .n-base-select-option {
   min-height: 1.5rem;
-  padding-top: 0;
-  padding-bottom: 0;
+  padding: 0 0.5rem;
+}
+
+.tab-size-select-menu .n-base-select-option--show-checkmark {
+  padding-right: 1.75rem;
 }

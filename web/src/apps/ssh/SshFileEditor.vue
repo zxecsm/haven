@@ -424,6 +424,7 @@ onBeforeUnmount(() => {
           size="tiny"
           :options="tabSizeOptions"
           :virtual-scroll="false"
+          :consistent-menu-width="false"
           class="tab-size-select"
           :menu-props="{ class: 'tab-size-select-menu' }"
         />
