@@ -1,4 +1,5 @@
 import { stmt } from '../client.js';
+import { chunkInternal } from '../../utils/batch.js';
 
 export type ShareKind = 'file' | 'dir' | 'note' | 'bookmark_group' | 'playlist' | 'notebook';
 
@@ -201,6 +202,22 @@ export const shareRepo = {
     return stmt<[number, string, string, string]>(
       'UPDATE share SET revoked_at = ? WHERE user_id = ? AND kind = ? AND target_id = ? AND revoked_at IS NULL',
     ).run(now, userId, kind, targetId).changes;
+  },
+
+  /** 批量按目标撤销分享，自动按 500 分片 */
+  removeByTargets(userId: string, kind: ShareKind, targetIds: string[], now: number): number {
+    const unique = [...new Set(targetIds)].filter(Boolean);
+    if (unique.length === 0) return 0;
+    let changes = 0;
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      changes += stmt<unknown[], { changes: number }>(
+        `UPDATE share SET revoked_at = ?
+         WHERE user_id = ? AND kind = ? AND revoked_at IS NULL
+           AND target_id IN (${placeholders})`,
+      ).run(now, userId, kind, ...chunk).changes;
+    }
+    return changes;
   },
 
   /** 只删除已经不可能再影响本月配额的历史撤销记录 */

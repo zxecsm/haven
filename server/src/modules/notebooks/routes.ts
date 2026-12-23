@@ -10,7 +10,7 @@ import { AppError } from '../../utils/errors.js';
 import { isUlid, ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import { publishToUser } from '../../realtime/hub.js';
-import { revokeSharesForTarget } from '../shares/cleanup.js';
+import { revokeSharesForTargets } from '../shares/cleanup.js';
 import {
   assertCanCreateFolder,
   assertCanMoveFolder,
@@ -264,16 +264,20 @@ notebookRoutes.post('/restore-batch', (req, res) => {
   let restored = 0;
   let skipped = 0;
   const restoredIds: string[] = [];
+  const ordered = [...new Set(ids)];
+  const rowsById = new Map(
+    notebookRepo.findAnyOwnedByIds(userId, ordered).map((row) => [row.id, row]),
+  );
 
   transaction(() => {
-    for (const id of new Set(ids)) {
-      const row = notebookRepo.findAnyOwned(userId, id);
+    for (const id of ordered) {
+      const row = rowsById.get(id);
       if (!row || row.deleted_at == null) {
         skipped += 1;
         continue;
       }
       try {
-        assertCanRestoreFolder(userId, id);
+        assertCanRestoreFolder(userId, id, row);
         notebookRepo.restoreSubtree(id, userId, nowMs());
       } catch (error) {
         // 超过层级上限的单条跳过，不影响同批其它分类
@@ -299,25 +303,12 @@ notebookRoutes.post('/purge', (req, res) => {
     .object({ ids: withBulkLimit(z.array(idString).min(1)) })
     .parse(req.body ?? {});
   const userId = req.user!.id;
-  let folders = 0;
-  let notes = 0;
-  const purgedIds: string[] = [];
+  const result = transaction(() => notebookRepo.purgeSubtrees(userId, ids));
 
-  transaction(() => {
-    for (const id of new Set(ids)) {
-      const row = notebookRepo.findAnyOwned(userId, id);
-      if (!row || row.deleted_at == null) continue;
-      const result = notebookRepo.purgeSubtree(id, userId);
-      folders += result.folders;
-      notes += result.notes;
-      purgedIds.push(id);
-    }
-  });
-
-  if (purgedIds.length > 0) {
-    publishToUser(userId, 'notes', { kind: 'folder-purged', ids: purgedIds });
+  if (result.purgedIds.length > 0) {
+    publishToUser(userId, 'notes', { kind: 'folder-purged', ids: result.purgedIds });
   }
-  res.json({ folders, notes });
+  res.json({ folders: result.folders, notes: result.notes });
 });
 
 notebookRoutes.delete('/:id', (req, res) => {
@@ -332,12 +323,8 @@ notebookRoutes.delete('/:id', (req, res) => {
   const subtree = notebookRepo.subtreeIds(userId, id);
   const noteIds = noteRepo.idsByNotebookIds(userId, subtree);
   notebookRepo.softDeleteSubtree(id, userId, nowMs());
-  for (const folderId of subtree) {
-    revokeSharesForTarget(userId, 'notebook', folderId);
-  }
-  for (const noteId of noteIds) {
-    revokeSharesForTarget(userId, 'note', noteId);
-  }
+  revokeSharesForTargets(userId, 'notebook', subtree);
+  revokeSharesForTargets(userId, 'note', noteIds);
   publishToUser(userId, 'notes', {
     kind: 'folder-deleted',
     ids: subtree,

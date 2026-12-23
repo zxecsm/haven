@@ -1308,6 +1308,7 @@ function applyAdminConfig(config: AdminConfig): void {
   configForm.value.logMaxFileMb = config.logs.maxFileMb;
   configForm.value.forwardRetries = config.notifications.forwardRetries;
   configForm.value.limits = structuredClone(config.limits);
+  auth.setBulkLimit(config.limits.bulk);
   configForm.value.rateLimits = structuredClone(config.rateLimits);
   configForm.value.customHead = config.customHead;
   configForm.value.customBody = config.customBody;

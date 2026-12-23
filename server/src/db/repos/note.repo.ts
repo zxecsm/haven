@@ -107,6 +107,24 @@ export const noteRepo = {
     );
   },
 
+  /** 批量取活跃且所在分类未删除的笔记，用于批量移动/删除前校验 */
+  findActiveByIds(userId: string, ids: string[]): NoteRow[] {
+    const rows: NoteRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], NoteRow>(
+          `SELECT n.* FROM note n
+           WHERE n.user_id = ? AND n.id IN (${placeholders}) AND n.status != 'trashed'
+             AND (n.notebook_id IS NULL OR EXISTS (
+               SELECT 1 FROM notebook b WHERE b.id = n.notebook_id AND b.deleted_at IS NULL
+             ))`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows;
+  },
+
   create(input: CreateNoteInput): NoteRow {
     const row = stmt<Record<string, unknown>, NoteRow>(
       `INSERT INTO note
@@ -198,6 +216,23 @@ export const noteRepo = {
     ).run(id, userId, userId, now, now, userId);
   },
 
+  /** 批量软删除（含各自子树），按 500 分片 */
+  softDeleteMany(userId: string, ids: string[], now: number): void {
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      stmt<unknown[], { changes: number }>(
+        `WITH RECURSIVE sub(id) AS (
+           SELECT id FROM note WHERE id IN (${placeholders}) AND user_id = ?
+           UNION ALL
+           SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
+           WHERE n.user_id = ?
+         )
+         UPDATE note SET status = 'trashed', deleted_at = ?, updated_at = ?
+         WHERE id IN (SELECT id FROM sub) AND user_id = ? AND status != 'trashed'`,
+      ).run(...chunk, userId, userId, now, now, userId);
+    }
+  },
+
   /** 指定分类（含子分类）内的所有笔记 id，用于分类删除时撤销笔记分享 */
   idsByNotebookIds(userId: string, notebookIds: string[]): string[] {
     if (notebookIds.length === 0) return [];
@@ -228,6 +263,25 @@ export const noteRepo = {
     )
       .all(id, userId, userId)
       .map((row) => row.id);
+  },
+
+  /** 批量取多篇笔记的整棵子树 id（并集），按 500 分片 */
+  subtreeIdsMany(userId: string, ids: string[]): string[] {
+    const result = new Set<string>();
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = stmt<unknown[], { id: string }>(
+        `WITH RECURSIVE sub(id) AS (
+           SELECT id FROM note WHERE id IN (${placeholders}) AND user_id = ?
+           UNION ALL
+           SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
+           WHERE n.user_id = ?
+         )
+         SELECT id FROM sub`,
+      ).all(...chunk, userId, userId);
+      for (const row of rows) result.add(row.id);
+    }
+    return [...result];
   },
 
   /** 回收站根节点：自己处于 trashed，但父节点不是 trashed（或没有父节点） */
@@ -288,6 +342,20 @@ export const noteRepo = {
         id,
       ) ?? null
     );
+  },
+
+  /** 批量读取（含回收站笔记），按 500 分片 */
+  findAnyByIds(userId: string, ids: string[]): NoteRow[] {
+    const rows: NoteRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], NoteRow>(
+          `SELECT * FROM note WHERE user_id = ? AND id IN (${placeholders})`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows;
   },
 
   /** 包含回收站中的笔记 */
@@ -360,34 +428,52 @@ export const noteRepo = {
     );
   },
 
-  /** 恢复整棵被删除的子树；如果原分类在回收站里，恢复后归入未分类 */
+  /** 批量计算笔记子树最大相对层级，用于批量移动前校验 */
+  subtreeHeights(userId: string, ids: string[]): Map<string, number> {
+    const result = new Map<string, number>();
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = stmt<unknown[], { root_id: string; depth: number }>(
+        `WITH RECURSIVE sub(root_id, id, depth) AS (
+           SELECT id, id, 0 FROM note WHERE id IN (${placeholders}) AND user_id = ?
+           UNION ALL
+           SELECT sub.root_id, n.id, sub.depth + 1
+           FROM note n JOIN sub ON n.parent_note_id = sub.id
+           WHERE n.user_id = ?
+         )
+         SELECT root_id, COALESCE(MAX(depth), 0) AS depth FROM sub GROUP BY root_id`,
+      ).all(...chunk, userId, userId);
+      for (const row of rows) result.set(row.root_id, row.depth);
+    }
+    return result;
+  },
+
+  /** 恢复整棵被删除的子树；如果原分类在回收站里，恢复后归入未分类（调用方负责事务） */
   restoreSubtree(id: string, userId: string, now: number): number {
-    return transaction(() => {
-      const changes = stmt<[string, string, number, string]>(
+    const changes = stmt<[string, string, number, string]>(
+      `WITH RECURSIVE sub(id) AS (
+         SELECT id FROM note WHERE id = ? AND user_id = ?
+         UNION ALL
+         SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
+       )
+       UPDATE note SET status = 'active', deleted_at = NULL, updated_at = ?
+       WHERE id IN (SELECT id FROM sub) AND user_id = ? AND status = 'trashed'`,
+    ).run(id, userId, now, userId).changes;
+
+    if (changes > 0) {
+      stmt<[string, string, string]>(
         `WITH RECURSIVE sub(id) AS (
            SELECT id FROM note WHERE id = ? AND user_id = ?
            UNION ALL
            SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
          )
-         UPDATE note SET status = 'active', deleted_at = NULL, updated_at = ?
-         WHERE id IN (SELECT id FROM sub) AND user_id = ? AND status = 'trashed'`,
-      ).run(id, userId, now, userId).changes;
+         UPDATE note SET notebook_id = NULL
+         WHERE id IN (SELECT id FROM sub) AND user_id = ?
+           AND notebook_id IN (SELECT id FROM notebook WHERE deleted_at IS NOT NULL)`,
+      ).run(id, userId, userId);
+    }
 
-      if (changes > 0) {
-        stmt<[string, string, string]>(
-          `WITH RECURSIVE sub(id) AS (
-             SELECT id FROM note WHERE id = ? AND user_id = ?
-             UNION ALL
-             SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
-           )
-           UPDATE note SET notebook_id = NULL
-           WHERE id IN (SELECT id FROM sub) AND user_id = ?
-             AND notebook_id IN (SELECT id FROM notebook WHERE deleted_at IS NOT NULL)`,
-        ).run(id, userId, userId);
-      }
-
-      return changes;
-    });
+    return changes;
   },
 
   /** 彻底删除一条（子树由 parent_note_id ON DELETE CASCADE 清理） */
@@ -395,6 +481,20 @@ export const noteRepo = {
     return stmt<[string, string]>(
       "DELETE FROM note WHERE id = ? AND user_id = ? AND status = 'trashed'",
     ).run(id, userId).changes;
+  },
+
+  /** 批量彻底删除回收站根笔记，返回实际删除的 id（按 500 分片） */
+  purgeMany(userId: string, ids: string[]): string[] {
+    const purged: string[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = stmt<unknown[], { id: string }>(
+        `DELETE FROM note WHERE user_id = ? AND status = 'trashed' AND id IN (${placeholders})
+         RETURNING id`,
+      ).all(userId, ...chunk);
+      for (const row of rows) purged.push(row.id);
+    }
+    return purged;
   },
 
   /** 清空回收站 */
@@ -594,6 +694,47 @@ export const noteRepo = {
        UPDATE note SET notebook_id = ?, updated_at = ?
        WHERE id IN (SELECT id FROM sub) AND user_id = ?`,
     ).run(noteId, userId, userId, notebookId, now, userId).changes;
+  },
+
+  /** 批量同步多篇笔记的整棵子树到目标分类，按 500 分片 */
+  moveDescendantsManyToNotebook(
+    noteIds: string[],
+    notebookId: string | null,
+    userId: string,
+    now: number,
+  ): number {
+    let changes = 0;
+    for (const chunk of chunkInternal(noteIds)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      changes += stmt<unknown[], { changes: number }>(
+        `WITH RECURSIVE sub(id) AS (
+           SELECT id FROM note WHERE id IN (${placeholders}) AND user_id = ?
+           UNION ALL
+           SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
+           WHERE n.user_id = ?
+         )
+         UPDATE note SET notebook_id = ?, updated_at = ?
+         WHERE id IN (SELECT id FROM sub) AND user_id = ?`,
+      ).run(...chunk, userId, userId, notebookId, now, userId).changes;
+    }
+    return changes;
+  },
+
+  /** 批量移动到分类根层：固定字段更新，复用预编译语句 */
+  moveToNotebookRoot(
+    id: string,
+    userId: string,
+    notebookId: string | null,
+    sortOrder: number,
+    now: number,
+  ): NoteRow {
+    const row = stmt<[string | null, number, number, string, string], NoteRow>(
+      `UPDATE note SET notebook_id = ?, parent_note_id = NULL, sort_order = ?, updated_at = ?
+       WHERE id = ? AND user_id = ? AND status != 'trashed'
+       RETURNING *`,
+    ).get(notebookId, sortOrder, now, id, userId);
+    if (!row) throw new Error('更新笔记位置失败');
+    return row;
   },
 
   /** 目标位置当前最大的手动顺序，新笔记默认排最前 */

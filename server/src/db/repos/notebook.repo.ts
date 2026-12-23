@@ -199,6 +199,20 @@ export const notebookRepo = {
     );
   },
 
+  /** 批量读取（含回收站分类），按 500 分片 */
+  findAnyOwnedByIds(userId: string, ids: string[]): NotebookRow[] {
+    const rows: NotebookRow[] = [];
+    for (const chunk of chunkInternal(ids)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      rows.push(
+        ...stmt<unknown[], NotebookRow>(
+          `SELECT * FROM notebook WHERE user_id = ? AND id IN (${placeholders})`,
+        ).all(userId, ...chunk),
+      );
+    }
+    return rows;
+  },
+
   create(input: {
     id: string;
     userId: string;
@@ -315,6 +329,45 @@ export const notebookRepo = {
 
       return { folders, notes };
     });
+  },
+
+  /** 批量彻底删除回收站分类（含子树及其中笔记），按 500 分片 */
+  purgeSubtrees(
+    userId: string,
+    ids: string[],
+  ): { folders: number; notes: number; purgedIds: string[] } {
+    const unique = [...new Set(ids)];
+    let folders = 0;
+    let notes = 0;
+    const purgedIds: string[] = [];
+    for (const chunk of chunkInternal(unique)) {
+      const placeholders = chunk.map(() => '?').join(', ');
+      notes += stmt<unknown[], { changes: number }>(
+        `WITH RECURSIVE sub(id) AS (
+           SELECT id FROM notebook WHERE id IN (${placeholders}) AND user_id = ? AND deleted_at IS NOT NULL
+           UNION ALL
+           SELECT n.id FROM notebook n JOIN sub ON n.parent_id = sub.id
+           WHERE n.user_id = ?
+         )
+         DELETE FROM note WHERE user_id = ? AND notebook_id IN (SELECT id FROM sub)`,
+      ).run(...chunk, userId, userId, userId).changes;
+
+      const deleted = stmt<unknown[], { id: string }>(
+        `WITH RECURSIVE sub(id) AS (
+           SELECT id FROM notebook WHERE id IN (${placeholders}) AND user_id = ? AND deleted_at IS NOT NULL
+           UNION ALL
+           SELECT n.id FROM notebook n JOIN sub ON n.parent_id = sub.id
+           WHERE n.user_id = ?
+         )
+         DELETE FROM notebook WHERE user_id = ? AND id IN (SELECT id FROM sub)
+         RETURNING id`,
+      ).all(...chunk, userId, userId, userId);
+      folders += deleted.length;
+      for (const row of deleted) {
+        if (chunk.includes(row.id)) purgedIds.push(row.id);
+      }
+    }
+    return { folders, notes, purgedIds };
   },
 
   /** 彻底删除回收站里的全部分类及其中的笔记 */

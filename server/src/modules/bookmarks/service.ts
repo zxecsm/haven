@@ -18,7 +18,7 @@ import { parseHttpUrl } from '../../utils/net/ssrf.js';
 import { escapeLike, normalizeTags } from '../../utils/text.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
-import { revokeSharesForTarget } from '../shares/cleanup.js';
+import { revokeSharesForTargets } from '../shares/cleanup.js';
 import { isSuperadmin } from '../user/roles.js';
 import { resolveBookmarkIcon, requestBookmarkIcon } from './icons.js';
 import {
@@ -1133,7 +1133,7 @@ export const bookmarkService = {
 
     // 子分组级联删除，书签 group_id 由外键置空（未分类）
     bookmarkGroupRepo.remove(userId, id);
-    for (const groupId of ids) revokeSharesForTarget(userId, 'bookmark_group', groupId);
+    revokeSharesForTargets(userId, 'bookmark_group', [...ids]);
     emit(userId, { kind: 'group-removed', ids: [...ids] });
   },
 
@@ -1171,7 +1171,7 @@ export const bookmarkService = {
     transaction(() => {
       for (const id of topmost) bookmarkGroupRepo.remove(userId, id);
     });
-    for (const groupId of removed) revokeSharesForTarget(userId, 'bookmark_group', groupId);
+    revokeSharesForTargets(userId, 'bookmark_group', [...removed]);
     emit(userId, { kind: 'group-removed', ids: [...removed] });
     return removed.size;
   },

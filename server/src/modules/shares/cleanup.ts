@@ -9,6 +9,17 @@ export function revokeSharesForTarget(userId: string, kind: ShareKind, targetId:
   return removed;
 }
 
+/** 批量取消多个目标的分享，只广播一次 */
+export function revokeSharesForTargets(
+  userId: string,
+  kind: ShareKind,
+  targetIds: string[],
+): number {
+  const removed = shareRepo.removeByTargets(userId, kind, targetIds, nowMs());
+  if (removed > 0) publishToUser(userId, 'shares', { type: 'shares' });
+  return removed;
+}
+
 function isSameOrInside(path: string, changed: string): boolean {
   return path === changed || (changed !== '/' && path.startsWith(`${changed}/`));
 }

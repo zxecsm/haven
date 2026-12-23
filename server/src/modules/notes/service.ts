@@ -8,7 +8,7 @@ import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { escapeLike, normalizeTags, toExcerpt, tokenizeQuery } from '../../utils/text.js';
 import { nowMs } from '../../utils/time.js';
-import { revokeSharesForTarget } from '../shares/cleanup.js';
+import { revokeSharesForTarget, revokeSharesForTargets } from '../shares/cleanup.js';
 import {
   assertCanCreateNote,
   assertCanImportNotes,
@@ -921,23 +921,17 @@ export const noteService = {
   /** 批量移入回收站（单次上限由路由校验） */
   removeMany(userId: string, ids: string[]): { removed: number } {
     const now = nowMs();
-    const removedIds: string[] = [];
-    const affectedIds = new Set<string>();
+    const ordered = [...new Set(ids)];
+    const activeIds = new Set(noteRepo.findActiveByIds(userId, ordered).map((row) => row.id));
+    const removedIds = ordered.filter((id) => activeIds.has(id));
+    const affectedIds = noteRepo.subtreeIdsMany(userId, removedIds);
 
     transaction(() => {
-      for (const id of [...new Set(ids)]) {
-        const existing = noteRepo.findById(userId, id);
-        if (!existing) continue;
-        noteRepo.softDelete(id, userId, now);
-        for (const subId of noteRepo.subtreeIds(userId, id)) affectedIds.add(subId);
-        removedIds.push(id);
-      }
-      noteDraftRepo.removeByNotes(userId, [...affectedIds]);
+      if (removedIds.length > 0) noteRepo.softDeleteMany(userId, removedIds, now);
+      noteDraftRepo.removeByNotes(userId, affectedIds);
     });
 
-    for (const id of affectedIds) {
-      revokeSharesForTarget(userId, 'note', id);
-    }
+    revokeSharesForTargets(userId, 'note', affectedIds);
 
     if (removedIds.length > 0) {
       publishToUser(userId, 'notes', { kind: 'note-deleted', ids: removedIds });
@@ -959,22 +953,24 @@ export const noteService = {
     transaction(() => {
       assertNotebook(userId, notebookId);
       assertCanMoveNotes(userId, ordered, notebookId);
+      const activeIds = new Set(noteRepo.findActiveByIds(userId, ordered).map((row) => row.id));
       const base = noteRepo.maxSortOrder(userId, notebookId, null) + 1024;
 
       ordered.forEach((id, index) => {
-        const existing = noteRepo.findById(userId, id);
-        if (!existing) return;
-
-        const row = noteRepo.update(id, userId, {
+        if (!activeIds.has(id)) return;
+        const row = noteRepo.moveToNotebookRoot(
+          id,
+          userId,
           notebookId,
-          parentNoteId: null,
-          sortOrder: base + (ordered.length - index) * 1024,
+          base + (ordered.length - index) * 1024,
           now,
-        });
-        noteRepo.moveDescendantsToNotebook(id, notebookId, userId, now);
+        );
         movedIds.push(id);
         movedRows.push(row);
       });
+      if (movedIds.length > 0) {
+        noteRepo.moveDescendantsManyToNotebook(movedIds, notebookId, userId, now);
+      }
     });
 
     // 返回被移动笔记的最新摘要，前端可以直接本地落位，不用整树重载
@@ -1059,16 +1055,18 @@ export const noteService = {
     let restored = 0;
     let skipped = 0;
     const restoredIds: string[] = [];
+    const ordered = [...new Set(ids)];
+    const rowsById = new Map(noteRepo.findAnyByIds(userId, ordered).map((row) => [row.id, row]));
 
     transaction(() => {
-      for (const id of [...new Set(ids)]) {
-        const row = noteRepo.findAnyById(userId, id);
+      for (const id of ordered) {
+        const row = rowsById.get(id);
         if (!row || row.status !== 'trashed') {
           skipped += 1;
           continue;
         }
         try {
-          assertCanRestoreNote(userId, id);
+          assertCanRestoreNote(userId, id, row);
           noteRepo.restoreSubtree(id, userId, nowMs());
         } catch (error) {
           // 超过层级/数量上限的单条跳过，不阻断同批其它可恢复笔记
@@ -1101,22 +1099,10 @@ export const noteService = {
 
   /** 批量彻底删除（含子树） */
   purgeMany(userId: string, ids: string[]): { purged: number; skipped: number } {
-    let purged = 0;
-    let skipped = 0;
-    const purgedIds: string[] = [];
-
-    transaction(() => {
-      for (const id of [...new Set(ids)]) {
-        const row = noteRepo.findAnyById(userId, id);
-        if (!row || row.status !== 'trashed') {
-          skipped += 1;
-          continue;
-        }
-        noteRepo.purge(id, userId);
-        purged += 1;
-        purgedIds.push(id);
-      }
-    });
+    const ordered = [...new Set(ids)];
+    const purgedIds = transaction(() => noteRepo.purgeMany(userId, ordered));
+    const purged = purgedIds.length;
+    const skipped = ordered.length - purged;
 
     if (purgedIds.length > 0) {
       publishToUser(userId, 'notes', { kind: 'note-purged', ids: purgedIds });

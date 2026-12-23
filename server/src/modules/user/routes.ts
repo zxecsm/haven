@@ -21,6 +21,11 @@ userRoutes.get('/me', (req, res) => {
   res.json(userService.me(req.user!.id));
 });
 
+/** 前端批量操作需要感知的运行时上限，避免调小配置后提交才收到 400 */
+userRoutes.get('/limits', (_req, res) => {
+  res.json({ bulk: getConfig().limits.bulk });
+});
+
 const ProfileInput = z
   .object({
     username: z.string().trim().min(2).max(32).regex(USERNAME_PATTERN, USERNAME_RULE).optional(),

@@ -3,6 +3,7 @@ import IconX from '~icons/lucide/x';
 import { NButton } from 'naive-ui';
 import { computed, onMounted, ref } from 'vue';
 import SelectAllButton from '@/components/ui/SelectAllButton.vue';
+import { useAuthStore } from '@/stores/auth';
 
 const props = withDefaults(
   defineProps<{
@@ -30,7 +31,10 @@ defineEmits<{
   clear: [];
 }>();
 
+const auth = useAuthStore();
 const displayText = computed(() => props.countText || `已选 ${props.count} ${props.unit}`);
+const overLimit = computed(() => props.count > auth.bulkLimit);
+const hintText = computed(() => (overLimit.value ? `单次最多操作 ${auth.bulkLimit} 项` : ''));
 
 const anchorEl = ref<HTMLElement | null>(null);
 const target = ref<HTMLElement | null>(null);
@@ -65,8 +69,9 @@ onMounted(() => {
   <span v-if="!inline" ref="anchorEl" class="selection-anchor" aria-hidden="true" />
   <Teleport :to="target ?? 'body'" :disabled="inline || !target">
     <div class="selection-bar" :class="{ 'is-inline': inline }" role="region" aria-label="批量操作">
-      <span class="selection-count" aria-live="polite">
+      <span class="selection-count" :class="{ 'is-over-limit': overLimit }" aria-live="polite">
         <span class="selection-count__text">{{ displayText }}</span>
+        <span v-if="hintText" class="selection-count__hint">· {{ hintText }}</span>
       </span>
 
       <SelectAllButton
@@ -134,6 +139,14 @@ onMounted(() => {
   color: var(--h-text-dim);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.selection-count.is-over-limit {
+  color: var(--h-danger);
+}
+
+.selection-count__hint {
+  margin-left: 0.25rem;
 }
 
 .selection-all,

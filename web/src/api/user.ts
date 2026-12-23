@@ -16,6 +16,10 @@ export interface TwoFactorSetup {
 }
 
 export const userApi = {
+  limits(): Promise<{ bulk: number }> {
+    return get<{ bulk: number }>('/users/limits', undefined, { silent: true });
+  },
+
   updateProfile(input: ProfilePatch): Promise<User> {
     return patch<User>('/users/me', input as Record<string, unknown>);
   },

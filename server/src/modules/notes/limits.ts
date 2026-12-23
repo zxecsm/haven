@@ -92,7 +92,7 @@ export function assertCanMoveNote(
   }
 }
 
-/** 批量移动：一次校验，避免循环里重复查计数 */
+/** 批量移动：一次校验，批量读取笔记与子树高度，避免循环里重复查询 */
 export function assertCanMoveNotes(
   userId: string,
   noteIds: string[],
@@ -101,12 +101,14 @@ export function assertCanMoveNotes(
   const depth = targetDepth(userId, notebookId, null);
   const ids = [...new Set(noteIds)];
   const direct = noteRepo.countDirectActive(userId, notebookId, null);
+  const active = new Map(noteRepo.findActiveByIds(userId, ids).map((row) => [row.id, row]));
+  const movingIds = ids.filter((id) => active.has(id));
+  const heights = noteRepo.subtreeHeights(userId, movingIds);
   let additions = 0;
 
-  for (const id of ids) {
-    const existing = noteRepo.findById(userId, id);
-    if (!existing) continue;
-    assertDepth(depth + noteRepo.subtreeHeight(userId, id));
+  for (const id of movingIds) {
+    const existing = active.get(id)!;
+    assertDepth(depth + (heights.get(id) ?? 0));
     if (existing.notebook_id === notebookId && existing.parent_note_id === null) continue;
     additions += 1;
   }
@@ -117,8 +119,12 @@ export function assertCanMoveNotes(
 }
 
 /** 恢复回收站笔记前校验层级与目标位置的直接数量上限 */
-export function assertCanRestoreNote(userId: string, noteId: string): void {
-  const row = noteRepo.findAnyById(userId, noteId);
+export function assertCanRestoreNote(
+  userId: string,
+  noteId: string,
+  preloaded?: { status: string; parent_note_id: string | null; notebook_id: string | null },
+): void {
+  const row = preloaded !== undefined ? preloaded : noteRepo.findAnyById(userId, noteId);
   if (!row || row.status !== 'trashed') return;
 
   let targetNotebookId: string | null = null;
@@ -144,8 +150,12 @@ export function assertCanRestoreNote(userId: string, noteId: string): void {
 }
 
 /** 恢复回收站分类前校验层级上限 */
-export function assertCanRestoreFolder(userId: string, folderId: string): void {
-  const row = notebookRepo.findAnyOwned(userId, folderId);
+export function assertCanRestoreFolder(
+  userId: string,
+  folderId: string,
+  preloaded?: { parent_id: string | null; deleted_at: number | null },
+): void {
+  const row = preloaded !== undefined ? preloaded : notebookRepo.findAnyOwned(userId, folderId);
   if (!row || row.deleted_at == null) return;
 
   const parent = row.parent_id ? notebookRepo.findOwned(userId, row.parent_id) : null;

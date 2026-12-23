@@ -108,6 +108,8 @@ describe('统一批量操作', () => {
         .expect(200);
       expect(updated.body.limits.bulk).toBe(2);
       expect(getBulkLimit()).toBe(2);
+      const limits = await agent.get('/api/users/limits').expect(200);
+      expect(limits.body).toEqual({ bulk: 2 });
 
       const denied = await agent.post('/api/notes/batch/delete').send({ ids });
       expect(denied.status).toBe(400);
@@ -128,6 +130,51 @@ describe('统一批量操作', () => {
     }
 
     expect(getBulkLimit()).toBe(5000);
+    expect((await agent.get('/api/users/limits').expect(200)).body).toEqual({ bulk: 5000 });
+  });
+
+  it('笔记批量移入回收站、恢复和彻底删除可跨 500 分片处理', async () => {
+    const { noteRepo } = await import('../src/db/repos/note.repo.js');
+    const { transaction } = await import('../src/db/client.js');
+    const { ulid } = await import('../src/utils/id.js');
+    const now = Date.now();
+    const ids = transaction(() => {
+      const created: string[] = [];
+      for (let index = 0; index < 520; index += 1) {
+        const id = ulid();
+        noteRepo.create({
+          id,
+          userId: adminId,
+          notebookId: null,
+          parentNoteId: null,
+          title: `批量笔记 ${index}`,
+          content: '',
+          excerpt: '',
+          tagsText: '',
+          sortOrder: index,
+          now: now + index,
+        });
+        created.push(id);
+      }
+      return created;
+    });
+
+    const moved = await agent
+      .post('/api/notes/batch/move')
+      .send({ ids, notebookId: null })
+      .expect(200);
+    expect(moved.body.moved).toBe(520);
+    expect(moved.body.notes).toHaveLength(520);
+
+    const trashed = await agent.post('/api/notes/batch/delete').send({ ids }).expect(200);
+    expect(trashed.body).toEqual({ removed: 520 });
+
+    const restored = await agent.post('/api/notes/trash/restore-batch').send({ ids }).expect(200);
+    expect(restored.body).toEqual({ restored: 520, skipped: 0 });
+
+    await agent.post('/api/notes/batch/delete').send({ ids }).expect(200);
+    const purged = await agent.post('/api/notes/trash/purge').send({ ids }).expect(200);
+    expect(purged.body).toEqual({ purged: 520, skipped: 0 });
   });
 
   it('笔记批量移动按 ids 传入顺序排布并去重保留首次出现', async () => {
