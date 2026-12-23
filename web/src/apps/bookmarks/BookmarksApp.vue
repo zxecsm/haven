@@ -13,7 +13,6 @@ import { NButton, NDropdown, NForm, NInput, NVirtualList, useMessage } from 'nai
 import type { DropdownOption } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { isTouchPointer } from '@/composables/useTouchDrag';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
@@ -983,9 +982,14 @@ function pickGroup(id: string, event: MouseEvent): void {
   toggleGroupSelection(id);
 }
 
-function onGroupSelect(id: string): void {
-  // 桌面端行点击只切换当前查看的分组；触摸端在分组多选状态下点击行切换选中
-  if (groupSelecting.value && isTouchPointer() && !SPECIAL_GROUP_IDS.has(id)) {
+function onGroupSelect(id: string, event?: MouseEvent): void {
+  // 分组多选状态下点击行切换选中，不切换右侧内容
+  if (groupSelecting.value && !SPECIAL_GROUP_IDS.has(id)) {
+    if (event?.shiftKey) {
+      event.preventDefault();
+      rangeGroupSelection(id);
+      return;
+    }
     toggleGroupSelection(id);
     return;
   }
