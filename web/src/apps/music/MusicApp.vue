@@ -4,6 +4,7 @@ import IconEllipsis from '~icons/lucide/ellipsis';
 import IconFilm from '~icons/lucide/film';
 import IconGlobe from '~icons/lucide/globe';
 import IconHeart from '~icons/lucide/heart';
+import IconHistory from '~icons/lucide/history';
 import IconListMusic from '~icons/lucide/list-music';
 import IconLock from '~icons/lucide/lock';
 import IconMusic from '~icons/lucide/music';
@@ -60,6 +61,7 @@ import type {
   MusicVisibility,
 } from '@/types/api';
 import { useAuthStore } from '@/stores/auth';
+import { useMusicHistoryStore } from '@/stores/musicHistory';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 import { useWindowStore } from '@/stores/window';
@@ -75,6 +77,7 @@ import PlayerPanel from './components/PlayerPanel.vue';
 import TrackEditModal from './components/TrackEditModal.vue';
 
 const auth = useAuthStore();
+const musicHistory = useMusicHistoryStore();
 const realtime = useRealtimeStore();
 const settings = useSettingsStore();
 const windows = useWindowStore();
@@ -121,6 +124,14 @@ function clientStorageKey(name: string): string {
 }
 
 const isSuperadmin = computed(() => auth.user?.role === 'superadmin');
+const userId = computed(() => auth.user?.id ?? '');
+const historyEntries = computed(() => musicHistory.recent(userId.value));
+const historyTracks = computed<MusicTrack[]>(() =>
+  historyEntries.value.map((entry) => entry.track),
+);
+const historyPlayedAtById = computed(
+  () => new Map(historyEntries.value.map((entry) => [entry.track.id, entry.playedAt])),
+);
 
 const tracks = ref<MusicTrack[]>([]);
 const favoriteTracks = ref<MusicTrack[]>([]);
@@ -212,6 +223,14 @@ const propertyOpen = ref(false);
 const propertyTrack = ref<MusicTrack | null>(null);
 const coverPreviewOpen = ref(false);
 const coverPreviewImages = ref<ViewerImage[]>([]);
+const historyRemoveOpen = ref(false);
+const historyRemoveTarget = ref<MusicTrack | null>(null);
+const historyRemoveTrack = ref(false);
+const historyRemoving = ref(false);
+const historyBatchRemoveOpen = ref(false);
+const historyBatchRemoveTrack = ref(false);
+const historyBatchRemoving = ref(false);
+const historyClearOpen = ref(false);
 const loading = ref(false);
 /** 搜索 / 排序 / 切换视图时单独刷新列表的加载态 */
 const filterLoading = ref(false);
@@ -271,6 +290,7 @@ const lastTrackId = useStorage(clientStorageKey('last'), '', sessionStorage);
 const lyricsText = ref('');
 const lyricsLines = ref<Array<{ time: number; text: string; translation: string }>>([]);
 let currentSeq = 0;
+let historyPlaySeq = 0;
 
 const activeDeviceId = ref('');
 const activeDeviceName = ref('');
@@ -570,9 +590,11 @@ const visibleTracks = computed(() => {
   const base =
     view.value === 'favorites'
       ? favoriteTracks.value
-      : currentPlaylistId.value
-        ? playlistTracks.value
-        : publicPlaylistTracks.value;
+      : view.value === 'history'
+        ? historyTracks.value
+        : currentPlaylistId.value
+          ? playlistTracks.value
+          : publicPlaylistTracks.value;
   const needle = search.value.trim().toLowerCase();
   const list = needle
     ? base.filter((track) =>
@@ -607,7 +629,9 @@ const allSelectedFavorite = computed(
 const batchMoreOptions = computed<DropdownOption[]>(() => {
   const options: DropdownOption[] = [];
   if (currentPlaylistId.value) options.push({ label: '从歌单移除', key: 'remove' });
-  if (canBatchDelete.value) {
+  if (view.value === 'history') {
+    options.push(dangerOption('删除历史记录', 'history-remove'));
+  } else if (canBatchDelete.value) {
     if (options.length > 0) options.push(dividerOption('divider-batch-delete'));
     options.push(dangerOption('删除', 'delete'));
   }
@@ -689,6 +713,20 @@ function trackSubtitle(track: MusicTrack): string {
   return parts.join(' · ');
 }
 
+function formatHistoryTime(ms: number): string {
+  return new Date(ms).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function historyTimeText(trackId: string): string {
+  const playedAt = historyPlayedAtById.value.get(trackId);
+  return playedAt ? formatHistoryTime(playedAt) : '';
+}
+
 /** 当前正在展示的曲目列表实例：普通视图是行列表，MV 栏是网格列表 */
 function activeTrackList(): InstanceType<typeof NVirtualList> | null {
   return mvMode.value ? mvListRef.value : trackListRef.value;
@@ -719,7 +757,10 @@ function trackMenuOptions(track: MusicTrack): DropdownOption[] {
   }
   options.push({ label: '添加到歌单', key: 'add-playlist' });
   options.push({ label: '查看属性', key: 'properties' });
-  if (canDeleteTrack(track)) {
+  if (view.value === 'history') {
+    options.push({ type: 'divider', key: 'divider-history' });
+    options.push(dangerOption('删除历史记录', 'history-remove'));
+  } else if (canDeleteTrack(track)) {
     options.push({ type: 'divider', key: 'divider' });
     options.push(dangerOption('删除歌曲', 'delete'));
   }
@@ -743,6 +784,8 @@ function onTrackMenuSelect(track: MusicTrack, key: string): void {
     openAddToPlaylist(track);
   } else if (key === 'properties') {
     openProperties(track);
+  } else if (key === 'history-remove') {
+    openHistoryRemove(track);
   } else if (key === 'delete') {
     deleteTrack(track);
   }
@@ -787,6 +830,7 @@ const searchPlaceholder = computed(() => {
   if (view.value === 'public') return '搜索公开歌单、用户…';
   if (view.value === 'favorites' && favoritesTab.value === 'playlists') return '搜索收藏的歌单…';
   if (view.value === 'all') return '搜索我的音乐和公开音乐…';
+  if (view.value === 'history') return '搜索播放历史…';
   if (currentPlaylistId.value || currentPublicPlaylistId.value) return '搜索歌单内歌曲…';
   return '搜索歌曲、歌手、专辑、用户…';
 });
@@ -897,6 +941,10 @@ watch([() => view.value, () => favoritesTab.value, sortKey, search, libraryTab],
   resetTrackScroll();
 
   const seq = ++filterLoadSeq;
+  if (view.value === 'history') {
+    filterLoading.value = false;
+    return;
+  }
   filterLoading.value = true;
   try {
     if (serverManagedView.value) {
@@ -2556,6 +2604,7 @@ async function setCurrent(track: MusicTrack, autoplay: boolean, sync = true): Pr
 }
 
 async function playTrack(track: MusicTrack): Promise<void> {
+  const seq = ++historyPlaySeq;
   if (isRemoteControlling.value) {
     void sendRemote({
       type: 'playTrack',
@@ -2570,16 +2619,31 @@ async function playTrack(track: MusicTrack): Promise<void> {
     return;
   }
 
-  queue.value = [...visibleTracks.value];
+  let target = track;
+  if (view.value === 'history') {
+    try {
+      target = await musicApi.get(track.id);
+    } catch {
+      if (seq === historyPlaySeq) message.error('歌曲已不存在或无权访问');
+      return;
+    }
+    if (seq !== historyPlaySeq) return;
+    musicHistory.updateHistoryTrack(userId.value, track.id, target);
+  }
+
+  queue.value =
+    view.value === 'history'
+      ? visibleTracks.value.map((item) => (item.id === target.id ? target : item))
+      : [...visibleTracks.value];
   if (shuffle.value) {
     shuffleOrder.value = createShuffleOrder(
       queue.value.map((item) => item.id),
-      track.id,
+      target.id,
     );
   } else {
     shuffleOrder.value = [];
   }
-  await setCurrent(track, true);
+  await setCurrent(target, true);
 }
 
 function togglePlay(): void {
@@ -2783,8 +2847,14 @@ function onLoadedMetadata(): void {
   if (isActiveDevice.value && !suppressPush) schedulePushState(80);
 }
 
+function rememberPlayed(track: MusicTrack): void {
+  if (!userId.value || !track.id) return;
+  musicHistory.record(userId.value, track);
+}
+
 function onPlay(): void {
   playing.value = true;
+  if (current.value) rememberPlayed(current.value);
   syncMediaSessionState();
   syncMediaSessionPosition();
   if (isActiveDevice.value && !suppressPush) schedulePushState(80);
@@ -3031,6 +3101,7 @@ function patchTrack(updated: MusicTrack): void {
 
 function applyTrack(updated: MusicTrack, syncLyrics = true): void {
   patchTrack(updated);
+  musicHistory.updateHistoryTrack(userId.value, updated.id, updated);
   queue.value = queue.value.map((track) =>
     track.id === updated.id ? { ...track, ...updated } : track,
   );
@@ -3055,6 +3126,9 @@ function applyTrackPatch(ids: string[], patch: Partial<MusicTrack>): void {
   playlistTracks.value = apply(playlistTracks.value);
   publicPlaylistTracks.value = apply(publicPlaylistTracks.value);
   queue.value = apply(queue.value);
+  for (const id of ids) {
+    musicHistory.updateHistoryTrack(userId.value, id, patch);
+  }
   if (current.value && set.has(current.value.id)) {
     current.value = { ...current.value, ...patch };
   }
@@ -3381,6 +3455,111 @@ function deleteTrack(track: MusicTrack): void {
       }
     },
   });
+}
+
+/* ------------------------------- 播放历史 ------------------------------- */
+
+function applyRemovedHistoryTracks(ids: string[], trackedTracks: MusicTrack[]): void {
+  if (!userId.value || ids.length === 0) return;
+  const localRemoved = lookupLocalTracks(ids);
+  const idSet = new Set(ids);
+  const fallback = trackedTracks.filter((track) => idSet.has(track.id));
+  applyRemovedTrackTotals(localRemoved.length > 0 ? localRemoved : fallback);
+  removeTracksLocally(ids);
+  musicHistory.removeByTrackIds(userId.value, ids);
+  schedulePushState(120);
+}
+
+function removeSelectedTrackIds(ids: Iterable<string>): void {
+  if (selectedTrackIds.value.size === 0) return;
+  const next = new Set(selectedTrackIds.value);
+  let changed = false;
+  for (const id of ids) {
+    if (next.delete(id)) changed = true;
+  }
+  if (changed) selectedTrackIds.value = next;
+}
+
+function openHistoryRemove(track: MusicTrack): void {
+  historyRemoveTarget.value = track;
+  historyRemoveTrack.value = false;
+  historyRemoveOpen.value = true;
+}
+
+async function confirmHistoryRemove(): Promise<void> {
+  const track = historyRemoveTarget.value;
+  if (!track || !userId.value || historyRemoving.value) return;
+  const alsoRemove = historyRemoveTrack.value && canDeleteTrack(track);
+  historyRemoving.value = true;
+  try {
+    if (alsoRemove) {
+      markSelfWrite();
+      await musicApi.remove(track.id);
+      applyRemovedHistoryTracks([track.id], [track]);
+    } else {
+      musicHistory.removeByTrackIds(userId.value, [track.id]);
+    }
+    removeSelectedTrackIds([track.id]);
+    historyRemoveOpen.value = false;
+    message.success(alsoRemove ? '已删除历史记录，歌曲移入回收站' : '已删除历史记录');
+  } catch (error) {
+    message.error((error as Error).message);
+  } finally {
+    historyRemoving.value = false;
+  }
+}
+
+function openHistoryBatchRemove(): void {
+  if (selectedTracks.value.length === 0) return;
+  historyBatchRemoveTrack.value = false;
+  historyBatchRemoveOpen.value = true;
+}
+
+async function confirmHistoryBatchRemove(): Promise<void> {
+  const tracks = [...selectedTracks.value];
+  const ids = tracks.map((track) => track.id);
+  if (ids.length === 0 || !userId.value || historyBatchRemoving.value) return;
+  const alsoRemove = historyBatchRemoveTrack.value && canBatchDelete.value;
+  historyBatchRemoving.value = true;
+  const removedIds: string[] = [];
+  let removed = 0;
+  try {
+    if (alsoRemove) {
+      markSelfWrite();
+      await runBatched(ids, async (batch) => {
+        const result = await musicApi.removeTracks(batch);
+        removed += result.removed;
+        removedIds.push(...batch);
+      });
+      applyRemovedHistoryTracks(removedIds, tracks);
+    } else {
+      musicHistory.removeByTrackIds(userId.value, ids);
+    }
+    clearTrackSelection();
+    historyBatchRemoveOpen.value = false;
+    message.success(
+      alsoRemove
+        ? `已删除 ${removedIds.length} 条历史记录，${removed} 首歌曲移入回收站`
+        : `已删除 ${ids.length} 条历史记录`,
+    );
+  } catch (error) {
+    message.error((error as Error).message);
+    if (removedIds.length > 0) {
+      applyRemovedHistoryTracks(removedIds, tracks);
+      removeSelectedTrackIds(removedIds);
+    }
+  } finally {
+    historyBatchRemoving.value = false;
+  }
+}
+
+function confirmHistoryClear(): void {
+  if (!userId.value) return;
+  clearTrackSelection();
+  trackSelecting.value = false;
+  musicHistory.clearHistory(userId.value);
+  historyClearOpen.value = false;
+  message.success('已清空播放历史');
 }
 
 /* ------------------------------- 歌单 ------------------------------- */
@@ -3865,6 +4044,8 @@ async function batchSetFavorite(favorite: boolean): Promise<void> {
 function onBatchMoreSelect(key: string | number): void {
   if (key === 'remove') {
     void batchRemoveFromCurrentPlaylist();
+  } else if (key === 'history-remove') {
+    openHistoryBatchRemove();
   } else if (key === 'delete') {
     batchDeleteTracks();
   }
@@ -4304,6 +4485,11 @@ function onFileChange(event: Event): void {
           <span>我的收藏</span>
           <span class="count">{{ favoriteCount }}</span>
         </button>
+        <button :class="{ active: view === 'history' }" @click="selectView('history')">
+          <IconHistory />
+          <span>播放历史</span>
+          <span class="count">{{ historyEntries.length }}</span>
+        </button>
       </nav>
 
       <div class="playlist-head">
@@ -4714,7 +4900,13 @@ function onFileChange(event: Event): void {
             </span>
             <span v-else class="library-title-group">
               <span>{{
-                view === 'mine' ? '我的音乐' : view === 'favorites' ? '我的收藏' : '全部音乐'
+                view === 'mine'
+                  ? '我的音乐'
+                  : view === 'favorites'
+                    ? '我的收藏'
+                    : view === 'history'
+                      ? '播放历史'
+                      : '全部音乐'
               }}</span>
               <span v-if="view === 'all'" class="library-tabs">
                 <button
@@ -4735,6 +4927,18 @@ function onFileChange(event: Event): void {
               <span v-if="view === 'all'" class="library-subhint">
                 {{ mvMode ? '公开 + 自己的' : '含公开音乐' }}
               </span>
+              <span v-if="view === 'history'" class="library-subhint">
+                最近播放 · 最多保留 200 条
+              </span>
+              <NButton
+                v-if="view === 'history' && historyEntries.length > 0"
+                size="tiny"
+                quaternary
+                class="history-clear-btn"
+                @click.stop="historyClearOpen = true"
+              >
+                清空历史
+              </NButton>
             </span>
             <NSelect
               v-if="!mvMode"
@@ -4797,7 +5001,7 @@ function onFileChange(event: Event): void {
           </SelectionBar>
 
           <ListSkeleton
-            v-if="(loading || filterLoading) && visibleTracks.length === 0"
+            v-if="(loading || filterLoading) && visibleTracks.length === 0 && view !== 'history'"
             variant="list"
             :count="8"
           />
@@ -4814,11 +5018,13 @@ function onFileChange(event: Event): void {
                     ? '歌单还没有歌曲，去「全部音乐」里添加吧'
                     : currentPublicPlaylistId
                       ? '这个歌单暂时没有可显示的歌曲'
-                      : view === 'favorites'
-                        ? '还没有收藏的歌曲，点击歌曲旁的心形即可收藏'
-                        : view === 'mine'
-                          ? '还没有自己的音乐，上传一些吧'
-                          : '暂时没有可显示的音乐'
+                      : view === 'history'
+                        ? '还没有播放记录'
+                        : view === 'favorites'
+                          ? '还没有收藏的歌曲，点击歌曲旁的心形即可收藏'
+                          : view === 'mine'
+                            ? '还没有自己的音乐，上传一些吧'
+                            : '暂时没有可显示的音乐'
             "
             :hint="
               search
@@ -4829,11 +5035,13 @@ function onFileChange(event: Event): void {
                     ? '歌单会按添加顺序排列'
                     : currentPublicPlaylistId
                       ? '等分享者添加歌曲'
-                      : view === 'favorites'
-                        ? '喜欢的歌会出现在这里'
-                        : view === 'mine'
-                          ? '支持常见音频格式，猫帮你整理'
-                          : '稍后再看看，或上传第一首'
+                      : view === 'history'
+                        ? '播放过的歌曲会按时间出现在这里'
+                        : view === 'favorites'
+                          ? '喜欢的歌会出现在这里'
+                          : view === 'mine'
+                            ? '支持常见音频格式，猫帮你整理'
+                            : '稍后再看看，或上传第一首'
             "
           />
 
@@ -4963,6 +5171,12 @@ function onFileChange(event: Event): void {
                     <span class="track-sub">
                       <span class="track-artist">
                         <HighlightText :text="trackSubtitle(track)" :query="search" />
+                      </span>
+                      <span
+                        v-if="view === 'history' && historyTimeText(track.id)"
+                        class="track-history-time"
+                      >
+                        · {{ historyTimeText(track.id) }}
                       </span>
                     </span>
                   </div>
@@ -5186,6 +5400,81 @@ function onFileChange(event: Event): void {
       @patched="onEditPatched"
       @play-video="openVideoWindow"
     />
+
+    <FormDialog
+      v-model:show="historyRemoveOpen"
+      title="删除历史记录"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <div class="history-remove">
+        <p>确定删除「{{ historyRemoveTarget?.title }}」这条播放记录吗？</p>
+        <div
+          v-if="historyRemoveTarget && canDeleteTrack(historyRemoveTarget)"
+          class="history-remove-option"
+          @click="historyRemoveTrack = !historyRemoveTrack"
+        >
+          <NCheckbox v-model:checked="historyRemoveTrack" @click.stop />
+          <span>同时删除歌曲（移入回收站）</span>
+        </div>
+      </div>
+      <template #footer>
+        <FormActions
+          submit-text="删除"
+          :loading="historyRemoving"
+          @cancel="historyRemoveOpen = false"
+          @submit="confirmHistoryRemove"
+        />
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="historyBatchRemoveOpen"
+      title="删除历史记录"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <div class="history-remove">
+        <p>确定删除选中的 {{ selectedCount }} 条播放记录吗？</p>
+        <div
+          v-if="canBatchDelete"
+          class="history-remove-option"
+          @click="historyBatchRemoveTrack = !historyBatchRemoveTrack"
+        >
+          <NCheckbox v-model:checked="historyBatchRemoveTrack" @click.stop />
+          <span>同时删除这些歌曲（移入回收站）</span>
+        </div>
+      </div>
+      <template #footer>
+        <FormActions
+          submit-text="删除"
+          :loading="historyBatchRemoving"
+          @cancel="historyBatchRemoveOpen = false"
+          @submit="confirmHistoryBatchRemove"
+        />
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="historyClearOpen"
+      title="清空播放历史"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <div class="history-remove">
+        <p>确定清空全部 {{ historyEntries.length }} 条播放记录吗？歌曲不会从音乐库删除。</p>
+      </div>
+      <template #footer>
+        <FormActions
+          submit-text="清空"
+          @cancel="historyClearOpen = false"
+          @submit="confirmHistoryClear"
+        />
+      </template>
+    </FormDialog>
 
     <FormDialog v-model:show="propertyOpen" title="歌曲属性" width="sm" mask-closable close-on-esc>
       <div v-if="propertyTrack" class="property-card">
@@ -6319,6 +6608,11 @@ function onFileChange(event: Event): void {
   text-overflow: ellipsis;
 }
 
+.track-history-time {
+  flex: none;
+  white-space: nowrap;
+}
+
 .track-visibility {
   flex: none;
   padding: 0.0625rem 0.3125rem;
@@ -6390,6 +6684,27 @@ function onFileChange(event: Event): void {
 }
 
 /* ------------------------------- 弹窗 ------------------------------- */
+.history-remove {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.history-remove p {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--h-text);
+}
+
+.history-remove-option {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+}
+
 .dialog-actions {
   display: flex;
   gap: 0.5rem;
