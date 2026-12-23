@@ -784,6 +784,50 @@ export const chatRepo = {
     );
   },
 
+  /** 批量更新会话内所有成员的摘要，避免群消息为每个成员执行一次 SQL */
+  touchThreads(input: {
+    conversationId: string;
+    memberIds: readonly string[];
+    direct: boolean;
+    messageId: string;
+    at: number;
+    senderId: string | null;
+  }): void {
+    if (input.memberIds.length === 0) return;
+    for (const chunk of chunkInternal(input.memberIds)) {
+      const placeholders = chunk.map(() => '(?,?,?,?,?,?,?)').join(', ');
+      const values: Array<string | number | null> = [];
+      for (const userId of chunk) {
+        const peerId = input.direct
+          ? (input.memberIds.find((id) => id !== userId) ?? userId)
+          : null;
+        const delta = input.senderId !== null && userId !== input.senderId ? 1 : 0;
+        values.push(
+          userId,
+          input.conversationId,
+          peerId,
+          input.messageId,
+          input.at,
+          delta,
+          input.at,
+        );
+      }
+      stmt<Array<string | number | null>, unknown>(
+        `INSERT INTO chat_thread
+           (user_id, conversation_id, peer_id, last_message_id, last_message_at, unread, updated_at)
+         VALUES ${placeholders}
+         ON CONFLICT (user_id, conversation_id) DO UPDATE SET
+           last_message_id = excluded.last_message_id,
+           last_message_at = excluded.last_message_at,
+           last_message_kind = '',
+           last_message_preview = '',
+           last_message_from = '',
+           unread = chat_thread.unread + excluded.unread,
+           updated_at = excluded.updated_at`,
+      ).run(...values);
+    }
+  },
+
   markThreadRead(userId: string, conversationId: string, now: number): void {
     const thread = this.findThread(userId, conversationId);
     const latest = this.latestVisibleMessage(userId, conversationId);

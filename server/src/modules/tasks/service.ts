@@ -337,9 +337,7 @@ function schedule(userId: string): void {
     const index = queue.findIndex((id) => {
       const task = tasks.get(id);
       if (!task || task.status !== 'queued') return true;
-      return task.lightweight
-        ? lightRunning < MAX_LIGHT_CONCURRENT
-        : heavyRunning < MAX_CONCURRENT;
+      return task.lightweight ? lightRunning < MAX_LIGHT_CONCURRENT : heavyRunning < MAX_CONCURRENT;
     });
     if (index < 0) break;
 
@@ -526,6 +524,55 @@ export function cancelTask(userId: string, id: string): TaskView | null {
   }
 
   return toView(task);
+}
+
+/** 停用/删除账号时取消该用户所有排队和运行中的任务 */
+export function cancelUserTasks(userId: string): void {
+  for (const task of [...tasks.values()]) {
+    if (task.userId !== userId) continue;
+    if (task.status === 'queued' || task.status === 'running') cancelTask(userId, task.id);
+  }
+}
+
+function hasPendingTask(userId?: string): boolean {
+  for (const task of tasks.values()) {
+    if (userId !== undefined && task.userId !== userId) continue;
+    if (task.status === 'queued' || task.status === 'running') return true;
+  }
+  return false;
+}
+
+/** 等待某用户的任务停止；超时后返回 false，由调用方决定是否继续清理 */
+export async function waitForUserTasks(userId: string, timeoutMs = 3000): Promise<boolean> {
+  if (!hasPendingTask(userId)) return true;
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!hasPendingTask(userId)) return resolve(true);
+      if (Date.now() >= deadline) return resolve(false);
+      const timer = setTimeout(check, 50);
+      timer.unref();
+    };
+    check();
+  });
+}
+
+/** 停止所有后台任务（优雅关闭时使用） */
+export async function shutdownTasks(timeoutMs = 5000): Promise<boolean> {
+  for (const task of [...tasks.values()]) {
+    if (task.status === 'queued' || task.status === 'running') cancelTask(task.userId, task.id);
+  }
+  if (!hasPendingTask()) return true;
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!hasPendingTask()) return resolve(true);
+      if (Date.now() >= deadline) return resolve(false);
+      const timer = setTimeout(check, 50);
+      timer.unref();
+    };
+    check();
+  });
 }
 
 export function removeTask(userId: string, id: string): boolean {

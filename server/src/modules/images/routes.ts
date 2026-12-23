@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { rateLimitHandler } from '../../middleware/rateLimit.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
@@ -175,20 +176,7 @@ const publicImageLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => ipKeyGenerator(req.ip ?? ''),
-  handler: (req, res) => {
-    res
-      .status(429)
-      .type('application/problem+json')
-      .json({
-        type: 'about:blank',
-        title: '请求过于频繁',
-        status: 429,
-        detail: '图片请求过于频繁，请稍后再试',
-        code: 'RATE_LIMITED',
-        instance: req.originalUrl,
-        requestId: req.requestId,
-      });
-  },
+  handler: rateLimitHandler('图片请求过于频繁，请稍后再试'),
 });
 publicImageRoutes.use(publicImageLimiter);
 // 公开图床就是拿来外链的：helmet 默认的 CORP: same-origin 会让别的站点引用时

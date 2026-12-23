@@ -4,8 +4,10 @@ import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { rateLimitHandler } from '../../middleware/rateLimit.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { logger } from '../../utils/logger.js';
 import { FORWARD_CONTENT_TYPES, FORWARD_KINDS, FORWARD_METHODS } from './forward.js';
 import { notificationSettingsService, type NotificationSettingsInput } from './settings.js';
 import { notificationService } from './service.js';
@@ -20,17 +22,9 @@ const forwardTestLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
-  handler: (req, res) => {
-    res.status(429).type('application/problem+json').json({
-      type: 'about:blank',
-      title: '请求过于频繁',
-      status: 429,
-      detail: `转发测试每分钟最多 ${getConfig().rateLimits.forwardTestPerMinute} 次，请稍后再试`,
-      code: 'RATE_LIMITED',
-      instance: req.originalUrl,
-      requestId: req.requestId,
-    });
-  },
+  handler: rateLimitHandler(
+    `转发测试每分钟最多 ${getConfig().rateLimits.forwardTestPerMinute} 次，请稍后再试`,
+  ),
 });
 
 const idString = z.string().refine(isUlid, 'ID 格式不正确');
@@ -77,7 +71,8 @@ notificationRoutes.post('/forward/test', forwardTestLimiter, async (req, res) =>
     );
   } catch (error) {
     if (error instanceof AppError) throw error;
-    throw AppError.badRequest(`测试发送失败：${(error as Error).message}`);
+    logger.error({ err: error, userId: req.user!.id }, '转发测试发生未预期错误');
+    throw new AppError('INTERNAL_ERROR', '服务器内部错误', 500, '测试发送失败');
   }
 });
 

@@ -72,10 +72,7 @@ function safeEntrySegments(entryPath: string): string[] {
  * 软链接条目（0o120000）解压时不会被创建成符号链接，而是像普通文件一样写出其目标路径文本，
  * 因此不会产生越界链接；FIFO / 设备节点 / socket 等特殊类型直接拒绝。
  */
-function isSpecialEntry(entry: {
-  type?: string;
-  externalFileAttributes?: number;
-}): boolean {
+function isSpecialEntry(entry: { type?: string; externalFileAttributes?: number }): boolean {
   if (entry.type !== 'File' && entry.type !== 'Directory') return true;
   const attrs = typeof entry.externalFileAttributes === 'number' ? entry.externalFileAttributes : 0;
   const fileType = (attrs >>> 16) & 0o170000;
@@ -84,11 +81,7 @@ function isSpecialEntry(entry: {
   return true;
 }
 
-async function placeZipTarget(
-  temp: string,
-  target: string,
-  name: string,
-): Promise<void> {
+async function placeZipTarget(temp: string, target: string, name: string): Promise<void> {
   try {
     await moveFileExclusive(temp, target);
   } catch (error) {
@@ -164,6 +157,9 @@ export async function zipPaths(
     output.destroy();
   };
   context.signal.addEventListener('abort', onAbort, { once: true });
+  // 两个流都必须有 error 监听：归档器出错时关闭输出流，由 finished() 统一抛出
+  archive.on('error', (error) => output.destroy(error));
+  output.on('error', () => undefined);
   archive.on('warning', () => undefined);
 
   try {
@@ -195,6 +191,8 @@ export async function zipPaths(
     context.set({ filesDone: 1, filesTotal: 1, detail: '压缩完成' });
     return { path: target.rel };
   } catch (error) {
+    archive.abort();
+    output.destroy();
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
   } finally {

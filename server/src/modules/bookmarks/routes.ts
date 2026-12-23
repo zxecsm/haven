@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { rateLimitHandler } from '../../middleware/rateLimit.js';
 import { bookmarkRepo } from '../../db/repos/bookmark.repo.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
@@ -100,16 +101,9 @@ const metadataLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
-  handler: (req, res) => {
-    res.status(429).json({
-      type: 'about:blank',
-      title: '请求过于频繁',
-      status: 429,
-      detail: `获取网站信息每分钟最多 ${getConfig().rateLimits.bookmarkMetadataPerMinute} 次`,
-      code: 'RATE_LIMITED',
-      requestId: req.requestId,
-    });
-  },
+  handler: rateLimitHandler(
+    `获取网站信息每分钟最多 ${getConfig().rateLimits.bookmarkMetadataPerMinute} 次`,
+  ),
 });
 
 const iconLimiter = rateLimit({
@@ -125,16 +119,9 @@ const iconLimiter = rateLimit({
     const row = req.user && id ? bookmarkRepo.findOwned(req.user.id, id) : null;
     return Boolean(row?.icon);
   },
-  handler: (req, res) => {
-    res.status(429).json({
-      type: 'about:blank',
-      title: '请求过于频繁',
-      status: 429,
-      detail: `操作书签图标每分钟最多 ${getConfig().rateLimits.bookmarkIconPerMinute} 次`,
-      code: 'RATE_LIMITED',
-      requestId: req.requestId,
-    });
-  },
+  handler: rateLimitHandler(
+    `操作书签图标每分钟最多 ${getConfig().rateLimits.bookmarkIconPerMinute} 次`,
+  ),
 });
 
 /* ---------------------------------- 查询 ---------------------------------- */

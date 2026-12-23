@@ -6,7 +6,7 @@ import { SESSION_COOKIE, sessionCookieOptions } from '../../auth/cookie.js';
 import { destroySession } from '../../auth/session.js';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
-import { loginLimiter } from '../../middleware/rateLimit.js';
+import { loginLimiter, rateLimitHandler } from '../../middleware/rateLimit.js';
 import { passwordlessService } from './passwordless.js';
 import { LoginInput, RegisterInput } from './schema.js';
 import { authService } from './service.js';
@@ -91,20 +91,7 @@ const passwordlessStatusLimiter = rateLimit({
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     return `${username}:${ipKeyGenerator(req.ip ?? '')}`;
   },
-  handler: (req, res) => {
-    res
-      .status(429)
-      .type('application/problem+json')
-      .json({
-        type: 'about:blank',
-        title: '请求过于频繁',
-        status: 429,
-        detail: '免密登录请求尝试次数过多，请稍后再试',
-        code: 'RATE_LIMITED',
-        instance: req.originalUrl,
-        requestId: (req as { requestId?: string }).requestId,
-      });
-  },
+  handler: rateLimitHandler('免密登录请求尝试次数过多，请稍后再试'),
 });
 
 const RequestId = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
@@ -120,6 +107,9 @@ authRoutes.post('/passwordless/status', passwordlessStatusLimiter, (req, res) =>
 
   if (result.status === 'approved') {
     res.cookie(SESSION_COOKIE, result.token, sessionCookieOptions(req));
+    const { token: _token, ...body } = result;
+    res.json(body);
+    return;
   }
   res.json(result);
 });

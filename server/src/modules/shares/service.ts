@@ -2,7 +2,7 @@ import { relative, sep } from 'node:path';
 
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { getConfig } from '../../config/index.js';
-import { CONFIG_DIR_NAME } from '../../config/paths.js';
+import { CONFIG_DIR_NAME, TRASH_DIR_NAME } from '../../config/paths.js';
 import { transaction } from '../../db/client.js';
 import { bookmarkGroupRepo, bookmarkRepo, type BookmarkRow } from '../../db/repos/bookmark.repo.js';
 import { musicRepo } from '../../db/repos/music.repo.js';
@@ -22,6 +22,7 @@ import { nowMs } from '../../utils/time.js';
 import { bookmarkIconPath, bookmarkService } from '../bookmarks/service.js';
 import {
   baseName,
+  isWithinRoot,
   normalizeRelRead,
   resolveExisting,
   type ResolvedPath,
@@ -72,9 +73,15 @@ function monthStart(now = nowMs()): number {
   return new Date(date.getFullYear(), date.getMonth(), 1).getTime();
 }
 
-/** 清理上月及更早的已撤销分享；它们已不可能影响本月配额 */
+const EXPIRED_SHARE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** 清理上月及更早的已撤销分享，以及保留期满的过期分享 */
 export function cleanupRevokedShares(): number {
-  return shareRepo.pruneRevoked(monthStart());
+  const now = nowMs();
+  return (
+    shareRepo.pruneRevoked(monthStart(now)) +
+    shareRepo.pruneExpired(now - EXPIRED_SHARE_RETENTION_MS)
+  );
 }
 
 function view(row: ShareRow) {
@@ -126,7 +133,27 @@ function assertShareableResolved(resolved: Pick<ResolvedPath, 'rootReal' | 'real
     throw AppError.notFound('分享路径不存在');
   }
   const firstReal = relReal.split(sep).filter(Boolean)[0]?.toLowerCase();
-  if (firstReal === CONFIG_DIR_NAME) throw AppError.notFound('分享路径不存在');
+  if (firstReal === CONFIG_DIR_NAME || firstReal === TRASH_DIR_NAME) {
+    throw AppError.notFound('分享路径不存在');
+  }
+}
+
+/** 目录分享的访问边界是分享目录本身，而不是分享者的整个用户根目录 */
+async function resolveShareDirRoot(row: ShareRow): Promise<string> {
+  const resolved = await resolveExisting(row.user_id, row.target_id).catch(() => null);
+  if (!resolved?.targetStat?.isDirectory()) throw AppError.notFound('分享的目录不存在');
+  assertShareableResolved(resolved);
+  return resolved.real;
+}
+
+function assertWithinShare(
+  shareRootReal: string,
+  resolved: Pick<ResolvedPath, 'rootReal' | 'real' | 'rel'>,
+): void {
+  assertShareableResolved(resolved);
+  if (!isWithinRoot(shareRootReal, resolved.real)) {
+    throw AppError.notFound('分享路径不存在');
+  }
 }
 
 async function assertPassword(
@@ -410,6 +437,7 @@ async function saveSharedFile(row: ShareRow, userId: string, destPath = '/', ent
     return { kind: 'file' as const, result };
   }
 
+  const shareRootReal = await resolveShareDirRoot(row);
   const sourceRel = entryPath
     ? normalizeRelRead(
         `${row.target_id === '/' ? '' : row.target_id}/${normalizeRelRead(entryPath)}`,
@@ -418,14 +446,14 @@ async function saveSharedFile(row: ShareRow, userId: string, destPath = '/', ent
   assertShareablePath(sourceRel);
   if (entryPath) {
     const resolved = await resolveExisting(row.user_id, sourceRel);
-    assertShareableResolved(resolved);
+    assertWithinShare(shareRootReal, resolved);
     if (resolved.targetStat?.isFile()) {
       const result = await filesService.saveSharedPath(userId, row.user_id, sourceRel, destPath);
       return { kind: 'file' as const, result };
     }
   } else {
     const resolved = await resolveExisting(row.user_id, sourceRel);
-    assertShareableResolved(resolved);
+    assertWithinShare(shareRootReal, resolved);
   }
   const task = startTask(
     userId,
@@ -543,9 +571,10 @@ async function publicDirListing(
   const target = currentRel
     ? normalizeRelRead(`${row.target_id === '/' ? '' : row.target_id}/${currentRel}`)
     : row.target_id;
+  const shareRootReal = await resolveShareDirRoot(row);
   const resolved = await resolveExisting(row.user_id, target).catch(() => null);
   if (!resolved?.targetStat?.isDirectory()) throw AppError.notFound('分享的目录不存在');
-  assertShareableResolved(resolved);
+  assertWithinShare(shareRootReal, resolved);
 
   const listing = await filesService.list(row.user_id, target, { page, pageSize, cursor });
   const prefix = row.target_id === '/' ? '/' : `${row.target_id}/`;
@@ -888,8 +917,10 @@ export const shareService = {
     if (row.kind !== 'file' && row.kind !== 'dir') throw AppError.notFound('分享不是文件');
 
     let target = row.target_id;
+    let shareRootReal: string | null = null;
     if (row.kind === 'dir') {
       if (!relPath) throw AppError.badRequest('缺少文件路径');
+      shareRootReal = await resolveShareDirRoot(row);
       target = normalizeRelRead(
         `${row.target_id === '/' ? '' : row.target_id}/${relPath.replace(/^\/+/, '')}`,
       );
@@ -897,7 +928,8 @@ export const shareService = {
       throw AppError.badRequest('文件分享不需要路径');
     }
     const resolved = await resolveExisting(row.user_id, target);
-    assertShareableResolved(resolved);
+    if (shareRootReal) assertWithinShare(shareRootReal, resolved);
+    else assertShareableResolved(resolved);
     if (!resolved.targetStat?.isFile()) throw AppError.badRequest('不是文件');
 
     shareRepo.countDownload(row.id, nowMs());
@@ -925,11 +957,11 @@ export const shareService = {
       throw new AppError('SHARE_PASSWORD', '需要访问密码', 401, '请输入分享密码');
     }
     if (row.kind !== 'playlist') throw AppError.notFound('分享不是歌单');
-    const tracks =
-      row.allow_private_tracks === 1
-        ? musicRepo.listPlaylistTracks(row.target_id, row.user_id)
-        : musicRepo.listPlaylistTracks(row.target_id, '');
-    const track = tracks.find((item) => item.id === trackId);
+    const track = musicRepo.findPlaylistTrack(
+      row.target_id,
+      row.allow_private_tracks === 1 ? row.user_id : '',
+      trackId,
+    );
     if (!track) throw AppError.notFound('歌曲不存在');
     return track;
   },

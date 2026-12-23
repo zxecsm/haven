@@ -10,6 +10,7 @@ import { onlineUserIds, publishToUser, publishToUsers } from '../../realtime/hub
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
+import { logger } from '../../utils/logger.js';
 import { sniffImageType } from '../../utils/imageSniff.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath } from '../library/service.js';
@@ -77,11 +78,7 @@ function validAnnouncement(value: string): string {
   return text;
 }
 
-async function validAvatar(
-  userId: string,
-  value: string,
-  currentAvatar = '',
-): Promise<string> {
+async function validAvatar(userId: string, value: string, currentAvatar = ''): Promise<string> {
   const key = value.trim();
   if (!key) return EMPTY_AVATAR;
   if (!AVATAR_PATTERN.test(key)) throw AppError.badRequest('群头像无效');
@@ -142,8 +139,10 @@ function toMemberPublic(
   row: ReturnType<typeof chatRepo.listMembers>[number],
   online: Set<string>,
   viewerId: string,
+  friendships: Map<string, { remark: string; muted: boolean }>,
 ): GroupMemberPublic {
-  const remark = row.user_id === viewerId ? '' : friendRepo.getRemark(viewerId, row.user_id);
+  const relation = friendships.get(row.user_id);
+  const remark = row.user_id === viewerId ? '' : (relation?.remark ?? '');
   const displayName =
     pickDisplayName({
       remark,
@@ -163,7 +162,7 @@ function toMemberPublic(
     }),
     // 在线状态只对本人和好友展示，避免向非好友泄露
     online:
-      (row.user_id === viewerId || friendRepo.isFriend(viewerId, row.user_id)) &&
+      (row.user_id === viewerId || Boolean(relation)) &&
       online.has(row.user_id) &&
       row.stealth !== 1,
     role: row.role,
@@ -252,20 +251,14 @@ function pageGroupCandidates(
 }
 
 export const groupService = {
-  async create(
-    userId: string,
-    input: { name: string; memberIds?: string[]; avatar?: string },
-  ) {
+  async create(userId: string, input: { name: string; memberIds?: string[]; avatar?: string }) {
     const name = validName(input.name);
     const avatar = await validAvatar(userId, input.avatar ?? '');
     const creator = userRepo.findById(userId);
     if (!creator || creator.status !== 'active') throw AppError.notFound('用户不存在');
 
     const groupLimit = maxOwnedGroups();
-    if (
-      groupLimit > 0 &&
-      chatRepo.countOwnedGroups(userId) >= groupLimit
-    ) {
+    if (groupLimit > 0 && chatRepo.countOwnedGroups(userId) >= groupLimit) {
       throw AppError.badRequest(`建群数量已达上限（${groupLimit}）`);
     }
 
@@ -332,20 +325,22 @@ export const groupService = {
   detail(userId: string, conversationId: string) {
     requireGroup(userId, conversationId);
     const online = new Set(onlineUserIds());
+    const friendships = friendRepo.listFriendships(userId);
     const conversation = chatService.conversation(userId, conversationId);
     const members = chatRepo
       .listMembers(conversationId)
-      .map((row) => toMemberPublic(row, online, userId));
+      .map((row) => toMemberPublic(row, online, userId, friendships));
     return { conversation, members, maxMembers: maxGroupMembers() };
   },
 
   members(userId: string, conversationId: string, keyword = '') {
     requireGroup(userId, conversationId);
     const online = new Set(onlineUserIds());
+    const friendships = friendRepo.listFriendships(userId);
     const q = keyword.trim().toLowerCase();
     const members = chatRepo
       .listMembers(conversationId)
-      .map((row) => toMemberPublic(row, online, userId))
+      .map((row) => toMemberPublic(row, online, userId, friendships))
       .filter(
         (member) =>
           !q ||
@@ -394,7 +389,11 @@ export const groupService = {
     transaction(() => {
       chatRepo.updateConversation(conversationId, patch);
     });
-    if (removedAvatar) void dropUnusedAttachments([removedAvatar]);
+    if (removedAvatar) {
+      void dropUnusedAttachments([removedAvatar]).catch((error) => {
+        logger.warn({ err: error }, '清理群头像附件引用失败');
+      });
+    }
     if (systemText) chatService.postSystemMessage(conversationId, systemText);
 
     publishGroupEvent(conversationId, { kind: 'group-updated' });
@@ -450,10 +449,7 @@ export const groupService = {
 
     const conversation = chatRepo.findConversation(conversationId) as ChatConversationRow;
     if (conversation.name) {
-      chatService.postSystemMessage(
-        conversationId,
-        `${names.join('、')} 加入了群聊`,
-      );
+      chatService.postSystemMessage(conversationId, `${names.join('、')} 加入了群聊`);
     }
 
     publishGroupEvent(conversationId, {
@@ -588,11 +584,7 @@ export const groupService = {
     const { member } = requireGroup(userId, conversationId);
     const target = chatRepo.findActiveMember(conversationId, targetUserId);
     if (!target) throw AppError.notFound('该成员不在群里');
-    if (
-      targetUserId !== userId &&
-      member.role !== 'owner' &&
-      member.role !== 'admin'
-    ) {
+    if (targetUserId !== userId && member.role !== 'owner' && member.role !== 'admin') {
       throw AppError.forbidden('只有群主或管理员可以修改其他成员的群昵称');
     }
 
@@ -608,7 +600,9 @@ export const groupService = {
         groupNickname: nickname,
         displayName: targetUser?.display_name,
         username: targetUser?.username,
-      }) || targetUser?.username || '';
+      }) ||
+      targetUser?.username ||
+      '';
 
     publishGroupEvent(conversationId, {
       kind: 'group-members-changed',
@@ -645,13 +639,7 @@ export const groupService = {
   },
 
   /** 建群时可搜索的用户（不受群成员限制） */
-  searchUsers(
-    userId: string,
-    keyword = '',
-    page = 1,
-    limit = 20,
-    rawCursor?: string,
-  ) {
+  searchUsers(userId: string, keyword = '', page = 1, limit = 20, rawCursor?: string) {
     return {
       ...pageGroupCandidates(
         userId,

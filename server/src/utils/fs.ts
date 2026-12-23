@@ -65,7 +65,11 @@ async function defaultCopy(source: string, target: string): Promise<void> {
  * 文件系统不支持硬链接时退化为 COPYFILE_EXCL 独占复制，仍然不会覆盖已有文件。
  * 调用方负责在 EEXIST 时给用户返回冲突错误。
  */
-export async function moveFileExclusive(source: string, target: string): Promise<void> {
+export async function moveFileExclusive(
+  source: string,
+  target: string,
+  copy?: (source: string, target: string) => Promise<void>,
+): Promise<void> {
   let placed = false;
   try {
     await link(source, target);
@@ -83,12 +87,9 @@ export async function moveFileExclusive(source: string, target: string): Promise
     ) {
       throw error;
     }
-    try {
-      await copyFile(source, target, constants.COPYFILE_EXCL);
-      placed = true;
-    } catch (copyError) {
-      throw copyError;
-    }
+    if (copy) await copy(source, target);
+    else await copyFile(source, target, constants.COPYFILE_EXCL);
+    placed = true;
   }
 
   if (placed) await rm(source, { force: true });

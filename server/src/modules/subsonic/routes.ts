@@ -217,7 +217,19 @@ function sendFile(
   }
 
   res.sendFile(file.path, { dotfiles: 'allow', acceptRanges: true }, (error) => {
-    if (error && !res.headersSent) res.status(404).end();
+    if (!error) return;
+    if (res.headersSent) {
+      logger.error({ err: error, path: file.path }, 'Subsonic 媒体流响应中断');
+      res.destroy();
+      return;
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      res.status(404).end();
+    } else {
+      logger.error({ err: error, path: file.path }, 'Subsonic 媒体发送失败');
+      res.status(500).end();
+    }
   });
 }
 

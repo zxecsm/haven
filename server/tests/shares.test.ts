@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -252,6 +252,30 @@ describe('统一分享', () => {
       .expect(200);
     const page = await visitor.get(`/api/public/shares/${share.body.token}/bookmarks`).expect(200);
     expect(page.body.items[0].title).toBe('密码书签');
+  });
+
+  it('目录分享不能通过符号链接读取分享目录之外的文件', async () => {
+    await admin.post('/api/files/dir').send({ path: '/', name: 'escape-share' }).expect(201);
+    await admin.post('/api/files/dir').send({ path: '/', name: 'escape-private' }).expect(201);
+    writeFileSync(join(dataDir, 'escape-private', 'secret.txt'), 'private secret', 'utf8');
+    try {
+      symlinkSync('../escape-private', join(dataDir, 'escape-share', 'link'), 'dir');
+    } catch {
+      return; // Windows 无权限创建符号链接时跳过
+    }
+    const share = await admin
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/escape-share' })
+      .expect(201);
+
+    await request(app)
+      .get(`/api/public/shares/${share.body.token}`)
+      .query({ path: 'link' })
+      .expect(404);
+    await request(app)
+      .get(`/api/public/shares/${share.body.token}/download`)
+      .query({ path: 'link/secret.txt' })
+      .expect(404);
   });
 
   it('分享目录：服务器分页', async () => {

@@ -15,7 +15,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 
 import { getConfig } from '../../config/index.js';
 import { appPath } from '../../config/paths.js';
-import { db } from '../../db/client.js';
+import { db, stmt } from '../../db/client.js';
 import { libraryBlobRepo, libraryRefRepo } from '../../db/repos/library.repo.js';
 import { BLOB_IN_USE_PARAMS, BLOB_IN_USE_SQL, ORPHAN_REF_SQL } from './blobRefs.js';
 import { AppError } from '../../utils/errors.js';
@@ -432,6 +432,18 @@ function hasBookmarkIconPreview(userId: string, hash: string): boolean {
   return refHash(BOOKMARK_ICON_PREVIEW, bookmarkIconPreviewId(userId, hash)) === hash;
 }
 
+/** 用户是否已经通过某个业务模块拥有该 blob 的引用 */
+function hasRefForUser(userId: string, hash: string, ownerTypes: readonly string[]): boolean {
+  if (!HASH_PATTERN.test(hash) || ownerTypes.length === 0) return false;
+  const placeholders = ownerTypes.map(() => '?').join(',');
+  return Boolean(
+    stmt<[string, string, ...string[]], { ok: number }>(
+      `SELECT 1 AS ok FROM library_ref
+       WHERE user_id = ? AND blob_hash = ? AND owner_type IN (${placeholders}) LIMIT 1`,
+    ).get(userId, hash, ...ownerTypes),
+  );
+}
+
 async function releaseBookmarkIconPreview(userId: string, hash: string): Promise<void> {
   if (!HASH_PATTERN.test(hash)) return;
   await removeRef(BOOKMARK_ICON_PREVIEW, bookmarkIconPreviewId(userId, hash));
@@ -652,8 +664,25 @@ async function sweepLibraryUnlocked(context: TaskContext): Promise<LibrarySweepR
   return result;
 }
 
+const blobMimeCache = new Map<string, string>();
+const BLOB_MIME_CACHE_LIMIT = 10_000;
+
 function blobMime(hash: string): string {
-  return libraryBlobRepo.findByHash(hash)?.mime ?? 'application/octet-stream';
+  const cached = blobMimeCache.get(hash);
+  if (cached !== undefined) return cached;
+  const mime = libraryBlobRepo.findByHash(hash)?.mime;
+  if (mime === undefined) return 'application/octet-stream';
+  if (blobMimeCache.size >= BLOB_MIME_CACHE_LIMIT) {
+    const oldest = blobMimeCache.keys().next().value;
+    if (oldest !== undefined) blobMimeCache.delete(oldest);
+  }
+  blobMimeCache.set(hash, mime);
+  return mime;
+}
+
+function updateBlobMime(hash: string, mime: string): void {
+  libraryBlobRepo.updateMime(hash, mime);
+  blobMimeCache.set(hash, mime);
 }
 
 export const libraryService = {
@@ -667,9 +696,11 @@ export const libraryService = {
   refHash,
   claimBookmarkIconPreview,
   hasBookmarkIconPreview,
+  hasRefForUser,
   releaseBookmarkIconPreview,
   reclaimableStats,
   blobMime,
+  updateBlobMime,
   isBlobHash,
 
   async probe(userId: string, size: number, quickHash: string) {

@@ -1005,8 +1005,6 @@ export const noteService = {
     const fetchLimit = offset + limit;
     const noteRows = noteRepo.listTrashedRoots(userId, fetchLimit, 0);
     const folderRows = notebookRepo.listDeletedRootsPage(userId, fetchLimit);
-    const noteSizes = noteRepo.trashedSubtreeSizes(userId);
-    const folderCounts = notebookRepo.deletedRootNoteCounts(userId);
 
     const merged = [
       ...noteRows.map((row) => ({
@@ -1015,7 +1013,7 @@ export const noteService = {
         title: row.title,
         excerpt: row.excerpt,
         deletedAt: row.deleted_at,
-        childCount: Math.max(0, (noteSizes.get(row.id) ?? 1) - 1),
+        childCount: 0,
       })),
       ...folderRows.map((row) => ({
         kind: 'folder' as const,
@@ -1023,11 +1021,23 @@ export const noteService = {
         title: row.name,
         excerpt: '',
         deletedAt: row.deleted_at,
-        childCount: folderCounts.get(row.id) ?? 0,
+        childCount: 0,
       })),
     ].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
 
-    const items = merged.slice(offset, offset + limit);
+    const page = merged.slice(offset, offset + limit);
+    // 只统计当前页的删除根，避免每次翻页都为全部回收站子树跑递归 CTE
+    const noteIds = page.filter((item) => item.kind === 'note').map((item) => item.id);
+    const folderIds = page.filter((item) => item.kind === 'folder').map((item) => item.id);
+    const noteSizes = noteRepo.trashedSubtreeSizes(userId, noteIds);
+    const folderCounts = notebookRepo.deletedRootNoteCounts(userId, folderIds);
+    const items = page.map((item) => ({
+      ...item,
+      childCount:
+        item.kind === 'note'
+          ? Math.max(0, (noteSizes.get(item.id) ?? 1) - 1)
+          : (folderCounts.get(item.id) ?? 0),
+    }));
     const total = noteRepo.countTrashedRoots(userId) + notebookRepo.countDeletedRoots(userId);
 
     return {

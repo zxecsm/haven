@@ -229,9 +229,7 @@ describe('两步验证', () => {
       .post('/api/users/2fa/disable')
       .send({ password: 'wrong-password' });
     expect(wrongPassword.status).toBe(400);
-    const disabled = await alice
-      .post('/api/users/2fa/disable')
-      .send({ password: PASSWORD });
+    const disabled = await alice.post('/api/users/2fa/disable').send({ password: PASSWORD });
     expect(disabled.status).toBe(200);
     expect(disabled.body.twoFactorEnabled).toBe(false);
   });
@@ -316,6 +314,7 @@ describe('密码与免密登录', () => {
     expect(approved.status).toBe(200);
     expect(approved.body.status).toBe('approved');
     expect(approved.body.user.username).toBe('alice2');
+    expect(approved.body.token).toBeUndefined();
     expect((await requester.get('/api/users/me')).status).toBe(200);
   });
 

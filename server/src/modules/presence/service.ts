@@ -24,11 +24,13 @@ export function notifyPresence(userId: string, online: boolean): void {
 
   const name = user.display_name || user.username;
   const friends = friendRepo.listFriends(userId);
+  const incoming = friendRepo.listIncomingFriendships(userId);
 
   for (const friend of friends) {
-    const remark = friendRepo.getRemark(friend.id, userId);
+    const relation = incoming.get(friend.id);
+    const remark = relation?.remark ?? '';
     // 注意方向：查接收方是否勿扰了上线用户
-    const silent = Boolean(friendRepo.isMuted(friend.id, userId));
+    const silent = relation?.muted === true;
     const conversation = chatRepo.findDirectConversation(userId, friend.id);
     notificationService.push({
       userId: friend.id,

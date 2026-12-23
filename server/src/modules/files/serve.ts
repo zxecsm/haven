@@ -1,5 +1,7 @@
 import type { Response } from 'express';
 
+import { sendProblem } from '../../middleware/error.js';
+import { logger } from '../../utils/logger.js';
 import { extensionOf, mimeOf } from './paths.js';
 
 /**
@@ -69,8 +71,36 @@ export function sendFileResponse(
     abs,
     { dotfiles: 'allow', ...(options.acceptRanges ? { acceptRanges: true } : {}) },
     (error) => {
-      if (!error || res.headersSent) return;
-      res.status(404).end();
+      if (!error) return;
+      if (res.headersSent) {
+        logger.error(
+          { err: error, path: abs, requestId: (res.req as { requestId?: string }).requestId },
+          '文件流响应中断',
+        );
+        res.destroy();
+        return;
+      }
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        sendProblem(res, {
+          title: '文件不存在',
+          status: 404,
+          detail: '文件不存在或已被删除',
+          code: 'FILE_NOT_FOUND',
+          requestId: (res.req as { requestId?: string }).requestId,
+        });
+        return;
+      }
+      logger.error(
+        { err: error, path: abs, requestId: (res.req as { requestId?: string }).requestId },
+        '文件发送失败',
+      );
+      sendProblem(res, {
+        title: '文件发送失败',
+        status: 500,
+        code: 'FILE_SEND_FAILED',
+        requestId: (res.req as { requestId?: string }).requestId,
+      });
     },
   );
 }

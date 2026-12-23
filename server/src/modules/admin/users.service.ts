@@ -8,6 +8,7 @@ import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { logger } from '../../utils/logger.js';
 import { USERNAME_PATTERN, USERNAME_RULE } from '../../utils/username.js';
+import { cancelUserTasks } from '../tasks/service.js';
 import { deleteUserAccount } from '../user/delete.js';
 import { isSuperadmin } from '../user/roles.js';
 import { userSessionService } from '../user/sessions.js';
@@ -201,6 +202,7 @@ export const adminUserService = {
     if (status === 'disabled') {
       sessionRepo.deleteByUser(targetId);
       closeAllUserConnections(targetId, 'account disabled');
+      cancelUserTasks(targetId);
     }
     audit(actorId, status === 'disabled' ? 'user.disable' : 'user.enable', [targetId]);
     return row;

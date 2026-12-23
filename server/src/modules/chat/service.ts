@@ -18,6 +18,7 @@ import { onlineUserIds, publishToUser, publishToUsers } from '../../realtime/hub
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid, ulid } from '../../utils/id.js';
+import { logger } from '../../utils/logger.js';
 import { normalizeImageMime } from '../../utils/imageMeta.js';
 import { nowMs } from '../../utils/time.js';
 import { blobPath, libraryService } from '../library/service.js';
@@ -1123,7 +1124,9 @@ export const chatService = {
       });
     }
 
-    void dropUnusedAttachments(attachments);
+    void dropUnusedAttachments(attachments).catch((error) => {
+      logger.warn({ err: error }, '清理聊天附件引用失败');
+    });
 
     return {
       recalled,
@@ -1165,7 +1168,9 @@ export const chatService = {
 
     publishToUser(userId, 'chat', { kind: 'conversation-cleared', conversationId });
     // 如果所有成员都已清空，这些消息不再对任何人可见，顺手回收消息与附件
-    void sweepClearedMessages(conversationId).catch(() => undefined);
+    void sweepClearedMessages(conversationId).catch((error) => {
+      logger.warn({ err: error, conversationId }, '回收已清空聊天消息失败');
+    });
 
     return { cleared: true, clearedAt };
   },
@@ -1204,16 +1209,14 @@ export const chatService = {
 
       const last = list[list.length - 1];
       if (last) {
-        for (const memberId of memberIds) {
-          chatRepo.touchThread({
-            userId: memberId,
-            conversationId: toConversationId,
-            peerId: target.type === 'direct' ? directPeerId(toConversationId, memberId) : null,
-            messageId: last.id,
-            at: last.created_at,
-            unreadDelta: memberId === userId ? 0 : 1,
-          });
-        }
+        chatRepo.touchThreads({
+          conversationId: toConversationId,
+          memberIds,
+          direct: target.type === 'direct',
+          messageId: last.id,
+          at: last.created_at,
+          senderId: userId,
+        });
         chatRepo.updateConversation(toConversationId, { now });
       }
       return list;
@@ -1315,17 +1318,14 @@ export const chatService = {
         now,
       });
       chatRepo.deleteDraft(userId, input.conversationId);
-      for (const memberId of memberIds) {
-        chatRepo.touchThread({
-          userId: memberId,
-          conversationId: input.conversationId,
-          peerId:
-            conversation.type === 'direct' ? directPeerId(input.conversationId, memberId) : null,
-          messageId: inserted.id,
-          at: inserted.created_at,
-          unreadDelta: memberId === userId ? 0 : 1,
-        });
-      }
+      chatRepo.touchThreads({
+        conversationId: input.conversationId,
+        memberIds,
+        direct: conversation.type === 'direct',
+        messageId: inserted.id,
+        at: inserted.created_at,
+        senderId: userId,
+      });
       chatRepo.updateConversation(input.conversationId, { now });
       return inserted;
     });
@@ -1363,16 +1363,14 @@ export const chatService = {
         duration: 0,
         now,
       });
-      for (const memberId of memberIds) {
-        chatRepo.touchThread({
-          userId: memberId,
-          conversationId,
-          peerId: conversation.type === 'direct' ? directPeerId(conversationId, memberId) : null,
-          messageId: inserted.id,
-          at: inserted.created_at,
-          unreadDelta: 0,
-        });
-      }
+      chatRepo.touchThreads({
+        conversationId,
+        memberIds,
+        direct: conversation.type === 'direct',
+        messageId: inserted.id,
+        at: inserted.created_at,
+        senderId: null,
+      });
       chatRepo.updateConversation(conversationId, { now });
       return inserted;
     });
@@ -1631,7 +1629,12 @@ export const chatService = {
           hashes.quickHash,
         )
       : await libraryService.storeTemp(partPath, spec.mime);
-    await libraryService.setRef('chat', chatUploadOwnerId(userId, stored.hash), userId, stored.hash);
+    await libraryService.setRef(
+      'chat',
+      chatUploadOwnerId(userId, stored.hash),
+      userId,
+      stored.hash,
+    );
 
     return {
       key: stored.hash,

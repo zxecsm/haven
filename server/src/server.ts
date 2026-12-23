@@ -11,7 +11,8 @@ import { startMetricsSampler, stopMetricsSampler } from './modules/admin/metrics
 import { startResourceSampler, stopResourceSampler } from './modules/admin/resources.js';
 import { cleanupAllStaleUploads } from './modules/uploads/service.js';
 import { cleanupOrphanRefs } from './modules/library/service.js';
-import type { TaskContext } from './modules/tasks/service.js';
+import { cancelPendingForwards } from './modules/notifications/forward.js';
+import { shutdownTasks, type TaskContext } from './modules/tasks/service.js';
 import { sweepClearedMessages } from './modules/chat/service.js';
 import { initPresenceNotifications } from './modules/presence/service.js';
 import { initReminderScheduler, stopReminderScheduler } from './modules/reminders/scheduler.js';
@@ -23,7 +24,7 @@ import { TOPICS } from './realtime/protocol.js';
 import { attachTerminal, closeTerminal } from './realtime/terminal.js';
 import { registerRestartHandler } from './runtime/restart.js';
 import { buildStartupSummary } from './utils/console.js';
-import { logger } from './utils/logger.js';
+import { flushLogger, logger } from './utils/logger.js';
 import { watchWebBuild } from './web/build.js';
 
 // 让 ps / docker top 显示为 haven，而不是 node
@@ -49,6 +50,11 @@ startMetricsSampler();
 startResourceSampler();
 cleanupLogs();
 
+const cleanupIntervals: NodeJS.Timeout[] = [];
+function registerCleanupInterval(timer: NodeJS.Timeout): void {
+  cleanupIntervals.push(timer);
+}
+
 // 每小时清理一次过期会话，避免 session 表无限增长
 const sessionCleanup = setInterval(
   () => {
@@ -58,6 +64,7 @@ const sessionCleanup = setInterval(
   60 * 60 * 1000,
 );
 sessionCleanup.unref();
+registerCleanupInterval(sessionCleanup);
 
 // 日志每天清理一次，保留 14 天
 const logCleanup = setInterval(
@@ -71,6 +78,7 @@ const logCleanup = setInterval(
   24 * 60 * 60 * 1000,
 );
 logCleanup.unref();
+registerCleanupInterval(logCleanup);
 
 /** 删除上月及更早的已撤销分享，避免 share 表无限增长 */
 function cleanupRevokedShareRows(): void {
@@ -85,6 +93,7 @@ function cleanupRevokedShareRows(): void {
 cleanupRevokedShareRows();
 const shareCleanup = setInterval(cleanupRevokedShareRows, 24 * 60 * 60 * 1000);
 shareCleanup.unref();
+registerCleanupInterval(shareCleanup);
 
 /** 过期未处理的好友申请静默取消，并清理保留期满的历史申请，避免 friend_request 表无限增长 */
 function cleanupStaleFriendRequests(): void {
@@ -101,6 +110,7 @@ function cleanupStaleFriendRequests(): void {
 cleanupStaleFriendRequests();
 const friendRequestCleanup = setInterval(cleanupStaleFriendRequests, 24 * 60 * 60 * 1000);
 friendRequestCleanup.unref();
+registerCleanupInterval(friendRequestCleanup);
 
 /**
  * 定时清理文件库失效引用：只删数据库里的 library_ref 行，不删除任何 blob 文件。
@@ -125,6 +135,7 @@ function cleanupLibraryRefs(): void {
 cleanupLibraryRefs();
 const libraryRefCleanup = setInterval(cleanupLibraryRefs, 60 * 60 * 1000);
 libraryRefCleanup.unref();
+registerCleanupInterval(libraryRefCleanup);
 
 /** 清理所有用户 7 天前未完成上传留下的 .part/.json/.hash */
 async function cleanupUploadTempFiles(): Promise<void> {
@@ -159,6 +170,7 @@ const clearedChatCleanup = setInterval(
   24 * 60 * 60 * 1000,
 );
 clearedChatCleanup.unref();
+registerCleanupInterval(clearedChatCleanup);
 
 void cleanupUploadTempFiles().catch((error) => {
   logger.warn({ err: error }, '清理过期上传分片失败');
@@ -172,6 +184,7 @@ const uploadTempCleanup = setInterval(
   24 * 60 * 60 * 1000,
 );
 uploadTempCleanup.unref();
+registerCleanupInterval(uploadTempCleanup);
 
 function accessList(port: number): string[] {
   const list = [`http://localhost:${port}`, `http://127.0.0.1:${port}`];
@@ -205,11 +218,20 @@ server.on('error', (error) => {
 
 let shuttingDown = false;
 
-async function shutdown(signal: string): Promise<void> {
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+  });
+}
+
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
 
   logger.info({ signal, online: onlineCount() }, '正在关闭服务');
+  for (const timer of cleanupIntervals) clearInterval(timer);
+  cancelPendingForwards();
   stopBuildWatch();
   stopReminderScheduler();
   stopMetricsSampler();
@@ -220,18 +242,33 @@ async function shutdown(signal: string): Promise<void> {
   }, 8000);
   force.unref();
 
+  // 先停止接收新连接，再关闭现有长连接
+  const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeIdleConnections();
+  let failed = false;
   try {
-    await closeRealtime('shutdown');
-    await closeTerminal('shutdown');
+    await Promise.all([closeRealtime('shutdown'), closeTerminal('shutdown')]);
     closeAllSftpSessions();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const tasksStopped = await shutdownTasks(3000);
+    if (!tasksStopped) logger.warn('部分后台任务未能在超时前停止');
+
+    const httpStopped = await Promise.race([
+      serverClosed.then(() => true),
+      delay(2000).then(() => false),
+    ]);
+    if (!httpStopped) {
+      server.closeAllConnections();
+      await Promise.race([serverClosed, delay(500)]);
+    }
     closeDatabase();
   } catch (error) {
+    failed = true;
     logger.error({ err: error }, '关闭过程中出错');
   }
 
   clearTimeout(force);
-  process.exit(0);
+  await flushLogger();
+  process.exit(failed ? 1 : exitCode);
 }
 
 process.on('SIGINT', () => void shutdown('SIGINT'));
@@ -248,5 +285,5 @@ process.on('unhandledRejection', (reason) => {
 
 process.on('uncaughtException', (error) => {
   logger.fatal({ err: error }, '未捕获异常，退出');
-  void shutdown('uncaughtException');
+  void shutdown('uncaughtException', 1);
 });

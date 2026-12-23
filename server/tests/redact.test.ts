@@ -9,6 +9,15 @@ describe('日志脱敏', () => {
       '/api/public/shares/[redacted]?page=1',
     );
     expect(redactUrl('/api/s/receive-token-123')).toBe('/api/s/[redacted]');
+    for (const prefix of [
+      '/api/chat/file/',
+      '/api/chat/thumb/',
+      '/api/chat/avatar/',
+      '/api/bookmarks/icons/',
+      '/api/search/icons/',
+    ]) {
+      expect(redactUrl(`${prefix}${'a'.repeat(64)}`)).toBe(`${prefix}[redacted]`);
+    }
   });
 
   it('查询参数里的敏感字段仍然脱敏', () => {

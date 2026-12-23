@@ -26,7 +26,7 @@ import { fileDraftRepo, fileRevisionRepo } from '../../db/repos/file-extra.repo.
 import { mapLimit } from '../../utils/async.js';
 import { decodeCursor, encodeCursor, toCursorPage } from '../../utils/cursor.js';
 import { AppError } from '../../utils/errors.js';
-import { movePath } from '../../utils/fs.js';
+import { moveFileExclusive, movePath } from '../../utils/fs.js';
 import { ulid } from '../../utils/id.js';
 import {
   collectQuarantineGarbage,
@@ -383,6 +383,7 @@ async function copyPath(
   targetAbs: string,
   context: TaskContext,
   detail: string,
+  exclusive = false,
 ): Promise<void> {
   throwIfAborted(context.signal);
   const info = await lstat(sourceAbs);
@@ -406,6 +407,7 @@ async function copyPath(
         join(targetAbs, dirent.name),
         context,
         `${detail}/${dirent.name}`,
+        exclusive,
       );
     }
     return;
@@ -424,12 +426,15 @@ async function copyPath(
     await pipeline(
       createReadStream(sourceAbs, { highWaterMark: 1024 * 1024 }),
       meter,
-      createWriteStream(targetAbs),
+      createWriteStream(targetAbs, exclusive ? { flags: 'wx' } : undefined),
       { signal: context.signal },
     );
     context.add({ files: 1, detail });
   } catch (error) {
-    await rm(targetAbs, { force: true }).catch(() => undefined);
+    // 独占复制撞上并发目标时不能删除别人的文件
+    if (!(exclusive && (error as NodeJS.ErrnoException).code === 'EEXIST')) {
+      await rm(targetAbs, { force: true }).catch(() => undefined);
+    }
     throw error;
   }
 }
@@ -611,7 +616,7 @@ async function copyBlobIntoPlace(
   userId: string,
   sourceAbs: string,
   targetAbs: string,
-  overwrite: boolean,
+  exclusive: boolean,
 ): Promise<void> {
   const tempDir = appPath('uploads', userId);
   await mkdir(tempDir, { recursive: true });
@@ -619,11 +624,10 @@ async function copyBlobIntoPlace(
 
   try {
     await copyFile(sourceAbs, temp);
-    if (overwrite) await rm(targetAbs, { force: true });
-    await movePath(temp, targetAbs);
-  } catch (error) {
+    if (exclusive) await moveFileExclusive(temp, targetAbs);
+    else await movePath(temp, targetAbs);
+  } finally {
     await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
   }
 }
 
@@ -633,8 +637,21 @@ function runBlobCopy(
   prepared: PreparedCopyTarget,
 ): Promise<FileEntry> {
   return (async () => {
-    if (prepared.overwrite) revokeFileSharesForPaths(userId, [prepared.targetRel]);
-    await copyBlobIntoPlace(userId, sourceAbs, prepared.targetAbs, prepared.overwrite);
+    if (prepared.overwrite) {
+      revokeFileSharesForPaths(userId, [prepared.targetRel]);
+      await withOverwrite(prepared.targetAbs, () =>
+        copyBlobIntoPlace(userId, sourceAbs, prepared.targetAbs, false),
+      );
+    } else {
+      try {
+        await copyBlobIntoPlace(userId, sourceAbs, prepared.targetAbs, true);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw AppError.conflict(`同名文件已存在：${prepared.name}`);
+        }
+        throw error;
+      }
+    }
     bumpFilesRevision(userId);
     const saved = await describeEntry(userId, prepared.targetRel);
     const entry = await toEntry(saved, prepared.name);
@@ -1076,7 +1093,18 @@ export const filesService = {
     const exists = await lstat(target.abs).catch(() => null);
     if (exists) throw AppError.conflict('同名文件已存在');
 
-    await movePath(source.abs, target.abs);
+    if (source.stat?.isFile() && !source.stat.isSymbolicLink()) {
+      try {
+        await moveFileExclusive(source.abs, target.abs);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw AppError.conflict('同名文件已存在');
+        }
+        throw error;
+      }
+    } else {
+      await movePath(source.abs, target.abs);
+    }
     revokeFileSharesForPaths(userId, [source.rel]);
     bumpFilesRevision(userId);
     const renamed = await describeEntry(userId, target.rel);
@@ -1094,45 +1122,63 @@ export const filesService = {
   ): Promise<string[]> {
     const dest = await resolveExistingDir(userId, destRel);
     const moved: string[] = [];
+    const revoked = new Set<string>();
     const ctx = taskContext(context);
 
-    for (const rel of rels) {
-      throwIfAborted(ctx.signal);
-      if (rel === '/') throw AppError.forbidden('不能移动根目录');
-      const source = await describeEntry(userId, rel);
-      const name = baseName(source.rel);
-      if (source.rel === '/.h_config' || source.rel === '/.h_trash') {
-        throw AppError.forbidden('系统保留目录不能移动');
-      }
-      assertCanCreateAt(dest.rel, name);
-
-      // 不能把真实目录移动到自身或后代里（同时校验逻辑路径和真实路径）
-      if (source.stat?.isDirectory() && !source.stat.isSymbolicLink()) {
-        if (
-          dest.rel === source.rel ||
-          dest.rel.startsWith(`${source.rel}/`) ||
-          isWithinRoot(source.real, dest.real)
-        ) {
-          throw AppError.badRequest('不能把目录移动到自身内部');
+    try {
+      for (const rel of rels) {
+        throwIfAborted(ctx.signal);
+        if (rel === '/') throw AppError.forbidden('不能移动根目录');
+        const source = await describeEntry(userId, rel);
+        const name = baseName(source.rel);
+        if (source.rel === '/.h_config' || source.rel === '/.h_trash') {
+          throw AppError.forbidden('系统保留目录不能移动');
         }
+        assertCanCreateAt(dest.rel, name);
+
+        // 不能把真实目录移动到自身或后代里（同时校验逻辑路径和真实路径）
+        if (source.stat?.isDirectory() && !source.stat.isSymbolicLink()) {
+          if (
+            dest.rel === source.rel ||
+            dest.rel.startsWith(`${source.rel}/`) ||
+            isWithinRoot(source.real, dest.real)
+          ) {
+            throw AppError.badRequest('不能把目录移动到自身内部');
+          }
+        }
+
+        const target = await transferTarget(userId, dest, source, name, conflict);
+        if (target.overwrite) revoked.add(target.rel);
+        const runMove = (): Promise<void> =>
+          // 同盘走原子 rename；跨盘自动退化为复制 + 删除，复制过程带进度、可取消
+          movePath(source.abs, target.abs, {
+            copy: (from, to) => copyPath(from, to, ctx, target.name),
+          });
+        if (target.overwrite) {
+          await withOverwrite(target.abs, runMove);
+        } else if (source.stat?.isFile() && !source.stat.isSymbolicLink()) {
+          try {
+            await moveFileExclusive(source.abs, target.abs, (from, to) =>
+              copyPath(from, to, ctx, target.name, true),
+            );
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+              throw AppError.conflict(`目标已存在同名项：${target.name}`);
+            }
+            throw error;
+          }
+        } else {
+          await runMove();
+        }
+        revoked.add(source.rel);
+        moved.push(target.rel);
+        bumpFilesRevision(userId);
+        ctx.add({ items: 1, detail: `已移动 ${target.name}` });
       }
-
-      const target = await transferTarget(userId, dest, source, name, conflict);
-      if (target.overwrite) revokeFileSharesForPaths(userId, [target.rel]);
-      const runMove = (): Promise<void> =>
-        // 同盘走原子 rename；跨盘自动退化为复制 + 删除，复制过程带进度、可取消
-        movePath(source.abs, target.abs, {
-          copy: (from, to) => copyPath(from, to, ctx, target.name),
-        });
-      if (target.overwrite) await withOverwrite(target.abs, runMove);
-      else await runMove();
-      revokeFileSharesForPaths(userId, [source.rel]);
-      moved.push(target.rel);
-      bumpFilesRevision(userId);
-      ctx.add({ items: 1, detail: `已移动 ${target.name}` });
+      return moved;
+    } finally {
+      if (revoked.size > 0) revokeFileSharesForPaths(userId, [...revoked]);
     }
-
-    return moved;
   },
 
   async copy(
@@ -1144,100 +1190,124 @@ export const filesService = {
   ): Promise<string[]> {
     const dest = await resolveExistingDir(userId, destRel);
     const copied: string[] = [];
+    const revoked = new Set<string>();
     const ctx = taskContext(context);
 
-    for (const rel of rels) {
-      throwIfAborted(ctx.signal);
-      if (rel === '/') throw AppError.forbidden('不能复制根目录');
-      const source = await describeEntry(userId, rel);
-      const name = baseName(source.rel);
-      if (source.rel === '/.h_config' || source.rel === '/.h_trash') {
-        throw AppError.forbidden('系统保留目录不能复制');
-      }
-      assertCanCreateAt(dest.rel, name);
-
-      if (source.stat?.isDirectory() && !source.stat.isSymbolicLink()) {
-        if (
-          dest.rel === source.rel ||
-          dest.rel.startsWith(`${source.rel}/`) ||
-          isWithinRoot(source.real, dest.real)
-        ) {
-          throw AppError.badRequest('不能把目录复制到自身内部');
+    try {
+      for (const rel of rels) {
+        throwIfAborted(ctx.signal);
+        if (rel === '/') throw AppError.forbidden('不能复制根目录');
+        const source = await describeEntry(userId, rel);
+        const name = baseName(source.rel);
+        if (source.rel === '/.h_config' || source.rel === '/.h_trash') {
+          throw AppError.forbidden('系统保留目录不能复制');
         }
-      }
+        assertCanCreateAt(dest.rel, name);
 
-      const target = await transferTarget(userId, dest, source, name, conflict);
-      if (target.overwrite) revokeFileSharesForPaths(userId, [target.rel]);
-      ctx.set({ detail: `正在复制 ${target.name}` });
-      const runCopy = (): Promise<void> =>
-        // 用逻辑路径复制：软链接在 copyPath 里按链接本身重建
-        copyPath(source.abs, target.abs, ctx, target.name);
-
-      if (target.overwrite) {
-        await withOverwrite(target.abs, runCopy);
-      } else {
-        try {
-          await runCopy();
-        } catch (error) {
-          await rm(target.abs, { recursive: true, force: true }).catch(() => undefined);
-          throw error;
+        if (source.stat?.isDirectory() && !source.stat.isSymbolicLink()) {
+          if (
+            dest.rel === source.rel ||
+            dest.rel.startsWith(`${source.rel}/`) ||
+            isWithinRoot(source.real, dest.real)
+          ) {
+            throw AppError.badRequest('不能把目录复制到自身内部');
+          }
         }
+
+        const target = await transferTarget(userId, dest, source, name, conflict);
+        if (target.overwrite) revoked.add(target.rel);
+        ctx.set({ detail: `正在复制 ${target.name}` });
+        const runCopy = (): Promise<void> =>
+          // 用逻辑路径复制：软链接在 copyPath 里按链接本身重建
+          copyPath(source.abs, target.abs, ctx, target.name);
+
+        if (target.overwrite) {
+          await withOverwrite(target.abs, runCopy);
+        } else if (source.stat?.isFile() && !source.stat.isSymbolicLink()) {
+          try {
+            await copyPath(source.abs, target.abs, ctx, target.name, true);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+              throw AppError.conflict(`目标已存在同名项：${target.name}`);
+            }
+            throw error;
+          }
+        } else {
+          try {
+            await runCopy();
+          } catch (error) {
+            await rm(target.abs, { recursive: true, force: true }).catch(() => undefined);
+            throw error;
+          }
+        }
+        copied.push(target.rel);
+        bumpFilesRevision(userId);
+        ctx.add({ items: 1 });
       }
-      copied.push(target.rel);
-      bumpFilesRevision(userId);
-      ctx.add({ items: 1 });
+      return copied;
+    } finally {
+      if (revoked.size > 0) revokeFileSharesForPaths(userId, [...revoked]);
     }
-
-    return copied;
   },
 
   async trash(userId: string, rels: string[], context?: TaskContext): Promise<string[]> {
     const root = await ensureTrashRoot(userId);
     const ids: string[] = [];
+    const revoked = new Set<string>();
     const ctx = taskContext(context);
     ctx.set({ itemsTotal: rels.length, detail: '正在移入回收站' });
 
-    for (const rel of rels) {
-      throwIfAborted(ctx.signal);
-      if (rel === '/') throw AppError.forbidden('不能删除根目录');
-      const source = await describeEntry(userId, rel);
-      if (source.rel === '/.h_config' || source.rel === '/.h_trash') {
-        throw AppError.forbidden('系统保留目录不能删除');
+    try {
+      for (const rel of rels) {
+        throwIfAborted(ctx.signal);
+        if (rel === '/') throw AppError.forbidden('不能删除根目录');
+        const source = await describeEntry(userId, rel);
+        if (source.rel === '/.h_config' || source.rel === '/.h_trash') {
+          throw AppError.forbidden('系统保留目录不能删除');
+        }
+        const name = baseName(source.rel);
+        const id = ulid();
+
+        // 软链接按普通文件处理：只记录/移动链接本身
+        const linkInfo = source.stat;
+        const isRealDir = linkInfo?.isDirectory() && !linkInfo.isSymbolicLink();
+        const kind: FileKind = isRealDir ? 'dir' : 'file';
+        const size = kind === 'file' ? Number(linkInfo?.size ?? 0) : 0;
+        const trashPath = await uniqueTrashName(root, name);
+
+        // 先落一条可恢复的回收站记录，再移动文件；中途崩溃时最多留下一条指向缺失文件的记录，
+        // 恢复逻辑会识别并清理它，而不是出现"文件不见了但回收站没有记录"
+        trashRepo.insert({
+          id,
+          userId,
+          originalPath: source.rel,
+          trashPath,
+          name,
+          kind,
+          size,
+          deletedAt: Date.now(),
+        });
+        try {
+          // 直接放在用户根目录的 .h_trash 下，不再套一层 id 目录
+          await movePath(source.abs, join(root, trashPath));
+        } catch (error) {
+          trashRepo.deleteById(userId, id);
+          throw error;
+        }
+        revoked.add(source.rel);
+        ids.push(id);
+        bumpFilesRevision(userId);
+        ctx.add({
+          items: 1,
+          files: kind === 'file' ? 1 : 0,
+          bytes: size,
+          detail: `移入回收站 ${name}`,
+        });
       }
-      const name = baseName(source.rel);
-      const id = ulid();
-
-      // 软链接按普通文件处理：只记录/移动链接本身
-      const linkInfo = source.stat;
-      const isRealDir = linkInfo?.isDirectory() && !linkInfo.isSymbolicLink();
-      const kind: FileKind = isRealDir ? 'dir' : 'file';
-      const size = kind === 'file' ? Number(linkInfo?.size ?? 0) : 0;
-      const trashPath = await uniqueTrashName(root, name);
-
-      // 直接放在用户根目录的 .h_trash 下，不再套一层 id 目录
-      await movePath(source.abs, join(root, trashPath));
-      revokeFileSharesForPaths(userId, [source.rel]);
-      trashRepo.insert({
-        id,
-        userId,
-        originalPath: source.rel,
-        trashPath,
-        name,
-        kind,
-        size,
-        deletedAt: Date.now(),
-      });
-      ids.push(id);
-      bumpFilesRevision(userId);
-      ctx.add({
-        items: 1,
-        files: kind === 'file' ? 1 : 0,
-        bytes: size,
-        detail: `移入回收站 ${name}`,
-      });
+      return ids;
+    } finally {
+      if (revoked.size > 0) revokeFileSharesForPaths(userId, [...revoked]);
     }
-
-    return ids;
   },
 
   /** 直接从磁盘删除（不进回收站） */
@@ -1384,8 +1454,20 @@ export const filesService = {
 
     if (overwrite) revokeFileSharesForPaths(userId, [target.rel]);
     const runMove = (): Promise<void> => movePath(sourceAbs, target.abs);
-    if (overwrite) await withOverwrite(target.abs, runMove);
-    else await runMove();
+    if (overwrite) {
+      await withOverwrite(target.abs, runMove);
+    } else if (source.isFile() && !source.isSymbolicLink()) {
+      try {
+        await moveFileExclusive(sourceAbs, target.abs);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw AppError.conflict('原位置已有同名文件');
+        }
+        throw error;
+      }
+    } else {
+      await runMove();
+    }
     trashRepo.deleteById(userId, id);
     bumpFilesRevision(userId);
     return target.rel;
@@ -1718,6 +1800,7 @@ export const filesService = {
     let targetRel = joinRel(dest.rel, name);
     let target = await resolveNewTarget(userId, targetRel);
     const exists = await lstat(target.abs).catch(() => null);
+    let overwrite = false;
 
     if (exists) {
       if (conflict === 'error') {
@@ -1737,14 +1820,30 @@ export const filesService = {
       } else {
         if (exists.isDirectory()) throw AppError.conflict('同名文件夹已存在，无法覆盖');
         revokeFileSharesForPaths(userId, [targetRel]);
-        await rm(target.abs, { force: true });
+        overwrite = true;
       }
     }
 
-    await movePath(tempAbs, target.abs, {
-      // 跨设备时复制过程带进度、可取消
-      copy: (from, to) => copyPath(from, to, ctx, name),
-    });
+    const moveIntoPlace = (): Promise<void> =>
+      movePath(tempAbs, target.abs, {
+        // 跨设备时复制过程带进度、可取消
+        copy: (from, to) => copyPath(from, to, ctx, name),
+      });
+    if (overwrite) {
+      await withOverwrite(target.abs, moveIntoPlace);
+    } else {
+      try {
+        // 不存在目标时也必须独占落位，避免并发上传/重命名互相覆盖
+        await moveFileExclusive(tempAbs, target.abs, (from, to) =>
+          copyPath(from, to, ctx, name, true),
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw AppError.conflict(`同名文件已存在：${name}`);
+        }
+        throw error;
+      }
+    }
     bumpFilesRevision(userId);
 
     const saved = await describeEntry(userId, targetRel);

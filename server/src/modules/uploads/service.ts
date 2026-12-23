@@ -11,6 +11,7 @@ import { getConfig } from '../../config/index.js';
 import { appPath } from '../../config/paths.js';
 import { AppError } from '../../utils/errors.js';
 import { movePath, sameDevice } from '../../utils/fs.js';
+import { logger } from '../../utils/logger.js';
 import { isUlid, ulid } from '../../utils/id.js';
 import { nowMs } from '../../utils/time.js';
 import {
@@ -29,7 +30,7 @@ import {
   resolveNewTarget,
 } from '../files/paths.js';
 import { quickHashFile } from '../library/hash.js';
-import type { TaskContext } from '../tasks/service.js';
+import { getTask, startTask, type TaskContext } from '../tasks/service.js';
 
 const MB = 1024 * 1024;
 
@@ -200,6 +201,14 @@ export function clearUploadHashCache(): void {
   hashSessions.clear();
 }
 
+/** 账号删除时释放该用户所有未完成上传的内存 hasher */
+export function clearUserUploadHashCache(userId: string): void {
+  const prefix = `${userId}:`;
+  for (const key of hashSessions.keys()) {
+    if (key.startsWith(prefix)) hashSessions.delete(key);
+  }
+}
+
 /** 同名文件按 (2)、(3)… 生成新名字 */
 async function uniqueNameIn(dirAbs: string, name: string): Promise<string> {
   let index = 1;
@@ -258,6 +267,78 @@ async function withLock<T>(key: string, task: () => Promise<T>): Promise<T> {
   }
 }
 
+async function completeLocked(userId: string, id: string, context?: TaskContext): Promise<unknown> {
+  // 之前已经建好消息（比如响应丢了重试）：直接回放，保证幂等
+  const replay = chatService.replayUpload(userId, id);
+  if (replay) return replay;
+
+  const meta = await readMeta(userId, id);
+  const part = partPath(userId, id);
+  const size = await sizeOf(part);
+
+  if (size !== meta.size) throw new UploadOffsetError(size);
+
+  let result: unknown;
+  if (meta.purpose === 'file') {
+    context?.set({ detail: `正在落盘 ${meta.name}` });
+    result = await filesService.finishUpload(
+      userId,
+      meta.path ?? '/',
+      meta.name,
+      part,
+      meta.conflict ?? 'rename',
+      context,
+    );
+    context?.set({ filesDone: 1, filesTotal: 1, detail: '落盘完成' });
+  } else if (meta.purpose === 'music-video') {
+    if (!meta.trackId) throw AppError.badRequest('上传会话缺少歌曲 ID');
+    result = await musicService.attachVideo(
+      userId,
+      meta.trackId,
+      part,
+      meta.name,
+      meta.mime,
+      meta.size,
+    );
+  } else {
+    const hashSession = await ensureHashSession(userId, id, part);
+    const fullHash = hashSession.hasher.digest('hex');
+    hashSessions.delete(`${userId}:${id}`);
+
+    const quickHash = await quickHashFile(part);
+    const attachment = await chatService.saveUploadedFile(
+      userId,
+      part,
+      {
+        kind: meta.kind ?? 'file',
+        mime: meta.mime,
+        name: meta.name,
+      },
+      { fullHash, quickHash },
+    );
+
+    if (meta.conversationId) {
+      const message = chatService.send(userId, {
+        id,
+        conversationId: meta.conversationId,
+        type: meta.kind ?? 'file',
+        key: attachment.key,
+        name: attachment.name,
+        duration: meta.duration ?? 0,
+        replyToId: meta.replyToId,
+      });
+      result = { ...attachment, message };
+    } else {
+      result = attachment;
+    }
+  }
+
+  await rm(metaPath(userId, id), { force: true }).catch(() => undefined);
+  await rm(hashStatePath(userId, id), { force: true }).catch(() => undefined);
+  hashSessions.delete(`${userId}:${id}`);
+  return result;
+}
+
 /** 清理当前用户 7 天前的未完成会话（尽力而为，不影响主流程） */
 async function cleanupStale(userId: string): Promise<number> {
   const dir = userDir(userId);
@@ -278,9 +359,25 @@ async function cleanupStale(userId: string): Promise<number> {
     const info = await lstat(file).catch(() => null);
     if (!info || now - Number(info.mtimeMs) < STALE_MS) continue;
     await rm(file, { force: true }).catch(() => undefined);
+    const id = entry.slice(0, entry.lastIndexOf('.'));
+    if (isUlid(id)) hashSessions.delete(`${userId}:${id}`);
     removed += 1;
   }
   return removed;
+}
+
+const staleCleanups = new Map<string, Promise<number>>();
+
+/** 同一用户的过期分片清理只跑一份，避免多标签页并发 init 反复扫描目录 */
+function scheduleStaleCleanup(userId: string): void {
+  if (staleCleanups.has(userId)) return;
+  const run = cleanupStale(userId)
+    .catch((error) => {
+      logger.warn({ err: error, userId }, '清理过期上传分片失败');
+      return 0;
+    })
+    .finally(() => staleCleanups.delete(userId));
+  staleCleanups.set(userId, run);
 }
 
 /** 全局清理所有用户残留的分片；启动时和定时任务调用，不依赖用户下次登录 */
@@ -290,7 +387,11 @@ export async function cleanupAllStaleUploads(): Promise<number> {
   let removed = 0;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    removed += await cleanupStale(entry.name).catch(() => 0);
+    try {
+      removed += await cleanupStale(entry.name);
+    } catch (error) {
+      logger.warn({ err: error, userId: entry.name }, '清理过期上传分片失败');
+    }
   }
   return removed;
 }
@@ -375,7 +476,7 @@ export const uploadService = {
       mime = spec.mime;
     }
 
-    void cleanupStale(userId).catch(() => undefined);
+    scheduleStaleCleanup(userId);
 
     const id = ulid();
     const chunkSize = chooseChunkSize(input.size);
@@ -444,10 +545,16 @@ export const uploadService = {
       const part = partPath(userId, id);
       const current = await sizeOf(part);
 
-      if (offset !== current) throw new UploadOffsetError(current);
+      if (offset !== current) {
+        request.resume();
+        throw new UploadOffsetError(current);
+      }
 
       const remaining = meta.size - current;
-      if (remaining < 0) throw new UploadOffsetError(current);
+      if (remaining < 0) {
+        request.resume();
+        throw new UploadOffsetError(current);
+      }
       if (remaining === 0) {
         request.resume();
         return { offset: current };
@@ -455,9 +562,11 @@ export const uploadService = {
 
       const declared = Number(request.headers['content-length'] ?? Number.NaN);
       if (Number.isFinite(declared) && declared > remaining) {
+        request.resume();
         throw AppError.badRequest('本次分片超过文件剩余大小');
       }
       if (Number.isFinite(declared) && declared > MAX_CHUNK_SIZE) {
+        request.resume();
         throw AppError.badRequest('分片不能超过 50MB');
       }
 
@@ -500,106 +609,44 @@ export const uploadService = {
 
   /** 完成上传：文件落到用户目录；聊天附件按采样哈希去重落到 chat/files */
   async complete(userId: string, id: string, context?: TaskContext) {
-    return withLock(`${userId}:${id}`, async () => {
-      // 之前已经建好消息（比如响应丢了重试）：直接回放，保证幂等
-      const replay = chatService.replayUpload(userId, id);
-      if (replay) return replay;
-
-      const meta = await readMeta(userId, id);
-      const part = partPath(userId, id);
-      const size = await sizeOf(part);
-
-      if (size !== meta.size) throw new UploadOffsetError(size);
-
-      let result: unknown;
-      if (meta.purpose === 'file') {
-        context?.set({ detail: `正在落盘 ${meta.name}` });
-        result = await filesService.finishUpload(
-          userId,
-          meta.path ?? '/',
-          meta.name,
-          part,
-          meta.conflict ?? 'rename',
-          context,
-        );
-        context?.set({ filesDone: 1, filesTotal: 1, detail: '落盘完成' });
-      } else if (meta.purpose === 'music-video') {
-        if (!meta.trackId) throw AppError.badRequest('上传会话缺少歌曲 ID');
-        result = await musicService.attachVideo(
-          userId,
-          meta.trackId,
-          part,
-          meta.name,
-          meta.mime,
-          meta.size,
-        );
-      } else {
-        const hashSession = await ensureHashSession(userId, id, part);
-        const fullHash = hashSession.hasher.digest('hex');
-        hashSessions.delete(`${userId}:${id}`);
-
-        const quickHash = await quickHashFile(part);
-        const attachment = await chatService.saveUploadedFile(
-          userId,
-          part,
-          {
-            kind: meta.kind ?? 'file',
-            mime: meta.mime,
-            name: meta.name,
-          },
-          { fullHash, quickHash },
-        );
-
-        if (meta.conversationId) {
-          const message = chatService.send(userId, {
-            id,
-            conversationId: meta.conversationId,
-            type: meta.kind ?? 'file',
-            key: attachment.key,
-            name: attachment.name,
-            duration: meta.duration ?? 0,
-            replyToId: meta.replyToId,
-          });
-          result = { ...attachment, message };
-        } else {
-          result = attachment;
-        }
-      }
-
-      await rm(metaPath(userId, id), { force: true }).catch(() => undefined);
-      await rm(hashStatePath(userId, id), { force: true }).catch(() => undefined);
-      hashSessions.delete(`${userId}:${id}`);
-      return result;
-    });
+    return withLock(`${userId}:${id}`, () => completeLocked(userId, id, context));
   },
 
   /**
-   * 判断落盘是否需要走后台任务。
-   *
-   * 只有 purpose=file 且「临时分片」与「目标目录」跨文件系统时才需要：
-   * rename 会退化为大文件复制，放在请求里会长时间阻塞甚至超时。
-   * 同设备时返回 async=false，前端仍拿到同步结果，零额外延迟。
+   * 判定并执行完成请求。判定、创建后台任务和写回 taskId 在同一上传锁内完成，
+   * 并发 complete 只会生成一个落盘任务。
    */
-  async planComplete(
+  async completeRequest(
     userId: string,
     id: string,
-  ): Promise<{ async: boolean; name: string; taskId?: string }> {
-    const meta = await readMeta(userId, id).catch(() => null);
-    // 会话可能已完成（例如聊天附件重试）：放行给 complete，由它回放消息或抛 404
-    if (!meta) return { async: false, name: '' };
-    if (meta.purpose !== 'file') return { async: false, name: meta.name };
+  ): Promise<
+    { kind: 'result'; result: unknown } | { kind: 'task'; task: ReturnType<typeof startTask> }
+  > {
+    return withLock(`${userId}:${id}`, async () => {
+      const meta = await readMeta(userId, id).catch(() => null);
+      if (!meta || meta.purpose !== 'file') {
+        return { kind: 'result', result: await completeLocked(userId, id) };
+      }
 
-    const dest = await resolveExistingDir(userId, meta.path ?? '/');
-    const cross = !(await sameDevice(partPath(userId, id), dest.abs));
-    return { async: cross, name: meta.name, ...(meta.taskId ? { taskId: meta.taskId } : {}) };
-  },
+      const dest = await resolveExistingDir(userId, meta.path ?? '/');
+      const cross = !(await sameDevice(partPath(userId, id), dest.abs));
+      if (!cross) return { kind: 'result', result: await completeLocked(userId, id) };
 
-  /** 记录跨设备落盘任务 id，客户端重试 complete 时复用同一个任务，保证幂等 */
-  async bindCompleteTask(userId: string, id: string, taskId: string): Promise<void> {
-    const meta = await readMeta(userId, id).catch(() => null);
-    if (!meta) return;
-    meta.taskId = taskId;
-    await writeFile(metaPath(userId, id), JSON.stringify(meta), 'utf8');
+      const existing = meta.taskId ? getTask(userId, meta.taskId) : null;
+      if (existing && (existing.status === 'queued' || existing.status === 'running')) {
+        return { kind: 'task', task: existing };
+      }
+
+      const task = startTask(
+        userId,
+        { app: 'files', type: 'upload-complete', title: `上传落盘：${meta.name}` },
+        (context) => uploadService.complete(userId, id, context),
+      );
+      // 任务 runner 会等待当前锁释放后才执行，确保这里写回的 taskId 不会与 complete 删 meta 竞争
+      meta.taskId = task.id;
+      await writeFile(metaPath(userId, id), JSON.stringify(meta), 'utf8');
+      return { kind: 'task', task };
+    });
   },
 
   async abort(userId: string, id: string): Promise<void> {

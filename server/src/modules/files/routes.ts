@@ -2,9 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import { requireAuth } from '../../middleware/auth.js';
+import { sendProblem } from '../../middleware/error.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
+import { logger } from '../../utils/logger.js';
+import { redactUrl } from '../../utils/redact.js';
 import { isSuperadmin } from '../user/roles.js';
 import { startTask } from '../tasks/service.js';
 import { baseName } from './paths.js';
@@ -580,9 +583,32 @@ fileRoutes.get('/download', async (req, res) => {
   const { abs, name } = await resolveDownload(req.user!.id, path);
 
   res.download(abs, name, { dotfiles: 'allow' }, (error) => {
-    if (error && !res.headersSent) {
-      res.status(500).json({ title: '下载失败', status: 500, code: 'DOWNLOAD_FAILED' });
+    if (!error) return;
+    if (res.headersSent) {
+      logger.error({ err: error, path: abs, requestId: req.requestId }, '下载响应中断');
+      res.destroy();
+      return;
     }
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      sendProblem(res, {
+        title: '文件不存在',
+        status: 404,
+        detail: '文件不存在或已被删除',
+        code: 'FILE_NOT_FOUND',
+        instance: redactUrl(req.originalUrl),
+        requestId: req.requestId,
+      });
+      return;
+    }
+    logger.error({ err: error, path: abs, requestId: req.requestId }, '下载失败');
+    sendProblem(res, {
+      title: '下载失败',
+      status: 500,
+      code: 'DOWNLOAD_FAILED',
+      instance: redactUrl(req.originalUrl),
+      requestId: req.requestId,
+    });
   });
 });
 

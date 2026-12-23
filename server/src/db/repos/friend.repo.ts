@@ -78,9 +78,7 @@ export const friendRepo = {
       );
     }
     return rows.sort(
-      (a, b) =>
-        b.created_at - a.created_at ||
-        (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+      (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
     );
   },
 
@@ -145,6 +143,26 @@ export const friendRepo = {
       `DELETE FROM friend_request
        WHERE status <> 'pending' AND updated_at <= ?`,
     ).run(cutoff).changes;
+  },
+
+  /** 一次取回某用户的全部好友关系，供群成员/在线状态等列表避免逐人查询 */
+  listFriendships(userId: string): Map<string, { remark: string; muted: boolean }> {
+    const rows = stmt<[string], { friend_id: string; remark: string; muted: number }>(
+      'SELECT friend_id, remark, muted FROM friendship WHERE user_id = ?',
+    ).all(userId);
+    return new Map(
+      rows.map((row) => [row.friend_id, { remark: row.remark, muted: row.muted === 1 }]),
+    );
+  },
+
+  /** 以目标用户为好友的一侧关系：接收方设置的备注和勿扰标记 */
+  listIncomingFriendships(targetId: string): Map<string, { remark: string; muted: boolean }> {
+    const rows = stmt<[string], { user_id: string; remark: string; muted: number }>(
+      'SELECT user_id, remark, muted FROM friendship WHERE friend_id = ?',
+    ).all(targetId);
+    return new Map(
+      rows.map((row) => [row.user_id, { remark: row.remark, muted: row.muted === 1 }]),
+    );
   },
 
   isFriend(userId: string, peerId: string): boolean {

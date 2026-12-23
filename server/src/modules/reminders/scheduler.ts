@@ -22,38 +22,45 @@ function dueBody(row: { note: string }): string {
  * - notificationService.push 会同步走现有 WebSocket 和外部转发。
  */
 export function processDueReminders(now = nowMs()): number {
-  const rows = reminderRepo.listDue(now, BATCH_SIZE);
+  // 先把长时间停机积压的旧提醒一次性标记掉，不占用正常批次
+  reminderRepo.markStaleNotified(now - STALE_MS, now);
+
   let sent = 0;
+  for (let batch = 0; batch < 20; batch += 1) {
+    const rows = reminderRepo.listDue(now, BATCH_SIZE);
+    if (rows.length === 0) break;
 
-  for (const row of rows) {
-    if (!reminderRepo.claimNotification(row.id, now)) continue;
+    for (const row of rows) {
+      if (!reminderRepo.claimNotification(row.id, now)) continue;
 
-    const target = row.due_at ?? row.remind_at ?? now;
-    // 长时间停机后不补发太旧的提醒，避免一开机刷一屏
-    if (now - target > STALE_MS) continue;
+      const target = row.due_at ?? row.remind_at ?? now;
+      if (now - target > STALE_MS) continue;
 
-    try {
-      notificationService.push({
-        userId: row.user_id,
-        kind: 'reminder',
-        title: row.title,
-        body: dueBody(row),
-        app: 'reminders',
-        payload: {
-          reminderId: row.id,
-          dueAt: row.due_at,
-          remindAt: row.remind_at,
-        },
-        refType: 'reminder',
-        refId: row.id,
-        dedupeKey: `reminder:${row.id}:${row.due_at ?? row.remind_at ?? 0}`,
-      });
-      sent += 1;
-    } catch (error) {
-      // 推送失败时释放抢占，下一轮调度还能重试
-      reminderRepo.releaseNotification(row.id, now);
-      logger.error({ err: error, reminderId: row.id }, '待办通知发送失败');
+      try {
+        notificationService.push({
+          userId: row.user_id,
+          kind: 'reminder',
+          title: row.title,
+          body: dueBody(row),
+          app: 'reminders',
+          payload: {
+            reminderId: row.id,
+            dueAt: row.due_at,
+            remindAt: row.remind_at,
+          },
+          refType: 'reminder',
+          refId: row.id,
+          dedupeKey: `reminder:${row.id}:${row.due_at ?? row.remind_at ?? 0}`,
+        });
+        sent += 1;
+      } catch (error) {
+        // 推送失败时释放抢占，下一轮调度还能重试
+        reminderRepo.releaseNotification(row.id, now);
+        logger.error({ err: error, reminderId: row.id }, '待办通知发送失败');
+      }
     }
+
+    if (rows.length < BATCH_SIZE) break;
   }
 
   return sent;

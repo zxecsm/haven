@@ -17,9 +17,13 @@ let errorTotal = 0;
 export const requestMetrics: RequestHandler = (_req, res, next) => {
   const start = process.hrtime.bigint();
   inFlight += 1;
+  let done = false;
 
-  res.on('finish', () => {
+  const complete = (finished: boolean) => {
+    if (done) return;
+    done = true;
     inFlight = Math.max(0, inFlight - 1);
+    if (!finished) return;
     const duration = Number(process.hrtime.bigint() - start) / 1_000_000;
     total += 1;
     if (res.statusCode >= 500) {
@@ -31,7 +35,10 @@ export const requestMetrics: RequestHandler = (_req, res, next) => {
 
     durations.push(duration);
     if (durations.length > MAX_DURATIONS) durations.shift();
-  });
+  };
+
+  res.once('finish', () => complete(true));
+  res.once('close', () => complete(res.writableFinished));
 
   next();
 };

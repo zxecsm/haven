@@ -10,6 +10,7 @@ import { requireAdmin, requireAuth, requireSuperadmin } from '../../middleware/a
 import { AppError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { requestRestart, restartAvailable } from '../../runtime/restart.js';
+import type { PublicUser } from '../user/types.js';
 import { isSuperadmin } from '../user/roles.js';
 import { adminConfigService } from './config.service.js';
 import { adminLogRoutes } from './logs.routes.js';
@@ -131,24 +132,34 @@ const ConfigPatchSchema = z
   })
   .refine((value) => Object.keys(value).length > 0, '至少提供一个配置项');
 
-adminRoutes.get('/overview', async (_req, res) => {
-  res.json(await overview());
+function configForUser(
+  user: PublicUser | undefined,
+  config: ReturnType<typeof adminConfigService.get>,
+): ReturnType<typeof adminConfigService.get> {
+  if (isSuperadmin(user)) return config;
+  config.customHead = '';
+  config.customBody = '';
+  config.files = { allowConfigDir: false };
+  config.publicApi = {
+    ...config.publicApi,
+    enabled: false,
+    tokenPrefix: '',
+    hasToken: false,
+  };
+  return config;
+}
+
+adminRoutes.get('/overview', async (req, res) => {
+  const result = await overview();
+  if (!isSuperadmin(req.user)) {
+    result.server.dataDir = '';
+    if (result.disk) result.disk.path = '';
+  }
+  res.json(result);
 });
 
 adminRoutes.get('/config', (req, res) => {
-  const config = adminConfigService.get();
-  if (!isSuperadmin(req.user)) {
-    config.customHead = '';
-    config.customBody = '';
-    config.files = { allowConfigDir: false };
-    config.publicApi = {
-      ...config.publicApi,
-      enabled: false,
-      tokenPrefix: '',
-      hasToken: false,
-    };
-  }
-  res.json(config);
+  res.json(configForUser(req.user, adminConfigService.get()));
 });
 
 adminRoutes.put('/config', (req, res) => {
@@ -168,12 +179,11 @@ adminRoutes.put('/config', (req, res) => {
       throw AppError.forbidden('只有超级管理员可以修改日志、配额、限流、安全和上传配置');
     }
   }
-  res.json(
-    adminConfigService.update(
-      req.user!.id,
-      input as unknown as Parameters<typeof adminConfigService.update>[1],
-    ),
+  const updated = adminConfigService.update(
+    req.user!.id,
+    input as unknown as Parameters<typeof adminConfigService.update>[1],
   );
+  res.json(configForUser(req.user, updated));
 });
 
 adminRoutes.get('/runtime', (req, res) => {

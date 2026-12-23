@@ -1,6 +1,7 @@
 import { readdir, readFile, rm } from 'node:fs/promises';
 
 import { getConfig } from '../../config/index.js';
+import { env } from '../../config/env.js';
 import { fileDraftRepo, fileRevisionRepo } from '../../db/repos/file-extra.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { AppError } from '../../utils/errors.js';
@@ -13,6 +14,11 @@ import { throwIfAborted } from '../tasks/service.js';
 import { bumpFilesRevision } from './revision.js';
 
 export type MediaKind = 'music' | 'wallpaper';
+
+function safeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.split(env.dataDir).join('[data]').slice(0, 500);
+}
 
 export interface MediaImportInput {
   path: string;
@@ -154,7 +160,7 @@ export const mediaImportService = {
       } catch (error) {
         failed += 1;
         if (errors.length < scanErrorLimit()) {
-          errors.push(`${candidate.rel}：${(error as Error).message}`);
+          errors.push(`${candidate.rel}：${safeErrorMessage(error)}`);
         }
       }
 
@@ -164,7 +170,7 @@ export const mediaImportService = {
           moved += 1;
         } catch (error) {
           if (errors.length < scanErrorLimit()) {
-            errors.push(`移除原文件失败 ${candidate.rel}：${(error as Error).message}`);
+            errors.push(`移除原文件失败 ${candidate.rel}：${safeErrorMessage(error)}`);
           }
         }
       }

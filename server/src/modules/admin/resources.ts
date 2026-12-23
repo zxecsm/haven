@@ -17,6 +17,7 @@ export interface ResourceSnapshot {
 let snapshot: ResourceSnapshot | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let running = false;
+let stopped = false;
 
 async function sample(): Promise<void> {
   if (running) return;
@@ -53,17 +54,21 @@ async function sample(): Promise<void> {
     // 采集失败时继续使用上一次数据
   } finally {
     running = false;
-    timer = setTimeout(() => void sample(), 10_000);
-    timer.unref();
+    if (!stopped) {
+      timer = setTimeout(() => void sample(), 10_000);
+      timer.unref();
+    }
   }
 }
 
 export function startResourceSampler(): void {
+  stopped = false;
   if (timer || running) return;
   void sample();
 }
 
 export function stopResourceSampler(): void {
+  stopped = true;
   if (!timer) return;
   clearTimeout(timer);
   timer = null;

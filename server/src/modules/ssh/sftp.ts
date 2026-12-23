@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 
 import type { Client, FileEntryWithStats, SFTPWrapper, Stats } from 'ssh2';
 
+import { sessionDeadline } from '../../auth/session.js';
 import { AppError } from '../../utils/errors.js';
 import { ulid } from '../../utils/id.js';
 import { logger } from '../../utils/logger.js';
@@ -21,8 +22,11 @@ interface SftpSession {
   client: Client;
   sftp: SFTPWrapper;
   timer: NodeJS.Timeout;
+  expiryTimer: NodeJS.Timeout | null;
   closed: boolean;
 }
+
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 const sessions = new Map<string, SftpSession>();
 const userCount = new Map<string, number>();
@@ -34,16 +38,47 @@ function touch(session: SftpSession): void {
   session.timer.unref();
 }
 
+function scheduleExpiry(session: SftpSession): void {
+  if (session.expiryTimer) {
+    clearTimeout(session.expiryTimer);
+    session.expiryTimer = null;
+  }
+  if (session.closed) return;
+  const deadline = sessionDeadline(session.sessionId);
+  if (deadline === null) {
+    cleanup(session);
+    return;
+  }
+  const delay = Math.max(0, Math.min(deadline - Date.now(), MAX_TIMER_DELAY_MS));
+  session.expiryTimer = setTimeout(() => {
+    session.expiryTimer = null;
+    scheduleExpiry(session);
+  }, delay);
+  session.expiryTimer.unref();
+}
+
 function cleanup(session: SftpSession): void {
   if (session.closed) return;
   session.closed = true;
   clearTimeout(session.timer);
+  if (session.expiryTimer) {
+    clearTimeout(session.expiryTimer);
+    session.expiryTimer = null;
+  }
   sessions.delete(session.id);
   const count = (userCount.get(session.userId) ?? 1) - 1;
   if (count <= 0) userCount.delete(session.userId);
   else userCount.set(session.userId, count);
   try {
     session.client.end();
+    const timer = setTimeout(() => {
+      try {
+        session.client.destroy();
+      } catch {
+        // 连接已关闭
+      }
+    }, 500);
+    timer.unref();
   } catch {
     // 忽略关闭异常
   }
@@ -75,6 +110,10 @@ export async function createSftpSession(
 
   try {
     const config = await sshService.resolveConnectConfig(userId, hostId);
+    // 解析配置期间会话可能已被吊销，建立 SSH 前重新确认
+    if (sessionDeadline(sessionId) === null) {
+      throw AppError.unauthorized('登录状态已失效，请重新登录');
+    }
     const client = new SshClient();
     const id = ulid();
 
@@ -137,12 +176,14 @@ export async function createSftpSession(
       client,
       sftp,
       timer: setTimeout(() => undefined, IDLE_TIMEOUT_MS),
+      expiryTimer: null,
       closed: false,
     };
     sessionRef = session;
     reserved = false;
     sessions.set(id, session);
     touch(session);
+    scheduleExpiry(session);
 
     sftp.on('close', () => cleanup(session));
     sftp.on('error', (error: Error) => {
@@ -161,6 +202,10 @@ export async function createSftpSession(
 export function getSftpSession(userId: string, id: string): SftpSession {
   const session = sessions.get(id);
   if (!session || session.userId !== userId) throw AppError.notFound('SFTP 会话不存在或已过期');
+  if (sessionDeadline(session.sessionId) === null) {
+    cleanup(session);
+    throw AppError.unauthorized('登录状态已失效，请重新登录');
+  }
   touch(session);
   return session;
 }

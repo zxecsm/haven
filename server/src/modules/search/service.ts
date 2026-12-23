@@ -104,11 +104,17 @@ function normalizeColor(color: string | undefined): string {
   return color && /^#[0-9a-f]{6}$/i.test(color) ? color : '#0aa1e0';
 }
 
-function normalizeIcon(icon: string | undefined): string {
+function normalizeIcon(userId: string, icon: string | undefined): string {
   if (!icon) return '';
   if (!ICON_HASH.test(icon)) throw AppError.badRequest('图标格式不正确');
   if (!libraryService.blobMime(icon).toLowerCase().startsWith('image/')) {
     throw AppError.badRequest('图标必须是图片');
+  }
+  if (
+    !searchEngineRepo.existsIconForUser(userId, icon) &&
+    !libraryService.hasBookmarkIconPreview(userId, icon)
+  ) {
+    throw AppError.badRequest('图标不存在或无权使用');
   }
   return icon;
 }
@@ -176,7 +182,7 @@ export const searchService = {
     const name = input.name.trim().slice(0, 40);
     if (!name) throw AppError.badRequest('请输入名称');
     const url = normalizeUrl(input.url);
-    const icon = normalizeIcon(input.icon);
+    const icon = normalizeIcon(userId, input.icon);
     const now = nowMs();
     const row = searchEngineRepo.create({
       id: ulid(),
@@ -213,7 +219,7 @@ export const searchService = {
     const name = input.name !== undefined ? input.name.trim().slice(0, 40) : undefined;
     if (name !== undefined && !name) throw AppError.badRequest('请输入名称');
     const url = input.url !== undefined ? normalizeUrl(input.url) : undefined;
-    const icon = input.icon !== undefined ? normalizeIcon(input.icon) : undefined;
+    const icon = input.icon !== undefined ? normalizeIcon(userId, input.icon) : undefined;
 
     const row = searchEngineRepo.update(
       userId,
@@ -264,16 +270,19 @@ export const searchService = {
     emit(userId, { kind: 'current-engine', engineId });
   },
 
-  async uploadIcon(buffer: Buffer, mime: string): Promise<string> {
+  async uploadIcon(userId: string, buffer: Buffer, mime: string): Promise<string> {
     if (buffer.length === 0) throw AppError.badRequest('图标数据为空');
     if (buffer.length > MAX_ICON_BYTES) throw AppError.badRequest('图标不能超过 512KB');
-    return saveIconBuffer(buffer, mime);
+    const file = await saveIconBuffer(buffer, mime);
+    await libraryService.claimBookmarkIconPreview(userId, file);
+    return file;
   },
 
   async fetchIcon(userId: string, url: string): Promise<{ file: string; preview: string }> {
     const host = hostOfTemplate(url);
     const file = await fetchHostIcon(host, isSuperadmin(userRepo.findById(userId)));
     if (!file) throw AppError.notFound('没有获取到网站图标，可以手动上传');
+    await libraryService.claimBookmarkIconPreview(userId, file);
 
     // 草稿状态下的图标还没有被任何搜索引擎引用，图标读取接口会拒绝访问；
     // 这里直接返回一份 data URL 供表单预览。

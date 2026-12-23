@@ -62,43 +62,41 @@ export async function offlineDownload(
     allowPrivate: isSuperadmin(userRepo.findById(userId)),
   });
 
-  throwIfAborted(context.signal);
-
-  const name =
-    (preferredName ?? '').trim() || filenameFromHeaders(response.headers, response.finalUrl);
-  assertValidName(name);
-  assertCanCreateAt(dest.rel, name);
-
-  const target = await resolveNewTarget(userId, joinRel(dest.rel, name));
-  const exists = await stat(target.abs).catch(() => null);
-  if (exists) {
-    response.stream.destroy();
-    throw AppError.conflict(`同名文件已存在：${name}`);
-  }
-
-  const length = Number(response.headers['content-length'] ?? 0);
-  const total = Number.isFinite(length) && length > 0 ? Math.min(length, maxOfflineBytes()) : 0;
-  const temp = join(dest.abs, `.offline-${randomUUID()}`);
-  let received = 0;
-
-  const guard = new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      received += chunk.length;
-      if (received > maxOfflineBytes()) {
-        callback(AppError.badRequest('离线文件超过大小上限'));
-        return;
-      }
-      context.set({
-        bytesDone: received,
-        bytesTotal: total || null,
-        filesTotal: 1,
-        detail: `正在下载 ${name}`,
-      });
-      callback(null, chunk);
-    },
-  });
-
+  let temp = '';
   try {
+    throwIfAborted(context.signal);
+
+    const name =
+      (preferredName ?? '').trim() || filenameFromHeaders(response.headers, response.finalUrl);
+    assertValidName(name);
+    assertCanCreateAt(dest.rel, name);
+
+    const target = await resolveNewTarget(userId, joinRel(dest.rel, name));
+    const exists = await stat(target.abs).catch(() => null);
+    if (exists) throw AppError.conflict(`同名文件已存在：${name}`);
+
+    const length = Number(response.headers['content-length'] ?? 0);
+    const total = Number.isFinite(length) && length > 0 ? Math.min(length, maxOfflineBytes()) : 0;
+    temp = join(dest.abs, `.offline-${randomUUID()}`);
+    let received = 0;
+
+    const guard = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        received += chunk.length;
+        if (received > maxOfflineBytes()) {
+          callback(AppError.badRequest('离线文件超过大小上限'));
+          return;
+        }
+        context.set({
+          bytesDone: received,
+          bytesTotal: total || null,
+          filesTotal: 1,
+          detail: `正在下载 ${name}`,
+        });
+        callback(null, chunk);
+      },
+    });
+
     await pipeline(response.stream, guard, createWriteStream(temp), {
       signal: context.signal,
     });
@@ -115,7 +113,9 @@ export async function offlineDownload(
     context.set({ filesDone: 1, filesTotal: 1, bytesDone: received, detail: '下载完成' });
     return { path: target.rel, size: received };
   } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
+    // 进入 pipeline 前的任意校验失败也必须关闭远端响应流，避免 socket 悬挂
+    if (!response.stream.destroyed) response.stream.destroy();
+    if (temp) await rm(temp, { force: true }).catch(() => undefined);
     throw error;
   }
 }

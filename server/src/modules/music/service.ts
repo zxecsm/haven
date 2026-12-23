@@ -378,15 +378,18 @@ async function validateCoverMime(buffer: Buffer, rawMime: string): Promise<strin
   return resolved;
 }
 
-function assertCoverHash(hash: string): void {
+function assertCoverHash(userId: string, hash: string): void {
   if (!libraryService.isBlobHash(hash)) throw AppError.badRequest('封面格式不正确');
   const blob = libraryBlobRepo.findByHash(hash);
   if (!blob || !COVER_MIME.has(blob.mime.toLowerCase())) {
     throw AppError.badRequest('封面必须是图片');
   }
+  if (!libraryService.hasRefForUser(userId, hash, ['music_cover'])) {
+    throw AppError.badRequest('封面不存在或无权使用');
+  }
 }
 
-function cleanTrackChanges(input: MusicTrackChanges): MusicTrackChanges {
+function cleanTrackChanges(userId: string, input: MusicTrackChanges): MusicTrackChanges {
   const result: MusicTrackChanges = {};
   if (input.title !== undefined) {
     const title = input.title.trim().slice(0, 200);
@@ -397,7 +400,7 @@ function cleanTrackChanges(input: MusicTrackChanges): MusicTrackChanges {
   if (input.album !== undefined) result.album = input.album.trim().slice(0, 200);
   if (input.lyrics !== undefined) result.lyrics = input.lyrics.slice(0, 200_000);
   if (input.cover) {
-    assertCoverHash(input.cover);
+    assertCoverHash(userId, input.cover);
     result.cover = input.cover;
   }
   if (input.visibility !== undefined) {
@@ -554,8 +557,7 @@ function removeTracksFromPlayback(trackIds: string[]): string[] {
       if (!picked) {
         picked = nextQueue[Math.min(Math.max(index, 0), nextQueue.length - 1)] ?? null;
       }
-      const freshPlaying =
-        row.playing === 1 && now - row.updated_at <= PLAYBACK_STALE_MS;
+      const freshPlaying = row.playing === 1 && now - row.updated_at <= PLAYBACK_STALE_MS;
       nextTrackId = picked;
       nextPosition = 0;
       nextPlaying = picked && freshPlaying ? 1 : 0;
@@ -659,9 +661,7 @@ function attachTrackToPlaylist(
   trackId: string,
 ): boolean {
   if (!playlistId) return false;
-  const exists = musicRepo
-    .playlistItemOrder(playlistId)
-    .some((item) => item.track_id === trackId);
+  const exists = musicRepo.playlistItemOrder(playlistId).some((item) => item.track_id === trackId);
   if (!exists) assertCanAddPlaylistTracks(playlistId, 1);
   const added = musicRepo.addPlaylistTrack(playlistId, trackId);
   if (added) {
@@ -686,7 +686,7 @@ async function createTrackFromBlob(
   // blob 的 MIME 来自首次入库方（可能是聊天附件等），挂成音频前统一规范为音频类型，
   // 避免秒传把 HTML/SVG 等内容按危险 Content-Type 直接内联播放。
   if (libraryService.blobMime(blob.hash) !== safeAudioMime) {
-    libraryBlobRepo.updateMime(blob.hash, safeAudioMime);
+    libraryService.updateBlobMime(blob.hash, safeAudioMime);
   }
 
   const id = ulid();
@@ -1054,7 +1054,7 @@ export const musicService = {
     const track = requireTrack(id);
     if (track.user_id !== userId) throw AppError.forbidden('只能修改自己的歌曲');
 
-    const changes = cleanTrackChanges(patch);
+    const changes = cleanTrackChanges(userId, patch);
     if (changes.cover) {
       await applyCover(id, 'music_cover', userId, changes.cover);
     }
@@ -1093,7 +1093,7 @@ export const musicService = {
     const track = requireTrack(id);
     if (track.user_id !== userId) throw AppError.forbidden('只能修改自己的歌曲');
 
-    const changes = cleanTrackChanges(patch);
+    const changes = cleanTrackChanges(userId, patch);
     if (cover && cover.buffer.length > 0) {
       if (cover.buffer.length > 5 * 1024 * 1024) throw AppError.badRequest('封面不能超过 5MB');
       const coverMime = await validateCoverMime(cover.buffer, cover.mime);

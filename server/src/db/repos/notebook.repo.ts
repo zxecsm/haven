@@ -464,21 +464,24 @@ export const notebookRepo = {
     );
   },
 
-  /** 每个已删除分类作为删除根时，子树里还有多少篇活跃笔记 */
-  deletedRootNoteCounts(userId: string): Map<string, number> {
-    const rows = stmt<[string], { root_id: string; total: number }>(
+  /** 指定已删除分类根对应的子树里还有多少篇活跃笔记 */
+  deletedRootNoteCounts(userId: string, rootIds: readonly string[]): Map<string, number> {
+    if (rootIds.length === 0) return new Map();
+    const placeholders = rootIds.map(() => '?').join(',');
+    const rows = stmt<string[], { root_id: string; total: number }>(
       `WITH RECURSIVE tree(root_id, id) AS (
-         SELECT id, id FROM notebook WHERE user_id = ? AND deleted_at IS NOT NULL
+         SELECT id, id FROM notebook
+         WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${placeholders})
          UNION ALL
          SELECT tree.root_id, n.id FROM notebook n
          JOIN tree ON n.parent_id = tree.id
-         WHERE n.deleted_at IS NOT NULL
+         WHERE n.deleted_at IS NOT NULL AND n.user_id = ?
        )
        SELECT tree.root_id, COUNT(note.id) AS total
        FROM tree
        LEFT JOIN note ON note.notebook_id = tree.id AND note.status = 'active'
        GROUP BY tree.root_id`,
-    ).all(userId);
+    ).all(userId, ...rootIds, userId);
 
     return new Map(rows.map((row) => [row.root_id, row.total]));
   },

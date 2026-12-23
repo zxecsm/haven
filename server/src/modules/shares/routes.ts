@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { verifyPassword } from '../../auth/password.js';
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { rateLimitHandler } from '../../middleware/rateLimit.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
 import { isUlid } from '../../utils/id.js';
@@ -164,20 +165,7 @@ const shareUnlockLimiter = rateLimit({
   skipSuccessfulRequests: true,
   skip: (req) => req.method === 'GET' && !req.get('x-share-password'),
   keyGenerator: (req) => `${String(req.params.token ?? '')}:${ipKeyGenerator(req.ip ?? '')}`,
-  handler: (req, res) => {
-    res
-      .status(429)
-      .type('application/problem+json')
-      .json({
-        type: 'about:blank',
-        title: '请求过于频繁',
-        status: 429,
-        detail: '分享密码尝试次数过多，请稍后再试',
-        code: 'RATE_LIMITED',
-        instance: req.originalUrl,
-        requestId: (req as { requestId?: string }).requestId,
-      });
-  },
+  handler: rateLimitHandler('分享密码尝试次数过多，请稍后再试'),
 });
 
 export const publicShareRoutes = Router();

@@ -309,6 +309,10 @@ export function attachRealtime(server: HttpServer): void {
       // 其它升级路径交给独立模块（比如 /ws/terminal）处理
       return;
     }
+    if (shuttingDown) {
+      socket.destroy();
+      return;
+    }
     if (!isSameOrigin(req)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
@@ -418,11 +422,7 @@ export function attachRealtime(server: HttpServer): void {
   logger.debug('websocket 已挂载 /ws');
 }
 
-export function onlineAccounts(): string[] {
-  return [...byUser.keys()];
-}
-
-/** 语义更清晰：返回在线的用户 ID */
+/** 返回在线的用户 ID */
 export function onlineUserIds(): string[] {
   return [...byUser.keys()];
 }
@@ -443,21 +443,36 @@ export function isUserConnection(userId: string, connId: string): boolean {
 }
 
 /** 管理员停用 / 删除 / 重置账号后，立即断开该用户所有实时连接 */
+/** 发送关闭帧后立即从在线集合移除，避免慢客户端阻塞状态更新和后续回收 */
+function closeNow(ws: WebSocket, code: number, reason: string): void {
+  send(ws, { t: 'bye', reason });
+  try {
+    ws.close(code, reason);
+  } catch {
+    // 忽略
+  }
+  dropClient(ws);
+  const timer = setTimeout(() => {
+    try {
+      if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
+    } catch {
+      // 忽略
+    }
+  }, 200);
+  timer.unref();
+}
+
 export function closeUserConnections(userId: string, reason = 'account changed'): void {
   const sockets = byUser.get(userId);
   if (!sockets) return;
-  for (const ws of sockets) {
-    send(ws, { t: 'bye', reason });
-    ws.close(4001, reason);
-  }
+  for (const ws of [...sockets]) closeNow(ws, 4001, reason);
 }
 
 /** 退出某个登录设备时，只关闭这个 session 对应的实时连接 */
 export function closeSessionConnections(sessionId: string, reason = 'session revoked'): void {
-  for (const client of clients.values()) {
+  for (const client of [...clients.values()]) {
     if (client.sessionId !== sessionId) continue;
-    send(client.ws, { t: 'bye', reason });
-    client.ws.close(4001, reason);
+    closeNow(client.ws, 4001, reason);
   }
 }
 
@@ -469,11 +484,10 @@ export function closeOtherSessionConnections(
 ): void {
   const sockets = byUser.get(userId);
   if (!sockets) return;
-  for (const ws of sockets) {
+  for (const ws of [...sockets]) {
     const client = clients.get(ws);
     if (!client || client.sessionId === keepSessionId) continue;
-    send(ws, { t: 'bye', reason });
-    ws.close(4001, reason);
+    closeNow(ws, 4001, reason);
   }
 }
 
@@ -482,14 +496,33 @@ export async function closeRealtime(reason = 'restart'): Promise<void> {
   if (heartbeat) clearInterval(heartbeat);
   heartbeat = null;
 
-  for (const client of clients.values()) {
-    send(client.ws, { t: 'bye', reason });
-    client.ws.close(1001, reason);
-  }
+  const sockets = [...clients.keys()];
+  for (const ws of sockets) closeNow(ws, 1001, reason);
 
-  await new Promise<void>((resolve) => {
-    if (!wss) return resolve();
-    wss.close(() => resolve());
-  });
+  const server = wss;
   wss = null;
+  if (!server) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      for (const ws of sockets) {
+        try {
+          ws.terminate();
+        } catch {
+          // 忽略
+        }
+      }
+      done();
+    }, 500);
+    timer.unref();
+    server.close(done);
+  });
+  clients.clear();
+  byUser.clear();
 }

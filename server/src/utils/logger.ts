@@ -79,3 +79,23 @@ function buildLogger() {
 }
 
 export const logger = buildLogger();
+
+/** 尽量刷新异步日志目标，避免退出前丢失最后的错误日志 */
+export function flushLogger(timeoutMs = 1000): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    timer.unref();
+    try {
+      logger.flush(done);
+    } catch {
+      done();
+    }
+  });
+}

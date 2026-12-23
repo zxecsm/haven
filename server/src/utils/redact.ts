@@ -1,9 +1,15 @@
 const SENSITIVE_QUERY =
   /^(key|token|password|passcode|code|secret|api[_-]?key|access_token|p|t|s|salt)$/i;
-const SENSITIVE_HEADER = /^(cookie|set-cookie|authorization|x-api-key|x-share-password)$/i;
 
-/** 分享 / 收信 token 会出现在路径里，也必须从日志中脱敏 */
-const SENSITIVE_PATH = [/^(\/s\/)[^/]+/, /^(\/api\/public\/shares\/)[^/]+/, /^(\/api\/s\/)[^/]+/];
+/** 分享 token、收信 token 和内容寻址附件/图标哈希不能作为日志中的访问线索 */
+const SENSITIVE_PATH = [
+  /^(\/s\/)[^/]+/,
+  /^(\/api\/public\/shares\/)[^/]+/,
+  /^(\/api\/s\/)[^/]+/,
+  /^(\/api\/chat\/(?:file|thumb|avatar)\/)[^/]+/,
+  /^(\/api\/bookmarks\/icons\/)[^/]+/,
+  /^(\/api\/search\/icons\/)[^/]+/,
+];
 
 /** 把 URL 中可能出现在日志里的敏感查询参数和路径 token 替换成 [redacted] */
 export function redactUrl(raw: string | undefined): string {
@@ -40,18 +46,6 @@ export function redactRecord(record: unknown): unknown {
   const copy: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(record as Record<string, unknown>)) {
     copy[name] = SENSITIVE_QUERY.test(name) ? 'redacted' : value;
-  }
-  return copy;
-}
-
-/** 复制请求头并脱敏 Cookie / Authorization / API Key 等 */
-export function redactHeaders(
-  headers: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  if (!headers) return headers;
-  const copy: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(headers)) {
-    copy[name] = SENSITIVE_HEADER.test(name) ? '[redacted]' : value;
   }
   return copy;
 }

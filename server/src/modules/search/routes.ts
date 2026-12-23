@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { rateLimitHandler } from '../../middleware/rateLimit.js';
 import { searchEngineRepo } from '../../db/repos/search.repo.js';
 import { AppError } from '../../utils/errors.js';
 import { libraryService, blobPath } from '../library/service.js';
@@ -29,16 +30,9 @@ const iconLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
-  handler: (req, res) => {
-    res.status(429).json({
-      type: 'about:blank',
-      title: '请求过于频繁',
-      status: 429,
-      detail: `操作搜索引擎图标每分钟最多 ${getConfig().rateLimits.searchIconPerMinute} 次`,
-      code: 'RATE_LIMITED',
-      requestId: req.requestId,
-    });
-  },
+  handler: rateLimitHandler(
+    `操作搜索引擎图标每分钟最多 ${getConfig().rateLimits.searchIconPerMinute} 次`,
+  ),
 });
 
 const IconParams = z.object({ file: z.string().regex(/^[a-f0-9]{64}$/, '图标名称不合法') });
@@ -82,7 +76,7 @@ searchRoutes.post('/icons', iconLimiter, async (req, res) => {
   } catch {
     throw AppError.badRequest('图标数据不正确');
   }
-  const file = await searchService.uploadIcon(buffer, input.mime);
+  const file = await searchService.uploadIcon(req.user!.id, buffer, input.mime);
   res.status(201).json({ file });
 });
 

@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import zlib from 'node:zlib';
-import type { Readable } from 'node:stream';
+import { pipeline, type Readable } from 'node:stream';
 
 import { AppError } from '../../utils/errors.js';
 
@@ -298,9 +298,16 @@ interface SafeResponse {
 function decompress(response: http.IncomingMessage): Readable {
   const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
 
-  if (encoding.includes('br')) return response.pipe(zlib.createBrotliDecompress());
-  if (encoding.includes('gzip')) return response.pipe(zlib.createGunzip());
-  if (encoding.includes('deflate')) return response.pipe(zlib.createInflate());
+  // pipeline 会把源响应、解压流任意一侧的错误传播并销毁另一侧
+  if (encoding.includes('br')) {
+    return pipeline(response, zlib.createBrotliDecompress(), () => undefined);
+  }
+  if (encoding.includes('gzip')) {
+    return pipeline(response, zlib.createGunzip(), () => undefined);
+  }
+  if (encoding.includes('deflate')) {
+    return pipeline(response, zlib.createInflate(), () => undefined);
+  }
   return response;
 }
 
@@ -328,6 +335,12 @@ function requestOnce(url: URL, options: SafeRequestOptions): Promise<http.Incomi
       headers['content-length'] = String(Buffer.byteLength(options.body as string | Buffer));
     }
 
+    const onResponse = (response: http.IncomingMessage) => {
+      // 消费方通常会在稍后挂载自己的 error 监听，这里先兜底避免异步 RST 触发未处理流错误
+      response.on('error', () => undefined);
+      resolve(response);
+    };
+
     const request = client.request(
       {
         protocol: url.protocol,
@@ -350,7 +363,7 @@ function requestOnce(url: URL, options: SafeRequestOptions): Promise<http.Incomi
           )) as unknown as net.LookupFunction,
         headers,
       },
-      resolve,
+      onResponse,
     );
 
     request.setTimeout(timeout, () => {
@@ -378,7 +391,7 @@ export async function safeRequest(
     const status = response.statusCode ?? 0;
 
     if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
-      response.resume();
+      response.destroy();
       url = parseSafeUrl(
         new URL(response.headers.location, url).href,
         options.allowPrivate === true,
@@ -392,7 +405,7 @@ export async function safeRequest(
     }
 
     if (status >= 400 && !options.allowErrorStatus) {
-      response.resume();
+      response.destroy();
       throw AppError.badRequest(`目标站点返回 ${status}`);
     }
 

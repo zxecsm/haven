@@ -8,6 +8,8 @@ import { userRepo } from '../../db/repos/user.repo.js';
 import { closeAllUserConnections } from '../../realtime/closeUser.js';
 import { logger } from '../../utils/logger.js';
 import { isSuperadmin } from '../user/roles.js';
+import { cancelUserTasks, waitForUserTasks } from '../tasks/service.js';
+import { clearUserUploadHashCache } from '../uploads/service.js';
 import { libraryService } from '../library/service.js';
 import { clearUserAvatarThumbnails, clearUserFileThumbnails } from '../library/thumbnailCleanup.js';
 import type { UserRow } from './types.js';
@@ -42,6 +44,10 @@ export async function deleteUserAccount(user: UserRow): Promise<void> {
   if (!isSuperadmin(user)) userRepo.setStatus(user.id, 'disabled');
   sessionRepo.deleteByUser(user.id);
   closeAllUserConnections(user.id, 'account deleted');
+  cancelUserTasks(user.id);
+  clearUserUploadHashCache(user.id);
+  const tasksStopped = await waitForUserTasks(user.id, 3000);
+  if (!tasksStopped) logger.warn({ userId: user.id }, '用户任务在删除前未能全部停止');
 
   // 先删数据库行（外键级联引用），失败时用户目录和文件仍完整保留
   userRepo.remove(user.id);

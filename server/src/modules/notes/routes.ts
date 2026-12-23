@@ -3,8 +3,10 @@ import { z } from 'zod';
 
 import { ZipArchive } from 'archiver';
 import { requireAuth } from '../../middleware/auth.js';
+import { sendProblem } from '../../middleware/error.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { isUlid } from '../../utils/id.js';
+import { logger } from '../../utils/logger.js';
 import {
   NoteCreateInput,
   NoteIdParams,
@@ -31,22 +33,24 @@ noteRoutes.use((req, res, next) => {
 
 const noteId = z.string().refine(isUlid, 'ID 格式不正确');
 
-const NoteImportInput = z.object({
-  notebookId: noteId.nullish(),
-  files: withBulkLimit(
-    z
-      .array(
-        z.object({
-          name: z.string().trim().min(1).max(255),
-          content: z.string().max(2_000_000),
-        }),
-      )
-      .min(1),
-  ),
-}).refine(
-  (value) => value.files.reduce((sum, file) => sum + file.content.length, 0) <= 10_000_000,
-  '导入内容总量过大（最多约 1000 万字符）',
-);
+const NoteImportInput = z
+  .object({
+    notebookId: noteId.nullish(),
+    files: withBulkLimit(
+      z
+        .array(
+          z.object({
+            name: z.string().trim().min(1).max(255),
+            content: z.string().max(2_000_000),
+          }),
+        )
+        .min(1),
+    ),
+  })
+  .refine(
+    (value) => value.files.reduce((sum, file) => sum + file.content.length, 0) <= 10_000_000,
+    '导入内容总量过大（最多约 1000 万字符）',
+  );
 
 /**
  * GET /api/notes
@@ -84,9 +88,7 @@ noteRoutes.get('/export', async (req, res) => {
 
 /** 选中的笔记批量下载为 ZIP（单次上限由 limits.bulk 动态控制） */
 noteRoutes.post('/export', async (req, res) => {
-  const { ids } = z
-    .object({ ids: withBulkLimit(z.array(noteId).min(1)) })
-    .parse(req.body ?? {});
+  const { ids } = z.object({ ids: withBulkLimit(z.array(noteId).min(1)) }).parse(req.body ?? {});
   await sendNotesZip(res, req.user!.id, ids);
 });
 
@@ -101,9 +103,19 @@ async function sendNotesZip(res: Response, userId: string, ids?: string[]): Prom
     `attachment; filename*=UTF-8''${encodeURIComponent(`notes-${date}.zip`)}`,
   );
 
-  archive.on('error', () => {
-    if (!res.headersSent) res.status(500).end();
-    else res.destroy();
+  archive.on('error', (error) => {
+    const requestId = (res.req as { requestId?: string }).requestId;
+    logger.error({ err: error, userId, requestId }, '导出笔记压缩失败');
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    sendProblem(res, {
+      title: '导出失败',
+      status: 500,
+      code: 'NOTES_EXPORT_FAILED',
+      requestId,
+    });
   });
   archive.pipe(res);
   for (const file of files) archive.append(file.content, { name: file.name });

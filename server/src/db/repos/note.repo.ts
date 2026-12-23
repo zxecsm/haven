@@ -318,18 +318,21 @@ export const noteRepo = {
     );
   },
 
-  /** 每个 trashed 节点作为删除根时，整棵 trashed 子树有多少条（含自己） */
-  trashedSubtreeSizes(userId: string): Map<string, number> {
-    const rows = stmt<[string], { root_id: string; total: number }>(
+  /** 指定删除根对应的整棵 trashed 子树有多少条（含自己） */
+  trashedSubtreeSizes(userId: string, rootIds: readonly string[]): Map<string, number> {
+    if (rootIds.length === 0) return new Map();
+    const placeholders = rootIds.map(() => '?').join(',');
+    const rows = stmt<string[], { root_id: string; total: number }>(
       `WITH RECURSIVE tree(root_id, id) AS (
-         SELECT id, id FROM note WHERE user_id = ? AND status = 'trashed'
+         SELECT id, id FROM note
+         WHERE user_id = ? AND status = 'trashed' AND id IN (${placeholders})
          UNION ALL
          SELECT tree.root_id, n.id FROM note n
          JOIN tree ON n.parent_note_id = tree.id
-         WHERE n.status = 'trashed'
+         WHERE n.status = 'trashed' AND n.user_id = ?
        )
        SELECT root_id, COUNT(*) AS total FROM tree GROUP BY root_id`,
-    ).all(userId);
+    ).all(userId, ...rootIds, userId);
 
     return new Map(rows.map((row) => [row.root_id, row.total]));
   },

@@ -1,3 +1,4 @@
+import { transaction } from '../../db/client.js';
 import { shareRepo, type ShareKind } from '../../db/repos/share.repo.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { nowMs } from '../../utils/time.js';
@@ -33,11 +34,14 @@ export function revokeFileSharesForPaths(userId: string, paths: string[]): numbe
   if (targets.length === 0) return 0;
 
   const now = nowMs();
-  let removed = 0;
-  for (const row of targets) {
-    if (!changed.some((path) => isSameOrInside(row.target_id, path))) continue;
-    removed += shareRepo.remove(userId, row.id, now);
-  }
+  const removed = transaction(() => {
+    let count = 0;
+    for (const row of targets) {
+      if (!changed.some((path) => isSameOrInside(row.target_id, path))) continue;
+      count += shareRepo.remove(userId, row.id, now);
+    }
+    return count;
+  });
   if (removed > 0) publishToUser(userId, 'shares', { type: 'shares' });
   return removed;
 }

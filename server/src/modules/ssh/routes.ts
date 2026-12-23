@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { getConfig } from '../../config/index.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { rateLimitHandler } from '../../middleware/rateLimit.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { withBulkLimit } from '../../utils/batch.js';
 import { AppError } from '../../utils/errors.js';
@@ -53,20 +54,9 @@ const sshTestLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ''),
-  handler: (req, res) => {
-    res
-      .status(429)
-      .type('application/problem+json')
-      .json({
-        type: 'about:blank',
-        title: '请求过于频繁',
-        status: 429,
-        detail: `SSH 测试每分钟最多 ${getConfig().rateLimits.sshTestPerMinute} 次，请稍后再试`,
-        code: 'RATE_LIMITED',
-        instance: req.originalUrl,
-        requestId: req.requestId,
-      });
-  },
+  handler: rateLimitHandler(
+    `SSH 测试每分钟最多 ${getConfig().rateLimits.sshTestPerMinute} 次，请稍后再试`,
+  ),
 });
 
 const TreeBatchInput = z.object({ ids: withBulkLimit(z.array(idString).min(1)) });
@@ -598,10 +588,10 @@ sshRoutes.post('/sftp/upload', async (req, res) => {
       });
       parser.on('error', reject);
       parser.on('close', () => {
-        if (!started) reject(new Error('未接收到文件'));
+        if (!started) reject(AppError.badRequest('未接收到文件'));
       });
       req.on('close', () => {
-        if (!req.complete) reject(new Error('客户端已取消上传'));
+        if (!req.complete) reject(AppError.badRequest('客户端已取消上传'));
       });
       req.pipe(parser);
     });

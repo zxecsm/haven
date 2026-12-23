@@ -237,6 +237,16 @@ export const reminderRepo = {
     ).all(now, limit);
   },
 
+  /** 批量标记过旧提醒为已处理，避免停机积压阻塞新的实时提醒 */
+  markStaleNotified(cutoff: number, now: number): number {
+    return stmt<[number, number]>(
+      `UPDATE reminder SET notified_at = ?
+       WHERE done_at IS NULL AND notified_at IS NULL
+         AND COALESCE(due_at, remind_at) IS NOT NULL
+         AND COALESCE(due_at, remind_at) <= ?`,
+    ).run(now, cutoff).changes;
+  },
+
   /** 先抢占再发通知，避免服务重启或并发时重复发送 */
   claimNotification(id: string, now: number): boolean {
     return (

@@ -317,8 +317,7 @@ function buildRequest(
   }
 
   // 通知内容可能包含换行（例如外部收信正文），渲染进请求头后必须压平，避免 CRLF 注入
-  const headerValue = (value: string): string =>
-    value.replace(/[\r\n]+/g, ' ').slice(0, 2000);
+  const headerValue = (value: string): string => value.replace(/[\r\n]+/g, ' ').slice(0, 2000);
 
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(config.headers)) {
@@ -451,6 +450,12 @@ interface PendingChatForward {
 
 const pendingChatForwards = new Map<string, PendingChatForward>();
 
+/** 服务关闭前取消尚未触发的合批转发 */
+export function cancelPendingForwards(): void {
+  for (const pending of pendingChatForwards.values()) clearTimeout(pending.timer);
+  pendingChatForwards.clear();
+}
+
 function compactForwardLine(text: string): string {
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return '（空消息）';
@@ -502,12 +507,16 @@ function releaseForwardSlot(userId: string): void {
 }
 
 function dispatchForward(notification: NotificationLike, user: UserRow): void {
+  if (user.status !== 'active') return;
   const config = forwardConfigFromUser(user);
   if (!config.kinds.includes(notification.kind as ForwardKind)) return;
   if ((notification.forwardHop ?? 0) >= MAX_FORWARD_HOPS) return;
 
   if (!claimForwardSlot(user.id)) {
-    logger.debug({ userId: user.id, kind: notification.kind }, '外部通知转发并发已达上限，跳过本次转发');
+    logger.debug(
+      { userId: user.id, kind: notification.kind },
+      '外部通知转发并发已达上限，跳过本次转发',
+    );
     return;
   }
 
@@ -541,7 +550,7 @@ function flushChatForward(key: string): void {
   pendingChatForwards.delete(key);
 
   const user = userRepo.findById(pending.userId);
-  if (!user || user.forward_enabled !== 1 || !user.forward_url) return;
+  if (!user || user.status !== 'active' || user.forward_enabled !== 1 || !user.forward_url) return;
   const merged = mergeChatForwardBatch(pending);
   if (merged.payload.silent === true) return;
   dispatchForward(merged, user);

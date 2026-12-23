@@ -226,4 +226,11 @@ export const shareRepo = {
       createdBefore,
     ).changes;
   },
+
+  /** 删除保留期已过的过期分享，避免表持续膨胀 */
+  pruneExpired(expiredBefore: number): number {
+    return stmt<[number]>(
+      'DELETE FROM share WHERE expires_at IS NOT NULL AND revoked_at IS NULL AND expires_at <= ?',
+    ).run(expiredBefore).changes;
+  },
 };

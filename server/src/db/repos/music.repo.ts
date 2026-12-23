@@ -1072,6 +1072,27 @@ export const musicRepo = {
     ).all(...params);
   },
 
+  findPlaylistTrack(playlistId: string, viewerId: string, trackId: string): MusicTrackRow | null {
+    return (
+      stmt<[string, string, string, string], MusicTrackRow>(
+        `SELECT t.*,
+           COALESCE(NULLIF(u.display_name, ''), u.username) AS owner_name,
+           u.username AS owner_username,
+           EXISTS(
+             SELECT 1 FROM music_favorite f
+             WHERE f.track_id = t.id AND f.user_id = ?
+           ) AS favorite
+         FROM music_playlist_item item
+         JOIN music_track t ON t.id = item.track_id
+         JOIN user u ON u.id = t.user_id
+         WHERE item.playlist_id = ? AND item.track_id = ?
+           AND t.deleted_at IS NULL
+           AND (t.visibility = 'public' OR t.user_id = ?)
+         LIMIT 1`,
+      ).get(viewerId, playlistId, trackId, viewerId) ?? null
+    );
+  },
+
   minPlaylistItemSortOrder(playlistId: string): number | null {
     return (
       stmt<[string], { value: number | null }>(
