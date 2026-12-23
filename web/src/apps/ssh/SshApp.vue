@@ -200,6 +200,14 @@ function clearTreeSelection(): void {
   treeAnchor.value = null;
 }
 
+function pruneTreeSelection(): void {
+  if (selectedHostIds.value.size === 0) return;
+  const ids = new Set(hosts.value.map((host) => host.id));
+  const next = new Set([...selectedHostIds.value].filter((id) => ids.has(id)));
+  if (next.size !== selectedHostIds.value.size) selectedHostIds.value = next;
+  if (treeAnchor.value && !ids.has(treeAnchor.value)) treeAnchor.value = null;
+}
+
 function toggleSelectMode(): void {
   treeSelecting.value = !treeSelecting.value;
   if (treeSelecting.value) quickSelecting.value = false;
@@ -460,7 +468,6 @@ async function onTreeDrop(event: DragEvent): Promise<void> {
       }
     }
     await loadTree();
-    clearTreeSelection();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -474,7 +481,7 @@ async function loadTree(): Promise<void> {
     const result = await sshApi.tree();
     groups.value = result.groups;
     hosts.value = result.hosts;
-    clearTreeSelection();
+    pruneTreeSelection();
     syncOpenTabs();
   } catch (error) {
     message.error((error as Error).message);
