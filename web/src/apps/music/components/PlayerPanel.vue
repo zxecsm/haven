@@ -5,6 +5,7 @@ import IconAlignLeft from '~icons/lucide/align-left';
 import IconAlignRight from '~icons/lucide/align-right';
 import IconCast from '~icons/lucide/cast';
 import IconChevronDown from '~icons/lucide/chevron-down';
+import IconEllipsis from '~icons/lucide/ellipsis';
 import IconFilm from '~icons/lucide/film';
 import IconHeart from '~icons/lucide/heart';
 import IconListPlus from '~icons/lucide/list-plus';
@@ -16,7 +17,6 @@ import IconPencil from '~icons/lucide/pencil';
 import IconPlus from '~icons/lucide/plus';
 import IconRepeat from '~icons/lucide/repeat';
 import IconRepeat1 from '~icons/lucide/repeat-1';
-import IconSettings from '~icons/lucide/settings';
 import IconShuffle from '~icons/lucide/shuffle';
 import IconTrash2 from '~icons/lucide/trash-2';
 import { computed, ref, watch } from 'vue';
@@ -97,19 +97,11 @@ const showTranslation = useStorage(
   true,
   sessionStorage,
 );
-const lyricsAlign = useStorage<LyricAlign>(
-  `haven:music:lyricsAlign:${props.clientId}`,
-  'center',
-  sessionStorage,
-);
+const lyricsAlign = useStorage<LyricAlign>(`haven:music:lyricsAlign:${props.clientId}`, 'center');
 const LYRICS_FONT_MIN = 0.7;
 const LYRICS_FONT_MAX = 2;
 const LYRICS_FONT_STEP = 0.1;
-const lyricsFontScale = useStorage<number>(
-  `haven:music:lyricsFontScale:${props.clientId}`,
-  1,
-  sessionStorage,
-);
+const lyricsFontScale = useStorage<number>(`haven:music:lyricsFontScale:${props.clientId}`, 1);
 
 /** 全屏歌词：隐藏左侧封面区和底部控制区，只保留歌词面板 */
 const lyricsFullscreen = ref(false);
@@ -286,7 +278,7 @@ function coverStyle(): Record<string, string> {
                 aria-label="歌词设置"
                 @click="lyricsSettingsOpen = true"
               >
-                <IconSettings />
+                <IconEllipsis />
               </button>
               <button
                 class="translation-toggle"
