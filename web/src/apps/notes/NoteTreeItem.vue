@@ -70,16 +70,15 @@ const isOpenNote = computed(() => props.node.kind === 'note' && props.openNoteId
 
 const isTarget = computed(() => {
   if (isGroup.value) return props.target.kind === 'root';
-  if (props.node.kind === 'folder') {
-    return props.target.kind === 'folder' && props.target.id === props.node.id;
-  }
-  return props.target.kind === 'note' && props.target.id === props.node.id;
+  // 笔记作为目标时就是当前打开的笔记，只用图标主色标记，不再叠加整行底色
+  if (props.node.kind === 'note') return false;
+  return props.target.kind === 'folder' && props.target.id === props.node.id;
 });
 
 const icon = computed(() => {
-  if (isGroup.value) return isOpen.value ? IconFolderOpen : IconFolder;
-  if (!isFolder.value) return IconFileText;
-  return isOpen.value ? IconFolderOpen : IconFolder;
+  if (!isFolder.value && !isGroup.value) return IconFileText;
+  // 空文件夹（没有子项）始终用闭合图标，即使展开状态被持久化为 true
+  return isOpen.value && hasChildren.value ? IconFolderOpen : IconFolder;
 });
 
 const title = computed(() => (props.node.kind === 'note' ? props.node.title : props.node.name));
@@ -396,12 +395,7 @@ function onFolderMore(key: string | number): void {
   background: var(--h-primary-soft);
 }
 
-/* 正在编辑的笔记用左侧竖条 + 主色图标标记，可以和目标文件夹的填充底色同时存在 */
-.row.is-open {
-  color: var(--h-text-strong);
-  box-shadow: inset 2px 0 0 var(--h-primary);
-}
-
+/* 当前打开的笔记只把图标换成主色，不再额外画边框或底色 */
 .row.is-open .node-icon {
   color: var(--h-primary);
 }
