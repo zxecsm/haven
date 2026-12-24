@@ -276,21 +276,23 @@ async function save(): Promise<void> {
         label="网址"
         hint="只抓取 http/https 页面并做 SSRF 校验；超级管理员可以抓取内网地址"
       >
-        <div class="url-row">
-          <NInput
-            v-model:value="url"
-            placeholder="https://example.com"
-            @blur="onUrlBlur"
-            @keydown.enter.prevent="fetchInfo()"
-          />
-          <NButton size="small" secondary :loading="fetching" @click="fetchInfo()">
-            <template #icon><IconSparkles /></template>
-            获取信息
-          </NButton>
+        <div class="url-field">
+          <div class="url-row">
+            <NInput
+              v-model:value="url"
+              placeholder="https://example.com"
+              @blur="onUrlBlur"
+              @keydown.enter.prevent="fetchInfo()"
+            />
+            <NButton size="small" secondary :loading="fetching" @click="fetchInfo()">
+              <template #icon><IconSparkles /></template>
+              获取信息
+            </NButton>
+          </div>
+          <p v-if="fetchError" class="fetch-error" role="alert">
+            获取网页信息失败：{{ fetchError }}。仍可手动填写标题和描述后保存。
+          </p>
         </div>
-        <p v-if="fetchError" class="fetch-error" role="alert">
-          获取网页信息失败：{{ fetchError }}。仍可手动填写标题和描述后保存。
-        </p>
       </FormField>
 
       <FormField label="标题" :hint="siteName ? `站点：${siteName}` : ''">
@@ -356,6 +358,13 @@ async function save(): Promise<void> {
 </template>
 
 <style scoped>
+.url-field {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
 .url-row {
   display: flex;
   gap: 0.5rem;
