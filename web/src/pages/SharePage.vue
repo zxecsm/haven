@@ -11,11 +11,12 @@ import IconLock from '~icons/lucide/lock';
 import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconSave from '~icons/lucide/save';
+import { useElementSize } from '@vueuse/core';
 import { NVirtualList, useMessage } from 'naive-ui';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { bookmarksApi } from '@/api/bookmarks';
+import { bookmarksApi, hostOf } from '@/api/bookmarks';
 import { ApiError } from '@/api/http';
 import { musicApi } from '@/api/music';
 import { notesApi } from '@/api/notes';
@@ -55,6 +56,7 @@ import type {
   PublicNotebookShare,
 } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { renderNoteMarkdown } from '@/utils/markdown';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 
@@ -66,8 +68,55 @@ const settings = useSettingsStore();
 const token = computed(() => String(route.params.token ?? ''));
 /** .entry 固定 2.5rem 高，item-size 不能大于它，否则滚动时底部会少渲染出空白 */
 const fileRowSize = computed(() => Math.round(2.5 * BASE_FONT_SIZE * settings.scale));
-/** 书签行最小约 3.5rem（标题 + 链接），item-size 取 3.25rem 留余量避免底部少渲染 */
-const bookmarkRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * settings.scale));
+
+/* --------------------------- 书签分组卡片网格 --------------------------- */
+/** 与书签窗口保持一致：卡片按行虚拟化，列数随容器宽度变化，行高由 ResizeObserver 测量 */
+const BOOKMARK_GRID_GAP_REM = 0.875;
+const BOOKMARK_CARD_MIN_HEIGHT_REM = 4;
+const BOOKMARK_GRID_MIN_WIDTH_REM = 16;
+const BOOKMARK_GRID_MIN_WIDTH_COMPACT_REM = 13;
+const BOOKMARK_SCROLLBAR_TRACK_REM = 0.5;
+
+const bookmarkSectionRef = ref<HTMLElement | null>(null);
+const { width: bookmarkWidth } = useElementSize(bookmarkSectionRef);
+const bookmarkCompact = computed(
+  () => bookmarkWidth.value > 0 && bookmarkWidth.value < APP_COMPACT_WIDTH,
+);
+const bookmarkGridGap = computed(() =>
+  Math.round(BOOKMARK_GRID_GAP_REM * BASE_FONT_SIZE * settings.scale),
+);
+const bookmarkRowSize = computed(
+  () =>
+    Math.round(BOOKMARK_CARD_MIN_HEIGHT_REM * BASE_FONT_SIZE * settings.scale) +
+    bookmarkGridGap.value,
+);
+const bookmarkGridMinWidth = computed(() =>
+  Math.round(
+    (bookmarkCompact.value
+      ? BOOKMARK_GRID_MIN_WIDTH_COMPACT_REM
+      : BOOKMARK_GRID_MIN_WIDTH_REM) *
+      BASE_FONT_SIZE *
+      settings.scale,
+  ),
+);
+/** 列表贴卡片右边滚动，内容区宽度要扣掉虚拟列表预留的滚动条宽度 */
+const bookmarkGridAvailableWidth = computed(() =>
+  Math.max(
+    0,
+    bookmarkWidth.value -
+      Math.round(BOOKMARK_SCROLLBAR_TRACK_REM * BASE_FONT_SIZE * settings.scale),
+  ),
+);
+const bookmarkGridColumns = computed(() => {
+  const width = bookmarkGridAvailableWidth.value;
+  if (width <= 0) return 1;
+  return Math.max(
+    1,
+    Math.floor(
+      (width + bookmarkGridGap.value) / (bookmarkGridMinWidth.value + bookmarkGridGap.value),
+    ),
+  );
+});
 
 const pageRoot = ref<HTMLElement | null>(null);
 const info = ref<PublicShareInfo | null>(null);
@@ -159,6 +208,16 @@ const bookmarkPageSize = ref(50);
 const bookmarkTotal = ref(0);
 const bookmarkNextCursor = ref<string | null>(null);
 let bookmarkSeq = 0;
+
+const bookmarkRows = computed(() => {
+  const columns = bookmarkGridColumns.value;
+  const rows: Array<{ key: string; items: PublicBookmark[] }> = [];
+  for (let index = 0; index < bookmarkItems.value.length; index += columns) {
+    const rowItems = bookmarkItems.value.slice(index, index + columns);
+    rows.push({ key: rowItems.map((item) => item.id).join('|'), items: rowItems });
+  }
+  return rows;
+});
 
 const savingKind = ref<'note' | 'playlist' | 'favorite' | 'bookmarks' | 'file' | ''>('');
 const savingBookmarkId = ref('');
@@ -578,6 +637,10 @@ async function loadMoreBookmarks(): Promise<void> {
   await loadBookmarkPage(false);
 }
 
+function openBookmark(bookmark: PublicBookmark): void {
+  window.open(bookmark.url, '_blank', 'noopener,noreferrer');
+}
+
 function scrollPageTop(): void {
   pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -990,7 +1053,7 @@ onMounted(() => {
         </article>
 
         <!-- 书签分组 -->
-        <section v-else-if="bookmarkShare" class="bookmarks">
+        <section v-else-if="bookmarkShare" ref="bookmarkSectionRef" class="bookmarks">
           <div class="h-share-head">
             <div>
               <h2>{{ bookmarkShare.group.name }}</h2>
@@ -1013,10 +1076,11 @@ onMounted(() => {
             class="h-share-bookmark-list"
             padding-right="1.5rem"
             :padding-top="shareListTopInset"
-            :items="bookmarkItems"
+            :items="bookmarkRows"
             :item-size="bookmarkRowSize"
+            :reset-key="bookmarkGridColumns"
             item-resizable
-            key-field="id"
+            key-field="key"
             height="min(56vh, 30rem)"
             :has-more="Boolean(bookmarkNextCursor)"
             :loading-more="bookmarkLoading"
@@ -1024,40 +1088,62 @@ onMounted(() => {
             :padding-bottom="6"
             @load-more="loadMoreBookmarks"
           >
-            <template #default="{ item: bookmark }">
-              <div class="bookmark">
-                <a
-                  class="bookmark-link"
-                  :href="bookmark.url"
-                  target="_blank"
-                  rel="noopener noreferrer"
+            <template #default="{ item: row }">
+              <div
+                class="bookmark-grid-row"
+                :style="{
+                  gridTemplateColumns: `repeat(${bookmarkGridColumns}, minmax(0, 1fr))`,
+                  gap: `${bookmarkGridGap}px`,
+                  paddingBottom: `${bookmarkGridGap}px`,
+                }"
+              >
+                <article
+                  v-for="bookmark in row.items"
+                  :key="bookmark.id"
+                  class="bookmark-card"
+                  :title="bookmark.url"
+                  @click="openBookmark(bookmark)"
                 >
-                  <img
-                    v-if="bookmark.iconUrl && !imageFailed(bookmark.iconUrl)"
-                    class="bookmark-icon"
-                    :src="bookmark.iconUrl"
-                    alt=""
-                    @error="markImageFailed(bookmark.iconUrl)"
-                  />
-                  <span v-else class="bookmark-icon blank"><IconBookmark /></span>
-                  <span class="bookmark-body">
-                    <span class="bookmark-title">{{ bookmark.title }}</span>
-                    <span v-if="bookmark.description" class="bookmark-desc">{{
-                      bookmark.description
-                    }}</span>
-                    <span class="bookmark-url">{{ bookmark.url }}</span>
-                  </span>
-                </a>
-                <button
-                  v-if="!isOwnShare"
-                  class="bookmark-save"
-                  :disabled="savingBookmarkId === bookmark.id"
-                  title="保存到我的书签"
-                  aria-label="保存到我的书签"
-                  @click="openBookmarkSave(bookmark.id)"
-                >
-                  <IconBookmarkPlus />
-                </button>
+                  <div class="bookmark-card-top">
+                    <img
+                      v-if="bookmark.iconUrl && !imageFailed(bookmark.iconUrl)"
+                      class="bookmark-card-icon"
+                      :src="bookmark.iconUrl"
+                      :alt="bookmark.title"
+                      loading="lazy"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                      @error="markImageFailed(bookmark.iconUrl)"
+                    />
+                    <span v-else class="bookmark-card-icon blank"><IconBookmark /></span>
+
+                    <div class="bookmark-card-meta">
+                      <span class="bookmark-card-title">{{ bookmark.title }}</span>
+                      <span class="bookmark-card-host">{{ hostOf(bookmark.url) }}</span>
+                    </div>
+
+                    <button
+                      v-if="!isOwnShare"
+                      class="bookmark-save"
+                      :disabled="savingBookmarkId === bookmark.id"
+                      title="保存到我的书签"
+                      aria-label="保存到我的书签"
+                      @click.stop="openBookmarkSave(bookmark.id)"
+                    >
+                      <IconBookmarkPlus />
+                    </button>
+                  </div>
+
+                  <p v-if="bookmark.description" class="bookmark-card-desc">
+                    {{ bookmark.description }}
+                  </p>
+
+                  <div v-if="bookmark.tags.length > 0" class="bookmark-card-tags">
+                    <span v-for="tag in bookmark.tags" :key="tag" class="bookmark-card-tag"
+                      >#{{ tag }}</span
+                    >
+                  </div>
+                </article>
               </div>
             </template>
 
@@ -1691,35 +1777,86 @@ onMounted(() => {
   border-left: 2px solid var(--h-primary-border);
 }
 
-.bookmark-list {
+.bookmark-grid-row {
+  display: grid;
+  box-sizing: border-box;
+}
+
+.bookmark-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.375rem;
-  padding-top: 0.25rem;
+  box-sizing: border-box;
+  gap: 0.625rem;
+  padding: 0.875rem;
+  overflow: hidden;
+  cursor: pointer;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.875rem;
+  box-shadow: 0 0.0625rem 0.125rem rgba(0, 0, 0, 0.04);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
-.bookmark {
+.bookmark-card:hover {
+  background: color-mix(in oklab, var(--h-surface) 92%, var(--h-primary) 3%);
+  border-color: var(--h-primary-border);
+  box-shadow: 0 0.625rem 1.5rem rgba(0, 0, 0, 0.12);
+  z-index: 2;
+}
+
+.bookmark-card-top {
   display: flex;
-  gap: 0.25rem;
+  gap: 0.5rem;
   align-items: center;
-  padding: 0.125rem 0.25rem 0.125rem 0;
-  margin-bottom: 0.375rem;
-  border-radius: 0.5rem;
+  min-width: 0;
 }
 
-.bookmark:hover {
-  background: var(--h-hover);
+.bookmark-card-icon {
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 2.25rem;
+  object-fit: contain;
+  background: color-mix(in oklab, var(--h-surface) 18%, white 82%);
+  border: 1px solid color-mix(in oklab, var(--h-border) 70%, white 30%);
+  border-radius: 0.625rem;
 }
 
-.bookmark-link {
+.bookmark-card-icon.blank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9375rem;
+  color: var(--h-primary);
+}
+
+.bookmark-card-meta {
   display: flex;
   flex: 1;
-  gap: 0.625rem;
-  align-items: flex-start;
+  flex-direction: column;
   min-width: 0;
-  padding: 0.5rem 0.375rem 0.5rem 0.625rem;
-  text-decoration: none;
-  border-radius: 0.5rem;
+}
+
+.bookmark-card-title,
+.bookmark-card-host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bookmark-card-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+}
+
+.bookmark-card-host {
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
 }
 
 .bookmark-save {
@@ -1727,13 +1864,13 @@ onMounted(() => {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
+  width: 1.75rem;
+  height: 1.75rem;
   color: var(--h-text-dim);
   cursor: pointer;
   background: transparent;
   border: 0;
-  border-radius: 50%;
+  border-radius: 0.375rem;
 }
 
 .bookmark-save:hover:not(:disabled) {
@@ -1746,46 +1883,35 @@ onMounted(() => {
   opacity: 0.45;
 }
 
-.bookmark-icon {
-  width: 1.5rem;
-  height: 1.5rem;
-  object-fit: contain;
-  border-radius: 0.3125rem;
+.bookmark-save svg {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
-.bookmark-icon.blank {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--h-text-dim);
-  background: var(--h-surface-2);
-}
-
-.bookmark-body {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.bookmark-title {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--h-text-strong);
-}
-
-.bookmark-desc {
-  margin-top: 0.125rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-}
-
-.bookmark-url {
-  margin-top: 0.125rem;
+.bookmark-card-desc {
+  display: -webkit-box;
+  margin: 0;
   overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1.55;
+  color: var(--h-text-dim);
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.bookmark-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.bookmark-card-tag {
+  padding: 0.0625rem 0.4375rem;
   font-size: 0.625rem;
   color: var(--h-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  background: var(--h-primary-soft);
+  border: 1px solid color-mix(in oklab, var(--h-primary) 18%, transparent);
+  border-radius: 999rem;
 }
 
 .notebook-share {
