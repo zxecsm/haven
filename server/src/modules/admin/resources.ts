@@ -4,6 +4,14 @@ import si from 'systeminformation';
 
 import { env } from '../../config/env.js';
 
+export interface DiskUsage {
+  path: string;
+  total: number;
+  free: number;
+  used: number;
+  usage: number;
+}
+
 export interface ResourceSnapshot {
   at: number;
   totalMem: number;
@@ -11,7 +19,36 @@ export interface ResourceSnapshot {
   swapTotal: number;
   swapFree: number;
   cpuUsage: number;
-  disk: { path: string; total: number; free: number; used: number; usage: number } | null;
+  disk: DiskUsage | null;
+}
+
+/**
+ * 按 df 的口径换算磁盘占用：
+ * - 已用 = blocks - bfree（包含文件系统为 root 保留的块）
+ * - 可用 = bavail（普通用户实际可用块数，不含保留块）
+ * - 使用率 = 已用 / (已用 + 可用)，与 df 的 Use% 一致
+ */
+export function diskUsageFromStatfs(
+  fs: {
+    blocks: number | bigint;
+    bfree: number | bigint;
+    bavail: number | bigint;
+    bsize: number | bigint;
+  },
+  path: string,
+): DiskUsage {
+  const bsize = Number(fs.bsize);
+  const total = Number(fs.blocks) * bsize;
+  const free = Number(fs.bavail) * bsize;
+  const used = (Number(fs.blocks) - Number(fs.bfree)) * bsize;
+  const denom = used + free;
+  return {
+    path,
+    total,
+    free,
+    used,
+    usage: denom > 0 ? used / denom : 0,
+  };
 }
 
 let snapshot: ResourceSnapshot | null = null;
@@ -29,18 +66,7 @@ async function sample(): Promise<void> {
       statfs(env.dataDir).catch(() => null),
     ]);
     let disk: ResourceSnapshot['disk'] = null;
-    if (fs) {
-      const total = Number(fs.blocks) * Number(fs.bsize);
-      const free = Number(fs.bavail) * Number(fs.bsize);
-      const used = total - free;
-      disk = {
-        path: env.dataDir,
-        total,
-        free,
-        used,
-        usage: total > 0 ? used / total : 0,
-      };
-    }
+    if (fs) disk = diskUsageFromStatfs(fs, env.dataDir);
     snapshot = {
       at: Date.now(),
       totalMem: mem.total,

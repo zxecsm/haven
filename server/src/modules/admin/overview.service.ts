@@ -21,7 +21,7 @@ import {
   type MetricSample,
   type RequestSnapshot,
 } from './metrics.js';
-import { resourceSnapshot } from './resources.js';
+import { diskUsageFromStatfs, resourceSnapshot } from './resources.js';
 import { logStats } from './logs.service.js';
 import { reclaimableStats } from '../library/service.js';
 
@@ -239,17 +239,7 @@ function counts(): Overview['app'] {
 
 async function diskUsage(): Promise<Overview['disk']> {
   try {
-    const info = await statfs(env.dataDir);
-    const total = Number(info.blocks) * Number(info.bsize);
-    const free = Number(info.bavail) * Number(info.bsize);
-    const used = total - free;
-    return {
-      path: env.dataDir,
-      total,
-      free,
-      used,
-      usage: total > 0 ? used / total : 0,
-    };
+    return diskUsageFromStatfs(await statfs(env.dataDir), env.dataDir);
   } catch {
     return null;
   }
