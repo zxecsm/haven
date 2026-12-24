@@ -609,6 +609,24 @@ describe('统一分享', () => {
     expect(file.text).toBe('inside secret');
   });
 
+  it('登录用户输入密码解锁目录分享不会把用户 ID 当作分页游标', async () => {
+    await admin.post('/api/files/dir').send({ path: '/', name: 'authed-dir-share' }).expect(201);
+    await admin
+      .post('/api/files/file')
+      .send({ path: '/authed-dir-share', name: 'hello.txt', content: 'hello' })
+      .expect(201);
+    const share = await admin
+      .post('/api/shares')
+      .send({ kind: 'file', target: '/authed-dir-share', password: 'dir-pass' })
+      .expect(201);
+
+    const unlocked = await alice
+      .post(`/api/public/shares/${share.body.token}/unlock`)
+      .send({ password: 'dir-pass' })
+      .expect(200);
+    expect(unlocked.body.entries.map((item: { name: string }) => item.name)).toContain('hello.txt');
+  });
+
   it('无密码文件分享可作为公开直链（CORS + 可缓存）', async () => {
     const share = await admin
       .post('/api/shares')

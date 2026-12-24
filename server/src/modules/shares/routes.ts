@@ -221,6 +221,7 @@ publicShareRoutes.post('/:token/unlock', shareUnlockLimiter, async (req, res) =>
     false,
     1,
     100,
+    undefined,
     req.user?.id,
   );
   if (row.password_hash) {
