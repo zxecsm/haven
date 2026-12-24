@@ -514,6 +514,11 @@ onBeforeUnmount(() => {
     transform 0.25s ease;
 }
 
+.hero:hover {
+  background: var(--h-surface);
+  border-color: var(--h-border);
+}
+
 /*
  * 大时钟始终保留：打开窗口后仍然显示在左上角。
  * 窗口本身有独立 stacking context，不会被时钟覆盖。
