@@ -18,6 +18,7 @@ import IconLink from '~icons/lucide/link';
 import IconList from '~icons/lucide/list';
 import IconPencil from '~icons/lucide/pencil';
 import IconRefresh from '~icons/lucide/refresh-cw';
+import IconSearch from '~icons/lucide/search';
 import IconStar from '~icons/lucide/star';
 import IconTrash2 from '~icons/lucide/trash-2';
 import IconTriangleAlert from '~icons/lucide/triangle-alert';
@@ -56,7 +57,6 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { isTouchPointer } from '@/composables/useTouchDrag';
-import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import Select from '@/components/ui/Select.vue';
 import { useAuthStore } from '@/stores/auth';
@@ -253,6 +253,10 @@ function relativeTime(ms: number): string {
 }
 
 const deepSearch = useStorage('haven:files:deep', true);
+
+/** 搜索栏是否展开：默认收起，点工具栏的搜索按钮才显示 */
+const searchOpen = ref(false);
+const searchInputRef = ref<{ focus: () => void }>();
 
 const fileInput = ref<HTMLInputElement>();
 const folderInput = ref<HTMLInputElement>();
@@ -1634,6 +1638,35 @@ function onKeyboard(event: KeyboardEvent): void {
     selected.value = [];
     selectionAnchor.value = null;
   }
+
+  if (ctrl && key === 'f') {
+    event.preventDefault();
+    openSearch();
+  }
+}
+
+/** 展开搜索栏并聚焦输入框；已展开时再次触发只聚焦 */
+function openSearch(): void {
+  searchOpen.value = true;
+  void nextTick(() => searchInputRef.value?.focus());
+}
+
+/** 收起搜索栏：清空关键词并恢复完整目录列表 */
+function collapseSearch(): void {
+  closeSearch();
+  searchOpen.value = false;
+}
+
+function toggleSearch(): void {
+  if (searchOpen.value) collapseSearch();
+  else openSearch();
+}
+
+function onSearchKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    collapseSearch();
+  }
 }
 
 function onPaste(event: ClipboardEvent): void {
@@ -2547,8 +2580,17 @@ watch(
   () => props.path,
   (path) => {
     searchSession.boundPath = path;
-    closeSearch();
+    collapseSearch();
   },
+);
+
+// 标签页恢复出上次的搜索关键词时自动展开搜索栏，让关键词和结果可见
+watch(
+  query,
+  (value) => {
+    if (value) searchOpen.value = true;
+  },
+  { immediate: true },
 );
 
 // 搜索结果的排序和隐藏文件由服务端处理，切换时重新拉第一页
@@ -2909,6 +2951,18 @@ onBeforeUnmount(() => {
       <div class="actions">
         <NButton
           class="h-icon-btn"
+          :class="{ 'is-active': searchOpen || Boolean(query) }"
+          quaternary
+          size="small"
+          :title="searchOpen ? '收起搜索' : '搜索'"
+          :aria-label="searchOpen ? '收起搜索' : '搜索'"
+          :aria-expanded="searchOpen"
+          @click="toggleSearch"
+        >
+          <template #icon><IconSearch /></template>
+        </NButton>
+        <NButton
+          class="h-icon-btn"
           quaternary
           size="small"
           title="上传"
@@ -3001,14 +3055,16 @@ onBeforeUnmount(() => {
       </span>
     </div>
 
-    <!-- 搜索 + 选中操作 -->
-    <div class="subbar">
+    <!-- 搜索栏：默认收起，点工具栏搜索按钮展开；收起时清空关键词 -->
+    <div v-if="searchOpen" class="subbar">
       <div class="search-wrap">
         <SearchInput
+          ref="searchInputRef"
           v-model="query"
           :placeholder="deepSearch ? '搜索当前目录及所有子目录…' : '仅在当前目录搜索…'"
           :busy="searching"
           @search="runSearch"
+          @keydown.esc="onSearchKeydown"
         >
           <template #suffix>
             <NButton
@@ -3025,14 +3081,16 @@ onBeforeUnmount(() => {
           </template>
         </SearchInput>
       </div>
-
-      <SelectAllButton
-        v-if="selected.length === 0"
-        :all-selected="allSelected"
-        :disabled="visibleEntries.length === 0"
-        :select-title="totalCount > visibleEntries.length ? '全选已加载' : '全选'"
-        @toggle="toggleSelectAll"
-      />
+      <NButton
+        class="h-icon-btn"
+        quaternary
+        size="small"
+        title="收起搜索"
+        aria-label="收起搜索"
+        @click="collapseSearch"
+      >
+        <template #icon><IconX /></template>
+      </NButton>
     </div>
 
     <div v-if="query && searchSnapshotId && !searching" class="search-meta">
@@ -3775,9 +3833,9 @@ onBeforeUnmount(() => {
 }
 
 .subbar {
-  flex-wrap: wrap;
-  gap: 1rem;
-  row-gap: 0.375rem;
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+  align-items: center;
   padding-top: 0.375rem;
   padding-bottom: 0.375rem;
   border-bottom: 1px solid var(--h-border);
@@ -4961,8 +5019,7 @@ onBeforeUnmount(() => {
   }
 
   .subbar {
-    flex-wrap: wrap;
-    row-gap: 0.375rem;
+    flex-wrap: nowrap;
   }
 
   .search {
