@@ -32,10 +32,6 @@ const icon = computed(() => {
 });
 
 function onClick(): void {
-  if (isFolder.value) {
-    emit('toggle', props.node.id, !isOpen.value);
-    return;
-  }
   emit('select', props.node.id);
 }
 </script>
@@ -44,7 +40,7 @@ function onClick(): void {
   <div class="nb-node">
     <div
       class="nb-row"
-      :class="{ active: node.kind === 'note' && selectedId === node.id }"
+      :class="{ active: selectedId === node.id }"
       :style="{ paddingLeft: `${0.5 + depth * 0.875}rem` }"
       @click="onClick"
     >

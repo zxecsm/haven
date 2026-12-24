@@ -11,13 +11,14 @@ import IconLock from '~icons/lucide/lock';
 import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconSave from '~icons/lucide/save';
-import { useMessage } from 'naive-ui';
+import { NVirtualList, useMessage } from 'naive-ui';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { ApiError } from '@/api/http';
 import { musicApi } from '@/api/music';
 import { publicShareApi } from '@/api/shares';
+import TreeAutoLoad from '@/apps/notes/TreeAutoLoad.vue';
 import {
   buildNoteTree,
   findTreeNode,
@@ -140,10 +141,7 @@ const notebookRows = computed<FlatNoteRow[]>(() =>
     'root',
   ),
 );
-const notebookListHeight = computed(() => {
-  const rows = Math.max(1, notebookRows.value.length);
-  return `min(68vh, ${rows * notebookRowSize.value + 4}px)`;
-});
+const selectedNotebookId = ref<string | null>(null);
 const selectedNotebookNote = ref<PublicNoteShare['note'] | null>(null);
 const notebookNoteLoading = ref(false);
 const notebookNoteHtml = computed(() =>
@@ -491,6 +489,7 @@ async function loadNotebookRoot(): Promise<void> {
   notebookLoading.value = {};
   notebookExpanded.value = {};
   notebookSidebarOpen.value = false;
+  selectedNotebookId.value = null;
   selectedNotebookNote.value = null;
 }
 
@@ -505,7 +504,7 @@ async function ensureNotebookChildren(node: TreeNode): Promise<void> {
     notebookLoaded.value = { ...notebookLoaded.value, [key]: true };
     notebookMore.value = { ...notebookMore.value, [key]: page.nextCursor };
   } catch (err) {
-    error.value = (err as Error).message;
+    message.error((err as Error).message);
   } finally {
     notebookLoading.value = { ...notebookLoading.value, [key]: false };
   }
@@ -530,10 +529,16 @@ async function loadMoreNotebook(id: string | null): Promise<void> {
     mergeNotebookPage(page);
     notebookMore.value = { ...notebookMore.value, [key]: page.nextCursor };
   } catch (err) {
-    error.value = (err as Error).message;
+    message.error((err as Error).message);
   } finally {
     notebookLoading.value = { ...notebookLoading.value, [key]: false };
   }
+}
+
+function selectNotebookNode(id: string): void {
+  selectedNotebookId.value = id;
+  const node = findTreeNode(notebookTree.value, id);
+  if (node?.kind === 'note') void selectNotebookNote(id);
 }
 
 async function selectNotebookNote(id: string): Promise<void> {
@@ -749,17 +754,24 @@ onMounted(() => {
               class="nb-backdrop"
               @click="notebookSidebarOpen = false"
             />
-            <aside id="notebook-tree" class="nb-side" :class="{ open: notebookSidebarOpen }">
-              <VirtualList
+            <aside
+              id="notebook-tree"
+              class="nb-side h-sidebar"
+              :class="{ open: notebookSidebarOpen }"
+            >
+              <NVirtualList
                 v-if="notebookRows.length > 0"
-                class="nb-tree-list"
-                padding-right="0.5rem"
-                :style="{ '--nb-row-height': `${notebookRowSize}px` }"
+                class="nb-tree-list h-vl-inset-x"
+                :style="{
+                  '--nb-row-height': `${notebookRowSize}px`,
+                  '--tree-row-height': `${notebookRowSize}px`,
+                }"
                 :items="notebookRows"
                 :item-size="notebookRowSize"
                 key-field="key"
-                :height="notebookListHeight"
-                :padding-bottom="4"
+                ignore-item-resize
+                :padding-top="4"
+                :padding-bottom="8"
               >
                 <template #default="{ item: row }">
                   <PublicNoteTreeItem
@@ -767,23 +779,16 @@ onMounted(() => {
                     :node="row.node"
                     :depth="row.depth"
                     :expanded="notebookExpanded"
-                    :selected-id="selectedNotebookNote?.id ?? null"
+                    :selected-id="selectedNotebookId"
                     @toggle="toggleNotebookNode"
-                    @select="selectNotebookNote"
+                    @select="selectNotebookNode"
                   />
-                  <div
+                  <TreeAutoLoad
                     v-else-if="row.type === 'more'"
-                    class="nb-more-row"
+                    :loading="Boolean(notebookLoading[row.parentKey])"
                     :style="{ paddingLeft: `${0.5 + row.depth * 0.875}rem` }"
-                  >
-                    <button
-                      class="nb-more"
-                      :disabled="Boolean(notebookLoading[row.parentKey])"
-                      @click="loadMoreNotebook(row.parentId)"
-                    >
-                      {{ notebookLoading[row.parentKey] ? '加载中…' : '加载更多' }}
-                    </button>
-                  </div>
+                    @load="loadMoreNotebook(row.parentId)"
+                  />
                   <p
                     v-else
                     class="nb-loading-row"
@@ -792,7 +797,7 @@ onMounted(() => {
                     加载中…
                   </p>
                 </template>
-              </VirtualList>
+              </NVirtualList>
               <CatEmpty
                 v-else-if="!notebookLoading.root"
                 size="xs"
@@ -1649,41 +1654,46 @@ onMounted(() => {
 .nb-layout {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
+  grid-template-columns: var(--h-sidebar-width) minmax(0, 1fr);
   gap: 1rem;
+  height: 68vh;
   min-height: 22rem;
 }
 
 .nb-side {
-  max-height: 68vh;
+  height: 100%;
+  max-height: 100%;
   overflow: hidden;
-  border-right: 1px solid var(--h-border);
 }
 
 .nb-tree-list {
-  flex: none;
+  --h-vl-padding-x: 0.375rem;
+  flex: 1;
   min-height: 0;
 }
 
-.nb-more-row {
-  display: flex;
-  align-items: center;
-  height: var(--nb-row-height, 1.875rem);
-  padding-right: 0.375rem;
-}
-
+/* “加载中”行必须和树节点一样高，虚拟列表才不会错位 */
 .nb-loading-row {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
+  width: 100%;
   height: var(--nb-row-height, 1.875rem);
+  padding: 0 0.375rem;
   margin: 0;
+  overflow: hidden;
+  font-family: inherit;
   font-size: 0.6875rem;
   color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }
 
 .nb-main {
   min-width: 0;
-  max-height: 68vh;
+  height: 100%;
+  max-height: 100%;
   overflow-y: auto;
 }
 
@@ -1692,36 +1702,6 @@ onMounted(() => {
   font-size: 1rem;
   font-weight: 600;
   color: var(--h-text-strong);
-}
-
-.nb-more {
-  display: block;
-  width: 100%;
-  padding: 0.375rem;
-  margin-top: 0.5rem;
-  font-family: inherit;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.nb-more:hover:not(:disabled) {
-  color: var(--h-text);
-  background: var(--h-hover);
-}
-
-.nb-more:disabled {
-  cursor: wait;
-  opacity: 0.55;
-}
-
-.nb-more-row .nb-more {
-  height: 1.625rem;
-  padding: 0 0.375rem;
-  margin-top: 0;
 }
 
 @media (max-width: 767px) {
@@ -1754,27 +1734,21 @@ onMounted(() => {
     bottom: 0;
     left: 0;
     z-index: 20;
-    width: min(86%, 18rem);
+    width: var(--h-sidebar-compact-width);
+    height: auto;
     max-height: none;
-    padding: 0.25rem 0.5rem 0.5rem;
+    padding: 0;
     overflow: hidden;
     overscroll-behavior: contain;
-    background: var(--h-surface);
     border-right: 1px solid var(--h-border);
     border-bottom: 0;
-    border-radius: 0 0.5rem 0.5rem 0;
-    box-shadow: 0.75rem 0 1.5rem rgba(0, 0, 0, 0.35);
+    border-radius: 0;
     transform: translateX(-100%);
     transition: transform 0.2s ease;
   }
 
   .nb-side.open {
     transform: none;
-  }
-
-  /* 抽屉里的列表撑满可用高度，不再按内容高度收缩 */
-  .nb-tree-list {
-    height: 100% !important;
   }
 
   .nb-backdrop {
