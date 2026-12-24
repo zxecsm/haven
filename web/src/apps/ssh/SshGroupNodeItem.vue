@@ -144,6 +144,7 @@ function commitRename(): void {
       @click="onGroupClick"
     >
       <button
+        v-if="total > 0"
         class="chevron"
         :class="{ open: showOpen }"
         :title="showOpen ? '收起' : '展开'"
@@ -152,6 +153,7 @@ function commitRename(): void {
       >
         <IconChevronRight />
       </button>
+      <span v-else class="chevron placeholder" aria-hidden="true" />
       <component :is="showOpen ? IconFolderOpen : IconFolder" class="icon" />
 
       <input
@@ -325,12 +327,16 @@ function commitRename(): void {
     background 0.12s ease;
 }
 
-.chevron:hover {
+.chevron:not(.placeholder):hover {
   background: var(--h-hover);
 }
 
 .chevron.open {
   transform: rotate(90deg);
+}
+
+.chevron.placeholder {
+  cursor: default;
 }
 
 .icon {

@@ -9,11 +9,13 @@ const props = withDefaults(
     width?: 'sm' | 'md' | 'lg';
     maskClosable?: boolean;
     closeOnEsc?: boolean;
+    closable?: boolean;
   }>(),
   {
     width: 'md',
     maskClosable: false,
     closeOnEsc: false,
+    closable: true,
   },
 );
 
@@ -103,7 +105,7 @@ function handleMaskClick(event: MouseEvent): void {
     preset="card"
     :title="title"
     :bordered="false"
-    :closable="!$slots.footer"
+    :closable="closable && !$slots.footer"
     class="form-dialog"
     :style="dialogStyle"
     :mask-closable="maskClosable"

@@ -131,6 +131,7 @@ watch(
     :show="show"
     :title="created ? '分享已创建' : '创建分享链接'"
     width="sm"
+    :closable="!created"
     @mask-click="confirmShareDialogMask"
     @esc="guard.closeNow"
     @update:show="(value) => !value && closeShareDialogNow()"

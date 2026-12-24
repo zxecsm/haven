@@ -49,6 +49,7 @@ import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SearchInput from '@/components/SearchInput.vue';
+import ShareDialog from '@/components/ShareDialog.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import VirtualList from '@/components/VirtualList.vue';
 import type { VirtualListAnchor } from '@/composables/useVirtualListController';
@@ -600,8 +601,6 @@ const offlineName = ref('');
 const shareOpen = ref(false);
 const sharePath = ref('');
 const shareName = ref('');
-const shareExpiry = ref<number | null>(24);
-const sharePassword = ref('');
 
 const mediaOpen = ref(false);
 const mediaKind = ref<'music' | 'wallpaper'>('music');
@@ -615,7 +614,6 @@ const mediaPlaylists = ref<MusicPlaylist[]>([]);
 const mediaBusy = ref(false);
 const dialogBusy = ref(false);
 const zipBusy = ref(false);
-const shareBusy = ref(false);
 
 const dialogGuard = useDirtyForm(
   // 只把用户可编辑的名称当作表单内容；dialogMode 是弹窗开关状态，
@@ -655,15 +653,6 @@ const offlineGuard = useDirtyForm(
 );
 const { closeNow: closeOfflineNow, confirmMaskClose: confirmOfflineMask } = offlineGuard;
 
-const shareGuard = useDirtyForm(
-  () => [shareExpiry.value, sharePassword.value],
-  () => {
-    shareOpen.value = false;
-  },
-  '分享设置已经修改，关闭后不会保留。',
-);
-const { closeNow: closeShareNow, confirmMaskClose: confirmShareMask } = shareGuard;
-
 const mediaGuard = useDirtyForm(
   () => [
     mediaKind.value,
@@ -679,13 +668,6 @@ const mediaGuard = useDirtyForm(
   '导入选项已经修改，关闭后不会保留。',
 );
 const { closeNow: closeMediaNow, confirmMaskClose: confirmMediaMask } = mediaGuard;
-
-const expiryOptions = [
-  { label: '1 小时', value: 1 },
-  { label: '1 天', value: 24 },
-  { label: '7 天', value: 24 * 7 },
-  { label: '永久有效', value: 0 },
-];
 
 const mediaVisibilityOptions = [
   { label: '私密', value: 'private' },
@@ -2395,30 +2377,7 @@ async function toggleFavorite(path = props.path): Promise<void> {
 function openShareDialog(entry: FileEntry): void {
   sharePath.value = entry.path;
   shareName.value = entry.name;
-  shareExpiry.value = 24;
-  sharePassword.value = '';
   shareOpen.value = true;
-  shareGuard.markClean();
-}
-
-async function createShare(): Promise<void> {
-  if (shareBusy.value) return;
-  shareBusy.value = true;
-  try {
-    const share = await filesApi.createShare(
-      sharePath.value,
-      shareExpiry.value === 0 ? null : shareExpiry.value,
-      sharePassword.value.trim() || undefined,
-    );
-    const url = `${location.origin}${share.directUrl || share.url}`;
-    await navigator.clipboard.writeText(url).catch(() => undefined);
-    closeShareNow();
-    message.success(share.directUrl ? '文件直链已复制' : '分享链接已复制');
-  } catch (error) {
-    message.error((error as Error).message);
-  } finally {
-    shareBusy.value = false;
-  }
 }
 
 const mediaPlaylistOptions = computed(() =>
@@ -3700,41 +3659,13 @@ onBeforeUnmount(() => {
       </template>
     </FormDialog>
 
-    <FormDialog
-      :show="shareOpen"
-      title="创建分享链接"
-      width="sm"
-      @mask-click="confirmShareMask"
-      @esc="closeShareNow"
-      @update:show="(value) => !value && closeShareNow()"
-    >
-      <NForm label-placement="top" size="small">
-        <FormField label="分享对象">
-          <NInput :value="shareName" readonly />
-        </FormField>
-        <FormField label="有效期">
-          <Select v-model:value="shareExpiry" :options="expiryOptions" />
-        </FormField>
-        <FormField label="访问密码">
-          <NInput
-            v-model:value="sharePassword"
-            type="password"
-            show-password-on="click"
-            placeholder="留空表示不需要密码"
-            maxlength="128"
-          />
-        </FormField>
-        <p class="form-tip">创建后自动复制链接；文件或文件夹都可以分享。</p>
-      </NForm>
-      <template #footer>
-        <FormActions
-          submit-text="创建并复制"
-          :loading="shareBusy"
-          @cancel="closeShareNow()"
-          @submit="createShare"
-        />
-      </template>
-    </FormDialog>
+    <ShareDialog
+      v-if="sharePath"
+      v-model:show="shareOpen"
+      kind="file"
+      :target="sharePath"
+      :title="shareName"
+    />
 
     <FormDialog
       :show="mediaOpen"

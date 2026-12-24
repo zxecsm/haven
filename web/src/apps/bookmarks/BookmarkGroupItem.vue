@@ -306,7 +306,7 @@ function onLongPress(): void {
     background 0.12s ease;
 }
 
-.chevron:hover {
+.chevron:not(.placeholder):hover {
   background: var(--h-hover);
 }
 
