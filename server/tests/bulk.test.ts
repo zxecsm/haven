@@ -77,9 +77,8 @@ afterAll(async () => {
 describe('统一批量操作', () => {
   it('limits.bulk 默认 5000，支持动态更新并立即校验边界', async () => {
     const { getConfig } = await import('../src/config/index.js');
-    const { INTERNAL_BATCH_SIZE, chunkInternal, getBulkLimit } = await import(
-      '../src/utils/batch.js'
-    );
+    const { INTERNAL_BATCH_SIZE, chunkInternal, getBulkLimit } =
+      await import('../src/utils/batch.js');
 
     expect(getConfig().limits.bulk).toBe(5000);
     expect(getBulkLimit()).toBe(5000);
@@ -92,8 +91,14 @@ describe('统一批量操作', () => {
     const initial = await agent.get('/api/admin/config').expect(200);
     expect(initial.body.limits.bulk).toBe(5000);
 
-    await agent.put('/api/admin/config').send({ limits: { bulk: 0 } }).expect(400);
-    await agent.put('/api/admin/config').send({ limits: { bulk: 1_000_001 } }).expect(400);
+    await agent
+      .put('/api/admin/config')
+      .send({ limits: { bulk: 0 } })
+      .expect(400);
+    await agent
+      .put('/api/admin/config')
+      .send({ limits: { bulk: 1_000_001 } })
+      .expect(400);
 
     const ids = [
       await createNote('动态批量一'),
@@ -104,12 +109,30 @@ describe('统一批量操作', () => {
     try {
       const updated = await agent
         .put('/api/admin/config')
-        .send({ limits: { bulk: 2 } })
+        .send({
+          limits: {
+            bulk: 2,
+            clipboard: { maxMb: 3 },
+            notifications: { max: 321 },
+            tasks: { history: 45 },
+            ssh: { hosts: 12, groups: 7 },
+          },
+          uploads: { avatar: 3 * 1024 * 1024, musicCover: 4 * 1024 * 1024 },
+        })
         .expect(200);
       expect(updated.body.limits.bulk).toBe(2);
       expect(getBulkLimit()).toBe(2);
       const limits = await agent.get('/api/users/limits').expect(200);
-      expect(limits.body).toEqual({ bulk: 2 });
+      expect(limits.body).toEqual({
+        bulk: 2,
+        clipboardMaxMb: 3,
+        notificationsMax: 321,
+        tasksHistory: 45,
+        sshHosts: 12,
+        sshGroups: 7,
+        avatarMaxBytes: 3 * 1024 * 1024,
+        musicCoverMaxBytes: 4 * 1024 * 1024,
+      });
 
       const denied = await agent.post('/api/notes/batch/delete').send({ ids });
       expect(denied.status).toBe(400);
@@ -122,15 +145,39 @@ describe('统一批量操作', () => {
       );
 
       // 调大后同一请求立即可用，不需要重启或重建路由
-      await agent.put('/api/admin/config').send({ limits: { bulk: 3 } }).expect(200);
+      await agent
+        .put('/api/admin/config')
+        .send({ limits: { bulk: 3 } })
+        .expect(200);
       const deleted = await agent.post('/api/notes/batch/delete').send({ ids }).expect(200);
       expect(deleted.body).toEqual({ removed: 3 });
     } finally {
-      await agent.put('/api/admin/config').send({ limits: { bulk: 5000 } }).expect(200);
+      await agent
+        .put('/api/admin/config')
+        .send({
+          limits: {
+            bulk: 5000,
+            clipboard: { maxMb: 2 },
+            notifications: { max: 1000 },
+            tasks: { history: 100 },
+            ssh: { hosts: 1000, groups: 200 },
+          },
+          uploads: { avatar: 5 * 1024 * 1024, musicCover: 5 * 1024 * 1024 },
+        })
+        .expect(200);
     }
 
     expect(getBulkLimit()).toBe(5000);
-    expect((await agent.get('/api/users/limits').expect(200)).body).toEqual({ bulk: 5000 });
+    expect((await agent.get('/api/users/limits').expect(200)).body).toEqual({
+      bulk: 5000,
+      clipboardMaxMb: 2,
+      notificationsMax: 1000,
+      tasksHistory: 100,
+      sshHosts: 1000,
+      sshGroups: 200,
+      avatarMaxBytes: 5 * 1024 * 1024,
+      musicCoverMaxBytes: 5 * 1024 * 1024,
+    });
   });
 
   it('笔记批量移入回收站、恢复和彻底删除可跨 500 分片处理', async () => {

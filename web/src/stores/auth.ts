@@ -1,30 +1,62 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 
 import { authApi } from '@/api/auth';
 import { ApiError } from '@/api/http';
 import { userApi } from '@/api/user';
-import type { User } from '@/types/api';
+import type { RuntimeLimits, User } from '@/types/api';
+
+/** 默认值与后端配置保持同步；接口返回后会被服务端运行时配置覆盖 */
+export const DEFAULT_RUNTIME_LIMITS: RuntimeLimits = {
+  bulk: 5000,
+  clipboardMaxMb: 2,
+  notificationsMax: 1000,
+  tasksHistory: 100,
+  sshHosts: 1000,
+  sshGroups: 200,
+  avatarMaxBytes: 5 * 1024 * 1024,
+  musicCoverMaxBytes: 5 * 1024 * 1024,
+};
+
+function positiveInt(value: unknown, fallback: number): number {
+  const parsed = Math.trunc(Number(value));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function normalizeRuntimeLimits(input: Partial<RuntimeLimits>): RuntimeLimits {
+  const fallback = DEFAULT_RUNTIME_LIMITS;
+  return {
+    bulk: positiveInt(input.bulk, fallback.bulk),
+    clipboardMaxMb: positiveInt(input.clipboardMaxMb, fallback.clipboardMaxMb),
+    notificationsMax: positiveInt(input.notificationsMax, fallback.notificationsMax),
+    tasksHistory: positiveInt(input.tasksHistory, fallback.tasksHistory),
+    sshHosts: positiveInt(input.sshHosts, fallback.sshHosts),
+    sshGroups: positiveInt(input.sshGroups, fallback.sshGroups),
+    avatarMaxBytes: positiveInt(input.avatarMaxBytes, fallback.avatarMaxBytes),
+    musicCoverMaxBytes: positiveInt(input.musicCoverMaxBytes, fallback.musicCoverMaxBytes),
+  };
+}
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null);
   /** 首次会话探测是否完成，路由守卫依赖它避免闪烁 */
   const ready = ref(false);
   const busy = ref(false);
-  /** 服务端运行时批量操作上限（limits.bulk），默认值与后端保持一致 */
-  const bulkLimit = ref(5000);
+  /** 服务端运行时可调限制（批量操作、剪贴板、上传大小等），供前端提示与前置校验 */
+  const runtimeLimits = reactive<RuntimeLimits>({ ...DEFAULT_RUNTIME_LIMITS });
+  /** 批量操作上限的便捷读取（limits.bulk） */
+  const bulkLimit = computed(() => runtimeLimits.bulk);
 
   async function refreshLimits(): Promise<void> {
     try {
-      const result = await userApi.limits();
-      bulkLimit.value = Math.max(1, Math.trunc(result.bulk) || 5000);
+      Object.assign(runtimeLimits, normalizeRuntimeLimits(await userApi.limits()));
     } catch {
       // 获取失败时保留当前值，后端仍会做最终校验
     }
   }
 
-  function setBulkLimit(value: number): void {
-    bulkLimit.value = Math.max(1, Math.trunc(value) || 5000);
+  function setRuntimeLimits(next: Partial<RuntimeLimits>): void {
+    Object.assign(runtimeLimits, normalizeRuntimeLimits({ ...runtimeLimits, ...next }));
   }
 
   async function fetchUser(): Promise<void> {
@@ -80,10 +112,11 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     ready,
     busy,
+    runtimeLimits,
     bulkLimit,
     fetchUser,
     refreshLimits,
-    setBulkLimit,
+    setRuntimeLimits,
     setUser,
     login,
     register,

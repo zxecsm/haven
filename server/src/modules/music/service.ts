@@ -38,6 +38,7 @@ import {
   assertCanCreateTrack,
   assertCanFavorite,
   assertCanFavoritePlaylist,
+  assertMusicCoverSize,
 } from './limits.js';
 
 const AUDIO_EXT = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'opus', 'webm']);
@@ -1095,7 +1096,7 @@ export const musicService = {
 
     const changes = cleanTrackChanges(userId, patch);
     if (cover && cover.buffer.length > 0) {
-      if (cover.buffer.length > 5 * 1024 * 1024) throw AppError.badRequest('封面不能超过 5MB');
+      assertMusicCoverSize(cover.buffer.length);
       const coverMime = await validateCoverMime(cover.buffer, cover.mime);
       const stored = await libraryService.storeBuffer(cover.buffer, coverMime);
       await applyCover(id, 'music_cover', userId, stored.hash);

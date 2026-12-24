@@ -75,3 +75,22 @@ export function assertCanFavoritePlaylist(userId: string): void {
 export function assertBatchSize(count: number): void {
   assertBulkSize(count, '首歌曲');
 }
+
+/** 封面大小上限跟随 uploads.musicCover 动态配置 */
+export function musicCoverLimit(): number {
+  return getConfig().uploads.musicCover;
+}
+
+function formatMb(value: number): string {
+  if (value >= 1024 * 1024 * 1024) {
+    const gb = value / (1024 * 1024 * 1024);
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1)}GB`;
+  }
+  const mb = value / (1024 * 1024);
+  return `${Number.isInteger(mb) ? mb : mb.toFixed(1)}MB`;
+}
+
+export function assertMusicCoverSize(size: number): void {
+  const limit = musicCoverLimit();
+  if (size > limit) throw AppError.badRequest(`封面不能超过 ${formatMb(limit)}`);
+}

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 
 import { tasksApi } from '@/api/tasks';
 import type { TaskDetail, TaskStatus, TaskView } from '@/types/api';
+import { useAuthStore } from './auth';
 
 const ACTIVE: TaskStatus[] = ['queued', 'running'];
 const DETAIL_TYPES = new Set([
@@ -19,7 +20,10 @@ function isActive(task: TaskView): boolean {
 }
 
 export const useTaskStore = defineStore('tasks', () => {
+  const auth = useAuthStore();
   const items = ref<TaskView[]>([]);
+  /** 本地保留的任务历史条数跟随后端 limits.tasks.history */
+  const taskHistoryLimit = computed(() => auth.runtimeLimits.tasksHistory);
   const details = ref<Record<string, TaskDetail>>({});
   const loaded = ref(false);
 
@@ -85,7 +89,7 @@ export const useTaskStore = defineStore('tasks', () => {
       if (previous && isActive(task) && !isActive(previous)) return;
       items.value.splice(index, 1, task);
     } else {
-      items.value = [task, ...items.value].slice(0, 100);
+      items.value = [task, ...items.value].slice(0, taskHistoryLimit.value);
     }
 
     if (isActive(task)) ensurePolling();

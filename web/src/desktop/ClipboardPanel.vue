@@ -220,7 +220,7 @@ async function sendLocal(): Promise<void> {
             {{ reading ? '读取中…' : clipboard.sending ? '发送中…' : '发送本机剪贴板' }}
           </button>
 
-          <footer class="clip-foot">仅保留最新一条 · 上限 1MB</footer>
+          <footer class="clip-foot">仅保留最新一条 · 上限 {{ clipboard.maxMb }}MB</footer>
         </section>
       </div>
     </Transition>

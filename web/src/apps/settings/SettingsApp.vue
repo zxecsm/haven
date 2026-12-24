@@ -60,6 +60,7 @@ import FormField from '@/components/ui/FormField.vue';
 import Select from '@/components/ui/Select.vue';
 import { avatarOriginal } from '@/utils/avatar';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { formatLimitSize } from '@/utils/limits';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 import { isWakeLockSupported, keepAwakeStatus } from '@/utils/keepAwake';
@@ -73,6 +74,7 @@ import AdminUsers from './admin/AdminUsers.vue';
 const auth = useAuthStore();
 const realtime = useRealtimeStore();
 const currentUser = computed(() => auth.user);
+const avatarLimitText = computed(() => formatLimitSize(auth.runtimeLimits.avatarMaxBytes));
 const uploads = useUploadStore();
 const message = useMessage();
 const dialog = useSafeDialog();
@@ -1308,7 +1310,16 @@ function applyAdminConfig(config: AdminConfig): void {
   configForm.value.logMaxFileMb = config.logs.maxFileMb;
   configForm.value.forwardRetries = config.notifications.forwardRetries;
   configForm.value.limits = structuredClone(config.limits);
-  auth.setBulkLimit(config.limits.bulk);
+  auth.setRuntimeLimits({
+    bulk: config.limits.bulk,
+    clipboardMaxMb: config.limits.clipboard.maxMb,
+    notificationsMax: config.limits.notifications.max,
+    tasksHistory: config.limits.tasks.history,
+    sshHosts: config.limits.ssh.hosts,
+    sshGroups: config.limits.ssh.groups,
+    avatarMaxBytes: config.uploads.avatar,
+    musicCoverMaxBytes: config.uploads.musicCover,
+  });
   configForm.value.rateLimits = structuredClone(config.rateLimits);
   configForm.value.customHead = config.customHead;
   configForm.value.customBody = config.customBody;
@@ -1509,7 +1520,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 删除头像
               </NButton>
             </div>
-            <p class="tip">支持 PNG / JPG / WebP / GIF，最大 5 MB</p>
+            <p class="tip">支持 PNG / JPG / WebP / GIF，最大 {{ avatarLimitText }}</p>
           </div>
           <input ref="avatarInput" type="file" accept="image/*" hidden @change="onAvatarChange" />
         </div>
@@ -1937,16 +1948,10 @@ function showAvatar(url: string | null | undefined): boolean {
 
           <div class="grid">
             <FormField label="请求方法"
-              ><Select
-                v-model:value="notify.forward.method"
-                :options="methodOptions"
-              />
+              ><Select v-model:value="notify.forward.method" :options="methodOptions" />
             </FormField>
             <FormField label="请求体类型"
-              ><Select
-                v-model:value="notify.forward.contentType"
-                :options="contentTypeOptions"
-              />
+              ><Select v-model:value="notify.forward.contentType" :options="contentTypeOptions" />
             </FormField>
           </div>
 
@@ -2496,10 +2501,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 /></label>
                 <label class="field"
                   ><span>批量操作上限</span
-                  ><NInputNumber
-                    v-model:value="configForm.limits.bulk"
-                    :min="1"
-                    :max="1000000"
+                  ><NInputNumber v-model:value="configForm.limits.bulk" :min="1" :max="1000000"
                 /></label>
                 <label class="field"
                   ><span>分享最长有效期（天）</span

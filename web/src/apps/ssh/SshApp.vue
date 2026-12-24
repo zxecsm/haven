@@ -55,6 +55,7 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useRealtimeStore } from '@/stores/realtime';
+import { useAuthStore } from '@/stores/auth';
 import type { SshExportConfig, SshGroup, SshHost, SshImportResult } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
@@ -68,6 +69,9 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const settings = useSettingsStore();
 const realtime = useRealtimeStore();
+const auth = useAuthStore();
+const sshHostLimit = computed(() => auth.runtimeLimits.sshHosts);
+const sshGroupLimit = computed(() => auth.runtimeLimits.sshGroups);
 
 /* ------------------------------- 主机树 ------------------------------- */
 
@@ -912,8 +916,6 @@ const termEls = new Map<string, HTMLElement>();
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null);
 
 const MAX_TERMINAL_TABS = 20;
-const SSH_HOST_LIMIT = 1_000;
-const SSH_GROUP_LIMIT = 200;
 const tabsScroller = ref<HTMLElement>();
 const tabMetrics = ref<Array<{ id: string; width: number }>>([]);
 const visibleTabIds = ref<string[]>([]);
@@ -2445,8 +2447,8 @@ watch(
       </div>
 
       <footer class="side-foot">
-        {{ hosts.length }}/{{ SSH_HOST_LIMIT }} 台主机 · {{ groups.length }}/{{
-          SSH_GROUP_LIMIT
+        {{ hosts.length }}/{{ sshHostLimit }} 台主机 · {{ groups.length }}/{{
+          sshGroupLimit
         }}
         个分组 · 终端 {{ tabs.length }}/{{ MAX_TERMINAL_TABS }}
       </footer>

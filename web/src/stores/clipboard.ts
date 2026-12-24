@@ -7,8 +7,6 @@ import { textBytes } from '@/utils/clipboard';
 import { useAuthStore } from './auth';
 import { useRealtimeStore } from './realtime';
 
-export const CLIPBOARD_MAX_BYTES = 1024 * 1024;
-
 export type IncomingClipboard = ClipboardContent;
 
 interface ClipboardEventData {
@@ -32,6 +30,7 @@ export const useClipboardStore = defineStore('clipboard', () => {
   const ownerId = ref('');
 
   const hasContent = computed(() => text.value.length > 0);
+  const maxMb = computed(() => auth.runtimeLimits.clipboardMaxMb);
 
   function reset(): void {
     text.value = '';
@@ -70,8 +69,8 @@ export const useClipboardStore = defineStore('clipboard', () => {
   /** 发送到服务端；由界面负责把错误转成提示 */
   async function send(input: { text: string; source?: string }): Promise<ClipboardContent> {
     if (!input.text) throw new Error('剪贴板内容为空');
-    if (textBytes(input.text) > CLIPBOARD_MAX_BYTES) {
-      throw new Error('剪贴板内容不能超过 1MB');
+    if (textBytes(input.text) > maxMb.value * 1024 * 1024) {
+      throw new Error(`剪贴板内容不能超过 ${maxMb.value}MB`);
     }
 
     sending.value = true;
@@ -149,6 +148,7 @@ export const useClipboardStore = defineStore('clipboard', () => {
     open,
     incoming,
     hasContent,
+    maxMb,
     load,
     send,
     receive,

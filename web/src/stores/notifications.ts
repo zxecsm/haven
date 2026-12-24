@@ -9,11 +9,12 @@ import { useChatViewingStore } from './chatViewing';
 
 const TOAST_MS = 6000;
 const PAGE_SIZE = 30;
-const LOCAL_LIMIT = 1000;
 
 export const useNotificationStore = defineStore('notifications', () => {
   const auth = useAuthStore();
   const chatViewing = useChatViewingStore();
+  /** 本地缓存上限跟随后端 limits.notifications.max */
+  const localLimit = computed(() => auth.runtimeLimits.notificationsMax);
 
   const items = ref<AppNotification[]>([]);
   const toasts = ref<AppNotification[]>([]);
@@ -106,7 +107,7 @@ export const useNotificationStore = defineStore('notifications', () => {
       const result = await notificationsApi.list(PAGE_SIZE, nextCursor.value);
       const known = new Set(items.value.map((item) => item.id));
       const fresh = result.items.filter((item) => !known.has(item.id));
-      items.value = [...items.value, ...fresh].slice(0, LOCAL_LIMIT);
+      items.value = [...items.value, ...fresh].slice(0, localLimit.value);
       unreadTotal.value = result.unread;
       hasMore.value = result.hasMore;
       nextCursor.value = result.nextCursor;
@@ -215,7 +216,7 @@ export const useNotificationStore = defineStore('notifications', () => {
     const index = items.value.findIndex((item) => item.id === notification.id);
     const wasUnread = index >= 0 && items.value[index]?.readAt === null;
     if (index >= 0) items.value.splice(index, 1);
-    items.value = [notification, ...items.value].slice(0, LOCAL_LIMIT);
+    items.value = [notification, ...items.value].slice(0, localLimit.value);
     if (notification.readAt === null) {
       if (!wasUnread) unreadTotal.value += 1;
     } else if (wasUnread) {

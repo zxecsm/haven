@@ -1,6 +1,6 @@
 import { get, patch, post, rawClient, del } from './http';
 import { xhrUpload } from '@/uploads/xhr';
-import type { User, UserSession } from '@/types/api';
+import type { RuntimeLimits, User, UserSession } from '@/types/api';
 
 export interface ProfilePatch {
   username?: string;
@@ -16,8 +16,8 @@ export interface TwoFactorSetup {
 }
 
 export const userApi = {
-  limits(): Promise<{ bulk: number }> {
-    return get<{ bulk: number }>('/users/limits', undefined, { silent: true });
+  limits(): Promise<RuntimeLimits> {
+    return get<RuntimeLimits>('/users/limits', undefined, { silent: true });
   },
 
   updateProfile(input: ProfilePatch): Promise<User> {

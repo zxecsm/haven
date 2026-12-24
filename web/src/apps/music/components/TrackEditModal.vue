@@ -9,10 +9,12 @@ import { NButton, NForm, NInput, useMessage } from 'naive-ui';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { musicApi, type MusicUpdateInput } from '@/api/music';
+import { useAuthStore } from '@/stores/auth';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import type { MusicTrack, MusicVisibility } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
+import { formatLimitSize } from '@/utils/limits';
 import { musicCoverThumb } from '@/utils/musicCover';
 import {
   MUSIC_VIDEO_ACCEPT,
@@ -41,6 +43,7 @@ const emit = defineEmits<{
 const message = useMessage();
 const dialog = useSafeDialog();
 const uploads = useUploadStore();
+const auth = useAuthStore();
 const form = reactive({
   title: '',
   artist: '',
@@ -192,8 +195,8 @@ function onCoverChange(event: Event): void {
     message.warning('请选择图片文件');
     return;
   }
-  if (file.size > 5 * 1024 * 1024) {
-    message.warning('封面不能超过 5MB');
+  if (file.size > auth.runtimeLimits.musicCoverMaxBytes) {
+    message.warning(`封面不能超过 ${formatLimitSize(auth.runtimeLimits.musicCoverMaxBytes)}`);
     return;
   }
 
@@ -394,11 +397,7 @@ async function save(): Promise<void> {
         />
       </FormField>
       <FormField label="歌曲可见性">
-        <Select
-          v-model:value="form.visibility"
-          :options="visibilityOptions"
-          :disabled="loading"
-        />
+        <Select v-model:value="form.visibility" :options="visibilityOptions" :disabled="loading" />
       </FormField>
     </NForm>
 

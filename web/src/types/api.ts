@@ -15,6 +15,18 @@ export interface User {
   updatedAt: number;
 }
 
+/** 服务端运行时可调限制，供前端提示与前置校验使用 */
+export interface RuntimeLimits {
+  bulk: number;
+  clipboardMaxMb: number;
+  notificationsMax: number;
+  tasksHistory: number;
+  sshHosts: number;
+  sshGroups: number;
+  avatarMaxBytes: number;
+  musicCoverMaxBytes: number;
+}
+
 /** RFC 9457 错误响应 */
 export interface ProblemDetails {
   type: 'about:blank';

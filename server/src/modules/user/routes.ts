@@ -21,9 +21,22 @@ userRoutes.get('/me', (req, res) => {
   res.json(userService.me(req.user!.id));
 });
 
-/** 前端批量操作需要感知的运行时上限，避免调小配置后提交才收到 400 */
+/**
+ * 前端运行时可调限制：提示文案与前置校验共用同一份配置，
+ * 避免管理后台修改后前端仍按默认值拦截。
+ */
 userRoutes.get('/limits', (_req, res) => {
-  res.json({ bulk: getConfig().limits.bulk });
+  const { limits, uploads } = getConfig();
+  res.json({
+    bulk: limits.bulk,
+    clipboardMaxMb: limits.clipboard.maxMb,
+    notificationsMax: limits.notifications.max,
+    tasksHistory: limits.tasks.history,
+    sshHosts: limits.ssh.hosts,
+    sshGroups: limits.ssh.groups,
+    avatarMaxBytes: uploads.avatar,
+    musicCoverMaxBytes: uploads.musicCover,
+  });
 });
 
 const ProfileInput = z
