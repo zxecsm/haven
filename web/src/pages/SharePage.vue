@@ -12,11 +12,13 @@ import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconSave from '~icons/lucide/save';
 import { NVirtualList, useMessage } from 'naive-ui';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import { bookmarksApi } from '@/api/bookmarks';
 import { ApiError } from '@/api/http';
 import { musicApi } from '@/api/music';
+import { notesApi } from '@/api/notes';
 import { publicShareApi } from '@/api/shares';
 import TreeAutoLoad from '@/apps/notes/TreeAutoLoad.vue';
 import {
@@ -40,7 +42,9 @@ import { useNoteImagePreview } from '@/composables/useNoteImagePreview';
 import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import type {
+  BookmarkGroup,
   MusicPlaylist,
+  Notebook,
   NoteTreeResponse,
   PublicBookmark,
   PublicBookmarkShare,
@@ -173,15 +177,101 @@ function saveLabel(label: string, kind: typeof savingKind.value): string {
   return savingKind.value === kind ? '保存中…' : label;
 }
 
-async function saveNote(): Promise<void> {
+const NOTE_SAVE_ROOT = '__root__';
+/** 保存笔记时的分类下拉：与笔记窗口移动分组一致，小账号全量，大账号远程搜索 */
+const NOTE_FOLDER_REMOTE_THRESHOLD = 2000;
+const noteSaveOpen = ref(false);
+const noteSaveBusy = ref(false);
+const noteTargetId = ref(NOTE_SAVE_ROOT);
+const noteFolderNodes = ref<Notebook[]>([]);
+const noteFolderLoading = ref(false);
+const noteFolderRemote = ref(false);
+let noteFolderSeq = 0;
+let noteFolderSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+function invalidateNoteSaveFolders(): void {
+  noteFolderNodes.value = [];
+  noteFolderRemote.value = false;
+  noteFolderLoading.value = false;
+  noteFolderSeq += 1;
+  if (noteFolderSearchTimer) {
+    clearTimeout(noteFolderSearchTimer);
+    noteFolderSearchTimer = null;
+  }
+}
+
+async function ensureNoteSaveFolders(): Promise<void> {
+  const seq = ++noteFolderSeq;
+  noteFolderLoading.value = true;
+  try {
+    const { total } = await notesApi.notebooksCount();
+    if (seq !== noteFolderSeq) return;
+
+    if (total > NOTE_FOLDER_REMOTE_THRESHOLD) {
+      noteFolderRemote.value = true;
+      noteFolderNodes.value = [];
+    } else {
+      noteFolderRemote.value = false;
+      const items = await notesApi.notebooks();
+      if (seq !== noteFolderSeq) return;
+      noteFolderNodes.value = items;
+    }
+  } catch (error) {
+    if (seq === noteFolderSeq) message.error((error as Error).message);
+  } finally {
+    if (seq === noteFolderSeq) noteFolderLoading.value = false;
+  }
+}
+
+function onNoteSaveFolderSearch(query: string): void {
+  if (!noteFolderRemote.value) return;
+
+  if (noteFolderSearchTimer) clearTimeout(noteFolderSearchTimer);
+  const keyword = query.trim();
+  if (!keyword) {
+    noteFolderNodes.value = [];
+    return;
+  }
+
+  noteFolderSearchTimer = setTimeout(() => {
+    noteFolderSearchTimer = null;
+    const seq = ++noteFolderSeq;
+    noteFolderLoading.value = true;
+    void notesApi
+      .searchNotebooks(keyword)
+      .then((items) => {
+        if (seq === noteFolderSeq) noteFolderNodes.value = items;
+      })
+      .catch((error) => {
+        if (seq === noteFolderSeq) message.error((error as Error).message);
+      })
+      .finally(() => {
+        if (seq === noteFolderSeq) noteFolderLoading.value = false;
+      });
+  }, 200);
+}
+
+function openNoteSave(): void {
   if (!requireLogin()) return;
+  noteTargetId.value = NOTE_SAVE_ROOT;
+  noteSaveOpen.value = true;
+  invalidateNoteSaveFolders();
+  void ensureNoteSaveFolders();
+}
+
+async function confirmNoteSave(): Promise<void> {
+  if (noteSaveBusy.value) return;
+  const notebookId = noteTargetId.value === NOTE_SAVE_ROOT ? undefined : noteTargetId.value;
+  noteSaveBusy.value = true;
   savingKind.value = 'note';
   try {
-    await publicShareApi.save(token.value, {});
-    message.success('已保存到我的笔记');
+    await publicShareApi.save(token.value, { notebookId });
+    message.success(notebookId ? '已保存到目标分类' : '已保存到我的笔记');
+    noteSaveOpen.value = false;
   } catch (error) {
     message.error((error as Error).message);
   } finally {
+    noteSaveBusy.value = false;
     savingKind.value = '';
   }
 }
@@ -258,29 +348,56 @@ async function favoritePlaylist(): Promise<void> {
   }
 }
 
-async function saveBookmarkGroup(): Promise<void> {
+const BOOKMARK_SAVE_ROOT = '__root__';
+const bookmarkSaveOpen = ref(false);
+const bookmarkSaveBusy = ref(false);
+const bookmarkSaveBookmarkId = ref('');
+const bookmarkTargetId = ref(BOOKMARK_SAVE_ROOT);
+const bookmarkSaveGroups = ref<BookmarkGroup[]>([]);
+const bookmarkSaveLoading = ref(false);
+let bookmarkSaveSeq = 0;
+
+async function openBookmarkSave(bookmarkId = ''): Promise<void> {
   if (!requireLogin()) return;
-  savingKind.value = 'bookmarks';
+  bookmarkSaveBookmarkId.value = bookmarkId;
+  bookmarkTargetId.value = BOOKMARK_SAVE_ROOT;
+  bookmarkSaveOpen.value = true;
+  const seq = ++bookmarkSaveSeq;
+  bookmarkSaveLoading.value = true;
   try {
-    await publicShareApi.save(token.value, {});
-    message.success('已保存到我的书签');
+    const tree = await bookmarksApi.tree();
+    if (seq !== bookmarkSaveSeq) return;
+    bookmarkSaveGroups.value = tree.groups;
   } catch (error) {
+    if (seq !== bookmarkSaveSeq) return;
+    bookmarkSaveGroups.value = [];
     message.error((error as Error).message);
   } finally {
-    savingKind.value = '';
+    if (seq === bookmarkSaveSeq) bookmarkSaveLoading.value = false;
   }
 }
 
-async function saveBookmark(bookmarkId: string): Promise<void> {
-  if (!requireLogin()) return;
-  savingBookmarkId.value = bookmarkId;
+async function confirmBookmarkSave(): Promise<void> {
+  if (bookmarkSaveBusy.value) return;
+  const bookmarkId = bookmarkSaveBookmarkId.value;
+  const groupId = bookmarkTargetId.value === BOOKMARK_SAVE_ROOT ? undefined : bookmarkTargetId.value;
+  bookmarkSaveBusy.value = true;
+  if (bookmarkId) savingBookmarkId.value = bookmarkId;
+  else savingKind.value = 'bookmarks';
   try {
-    await publicShareApi.save(token.value, { bookmarkId });
-    message.success('书签已保存到我的书签');
+    await publicShareApi.save(token.value, bookmarkId ? { bookmarkId, groupId } : { groupId });
+    if (bookmarkId) {
+      message.success(groupId ? '书签已保存到目标分组' : '书签已保存到我的书签');
+    } else {
+      message.success(groupId ? '分组已保存到目标分组' : '已保存到我的书签');
+    }
+    bookmarkSaveOpen.value = false;
   } catch (error) {
     message.error((error as Error).message);
   } finally {
-    savingBookmarkId.value = '';
+    bookmarkSaveBusy.value = false;
+    if (bookmarkId) savingBookmarkId.value = '';
+    else savingKind.value = '';
   }
 }
 
@@ -586,6 +703,13 @@ function expiryText(): string {
   return expiresAt ? `有效期至 ${formatDate(expiresAt)}` : '永久有效';
 }
 
+onBeforeUnmount(() => {
+  if (noteFolderSearchTimer) {
+    clearTimeout(noteFolderSearchTimer);
+    noteFolderSearchTimer = null;
+  }
+});
+
 onMounted(() => {
   applyMeta();
   void load('');
@@ -841,7 +965,7 @@ onMounted(() => {
                 v-if="!isOwnShare"
                 class="save-btn"
                 :disabled="savingKind === 'note'"
-                @click="saveNote"
+                @click="openNoteSave"
               >
                 <IconNotebookPen />
                 {{ saveLabel('保存到我的笔记', 'note') }}
@@ -871,7 +995,7 @@ onMounted(() => {
                 v-if="!isOwnShare"
                 class="save-btn"
                 :disabled="savingKind === 'bookmarks'"
-                @click="saveBookmarkGroup"
+                @click="openBookmarkSave()"
               >
                 <IconBookmarkPlus />
                 {{ saveLabel('保存分组', 'bookmarks') }}
@@ -924,7 +1048,7 @@ onMounted(() => {
                   :disabled="savingBookmarkId === bookmark.id"
                   title="保存到我的书签"
                   aria-label="保存到我的书签"
-                  @click="saveBookmark(bookmark.id)"
+                  @click="openBookmarkSave(bookmark.id)"
                 >
                   <IconBookmarkPlus />
                 </button>
@@ -990,13 +1114,71 @@ onMounted(() => {
     </main>
 
     <FormDialog
+      v-model:show="noteSaveOpen"
+      title="保存笔记"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <label class="save-field">
+        <span>保存到</span>
+        <FolderSelect
+          v-model="noteTargetId"
+          :nodes="noteFolderNodes"
+          root-label="未分类（根目录）"
+          :root-value="NOTE_SAVE_ROOT"
+          :loading="noteFolderLoading"
+          :remote="noteFolderRemote"
+          :placeholder="noteFolderRemote ? '输入名称搜索分类…' : '选择目标分类'"
+          @search="onNoteSaveFolderSearch"
+        />
+      </label>
+      <template #footer>
+        <FormActions
+          submit-text="保存笔记"
+          :loading="noteSaveBusy"
+          @cancel="noteSaveOpen = false"
+          @submit="confirmNoteSave"
+        />
+      </template>
+    </FormDialog>
+
+    <FormDialog
+      v-model:show="bookmarkSaveOpen"
+      :title="bookmarkSaveBookmarkId ? '保存书签' : '保存分组'"
+      width="sm"
+      mask-closable
+      close-on-esc
+    >
+      <label class="save-field">
+        <span>保存到</span>
+        <FolderSelect
+          v-model="bookmarkTargetId"
+          :nodes="bookmarkSaveGroups"
+          root-label="未分类"
+          :root-value="BOOKMARK_SAVE_ROOT"
+          :loading="bookmarkSaveLoading"
+          placeholder="选择目标分组"
+        />
+      </label>
+      <template #footer>
+        <FormActions
+          :submit-text="bookmarkSaveBookmarkId ? '保存书签' : '保存分组'"
+          :loading="bookmarkSaveBusy"
+          @cancel="bookmarkSaveOpen = false"
+          @submit="confirmBookmarkSave"
+        />
+      </template>
+    </FormDialog>
+
+    <FormDialog
       v-model:show="musicSaveOpen"
       :title="musicSaveTrackId ? '保存单曲' : '保存歌单'"
       width="sm"
       mask-closable
       close-on-esc
     >
-      <label class="music-save-field">
+      <label class="save-field">
         <span>{{ musicSaveTrackId ? '保存到' : '目标歌单' }}</span>
         <FolderSelect
           v-model="musicTargetPlaylistId"
@@ -1161,7 +1343,7 @@ onMounted(() => {
   justify-content: flex-end;
 }
 
-.music-save-field {
+.save-field {
   display: flex;
   flex-direction: column;
   gap: 0.375rem;

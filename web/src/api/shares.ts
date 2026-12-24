@@ -121,6 +121,8 @@ export const publicShareApi = {
     input: {
       name?: string;
       bookmarkId?: string;
+      groupId?: string;
+      notebookId?: string;
       trackId?: string;
       playlistId?: string;
       entryPath?: string;

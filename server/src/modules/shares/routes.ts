@@ -307,6 +307,8 @@ publicShareRoutes.post('/:token/save', requireAuth, shareUnlockLimiter, async (r
     .object({
       name: z.string().trim().max(100).optional(),
       bookmarkId: idString.optional(),
+      groupId: idString.optional(),
+      notebookId: idString.optional(),
       trackId: idString.optional(),
       playlistId: idString.optional(),
       entryPath: z.string().max(2048).optional(),

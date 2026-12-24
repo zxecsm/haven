@@ -337,13 +337,15 @@ function bookmarkPagePayload(row: ShareRow, page: number, pageSize: number, rawC
 export interface SaveShareInput {
   name?: string;
   bookmarkId?: string;
+  groupId?: string;
+  notebookId?: string;
   trackId?: string;
   playlistId?: string;
   entryPath?: string;
   destPath?: string;
 }
 
-async function saveSharedNote(row: ShareRow, userId: string) {
+async function saveSharedNote(row: ShareRow, userId: string, notebookId?: string) {
   const note = noteRepo.findById(row.user_id, row.target_id);
   if (!note) throw AppError.notFound('分享的笔记不存在');
   const created = noteService.create(
@@ -352,7 +354,7 @@ async function saveSharedNote(row: ShareRow, userId: string) {
       title: note.title,
       content: note.content,
       tags: note.tags_text ? note.tags_text.split(' ') : [],
-      notebookId: null,
+      notebookId: notebookId ?? null,
     },
     true,
     true,
@@ -382,7 +384,12 @@ async function saveSharedPlaylist(row: ShareRow, userId: string, input: SaveShar
   return { kind: 'playlist' as const, playlist };
 }
 
-async function saveSharedBookmarks(row: ShareRow, userId: string, bookmarkId?: string) {
+async function saveSharedBookmarks(
+  row: ShareRow,
+  userId: string,
+  bookmarkId?: string,
+  groupId?: string,
+) {
   const { group, groups, ids } = bookmarkGroupContext(row);
 
   if (bookmarkId) {
@@ -396,7 +403,7 @@ async function saveSharedBookmarks(row: ShareRow, userId: string, bookmarkId?: s
       description: source.description,
       tags: splitBookmarkTags(source.tags_text),
       icon: '',
-      groupId: null,
+      groupId: groupId ?? null,
     });
     return { kind: 'bookmark' as const, bookmark };
   }
@@ -423,7 +430,7 @@ async function saveSharedBookmarks(row: ShareRow, userId: string, bookmarkId?: s
         createdAt: item.created_at,
       })),
     },
-    null,
+    groupId ?? null,
   );
   return { kind: 'bookmarks' as const, ...result };
 }
@@ -829,9 +836,11 @@ export const shareService = {
     const row = resolveShare(token);
     await assertPassword(row, password, unlocked);
 
-    if (row.kind === 'note') return saveSharedNote(row, userId);
+    if (row.kind === 'note') return saveSharedNote(row, userId, input.notebookId);
     if (row.kind === 'playlist') return saveSharedPlaylist(row, userId, input);
-    if (row.kind === 'bookmark_group') return saveSharedBookmarks(row, userId, input.bookmarkId);
+    if (row.kind === 'bookmark_group') {
+      return saveSharedBookmarks(row, userId, input.bookmarkId, input.groupId);
+    }
     if (row.kind === 'file' || row.kind === 'dir') {
       return saveSharedFile(row, userId, input.destPath || '/', input.entryPath);
     }

@@ -433,6 +433,83 @@ describe('统一分享', () => {
     ).toBe(true);
   });
 
+  it('保存分享到指定目标分组或分类，并校验目标归属', async () => {
+    const note = await admin
+      .post('/api/notes')
+      .send({ title: '目标分类笔记分享', content: '正文' })
+      .expect(201);
+    const noteShare = await admin
+      .post('/api/shares')
+      .send({ kind: 'note', target: note.body.id })
+      .expect(201);
+    const aliceNotebook = await alice
+      .post('/api/notebooks')
+      .send({ name: '保存目标分类' })
+      .expect(201);
+    const adminNotebook = await admin
+      .post('/api/notebooks')
+      .send({ name: '管理员分类' })
+      .expect(201);
+
+    const savedNote = await alice
+      .post(`/api/public/shares/${noteShare.body.token}/save`)
+      .send({ notebookId: aliceNotebook.body.id })
+      .expect(200);
+    expect(savedNote.body.note.notebookId).toBe(aliceNotebook.body.id);
+
+    const rejectedNote = await alice
+      .post(`/api/public/shares/${noteShare.body.token}/save`)
+      .send({ notebookId: adminNotebook.body.id });
+    expect(rejectedNote.status).toBe(400);
+
+    const group = await admin
+      .post('/api/bookmark-groups')
+      .send({ name: '目标书签分享' })
+      .expect(201);
+    const child = await admin
+      .post('/api/bookmark-groups')
+      .send({ name: '目标书签子分组', parentId: group.body.id })
+      .expect(201);
+    const sourceBookmark = await admin
+      .post('/api/bookmarks')
+      .send({ title: '指定分组保存', url: 'https://target.example.com/', groupId: child.body.id })
+      .expect(201);
+    const bookmarkShare = await admin
+      .post('/api/shares')
+      .send({ kind: 'bookmark_group', target: group.body.id })
+      .expect(201);
+    const aliceGroup = await alice
+      .post('/api/bookmark-groups')
+      .send({ name: '保存目标分组' })
+      .expect(201);
+    const adminGroup = await admin
+      .post('/api/bookmark-groups')
+      .send({ name: '管理员分组' })
+      .expect(201);
+
+    const savedBookmark = await alice
+      .post(`/api/public/shares/${bookmarkShare.body.token}/save`)
+      .send({ bookmarkId: sourceBookmark.body.id, groupId: aliceGroup.body.id })
+      .expect(200);
+    expect(savedBookmark.body.bookmark.groupId).toBe(aliceGroup.body.id);
+
+    const savedGroup = await alice
+      .post(`/api/public/shares/${bookmarkShare.body.token}/save`)
+      .send({ groupId: aliceGroup.body.id })
+      .expect(200);
+    expect(savedGroup.body.group.parentId).toBe(aliceGroup.body.id);
+
+    const rejectedBookmark = await alice
+      .post(`/api/public/shares/${bookmarkShare.body.token}/save`)
+      .send({ bookmarkId: sourceBookmark.body.id, groupId: adminGroup.body.id });
+    expect(rejectedBookmark.status).toBe(400);
+
+    const rejectedGroup = await alice
+      .post(`/api/public/shares/${bookmarkShare.body.token}/save`)
+      .send({ groupId: adminGroup.body.id });
+    expect(rejectedGroup.status).toBe(400);
+  });
+
   it('保存分享需要登录', async () => {
     const note = await admin
       .post('/api/notes')
