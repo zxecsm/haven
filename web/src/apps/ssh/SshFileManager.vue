@@ -1177,7 +1177,6 @@ async function copyPath(): Promise<void> {
             <NInput
               v-model:value="nameModal.name"
               :placeholder="nameModal.mode === 'dir' ? '目录名称' : '文件名称'"
-              @keydown.enter="saveName"
             />
           </FormField>
         </NForm>

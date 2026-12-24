@@ -3613,11 +3613,7 @@ useEventListener(window, 'drop', () => {
     >
       <NForm label-placement="top" size="small">
         <FormField label="文件夹名称" required>
-          <NInput
-            v-model:value="folderName"
-            placeholder="文件夹名称"
-            @keydown.enter="submitFolder"
-          />
+          <NInput v-model:value="folderName" placeholder="文件夹名称" />
         </FormField>
         <FormField label="所在位置">
           <FolderSelect

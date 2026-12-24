@@ -2293,7 +2293,7 @@ async function exportBookmarksFile(): Promise<void> {
     >
       <NForm label-placement="top" size="small">
         <FormField label="分组名称" required>
-          <NInput v-model:value="groupName" placeholder="分组名称" @keydown.enter="submitGroup" />
+          <NInput v-model:value="groupName" placeholder="分组名称" />
         </FormField>
       </NForm>
       <template #footer>

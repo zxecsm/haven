@@ -5545,11 +5545,7 @@ function onFileChange(event: Event): void {
     >
       <NForm label-placement="top" size="small">
         <FormField label="歌单名称" required>
-          <NInput
-            v-model:value="playlistName"
-            placeholder="歌单名称"
-            @keydown.enter="savePlaylist"
-          />
+          <NInput v-model:value="playlistName" placeholder="歌单名称" />
         </FormField>
         <FormField label="可见性">
           <Select

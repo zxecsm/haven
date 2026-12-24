@@ -2968,11 +2968,7 @@ watch(
     >
       <NForm label-placement="top" size="small">
         <FormField label="分组名称" required>
-          <NInput
-            v-model:value="groupForm.name"
-            placeholder="生产环境"
-            @keydown.enter="saveGroup"
-          />
+          <NInput v-model:value="groupForm.name" placeholder="生产环境" />
         </FormField>
         <FormField v-if="!editingGroup" label="上级分组">
           <FolderSelect

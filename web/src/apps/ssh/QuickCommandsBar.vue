@@ -837,7 +837,7 @@ function runCommand(command: SshQuickCommand): void {
     >
       <NForm label-placement="top" size="small">
         <FormField label="分组名称" required>
-          <NInput v-model:value="groupTitle" placeholder="分组名称" @keydown.enter="saveGroup" />
+          <NInput v-model:value="groupTitle" placeholder="分组名称" />
         </FormField>
       </NForm>
       <template #footer>

@@ -5296,7 +5296,6 @@ onBeforeUnmount(() => {
           :maxlength="30"
           show-count
           placeholder="给群聊起个名字"
-          @keydown.enter.prevent="submitGroupCreate"
         />
 
         <label class="field-label">
@@ -5389,18 +5388,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <template #footer>
-        <div class="forward-actions">
-          <NButton size="small" @click="groupCreateOpen = false">取消</NButton>
-          <NButton
-            size="small"
-            type="primary"
-            :loading="groupCreateBusy"
-            :disabled="groupCreateBusy || !groupCreateName.trim()"
-            @click="submitGroupCreate"
-          >
-            创建群聊
-          </NButton>
-        </div>
+        <FormActions
+          submit-text="创建群聊"
+          :loading="groupCreateBusy"
+          :disabled="groupCreateBusy || !groupCreateName.trim()"
+          @cancel="groupCreateOpen = false"
+          @submit="submitGroupCreate"
+        />
       </template>
     </FormDialog>
 
@@ -5604,21 +5598,15 @@ onBeforeUnmount(() => {
         :maxlength="32"
         show-count
         placeholder="填写群昵称（最多 32 个字符）"
-        @keydown.enter.prevent="submitGroupNickname"
       />
       <template #footer>
-        <div class="forward-actions">
-          <NButton size="small" @click="groupNicknameOpen = false">取消</NButton>
-          <NButton
-            size="small"
-            type="primary"
-            :loading="groupNicknameBusy"
-            :disabled="groupNicknameBusy"
-            @click="submitGroupNickname"
-          >
-            保存
-          </NButton>
-        </div>
+        <FormActions
+          submit-text="保存"
+          :loading="groupNicknameBusy"
+          :disabled="groupNicknameBusy"
+          @cancel="groupNicknameOpen = false"
+          @submit="submitGroupNickname"
+        />
       </template>
     </FormDialog>
 

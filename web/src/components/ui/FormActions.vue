@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { NButton } from 'naive-ui';
+import { inject, onBeforeUnmount, onMounted } from 'vue';
 
-withDefaults(
+import { formDialogContextKey } from './formDialogContext';
+
+const props = withDefaults(
   defineProps<{
     cancelText?: string;
     submitText?: string;
@@ -18,10 +21,24 @@ withDefaults(
   },
 );
 
-defineEmits<{
+const emit = defineEmits<{
   cancel: [];
   submit: [];
 }>();
+
+const dialog = inject(formDialogContextKey, null);
+let unregister: (() => void) | undefined;
+
+onMounted(() => {
+  unregister = dialog?.registerSubmitter({
+    submit: () => emit('submit'),
+    isDisabled: () => props.disabled || props.loading,
+  });
+});
+
+onBeforeUnmount(() => {
+  unregister?.();
+});
 </script>
 
 <template>
@@ -29,13 +46,13 @@ defineEmits<{
     <div class="form-actions-extra">
       <slot name="extra" />
     </div>
-    <NButton size="small" @click="$emit('cancel')">{{ cancelText }}</NButton>
+    <NButton size="small" @click="emit('cancel')">{{ cancelText }}</NButton>
     <NButton
       size="small"
       :type="danger ? 'error' : 'primary'"
       :loading="loading"
       :disabled="disabled"
-      @click="$emit('submit')"
+      @click="emit('submit')"
     >
       {{ submitText }}
     </NButton>

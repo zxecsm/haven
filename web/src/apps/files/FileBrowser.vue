@@ -3474,7 +3474,7 @@ onBeforeUnmount(() => {
     >
       <NForm label-placement="top" size="small">
         <FormField label="名称" required>
-          <NInput v-model:value="dialogName" placeholder="名称" @keydown.enter="submitDialog" />
+          <NInput v-model:value="dialogName" placeholder="名称" />
         </FormField>
       </NForm>
       <template #footer>
@@ -3514,11 +3514,16 @@ onBeforeUnmount(() => {
         </p>
       </NForm>
       <template #footer>
-        <div class="dialog-actions">
-          <NButton size="small" @click="closePermNow()">取消</NButton>
-          <NButton size="small" @click="applyOwner">保存所属</NButton>
-          <NButton size="small" type="primary" @click="applyMode">保存权限</NButton>
-        </div>
+        <FormActions
+          cancel-text="取消"
+          submit-text="保存权限"
+          @cancel="closePermNow()"
+          @submit="applyMode"
+        >
+          <template #extra>
+            <NButton size="small" @click="applyOwner">保存所属</NButton>
+          </template>
+        </FormActions>
       </template>
     </FormDialog>
 
@@ -3539,11 +3544,7 @@ onBeforeUnmount(() => {
     >
       <NForm label-placement="top" size="small">
         <FormField label="压缩包名称" required>
-          <NInput
-            v-model:value="zipName"
-            placeholder="压缩包名称，例如 photos.zip"
-            @keydown.enter="createZip"
-          />
+          <NInput v-model:value="zipName" placeholder="压缩包名称，例如 photos.zip" />
         </FormField>
       </NForm>
       <template #footer>

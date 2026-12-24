@@ -1280,12 +1280,7 @@ defineExpose({ focus });
           <NInput v-model:value="linkText" placeholder="链接文字" />
         </FormField>
         <FormField label="链接地址">
-          <NInput
-            ref="linkUrlInput"
-            v-model:value="linkUrl"
-            placeholder="https://"
-            @keydown.enter="insertLink"
-          />
+          <NInput ref="linkUrlInput" v-model:value="linkUrl" placeholder="https://" />
         </FormField>
       </NForm>
       <template #footer>

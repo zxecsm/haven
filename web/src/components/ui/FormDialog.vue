@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { NModal } from 'naive-ui';
-import { computed, ref, watch } from 'vue';
+import { computed, provide, ref, shallowRef, watch } from 'vue';
+
+import { formDialogContextKey, type FormDialogSubmitter } from './formDialogContext';
 
 const props = withDefaults(
   defineProps<{
@@ -36,6 +38,59 @@ const dialogStyle = computed(() => ({
 }));
 
 const bodyRef = ref<HTMLElement | null>(null);
+const submitter = shallowRef<FormDialogSubmitter | null>(null);
+
+provide(formDialogContextKey, {
+  registerSubmitter(next) {
+    submitter.value = next;
+    return () => {
+      if (submitter.value === next) submitter.value = null;
+    };
+  },
+});
+
+/** 单行文本输入框；多行输入、勾选框、按钮等不参与回车提交 */
+const SINGLE_LINE_INPUT_TYPES = new Set([
+  'text',
+  'search',
+  'email',
+  'number',
+  'password',
+  'tel',
+  'url',
+]);
+
+/** 自带回车交互的控件，回车交给控件自己处理 */
+const CONTROL_OWNED_ENTER_SELECTOR = [
+  '.n-date-picker',
+  '.n-time-picker',
+  '.n-color-picker',
+  '.n-select',
+  '.n-base-selection',
+].join(', ');
+
+/**
+ * 弹窗内单行输入框按回车时触发默认提交。
+ * 只在这里统一处理，各弹窗不再单独绑定 @keydown.enter。
+ */
+function handleBodyKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.defaultPrevented) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  if (target.disabled || target.readOnly) return;
+  if (!SINGLE_LINE_INPUT_TYPES.has(target.type.toLowerCase())) return;
+  if (target.closest(CONTROL_OWNED_ENTER_SELECTOR)) return;
+
+  const current = submitter.value;
+  if (!current || current.isDisabled()) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  current.submit();
+}
 
 /** 不属于遮罩的浮层：下拉菜单、日期面板、其它弹窗等 */
 const FLOATING_LAYER_SELECTOR = [
@@ -114,7 +169,7 @@ function handleMaskClick(event: MouseEvent): void {
     @mask-click="handleMaskClick"
     @esc="emit('esc')"
   >
-    <div ref="bodyRef" class="form-dialog-body">
+    <div ref="bodyRef" class="form-dialog-body" @keydown="handleBodyKeydown">
       <slot />
     </div>
     <template v-if="$slots.footer" #footer>

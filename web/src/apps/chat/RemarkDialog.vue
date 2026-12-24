@@ -77,12 +77,7 @@ async function save(): Promise<void> {
         label="备注名称"
         :hint="`当前昵称：${contact?.nickname || contact?.displayName || ''}，备注只影响你自己看到的名字。`"
       >
-        <NInput
-          v-model:value="value"
-          maxlength="32"
-          placeholder="留空则显示对方昵称"
-          @keydown.enter.prevent="save"
-        />
+        <NInput v-model:value="value" maxlength="32" placeholder="留空则显示对方昵称" />
       </FormField>
     </NForm>
     <template #footer>
