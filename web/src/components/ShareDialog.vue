@@ -54,6 +54,13 @@ function defaultExpiryHours(): number {
   return 1;
 }
 
+const guard = useDirtyForm(
+  () => [expiresHours.value, password.value, includePrivate.value],
+  () => emit('update:show', false),
+  '分享设置已经修改，关闭后不会保留。',
+);
+const { closeNow: closeShareDialogNow, confirmMaskClose: confirmShareDialogMask } = guard;
+
 async function loadExpiryLimit(): Promise<void> {
   try {
     const limits = await sharesApi.options();
@@ -61,16 +68,12 @@ async function loadExpiryLimit(): Promise<void> {
   } catch {
     // 获取失败时保留默认上限
   }
-  if (!isExpiryAllowed(expiresHours.value)) expiresHours.value = defaultExpiryHours();
-  guard.markClean();
+  if (!isExpiryAllowed(expiresHours.value)) {
+    const wasDirty = guard.isDirty();
+    expiresHours.value = defaultExpiryHours();
+    if (!wasDirty) guard.markClean();
+  }
 }
-
-const guard = useDirtyForm(
-  () => [expiresHours.value, password.value, includePrivate.value],
-  () => emit('update:show', false),
-  '分享设置已经修改，关闭后不会保留。',
-);
-const { closeNow: closeShareDialogNow, confirmMaskClose: confirmShareDialogMask } = guard;
 
 const shareLink = computed(() => (created.value ? `${location.origin}${created.value.url}` : ''));
 
@@ -82,17 +85,30 @@ const directLink = computed(() => {
 
 async function copyLink(): Promise<void> {
   if (!shareLink.value) return;
-  await writeClipboardText(shareLink.value);
-  message.success('分享链接已复制');
+  try {
+    await writeClipboardText(shareLink.value);
+    message.success('分享链接已复制');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
 }
 
 async function copyDirectLink(): Promise<void> {
   if (!directLink.value) return;
-  await writeClipboardText(directLink.value);
-  message.success('文件直链已复制');
+  try {
+    await writeClipboardText(directLink.value);
+    message.success('文件直链已复制');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
 }
 
 async function submit(): Promise<void> {
+  if (busy.value) return;
+  if (!isExpiryAllowed(expiresHours.value)) {
+    message.error(`有效期不能超过 ${maxExpireDays.value} 天`);
+    return;
+  }
   busy.value = true;
   try {
     created.value = await sharesApi.create({
@@ -102,13 +118,14 @@ async function submit(): Promise<void> {
       password: password.value.trim() || undefined,
       allowPrivateTracks: props.kind === 'playlist' ? includePrivate.value : undefined,
     });
-    guard.markClean();
-    await copyLink();
   } catch (error) {
     message.error((error as Error).message);
+    return;
   } finally {
     busy.value = false;
   }
+  guard.markClean();
+  await copyLink();
 }
 
 watch(

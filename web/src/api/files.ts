@@ -1,5 +1,4 @@
 import { del, get, patch as httpPatch, post, rawClient } from './http';
-import { sharesApi } from './shares';
 import type {
   FileEntry,
   FileFavorite,
@@ -7,34 +6,14 @@ import type {
   FileListResult,
   FileRevision,
   FileRevisionDetail,
-  FileShare,
   FileTextResult,
   SearchPageResult,
   SearchScanResponse,
-  ShareItem,
   TaskView,
   TrashListResult,
 } from '@/types/api';
 
 export type FileConflict = 'error' | 'overwrite' | 'rename';
-
-/** 把统一分享记录转成文件管理器使用的分享视图 */
-function toFileShare(item: ShareItem): FileShare {
-  return {
-    id: item.id,
-    path: item.target,
-    name: item.title,
-    kind: item.kind === 'dir' ? 'dir' : 'file',
-    token: item.token,
-    url: item.url,
-    directUrl:
-      item.kind === 'file' && !item.hasPassword ? `/api/public/shares/${item.token}/download` : '',
-    expiresAt: item.expiresAt,
-    createdAt: item.createdAt,
-    lastAccessAt: item.lastAccessAt,
-    downloads: item.downloads,
-  };
-}
 
 export interface FileListOptions {
   page?: number;
@@ -286,27 +265,6 @@ export const filesApi = {
 
   cleanupRevisions(): Promise<{ removed: number }> {
     return post<{ removed: number }>('/files/revisions/cleanup');
-  },
-
-  async shares(): Promise<FileShare[]> {
-    const first = await sharesApi.list({ kind: 'file', page: 1, pageSize: 100 });
-    const rows: ShareItem[] = [...first.items];
-    const pages = Math.ceil(first.total / 100);
-    for (let page = 2; page <= pages; page += 1) {
-      const next = await sharesApi.list({ kind: 'file', page, pageSize: 100 });
-      rows.push(...next.items);
-    }
-    return rows.map(toFileShare);
-  },
-
-  createShare(path: string, expiresHours: number | null, password?: string): Promise<FileShare> {
-    return sharesApi
-      .create({ kind: 'file', target: path, expiresHours, password })
-      .then(toFileShare);
-  },
-
-  revokeShare(id: string): Promise<void> {
-    return sharesApi.revoke(id);
   },
 
   importMedia(input: {

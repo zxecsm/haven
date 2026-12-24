@@ -12,6 +12,27 @@ const PNG = Buffer.from(
   'base64',
 );
 
+function wavBuffer(seconds = 1): Buffer {
+  const sampleRate = 8000;
+  const samples = sampleRate * seconds;
+  const dataSize = samples * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  return buffer;
+}
+
 let app: Express;
 let dataDir: string;
 let admin: ReturnType<typeof request.agent>;
@@ -1132,5 +1153,92 @@ describe('统一分享', () => {
       .get(`/api/public/shares/${share.body.token}/download`)
       .set('x-share-password', 'wrong');
     expect(bad.status).toBe(401);
+  });
+
+  it('保存单个书签与书签分组时保留来源图标', async () => {
+    const iconUpload = await admin
+      .post('/api/bookmarks/icon')
+      .send({
+        data: Buffer.concat([PNG, Buffer.from('share-icon')]).toString('base64'),
+        mime: 'image/png',
+      })
+      .expect(201);
+    const icon = iconUpload.body.file as string;
+    const group = await admin.post('/api/bookmark-groups').send({ name: '图标分享组' }).expect(201);
+    const sourceBookmark = await admin
+      .post('/api/bookmarks')
+      .send({
+        title: '带图标书签',
+        url: 'https://icon-share.example.com/',
+        groupId: group.body.id,
+        icon,
+      })
+      .expect(201);
+    expect(sourceBookmark.body.icon).toBe(icon);
+    const share = await admin
+      .post('/api/shares')
+      .send({ kind: 'bookmark_group', target: group.body.id })
+      .expect(201);
+
+    const savedSingle = await alice
+      .post(`/api/public/shares/${share.body.token}/save`)
+      .send({ bookmarkId: sourceBookmark.body.id })
+      .expect(200);
+    expect(savedSingle.body.bookmark.icon).toBe(icon);
+
+    const savedGroup = await alice.post(`/api/public/shares/${share.body.token}/save`).expect(200);
+    expect(savedGroup.body.bookmarks).toBe(1);
+    const aliceBookmarks = await alice
+      .get('/api/bookmarks/list')
+      .query({ scope: 'all', page: 1, pageSize: 100 })
+      .expect(200);
+    const copied = aliceBookmarks.body.items.find(
+      (item: { title: string }) => item.title === '带图标书签',
+    );
+    expect(copied?.icon).toBe(icon);
+  });
+
+  it('保存单曲到无效目标歌单失败时不会先把歌曲复制进音乐库', async () => {
+    const playlist = await admin
+      .post('/api/music/playlists')
+      .send({ name: '源歌单', visibility: 'private' })
+      .expect(201);
+    const uploaded = await admin
+      .post('/api/music/upload')
+      .field('playlistId', playlist.body.id)
+      .attach('file', wavBuffer(1), { filename: 'share-track.wav', contentType: 'audio/wav' })
+      .expect(201);
+    const share = await admin
+      .post('/api/shares')
+      .send({ kind: 'playlist', target: playlist.body.id, allowPrivateTracks: true })
+      .expect(201);
+
+    const before = await alice.get('/api/music/tracks').query({ scope: 'mine' }).expect(200);
+    const failed = await alice
+      .post(`/api/public/shares/${share.body.token}/save`)
+      .send({ trackId: uploaded.body.id, playlistId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' });
+    expect(failed.status).toBe(404);
+    const after = await alice.get('/api/music/tracks').query({ scope: 'mine' }).expect(200);
+    expect(after.body.items.length).toBe(before.body.items.length);
+  });
+
+  it('有效期上限跟随配置支持超过 365 天', async () => {
+    const note = await admin
+      .post('/api/notes')
+      .send({ title: '长有效期', content: '内容' })
+      .expect(201);
+    await admin
+      .put('/api/admin/config')
+      .send({ limits: { shares: { maxExpireDays: 400 } } })
+      .expect(200);
+    const created = await admin
+      .post('/api/shares')
+      .send({ kind: 'note', target: note.body.id, expiresHours: 400 * 24 })
+      .expect(201);
+    await admin.delete(`/api/shares/${created.body.id}`).expect(204);
+    await admin
+      .put('/api/admin/config')
+      .send({ limits: { shares: { maxExpireDays: 365 } } })
+      .expect(200);
   });
 });

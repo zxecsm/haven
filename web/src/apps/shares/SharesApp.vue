@@ -96,6 +96,15 @@ const rowActionOptions: DropdownOption[] = [
   dividerOption('divider-danger'),
   dangerOption('取消分享', 'revoke'),
 ];
+const expiredRowActionOptions: DropdownOption[] = [
+  { label: '编辑分享', key: 'edit' },
+  dividerOption('divider-danger'),
+  dangerOption('取消分享', 'revoke'),
+];
+
+function rowActionOptionsFor(item: ShareItem): DropdownOption[] {
+  return isExpired(item) ? expiredRowActionOptions : rowActionOptions;
+}
 
 const pageIds = computed(() => items.value.map((item) => item.id));
 const selectedCount = computed(() => selectedIds.value.size);
@@ -376,17 +385,27 @@ onKeyStroke('Escape', () => {
 });
 
 async function copy(item: ShareItem): Promise<void> {
-  await writeClipboardText(`${location.origin}${item.url}`);
-  message.success('分享链接已复制');
+  if (isExpired(item)) return;
+  try {
+    await writeClipboardText(`${location.origin}${item.url}`);
+    message.success('分享链接已复制');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
 }
 
 async function copyDirect(item: ShareItem): Promise<void> {
-  if (item.kind !== 'file' || item.hasPassword) return;
-  await writeClipboardText(`${location.origin}/api/public/shares/${item.token}/download`);
-  message.success('文件直链已复制');
+  if (item.kind !== 'file' || item.hasPassword || isExpired(item)) return;
+  try {
+    await writeClipboardText(`${location.origin}/api/public/shares/${item.token}/download`);
+    message.success('文件直链已复制');
+  } catch (error) {
+    message.error((error as Error).message);
+  }
 }
 
 function open(item: ShareItem): void {
+  if (isExpired(item)) return;
   window.open(item.url, '_blank', 'noopener,noreferrer');
 }
 
@@ -572,6 +591,7 @@ onMounted(() => void load());
           </div>
           <div class="actions" @click.stop>
             <NButton
+              v-if="!isExpired(item)"
               class="h-icon-btn"
               quaternary
               size="tiny"
@@ -583,7 +603,7 @@ onMounted(() => void load());
             </NButton>
             <NButton
               class="h-icon-btn"
-              v-if="item.kind === 'file' && !item.hasPassword"
+              v-if="item.kind === 'file' && !item.hasPassword && !isExpired(item)"
               quaternary
               size="tiny"
               title="复制文件直链"
@@ -596,7 +616,7 @@ onMounted(() => void load());
               trigger="click"
               size="small"
               placement="bottom-end"
-              :options="rowActionOptions"
+              :options="rowActionOptionsFor(item)"
               @select="(key) => onRowAction(item, key)"
             >
               <NButton class="h-icon-btn" quaternary size="tiny" title="更多" aria-label="更多">

@@ -122,14 +122,6 @@ export const shareRepo = {
     );
   },
 
-  findByTarget(userId: string, kind: ShareKind, targetId: string): ShareRow | null {
-    return (
-      stmt<[string, string, string], ShareRow>(
-        'SELECT * FROM share WHERE user_id = ? AND kind = ? AND target_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1',
-      ).get(userId, kind, targetId) ?? null
-    );
-  },
-
   insert(input: {
     id: string;
     userId: string;

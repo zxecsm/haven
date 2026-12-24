@@ -60,7 +60,17 @@ watch(
     void sharesApi
       .options()
       .then((limits) => {
-        maxExpireDays.value = Math.max(1, limits.maxExpireDays);
+        const max = Math.max(1, limits.maxExpireDays);
+        maxExpireDays.value = max;
+        if (
+          expiresHours.value !== 'keep' &&
+          expiresHours.value !== 0 &&
+          expiresHours.value > max * 24
+        ) {
+          const wasDirty = guard.isDirty();
+          expiresHours.value = 'keep';
+          if (!wasDirty) guard.markClean();
+        }
       })
       .catch(() => {
         // 获取失败时保留默认上限
@@ -69,8 +79,17 @@ watch(
 );
 
 async function submit(): Promise<void> {
+  if (busy.value) return;
   const share = props.share;
   if (!share) return;
+  if (
+    expiresHours.value !== 'keep' &&
+    expiresHours.value !== 0 &&
+    expiresHours.value > maxExpireDays.value * 24
+  ) {
+    message.error(`有效期不能超过 ${maxExpireDays.value} 天`);
+    return;
+  }
 
   const payload: {
     expiresHours?: number | null;

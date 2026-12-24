@@ -29,7 +29,13 @@ export const MUSIC_LIMITS = {
 };
 
 export function assertCanCreateTrack(userId: string): void {
-  if (musicRepo.countTracksByOwner(userId) >= MUSIC_LIMITS.tracks) {
+  assertCanCreateTracks(userId, 1);
+}
+
+/** 一次操作会新增多首曲目时先整体校验，避免中途超限留下部分已复制曲目 */
+export function assertCanCreateTracks(userId: string, additional: number): void {
+  if (additional <= 0) return;
+  if (musicRepo.countTracksByOwner(userId) + additional > MUSIC_LIMITS.tracks) {
     throw AppError.badRequest(`音乐数量已达上限（${MUSIC_LIMITS.tracks} 首），请先删除旧歌曲`);
   }
 }

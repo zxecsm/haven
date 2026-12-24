@@ -21,28 +21,19 @@ const idString = z.string().refine(isUlid, '分享 ID 不正确');
 const SHARE_KINDS = ['file', 'dir', 'note', 'bookmark_group', 'playlist', 'notebook'] as const;
 type ShareKindQuery = (typeof SHARE_KINDS)[number];
 
+/** 与配置 limits.shares.maxExpireDays 的最大值（3650 天）保持一致，实际上限由服务层按配置校验 */
+const MAX_EXPIRE_HOURS = 24 * 3650;
+
 const CreateShareInput = z.object({
   kind: z.enum(['file', 'note', 'bookmark_group', 'playlist', 'notebook']),
   target: z.string().trim().min(1).max(2048),
-  expiresHours: z
-    .number()
-    .int()
-    .positive()
-    .max(24 * 365)
-    .nullable()
-    .optional(),
+  expiresHours: z.number().int().positive().max(MAX_EXPIRE_HOURS).nullable().optional(),
   password: z.string().max(128).optional(),
   allowPrivateTracks: z.boolean().optional(),
 });
 
 const UpdateShareInput = z.object({
-  expiresHours: z
-    .number()
-    .int()
-    .positive()
-    .max(24 * 365)
-    .nullable()
-    .optional(),
+  expiresHours: z.number().int().positive().max(MAX_EXPIRE_HOURS).nullable().optional(),
   password: z.string().max(128).optional(),
   allowPrivateTracks: z.boolean().optional(),
 });

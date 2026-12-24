@@ -277,20 +277,6 @@ export interface ShareListResponse {
   monthly: { used: number; limit: number };
 }
 
-export interface FileShare {
-  id: string;
-  path: string;
-  name: string;
-  kind: 'file' | 'dir';
-  token: string;
-  url: string;
-  directUrl: string;
-  expiresAt: number | null;
-  createdAt: number;
-  lastAccessAt: number | null;
-  downloads: number;
-}
-
 export interface FileRevision {
   id: string;
   name: string;

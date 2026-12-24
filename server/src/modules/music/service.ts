@@ -36,6 +36,7 @@ import {
   assertCanAddPlaylistTracks,
   assertCanCreatePlaylist,
   assertCanCreateTrack,
+  assertCanCreateTracks,
   assertCanFavorite,
   assertCanFavoritePlaylist,
   assertMusicCoverSize,
@@ -586,6 +587,22 @@ function playlistTracksForViewer(playlist: MusicPlaylistRow, viewerId: string) {
     return musicRepo.listPlaylistTracks(playlist.id, playlist.user_id);
   }
   return musicRepo.listPlaylistTracks(playlist.id, viewerId);
+}
+
+/** 当前用户复制这些曲目时真正会新增到音乐库的曲目数（已有/回收站里的同音频会复用） */
+function countNewTracksForUser(userId: string, tracks: MusicTrackRow[]): number {
+  const seenPaths = new Set<string>();
+  let additional = 0;
+  for (const track of tracks) {
+    if (track.user_id === userId) continue;
+    if (seenPaths.has(track.path)) continue;
+    seenPaths.add(track.path);
+    if (musicRepo.findByOwnerAndPath(userId, track.path)) continue;
+    // 回收站中的曲目会恢复而不是新建，已计入 countTracksByOwner
+    if (musicRepo.findAnyByOwnerAndPath(userId, track.path)) continue;
+    additional += 1;
+  }
+  return additional;
 }
 
 /** 复制一首分享歌曲到当前用户音乐库；已有相同音频时复用 */
@@ -2130,6 +2147,8 @@ export const musicService = {
       // 先校验容量再克隆，避免目标歌单已满时把歌曲复制进用户曲库后才报错
       assertCanAddPlaylistTracks(target.id, tracks.length);
     }
+    // 同样先整体校验曲库容量，避免复制到一半超限留下部分孤儿曲目
+    assertCanCreateTracks(userId, countNewTracksForUser(userId, tracks));
 
     const targetIds: string[] = [];
     const seen = new Set<string>();
@@ -2182,13 +2201,26 @@ export const musicService = {
     const track = tracks.find((item) => item.id === trackId);
     if (!track) throw AppError.notFound('歌曲不存在');
 
+    // 目标歌单与容量必须在复制曲目之前校验，否则失败时曲库已被改动
+    let target: MusicPlaylistRow | null = null;
+    if (targetPlaylistId) {
+      const found = musicRepo.findPlaylist(userId, targetPlaylistId);
+      if (!found) throw AppError.notFound('目标歌单不存在');
+      target = found;
+      const reusable =
+        musicRepo.findByOwnerAndPath(userId, track.path) ??
+        musicRepo.findAnyByOwnerAndPath(userId, track.path);
+      const alreadyInTarget = Boolean(
+        reusable &&
+        musicRepo.playlistItemOrder(target.id).some((item) => item.track_id === reusable.id),
+      );
+      if (!alreadyInTarget) assertCanAddPlaylistTracks(target.id, 1);
+    }
+
     const saved = await cloneTrackToUser(userId, track);
     if (saved.cloned) publishLibrary(userId);
 
-    if (targetPlaylistId) {
-      const target = musicRepo.findPlaylist(userId, targetPlaylistId);
-      if (!target) throw AppError.notFound('目标歌单不存在');
-      assertCanAddPlaylistTracks(target.id, 1);
+    if (target) {
       musicRepo.addPlaylistTrack(target.id, saved.id);
       publishPlaylists(userId);
     }

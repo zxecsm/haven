@@ -84,12 +84,30 @@ export function cleanupRevokedShares(): number {
   );
 }
 
+/** 笔记、分类、分组、歌单改名后分享页与分享列表都展示实时名称 */
+function liveShareTitle(row: ShareRow): string {
+  if (row.kind === 'note') {
+    const note = noteRepo.findById(row.user_id, row.target_id);
+    return note ? note.title || '无标题笔记' : row.title;
+  }
+  if (row.kind === 'notebook') {
+    return notebookRepo.findOwned(row.user_id, row.target_id)?.name || row.title;
+  }
+  if (row.kind === 'bookmark_group') {
+    return bookmarkGroupRepo.findOwned(row.user_id, row.target_id)?.name || row.title;
+  }
+  if (row.kind === 'playlist') {
+    return musicRepo.findPlaylist(row.user_id, row.target_id)?.name || row.title;
+  }
+  return row.title;
+}
+
 function view(row: ShareRow) {
   return {
     id: row.id,
     kind: row.kind,
     target: row.target_id,
-    title: row.title,
+    title: liveShareTitle(row),
     token: row.token,
     url: `/s/${row.token}`,
     hasPassword: Boolean(row.password_hash),
@@ -397,12 +415,12 @@ async function saveSharedBookmarks(
     if (!source || !source.group_id || !ids.has(source.group_id)) {
       throw AppError.notFound('分享的书签不存在');
     }
-    const bookmark = await bookmarkService.create(userId, {
+    const bookmark = await bookmarkService.copySharedBookmark(userId, {
       title: source.title,
       url: source.url,
       description: source.description,
       tags: splitBookmarkTags(source.tags_text),
-      icon: '',
+      icon: source.icon,
       groupId: groupId ?? null,
     });
     return { kind: 'bookmark' as const, bookmark };
@@ -428,11 +446,17 @@ async function saveSharedBookmarks(
         description: item.description,
         tags: splitBookmarkTags(item.tags_text),
         createdAt: item.created_at,
+        icon: item.icon,
       })),
     },
     groupId ?? null,
   );
-  return { kind: 'bookmarks' as const, ...result };
+  await Promise.all(
+    result.iconRefs.map((item) =>
+      libraryService.setRef('bookmark_icon', item.id, userId, item.icon),
+    ),
+  );
+  return { kind: 'bookmarks' as const, group: result.group, bookmarks: result.bookmarks };
 }
 
 async function saveSharedFile(row: ShareRow, userId: string, destPath = '/', entryPath?: string) {
@@ -440,7 +464,14 @@ async function saveSharedFile(row: ShareRow, userId: string, destPath = '/', ent
   if (row.kind === 'file') {
     const resolved = await resolveExisting(row.user_id, row.target_id);
     assertShareableResolved(resolved);
-    const result = await filesService.saveSharedPath(userId, row.user_id, row.target_id, destPath);
+    const result = await filesService.saveSharedPath(
+      userId,
+      row.user_id,
+      row.target_id,
+      destPath,
+      undefined,
+      assertShareableResolved,
+    );
     return { kind: 'file' as const, result };
   }
 
@@ -455,7 +486,14 @@ async function saveSharedFile(row: ShareRow, userId: string, destPath = '/', ent
     const resolved = await resolveExisting(row.user_id, sourceRel);
     assertWithinShare(shareRootReal, resolved);
     if (resolved.targetStat?.isFile()) {
-      const result = await filesService.saveSharedPath(userId, row.user_id, sourceRel, destPath);
+      const result = await filesService.saveSharedPath(
+        userId,
+        row.user_id,
+        sourceRel,
+        destPath,
+        undefined,
+        (current) => assertWithinShare(shareRootReal, current),
+      );
       return { kind: 'file' as const, result };
     }
   } else {
@@ -464,9 +502,11 @@ async function saveSharedFile(row: ShareRow, userId: string, destPath = '/', ent
   }
   const task = startTask(
     userId,
-    { app: 'files', type: 'copy', title: `保存分享「${row.title}」` },
+    { app: 'files', type: 'copy', title: `保存分享「${liveShareTitle(row)}」` },
     async (context) =>
-      filesService.saveSharedPath(userId, row.user_id, sourceRel, destPath, context),
+      filesService.saveSharedPath(userId, row.user_id, sourceRel, destPath, context, (current) =>
+        assertWithinShare(shareRootReal, current),
+      ),
   );
   return { kind: 'task' as const, task };
 }
@@ -547,7 +587,7 @@ function publicShareBase(row: ShareRow, viewerId?: string) {
   return {
     share: {
       kind: row.kind,
-      title: row.title,
+      title: liveShareTitle(row),
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       hasPassword: Boolean(row.password_hash),
@@ -646,6 +686,8 @@ export const shareService = {
 
     const password = (input.password ?? '').trim();
     if (password.length > 128) throw AppError.badRequest('密码过长');
+    // 先完成异步哈希，再同步做月度配额检查与插入，避免并发请求同时越过上限
+    const passwordHash = password ? await hashPassword(password) : '';
 
     const monthlyLimit = getConfig().shares.monthlyLimit;
     if (monthlyLimit > 0) {
@@ -662,7 +704,7 @@ export const shareService = {
       targetId: target,
       token: randomToken(TOKEN_BYTES),
       title,
-      passwordHash: password ? await hashPassword(password) : '',
+      passwordHash,
       allowPrivateTracks: Boolean(input.allowPrivateTracks),
       expiresAt: expiresHours === null ? null : now + expiresHours * 3600_000,
       now,
@@ -801,7 +843,8 @@ export const shareService = {
 
     if (row.kind === 'dir') {
       const listing = await publicDirListing(row, relPath, page, pageSize, cursor);
-      shareRepo.touch(row.id, nowMs());
+      // 目录分享只在首次打开根目录时计一次访问，翻子目录 / 加载更多不重复累加
+      if (!relPath && !cursor && page === 1) shareRepo.touch(row.id, nowMs());
       return { ...base, ...listing };
     }
 

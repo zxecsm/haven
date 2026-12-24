@@ -151,6 +151,13 @@ function normalizeIcon(userId: string, icon: string | undefined): string {
   return icon;
 }
 
+/** 从分享复制书签时复用来源的图标 blob（不要求目标用户此前拥有该图标引用） */
+function sanitizeSharedIcon(icon: string | undefined): string {
+  if (!icon || !ICON_HASH.test(icon)) return '';
+  if (!libraryService.blobMime(icon).toLowerCase().startsWith('image/')) return '';
+  return icon;
+}
+
 function fallbackTitle(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -184,6 +191,42 @@ function uniqueGroupName(userId: string, parentId: string | null, base: string):
 
 function emit(userId: string, data: Record<string, unknown>): void {
   publishToUser(userId, 'bookmarks', data);
+}
+
+async function insertBookmark(
+  userId: string,
+  input: CreateBookmarkInput,
+  icon: string,
+  releasePreview: boolean,
+): Promise<PublicBookmark> {
+  const url = normalizeUrl(input.url);
+  const groupId = input.groupId ?? null;
+  assertGroup(userId, groupId);
+  assertCanCreateBookmark(userId);
+
+  const tags = normalizeBookmarkTags(input.tags ?? []);
+  const row = bookmarkRepo.create({
+    id: ulid(),
+    userId,
+    groupId,
+    title: (input.title ?? '').trim().slice(0, 200) || fallbackTitle(url),
+    url,
+    icon,
+    description: (input.description ?? '').trim().slice(0, 2000),
+    tagsText: tags.join(' '),
+    pinned: false,
+    sortOrder: bookmarkRepo.maxSortOrder(userId, groupId) + 1024,
+    now: nowMs(),
+  });
+
+  if (icon) {
+    await libraryService.setRef('bookmark_icon', row.id, userId, icon);
+    if (releasePreview) await libraryService.releaseBookmarkIconPreview(userId, icon);
+  }
+
+  const bookmark = toPublic(row);
+  emit(userId, { kind: 'bookmark-created', bookmark });
+  return bookmark;
 }
 
 /** 书签行已删除后逐个释放图标引用；单个失败不影响其余清理，残留引用交给 sweep 兜底 */
@@ -420,36 +463,12 @@ export const bookmarkService = {
   },
 
   async create(userId: string, input: CreateBookmarkInput): Promise<PublicBookmark> {
-    const url = normalizeUrl(input.url);
-    const groupId = input.groupId ?? null;
-    assertGroup(userId, groupId);
-    assertCanCreateBookmark(userId);
+    return insertBookmark(userId, input, normalizeIcon(userId, input.icon), true);
+  },
 
-    const tags = normalizeBookmarkTags(input.tags ?? []);
-    const icon = normalizeIcon(userId, input.icon);
-
-    const row = bookmarkRepo.create({
-      id: ulid(),
-      userId,
-      groupId,
-      title: (input.title ?? '').trim().slice(0, 200) || fallbackTitle(url),
-      url,
-      icon,
-      description: (input.description ?? '').trim().slice(0, 2000),
-      tagsText: tags.join(' '),
-      pinned: false,
-      sortOrder: bookmarkRepo.maxSortOrder(userId, groupId) + 1024,
-      now: nowMs(),
-    });
-
-    if (icon) {
-      await libraryService.setRef('bookmark_icon', row.id, userId, icon);
-      await libraryService.releaseBookmarkIconPreview(userId, icon);
-    }
-
-    const bookmark = toPublic(row);
-    emit(userId, { kind: 'bookmark-created', bookmark });
-    return bookmark;
+  /** 保存分享里的单个书签：允许复用来源图标，并在目标用户下登记图标引用 */
+  async copySharedBookmark(userId: string, input: CreateBookmarkInput): Promise<PublicBookmark> {
+    return insertBookmark(userId, input, sanitizeSharedIcon(input.icon), false);
   },
 
   async update(
@@ -931,10 +950,16 @@ export const bookmarkService = {
         description: string;
         tags: string[];
         createdAt: number;
+        icon?: string;
       }>;
     },
     parentId: string | null = null,
-  ): { group: PublicBookmarkGroup; bookmarks: number } {
+  ): {
+    group: PublicBookmarkGroup;
+    bookmarks: number;
+    /** 需要在事务外登记引用、但不返回给前端的分享图标 */
+    iconRefs: Array<{ id: string; icon: string }>;
+  } {
     if (parentId) assertGroup(userId, parentId);
 
     const groupsById = new Map<string, { id: string; parentId: string | null; name: string }>();
@@ -993,6 +1018,7 @@ export const bookmarkService = {
 
     const now = nowMs();
     const mapping = new Map<string, string>();
+    const iconRefs: Array<{ id: string; icon: string }> = [];
     let root: PublicBookmarkGroup | null = null;
 
     transaction(() => {
@@ -1038,19 +1064,22 @@ export const bookmarkService = {
         const order = counters.get(groupId ?? '') ?? 0;
         counters.set(groupId ?? '', order + 1);
         const tags = normalizeBookmarkTags(bookmark.tags);
+        const icon = sanitizeSharedIcon(bookmark.icon);
+        const id = ulid();
         bookmarkRepo.create({
-          id: ulid(),
+          id,
           userId,
           groupId,
           title: bookmark.title.trim().slice(0, 200) || bookmark.url,
           url: bookmark.url,
-          icon: '',
+          icon,
           description: bookmark.description.trim().slice(0, 2000),
           tagsText: tags.join(' '),
           pinned: false,
           sortOrder: (order + 1) * 1024,
           now,
         });
+        if (icon) iconRefs.push({ id, icon });
       }
     });
 
@@ -1061,7 +1090,7 @@ export const bookmarkService = {
       bookmarks: bookmarks.length,
       skipped: input.bookmarks.length - bookmarks.length,
     });
-    return { group: root, bookmarks: bookmarks.length };
+    return { group: root, bookmarks: bookmarks.length, iconRefs };
   },
 
   updateGroup(

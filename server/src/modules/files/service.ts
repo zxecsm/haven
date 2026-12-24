@@ -1889,9 +1889,11 @@ export const filesService = {
     sourceRel: string,
     destRel = '/',
     context?: TaskContext,
+    sourceGuard?: (resolved: ResolvedPath) => void,
   ): Promise<{ kind: 'file' | 'dir'; path: string; name: string }> {
     const ctx = taskContext(context);
     const resolved = await resolveExisting(sourceUserId, sourceRel);
+    sourceGuard?.(resolved);
     if (!resolved.targetStat) throw AppError.notFound('分享的路径不存在');
 
     if (resolved.targetStat.isFile()) {

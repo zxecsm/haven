@@ -77,10 +77,13 @@ const BOOKMARK_GRID_MIN_WIDTH_REM = 16;
 const BOOKMARK_GRID_MIN_WIDTH_COMPACT_REM = 13;
 const BOOKMARK_SCROLLBAR_TRACK_REM = 0.5;
 
+const pageRoot = ref<HTMLElement | null>(null);
 const bookmarkSectionRef = ref<HTMLElement | null>(null);
 const { width: bookmarkWidth } = useElementSize(bookmarkSectionRef);
+/** 与各应用一致：按分享页整体宽度判断是否进入紧凑卡片布局 */
+const { width: sharePageWidth } = useElementSize(pageRoot);
 const bookmarkCompact = computed(
-  () => bookmarkWidth.value > 0 && bookmarkWidth.value < APP_COMPACT_WIDTH,
+  () => sharePageWidth.value > 0 && sharePageWidth.value < APP_COMPACT_WIDTH,
 );
 const bookmarkGridGap = computed(() =>
   Math.round(BOOKMARK_GRID_GAP_REM * BASE_FONT_SIZE * settings.scale),
@@ -92,9 +95,7 @@ const bookmarkRowSize = computed(
 );
 const bookmarkGridMinWidth = computed(() =>
   Math.round(
-    (bookmarkCompact.value
-      ? BOOKMARK_GRID_MIN_WIDTH_COMPACT_REM
-      : BOOKMARK_GRID_MIN_WIDTH_REM) *
+    (bookmarkCompact.value ? BOOKMARK_GRID_MIN_WIDTH_COMPACT_REM : BOOKMARK_GRID_MIN_WIDTH_REM) *
       BASE_FONT_SIZE *
       settings.scale,
   ),
@@ -118,7 +119,6 @@ const bookmarkGridColumns = computed(() => {
   );
 });
 
-const pageRoot = ref<HTMLElement | null>(null);
 const info = ref<PublicShareInfo | null>(null);
 const loading = ref(true);
 const error = ref('');
@@ -197,6 +197,7 @@ const notebookRows = computed<FlatNoteRow[]>(() =>
 const selectedNotebookId = ref<string | null>(null);
 const selectedNotebookNote = ref<PublicNoteShare['note'] | null>(null);
 const notebookNoteLoading = ref(false);
+let notebookNoteSeq = 0;
 const notebookNoteHtml = computed(() =>
   selectedNotebookNote.value ? renderNoteMarkdown(selectedNotebookNote.value.content) : '',
 );
@@ -222,7 +223,10 @@ const bookmarkRows = computed(() => {
 const savingKind = ref<'note' | 'playlist' | 'favorite' | 'bookmarks' | 'file' | ''>('');
 const savingBookmarkId = ref('');
 const savingTrackId = ref('');
-const savingEntryPath = ref('');
+const savingEntryPaths = ref<Set<string>>(new Set());
+const fileSavingBusy = computed(
+  () => savingKind.value === 'file' || savingEntryPaths.value.size > 0,
+);
 const playlistFavorited = ref(false);
 /** 自己访问自己的分享时不展示任何保存 / 收藏入口；服务端标记优先，登录用户名兜底 */
 const isOwnShare = computed(() => {
@@ -375,7 +379,7 @@ async function openMusicSave(trackId = ''): Promise<void> {
 }
 
 async function confirmMusicSave(): Promise<void> {
-  if (!requireLogin()) return;
+  if (musicSaveBusy.value || isOwnShare.value || !requireLogin()) return;
   const trackId = musicSaveTrackId.value;
   const playlistId = musicTargetPlaylistId.value || undefined;
   musicSaveBusy.value = true;
@@ -445,7 +449,8 @@ async function openBookmarkSave(bookmarkId = ''): Promise<void> {
 async function confirmBookmarkSave(): Promise<void> {
   if (bookmarkSaveBusy.value) return;
   const bookmarkId = bookmarkSaveBookmarkId.value;
-  const groupId = bookmarkTargetId.value === BOOKMARK_SAVE_ROOT ? undefined : bookmarkTargetId.value;
+  const groupId =
+    bookmarkTargetId.value === BOOKMARK_SAVE_ROOT ? undefined : bookmarkTargetId.value;
   bookmarkSaveBusy.value = true;
   if (bookmarkId) savingBookmarkId.value = bookmarkId;
   else savingKind.value = 'bookmarks';
@@ -471,8 +476,8 @@ async function saveTrack(trackId: string): Promise<void> {
 }
 
 async function saveEntry(entryPath: string): Promise<void> {
-  if (isOwnShare.value || !requireLogin()) return;
-  savingEntryPath.value = entryPath;
+  if (isOwnShare.value || !requireLogin() || fileSavingBusy.value) return;
+  savingEntryPaths.value = new Set([...savingEntryPaths.value, entryPath]);
   try {
     const result = await publicShareApi.save(token.value, {
       destPath: '/',
@@ -482,7 +487,9 @@ async function saveEntry(entryPath: string): Promise<void> {
   } catch (error) {
     message.error((error as Error).message);
   } finally {
-    savingEntryPath.value = '';
+    const next = new Set(savingEntryPaths.value);
+    next.delete(entryPath);
+    savingEntryPaths.value = next;
   }
 }
 
@@ -491,7 +498,7 @@ function loadTrackLyrics(trackId: string): Promise<string> {
 }
 
 async function saveSharedFile(): Promise<void> {
-  if (isOwnShare.value || !requireLogin()) return;
+  if (isOwnShare.value || !requireLogin() || fileSavingBusy.value) return;
   savingKind.value = 'file';
   try {
     const result = await publicShareApi.save(token.value, { destPath: '/' });
@@ -584,6 +591,9 @@ async function unlock(): Promise<void> {
   error.value = '';
   try {
     info.value = await publicShareApi.unlock(token.value, password.value);
+    currentPath.value = fileShare.value?.path ?? '';
+    fileNextCursor.value = fileShare.value?.nextCursor ?? null;
+    fileLoadingMore.value = false;
     needPassword.value = false;
     password.value = '';
     document.title = `${info.value.share.title} · Haven 分享`;
@@ -637,15 +647,12 @@ async function loadMoreBookmarks(): Promise<void> {
   await loadBookmarkPage(false);
 }
 
-function openBookmark(bookmark: PublicBookmark): void {
-  window.open(bookmark.url, '_blank', 'noopener,noreferrer');
-}
-
 function scrollPageTop(): void {
   pageRoot.value?.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function openFolder(relPath: string): void {
+  scrollPageTop();
   fileNextCursor.value = null;
   void load(relPath);
 }
@@ -669,6 +676,7 @@ function mergeNotebookPage(page: {
 
 async function loadNotebookRoot(): Promise<void> {
   const page = await publicShareApi.notebookChildren(token.value);
+  notebookNoteSeq += 1;
   notebookData.value = { folders: page.folders, notes: page.notes };
   notebookLoaded.value = { root: true };
   notebookMore.value = { root: page.nextCursor };
@@ -677,6 +685,7 @@ async function loadNotebookRoot(): Promise<void> {
   notebookSidebarOpen.value = false;
   selectedNotebookId.value = null;
   selectedNotebookNote.value = null;
+  notebookNoteLoading.value = false;
 }
 
 async function ensureNotebookChildren(node: TreeNode): Promise<void> {
@@ -724,24 +733,35 @@ async function loadMoreNotebook(id: string | null): Promise<void> {
 function selectNotebookNode(id: string): void {
   selectedNotebookId.value = id;
   const node = findTreeNode(notebookTree.value, id);
-  if (node?.kind === 'note') void selectNotebookNote(id);
+  if (node?.kind === 'note') {
+    void selectNotebookNote(id);
+    return;
+  }
+  // 选中文件夹时清空右侧笔记并忽略仍在途的旧笔记请求
+  notebookNoteSeq += 1;
+  notebookNoteLoading.value = false;
+  selectedNotebookNote.value = null;
 }
 
 async function selectNotebookNote(id: string): Promise<void> {
   notebookSidebarOpen.value = false;
+  const seq = ++notebookNoteSeq;
   notebookNoteLoading.value = true;
-  error.value = '';
   try {
     const result = await publicShareApi.notebookNote(token.value, id);
+    if (seq !== notebookNoteSeq) return;
     selectedNotebookNote.value = result.note;
   } catch (err) {
-    error.value = (err as Error).message;
+    if (seq !== notebookNoteSeq) return;
+    selectedNotebookNote.value = null;
+    message.error((err as Error).message);
   } finally {
-    notebookNoteLoading.value = false;
+    if (seq === notebookNoteSeq) notebookNoteLoading.value = false;
   }
 }
 
 function goUp(index: number): void {
+  scrollPageTop();
   fileNextCursor.value = null;
   void load(pathSegments.value.slice(0, index).join('/'));
 }
@@ -842,7 +862,7 @@ onMounted(() => {
               <button
                 v-if="!isOwnShare"
                 class="save-btn"
-                :disabled="savingKind === 'file'"
+                :disabled="fileSavingBusy"
                 @click="saveSharedFile"
               >
                 <IconSave />
@@ -898,7 +918,7 @@ onMounted(() => {
                   <button
                     v-if="!isOwnShare"
                     class="entry-save"
-                    :disabled="savingEntryPath === entry.relPath"
+                    :disabled="fileSavingBusy"
                     title="保存到我的文件"
                     aria-label="保存到我的文件"
                     @click="saveEntry(entry.relPath)"
@@ -1102,8 +1122,14 @@ onMounted(() => {
                   :key="bookmark.id"
                   class="bookmark-card"
                   :title="bookmark.url"
-                  @click="openBookmark(bookmark)"
                 >
+                  <a
+                    class="bookmark-card-link"
+                    :href="bookmark.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    :aria-label="bookmark.title"
+                  />
                   <div class="bookmark-card-top">
                     <img
                       v-if="bookmark.iconUrl && !imageFailed(bookmark.iconUrl)"
@@ -1205,13 +1231,7 @@ onMounted(() => {
       </template>
     </main>
 
-    <FormDialog
-      v-model:show="noteSaveOpen"
-      title="保存笔记"
-      width="sm"
-      mask-closable
-      close-on-esc
-    >
+    <FormDialog v-model:show="noteSaveOpen" title="保存笔记" width="sm" mask-closable close-on-esc>
       <label class="save-field">
         <span>保存到</span>
         <FolderSelect
@@ -1801,11 +1821,25 @@ onMounted(() => {
     box-shadow 0.15s ease;
 }
 
-.bookmark-card:hover {
+.bookmark-card:hover,
+.bookmark-card:focus-within {
   background: color-mix(in oklab, var(--h-surface) 92%, var(--h-primary) 3%);
   border-color: var(--h-primary-border);
   box-shadow: 0 0.625rem 1.5rem rgba(0, 0, 0, 0.12);
   z-index: 2;
+}
+
+/* 覆盖整张卡片的真实链接：保留键盘聚焦、中键 / 右键等原生链接能力 */
+.bookmark-card-link {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+}
+
+.bookmark-card-link:focus-visible {
+  outline: 2px solid var(--h-primary-border);
+  outline-offset: 2px;
 }
 
 .bookmark-card-top {
@@ -1860,6 +1894,8 @@ onMounted(() => {
 }
 
 .bookmark-save {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-shrink: 0;
   align-items: center;
