@@ -8,6 +8,7 @@ import { ApiError } from '@/api/http';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import type { Bookmark } from '@/types/api';
 import { useUploadStore } from '@/uploads/queue';
+import CatEmpty from '@/components/CatEmpty.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -40,6 +41,8 @@ const icon = ref('');
 const siteName = ref('');
 
 const fetching = ref(false);
+/** 从外部链接打开时自动抓取失败的原因，展示在表单内而不是静默吞掉 */
+const fetchError = ref('');
 const saving = ref(false);
 const iconUploading = ref(false);
 const iconInput = ref<HTMLInputElement>();
@@ -77,8 +80,13 @@ function reset(): void {
   baseUpdatedAt.value = bookmark?.updatedAt;
   iconUploading.value = false;
   fetching.value = false;
+  fetchError.value = '';
   markClean();
 }
+
+watch(url, () => {
+  fetchError.value = '';
+});
 
 /** 从外部链接打开时静默补全标题 / 描述 / 图标，抓取结果视为初始值 */
 async function prefetchInitial(): Promise<void> {
@@ -155,6 +163,7 @@ async function fetchInfo(options: { silent?: boolean } = {}): Promise<boolean> {
     props.show && token === session && seq === fetchSeq && url.value.trim() === requestUrl;
 
   fetching.value = true;
+  if (!options.silent) fetchError.value = '';
   try {
     const meta = await bookmarksApi.fetchMetadata(requestUrl);
     if (!isCurrent()) return false;
@@ -167,13 +176,19 @@ async function fetchInfo(options: { silent?: boolean } = {}): Promise<boolean> {
     }
     if (icon.value === before.icon && meta.icon) icon.value = meta.icon;
     siteName.value = meta.siteName;
+    fetchError.value = '';
     if (!options.silent) {
       message.success(meta.icon ? '已获取标题、描述和图标' : '已获取标题和描述');
     }
     return true;
   } catch (error) {
     if (!isCurrent()) return false;
-    if (!options.silent) message.error((error as Error).message);
+    const errorMessage = (error as Error).message || '无法获取网站信息，请检查地址或稍后重试';
+    if (options.silent) {
+      fetchError.value = errorMessage;
+    } else {
+      message.error(errorMessage);
+    }
     return false;
   } finally {
     if (seq === fetchSeq) fetching.value = false;
@@ -274,6 +289,13 @@ async function save(): Promise<void> {
             获取信息
           </NButton>
         </div>
+        <div v-if="fetchError" class="fetch-notice" role="alert">
+          <CatEmpty
+            size="xs"
+            text="没能从网页里抓到信息"
+            :hint="`${fetchError}；仍可手动填写标题和描述后保存`"
+          />
+        </div>
       </FormField>
 
       <FormField label="标题" :hint="siteName ? `站点：${siteName}` : ''">
@@ -347,6 +369,14 @@ async function save(): Promise<void> {
 .url-row > :first-child {
   flex: 1;
   min-width: 0;
+}
+
+.fetch-notice {
+  margin-top: 0.5rem;
+  padding: 0.25rem;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.625rem;
 }
 
 .title-row {
