@@ -34,6 +34,15 @@ body.has-desktop-taskbar .n-color-picker-panel {
 }
 
 /*
+ * raw 弹层只负责定位，Naive 仍会保留默认的方形 box-shadow。
+ * 自定义面板自己带圆角和阴影时，这层方形阴影会从面板四角露出来，
+ * 看起来像四个尖角，所以 raw 弹层统一不再绘制外层阴影。
+ */
+.n-popover.n-popover--raw {
+  box-shadow: none;
+}
+
+/*
  * 消息提示（如「已复制到本机剪贴板」）由 Naive UI 以 z-index 6000 挂到 body 上，
  * 会被任务栏（9000）、剪贴板 / 通知面板（9100）和收信弹窗（9200）盖住。移动端
  * 剪贴板面板几乎铺满屏幕，提示正好落在面板下面，看起来像没有提示。把消息容器

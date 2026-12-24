@@ -384,6 +384,9 @@ async function save(): Promise<void> {
           <NInput v-model:value="form.album" :disabled="loading" />
         </FormField>
       </div>
+      <FormField label="歌曲可见性">
+        <Select v-model:value="form.visibility" :options="visibilityOptions" :disabled="loading" />
+      </FormField>
       <FormField
         label="歌词（LRC）"
         hint="翻译行和原文使用相同时间标签，会归为同一句；播放时可选择显示或隐藏翻译。"
@@ -391,13 +394,10 @@ async function save(): Promise<void> {
         <NInput
           v-model:value="form.lyrics"
           type="textarea"
-          :autosize="{ minRows: 8, maxRows: 18 }"
+          :autosize="{ minRows: 6, maxRows: 18 }"
           :disabled="loading"
           placeholder="每行格式：[00:00.00]歌词&#10;翻译使用相同时间标签再写一行：[00:00.00]翻译"
         />
-      </FormField>
-      <FormField label="歌曲可见性">
-        <Select v-model:value="form.visibility" :options="visibilityOptions" :disabled="loading" />
       </FormField>
     </NForm>
 

@@ -715,6 +715,11 @@ useEventListener(
   width: 100%;
 }
 
+/* 选项不足以滚动时不预留滚动条槽位，避免面板右侧多出一条空白 */
+.h-select-panel :deep(.v-vl) {
+  scrollbar-gutter: auto;
+}
+
 .h-select-panel .h-select-list::-webkit-scrollbar {
   width: 0.5rem !important;
   height: 0 !important;
