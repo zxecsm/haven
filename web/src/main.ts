@@ -5,6 +5,7 @@ import 'virtual:uno.css';
 import './styles/tokens.css';
 import './styles/overlays.css';
 import './styles/interactions.css';
+import './styles/sidebar.css';
 
 import App from './App.vue';
 import { initPwaInstall } from './composables/usePwaInstall';

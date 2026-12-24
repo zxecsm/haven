@@ -1,0 +1,150 @@
+/* ==========================================================================
+   侧栏统一外壳
+   结构固定：操作栏（无标题，左侧留空）→ 可选搜索框 → 列表 → 可选页脚。
+   标题栏、搜索框、列表之间不加分隔线，只有页脚上沿保留一条 border-top。
+   ========================================================================== */
+
+:root {
+  --h-sidebar-width: 16rem;
+  --h-sidebar-compact-width: min(84%, 18rem);
+}
+
+.h-sidebar {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  width: var(--h-sidebar-width);
+  min-height: 0;
+  background: var(--h-surface);
+  border-right: 1px solid var(--h-border);
+}
+
+/* 操作栏：左侧不放标题，操作按钮靠右 */
+.h-sidebar-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  justify-content: flex-end;
+  height: 2.5rem;
+  padding: 0 0.5rem 0 0.75rem;
+}
+
+.h-sidebar-actions {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+  margin-left: auto;
+}
+
+/* 搜索框固定在操作栏下方，仅在侧栏自身支持搜索时出现 */
+.h-sidebar-search {
+  flex-shrink: 0;
+  min-width: 0;
+  padding: 0 0.5rem 0.375rem;
+}
+
+/* 侧栏内的小节/操作行（如歌单操作），不放标题 */
+.h-sidebar-section {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.125rem;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 1.75rem;
+  padding: 0.25rem 0.5rem 0.125rem 0.75rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  letter-spacing: 0.08em;
+}
+
+.h-sidebar-section-actions {
+  display: flex;
+  gap: 0.125rem;
+  align-items: center;
+  margin-left: auto;
+}
+
+/* 页脚：可选，出现时统一为一条 border-top + 描边按钮 */
+.h-sidebar-foot {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface);
+  border-top: 1px solid var(--h-border);
+}
+
+.h-sidebar-foot-stats {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.h-sidebar-foot-btn {
+  display: flex;
+  flex: 1;
+  gap: 0.3125rem;
+  align-items: center;
+  justify-content: flex-start;
+  height: 2rem;
+  padding: 0 0.5rem;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.375rem;
+}
+
+.h-sidebar-foot-btn:hover:not(:disabled) {
+  color: var(--h-text-strong);
+  background: var(--h-hover);
+  border-color: var(--h-primary-border);
+}
+
+.h-sidebar-foot-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.h-sidebar-foot-btn.is-active {
+  color: var(--h-text-strong);
+  background: var(--h-primary-soft);
+  border-color: var(--h-primary-border);
+}
+
+.h-sidebar-foot-btn svg {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  color: var(--h-primary);
+}
+
+/* 侧栏里的计数徽标统一成主色胶囊 */
+.h-sidebar-count {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  margin-left: auto;
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--h-primary);
+  text-align: center;
+  background: var(--h-primary-soft);
+  border: 1px solid var(--h-primary-border);
+  border-radius: 999px;
+}

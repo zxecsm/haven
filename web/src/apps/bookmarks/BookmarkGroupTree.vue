@@ -201,8 +201,6 @@ defineExpose({ capturePosition, restorePosition });
       <span class="special-count">{{ ungrouped }}</span>
     </button>
 
-    <div class="divider" />
-
     <div
       class="tree-scroll"
       @dragover.prevent="onTreeDragOver"
@@ -279,6 +277,7 @@ defineExpose({ capturePosition, restorePosition });
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  margin-top: 0.25rem;
   overflow: hidden;
 }
 
@@ -336,13 +335,6 @@ defineExpose({ capturePosition, restorePosition });
   font-size: 0.625rem;
   color: var(--h-text-dim);
   opacity: 0.8;
-}
-
-.divider {
-  flex-shrink: 0;
-  height: 1px;
-  margin: 0.3125rem 0.375rem;
-  background: var(--h-border);
 }
 
 .empty {

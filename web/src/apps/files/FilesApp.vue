@@ -1010,7 +1010,7 @@ onBeforeUnmount(() => {
   <div ref="root" class="files-app" :class="{ compact }">
     <div v-if="treeOpen" class="backdrop" @click="treeOpen = false" />
 
-    <aside class="sidebar" :class="{ open: treeOpen }">
+    <aside class="sidebar h-sidebar" :class="{ open: treeOpen }">
       <DirectoryTree
         :active-path="activeTreePath"
         :refresh-token="treeRefresh"
@@ -1203,16 +1203,6 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   background: var(--h-surface);
-}
-
-.sidebar {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  width: 15rem;
-  min-height: 0;
-  background: var(--h-surface);
-  border-right: 1px solid var(--h-border);
 }
 
 .main {
@@ -1494,7 +1484,7 @@ onBeforeUnmount(() => {
   bottom: 0;
   left: 0;
   z-index: 20;
-  width: min(80%, 18rem);
+  width: var(--h-sidebar-compact-width);
   transform: translateX(-100%);
   transition: transform 0.2s ease;
 }

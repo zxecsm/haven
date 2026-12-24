@@ -3012,9 +3012,7 @@ function clearSelection(): void {
 /** 按当前展示顺序收集选中的消息 ID，避免依赖点击顺序 */
 function selectedMessageIds(): string[] {
   const selected = selectedSet.value;
-  return visibleMessagePool.value
-    .filter((msg) => selected.has(msg.id))
-    .map((msg) => msg.id);
+  return visibleMessagePool.value.filter((msg) => selected.has(msg.id)).map((msg) => msg.id);
 }
 
 function recallSelected(): void {
@@ -4285,13 +4283,13 @@ onBeforeUnmount(() => {
     <TopProgress :active="headerRefreshing" />
     <div v-if="contactsOpen" class="backdrop" @click="contactsOpen = false" />
 
-    <aside class="sidebar" :class="{ open: contactsOpen }">
-      <div class="side-head">
+    <aside class="sidebar h-sidebar" :class="{ open: contactsOpen }">
+      <div class="side-head h-sidebar-head">
         <span v-if="unreadTotal() > 0" class="total-unread">{{
           formatUnreadCount(unreadTotal())
         }}</span>
 
-        <span class="head-actions">
+        <span class="head-actions h-sidebar-actions">
           <button
             class="head-btn"
             title="全部标记已读"
@@ -4320,7 +4318,7 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div class="contact-search">
+      <div class="contact-search h-sidebar-search">
         <SearchInput
           v-model="contactFilter"
           placeholder="搜索会话"
@@ -4365,9 +4363,7 @@ onBeforeUnmount(() => {
       <div
         class="contacts"
         data-long-press-always
-        :data-long-press-select="
-          selectMode && selectedContactIds.length > 0 ? '' : undefined
-        "
+        :data-long-press-select="selectMode && selectedContactIds.length > 0 ? '' : undefined"
       >
         <button v-if="pendingContactReorder" class="reorder-hint" @click="jumpToLatestContacts">
           有新消息 ↑
@@ -4714,9 +4710,9 @@ onBeforeUnmount(() => {
                       >
                         {{ item.msg.replyTo.fromName || '某位成员' }}
                       </span>
-                      <span class="reply-quote-text"
-                        >{{ replyPreviewLabel(item.msg.replyTo) }}</span
-                      >
+                      <span class="reply-quote-text">{{
+                        replyPreviewLabel(item.msg.replyTo)
+                      }}</span>
                     </button>
 
                     <p v-if="item.msg.type === 'text'" class="text">
@@ -4769,7 +4765,10 @@ onBeforeUnmount(() => {
                       <IconPlay v-if="playingVoice !== item.msg.id" class="voice-icon" />
                       <IconSquare v-else class="voice-icon" />
                       <span class="bars"
-                        ><i v-for="n in 12" :key="n" :style="{ height: `${30 + ((n * 37) % 70)}%` }"
+                        ><i
+                          v-for="n in 12"
+                          :key="n"
+                          :style="{ height: `${30 + ((n * 37) % 70)}%` }"
                       /></span>
                       <span class="voice-duration">{{ item.msg.duration || 1 }}″</span>
                       <span class="msg-time voice-time">{{ formatClock(item.msg.createdAt) }}</span>
@@ -5769,28 +5768,8 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.sidebar {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  width: 17rem;
-  min-height: 0;
-  background: var(--h-surface);
-  border-right: 1px solid var(--h-border);
-}
-
-.side-head {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.375rem;
-  align-items: center;
-  justify-content: flex-end;
-  height: 2.75rem;
-  padding: 0 0.75rem;
-}
-
 .total-unread {
-  margin-left: 0;
+  flex-shrink: 0;
   padding: 0.0625rem 0.375rem;
   font-size: 0.625rem;
   color: #fff;
@@ -5798,19 +5777,13 @@ onBeforeUnmount(() => {
   border-radius: 999rem;
 }
 
-.head-actions {
-  display: flex;
-  gap: 0.125rem;
-  align-items: center;
-}
-
 .head-btn {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 1.625rem;
-  height: 1.625rem;
+  width: 1.75rem;
+  height: 1.75rem;
   font-size: 0.875rem;
   color: var(--h-text-dim);
   cursor: pointer;
@@ -5822,6 +5795,11 @@ onBeforeUnmount(() => {
 .head-btn:hover {
   color: var(--h-text-strong);
   background: var(--h-hover);
+}
+
+.head-btn.active {
+  color: var(--h-primary);
+  background: var(--h-primary-soft);
 }
 
 .request-badge {
@@ -5837,11 +5815,6 @@ onBeforeUnmount(() => {
   text-align: center;
   background: #f04438;
   border-radius: 999rem;
-}
-
-.contact-search {
-  flex-shrink: 0;
-  margin: 0 0.625rem 0.375rem;
 }
 
 .contacts {
@@ -7670,7 +7643,7 @@ textarea {
   bottom: 0;
   left: 0;
   z-index: 20;
-  width: min(84%, 18rem);
+  width: var(--h-sidebar-compact-width);
   transform: translateX(-100%);
   transition: transform 0.2s ease;
 }

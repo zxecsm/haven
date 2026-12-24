@@ -144,6 +144,32 @@ macOS 的红绿灯只属于桌面窗口标题栏（`WindowFrame.vue`）：只有
 
 选中 / 开启状态统一加 `is-active`，使用强调色文字和 `--h-primary-soft` 浅底。
 
+## 侧栏
+
+带侧栏的窗口（笔记、文件、书签、音乐、终端、聊天）共用 `styles/sidebar.css` 的外壳，不再各自写一套宽度、标题栏和页脚：
+
+- 结构固定为：操作栏 → 可选搜索框 → 列表（唯一滚动区）→ 可选页脚
+- 操作栏 `.h-sidebar-head` 高 2.5rem，**不放标题**，左侧保持留空；操作按钮放右侧 `.h-sidebar-actions`，统一 `h-icon-btn` 工具栏尺寸（1.75rem），按钮间距 0.125rem
+- 搜索框 `.h-sidebar-search` 固定在操作栏下方，仅在侧栏自身支持搜索时出现（笔记、终端、聊天）；搜索主内容区的应用不要把搜索框塞进侧栏
+- 视图导航（文件「目录 / 收藏 / 最近」、音乐视图）可以横向或纵向，但项高统一 1.875rem、圆角 0.4375rem，选中态用 `--h-primary-soft` 底 + 强文字 + 主色图标，不加额外边框
+- 小节操作行 `.h-sidebar-section` + `.h-sidebar-section-actions`，只放操作按钮，不放标题文字
+- 整个侧栏只保留页脚上沿一条分隔线（`.h-sidebar-foot` 的 `border-top`）；操作栏、搜索框、导航与列表之间不加横线，分组之间用留白区分
+- 页脚可选；有页脚时统一 `.h-sidebar-foot`，按钮用 `.h-sidebar-foot-btn`，计数徽标用 `.h-sidebar-count`，统计文字用 `.h-sidebar-foot-stats`
+- 宽度由 `--h-sidebar-width`（16rem）控制，紧凑抽屉统一 `--h-sidebar-compact-width`（`min(84%, 18rem)`）；响应式规则继续写在各自窗口的 `.compact .sidebar` 里
+
+```vue
+<aside class="sidebar h-sidebar">
+  <div class="side-head h-sidebar-head">
+    <div class="h-sidebar-actions"><!-- 图标操作按钮 --></div>
+  </div>
+  <div class="h-sidebar-search"><SearchInput ... /></div>
+  <!-- 列表（唯一滚动区） -->
+  <footer class="h-sidebar-foot">
+    <button class="h-sidebar-foot-btn"><TrashIcon /><span>回收站</span></button>
+  </footer>
+</aside>
+```
+
 ## 按钮语义
 
 | 场景       | 写法                                             |

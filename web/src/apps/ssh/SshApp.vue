@@ -2273,40 +2273,47 @@ watch(
     <TopProgress :active="refreshing" />
     <div v-if="treeOpen" class="backdrop" @click="treeOpen = false" />
 
-    <aside class="sidebar" :class="{ open: treeOpen }">
-      <div class="side-head">
-        <NDropdown trigger="click" size="small" :options="configMenuOptions" @select="onConfigMenu">
+    <aside class="sidebar h-sidebar" :class="{ open: treeOpen }">
+      <div class="side-head h-sidebar-head">
+        <div class="side-actions h-sidebar-actions">
+          <NDropdown
+            trigger="click"
+            size="small"
+            :options="configMenuOptions"
+            @select="onConfigMenu"
+          >
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="导入 / 导出配置"
+              aria-label="导入 / 导出配置"
+            >
+              <template #icon><IconEllipsis /></template>
+            </NButton>
+          </NDropdown>
           <NButton
             class="h-icon-btn"
             quaternary
             size="small"
-            title="导入 / 导出配置"
-            aria-label="导入 / 导出配置"
+            title="新建分组"
+            aria-label="新建分组"
+            @click="startAddGroup()"
           >
-            <template #icon><IconEllipsis /></template>
+            <template #icon><IconFolderPlus /></template>
           </NButton>
-        </NDropdown>
-        <NButton
-          class="h-icon-btn"
-          quaternary
-          size="small"
-          title="新建分组"
-          aria-label="新建分组"
-          @click="startAddGroup()"
-        >
-          <template #icon><IconFolderPlus /></template>
-        </NButton>
-        <MultiSelectButton :active="treeSelecting" @toggle="toggleSelectMode" />
-        <NButton
-          class="h-icon-btn"
-          quaternary
-          size="small"
-          title="新建主机"
-          aria-label="新建主机"
-          @click="startAddHost()"
-        >
-          <template #icon><IconPlus /></template>
-        </NButton>
+          <MultiSelectButton :active="treeSelecting" @toggle="toggleSelectMode" />
+          <NButton
+            class="h-icon-btn"
+            quaternary
+            size="small"
+            title="新建主机"
+            aria-label="新建主机"
+            @click="startAddHost()"
+          >
+            <template #icon><IconPlus /></template>
+          </NButton>
+        </div>
       </div>
 
       <input
@@ -2317,7 +2324,7 @@ watch(
         @change="onImportConfigChange"
       />
 
-      <div class="side-search">
+      <div class="side-search h-sidebar-search">
         <SearchInput
           v-model="hostSearchDraft"
           placeholder="搜索主机名称或地址"
@@ -2446,11 +2453,13 @@ watch(
         </div>
       </div>
 
-      <footer class="side-foot">
-        {{ hosts.length }}/{{ sshHostLimit }} 台主机 · {{ groups.length }}/{{
-          sshGroupLimit
-        }}
-        个分组 · 终端 {{ tabs.length }}/{{ MAX_TERMINAL_TABS }}
+      <footer class="side-foot h-sidebar-foot">
+        <span class="h-sidebar-foot-stats">
+          {{ hosts.length }}/{{ sshHostLimit }} 台主机 · {{ groups.length }}/{{
+            sshGroupLimit
+          }}
+          个分组 · 终端 {{ tabs.length }}/{{ MAX_TERMINAL_TABS }}
+        </span>
       </footer>
     </aside>
 
@@ -2996,52 +3005,8 @@ watch(
   background: var(--h-surface);
 }
 
-.sidebar {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  width: 16.5rem;
-  min-height: 0;
-  background: var(--h-surface);
-  border-right: 1px solid var(--h-border);
-}
-
-.side-head {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.125rem;
-  align-items: center;
-  justify-content: flex-end;
-  height: 2.75rem;
-  padding: 0 0.5rem 0 0.75rem;
-}
-
-.head-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.375rem;
-}
-
-.head-btn:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-}
-
 .hidden-input {
   display: none;
-}
-
-.side-search {
-  flex-shrink: 0;
-  min-width: 0;
-  margin: 0 0.5rem 0.375rem;
 }
 
 .tree {
@@ -3166,14 +3131,6 @@ watch(
 .loose-act:hover {
   color: var(--h-text-strong);
   background: var(--h-hover);
-}
-
-.side-foot {
-  flex-shrink: 0;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
-  border-top: 1px solid var(--h-border);
 }
 
 .main {
@@ -4018,7 +3975,7 @@ watch(
   bottom: 0;
   left: 0;
   z-index: 20;
-  width: min(82%, 17rem);
+  width: var(--h-sidebar-compact-width);
   transform: translateX(-100%);
   transition: transform 0.2s ease;
 }

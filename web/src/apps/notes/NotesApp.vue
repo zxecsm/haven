@@ -2147,9 +2147,7 @@ function flattenNotes(nodes: TreeNode[]): NoteTreeNode[] {
 /** 树按需加载，全选只覆盖已加载的笔记 */
 const loadedNoteIds = computed(() => flattenNotes(treeNodes.value).map((node) => node.id));
 const allNotesSelected = computed(
-  () =>
-    loadedNoteIds.value.length > 0 &&
-    loadedNoteIds.value.every((id) => batchSet.value.has(id)),
+  () => loadedNoteIds.value.length > 0 && loadedNoteIds.value.every((id) => batchSet.value.has(id)),
 );
 
 /** 包含自己的整棵笔记子树（用于删除确认里的数量） */
@@ -2666,7 +2664,8 @@ function toggleTrashSelect(id: string, shiftKey = false): void {
 
 /** 回收站分页加载，全选只覆盖已加载的条目 */
 const allTrashSelected = computed(
-  () => trashItems.value.length > 0 && trashItems.value.every((item) => trashSet.value.has(item.id)),
+  () =>
+    trashItems.value.length > 0 && trashItems.value.every((item) => trashSet.value.has(item.id)),
 );
 
 function toggleAllTrash(): void {
@@ -3131,19 +3130,9 @@ useEventListener(window, 'drop', () => {
   <div ref="appRef" class="notes-app" :class="{ compact }">
     <div v-if="sidebarOpen" class="backdrop only-mobile" @click="sidebarOpen = false" />
 
-    <aside class="sidebar" :class="{ open: sidebarOpen }">
-      <div class="side-search">
-        <SearchInput
-          v-model="searchQuery"
-          placeholder="搜索标题和正文…"
-          :busy="searching"
-          @search="runSearch"
-        />
-      </div>
-
-      <div class="side-head">
-        <span class="side-title">{{ searchActive ? '搜索结果' : '全部笔记' }}</span>
-        <div class="side-actions">
+    <aside class="sidebar h-sidebar" :class="{ open: sidebarOpen }">
+      <div class="side-head h-sidebar-head">
+        <div class="side-actions h-sidebar-actions">
           <MultiSelectButton :active="selecting" @toggle="toggleSelectMode" />
           <NButton
             quaternary
@@ -3166,6 +3155,15 @@ useEventListener(window, 'drop', () => {
             <template #icon><IconFolderPlus /></template>
           </NButton>
         </div>
+      </div>
+
+      <div class="side-search h-sidebar-search">
+        <SearchInput
+          v-model="searchQuery"
+          placeholder="搜索标题和正文…"
+          :busy="searching"
+          @search="runSearch"
+        />
       </div>
 
       <SelectionBar
@@ -3198,9 +3196,7 @@ useEventListener(window, 'drop', () => {
 
       <div
         class="side-scroll"
-        :data-long-press-select="
-          selecting && batchSelected.length > 0 ? '' : undefined
-        "
+        :data-long-press-select="selecting && batchSelected.length > 0 ? '' : undefined"
         @click="onSideClick"
         @dragover.prevent="onTreeDragOver"
         @dragleave="onTreeDragLeave"
@@ -3315,28 +3311,27 @@ useEventListener(window, 'drop', () => {
         </template>
       </div>
 
-      <footer class="side-foot">
-        <span class="side-stats" :title="statsTitle"
+      <footer class="side-foot h-sidebar-foot">
+        <span class="side-stats h-sidebar-foot-stats" :title="statsTitle"
           >共 {{ treeStats?.notes ?? treeData.notes.length }} 篇笔记 ·
           {{ treeStats?.folders ?? treeData.folders.length }} 个分类</span
         >
-        <NButton
-          text
-          size="tiny"
-          class="trash-btn"
+        <button
+          type="button"
+          class="trash-btn h-sidebar-foot-btn"
           :title="noteTrashCount > 0 ? `笔记回收站（${noteTrashCount} 项）` : '笔记回收站'"
           @click="openTrash"
         >
-          <template #icon><TrashIcon /></template>
+          <TrashIcon />
           <span>回收站</span>
           <span
             v-if="noteTrashCount > 0"
-            class="trash-badge"
+            class="h-sidebar-count"
             :title="`回收站共 ${noteTrashCount} 项`"
           >
             {{ noteTrashCount > 99 ? '99+' : noteTrashCount }}
           </span>
-        </NButton>
+        </button>
       </footer>
     </aside>
 
@@ -3499,9 +3494,7 @@ useEventListener(window, 'drop', () => {
         v-else
         class="trash-body"
         data-long-press-always
-        :data-long-press-select="
-          trashSelecting && trashSelected.length > 0 ? '' : undefined
-        "
+        :data-long-press-select="trashSelecting && trashSelected.length > 0 ? '' : undefined"
       >
         <TopProgress :active="(trashLoading || trashLoadingMore) && trashItems.length > 0" />
         <div class="trash-toolbar">
@@ -3768,65 +3761,7 @@ useEventListener(window, 'drop', () => {
 }
 
 /* ------------------------------- 布局 ------------------------------- */
-.sidebar {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  width: 16rem;
-  min-height: 0;
-  background: var(--h-surface);
-  border-right: 1px solid var(--h-border);
-}
-
-.side-search {
-  flex-shrink: 0;
-  padding: 0.5rem 0.5rem 0.25rem;
-}
-
-.side-head {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  height: 2.5rem;
-  padding: 0 0.5rem 0 0.75rem;
-}
-
-.side-title {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  color: var(--h-text-dim);
-  letter-spacing: 0.08em;
-}
-
-.side-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.625rem;
-  height: 1.625rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.375rem;
-}
-
-.side-btn:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-}
-
-.side-btn.active {
-  color: var(--h-primary);
-  background: var(--h-primary-soft);
-}
-
-.side-actions {
-  display: flex;
-  gap: 0.125rem;
-  align-items: center;
-}
+/* 侧栏外壳（宽度、标题栏、搜索框、页脚）统一由 styles/sidebar.css 提供 */
 
 .trash-body {
   position: relative;
@@ -4022,80 +3957,9 @@ useEventListener(window, 'drop', () => {
   color: var(--h-text-dim);
 }
 
-.side-foot {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.5rem;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  border-top: 1px solid var(--h-border);
-}
-
-/* 侧栏很窄时优先省略统计文字，回收站按钮保持可点 */
-.side-stats {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+/* 侧栏很窄时优先省略统计文字，回收站按钮按内容宽度收起 */
 .trash-btn {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.3125rem;
-  align-items: center;
-  justify-content: center;
-  height: 2rem;
-  padding: 0 0.625rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.trash-btn:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-  border-color: var(--h-primary-border);
-}
-
-/* NButton 默认图标带上下外边距和绝对定位，这里拉平后与文字垂直居中 */
-.trash-btn :deep(.n-button__icon),
-.trash-btn :deep(.n-button__icon .n-icon-slot) {
-  position: static;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 0.875rem;
-  height: 0.875rem;
-  margin: 0;
-  line-height: 1;
-  transform: none;
-}
-
-.trash-btn :deep(svg) {
-  display: block;
-  font-size: 0.8125rem;
-  color: var(--h-primary);
-}
-
-.trash-badge {
-  min-width: 1rem;
-  height: 1rem;
-  padding: 0 0.25rem;
-  margin-left: 0.0625rem;
-  font-size: 0.5625rem;
-  line-height: 1rem;
-  color: var(--h-primary);
-  text-align: center;
-  background: var(--h-primary-soft);
-  border: 1px solid var(--h-primary-border);
-  border-radius: 999px;
+  flex: 0 0 auto;
 }
 
 /* ------------------------------ 搜索结果 ------------------------------ */
@@ -4283,7 +4147,7 @@ useEventListener(window, 'drop', () => {
   bottom: 0;
   left: 0;
   z-index: 20;
-  width: min(86%, 20rem);
+  width: var(--h-sidebar-compact-width);
   transform: translateX(-100%);
   transition: transform 0.2s ease;
 }

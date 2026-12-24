@@ -2,7 +2,6 @@
 import { onKeyStroke, useElementSize } from '@vueuse/core';
 import IconBookmarkPlus from '~icons/lucide/bookmark-plus';
 import IconDownload from '~icons/lucide/download';
-import IconFolderTree from '~icons/lucide/folder-tree';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconPlus from '~icons/lucide/plus';
@@ -1897,15 +1896,13 @@ async function exportBookmarksFile(): Promise<void> {
     <TopProgress :active="refreshing || loadingMore" />
     <div v-if="treeOpen" class="backdrop" @click="treeOpen = false" />
 
-    <aside class="sidebar" :class="{ open: treeOpen }">
-      <div class="side-head">
-        <IconFolderTree />
-        <span>分组</span>
-        <div class="side-head-actions">
-          <MultiSelectButton :active="groupSelecting" size="tiny" @toggle="toggleGroupSelectMode" />
+    <aside class="sidebar h-sidebar" :class="{ open: treeOpen }">
+      <div class="side-head h-sidebar-head">
+        <div class="side-head-actions h-sidebar-actions">
+          <MultiSelectButton :active="groupSelecting" @toggle="toggleGroupSelectMode" />
           <NButton
             quaternary
-            size="tiny"
+            size="small"
             class="side-add h-icon-btn"
             title="新建分组"
             aria-label="新建分组"
@@ -1955,9 +1952,7 @@ async function exportBookmarksFile(): Promise<void> {
 
       <BookmarkGroupTree
         ref="treeRef"
-        :data-long-press-select="
-          groupSelecting && groupSelection.size > 0 ? '' : undefined
-        "
+        :data-long-press-select="groupSelecting && groupSelection.size > 0 ? '' : undefined"
         :groups="groups"
         :selected-id="selected"
         :selected-group-ids="groupSelection"
@@ -1980,11 +1975,11 @@ async function exportBookmarksFile(): Promise<void> {
         @long-press="onGroupLongPress"
       />
 
-      <footer class="side-foot">
+      <footer class="side-foot h-sidebar-foot">
         <button
           type="button"
-          class="foot-btn"
-          :class="{ active: isTrash }"
+          class="foot-btn h-sidebar-foot-btn"
+          :class="{ 'is-active': isTrash }"
           :title="counts.trash > 0 ? `回收站（${counts.trash} 个书签）` : '回收站'"
           @click="onGroupSelect('trash')"
         >
@@ -1992,7 +1987,7 @@ async function exportBookmarksFile(): Promise<void> {
           <span>回收站</span>
           <span
             v-if="counts.trash > 0"
-            class="foot-count"
+            class="h-sidebar-count"
             :title="`回收站共 ${counts.trash} 个书签`"
           >
             {{ counts.trash > 99 ? '99+' : counts.trash }}
@@ -2336,105 +2331,6 @@ async function exportBookmarksFile(): Promise<void> {
   height: 100%;
   min-height: 0;
   background: var(--h-surface);
-}
-
-.sidebar {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  width: 15rem;
-  min-height: 0;
-  background: var(--h-surface);
-  border-right: 1px solid var(--h-border);
-}
-
-.side-head {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.375rem;
-  align-items: center;
-  height: 2.5rem;
-  padding: 0 0.5rem 0 0.75rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  color: var(--h-text-dim);
-  letter-spacing: 0.08em;
-}
-
-.side-head > svg {
-  color: var(--h-primary);
-}
-
-.side-head-actions {
-  display: flex;
-  gap: 0.125rem;
-  align-items: center;
-  margin-left: auto;
-}
-
-.side-foot {
-  display: flex;
-  flex-shrink: 0;
-  padding: 0.375rem;
-  background: var(--h-surface);
-  border-top: 1px solid var(--h-border);
-}
-
-.foot-btn {
-  display: flex;
-  flex: 1;
-  gap: 0.3125rem;
-  align-items: center;
-  height: 2rem;
-  padding: 0 0.5rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.foot-btn:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-  border-color: var(--h-primary-border);
-}
-
-.foot-btn.active {
-  color: var(--h-text-strong);
-  background: var(--h-primary-soft);
-  border-color: var(--h-primary-border);
-}
-
-.foot-btn svg {
-  flex-shrink: 0;
-  font-size: 0.8125rem;
-  color: var(--h-primary);
-}
-
-.foot-count {
-  margin-left: auto;
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
-}
-
-.side-add {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.3125rem;
-}
-
-.side-add:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
 }
 
 .group-move-select {
@@ -2897,7 +2793,7 @@ async function exportBookmarksFile(): Promise<void> {
   bottom: 0;
   left: 0;
   z-index: 20;
-  width: min(82%, 18rem);
+  width: var(--h-sidebar-compact-width);
   transform: translateX(-100%);
   transition: transform 0.2s ease;
 }

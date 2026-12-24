@@ -956,31 +956,29 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <div class="tree-foot">
-      <NButton
+    <div class="tree-foot h-sidebar-foot">
+      <button
         v-if="isAdmin"
-        text
-        size="tiny"
-        class="foot-btn"
+        type="button"
+        class="foot-btn h-sidebar-foot-btn"
         title="系统配置（仅超级管理员）"
         @click="emit('open-config')"
       >
-        <template #icon><IconSettings /></template>
+        <IconSettings />
         <span>配置</span>
-      </NButton>
-      <NButton
-        text
-        size="tiny"
-        class="foot-btn"
+      </button>
+      <button
+        type="button"
+        class="foot-btn h-sidebar-foot-btn"
         :title="trashCount > 0 ? `回收站（${trashCount} 项）` : '回收站'"
         @click="emit('open-trash')"
       >
-        <template #icon><TrashIcon /></template>
+        <TrashIcon />
         <span>回收站</span>
-        <span v-if="trashCount > 0" class="foot-badge" :title="`回收站共 ${trashCount} 项`">
+        <span v-if="trashCount > 0" class="h-sidebar-count" :title="`回收站共 ${trashCount} 项`">
           {{ trashCount > 99 ? '99+' : trashCount }}
         </span>
-      </NButton>
+      </button>
     </div>
   </div>
 </template>
@@ -1008,14 +1006,14 @@ onBeforeUnmount(() => {
   gap: 0.25rem;
   align-items: center;
   justify-content: center;
-  height: 1.75rem;
+  height: 1.875rem;
   padding: 0 0.25rem;
-  font-size: 0.625rem;
+  font-size: 0.8125rem;
   color: var(--h-text-dim);
   cursor: pointer;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 0.375rem;
+  border: 0;
+  border-radius: 0.4375rem;
 }
 
 .head-tab:hover {
@@ -1026,7 +1024,6 @@ onBeforeUnmount(() => {
 .head-tab.active {
   color: var(--h-text-strong);
   background: var(--h-primary-soft);
-  border-color: var(--h-primary-border);
 }
 
 .head-tab svg {
@@ -1214,54 +1211,5 @@ onBeforeUnmount(() => {
 
 .clear-btn:hover {
   color: var(--h-danger);
-}
-
-.tree-foot {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.25rem;
-  padding: 0.375rem;
-  background: var(--h-surface);
-  border-top: 1px solid var(--h-border);
-}
-
-.foot-btn {
-  display: flex;
-  flex: 1;
-  gap: 0.3125rem;
-  align-items: center;
-  justify-content: center;
-  height: 2rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.foot-btn:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-  border-color: var(--h-primary-border);
-}
-
-.foot-btn svg {
-  font-size: 0.8125rem;
-  color: var(--h-primary);
-}
-
-.foot-badge {
-  min-width: 1rem;
-  height: 1rem;
-  padding: 0 0.25rem;
-  margin-left: 0.125rem;
-  font-size: 0.5625rem;
-  line-height: 1rem;
-  color: var(--h-primary);
-  text-align: center;
-  background: var(--h-primary-soft);
-  border: 1px solid var(--h-primary-border);
-  border-radius: 999px;
 }
 </style>

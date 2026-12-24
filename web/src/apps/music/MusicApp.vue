@@ -1457,9 +1457,7 @@ async function restoreMusicTrash(ids: string[]): Promise<void> {
       ? await musicApi.restoreTracks(ids)
       : await musicApi.restorePlaylists(ids);
     restoredCount = restored.restored;
-    message.success(
-      isTracks ? `已恢复 ${restoredCount} 首歌曲` : `已恢复 ${restoredCount} 个歌单`,
-    );
+    message.success(isTracks ? `已恢复 ${restoredCount} 首歌曲` : `已恢复 ${restoredCount} 个歌单`);
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1498,9 +1496,7 @@ async function purgeMusicTrash(ids: string[]): Promise<void> {
   const succeeded = [...ids];
   let purgedCount = 0;
   try {
-    const result = isTracks
-      ? await musicApi.purgeTracks(ids)
-      : await musicApi.purgePlaylists(ids);
+    const result = isTracks ? await musicApi.purgeTracks(ids) : await musicApi.purgePlaylists(ids);
     purgedCount = result.purged;
     message.success(
       isTracks ? `已彻底删除 ${purgedCount} 首歌曲` : `已彻底删除 ${purgedCount} 个歌单`,
@@ -3941,9 +3937,7 @@ async function addToPlaylist(playlist: MusicPlaylist): Promise<void> {
     if (added > 0) adjustPlaylistTrackCount(playlist.id, added);
     if (view.value === `playlist:${playlist.id}` && processedIds.length > 0) {
       const existing = new Set(playlistTracks.value.map((track) => track.id));
-      const additions = lookupLocalTracks(processedIds).filter(
-        (track) => !existing.has(track.id),
-      );
+      const additions = lookupLocalTracks(processedIds).filter((track) => !existing.has(track.id));
       if (additions.length > 0) playlistTracks.value = [...additions, ...playlistTracks.value];
     }
     addPlaylistBusy.value = '';
@@ -4149,7 +4143,8 @@ function onPlaylistDragStart(playlist: MusicPlaylist, event: DragEvent): void {
 }
 
 function onPlaylistDragOver(playlist: MusicPlaylist, event: DragEvent): void {
-  if (!canDragPlaylist.value || (!draggingTrackIds.value.length && !draggingPlaylistId.value)) return;
+  if (!canDragPlaylist.value || (!draggingTrackIds.value.length && !draggingPlaylistId.value))
+    return;
   if (draggingPlaylistId.value === playlist.id) {
     dropPlaylistId.value = '';
     dropPlaylistPosition.value = null;
@@ -4496,7 +4491,7 @@ function onFileChange(event: Event): void {
     <TopProgress :active="listRefreshing" />
     <div v-if="sidebarOpen" class="backdrop" @click="sidebarOpen = false" />
 
-    <aside class="sidebar" :class="{ open: sidebarOpen }">
+    <aside class="sidebar h-sidebar" :class="{ open: sidebarOpen }">
       <nav class="nav">
         <button :class="{ active: view === 'public' }" @click="selectView('public')">
           <IconGlobe />
@@ -4525,9 +4520,8 @@ function onFileChange(event: Event): void {
         </button>
       </nav>
 
-      <div class="playlist-head">
-        <span>我的歌单</span>
-        <div class="playlist-head-actions">
+      <div class="playlist-head h-sidebar-section">
+        <div class="playlist-head-actions h-sidebar-section-actions">
           <MultiSelectButton
             :active="playlistSelecting"
             size="tiny"
@@ -4575,9 +4569,7 @@ function onFileChange(event: Event): void {
 
       <div
         class="playlists"
-        :data-long-press-select="
-          playlistSelecting && selectedPlaylistIds.size > 0 ? '' : undefined
-        "
+        :data-long-press-select="playlistSelecting && selectedPlaylistIds.size > 0 ? '' : undefined"
       >
         <NVirtualList
           v-if="playlists.length > 0"
@@ -4654,16 +4646,16 @@ function onFileChange(event: Event): void {
         <CatEmpty v-else size="xs" text="还没有歌单" hint="建一个歌单，把喜欢的歌收进来" />
       </div>
 
-      <footer class="side-foot">
+      <footer class="side-foot h-sidebar-foot">
         <button
           type="button"
-          class="foot-btn"
+          class="foot-btn h-sidebar-foot-btn"
           :title="trashButtonTitle"
           @click="openMusicTrash('tracks')"
         >
           <TrashIcon />
           <span>回收站</span>
-          <span v-if="trashGrandTotal > 0" class="foot-count">
+          <span v-if="trashGrandTotal > 0" class="h-sidebar-count">
             {{ trashGrandTotal > 99 ? '99+' : trashGrandTotal }}
           </span>
         </button>
@@ -5141,9 +5133,7 @@ function onFileChange(event: Event): void {
           <div
             v-else
             class="track-list"
-            :data-long-press-select="
-              trackSelecting && selectedTrackIds.size > 0 ? '' : undefined
-            "
+            :data-long-press-select="trackSelecting && selectedTrackIds.size > 0 ? '' : undefined"
           >
             <NVirtualList
               ref="trackListRef"
@@ -5688,18 +5678,9 @@ function onFileChange(event: Event): void {
   background: var(--h-surface);
 }
 
-.sidebar {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  width: 15rem;
-  min-height: 0;
-  background: var(--h-surface);
-  border-right: 1px solid var(--h-border);
-}
-
 .nav {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   gap: 0.0625rem;
   padding: 0.375rem;
@@ -5739,40 +5720,6 @@ function onFileChange(event: Event): void {
   color: var(--h-text-dim);
 }
 
-.playlist-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.75rem 0.75rem 0.25rem;
-  font-size: 0.625rem;
-  color: var(--h-text-dim);
-  letter-spacing: 0.08em;
-}
-
-.playlist-head-actions {
-  display: flex;
-  gap: 0.125rem;
-  align-items: center;
-}
-
-.playlist-head button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.25rem;
-}
-
-.playlist-head button:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-}
-
 .playlists {
   display: flex;
   flex: 1;
@@ -5793,58 +5740,6 @@ function onFileChange(event: Event): void {
   --h-vl-padding-x: 0.375rem;
   flex: 1;
   min-height: 0;
-}
-
-.side-foot {
-  display: flex;
-  flex-shrink: 0;
-  padding: 0.375rem;
-  background: var(--h-surface);
-  border-top: 1px solid var(--h-border);
-}
-
-.foot-btn {
-  display: flex;
-  flex: 1;
-  gap: 0.3125rem;
-  align-items: center;
-  height: 2rem;
-  padding: 0 0.5rem;
-  font-size: 0.6875rem;
-  color: var(--h-text-dim);
-  cursor: pointer;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.375rem;
-}
-
-.foot-btn:hover {
-  color: var(--h-text-strong);
-  background: var(--h-hover);
-  border-color: var(--h-primary-border);
-}
-
-.foot-btn svg {
-  flex-shrink: 0;
-  font-size: 0.8125rem;
-  color: var(--h-primary);
-}
-
-.foot-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.125rem;
-  height: 1.125rem;
-  padding: 0 0.3125rem;
-  margin-left: auto;
-  font-size: 0.625rem;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  color: var(--h-primary);
-  background: var(--h-primary-soft);
-  border: 1px solid var(--h-primary-border);
-  border-radius: 999rem;
 }
 
 .playlist {
@@ -6900,7 +6795,7 @@ function onFileChange(event: Event): void {
   bottom: var(--player-bar);
   left: 0;
   z-index: 20;
-  width: min(82%, 18rem);
+  width: var(--h-sidebar-compact-width);
   transform: translateX(-100%);
   transition: transform 0.2s ease;
 }
