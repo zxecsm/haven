@@ -835,6 +835,7 @@ export const shareService = {
   ) {
     const row = resolveShare(token);
     await assertPassword(row, password, unlocked);
+    if (row.user_id === userId) throw AppError.badRequest('不能保存自己的分享');
 
     if (row.kind === 'note') return saveSharedNote(row, userId, input.notebookId);
     if (row.kind === 'playlist') return saveSharedPlaylist(row, userId, input);

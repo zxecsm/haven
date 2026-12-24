@@ -165,7 +165,13 @@ const savingBookmarkId = ref('');
 const savingTrackId = ref('');
 const savingEntryPath = ref('');
 const playlistFavorited = ref(false);
-const isOwnShare = computed(() => Boolean(info.value?.viewerIsOwner));
+/** 自己访问自己的分享时不展示任何保存 / 收藏入口；服务端标记优先，登录用户名兜底 */
+const isOwnShare = computed(() => {
+  if (info.value?.viewerIsOwner) return true;
+  const viewer = auth.user?.username.trim().toLowerCase();
+  const shareOwner = owner.value?.username.trim().toLowerCase();
+  return Boolean(viewer && shareOwner && viewer === shareOwner);
+});
 
 function requireLogin(): boolean {
   if (auth.user) return true;
@@ -252,7 +258,7 @@ function onNoteSaveFolderSearch(query: string): void {
 }
 
 function openNoteSave(): void {
-  if (!requireLogin()) return;
+  if (isOwnShare.value || !requireLogin()) return;
   noteTargetId.value = NOTE_SAVE_ROOT;
   noteSaveOpen.value = true;
   invalidateNoteSaveFolders();
@@ -298,7 +304,7 @@ const musicPlaylistNodes = computed(() =>
 const musicRootLabel = computed(() => (musicSaveTrackId.value ? '仅保存到音乐库' : '新建歌单'));
 
 async function openMusicSave(trackId = ''): Promise<void> {
-  if (!requireLogin()) return;
+  if (isOwnShare.value || !requireLogin()) return;
   musicSaveTrackId.value = trackId;
   musicTargetPlaylistId.value = '';
   try {
@@ -335,7 +341,7 @@ async function confirmMusicSave(): Promise<void> {
 }
 
 async function favoritePlaylist(): Promise<void> {
-  if (!requireLogin() || !playlistShare.value) return;
+  if (isOwnShare.value || !requireLogin() || !playlistShare.value) return;
   savingKind.value = 'favorite';
   try {
     const updated = await musicApi.favoritePlaylist(playlistShare.value.playlist.id, true);
@@ -358,7 +364,7 @@ const bookmarkSaveLoading = ref(false);
 let bookmarkSaveSeq = 0;
 
 async function openBookmarkSave(bookmarkId = ''): Promise<void> {
-  if (!requireLogin()) return;
+  if (isOwnShare.value || !requireLogin()) return;
   bookmarkSaveBookmarkId.value = bookmarkId;
   bookmarkTargetId.value = BOOKMARK_SAVE_ROOT;
   bookmarkSaveOpen.value = true;
@@ -406,7 +412,7 @@ async function saveTrack(trackId: string): Promise<void> {
 }
 
 async function saveEntry(entryPath: string): Promise<void> {
-  if (!requireLogin()) return;
+  if (isOwnShare.value || !requireLogin()) return;
   savingEntryPath.value = entryPath;
   try {
     const result = await publicShareApi.save(token.value, {
@@ -426,7 +432,7 @@ function loadTrackLyrics(trackId: string): Promise<string> {
 }
 
 async function saveSharedFile(): Promise<void> {
-  if (!requireLogin()) return;
+  if (isOwnShare.value || !requireLogin()) return;
   savingKind.value = 'file';
   try {
     const result = await publicShareApi.save(token.value, { destPath: '/' });

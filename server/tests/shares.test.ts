@@ -547,6 +547,33 @@ describe('统一分享', () => {
     await visitor.post(`/api/public/shares/${share.body.token}/save`).expect(200);
   });
 
+  it('访问自己的密码分享：解锁后识别为分享者且不能保存', async () => {
+    const note = await admin
+      .post('/api/notes')
+      .send({ title: '自己的密码分享', content: '正文' })
+      .expect(201);
+    const share = await admin
+      .post('/api/shares')
+      .send({ kind: 'note', target: note.body.id, password: 'owner-pass' })
+      .expect(201);
+
+    const locked = await admin.get(`/api/public/shares/${share.body.token}`);
+    expect(locked.status).toBe(401);
+    expect(locked.body.code).toBe('SHARE_PASSWORD');
+
+    const unlocked = await admin
+      .post(`/api/public/shares/${share.body.token}/unlock`)
+      .send({ password: 'owner-pass' })
+      .expect(200);
+    expect(unlocked.body.viewerIsOwner).toBe(true);
+
+    const again = await admin.get(`/api/public/shares/${share.body.token}`).expect(200);
+    expect(again.body.viewerIsOwner).toBe(true);
+
+    const ownSave = await admin.post(`/api/public/shares/${share.body.token}/save`);
+    expect(ownSave.status).toBe(400);
+  });
+
   it('分享歌单：可见性进入公开信息', async () => {
     const playlist = await admin
       .post('/api/music/playlists')
