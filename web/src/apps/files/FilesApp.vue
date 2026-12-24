@@ -634,21 +634,14 @@ async function openTreeFile(path: string): Promise<void> {
   }
 }
 
-function openTrash(): void {
-  leaveGuard(() => {
-    cancelOpening();
-    const tab = activeTab.value;
-    if (!tab) {
-      const id = nextTabId();
-      tabs.value.push({ id, kind: 'trash', path: '', title: '回收站' });
-      activeId.value = id;
-    } else {
-      dropTabSearchSession(tab.id);
-      replaceTab(tab.id, { id: tab.id, kind: 'trash', path: '', title: '回收站' });
-      activeId.value = tab.id;
-    }
-    if (compact.value) treeOpen.value = false;
-  });
+async function openTrash(): Promise<void> {
+  // 回收站固定在新标签页打开，不替换当前目录或文件标签
+  cancelOpening();
+  if (!(await flushDraft())) return;
+  const id = nextTabId();
+  tabs.value.push({ id, kind: 'trash', path: '', title: '回收站' });
+  activeId.value = id;
+  if (compact.value) treeOpen.value = false;
 }
 
 function openConfig(): void {
@@ -656,7 +649,7 @@ function openConfig(): void {
     message.warning('只有超级管理员可以管理系统配置目录');
     return;
   }
-  openDir('/.h_config');
+  void openDir('/.h_config', { newTab: true });
 }
 
 function removeTab(id: string): void {
