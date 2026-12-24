@@ -6219,8 +6219,10 @@ function onFileChange(event: Event): void {
 }
 
 .library-count {
+  flex-shrink: 0;
   padding-left: 0.5rem;
   font-size: 0.625rem;
+  white-space: nowrap;
 }
 
 .library-subhint {

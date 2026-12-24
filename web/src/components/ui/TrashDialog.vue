@@ -69,9 +69,13 @@ const previewImages = computed<ViewerImage[]>(() =>
 
 /** 回收站行高：缩略图 2.25rem + 内边距，按界面缩放取整 */
 const virtualRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
-const virtualListHeight = computed(
-  () => `min(${Math.max(1, props.items.length) * virtualRowSize.value}px, 58vh, 30rem)`,
-);
+/** 列表底部留白，计入容器高度，避免少量记录时内容溢出出现滚动条 */
+const LIST_PADDING_BOTTOM = 4;
+const virtualListHeight = computed(() => {
+  const contentHeight =
+    Math.max(1, props.items.length) * virtualRowSize.value + LIST_PADDING_BOTTOM;
+  return `min(${contentHeight}px, 58vh, 30rem)`;
+});
 const selectedCount = computed(() => selectedIds.value.size);
 const allSelected = computed(
   () => props.items.length > 0 && props.items.every((item) => selectedIds.value.has(item.id)),
@@ -292,7 +296,7 @@ defineExpose({ capturePosition, restorePosition });
         :item-size="virtualRowSize"
         key-field="id"
         ignore-item-resize
-        :padding-bottom="4"
+        :padding-bottom="LIST_PADDING_BOTTOM"
         @scroll="onVirtualScroll"
       >
         <template #default="{ item }">
