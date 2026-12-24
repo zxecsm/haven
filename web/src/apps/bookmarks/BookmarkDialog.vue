@@ -8,7 +8,6 @@ import { ApiError } from '@/api/http';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import type { Bookmark } from '@/types/api';
 import { useUploadStore } from '@/uploads/queue';
-import CatEmpty from '@/components/CatEmpty.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -289,13 +288,9 @@ async function save(): Promise<void> {
             获取信息
           </NButton>
         </div>
-        <div v-if="fetchError" class="fetch-notice" role="alert">
-          <CatEmpty
-            size="xs"
-            text="没能从网页里抓到信息"
-            :hint="`${fetchError}；仍可手动填写标题和描述后保存`"
-          />
-        </div>
+        <p v-if="fetchError" class="fetch-error" role="alert">
+          获取网页信息失败：{{ fetchError }}。仍可手动填写标题和描述后保存。
+        </p>
       </FormField>
 
       <FormField label="标题" :hint="siteName ? `站点：${siteName}` : ''">
@@ -371,12 +366,15 @@ async function save(): Promise<void> {
   min-width: 0;
 }
 
-.fetch-notice {
-  margin-top: 0.5rem;
-  padding: 0.25rem;
-  background: var(--h-surface-2);
-  border: 1px solid var(--h-border);
-  border-radius: 0.625rem;
+.fetch-error {
+  margin: 0.5rem 0 0;
+  padding: 0.375rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--h-warning);
+  background: color-mix(in oklab, var(--h-warning) 10%, transparent);
+  border: 1px solid color-mix(in oklab, var(--h-warning) 32%, var(--h-border));
+  border-radius: 0.5rem;
 }
 
 .title-row {

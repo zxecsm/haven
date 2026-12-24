@@ -24,9 +24,7 @@ const route = useRoute();
 
 onMounted(installTouchDrag);
 /** 登录 / 分享 / 404 等路由页只保留通用外观设置，桌面专属项在任务栏里 */
-const showRouteAppearance = computed(
-  () => Boolean(route.name) && route.name !== 'home' && route.name !== 'add-bookmark',
-);
+const showRouteAppearance = computed(() => Boolean(route.name) && route.name !== 'home');
 
 const naiveTheme = computed(() => (settings.isDark ? darkTheme : null));
 const palette = computed(() => buildPalette(settings.accent, settings.isDark));
@@ -163,6 +161,7 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
           v-if="showRouteAppearance"
           :show-desktop-options="false"
           class="route-appearance"
+          :class="{ 'route-appearance--above-modal': route.name === 'add-bookmark' }"
         />
       </NDialogProvider>
     </NMessageProvider>
@@ -175,6 +174,11 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
   top: 1.25rem;
   right: 1.25rem;
   z-index: 20;
+}
+
+/* 快速添加页会弹出表单对话框，设置入口需要浮在遮罩之上 */
+.route-appearance--above-modal {
+  z-index: 3000;
 }
 
 @media (max-width: 767px) {
