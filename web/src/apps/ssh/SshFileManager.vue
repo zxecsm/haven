@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import IconArrowLeft from '~icons/lucide/arrow-left';
+import IconArrowRight from '~icons/lucide/arrow-right';
 import IconArrowUp from '~icons/lucide/arrow-up';
 import IconChevronRight from '~icons/lucide/chevron-right';
 import IconEllipsis from '~icons/lucide/ellipsis';
 import IconFilePlus from '~icons/lucide/file-plus';
 import IconFolderPlus from '~icons/lucide/folder-plus';
 import IconRefreshCw from '~icons/lucide/refresh-cw';
+import IconSearch from '~icons/lucide/search';
 import IconUpload from '~icons/lucide/upload';
 import IconX from '~icons/lucide/x';
 import { NButton, NDropdown, NForm, NInput, useMessage, type DropdownOption } from 'naive-ui';
@@ -13,7 +15,7 @@ import { useElementSize, useStorage } from '@vueuse/core';
 import { isTouchPointer } from '@/composables/useTouchDrag';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -25,7 +27,6 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
-import SelectAllButton from '@/components/ui/SelectAllButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import type { SshRemoteItem } from '@/types/api';
@@ -54,6 +55,8 @@ const uploads = useUploadStore();
 const sessionId = ref('');
 const home = ref('/');
 const path = ref('/');
+const history = ref<string[]>([]);
+const historyIndex = ref(-1);
 const items = ref<SshRemoteItem[]>([]);
 const loading = ref(false);
 const error = ref('');
@@ -66,6 +69,9 @@ const sortKey = ref<'name' | 'time' | 'size'>('name');
 const sortDesc = ref(false);
 
 const query = ref('');
+/** 搜索栏是否展开：默认收起，点工具栏的搜索按钮才显示 */
+const searchOpen = ref(false);
+const searchInputRef = ref<{ focus: () => void }>();
 const page = ref(1);
 const pageSize = useStorage('haven:ssh:sftpPageSize', 100);
 
@@ -103,15 +109,41 @@ const allPageSelected = computed(
     pagedItems.value.length > 0 && pagedItems.value.every((item) => selected.value.has(item.name)),
 );
 
-watch([path, query, sortKey, sortDesc, pageSize], () => {
+watch([query, sortKey, sortDesc, pageSize], () => {
   page.value = 1;
   scrollListToTop(listRef.value);
 });
 
 // 切换到其他目录时退出搜索，避免旧关键词留在搜索框并筛选新目录
 watch(path, () => {
+  page.value = 1;
   if (query.value) query.value = '';
+  searchOpen.value = false;
 });
+
+/** 展开搜索栏并聚焦输入框；已展开时再次触发只聚焦 */
+function openSearch(): void {
+  searchOpen.value = true;
+  void nextTick(() => searchInputRef.value?.focus());
+}
+
+/** 收起搜索栏：清空关键词并恢复完整列表 */
+function collapseSearch(): void {
+  if (query.value) query.value = '';
+  searchOpen.value = false;
+}
+
+function toggleSearch(): void {
+  if (searchOpen.value) collapseSearch();
+  else openSearch();
+}
+
+function onSearchKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    collapseSearch();
+  }
+}
 
 watch(totalPages, (total) => {
   if (page.value > total) page.value = total;
@@ -147,6 +179,34 @@ const breadcrumbs = computed(() => {
 const HIDDEN_CRUMB = '__hidden_crumb__';
 const crumbsRef = ref<HTMLElement>();
 const listRef = ref<HTMLElement>();
+
+/** 目录滚动位置记忆：前进/后退以及关闭编辑器后按路径还原 */
+const scrollMemory = new Map<string, number>();
+const MAX_SCROLL_MEMORY = 200;
+
+function rememberScroll(target: string, top: number): void {
+  if (!target) return;
+  if (!scrollMemory.has(target) && scrollMemory.size >= MAX_SCROLL_MEMORY) {
+    const oldest = scrollMemory.keys().next().value;
+    if (oldest !== undefined) scrollMemory.delete(oldest);
+  }
+  scrollMemory.set(target, Math.max(0, top));
+}
+
+function recallScroll(target: string): number | undefined {
+  return scrollMemory.get(target);
+}
+
+function currentScrollTop(): number {
+  return listRef.value?.scrollTop ?? 0;
+}
+
+function restoreScroll(top: number): void {
+  const el = listRef.value;
+  if (!el) return;
+  const max = Math.max(0, el.scrollHeight - el.clientHeight);
+  el.scrollTop = Math.min(Math.max(0, top), max);
+}
 const { width: crumbsWidth } = useElementSize(crumbsRef);
 const crumbBudget = computed(() => {
   const width = crumbsWidth.value;
@@ -172,10 +232,11 @@ const hiddenCrumbOptions = computed(() =>
   })),
 );
 
-const parentPath = computed(() => {
-  if (path.value === '/') return '/';
-  return path.value.split('/').slice(0, -1).join('/') || '/';
-});
+function parentOf(target: string): string {
+  if (target === '/') return '/';
+  const index = target.lastIndexOf('/');
+  return index <= 0 ? '/' : target.slice(0, index);
+}
 
 function joinPath(base: string, name: string): string {
   return `${base.replace(/\/$/, '')}/${name}`;
@@ -224,28 +285,97 @@ function openEntry(item: SshRemoteItem): void {
     return;
   }
   if (item.type === 'dir') {
-    void load(joinPath(path.value, item.name));
+    navigate(joinPath(path.value, item.name));
     return;
   }
   void openFile(item);
 }
 
-async function load(target = path.value, options: { keepOpening?: boolean } = {}): Promise<void> {
+function navigate(target: string): void {
+  if (target === path.value) return;
+  void load(target, { pushHistory: true });
+}
+
+let loadSeq = 0;
+
+async function load(
+  target = path.value,
+  options: { keepOpening?: boolean; pushHistory?: boolean; historyIndex?: number } = {},
+): Promise<void> {
   if (!options.keepOpening) cancelOpening();
   if (!sessionId.value) return;
+  const fromPath = path.value;
+  const leaving = target !== fromPath || options.historyIndex !== undefined;
+  const savedTop = currentScrollTop();
+  if (fromPath && leaving) rememberScroll(fromPath, savedTop);
+  const seq = ++loadSeq;
   loading.value = true;
   error.value = '';
+  let restoreTop: number | null = null;
   try {
     const result = await sshApi.sftpList(sessionId.value, target);
+    if (seq !== loadSeq) return;
+    let nextScroll = savedTop;
+    if (options.historyIndex !== undefined) {
+      nextScroll = recallScroll(result.path) ?? recallScroll(target) ?? 0;
+    } else if (leaving) {
+      nextScroll = 0;
+    }
     path.value = result.path;
     items.value = result.items;
     selected.value = new Set();
     selectionAnchor.value = null;
+    restoreTop = nextScroll;
+    if (options.pushHistory) {
+      const base = history.value.slice(0, historyIndex.value + 1);
+      if (base[base.length - 1] === result.path) {
+        historyIndex.value = base.length - 1;
+      } else {
+        history.value = [...base, result.path];
+        historyIndex.value = history.value.length - 1;
+      }
+    } else if (options.historyIndex !== undefined) {
+      historyIndex.value = options.historyIndex;
+      history.value[options.historyIndex] = result.path;
+    } else if (historyIndex.value >= 0) {
+      history.value[historyIndex.value] = result.path;
+    }
   } catch (err) {
+    if (seq !== loadSeq) return;
     error.value = (err as Error).message;
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) {
+      loading.value = false;
+      if (restoreTop !== null) {
+        const top = restoreTop;
+        await nextTick();
+        if (seq === loadSeq) restoreScroll(top);
+      }
+    }
   }
+}
+
+const canGoBack = computed(() => historyIndex.value > 0);
+const canGoForward = computed(() => historyIndex.value < history.value.length - 1);
+
+function moveHistory(delta: number): void {
+  const next = historyIndex.value + delta;
+  const target = history.value[next];
+  if (!target) return;
+  cancelOpening();
+  void load(target, { historyIndex: next });
+}
+
+function goBack(): void {
+  moveHistory(-1);
+}
+
+function goForward(): void {
+  moveHistory(1);
+}
+
+function goUp(): void {
+  navigate(parentOf(path.value));
 }
 
 async function open(): Promise<void> {
@@ -259,7 +389,7 @@ async function open(): Promise<void> {
     sessionId.value = session.id;
     home.value = session.home;
     path.value = session.home;
-    await load(session.home);
+    await load(session.home, { pushHistory: true });
   } catch (err) {
     error.value = (err as Error).message;
   } finally {
@@ -288,7 +418,12 @@ function closeManager(): void {
 /** 每次打开文件管理器都恢复初始状态，避免带入上次的搜索、排序、选中项或弹窗 */
 function resetForOpen(): void {
   cancelOpening();
+  loadSeq += 1;
+  scrollMemory.clear();
+  history.value = [];
+  historyIndex.value = -1;
   query.value = '';
+  searchOpen.value = false;
   page.value = 1;
   sortKey.value = 'name';
   sortDesc.value = false;
@@ -607,6 +742,8 @@ async function openFile(item: SshRemoteItem): Promise<void> {
   const target = joinPath(path.value, item.name);
   if (openingPath.value === target) return;
   const seq = ++openSeq;
+  const fromPath = path.value;
+  const savedTop = currentScrollTop();
   openingPath.value = target;
   try {
     const result = await sshApi.sftpRead(sessionId.value, target);
@@ -616,6 +753,7 @@ async function openFile(item: SshRemoteItem): Promise<void> {
       message.info(`已开始下载「${item.name}」`);
       return;
     }
+    rememberScroll(fromPath, savedTop);
     editor.path = target;
     editor.name = item.name;
     editor.content = result.data;
@@ -645,6 +783,13 @@ async function saveEditor(): Promise<void> {
   }
 }
 
+/** 关闭编辑器后把列表滚回打开文件前的位置 */
+function finishCloseEditor(): void {
+  editor.show = false;
+  const top = recallScroll(path.value) ?? currentScrollTop();
+  void nextTick(() => restoreScroll(top));
+}
+
 function closeEditor(): void {
   if (editorDirty.value) {
     dialog.warning({
@@ -652,13 +797,11 @@ function closeEditor(): void {
       content: '还有未保存的修改，确认关闭？',
       positiveText: '关闭',
       negativeText: '继续编辑',
-      onPositiveClick: () => {
-        editor.show = false;
-      },
+      onPositiveClick: finishCloseEditor,
     });
     return;
   }
-  editor.show = false;
+  finishCloseEditor();
 }
 
 async function copyPath(): Promise<void> {
@@ -701,22 +844,33 @@ async function copyPath(): Promise<void> {
               class="h-icon-btn"
               quaternary
               size="small"
-              title="上一级"
-              aria-label="上一级"
-              :disabled="path === '/'"
-              @click="load(parentPath)"
+              title="后退"
+              aria-label="后退"
+              :disabled="!canGoBack"
+              @click="goBack"
             >
-              <template #icon><IconArrowUp /></template>
+              <template #icon><IconArrowLeft /></template>
             </NButton>
             <NButton
               class="h-icon-btn"
               quaternary
               size="small"
-              title="回到主目录"
-              aria-label="回到主目录"
-              @click="load(home)"
+              title="前进"
+              aria-label="前进"
+              :disabled="!canGoForward"
+              @click="goForward"
             >
-              <template #icon><IconArrowLeft /></template>
+              <template #icon><IconArrowRight /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="上一级"
+              aria-label="上一级"
+              @click="goUp"
+            >
+              <template #icon><IconArrowUp /></template>
             </NButton>
 
             <div ref="crumbsRef" class="crumb">
@@ -727,7 +881,7 @@ async function copyPath(): Promise<void> {
                   trigger="click"
                   size="small"
                   :options="hiddenCrumbOptions"
-                  @select="(key: string | number) => load(String(key))"
+                  @select="(key: string | number) => navigate(String(key))"
                 >
                   <button
                     class="crumb-item crumb-more"
@@ -741,7 +895,7 @@ async function copyPath(): Promise<void> {
                   class="crumb-item"
                   :class="{ current: crumb.path === path }"
                   :title="crumb.path"
-                  @click="load(crumb.path)"
+                  @click="navigate(crumb.path)"
                 >
                   {{ crumb.name === '/' ? '根目录' : crumb.name }}
                 </button>
@@ -750,6 +904,18 @@ async function copyPath(): Promise<void> {
           </div>
 
           <div class="fm-actions">
+            <NButton
+              class="h-icon-btn"
+              :class="{ 'is-active': searchOpen || Boolean(query) }"
+              quaternary
+              size="small"
+              :title="searchOpen ? '收起搜索' : '搜索'"
+              :aria-label="searchOpen ? '收起搜索' : '搜索'"
+              :aria-expanded="searchOpen"
+              @click="toggleSearch"
+            >
+              <template #icon><IconSearch /></template>
+            </NButton>
             <NButton
               class="h-icon-btn"
               quaternary
@@ -796,18 +962,27 @@ async function copyPath(): Promise<void> {
           </div>
         </header>
 
-        <div class="fm-subbar">
+        <!-- 搜索栏：默认收起，点工具栏搜索按钮展开；收起时清空关键词 -->
+        <div v-if="searchOpen" class="fm-subbar">
           <div class="fm-search">
-            <SearchInput v-model="query" placeholder="筛选当前目录…" :show-button="false" />
+            <SearchInput
+              ref="searchInputRef"
+              v-model="query"
+              placeholder="筛选当前目录…"
+              :show-button="false"
+              @keydown="onSearchKeydown"
+            />
           </div>
-          <SelectAllButton
-            v-if="selected.size === 0"
-            class="fm-select-all"
-            :all-selected="allPageSelected"
-            :disabled="totalCount === 0"
-            :select-title="totalCount > pageSize ? '全选本页' : '全选'"
-            @toggle="toggleSelectAll"
-          />
+          <NButton
+            class="h-icon-btn"
+            quaternary
+            size="small"
+            title="收起搜索"
+            aria-label="收起搜索"
+            @click="collapseSearch"
+          >
+            <template #icon><IconX /></template>
+          </NButton>
         </div>
 
         <SelectionBar
@@ -1219,7 +1394,6 @@ async function copyPath(): Promise<void> {
 .fm-subbar {
   display: flex;
   flex-shrink: 0;
-  flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
   padding: 0.375rem 0;
