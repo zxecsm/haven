@@ -138,11 +138,11 @@ const props = defineProps<{
 const THUMB_MIN_BYTES = 100 * 1024;
 
 const inThumbnailDir = computed(
-  () => props.path === '/.h_config/thumbnails' || props.path.startsWith('/.h_config/thumbnails/'),
+  () => props.path === '/.haven/thumbnails' || props.path.startsWith('/.haven/thumbnails/'),
 );
 
 const isConfigDir = computed(
-  () => props.path === '/.h_config' || props.path.startsWith('/.h_config/'),
+  () => props.path === '/.haven' || props.path.startsWith('/.haven/'),
 );
 
 function imagePreviewUrl(entry: FileEntry): string {

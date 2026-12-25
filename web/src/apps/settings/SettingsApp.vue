@@ -2590,7 +2590,7 @@ function showAvatar(url: string | null | undefined): boolean {
             <template v-if="isSuper">
               <div class="config-switch">
                 <div>
-                  <strong>允许文件管理器访问配置目录（.h_config）</strong>
+                  <strong>允许文件管理器访问配置目录（.haven）</strong>
                   <p class="block-tip">
                     开启后超级管理员可以在文件管理器中读写配置、数据库和日志；关闭时这些内容对文件管理器不可见。文件库、后台设置和分享不受影响。
                   </p>

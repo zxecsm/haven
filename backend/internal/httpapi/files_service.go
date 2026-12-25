@@ -877,7 +877,7 @@ func (s *serverState) fileCreateFile(ctx context.Context, userID, parentRel, nam
 }
 
 func fileIsReservedRootPath(rel string) bool {
-	return rel == "/.haven" || rel == "/.h_trash" || rel == "/.h_config"
+	return rel == "/.haven" || rel == "/.h_trash"
 }
 
 func (s *serverState) fileRename(ctx context.Context, userID, rel, newName string) (*fileEntry, error) {

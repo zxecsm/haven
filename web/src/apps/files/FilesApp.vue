@@ -649,7 +649,7 @@ function openConfig(): void {
     message.warning('只有超级管理员可以管理系统配置目录');
     return;
   }
-  void openDir('/.h_config', { newTab: true });
+  void openDir('/.haven', { newTab: true });
 }
 
 function removeTab(id: string): void {
@@ -1151,7 +1151,7 @@ onBeforeUnmount(() => {
           :draft-saving="activeTab.draftSaving"
           :draft-saved-at="activeTab.draftSavedAt"
           :warning="
-            activeTab.path.startsWith('/.h_config/')
+            activeTab.path.startsWith('/.haven/')
               ? '这是系统配置目录，修改可能导致应用异常或数据损坏，请谨慎操作。'
               : ''
           "

@@ -679,7 +679,7 @@ func shareAssertShareablePath(rel string) error {
 		}
 	}
 	switch strings.ToLower(first) {
-	case ".haven", ".h_trash", ".h_config":
+	case ".haven", ".h_trash":
 		return apperr.NotFound("分享路径不存在")
 	}
 	return nil
@@ -702,7 +702,7 @@ func shareAssertShareableResolved(resolved *fileResolved) error {
 	slash := filepath.ToSlash(rel)
 	first := strings.Split(slash, "/")[0]
 	switch strings.ToLower(first) {
-	case ".haven", ".h_trash", ".h_config":
+	case ".haven", ".h_trash":
 		return apperr.NotFound("分享路径不存在")
 	}
 	return nil
@@ -1794,7 +1794,7 @@ func (s *serverState) shareCopySharedBookmarkGroup(ctx context.Context, userID, 
 
 func shareIsReservedShareName(name string) bool {
 	switch strings.ToLower(name) {
-	case ".haven", ".h_trash", ".h_config":
+	case ".haven", ".h_trash":
 		return true
 	}
 	return false
