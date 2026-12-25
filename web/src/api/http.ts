@@ -1,7 +1,9 @@
 import { ofetch, type FetchOptions, type ResponseType } from 'ofetch';
 
-import type { ProblemDetails } from '@/types/api';
+import type { components } from './generated/schema';
 import { beginRequest, type RequestKind } from '@/utils/requestActivity';
+
+type ProblemDetails = components['schemas']['ProblemDetails'];
 
 /**
  * 统一错误类型。

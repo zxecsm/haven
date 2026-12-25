@@ -1,0 +1,281 @@
+openapi: 3.1.0
+info:
+  title: Haven API
+  version: 1.0.0
+  description: |
+    Haven 后端 HTTP API 契约（单一事实来源）。
+
+    - 成功响应直接返回业务 JSON，不套 `{code, data}` 信封。
+    - 错误响应统一为 RFC 9457 `application/problem+json`。
+    - 时间均为 Unix 毫秒；资源 ID 为 26 位 ULID。
+    - 列表默认游标分页：`limit` + `cursor`，返回 `{ items, nextCursor }`。
+    - 认证使用 HttpOnly Cookie `sid`（Cookie 名固定），写操作校验同源 `Origin`。
+servers:
+  - url: /
+    description: 当前站点（前后端同源部署）
+tags:
+  - name: Health
+    description: 健康检查
+  - name: Auth
+    description: 认证 `/api/auth`
+  - name: Users
+    description: 用户 `/api/users`
+  - name: Notes
+    description: 笔记 `/api/notes`
+  - name: Notebooks
+    description: 笔记分类 `/api/notebooks`
+  - name: Files
+    description: 文件管理器 `/api/files`
+  - name: Shares
+    description: 分享 `/api/shares`
+  - name: PublicShares
+    description: 公开分享 `/api/public/shares` 与 `/s/:token`
+  - name: Bookmarks
+    description: 书签 `/api/bookmarks`
+  - name: BookmarkGroups
+    description: 书签分组 `/api/bookmark-groups`
+  - name: Wallpapers
+    description: 壁纸 `/api/wallpapers`
+  - name: Music
+    description: 音乐 `/api/music`
+  - name: Subsonic
+    description: Subsonic 兼容 `/rest`
+  - name: Chat
+    description: 聊天 `/api/chat`
+  - name: Notifications
+    description: 通知 `/api/notifications`
+  - name: Clipboard
+    description: 剪贴板 `/api/clipboard`
+  - name: Reminders
+    description: 待办提醒 `/api/reminders`
+  - name: Search
+    description: 搜索 `/api/search`
+  - name: Images
+    description: 图床 `/api/images` 与公开直链 `/i/:id`
+  - name: Library
+    description: 资源库 `/api/library`
+  - name: Ssh
+    description: SSH / SFTP / 终端 `/api/ssh`
+  - name: Uploads
+    description: 断点续传 `/api/uploads`
+  - name: Tasks
+    description: 任务中心 `/api/tasks`
+  - name: System
+    description: 系统配置 `/api/system`
+  - name: Admin
+    description: 管理后台 `/api/admin`
+  - name: PublicApi
+    description: 公开 API `/api/public`
+  - name: Realtime
+    description: WebSocket `/ws`（协议见 api/realtime.md）
+
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: 健康检查
+      description: 公开接口，不要求登录，用于容器健康检查与可用性探测。
+      responses:
+        '200':
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sid
+      description: 登录成功后下发的 HttpOnly 会话 Cookie。
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+      description: 上一页返回的 `nextCursor`，不透明字符串。
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+      description: 每页数量，默认值按资源类型决定。
+  responses:
+    BadRequest:
+      description: 请求参数不合法
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Unauthorized:
+      description: 未登录或会话失效
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Forbidden:
+      description: 权限不足或来源校验失败
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFound:
+      description: 资源不存在
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Conflict:
+      description: 资源冲突
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    RateLimited:
+      description: 触发限流，响应头包含 `Retry-After`
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: 建议重试等待秒数
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    InternalError:
+      description: 服务器内部错误
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+  schemas:
+    ProblemDetails:
+      type: object
+      description: RFC 9457 Problem Details，全站统一错误响应体。
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: 稳定的机器可读错误码，如 `VALIDATION_FAILED`、`AUTH_REQUIRED`、`RATE_LIMITED`。
+        requestId:
+          type: string
+    HealthResponse:
+      type: object
+      required: [status, time]
+      properties:
+        status:
+          type: string
+          const: ok
+        time:
+          type: integer
+          description: 服务器当前时间（Unix 毫秒）
+    User:
+      type: object
+      required: [id, username, displayName, role]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [user, admin, superadmin]
+        stealth:
+          type: boolean
+        allowRemoteLogin:
+          type: boolean
+        hasAvatar:
+          type: boolean
+        has2fa:
+          type: boolean
+    AuthSessionResponse:
+      type: object
+      required: [user, expiresAt]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        expiresAt:
+          type: integer
+    TaskStatus:
+      type: string
+      enum: [queued, running, done, error, cancelled, interrupted]
+    TaskView:
+      type: object
+      required: [id, app, type, title, status]
+      properties:
+        id:
+          type: string
+        app:
+          type: string
+        type:
+          type: string
+        title:
+          type: string
+        detail:
+          type: string
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        filesDone:
+          type: integer
+        filesTotal:
+          type: integer
+          nullable: true
+        bytesDone:
+          type: integer
+        bytesTotal:
+          type: integer
+          nullable: true
+        itemsDone:
+          type: integer
+        itemsTotal:
+          type: integer
+          nullable: true
+        error:
+          type: string
+        hasResult:
+          type: boolean
+        ephemeral:
+          type: boolean
+        createdAt:
+          type: integer
+        startedAt:
+          type: integer
+          nullable: true
+        finishedAt:
+          type: integer
+          nullable: true
+    UploadSession:
+      type: object
+      required: [id, offset, size, chunkSize]
+      properties:
+        id:
+          type: string
+        offset:
+          type: integer
+        size:
+          type: integer
+        chunkSize:
+          type: integer

@@ -8,3 +8,8 @@ haven.env
 .env
 .DS_Store
 *.log
+# Go build artifacts and embedded frontend build output (only .gitkeep is tracked)
+backend/bin/
+backend/internal/web/public/*
+!backend/internal/web/public/.gitkeep
+sourcemap
