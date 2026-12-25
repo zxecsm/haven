@@ -41,15 +41,22 @@ jobs:
         run: go vet ./...
         working-directory: backend
 
+      - name: Install web dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: web
+
+      - name: Build web for embedded test
+        run: npm run build:only
+        working-directory: web
+
+      - name: Copy web dist into embed directory
+        run: cp -r web/dist/. backend/internal/web/public/
+
       - name: Go tests
         run: go test ./... -count=1
         env:
           CGO_ENABLED: '0'
         working-directory: backend
-
-      - name: Install web dependencies
-        run: npm ci --no-audit --no-fund
-        working-directory: web
 
       - name: Web typecheck
         run: npm run typecheck

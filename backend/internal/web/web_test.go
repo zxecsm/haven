@@ -272,6 +272,9 @@ func TestMissingIndexBehaviors(t *testing.T) {
 }
 
 func TestEmbeddedFrontendFallback(t *testing.T) {
+	if build := web.CurrentWebBuild(""); build == nil {
+		t.Skip("embedded frontend not built; build web and copy dist into backend/internal/web/public")
+	}
 	handler := web.Handler(web.Options{})
 	res := doGet(handler, http.MethodGet, "/", nil)
 	if res.Code != 200 {
