@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,7 +10,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 )
 
@@ -204,84 +202,34 @@ func reminderNotificationPayloadMap(rem *reminderRow) map[string]any {
 }
 
 func (s *serverState) pushReminderNotification(ctx context.Context, rem *reminderRow, target int64) error {
-	q := s.db.SQL
-	now := timeutil.NowMs()
-	payloadStruct := reminderNotificationPayload{
-		ReminderID: rem.ID,
-		DueAt:      rem.DueAt,
-		RemindAt:   rem.RemindAt,
+	if !s.notifDBReady() {
+		return nil
 	}
-	payloadBytes, err := json.Marshal(payloadStruct)
-	if err != nil {
-		return err
+	var due any
+	if rem.DueAt != nil {
+		due = *rem.DueAt
 	}
-	payloadJSON := string(payloadBytes)
-	dedupeKey := fmt.Sprintf("reminder:%s:%d", rem.ID, target)
-	body := reminderDueBody(rem.Note)
-
-	existingID, err := reminderFindUnreadNotificationID(ctx, q, rem.UserID, dedupeKey)
-	if err != nil {
-		return err
+	var remind any
+	if rem.RemindAt != nil {
+		remind = *rem.RemindAt
 	}
-	var row *reminderNotificationRow
-	if existingID != "" {
-		row, err = reminderUpdateUnreadNotification(
-			ctx, q, existingID, "reminder", rem.Title, body, "reminders",
-			payloadJSON, "reminder", rem.ID, now,
-		)
-	} else {
-		row, err = reminderInsertNotification(ctx, q, struct {
-			ID        string
-			UserID    string
-			Kind      string
-			Title     string
-			Body      string
-			App       string
-			Payload   string
-			DedupeKey string
-			RefType   string
-			RefID     string
-			Now       int64
-		}{
-			ID:        id.New(),
-			UserID:    rem.UserID,
-			Kind:      "reminder",
-			Title:     rem.Title,
-			Body:      body,
-			App:       "reminders",
-			Payload:   payloadJSON,
-			DedupeKey: dedupeKey,
-			RefType:   "reminder",
-			RefID:     rem.ID,
-			Now:       now,
-		})
-		if err == nil {
-			if keep := reminderNotificationsMax(s); keep > 0 {
-				if trimErr := reminderTrimNotifications(ctx, q, rem.UserID, keep); trimErr != nil && s.logger != nil {
-					s.logger.Warn("通知裁剪失败", zap.String("userId", rem.UserID), zap.Error(trimErr))
-				}
-			}
-		}
+	payload := map[string]any{
+		"reminderId": rem.ID,
+		"dueAt":      due,
+		"remindAt":   remind,
 	}
-	if err != nil {
-		return err
-	}
-
-	public := reminderNotificationPublic{
-		ID:        row.ID,
-		Kind:      row.Kind,
-		Title:     row.Title,
-		Body:      row.Body,
-		App:       row.App,
-		Payload:   reminderNotificationPayloadMap(rem),
-		RefType:   row.RefType,
-		RefID:     row.RefID,
-		ReadAt:    row.ReadAt,
-		CreatedAt: row.CreatedAt,
-		UpdatedAt: row.UpdatedAt,
-	}
-	s.pushToUser(rem.UserID, "notify", reminderNotifyEvent{Notification: public})
-	return nil
+	_, err := s.notificationPushWithOptions(notificationPushInput{
+		UserID:    rem.UserID,
+		Kind:      "reminder",
+		Title:     rem.Title,
+		Body:      reminderDueBody(rem.Note),
+		App:       "reminders",
+		Payload:   payload,
+		DedupeKey: fmt.Sprintf("reminder:%s:%d", rem.ID, target),
+		RefType:   "reminder",
+		RefID:     rem.ID,
+	}, 0)
+	return err
 }
 
 func (s *serverState) processDueRemindersAt(ctx context.Context, now int64) (int, error) {

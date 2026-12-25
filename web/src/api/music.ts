@@ -1,65 +1,24 @@
 import { del, get, patch as httpPatch, post, rawClient } from './http';
+import type { components } from './generated/schema';
 import { xhrUpload } from '@/uploads/xhr';
 import type {
   MusicDevice,
   MusicPlaybackState,
   MusicPlaylist,
   MusicRemoteCommand,
-  MusicRepeat,
   MusicTrack,
   MusicVisibility,
 } from '@/types/api';
 
-export interface MusicUpdateInput {
-  title?: string;
-  artist?: string;
-  album?: string;
-  lyrics?: string;
-  cover?: string;
-  visibility?: MusicVisibility;
-}
+type Schemas = components['schemas'];
 
-export interface MusicPlaylistDetail {
-  playlist: MusicPlaylist;
-  tracks: MusicTrack[];
-}
-
-export interface MusicPlaybackInput {
-  trackId?: string | null;
-  queue?: string[];
-  position?: number;
-  playing?: boolean;
-  repeat?: MusicRepeat;
-  shuffle?: boolean;
-  deviceId: string;
-  deviceName?: string;
-  claim?: boolean;
-}
-
-export interface SubsonicAccountStatus {
-  enabled: boolean;
-  hasPassword: boolean;
-  username: string;
-  serverPath: string;
-  /** 只有生成/重新生成时返回一次，之后服务端不再保存明文 */
-  password?: string;
-}
-
-export interface MusicTrackPage {
-  items: MusicTrack[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
-
-export interface MusicPlaylistPage {
-  items: MusicPlaylist[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
+export type MusicUpdateInput = Schemas['MusicTrackUpdateRequest'];
+export type MusicPlaylistDetail = Schemas['MusicPlaylistDetail'];
+export type MusicPlaybackInput = Schemas['MusicPlaybackInput'];
+export type SubsonicAccountStatus = Schemas['SubsonicAccountStatus'];
+export type MusicTrackPage = Schemas['MusicTrackPage'];
+export type MusicPlaylistPage = Schemas['MusicPlaylistPage'];
+export type MusicCounts = Schemas['MusicCounts'];
 
 export type MusicTrackSort = 'recent' | 'created' | 'title' | 'artist' | 'album';
 
@@ -110,24 +69,8 @@ export const musicApi = {
     return get<MusicTrack>(`/music/tracks/${id}`);
   },
 
-  counts(): Promise<{
-    mine: number;
-    all: number;
-    favorites: number;
-    videos: number;
-    favoritePlaylists: number;
-    trashTracks: number;
-    trashPlaylists: number;
-  }> {
-    return get<{
-      mine: number;
-      all: number;
-      favorites: number;
-      videos: number;
-      favoritePlaylists: number;
-      trashTracks: number;
-      trashPlaylists: number;
-    }>('/music/tracks/counts');
+  counts(): Promise<MusicCounts> {
+    return get<MusicCounts>('/music/tracks/counts');
   },
 
   update(id: string, input: MusicUpdateInput): Promise<MusicTrack> {

@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -16,7 +19,10 @@ import (
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/config"
+	"github.com/zxecsm/haven/backend/internal/logging"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
+	secretutil "github.com/zxecsm/haven/backend/internal/utils/secret"
+	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 )
 
 type adminPublicAPIConfig struct {
@@ -270,7 +276,10 @@ func adminPatchForbiddenForAdmin(patch *adminConfigPatch) bool {
 }
 
 func (s *serverState) registerAdminConfigRoutes(api *gin.RouterGroup) {
-	admin := api.Group("/admin", s.session.requireAuth(), s.session.requireAdmin())
+	s.registerAllAdminRoutes(api)
+}
+
+func (s *serverState) registerAdminConfigCore(admin *gin.RouterGroup) {
 	admin.GET("/config", s.handleAdminGetConfig)
 	admin.PUT("/config", s.handleAdminPutConfig)
 	admin.POST("/public-api/rotate", s.handleAdminRotatePublicToken)
@@ -312,7 +321,10 @@ func (s *serverState) handleAdminPutConfig(c *gin.Context) {
 	// runtime.logLevel 热更新日志级别
 	if raw, ok := patch.Raw["runtime"].(map[string]any); ok {
 		if _, has := raw["logLevel"]; has {
-			// 日志级别在日志器支持动态更新时由阶段 6 接入；当前持久化配置即可。
+			if err := logging.SetLevel(saved.Runtime.LogLevel); err != nil {
+				abortWithError(c, err)
+				return
+			}
 		}
 	}
 	fields := append([]string(nil), patch.Keys...)
@@ -345,4 +357,147 @@ func (s *serverState) handleAdminRotatePublicToken(c *gin.Context) {
 		Token  string `json:"token"`
 		Prefix string `json:"prefix"`
 	}{Token: generated.Token, Prefix: generated.Hint})
+}
+
+func (s *serverState) handleAdminRotateSecretKey(c *gin.Context) {
+	user := currentUserFrom(c)
+	if !isSuperadminUser(user) {
+		abortWithError(c, apperr.Forbidden("只有超级管理员可以访问"))
+		return
+	}
+	ctx := c.Request.Context()
+	current := s.config.Get()
+	oldKeys := current.SecretKeys
+
+	keyID := "key_" + id.TokenStamp(timeutil.NowMs()) + "_" + randomHex(4)
+	secretBytes := make([]byte, 32)
+	if _, err := rand.Read(secretBytes); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	newSecret := base64.RawURLEncoding.EncodeToString(secretBytes)
+
+	// 先把新 key 放进密钥环，旧数据仍可解密；失败后仍能重试
+	if _, err := s.config.Update(func(cfg *config.FileConfig) error {
+		keys := make(map[string]string, len(cfg.SecretKeys.Keys)+1)
+		for k, v := range cfg.SecretKeys.Keys {
+			keys[k] = v
+		}
+		keys[keyID] = newSecret
+		cfg.SecretKeys.Keys = keys
+		return nil
+	}); err != nil {
+		abortWithError(c, err)
+		return
+	}
+
+	reencrypted := 0
+
+	sshRows, err := loadSecretRows(ctx, s, "SELECT id, secret FROM ssh_host")
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	for _, row := range sshRows {
+		if row[1] == "" {
+			continue
+		}
+		payload, err := secretutil.DecryptWith(row[1], oldKeys.Keys)
+		if err != nil {
+			abortWithError(c, err)
+			return
+		}
+		next, err := secretutil.EncryptWithKey(json.RawMessage(payload), keyID, newSecret)
+		if err != nil {
+			abortWithError(c, err)
+			return
+		}
+		if _, err := s.db.SQL.ExecContext(ctx, "UPDATE ssh_host SET secret = ? WHERE id = ?", next, row[0]); err != nil {
+			abortWithError(c, err)
+			return
+		}
+		reencrypted++
+	}
+
+	subsonicRows, err := loadSecretRows(ctx, s, "SELECT user_id, password_enc FROM music_subsonic_account")
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	for _, row := range subsonicRows {
+		if row[1] == "" {
+			continue
+		}
+		payload, err := secretutil.DecryptWith(row[1], oldKeys.Keys)
+		if err != nil {
+			abortWithError(c, err)
+			return
+		}
+		next, err := secretutil.EncryptWithKey(json.RawMessage(payload), keyID, newSecret)
+		if err != nil {
+			abortWithError(c, err)
+			return
+		}
+		if _, err := s.db.SQL.ExecContext(ctx,
+			"UPDATE music_subsonic_account SET password_enc = ?, updated_at = ? WHERE user_id = ?",
+			next, timeutil.NowMs(), row[0]); err != nil {
+			abortWithError(c, err)
+			return
+		}
+		reencrypted++
+	}
+
+	saved, err := s.config.Update(func(cfg *config.FileConfig) error {
+		cfg.SecretKeys = config.SecretKeysConfig{
+			Current: keyID,
+			Keys:    map[string]string{keyID: newSecret},
+		}
+		return nil
+	})
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if saved.SecretKeys.Current != keyID {
+		abortWithError(c, apperr.New("SECRET_ROTATE_FAILED", "密钥轮换失败", http.StatusInternalServerError, ""))
+		return
+	}
+	s.logger.Warn("管理员轮换敏感字段加密密钥",
+		zap.String("adminId", user.ID),
+		zap.String("keyId", keyID),
+		zap.Int("reencrypted", reencrypted),
+	)
+	c.JSON(http.StatusOK, struct {
+		KeyID       string `json:"keyId"`
+		Reencrypted int    `json:"reencrypted"`
+	}{KeyID: keyID, Reencrypted: reencrypted})
+}
+
+func randomHex(byteLen int) string {
+	buf := make([]byte, byteLen)
+	if _, err := rand.Read(buf); err != nil {
+		return strings.Repeat("0", byteLen*2)
+	}
+	return hex.EncodeToString(buf)
+}
+
+// loadSecretRows 先把结果全部读出并关闭 rows，避免单连接 SQLite 在遍历时执行 UPDATE 卡死。
+func loadSecretRows(ctx context.Context, s *serverState, query string) ([][2]string, error) {
+	rows, err := s.db.SQL.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][2]string
+	for rows.Next() {
+		var id, value string
+		if err := rows.Scan(&id, &value); err != nil {
+			return nil, err
+		}
+		out = append(out, [2]string{id, value})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

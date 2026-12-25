@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -12,6 +13,7 @@ import (
 	"github.com/zxecsm/haven/backend/internal/db"
 	"github.com/zxecsm/haven/backend/internal/httpapi/openapi"
 	"github.com/zxecsm/haven/backend/internal/library"
+	"github.com/zxecsm/haven/backend/internal/web"
 )
 
 // Deps 是构建 HTTP 引擎所需依赖。
@@ -53,6 +55,7 @@ type serverState struct {
 	apiLimiter    *memoryRateLimiter
 	loginLimiter  *memoryRateLimiter
 	statusLimiter *memoryRateLimiter
+	realtime      *realtimeHub
 }
 
 func newServerState(deps Deps) *serverState {
@@ -86,6 +89,7 @@ func newServerState(deps Deps) *serverState {
 		lib:    deps.Library,
 		trust:  newTrustResolver(trustValue),
 	}
+	state.realtime = newRealtimeHub(state)
 	state.session = &sessionService{state: state}
 	state.loginGuard = newLoginGuard()
 	state.passwordless = newPasswordlessService(state)
@@ -165,6 +169,11 @@ func New(deps Deps) *gin.Engine {
 		PublicAPIHeadersMiddleware(),
 	)
 
+	state.registerRealtimeRoutes(engine)
+	if state.db != nil && state.config != nil {
+		state.registerTerminalWS(engine)
+	}
+
 	api := engine.Group("/api")
 	registerHealth(api)
 	if state.db != nil && state.config != nil {
@@ -179,23 +188,38 @@ func New(deps Deps) *gin.Engine {
 		state.registerBookmarkRoutes(api)
 		state.registerBookmarkGroupRoutes(api)
 		state.registerSearchRoutes(api)
+		state.registerChatRoutes(api)
 		state.registerShareRoutes(api)
 		state.registerPublicShareRoutes(api)
 		state.registerImageRoutes(api)
 		state.registerWallpaperRoutes(api)
 		state.registerMusicRoutes(api)
 		state.registerAdminConfigRoutes(api)
+		state.registerNotificationRoutes(api)
+		state.registerNotifyReceiveRoutes(api.Group("/s"))
 		state.registerPublicAPIRoutes(api)
 		state.registerTaskRoutes(api)
 		state.registerUploadRoutes(api)
 		state.registerLibraryRoutes(api)
 		state.registerFileRoutes(api)
+		state.registerSSHRoutes(api)
 		state.registerPublicImageRoute(engine)
 		state.registerSubsonicRoutes(engine)
+		state.initPresenceNotifications()
 	}
 	if deps.BackgroundCtx != nil && state.db != nil && state.config != nil {
 		state.startReminderScheduler(deps.BackgroundCtx)
 		state.startBackgroundMaintenance(deps.BackgroundCtx)
+	}
+	if deps.BackgroundCtx != nil {
+		stopBuildWatch := web.WatchWebBuild(state.env.PublicDir, func(build web.WebBuild) {
+			state.publish("app", map[string]any{"buildId": build.ID})
+		}, 10*time.Second)
+		go func() {
+			<-deps.BackgroundCtx.Done()
+			stopBuildWatch()
+			state.shutdownRealtime("shutdown")
+		}()
 	}
 
 	engine.NoRoute(func(c *gin.Context) {

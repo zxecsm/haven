@@ -20,27 +20,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: backend/go.sum
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            server/package-lock.json
-            web/package-lock.json
+          cache-dependency-path: web/package-lock.json
 
-      # --ignore-scripts：npm ci 会因 better-sqlite3 的 binding.gyp 自动跑 node-gyp
-      # 重新编译（锁文件里没有 gypfile:false），跑测试完全用不到，纯属浪费时间。
-      # 运行时用的是包内自带的预编译二进制。
-      - name: Install server dependencies
-        run: npm ci --no-audit --no-fund --ignore-scripts
-        working-directory: server
+      - name: Go format check
+        run: test -z "$(gofmt -l .)"
+        working-directory: backend
 
-      - name: Run server tests
-        run: npm test
-        working-directory: server
+      - name: Go vet
+        run: go vet ./...
+        working-directory: backend
 
-      # 前端类型检查原来塞在镜像构建里（每个架构跑一遍），挪到这里与构建并行
+      - name: Go tests
+        run: go test ./... -count=1
+        env:
+          CGO_ENABLED: '0'
+        working-directory: backend
+
       - name: Install web dependencies
         run: npm ci --no-audit --no-fund
         working-directory: web
@@ -49,10 +55,15 @@ jobs:
         run: npm run typecheck
         working-directory: web
 
-  # 前端产物和 server bundle 与 CPU 架构无关：在普通 runner 上各构建一次，
-  # 两个架构的镜像构建通过 buildx 命名上下文复用（见 Dockerfile 的 runtime-dist），
-  # 不再在 amd64 / arm64 上各跑一遍 npm ci + vite build + tsc。
-  # 拆成两个 job 与 test 并行，谁慢谁决定关键路径。
+      - name: OpenAPI generation check
+        run: |
+          cd backend
+          go tool oapi-codegen -config ../api/oapi-codegen.yaml ../api/openapi.yaml
+          cd ../web
+          npx openapi-typescript ../api/openapi.yaml -o src/api/generated/schema.d.ts
+          cd ..
+          git diff --exit-code -- api/openapi.yaml backend/internal/httpapi/openapi/openapi.gen.go web/src/api/generated/schema.d.ts
+
   prepare-web:
     runs-on: ubuntu-latest
     permissions:
@@ -72,7 +83,7 @@ jobs:
       - name: Build web
         run: |
           npm ci --no-audit --no-fund
-          npm run build:only
+          npm run build
         working-directory: web
 
       - name: Upload web dist
@@ -83,41 +94,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # 与 Dockerfile 的 server-build 阶段保持一致（含类型检查），本地 docker build
-  # 仍然走 Dockerfile，不依赖本 job。
-  prepare-server:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-
-      - name: Build server
-        run: |
-          npm ci --no-audit --no-fund --ignore-scripts
-          npm run typecheck
-          npm run build
-        working-directory: server
-
-      - name: Upload server dist
-        uses: actions/upload-artifact@v4
-        with:
-          name: server-dist
-          path: server/dist
-          if-no-files-found: error
-          retention-days: 1
-
   build:
-    needs: [test, prepare-web, prepare-server]
+    needs: [test, prepare-web]
     permissions:
       contents: read
       packages: write
@@ -125,9 +103,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 两个架构都用各自的原生 runner，彻底绕开 QEMU 模拟。
-          # 若仓库是私有仓库且无法使用 ARM runner，可把 arm64 的 runner 改回
-          # ubuntu-latest 并恢复 docker/setup-qemu-action（速度会明显下降）。
           - platform: linux/amd64
             runner: ubuntu-latest
             arch: amd64
@@ -140,26 +115,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 架构无关的前端 / server bundle，两个 prepare job 已经构建好
       - name: Download web dist
         uses: actions/download-artifact@v4
         with:
           name: web-dist
           path: prebuilt/web
 
-      - name: Download server dist
-        uses: actions/download-artifact@v4
-        with:
-          name: server-dist
-          path: prebuilt/server
-
-      # 提前校验产物布局（prebuilt/web、prebuilt/server），
-      # 避免 artifact 目录结构变化时给出难以理解的 buildx 报错
       - name: Verify build artifacts
         run: |
           test -f prebuilt/web/index.html
-          test -f prebuilt/server/server.js
-          du -sh prebuilt/web prebuilt/server
+          du -sh prebuilt/web
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -171,9 +136,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 单架构构建、按 digest 推送；多架构标签由 merge job 合成。
-      # runtime-dist 只装目标架构的生产依赖 + 拷贝预构建产物，
-      # 所以这里每个架构只剩 npm ci（有 gha 层缓存）和最终打包。
       - name: Build and push ${{ matrix.arch }} by digest
         id: build
         uses: docker/build-push-action@v6
@@ -183,7 +145,6 @@ jobs:
           target: runtime-dist
           build-contexts: |
             webdist=./prebuilt/web
-            serverdist=./prebuilt/server
           platforms: ${{ matrix.platform }}
           provenance: false
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true

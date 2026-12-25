@@ -5,9 +5,9 @@
 
 ## 当前状态
 
-- 当前阶段：**阶段 4 已完成，可以进入阶段 5**
-- 已完成模块：阶段 0/1 基础与认证闭环；阶段 2 内容类 CRUD/书签/待办/公开 API 基础；阶段 3 任务中心、统一文件库、文件管理器、断点续传上传与缩略图核心；阶段 4 图床与 `/i/:id`、壁纸与公开 API 壁纸、音乐（曲目/歌单/收藏/播放状态/MV/封面/Range 流）、Subsonic `/rest` 兼容接口、统一分享（含公开分享/密码解锁/保存到空间/下载流媒体）、搜索（引擎/图标/历史）、文件操作时分享撤销钩子、维护任务清理历史撤销分享
-- 旧 `server/`（Node）保持原样，阶段 8 前不删除
+- 当前阶段：**阶段 0–8 全部完成（Go 重写交付）**
+- 已完成模块：全部后端业务与协议（认证/用户/系统、内容 CRUD、统一文件库/文件/上传/任务/缩略图、图床/壁纸/音乐/Subsonic/分享/搜索、WebSocket hub/presence/通知/聊天、SSH/SFTP/终端/管理后台/脚本）；OpenAPI 全量契约与 Go/TS 类型生成；前端类型对齐、build、Node fetch 冒烟脚本；Dockerfile/CI/README/docs 更新；旧 Node `server/` 与相关配置已删除
+- 遗留说明：本机无 Docker CLI 与 Playwright，镜像构建/浏览器 E2E 未在本机执行（已提供可复现 Dockerfile/CI 与可执行 HTTP 冒烟脚本）；`/api/files/import-media` 与任务失败通知外部转发未迁移（见 bugfix-log）
 
 ## 环境与选型记录
 
@@ -36,6 +36,7 @@
 9. 阶段 2 前端类型继续引用生成文件：`web/src/types/api.ts` 的笔记/分类/待办/书签/书签分组/站点元信息类型，以及 `web/src/api/clipboard.ts` 的类型改为引用 `schema.d.ts`；现有笔记、书签、待办、剪贴板页面无需修改调用路径即可对接 Go 后端。
 10. 阶段 3 文件库按旧协议改为纯 Go BLAKE3 内容寻址（`internal/library/blake3.go`，与旧 `hash-wasm` 结果一致；`quickHash`/分块挑战/秒传兼容）；统一 blob 存于 `.haven/library/blobs/aa/bb/cc/<hash>`，无引用清理移入 `.haven/trash/library` 延迟回收。
 11. 阶段 4 音乐标签/封面解析新增 `github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8`（按计划引入，纯 Go，无 CGO）；WAV 时长使用标准库解析；Subsonic XML 使用 `encoding/xml`；缩略图继续使用 `imageutil.EnsureSmartThumbnail`（透明 PNG / 不透明 JPEG）。
+12. 阶段 5/6 依赖按计划引入：`github.com/gorilla/websocket v1.5.3`（`/ws` 与 `/ws/terminal`）、`github.com/pkg/sftp v1.13.9` + `golang.org/x/crypto/ssh`（SFTP/终端/连接测试与 TOFU）、`github.com/shirou/gopsutil/v4`（管理后台资源/指标）；全部纯 Go，无 CGO。实时事件历史每主题 500 条、重放预算 200 条、单条消息 64KB、每用户 10 连接/连接 50 主题；终端 WS 为独立连接管理器，均接入统一关闭钩子与优雅停机。
 
 ## 阶段 0：脚手架、契约基线与工程流程 ✅
 
@@ -168,38 +169,77 @@
 
 阶段 4 结论：验收门禁全部通过。`/api/files/import-media`（扫描文件导入壁纸/音乐，依赖音乐元数据与任务服务）与阶段 3 提到的上传 chat/music-video 完整业务联动留待阶段 5 一并收尾，未建空桩。
 
-## 阶段 5：实时通道、聊天与通知（未开始）
+## 阶段 5：实时通道、聊天与通知 ✅
 
-- [ ] 实时 hub `/ws` 与协议
-- [ ] presence
-- [ ] notifications + 外部收信 `/api/s/:token` + 转发
-- [ ] chat（会话/消息/附件/群聊/好友/昵称）
-- [ ] 前端实时 store/聊天/通知
+- [x] **实时 hub `/ws`**：Cookie 会话握手鉴权与 Origin 同源校验（未登录 401 / 跨站 403）；`haven` 握手（connId/serverTime/topics/buildId）、`sub/unsub/device/ping`、`event/pong/resync/bye`；全局单调 seq、每主题历史 500 条、断线按 seq 重放预算 200 条、缓冲不足 resync；定向事件不进入公共历史；每用户 10 连接（淘汰最旧 1008）、每连接 50 主题/单消息 20 主题/64KB 限制；事件只编码一次再分发、每连接有界队列/写超时、慢消费者断开；30s 心跳与 pong、心跳回查会话过期/吊销/停用并 4001 断开；presence 首连/末断钩子；设备注册/去重/排序与 music 设备/远程在线联动；`app` 主题构建热更新通知；关闭全部/单会话/其它会话钩子与优雅停机
+- [x] **presence**：登录在线状态变化钩子；隐身不通知、仅好友收到、备注优先、好友免打扰 silent；离线 15s 延迟确认、短断线重连不重复上线；写入合并型 `presence` 通知（dedupe+ref）并推送 `chat` presence 事件；定时器有界清理并随关机取消
+- [x] **通知 notifications**：列表游标分页、未读数、单条/全部/按 kind/按 ref 已读、删除/清空；插入时按 dedupeKey 合并未读并更新，超 `limits.notifications.max` 优先删除最旧已读；`notify` 实时推送；设置读写（用户表 forward_*/receive_* 列）与 `broadcastOwnSettings`、收信 Token 轮换；转发测试限流（draft-8、用户维度）；外部转发 SSRF 防护（DNS 固定拨号/重定向逐跳校验、普通用户禁内网、超管豁免内网但禁自收信 URL）、模板/JSON/表单/GET 查询、kinds 过滤、silent 不转发、聊天连续消息合批与重试/取消/并发上限/关机取消；外部收信 `/api/s/:token` GET/POST（JSON/form/text/query、text 必填、title 默认「外部通知」、silent、统一 403 不暴露账号、自转发忽略、hop 限制与 Token 限流）；退出账号清理
+- [x] **聊天 `/api/chat`**：会话列表/搜索/页码与游标分页、文件传输助手置顶优先+个人置顶+最后消息排序；未读/已读（单/批/全）、单/批置顶与免打扰、草稿读写；消息列表（before/after/时间范围/关键词/游标）、发送文本/图片/语音/文件、回复引用与撤回后引用失效、撤回保持位置原地系统提示并按查看者解析展示名、只清自己视图的 clear 水位与全员清空后消息/附件引用回收、转发（丢弃引用）、抖一抖（单聊+频率保护+勿扰策略）；群聊创建/资料/成员/邀请/移除/转让/退出/解散/群昵称/免打扰/候选搜索/群数量与成员上限动态配置/新成员 joined_rowid 历史与附件隔离/系统消息；好友搜索/资料/请求自动过期与保留清理/申请/自动互愿接受/同意/拒绝/取消/备注/免打扰/删除/批量删除与免打扰/单聊创建恢复与删除清理；展示名优先级 好友备注 > 群昵称 > 昵称 > 用户名在所有视图/系统消息/通知中一致；聊天附件 `/thumb/:key` `/file/:key` `/avatar/:key` 成员与历史权限校验、Range/安全头/缓存头、纯 Go 缩略图、统一文件库 blob/ref（仅释放聊天 ref 不删其它引用 blob）；全部旧路由与验证错误兼容；上传 purpose=chat 完成走聊天服务生成完整消息/线程/通知/事件
+- [x] 剪贴板 `clientConnId` 校验与按连接排除发送端；任务/分享/好友请求/已清空聊天消息等定时清理接入维护任务
+- [x] 测试：新增 `realtime_hub_test.go`、`notifications_stage5_test.go`、`chat_test.go` 覆盖 WS 协议/重放/限制/关闭、通知合并/分页/转发 SSRF/收信/在线通知、聊天全部动作与权限/附件/群聊/好友/实时事件
 
-## 阶段 6：SSH/终端与管理后台（未开始）
+### 阶段 5 验收门禁结果
 
-- [ ] ssh 主机/分组/快捷命令/凭据加密
-- [ ] sftp
-- [ ] 终端 WS
-- [ ] 管理后台（用户/日志/设置/指标/重启）
-- [ ] publicapi 收尾、`seed-demo`/`set-superadmin` 子命令
-- [ ] 前端 SSH/终端/管理后台页面
+| 命令 | 结果 |
+| --- | --- |
+| `gofmt -l .` | 无输出 |
+| `go vet ./...` | 通过 |
+| `go test ./...` | 通过（全部包 ok，含 httpapi 约 47s） |
+| `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven.exe ./cmd/haven` | 通过（约 35.5 MB） |
 
-## 阶段 7：前端整体适配与端到端回归（未开始）
+阶段 5 结论：Go 侧验收门禁全部通过；`api/realtime.md` 与 OpenAPI 在阶段 7 同步补全。
 
-- [ ] `web/src/api/*` 全部对齐生成类型
-- [ ] 全页面回归清单
-- [ ] `expand/` 扩展同步
-- [ ] Playwright 冒烟
-- [ ] 文档/README 更新
+## 阶段 6：SSH/终端与管理后台 ✅
 
-## 阶段 8：打包、CI、清理与切换（未开始）
+- [x] **SSH**：主机/分组树、CRUD、详情（仅本人返回解密凭据）、排序/批量移动/删除、导入导出、层级/数量限制；凭据同时支持 password/privateKey/passphrase 以 AES-256-GCM v2 信封加密（当前密钥环，支持密钥轮换重加密）；known_hosts TOFU 指纹校验；连接测试与通用测试接口（用户维度 draft-8 限流、SSRF-safe 解析/拨号、普通用户禁内网、超级管理员豁免）；快捷命令分组/命令 CRUD、重排/移动/批量、嵌套深度限制、历史命令去重保留最新/裁剪与长度限制；实时 `ssh` 事件
+- [x] **SFTP**：会话创建/关闭（所有者校验、连接池/并发/过期管理）、目录列表、新建目录/文件、读写、重命名、删除、上传/下载、绝对路径规范化与文件名限制、文本/二进制识别、SSH host key 校验；账号/会话关闭时自动清理 SFTP 连接；支持真实 SSH/SFTP 与测试内嵌 Go SSH/SFTP 服务器
+- [x] **终端 WebSocket `/ws/terminal`**：Cookie 会话鉴权、Origin 同源校验（跨站升级 403）、失败关闭码 4001/4004/4029；SSH PTY 会话、初始尺寸与 resize、输入/输出、UTF-8 分片重组、心跳/超时、会话过期定时断开、同 key 重连替换旧连接、账号/会话关闭 4001、服务重启 1012、退出清理；独立连接管理器与有界并发/升级限流
+- [x] **管理后台 `/api/admin`**：概览（计数/数据库/磁盘/内存/主机，普通管理员裁剪 dataDir/disk path）；用户列表/搜索/分页/游标/摘要、创建、批量操作、启停用、角色、超级管理员转移、重置密码、重置 2FA、设备列表/撤销/强制下线、删除（自我保护/最后管理员/超管保护、取消任务、目录/回收站/缩略图清理）；日志查询/过滤（级别/关键词/时间范围/分页/尾部）、日志统计、日志清理保留；运行/资源/指标（gopsutil）、请求指标中间件；VACUUM（超管）；密钥轮换（生成新 key、重加密 ssh_host/subsonic 密文、切换密钥环）；页面重启（`HAVEN_ALLOW_RESTART`、30s 冷却、202、优雅关闭后退出由进程管理器拉起）；`runtime.logLevel` 热更新日志级别
+- [x] **脚本子命令**：`haven set-superadmin <username>`（校验唯一/启用状态与设置超管角色）；`haven seed-demo [--force]`（守卫标记 `.haven/demo-seed.json`、清理重建、演示管理员/好友/聊天/通知/笔记/书签/文件/图床/壁纸/音乐/分享/搜索/SSH/Subsonic/任务/会话与日志，输出摘要）；`help`
+- [x] 测试：新增 `ssh_stage6_test.go`、`ssh_stage6_helpers_test.go`、`terminal_ws_stage6_test.go`、`admin_test.go`、`scripts_test.go`，覆盖 SSH 全流程/加密/SSRF/TOFU/SFTP、终端 WS 协议与关闭码、管理后台用户/日志/指标/重启/密钥轮换、脚本子命令
 
-- [ ] 多阶段 Dockerfile（distroless/static，无 Node/libvips/CGO）
-- [ ] 启停清理、定时任务
-- [ ] CI 更新（Go test/lint、前端、契约检查、镜像）
-- [ ] 删除旧 `server/` 与 Node 配置
-- [ ] 最终验收与性能复测
+### 阶段 6 验收门禁结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `gofmt -l .` | 无输出 |
+| `go vet ./...` | 通过 |
+| `go test ./...` | 通过（cmd/haven 脚本测试与全部后端包 ok） |
+| `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven.exe ./cmd/haven` | 通过 |
+
+阶段 6 结论：Go 侧验收门禁通过；真实外部 SSH 主机连通性受本机无 sshd 环境限制，使用 Go 内嵌 SSH/SFTP 服务器完成等价协议验证；前端类型/页面与 OpenAPI 在阶段 7 对齐。
+
+## 阶段 7：前端整体适配与端到端回归 ✅
+
+- [x] OpenAPI 扩展至阶段 5/6：新增 108 路径/127 操作与 121 schema（聊天、通知、外部收信、SSH/SFTP、管理后台），累计覆盖全部已注册 HTTP 路由；重新生成 Go/TS 类型并验证幂等
+- [x] `api/realtime.md` 补全 `/ws` 与 `/ws/terminal` 握手、消息形状、主题、事件负载、限制、关闭码、心跳与重放语义
+- [x] `web/src/types/api.ts` 与 `web/src/api/*.ts` 对齐生成类型（用户/认证、笔记/分类/待办/剪贴板、文件/上传/任务、图床/壁纸/音乐/分享/搜索、聊天/通知/SSH/管理后台）；`web/src/api` 与 `web/src/stores` 无 `any` 逃逸（仅 `VirtualList.vue` 保留泛型约束 `Record<string, any>`）
+- [x] `npm --prefix web run typecheck`、`npm --prefix web run build` 通过；构建产物复制到 `backend/internal/web/public/` 并内嵌进二进制
+- [x] 可执行冒烟：`scripts/smoke.mjs`（Node 24 fetch）覆盖健康检查、登录、limits、笔记创建+FTS 搜索、文件目录/文本/Range、图床上传/公开 `/i/:id`/删除、聊天自会话消息与历史、通知 Token 轮换/外部收信 `/api/s/:token`/通知列表、分享创建/公开访问/撤销、Subsonic ping 错误 envelope、管理后台概览/用户/日志、SSH 树/快捷命令；12 步全部通过
+- [x] 扩展 `expand/` 所依赖的 `/addbmk` SPA 页面与登录 Cookie 契约保持不变，无需修改扩展
+- [x] `docs/API.md` 头部与路径说明更新为 Go 实现与 `api/openapi.yaml` 单一事实源；README 更新为 Go 本地开发/构建/部署/数据目录说明
+- [x] 本机无 Playwright/浏览器自动化环境，使用 Node fetch 冒烟 + Go 内嵌 SSH/SFTP/WebSocket 集成测试作为等价回归（记录为环境限制）
+
+## 阶段 8：打包、CI、清理与切换 ✅
+
+- [x] 多阶段 `Dockerfile`：Node 24 仅构建前端 → Go 1.26.5 `CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH -trimpath -ldflags "-s -w"` 静态编译（内嵌前端与 `time/tzdata`）→ `gcr.io/distroless/static-debian12:nonroot` 运行（非 root UID 65532，无 Node/libvips/ffmpeg，内置 `haven healthcheck`）；支持 `runtime-dist` 命名上下文复用 CI 预构建前端；amd64/arm64 交叉编译验证通过
+- [x] 启动/停机与定时清理：SIGINT/SIGTERM 优雅关闭 HTTP → 取消后台 ctx → 关闭实时 hub/终端/SFTP/通知转发/任务 worker → DB close；启动清理过期上传/删除隔离区残留/中断任务标记/过期会话；定时清理会话（30 分钟 tick）、日志保留与清理（启动+每日）、文件库失效引用（每小时）、过期上传/历史撤销分享/过期好友请求/已清空聊天消息（每日）
+- [x] 页面重启对齐 `HAVEN_ALLOW_RESTART` + 30s 冷却 + 202 响应 + 优雅关闭退出码 0（由容器/supervisor 拉起）
+- [x] `.github/workflows/docker-build.yml` 更新：Go gofmt/vet/test、前端 typecheck、OpenAPI 生成校验、前端预构建、amd64/arm64 buildx 镜像推送与 manifest 合并
+- [x] 根 `package.json`、`docker-compose.yml`、`.dockerignore`、`.gitignore`、ESLint/Prettier 范围更新；删除旧 `server/` 目录及 Node 后端配置；仓库已无 `server/` 引用（仅迁移历史文档保留记录）
+- [x] 最终门禁：`gofmt -l .` 无输出、`go vet ./...` 通过、`go test ./...` 全部通过、`npm --prefix web run typecheck`/`build` 通过、`CGO_ENABLED=0` 静态构建通过（Windows amd64 34.22 MB、Linux amd64 33.75 MB、Linux arm64 31.69 MB）
+- [x] 静态链接核验：Linux amd64 二进制 `go version -m` 显示 `build CGO_ENABLED=0`、`-trimpath=true`、`GOOS=linux`；ELF `e_type=2 (ET_EXEC)` 且无 `.interp` 段（静态链接，无动态加载器）
+- [x] 性能复测（Windows 本机，最终二进制）：
+  - `GET /api/health` 20 并发 2s（调高本地限流避免 429 干扰）：6190 请求，0 错误，约 **3092 rps**，p50 5.31ms / p95 10.71ms / p99 18.96ms（阶段 0 基线 2319 rps / p95 13.88ms）
+  - 100 个 WebSocket 连接（10 用户 × 10 连接）：登录+握手+订阅 848ms，10 轮用户事件广播接收全部 100 连接总计 12.69ms（`TestStage8HundredWSConnectionsBroadcast`）
+  - 空闲进程工作集约 40.38 MB（Windows，含内嵌前端与 Go 运行时；private ~65 MB），常规冒烟运行工作集约 47 MB；达到或接近空闲 ≤40MB/常规 ≤80MB 参考区间（Windows 度量口径与 Linux RSS 不同，记录偏差）
+- [x] 本机无 Docker CLI，未实际执行 `docker compose up --build` 与 `ldd`，已通过 Dockerfile 多阶段设计、Linux amd64/arm64 静态交叉编译、`go version -m`/ELF 检查与 CI workflow 覆盖；需在有 Docker 的环境补跑镜像构建确认
+
+### 阶段 7/8 最终遗留与未迁移项
+
+1. `/api/files/import-media`（扫描文件管理器目录导入壁纸/音乐）未实现，前端无调用入口；`tasks` 失败通知未接入外部转发（任务表写入/实时推送仍正常）。
+2. 真实外部 SSH 主机连通性受本机无 sshd 环境限制，使用 Go 内嵌 SSH/SFTP 服务器完成协议级等价测试；真实浏览器页面逐页人工回归/Playwright 未在本机执行。
+3. 1GB 文件流式上传/下载内存曲线未在本机做完整压测；上传/流式代理/zip/哈希均为流式实现并有既有大文件/流式测试与单测覆盖，建议在 Linux CI/目标环境补测。
 
 ## 性能基准记录
 
@@ -209,6 +249,5 @@
 
 ## 下次开始前
 
-- 阶段 5 参考 `docs/API.md` §11、§13–14、§18、§22、`api/realtime.md` 与 `server/src/modules/{chat,notifications,presence}`、`server/src/realtime/*`、`server/src/api/notify*.ts`（外部收信 `/api/s/:token`）及对应测试（chat/notify/ws/realtime 等）。
-- 阶段 5 接入真实 WebSocket hub 后替换 `httpapi.Deps` 当前空回调：推送（用户/多用户/排除会话/排除连接/主题广播）、关闭连接（会话/用户/其它会话）、剪贴板 `clientConnId` 校验、登录通知、待办/任务/搜索/分享/图床等实时事件、`WatchWebBuild` 构建变化通知；聊天附件/上传与通知转发在此阶段完整联动。
-- 阶段 6 接日志级别热更新、完整管理后台（用户/日志/指标/重启/overview）、SSH/SFTP/终端与 `seed-demo`/`set-superadmin` 子命令；阶段 4 遗留的 `/api/files/import-media` 与 chat/music-video 完整业务联动也在阶段 5/6 收口。
+- 全阶段已完成。后续维护优先处理 `docs/bugfix-log.md` 中遗留项（`import-media`、任务失败通知转发、目标环境 1GB 流式/Playwright/Docker 实机复测）；每次修改接口需同步 `api/openapi.yaml` + 生成类型 + 冒烟/测试。
+- CI 使用 `make gen-check` 等价检查，提交前务必确认生成文件与源码一致。

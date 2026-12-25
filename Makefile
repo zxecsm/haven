@@ -15,7 +15,7 @@ GO_PROXY ?= https://goproxy.cn,direct
 ENV_PREFIX := CGO_ENABLED=0 GOFLAGS=-mod=mod GOPROXY=$(GO_PROXY)
 OAPI_CODEGEN := go tool oapi-codegen
 
-.PHONY: gen gen-check dev test lint web build bench vuln clean
+.PHONY: gen gen-check dev test lint web build smoke bench vuln clean
 
 gen:
 	cd backend && $(OAPI_CODEGEN) -config ../api/oapi-codegen.yaml ../api/openapi.yaml
@@ -43,6 +43,9 @@ build: web
 	mkdir -p backend/bin
 	cd backend && $(ENV_PREFIX) go build -trimpath -ldflags "-s -w" -o bin/haven ./cmd/haven
 	@echo "built $(BIN)"
+
+smoke:
+	node scripts/smoke.mjs
 
 bench:
 	cd backend && go test ./... -run '^$$' -bench . -benchmem

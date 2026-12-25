@@ -1,10 +1,18 @@
 import { del, get, post, put } from './http';
+import type { components } from './generated/schema';
 import type {
   ForwardTestResult,
-  NotificationForwardConfig,
   NotificationList,
   NotificationSettings,
 } from '@/types/api';
+
+type Schemas = components['schemas'];
+
+export type NotificationSettingsInput = Schemas['NotificationSettingsInput'];
+export type NotificationUpdatedResponse = Schemas['NotificationUpdatedResponse'];
+export type NotificationUnreadResponse = Schemas['NotificationUnreadResponse'];
+export type NotificationTokenResponse = Schemas['NotificationTokenResponse'];
+export type NotificationForwardTestInput = Schemas['NotificationForwardPatch'];
 
 export const notificationsApi = {
   list(limit = 30, cursor?: string): Promise<NotificationList> {
@@ -12,23 +20,31 @@ export const notificationsApi = {
   },
 
   unread(): Promise<number> {
-    return get<{ count: number }>('/notifications/unread').then((result) => result.count);
+    return get<NotificationUnreadResponse>('/notifications/unread').then((result) => result.count);
   },
 
-  read(id: string): Promise<{ updated: number }> {
-    return post(`/notifications/${id}/read`, undefined, { silent: true });
+  read(id: string): Promise<NotificationUpdatedResponse> {
+    return post<NotificationUpdatedResponse>(`/notifications/${id}/read`, undefined, {
+      silent: true,
+    });
   },
 
-  readAll(): Promise<{ updated: number }> {
-    return post('/notifications/read-all', undefined, { silent: true });
+  readAll(): Promise<NotificationUpdatedResponse> {
+    return post<NotificationUpdatedResponse>('/notifications/read-all', undefined, {
+      silent: true,
+    });
   },
 
-  readKind(kind: string): Promise<{ updated: number }> {
-    return post('/notifications/read-kind', { kind }, { silent: true });
+  readKind(kind: string): Promise<NotificationUpdatedResponse> {
+    return post<NotificationUpdatedResponse>('/notifications/read-kind', { kind }, { silent: true });
   },
 
-  readRef(kind: string, refId: string): Promise<{ updated: number }> {
-    return post('/notifications/read-ref', { kind, refId }, { silent: true });
+  readRef(kind: string, refId: string): Promise<NotificationUpdatedResponse> {
+    return post<NotificationUpdatedResponse>(
+      '/notifications/read-ref',
+      { kind, refId },
+      { silent: true },
+    );
   },
 
   remove(id: string): Promise<void> {
@@ -43,18 +59,15 @@ export const notificationsApi = {
     return get<NotificationSettings>('/notifications/settings');
   },
 
-  saveSettings(input: {
-    forward?: Partial<NotificationForwardConfig>;
-    receive?: { enabled?: boolean };
-  }): Promise<NotificationSettings> {
+  saveSettings(input: NotificationSettingsInput): Promise<NotificationSettings> {
     return put<NotificationSettings>('/notifications/settings', input);
   },
 
-  rotateReceiveToken(): Promise<{ token: string }> {
-    return post<{ token: string }>('/notifications/settings/receive/rotate');
+  rotateReceiveToken(): Promise<NotificationTokenResponse> {
+    return post<NotificationTokenResponse>('/notifications/settings/receive/rotate');
   },
 
-  testForward(input: Partial<NotificationForwardConfig>): Promise<ForwardTestResult> {
+  testForward(input: NotificationForwardTestInput): Promise<ForwardTestResult> {
     return post<ForwardTestResult>('/notifications/forward/test', input);
   },
 };

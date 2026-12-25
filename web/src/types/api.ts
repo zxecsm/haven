@@ -33,82 +33,22 @@ export type NoteStats = Schemas['NoteStats'];
 
 /* ------------------------------- 文件 ------------------------------- */
 
-export interface FileEntry {
-  name: string;
-  path: string;
-  kind: 'file' | 'dir';
-  size: number;
-  mtime: number;
-  birthtime: number;
-  ctime: number;
-  mime: string;
-  ext: string;
-  isText: boolean;
-  mode: string;
-  modeText: string;
-  uid: number;
-  gid: number;
-  nlink: number;
-  isSymlink: boolean;
-  hardLink: boolean;
-  linkTarget?: string;
-  linkTargetType: 'file' | 'dir' | 'unknown';
-  linkExternal: boolean;
-  wasSkipped?: boolean;
-}
-
-export interface DirSizeResult {
-  path: string;
-  size: number;
-  files: number;
-  dirs: number;
-}
-
-export interface FileListResult {
-  path: string;
-  parent: string | null;
-  entries: FileEntry[];
-  total: number;
-  counts: { dirs: number; files: number };
-  page: number;
-  pageSize: number;
-  rev: string;
-  nextCursor: string | null;
-}
+export type FileEntry = Schemas['FileEntry'];
+export type DirSizeResult = Schemas['DirSizeResult'];
+export type FileListResult = Schemas['FileListResult'];
 
 /** 搜索快照信息：一次扫描的目录树，可服务任意关键词 */
-export interface SearchSnapshotInfo {
-  id: string;
-  builtAt: number;
-  /** 扫描到的条目数（不是匹配数） */
-  total: number;
-  truncated: boolean;
-  /** 构建后文件又发生了变化 */
-  stale: boolean;
-}
+export type SearchSnapshotInfo = Schemas['SearchSnapshotInfo'];
 
 export interface SearchScanResponse {
   snapshot?: SearchSnapshotInfo;
   task?: TaskView;
 }
 
-export interface SearchPageResult {
-  items: FileEntry[];
-  total: number;
-  offset: number;
-  limit: number;
-  hasMore: boolean;
-  snapshot: SearchSnapshotInfo;
-}
+export type SearchPageResult = Schemas['SearchPageResult'];
+export type FileTextResult = Schemas['FileTextResult'];
 
-export interface FileTextResult {
-  path: string;
-  content: string;
-  mtime: number;
-  size: number;
-}
-
-export type TaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
+export type TaskStatus = Schemas['TaskStatus'];
 
 export interface TaskView {
   id: string;
@@ -135,44 +75,17 @@ export interface TaskDetail extends TaskView {
   result?: unknown;
 }
 
-export interface FileFavorite {
-  id: string;
-  path: string;
-  name: string;
-  kind: 'file' | 'dir';
-  createdAt: number;
-}
+export type FileFavorite = Schemas['FileFavorite'];
+export type FileHistoryEntry = Schemas['FileHistoryEntry'];
 
-export interface FileHistoryEntry {
-  id: string;
-  path: string;
-  name: string;
-  kind: 'file' | 'dir';
-  openedAt: number;
-}
-
-export type ShareKind = 'file' | 'dir' | 'note' | 'bookmark_group' | 'playlist' | 'notebook';
+export type ShareKind = Schemas['ShareKind'];
 
 export type ShareItem = Schemas['ShareItem'];
 export type ShareListResponse = Schemas['ShareListResponse'];
 
-export interface FileRevision {
-  id: string;
-  name: string;
-  size: number;
-  createdAt: number;
-}
-
-export interface FileRevisionDetail extends FileRevision {
-  path: string;
-  content: string;
-}
-
-export interface FileDraft {
-  content: string;
-  size: number;
-  updatedAt: number;
-}
+export type FileRevision = Schemas['FileRevision'];
+export type FileRevisionDetail = Schemas['FileRevisionDetail'];
+export type FileDraft = NonNullable<Schemas['FileDraft']>;
 
 export interface PublicShareEntry {
   name: string;
@@ -228,15 +141,7 @@ export interface PublicNotebookShare extends PublicShareBase {
   notebook: { id: string; name: string; updatedAt: number };
 }
 
-export interface PublicBookmark {
-  id: string;
-  title: string;
-  url: string;
-  description: string;
-  tags: string[];
-  iconUrl: string;
-  createdAt: number;
-}
+export type PublicBookmark = Schemas['PublicBookmark'];
 
 export interface PublicBookmarkShare extends PublicShareBase {
   share: PublicShareBase['share'] & { kind: 'bookmark_group' };
@@ -245,13 +150,7 @@ export interface PublicBookmarkShare extends PublicShareBase {
   total: number;
 }
 
-export interface PublicBookmarkPage {
-  items: PublicBookmark[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
+export type PublicBookmarkPage = Schemas['PublicBookmarkPage'];
 
 export interface PublicPlaylistShare extends PublicShareBase {
   share: PublicShareBase['share'] & { kind: 'playlist' };
@@ -278,22 +177,8 @@ export type PublicShareInfo =
   | PublicPlaylistShare
   | PublicNotebookShare;
 
-export interface TrashItem {
-  id: string;
-  name: string;
-  originalPath: string;
-  kind: 'file' | 'dir';
-  size: number;
-  deletedAt: number;
-}
-
-export interface TrashListResult {
-  items: TrashItem[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
+export type TrashItem = Schemas['TrashItem'];
+export type TrashListResult = Schemas['TrashListResult'];
 
 /* ------------------------------- 书签 ------------------------------- */
 
@@ -349,462 +234,50 @@ export type MusicPlaylist = Schemas['MusicPlaylist'];
 
 /* ------------------------------- 聊天 ------------------------------- */
 
-export interface ChatUser {
-  id: string;
-  username: string;
-  displayName: string;
-  avatar: string;
-  online: boolean;
-}
-
-export type FriendRelation = 'friend' | 'pending_out' | 'pending_in' | 'none';
-
-export interface FriendSearchUser extends ChatUser {
-  relation: FriendRelation;
-  requestId: string | null;
-}
-
+export type ChatUser = Schemas['ChatUser'];
+export type FriendRelation = Schemas['FriendRelation'];
+export type FriendSearchUser = Schemas['FriendSearchUser'];
 /** 聊天里点开某人头像时展示的资料，附带与我的好友关系和单聊会话 */
-export interface ChatUserProfile extends FriendSearchUser {
-  self: boolean;
-  conversationId: string | null;
-}
-
-export interface FriendRequest {
-  id: string;
-  user: ChatUser;
-  createdAt: number;
-}
-
-export interface FriendRequests {
-  incoming: FriendRequest[];
-  outgoing: FriendRequest[];
-}
-
-export interface ChatConversation {
-  id: string;
-  type: 'direct' | 'group';
-  name: string;
-  displayName: string;
-  nickname: string;
-  groupNickname: string;
-  remark: string;
-  username: string;
-  avatar: string;
-  peerId: string;
-  self: boolean;
-  online: boolean;
-  muted: boolean;
-  pinned: boolean;
-  unread: number;
-  draft: string;
-  lastMessage: ChatMessage | null;
-  memberCount: number;
-  role: 'owner' | 'admin' | 'member';
-  announcement: string;
-  ownerId: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
+export type ChatUserProfile = Schemas['ChatUserProfile'];
+export type FriendRequest = Schemas['FriendRequest'];
+export type FriendRequests = Schemas['FriendRequests'];
+export type ChatConversation = Schemas['ChatConversation'];
 export type ChatContact = ChatConversation;
-
-export interface ChatReplyTo {
-  id: string;
-  fromId: string;
-  fromName: string;
-  fromAvatar: string;
-  type: 'text' | 'image' | 'file' | 'voice' | 'system';
-  preview: string;
-  /** 原消息已被撤回 */
-  recalled: boolean;
-  /** 原消息在当前查看者的可见范围内 */
-  available: boolean;
-  createdAt: number;
-}
-
-export interface ChatMessage {
-  id: string;
-  conversationId: string;
-  fromId: string;
-  fromName: string;
-  fromAvatar: string;
-  type: 'text' | 'image' | 'file' | 'voice' | 'system';
-  content: string;
-  fileUrl: string;
-  /** 图片缩略图；非图片为空 */
-  thumbUrl: string;
-  /** 附件大小（字节） */
-  size: number;
-  name: string;
-  duration: number;
-  replyTo: ChatReplyTo | null;
-  createdAt: number;
-  mine: boolean;
-}
-
-export interface ChatMemberUser {
-  id: string;
-  username: string;
-  displayName: string;
-  avatar: string;
-  online: boolean;
-}
-
-export interface ChatMember {
-  userId: string;
-  username: string;
-  displayName: string;
-  nickname: string;
-  avatar: string;
-  online: boolean;
-  role: 'owner' | 'admin' | 'member';
-  joinedAt: number;
-}
-
-export interface GroupDetail {
-  conversation: ChatConversation;
-  members: ChatMember[];
-  maxMembers: number;
-}
-
+export type ChatReplyTo = Schemas['ChatReplyTo'];
+export type ChatMessage = Schemas['ChatMessage'];
+export type ChatMemberUser = Schemas['ChatMemberUser'];
+export type ChatMember = Schemas['ChatMember'];
+export type GroupDetail = Schemas['GroupDetail'];
 export type GroupMemberCandidate = ChatMemberUser;
 
 /* ------------------------------- 通知 ------------------------------- */
 
-export interface AppNotification {
-  id: string;
-  kind: string;
-  title: string;
-  body: string;
-  app: string;
-  payload: Record<string, unknown>;
-  refType: string;
-  refId: string;
-  readAt: number | null;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface NotificationList {
-  items: AppNotification[];
-  unread: number;
-  hasMore: boolean;
-  nextCursor: string | null;
-}
+export type AppNotification = Schemas['Notification'];
+export type NotificationList = Schemas['NotificationList'];
 
 export type UserSession = Schemas['UserSession'];
 
 /* ------------------------------ 管理后台 ------------------------------ */
 
-export interface AdminUser extends Pick<
-  User,
-  | 'id'
-  | 'username'
-  | 'displayName'
-  | 'role'
-  | 'avatar'
-  | 'twoFactorEnabled'
-  | 'createdAt'
-  | 'updatedAt'
-> {
-  status: 'active' | 'disabled';
-  sessionCount: number;
-  lastSeenAt: number | null;
-  online: boolean;
-}
+export type AdminUser = Schemas['AdminUser'];
+export type AdminUserList = Schemas['AdminUserList'];
+export type UploadConfig = Schemas['UploadConfig'];
+export type LimitsConfig = Schemas['LimitsConfig'];
+export type RateLimitsConfig = Schemas['RateLimitsConfig'];
+export type AdminConfig = Schemas['AdminConfig'];
+export type AdminRuntimeInfo = Schemas['AdminRuntimeInfo'];
+export type MetricSample = Schemas['AdminMetricSample'];
+export type SystemOverview = Schemas['SystemOverview'];
+export type AdminLogEntry = Schemas['AdminLogEntry'];
+export type AdminLogResult = Schemas['AdminLogResult'];
+export type AdminLogStats = Schemas['AdminLogStats'];
 
-export interface AdminUserList {
-  items: AdminUser[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-  summary: {
-    total: number;
-    active: number;
-    disabled: number;
-    admins: number;
-    online: number;
-  };
-}
-
-export interface UploadConfig {
-  fileManager: number;
-  chatImage: number;
-  chatVoice: number;
-  chatFile: number;
-  imageHost: number;
-  wallpaper: number;
-  avatar: number;
-  music: number;
-  musicCover: number;
-  musicVideo: number;
-}
-
-export interface LimitsConfig {
-  pageSize: number;
-  bulk: number;
-  notes: { count: number; folders: number; depth: number; direct: number };
-  bookmarks: { count: number; groups: number; depth: number };
-  images: { count: number };
-  wallpapers: { count: number };
-  music: {
-    tracks: number;
-    playlists: number;
-    playlistTracks: number;
-    favorites: number;
-    favoritePlaylists: number;
-  };
-  reminders: { pending: number; total: number };
-  ssh: {
-    hosts: number;
-    groups: number;
-    groupDepth: number;
-    quickGroups: number;
-    quickCommandsPerGroup: number;
-    quickCommandsTotal: number;
-  };
-  friends: { max: number };
-  chat: { groupMembers: number; groups: number };
-  search: { engines: number; history: number };
-  files: {
-    favorites: number;
-    history: number;
-    textFileMb: number;
-    offlineDownloadGb: number;
-    scanFiles: number;
-    scanErrors: number;
-    searchEntries: number;
-    searchDepth: number;
-    searchSnapshotTtlSec: number;
-    searchSnapshotsPerUser: number;
-  };
-  shares: { maxExpireDays: number };
-  clipboard: { maxMb: number };
-  notifications: { max: number };
-  tasks: { history: number };
-}
-
-export interface RateLimitsConfig {
-  apiPerMinute: number;
-  authPasswordlessPerMinute: number;
-  bookmarkMetadataPerMinute: number;
-  bookmarkIconPerMinute: number;
-  searchIconPerMinute: number;
-  shareUnlockPerMinute: number;
-  sshTestPerMinute: number;
-  forwardTestPerMinute: number;
-}
-
-export interface AdminConfig {
-  allowRegister: boolean;
-  files: { allowConfigDir: boolean };
-  uploads: UploadConfig;
-  sessions: { ttlDays: number; maxPerUser: number; maxLifetimeDays: number };
-  security: { loginWindowMinutes: number; loginMaxAttempts: number };
-  shares: { monthlyLimit: number };
-  logs: { retentionDays: number; maxFileMb: number };
-  notifications: { forwardRetries: number };
-  limits: LimitsConfig;
-  rateLimits: RateLimitsConfig;
-  runtime: {
-    logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent';
-    cookieSecure: 'auto' | 'always' | 'never';
-    trustProxy: string;
-  };
-  customHead: string;
-  customBody: string;
-  publicApi: {
-    enabled: boolean;
-    tokenPrefix: string;
-    hasToken: boolean;
-    allowAnonymous: boolean;
-    rateLimitPerMinute: number;
-    randomWallpaper: boolean;
-    favicon: boolean;
-  };
-  secretKeyId: string;
-}
-
-export interface AdminRuntimeInfo {
-  node: string;
-  nodeEnv: string;
-  host: string;
-  port: number;
-  dataDir: string;
-  publicDir: string;
-  pid: number;
-  uptime: number;
-  startedAt: number;
-  restartEnabled: boolean;
-}
-
-export interface MetricSample {
-  time: number;
-  cpu: number;
-  memory: number;
-  hostCpu: number;
-  hostMemory: number;
-  hostSwap: number;
-  disk: number;
-  requests: number;
-  errors: number;
-}
-
-export interface SystemOverview {
-  generatedAt: number;
-  server: {
-    hostname: string;
-    platform: string;
-    distro: string;
-    release: string;
-    kernel: string;
-    arch: string;
-    node: string;
-    version: string;
-    env: string;
-    pid: number;
-    uptime: number;
-    startedAt: number;
-    dataDir: string;
-  };
-  process: {
-    cpu: number;
-    rss: number;
-    heapUsed: number;
-    heapTotal: number;
-    external: number;
-    arrayBuffers: number;
-  };
-  host: {
-    cpu: { model: string; cores: number; usage: number; load: number[] };
-    memory: {
-      total: number;
-      free: number;
-      used: number;
-      usage: number;
-      swapTotal: number;
-      swapUsed: number;
-      swapFree: number;
-      swapUsage: number;
-    };
-  };
-  disk: { path: string; total: number; free: number; used: number; usage: number } | null;
-  database: {
-    fileSize: number;
-    walSize: number;
-    pageCount: number;
-    pageSize: number;
-    freePages: number;
-  };
-  app: {
-    users: { total: number; active: number; disabled: number; admins: number };
-    onlineUsers: number;
-    connections: number;
-    sessions: number;
-    notes: number;
-    notesTrashed: number;
-    notebooks: number;
-    images: number;
-    imagesTrashed: number;
-    bookmarks: number;
-    bookmarkGroups: number;
-    bookmarksTrashed: number;
-    musicTracks: number;
-    musicPlaylists: number;
-    musicTracksTrashed: number;
-    musicPlaylistsTrashed: number;
-    wallpapers: number;
-    wallpapersTrashed: number;
-    shares: number;
-    remindersPending: number;
-    remindersCompleted: number;
-    notifications: number;
-    tasksRunning: number;
-    tasksQueued: number;
-    tasksDone: number;
-    tasksFailed: number;
-    libraryBlobs: number;
-    libraryBytes: number;
-    libraryReclaimableBlobs: number;
-    libraryReclaimableBytes: number;
-  };
-  requests: {
-    startedAt: number;
-    total: number;
-    inFlight: number;
-    status2xx: number;
-    status3xx: number;
-    status4xx: number;
-    status5xx: number;
-    errorRate: number;
-    avgMs: number;
-    p95Ms: number;
-  };
-  series: MetricSample[];
-  logs: { files: number; size: number; errors1h: number; errors24h: number };
-}
-
-export interface AdminLogEntry {
-  id: string;
-  time: number;
-  level: string;
-  msg: string;
-  requestId?: string;
-  userId?: string;
-  device?: string;
-  userAgent?: string;
-  method?: string;
-  url?: string;
-  status?: number;
-  durationMs?: number;
-  data: Record<string, unknown>;
-}
-
-export interface AdminLogResult {
-  items: AdminLogEntry[];
-  hasMore: boolean;
-  nextBefore: number | null;
-}
-
-export interface AdminLogStats {
-  files: number;
-  size: number;
-  errors1h: number;
-  errors24h: number;
-}
-
-export type ForwardMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-export type ForwardContentType =
-  'application/json' | 'application/x-www-form-urlencoded' | 'text/plain';
-export type ForwardKind = 'chat' | 'reminder' | 'friend' | 'presence' | 'task' | 'external';
-
-export interface NotificationForwardConfig {
-  enabled: boolean;
-  method: ForwardMethod;
-  url: string;
-  headers: Record<string, string>;
-  body: string;
-  contentType: ForwardContentType;
-  kinds: ForwardKind[];
-}
-
-export interface NotificationSettings {
-  forward: NotificationForwardConfig;
-  receive: {
-    enabled: boolean;
-    token: string;
-  };
-}
-
-export interface ForwardTestResult {
-  ok: boolean;
-  status: number;
-  durationMs: number;
-  response: string;
-  attempts: number;
-}
+export type ForwardMethod = Schemas['ForwardMethod'];
+export type ForwardContentType = Schemas['ForwardContentType'];
+export type ForwardKind = Schemas['ForwardKind'];
+export type NotificationForwardConfig = Schemas['NotificationForwardConfig'];
+export type NotificationSettings = Schemas['NotificationSettings'];
+export type ForwardTestResult = Schemas['ForwardTestResult'];
 
 /* ------------------------------ 待办 ------------------------------ */
 
@@ -816,113 +289,15 @@ export type HostedImage = Schemas['HostedImage'];
 
 /* --------------------------------- SSH --------------------------------- */
 
-export interface SshGroup {
-  id: string;
-  parentId: string | null;
-  name: string;
-  sortOrder: number;
-}
-
-export interface SshHost {
-  id: string;
-  groupId: string | null;
-  title: string;
-  host: string;
-  port: number;
-  username: string;
-  authType: 'password' | 'key';
-  hasSecret: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
-
+export type SshGroup = Schemas['SshGroup'];
+export type SshHost = Schemas['SshHost'];
 /** 主机详情：编辑时回填用，包含解密后的全部凭据 */
-export interface SshHostDetail extends SshHost {
-  password: string;
-  privateKey: string;
-  passphrase: string;
-}
-
-export interface SshTree {
-  groups: SshGroup[];
-  hosts: SshHost[];
-}
-
-export interface SshQuickCommand {
-  id: string;
-  groupId: string;
-  title: string;
-  command: string;
-  enter: boolean;
-  sortOrder: number;
-}
-
-export interface SshQuickGroup {
-  id: string;
-  title: string;
-  isDefault: boolean;
-  sortOrder: number;
-  commands: SshQuickCommand[];
-}
-
-export interface SshExportHost {
-  title: string;
-  host: string;
-  port: number;
-  username: string;
-  authType: 'password' | 'key';
-  password?: string;
-  privateKey?: string;
-  passphrase?: string;
-  groupPath: string[];
-  sortOrder: number;
-}
-
-export interface SshExportConfig {
-  format: 'haven-ssh';
-  version: 1;
-  exportedAt: string;
-  hosts?: {
-    groups: Array<{ name: string; path: string[]; sortOrder: number }>;
-    items: SshExportHost[];
-  };
-  quickCommands?: {
-    groups: Array<{
-      title: string;
-      isDefault: boolean;
-      sortOrder: number;
-      commands: Array<{ title: string; command: string; enter: boolean; sortOrder: number }>;
-    }>;
-  };
-}
-
-export interface SshImportResult {
-  groupsCreated: number;
-  hostsImported: number;
-  hostsSkipped: number;
-  quickGroupsCreated: number;
-  commandsImported: number;
-  commandsSkipped: number;
-}
-
-export interface SshRemoteItem {
-  name: string;
-  type: 'dir' | 'file';
-  fileType: 'dir' | 'file' | 'symlink';
-  size: number;
-  mtime: number;
-  mode: string;
-  modeText: string;
-  uid: number;
-  gid: number;
-  nlink: number;
-  hardLink: boolean;
-  linkTarget?: string;
-  linkTargetType?: 'dir' | 'file' | 'unknown';
-  linkBroken?: boolean;
-}
-
-export interface SshSftpSession {
-  id: string;
-  home: string;
-}
+export type SshHostDetail = Schemas['SshHostDetail'];
+export type SshTree = Schemas['SshTree'];
+export type SshQuickCommand = Schemas['SshQuickCommand'];
+export type SshQuickGroup = Schemas['SshQuickGroup'];
+export type SshExportHost = Schemas['SshExportHost'];
+export type SshExportConfig = Schemas['SshExportConfig'];
+export type SshImportResult = Schemas['SshImportResult'];
+export type SshRemoteItem = Schemas['SshRemoteItem'];
+export type SshSftpSession = Schemas['SshSFTPSession'];

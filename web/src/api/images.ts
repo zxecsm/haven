@@ -1,18 +1,16 @@
 import { del, get, post } from './http';
+import type { components } from './generated/schema';
 import { xhrUpload } from '@/uploads/xhr';
 import type { HostedImage } from '@/types/api';
 
-export interface ImagePage {
-  items: HostedImage[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
+type Schemas = components['schemas'];
+
+export type ImagePage = Schemas['ImagePage'];
+export type ImageCounts = Schemas['ImageCounts'];
 
 export const imagesApi = {
-  counts(): Promise<{ active: number; trash: number }> {
-    return get<{ active: number; trash: number }>('/images/counts');
+  counts(): Promise<ImageCounts> {
+    return get<ImageCounts>('/images/counts');
   },
 
   list(page = 1, pageSize = 60, cursor?: string): Promise<ImagePage> {

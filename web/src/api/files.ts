@@ -1,4 +1,5 @@
 import { del, get, patch as httpPatch, post, rawClient } from './http';
+import type { components } from './generated/schema';
 import type {
   FileEntry,
   FileFavorite,
@@ -13,6 +14,8 @@ import type {
   TrashListResult,
 } from '@/types/api';
 
+type Schemas = components['schemas'];
+
 export type FileConflict = 'error' | 'overwrite' | 'rename';
 
 export interface FileListOptions {
@@ -25,16 +28,8 @@ export interface FileListOptions {
   showHidden?: boolean;
 }
 
-export interface FileTreeEntry {
-  name: string;
-  path: string;
-  kind: 'dir' | 'file';
-}
-
-export interface FileTreePage {
-  items: FileTreeEntry[];
-  nextCursor: string | null;
-}
+export type FileTreeEntry = Schemas['FileTreeEntry'];
+export type FileTreePage = Schemas['FileTreePage'];
 
 export const filesApi = {
   list(path: string, options: FileListOptions = {}): Promise<FileListResult> {
@@ -129,8 +124,8 @@ export const filesApi = {
     return get<FileTextResult>('/files/text', { path });
   },
 
-  writeText(path: string, content: string): Promise<{ mtime: number; size: number }> {
-    return rawClient<{ mtime: number; size: number }>('/files/text', {
+  writeText(path: string, content: string): Promise<Schemas['FileWriteResult']> {
+    return rawClient<Schemas['FileWriteResult']>('/files/text', {
       method: 'PUT',
       body: { path, content },
     });
@@ -189,8 +184,8 @@ export const filesApi = {
     return get<{ items: FileFavorite[] }>('/files/favorites').then((result) => result.items);
   },
 
-  toggleFavorite(path: string): Promise<{ favorited: boolean }> {
-    return post<{ favorited: boolean }>('/files/favorites', { path });
+  toggleFavorite(path: string): Promise<Schemas['FileFavoriteToggleResponse']> {
+    return post<Schemas['FileFavoriteToggleResponse']>('/files/favorites', { path });
   },
 
   removeFavorites(ids: string[]): Promise<{ removed: number }> {
@@ -217,8 +212,8 @@ export const filesApi = {
     return del('/files/history');
   },
 
-  draft(path: string): Promise<{ content: string; size: number; updatedAt: number } | null> {
-    return get<{ content: string; size: number; updatedAt: number } | null>(
+  draft(path: string): Promise<Schemas['FileDraft']> {
+    return get<Schemas['FileDraft']>(
       '/files/draft',
       { path },
       { silent: true },
@@ -229,8 +224,8 @@ export const filesApi = {
     path: string,
     content: string,
     options: { keepalive?: boolean; signal?: AbortSignal } = {},
-  ): Promise<{ savedAt: number }> {
-    return rawClient<{ savedAt: number }>(
+  ): Promise<Schemas['FileDraftSaveResponse']> {
+    return rawClient<Schemas['FileDraftSaveResponse']>(
       '/files/draft',
       {
         method: 'PUT',
@@ -289,16 +284,16 @@ export const filesApi = {
     return rawClient<{ task: TaskView }>('/files', { method: 'DELETE', body: { paths } });
   },
 
-  trashCount(): Promise<{ total: number }> {
-    return get<{ total: number }>('/files/trash/count', undefined, { silent: true });
+  trashCount(): Promise<Schemas['TrashCountResponse']> {
+    return get<Schemas['TrashCountResponse']>('/files/trash/count', undefined, { silent: true });
   },
 
   trashList(page = 1, pageSize = 50, cursor?: string): Promise<TrashListResult> {
     return get<TrashListResult>('/files/trash', { page, pageSize, cursor });
   },
 
-  restore(id: string, conflict: FileConflict = 'error'): Promise<{ path: string }> {
-    return post<{ path: string }>('/files/trash/restore', { id, conflict });
+  restore(id: string, conflict: FileConflict = 'error'): Promise<Schemas['FileRestoreResponse']> {
+    return post<Schemas['FileRestoreResponse']>('/files/trash/restore', { id, conflict });
   },
 
   /** 批量恢复（任务） */

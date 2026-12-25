@@ -1,37 +1,22 @@
 import { del, get, patch as httpPatch, post, rawClient } from './http';
+import type { components } from './generated/schema';
 import type { Reminder } from '@/types/api';
 
-export interface ReminderInput {
-  title: string;
-  note?: string;
-  dueAt?: number | null;
-  remindAt?: number | null;
-  pinned?: boolean;
-}
+type Schemas = components['schemas'];
 
+export type ReminderInput = Schemas['ReminderCreateRequest'];
 export type ReminderScope = 'pending' | 'done';
 
 /** 未完成待办的两个视图：有截止时间 / 没有截止时间 */
 export type PendingGroup = 'due' | 'plain';
 
-export type ReminderBatchAction = 'complete' | 'uncomplete' | 'pin' | 'unpin' | 'delete';
+export type ReminderBatchAction = Schemas['ReminderBatchRequest']['action'];
 
 /** 快到期阈值：已到期或剩余不到 2 天，与后端摘要保持一致 */
 export const REMINDER_SOON_MS = 2 * 24 * 60 * 60 * 1000;
 
-export interface ReminderPage {
-  items: Reminder[];
-  nextCursor: string | null;
-}
-
-export interface ReminderCounts {
-  pending: number;
-  done: number;
-  pendingDue: number;
-  pendingPlain: number;
-  /** 已到期或剩余不到 2 天到期的未完成待办 */
-  pendingSoon: number;
-}
+export type ReminderPage = Schemas['ReminderPage'];
+export type ReminderCounts = Schemas['ReminderCounts'];
 
 export interface ReminderPageOptions {
   limit?: number;

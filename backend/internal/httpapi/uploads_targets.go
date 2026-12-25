@@ -12,7 +12,6 @@ import (
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/config"
 	"github.com/zxecsm/haven/backend/internal/library"
-	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 )
 
@@ -417,200 +416,35 @@ func (s *serverState) uploadChatPublicMessage(ctx context.Context, row *uploadCh
 }
 
 func (s *serverState) uploadChatReplay(ctx context.Context, userID, uploadID string) any {
-	if !id.IsUlid(uploadID) || s.db == nil || s.db.SQL == nil {
-		return nil
-	}
-	row, err := s.uploadChatFindMessage(ctx, uploadID)
-	if err != nil || row == nil {
-		return nil
-	}
-	if row.Type == "text" || row.Type == "system" {
-		return nil
-	}
-	if !row.FromID.Valid || row.FromID.String != userID {
-		return nil
-	}
-	var joinedRowid int64
-	err = s.db.SQL.QueryRowContext(ctx,
-		"SELECT joined_rowid FROM chat_member WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL",
-		row.ConversationID, userID).Scan(&joinedRowid)
-	if err != nil {
-		return nil
-	}
-	if joinedRowid > 0 && row.Rowid <= joinedRowid {
-		return nil
-	}
-	message := s.uploadChatPublicMessage(ctx, row, userID)
-	blobSize, blobMime := s.uploadChatBlobInfo(ctx, row.Content)
-	return map[string]any{
-		"key":     row.Content,
-		"url":     "/api/chat/file/" + row.Content,
-		"name":    row.Meta,
-		"size":    blobSize,
-		"mime":    blobMime,
-		"type":    row.Type,
-		"message": message,
-	}
+	return s.chatReplayUploadResult(ctx, userID, uploadID)
 }
 
 func (s *serverState) uploadChatSend(ctx context.Context, userID, uploadID string, meta *uploadMeta, attachment map[string]any) (map[string]any, error) {
-	conversationID := meta.ConversationID
-	conv, err := s.uploadRequireConversationMember(ctx, userID, conversationID)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.uploadAssertCanChatDirect(ctx, userID, conversationID, conv); err != nil {
-		return nil, err
-	}
-
-	if existing, err := s.uploadChatFindMessage(ctx, uploadID); err != nil {
-		return nil, err
-	} else if existing != nil {
-		if existing.FromID.Valid && existing.FromID.String == userID &&
-			existing.ConversationID == conversationID &&
-			(conv.JoinedRowid <= 0 || existing.Rowid > conv.JoinedRowid) {
-			return s.uploadChatPublicMessage(ctx, existing, userID), nil
-		}
-		return nil, apperr.Conflict("消息 ID 冲突")
-	}
-
-	var replyToID sql.NullString
-	if meta.ReplyToID != "" {
-		target, err := s.uploadChatFindMessage(ctx, meta.ReplyToID)
-		if err != nil {
-			return nil, err
-		}
-		if target == nil || target.ConversationID != conversationID {
-			return nil, apperr.BadRequest("回复的消息不存在")
-		}
-		if target.Type == "system" {
-			return nil, apperr.BadRequest("该消息不支持回复")
-		}
-		if conv.JoinedRowid > 0 && target.Rowid <= conv.JoinedRowid {
-			return nil, apperr.BadRequest("回复的消息不存在")
-		}
-		var clearedAt sql.NullInt64
-		var clearedID sql.NullString
-		if err := s.db.SQL.QueryRowContext(ctx,
-			"SELECT cleared_at, cleared_id FROM chat_thread WHERE user_id = ? AND conversation_id = ?",
-			userID, conversationID).Scan(&clearedAt, &clearedID); err == nil && clearedAt.Valid {
-			if target.CreatedAt < clearedAt.Int64 ||
-				(target.CreatedAt == clearedAt.Int64 && clearedID.Valid && target.ID <= clearedID.String) {
-				return nil, apperr.BadRequest("回复的消息不存在")
-			}
-		}
-		replyToID = sql.NullString{String: meta.ReplyToID, Valid: true}
-	}
-
 	key, _ := attachment["key"].(string)
 	name, _ := attachment["name"].(string)
-	if !library.IsBlobHash(key) {
-		return nil, apperr.BadRequest("附件无效")
+	if name == "" {
+		name = meta.Name
 	}
 	kind := meta.Kind
 	if kind == "" {
 		kind = "file"
 	}
-	metaName := uploadSanitizeName(name, "文件")
-	if kind == "image" {
-		metaName = uploadSanitizeName(name, "图片")
-	}
 	duration := float64(meta.Duration)
-	if duration < 0 || duration > 3600 {
-		duration = 0
-	}
-	now := timeutil.NowMs()
-
-	memberRows, err := s.db.SQL.QueryContext(ctx,
-		"SELECT user_id FROM chat_member WHERE conversation_id = ? AND left_at IS NULL", conversationID)
-	if err != nil {
-		return nil, err
-	}
-	var memberIDs []string
-	for memberRows.Next() {
-		var memberID string
-		if err := memberRows.Scan(&memberID); err != nil {
-			_ = memberRows.Close()
-			return nil, err
-		}
-		memberIDs = append(memberIDs, memberID)
-	}
-	if err := memberRows.Err(); err != nil {
-		_ = memberRows.Close()
-		return nil, err
-	}
-	_ = memberRows.Close()
-
-	tx, err := s.db.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	rollback := func(cause error) (map[string]any, error) {
-		_ = tx.Rollback()
-		return nil, cause
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO chat_message (id, conversation_id, from_id, type, content, meta, duration, reply_to_id, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		uploadID, conversationID, userID, kind, key, metaName, duration,
-		nullableUploadString(replyToID), now); err != nil {
-		return rollback(err)
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM chat_draft WHERE user_id = ? AND conversation_id = ?", userID, conversationID); err != nil {
-		return rollback(err)
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE chat_conversation SET updated_at = ? WHERE id = ?", now, conversationID); err != nil {
-		return rollback(err)
-	}
-	isDirect := conv.Type == "direct"
-	for _, memberID := range memberIDs {
-		var peerID any = nil
-		if isDirect {
-			peer := memberID
-			for _, other := range memberIDs {
-				if other != memberID {
-					peer = other
-					break
-				}
-			}
-			peerID = peer
-		}
-		delta := 0
-		if memberID != userID {
-			delta = 1
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO chat_thread
-			   (user_id, conversation_id, peer_id, last_message_id, last_message_at, unread, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (user_id, conversation_id) DO UPDATE SET
-			   last_message_id = excluded.last_message_id,
-			   last_message_at = excluded.last_message_at,
-			   last_message_kind = '',
-			   last_message_preview = '',
-			   last_message_from = '',
-			   unread = chat_thread.unread + excluded.unread,
-			   updated_at = excluded.updated_at`,
-			memberID, conversationID, peerID, uploadID, now, delta, now); err != nil {
-			return rollback(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-
-	row := &uploadChatMessageRow{
+	message, err := s.chatSend(ctx, userID, chatSendInput{
 		ID:             uploadID,
-		ConversationID: conversationID,
-		FromID:         sql.NullString{String: userID, Valid: true},
+		ConversationID: meta.ConversationID,
 		Type:           kind,
-		Content:        key,
-		Meta:           metaName,
-		Duration:       duration,
-		ReplyToID:      replyToID,
-		CreatedAt:      now,
+		Key:            key,
+		HasKey:         true,
+		Name:           name,
+		HasName:        true,
+		Duration:       &duration,
+		ReplyToID:      meta.ReplyToID,
+	})
+	if err != nil {
+		return nil, err
 	}
-	return s.uploadChatPublicMessage(ctx, row, userID), nil
+	return chatMessagePublicToMap(message), nil
 }
 
 func nullableUploadString(value sql.NullString) any {

@@ -1,26 +1,20 @@
 import { del, get, patch as httpPatch, post, put } from './http';
+import type { components } from './generated/schema';
 import { xhrUpload } from '@/uploads/xhr';
 import type { Wallpaper, WallpaperVisibility } from '@/types/api';
+
+type Schemas = components['schemas'];
 
 export type WallpaperType = 'desktop' | 'mobile';
 export type WallpaperScope = 'mine' | 'public' | 'favorites' | 'all';
 
-export interface WallpaperSlots {
-  desktop: Wallpaper | null;
-  mobile: Wallpaper | null;
-}
-
-export interface WallpaperPage {
-  items: Wallpaper[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
+export type WallpaperSlots = Schemas['WallpaperSlots'];
+export type WallpaperPage = Schemas['WallpaperPage'];
+export type WallpaperCounts = Schemas['WallpaperCounts'];
 
 export const wallpapersApi = {
-  counts(): Promise<{ trash: number }> {
-    return get<{ trash: number }>('/wallpapers/counts');
+  counts(): Promise<WallpaperCounts> {
+    return get<WallpaperCounts>('/wallpapers/counts');
   },
 
   list(

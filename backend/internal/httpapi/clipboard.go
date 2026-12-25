@@ -122,16 +122,18 @@ func (s *serverState) clipboardSave(ctx context.Context, userID string, input *c
 		return nil, err
 	}
 	out := &clipboardPublic{Text: input.Text, Source: input.Source, UpdatedAt: now}
-	// Note: stage 1 Deps has no websocket connection verification / excludeConnId callback.
-	// Until the realtime hub is wired, fromConnId is kept empty (only verified own
-	// connections may be echoed back, matching the old server's security invariant).
+	// 只信任当前用户自己的真实 WS 连接 ID，避免伪造连接 ID 干扰推送。
+	verifiedConnID := ""
+	if input.ClientConnID != "" && s.isUserConnection(userID, input.ClientConnID) {
+		verifiedConnID = input.ClientConnID
+	}
 	payload := clipboardPushPayload{
 		Text:       out.Text,
 		Source:     out.Source,
 		UpdatedAt:  out.UpdatedAt,
-		FromConnID: "",
+		FromConnID: verifiedConnID,
 	}
-	s.pushToUser(userID, "clipboard", payload)
+	s.pushToUserExceptConn(userID, "clipboard", payload, verifiedConnID)
 	return out, nil
 }
 

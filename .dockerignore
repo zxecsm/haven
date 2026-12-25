@@ -9,12 +9,14 @@ node_modules
 **/.vite
 **/.vitest-cache
 **/*.tsbuildinfo
-server/app_data
+app_data
+backend/bin
+backend/internal/web/public/*
+!backend/internal/web/public/.gitkeep
 **/.env
 **/*.log
 **/coverage
 **/.DS_Store
 **/.idea
 **/.vscode
-# CI 里作为 buildx 命名上下文单独传入，不需要塞进主构建上下文
 prebuilt

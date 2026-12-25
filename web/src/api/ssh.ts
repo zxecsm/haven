@@ -1,4 +1,5 @@
 import { del, get, patch as httpPatch, post } from './http';
+import type { components } from './generated/schema';
 import { xhrUpload } from '@/uploads/xhr';
 import type {
   SshExportConfig,
@@ -13,17 +14,13 @@ import type {
   SshTree,
 } from '@/types/api';
 
-export interface SshHostInput {
-  title: string;
-  host: string;
-  port: number;
-  username: string;
-  authType: 'password' | 'key';
-  password?: string;
-  privateKey?: string;
-  passphrase?: string;
-  groupId?: string | null;
-}
+type Schemas = components['schemas'];
+
+export type SshHostInput = Schemas['SshHostInput'];
+export type SshGroupInput = Schemas['SshGroupInput'];
+export type SshQuickGroupInput = Schemas['SshQuickGroupInput'];
+export type SshQuickCommandInput = Schemas['SshQuickCommandInput'];
+export type SshQuickCommandPatchInput = Schemas['SshQuickCommandPatchRequest'];
 
 export const sshApi = {
   tree(): Promise<SshTree> {
@@ -83,7 +80,7 @@ export const sshApi = {
     return post<SshGroup>('/ssh/groups', { name, parentId: parentId ?? null });
   },
 
-  updateGroup(id: string, patch: { name?: string; parentId?: string | null }): Promise<SshGroup> {
+  updateGroup(id: string, patch: SshGroupInput): Promise<SshGroup> {
     return httpPatch<SshGroup>(`/ssh/groups/${id}`, patch);
   },
 
@@ -145,18 +142,13 @@ export const sshApi = {
     });
   },
 
-  createQuickCommand(input: {
-    groupId: string;
-    title: string;
-    command: string;
-    enter: boolean;
-  }): Promise<SshQuickCommand> {
+  createQuickCommand(input: SshQuickCommandInput): Promise<SshQuickCommand> {
     return post<SshQuickCommand>('/ssh/quick/commands', input);
   },
 
   updateQuickCommand(
     id: string,
-    input: Partial<{ groupId: string; title: string; command: string; enter: boolean }>,
+    input: SshQuickCommandPatchInput,
   ): Promise<SshQuickCommand> {
     return httpPatch<SshQuickCommand>(`/ssh/quick/commands/${id}`, input);
   },

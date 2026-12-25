@@ -1,4 +1,5 @@
 import { del, get, patch, post, put } from './http';
+import type { components } from './generated/schema';
 import type {
   BookmarkHistoryEntry,
   SearchEngine,
@@ -6,13 +7,10 @@ import type {
   SearchHistoryEntry,
 } from '@/types/api';
 
-export interface SearchEngineInput {
-  name: string;
-  letter?: string;
-  color?: string;
-  url: string;
-  icon?: string;
-}
+type Schemas = components['schemas'];
+
+export type SearchEngineInput = Schemas['SearchEngineInput'];
+export type SearchEngineUpdateInput = Schemas['SearchEngineUpdateRequest'];
 
 export const searchApi = {
   engines(): Promise<SearchEngineListResult> {
@@ -23,7 +21,7 @@ export const searchApi = {
     return post<SearchEngine>('/search/engines', { ...input });
   },
 
-  updateEngine(id: string, input: Partial<SearchEngineInput>): Promise<SearchEngine> {
+  updateEngine(id: string, input: SearchEngineUpdateInput): Promise<SearchEngine> {
     return patch<SearchEngine>(`/search/engines/${id}`, { ...input });
   },
 

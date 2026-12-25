@@ -2151,7 +2151,7 @@ paths:
           description: 系统配置
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/AdminConfig' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
     put:
@@ -2164,13 +2164,13 @@ paths:
         required: false
         content:
           application/json:
-            schema: { type: object, additionalProperties: true }
+            schema: { $ref: '#/components/schemas/AdminConfigPatch' }
       responses:
         '200':
           description: 更新后的系统配置
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/AdminConfig' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -6236,6 +6236,2558 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/RateLimited' }
 
+
+  # BEGIN stage5-6 paths
+  /api/chat/conversations:
+    get:
+      tags: [Chat]
+      operationId: listChatConversations
+      summary: 会话列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: q, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 4096 } }
+      responses:
+        '200':
+          description: 会话分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatConversationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/unread:
+    get:
+      tags: [Chat]
+      operationId: getChatUnread
+      summary: 未读消息总数
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 未读消息总数
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties:
+                  count: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/read/batch:
+    post:
+      tags: [Chat]
+      operationId: markChatReadBatch
+      summary: 批量标记会话已读
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatConversationIDsRequest' }
+      responses:
+        '200':
+          description: 已读数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [read, conversations]
+                properties:
+                  read: { type: integer }
+                  conversations: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/read/all:
+    post:
+      tags: [Chat]
+      operationId: markChatAllRead
+      summary: 全部会话标记已读
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 已读数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [read]
+                properties:
+                  read: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/conversations/batch/pin:
+    post:
+      tags: [Chat]
+      operationId: setChatConversationsPinnedBatch
+      summary: 批量置顶/取消置顶会话
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatConversationPinnedBatchRequest' }
+      responses:
+        '200':
+          description: 更新数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, pinned]
+                properties:
+                  updated: { type: integer }
+                  pinned: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/conversations/batch/mute:
+    post:
+      tags: [Chat]
+      operationId: setChatConversationsMutedBatch
+      summary: 批量免打扰/取消免打扰会话
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatConversationMutedBatchRequest' }
+      responses:
+        '200':
+          description: 更新数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, muted]
+                properties:
+                  updated: { type: integer }
+                  muted: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/conversations/{id}:
+    get:
+      tags: [Chat]
+      operationId: getChatConversation
+      summary: 会话详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 会话详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatConversation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/messages:
+    get:
+      tags: [Chat]
+      operationId: listChatMessages
+      summary: 消息列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: before, in: query, schema: { type: number } }
+        - { name: beforeId, in: query, schema: { type: string } }
+        - { name: after, in: query, schema: { type: number } }
+        - { name: afterId, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: from, in: query, schema: { type: number } }
+        - { name: to, in: query, schema: { type: number } }
+      responses:
+        '200':
+          description: 消息列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatMessageListResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Chat]
+      operationId: sendChatMessage
+      summary: 发送消息
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatSendRequest' }
+      responses:
+        '201':
+          description: 新消息
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatMessage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/messages/recall:
+    post:
+      tags: [Chat]
+      operationId: recallChatMessages
+      summary: 撤回消息
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdsRequest' }
+      responses:
+        '200':
+          description: 撤回结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatRecallResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/messages/clear:
+    post:
+      tags: [Chat]
+      operationId: clearChatMessages
+      summary: 清空当前用户会话视图
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 清空结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatClearResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/messages/forward:
+    post:
+      tags: [Chat]
+      operationId: forwardChatMessages
+      summary: 转发消息到另一个会话
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatForwardRequest' }
+      responses:
+        '200':
+          description: 转发结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatForwardResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/read:
+    post:
+      tags: [Chat]
+      operationId: markChatConversationRead
+      summary: 标记单个会话已读
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已读数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [read]
+                properties:
+                  read: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/nudge:
+    post:
+      tags: [Chat]
+      operationId: nudgeChatConversation
+      summary: 抖动单聊会话
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 抖动结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatNudgeResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/pinned:
+    patch:
+      tags: [Chat]
+      operationId: setChatConversationPinned
+      summary: 置顶/取消置顶会话
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatPinnedRequest' }
+      responses:
+        '200':
+          description: 置顶状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversationId, pinned]
+                properties:
+                  conversationId: { type: string }
+                  pinned: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/draft:
+    get:
+      tags: [Chat]
+      operationId: getChatDraft
+      summary: 读取会话草稿
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 草稿
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatDraft' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Chat]
+      operationId: saveChatDraft
+      summary: 保存会话草稿
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, maxLength: 4000 }
+      responses:
+        '200':
+          description: 草稿
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatDraft' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups:
+    post:
+      tags: [Chat]
+      operationId: createChatGroup
+      summary: 创建群聊
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatGroupCreateRequest' }
+      responses:
+        '201':
+          description: 新群聊会话
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatConversation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/groups/users:
+    get:
+      tags: [Chat]
+      operationId: searchChatGroupUsers
+      summary: 搜索可拉入群聊的用户
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 32 } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 100000, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 4096 } }
+      responses:
+        '200':
+          description: 候选用户分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupCandidatesPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/groups/{id}:
+    get:
+      tags: [Chat]
+      operationId: getChatGroup
+      summary: 群聊详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 群聊详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GroupDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Chat]
+      operationId: updateChatGroup
+      summary: 更新群聊资料
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatGroupUpdateRequest' }
+      responses:
+        '200':
+          description: 更新后的群聊
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatConversation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/members:
+    get:
+      tags: [Chat]
+      operationId: listChatGroupMembers
+      summary: 群成员列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string, maxLength: 32 } }
+      responses:
+        '200':
+          description: 群成员列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupMembersResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Chat]
+      operationId: addChatGroupMembers
+      summary: 添加群成员
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatGroupAddMembersRequest' }
+      responses:
+        '200':
+          description: 添加结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupAddMembersResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/members/me:
+    patch:
+      tags: [Chat]
+      operationId: setChatGroupMyNickname
+      summary: 设置我的群昵称
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatGroupNicknameRequest' }
+      responses:
+        '200':
+          description: 更新后的群昵称
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupNicknameResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/members/{userId}:
+    patch:
+      tags: [Chat]
+      operationId: setChatGroupMemberNickname
+      summary: 设置指定成员群昵称
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatGroupNicknameRequest' }
+      responses:
+        '200':
+          description: 更新后的群昵称
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupNicknameResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Chat]
+      operationId: removeChatGroupMember
+      summary: 移除群成员
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 移除结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupRemoveMemberResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/leave:
+    post:
+      tags: [Chat]
+      operationId: leaveChatGroup
+      summary: 退出群聊
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 退出结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [left]
+                properties:
+                  left: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/transfer:
+    post:
+      tags: [Chat]
+      operationId: transferChatGroup
+      summary: 转让群主
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatGroupTransferRequest' }
+      responses:
+        '200':
+          description: 更新后的群聊
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatConversation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/dissolve:
+    post:
+      tags: [Chat]
+      operationId: dissolveChatGroup
+      summary: 解散群聊
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 解散结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dissolved]
+                properties:
+                  dissolved: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/muted:
+    patch:
+      tags: [Chat]
+      operationId: setChatGroupMuted
+      summary: 设置群聊免打扰
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatMutedRequest' }
+      responses:
+        '200':
+          description: 免打扰状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupMutedResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/groups/{id}/candidates:
+    get:
+      tags: [Chat]
+      operationId: listChatGroupCandidates
+      summary: 群聊可添加成员候选
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string, maxLength: 32 } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 100000, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 4096 } }
+      responses:
+        '200':
+          description: 候选用户分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatGroupCandidatesPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/users/{id}:
+    get:
+      tags: [Chat]
+      operationId: getChatUserProfile
+      summary: 聊天用户资料
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 用户资料
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatUserProfile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/friends/search:
+    get:
+      tags: [Chat]
+      operationId: searchChatFriends
+      summary: 搜索用户/好友
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 32 } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 100000, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 4096 } }
+      responses:
+        '200':
+          description: 搜索结果分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatFriendSearchPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/friends/requests:
+    get:
+      tags: [Chat]
+      operationId: listChatFriendRequests
+      summary: 好友申请列表
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 好友申请
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FriendRequests' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Chat]
+      operationId: sendChatFriendRequest
+      summary: 发送好友申请
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatFriendRequestCreate' }
+      responses:
+        '201':
+          description: 好友申请结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatFriendSendResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/chat/friends/requests/{id}/accept:
+    post:
+      tags: [Chat]
+      operationId: acceptChatFriendRequest
+      summary: 接受好友申请
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 接受结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatFriendAcceptResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/friends/requests/{id}/reject:
+    post:
+      tags: [Chat]
+      operationId: rejectChatFriendRequest
+      summary: 拒绝好友申请
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 拒绝结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rejected]
+                properties:
+                  rejected: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/friends/requests/{id}:
+    delete:
+      tags: [Chat]
+      operationId: cancelChatFriendRequest
+      summary: 撤回好友申请
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 撤回结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/friends/batch-delete:
+    post:
+      tags: [Chat]
+      operationId: removeChatFriendsBatch
+      summary: 批量删除好友
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatFriendIDsRequest' }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/friends/batch-mute:
+    post:
+      tags: [Chat]
+      operationId: setChatFriendsMutedBatch
+      summary: 批量设置好友免打扰
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatFriendMutedBatchRequest' }
+      responses:
+        '200':
+          description: 更新数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, muted]
+                properties:
+                  updated: { type: integer }
+                  muted: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/chat/friends/{userId}/muted:
+    patch:
+      tags: [Chat]
+      operationId: setChatFriendMuted
+      summary: 设置好友免打扰
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatMutedRequest' }
+      responses:
+        '200':
+          description: 免打扰状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [friendId, muted]
+                properties:
+                  friendId: { type: string }
+                  muted: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/friends/{userId}:
+    patch:
+      tags: [Chat]
+      operationId: setChatFriendRemark
+      summary: 设置好友备注
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatRemarkRequest' }
+      responses:
+        '200':
+          description: 好友备注
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [friendId, remark]
+                properties:
+                  friendId: { type: string }
+                  remark: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Chat]
+      operationId: removeChatFriend
+      summary: 删除好友
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 删除结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/thumb/{key}:
+    get:
+      tags: [Chat]
+      operationId: getChatThumb
+      summary: 聊天图片缩略图
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 缩略图
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/avatar/{key}:
+    get:
+      tags: [Chat]
+      operationId: getChatAvatar
+      summary: 聊天附件头像
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 图片
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/file/{key}:
+    get:
+      tags: [Chat]
+      operationId: getChatFile
+      summary: 聊天附件内容
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+        - { name: name, in: query, schema: { type: string } }
+        - { name: download, in: query, schema: { type: string, enum: ['1'] } }
+      responses:
+        '200':
+          description: 附件内容
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/notifications:
+    get:
+      tags: [Notifications]
+      operationId: listNotifications
+      summary: 通知列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 30 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 160 } }
+      responses:
+        '200':
+          description: 通知分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Notifications]
+      operationId: clearNotifications
+      summary: 清空通知
+      security:
+        - cookieAuth: []
+      responses:
+        '204': { description: 已清空 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/:
+    get:
+      tags: [Notifications]
+      operationId: listNotificationsSlash
+      summary: 通知列表（尾斜杠）
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 30 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 160 } }
+      responses:
+        '200':
+          description: 通知分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Notifications]
+      operationId: clearNotificationsSlash
+      summary: 清空通知（尾斜杠）
+      security:
+        - cookieAuth: []
+      responses:
+        '204': { description: 已清空 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/unread:
+    get:
+      tags: [Notifications]
+      operationId: getNotificationUnread
+      summary: 未读通知数量
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 未读数量
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationUnreadResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: markAllNotificationsRead
+      summary: 全部通知标记已读
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 更新数量
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationUpdatedResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/read-kind:
+    post:
+      tags: [Notifications]
+      operationId: markNotificationsReadByKind
+      summary: 按类型标记通知已读
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationKindRequest' }
+      responses:
+        '200':
+          description: 更新数量
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationUpdatedResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/read-ref:
+    post:
+      tags: [Notifications]
+      operationId: markNotificationsReadByRef
+      summary: 按引用标记通知已读
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationRefRequest' }
+      responses:
+        '200':
+          description: 更新数量
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationUpdatedResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      operationId: markNotificationRead
+      summary: 标记单条通知已读
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 更新数量
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationUpdatedResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/{id}:
+    delete:
+      tags: [Notifications]
+      operationId: deleteNotification
+      summary: 删除单条通知
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/settings:
+    get:
+      tags: [Notifications]
+      operationId: getNotificationSettings
+      summary: 读取通知设置
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 通知设置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [Notifications]
+      operationId: updateNotificationSettings
+      summary: 更新通知设置
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationSettingsInput' }
+      responses:
+        '200':
+          description: 更新后的通知设置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/settings/receive/rotate:
+    post:
+      tags: [Notifications]
+      operationId: rotateNotificationReceiveToken
+      summary: 轮换外部收信 Token
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 新 Token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationTokenResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notifications/forward/test:
+    post:
+      tags: [Notifications]
+      operationId: testNotificationForward
+      summary: 测试外部通知转发
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationForwardPatch' }
+      responses:
+        '200':
+          description: 转发测试结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ForwardTestResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/s/{token}:
+    get:
+      tags: [Notifications]
+      operationId: receiveNotificationGet
+      summary: 外部收信（GET，公开）
+      description: 使用用户的收信 Token 直接推送一条外部通知，支持 query 的 text/message/body、title、silent 参数；60 秒内每 Token 最多 60 次。
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string, minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9_-]{16,128}$' } }
+        - { name: text, in: query, schema: { type: string } }
+        - { name: message, in: query, schema: { type: string } }
+        - { name: body, in: query, schema: { type: string } }
+        - { name: title, in: query, schema: { type: string } }
+        - { name: silent, in: query, schema: { type: string, enum: ['1', 'true'] } }
+      responses:
+        '200':
+          description: 接收结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationReceiveResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    post:
+      tags: [Notifications]
+      operationId: receiveNotificationPost
+      summary: 外部收信（POST，公开）
+      description: 使用用户的收信 Token 直接推送一条外部通知；请求体可为纯文本，或含 text/message/body/content、title、silent 的 JSON 对象。
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string, minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9_-]{16,128}$' } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { type: string }
+                - { type: object, additionalProperties: true }
+          text/plain:
+            schema: { type: string }
+      responses:
+        '200':
+          description: 接收结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationReceiveResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/ssh/tree:
+    get:
+      tags: [Ssh]
+      operationId: getSSHTree
+      summary: SSH 主机与分组树
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 主机树
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshTree' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/export:
+    get:
+      tags: [Ssh]
+      operationId: exportSSHConfig
+      summary: 导出 SSH 配置
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [hosts, quick, all], default: all } }
+        - { name: includeSecrets, in: query, schema: { type: string, enum: ['true', 'false'], default: 'false' } }
+      responses:
+        '200':
+          description: 导出配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshExportConfig' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/import:
+    post:
+      tags: [Ssh]
+      operationId: importSSHConfig
+      summary: 导入 SSH 配置
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshExportConfig' }
+      responses:
+        '200':
+          description: 导入结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshImportResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/hosts/batch/delete:
+    post:
+      tags: [Ssh]
+      operationId: deleteSSHHostsBatch
+      summary: 批量删除 SSH 主机
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdsRequest' }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/hosts/batch/position:
+    post:
+      tags: [Ssh]
+      operationId: positionSSHHostsBatch
+      summary: 批量移动/排序 SSH 主机
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshPositionRequest' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/hosts:
+    post:
+      tags: [Ssh]
+      operationId: createSSHHost
+      summary: 新建 SSH 主机
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshHostInput' }
+      responses:
+        '201':
+          description: 新主机
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshHost' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/hosts/{id}:
+    get:
+      tags: [Ssh]
+      operationId: getSSHHost
+      summary: SSH 主机详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 主机详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshHostDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Ssh]
+      operationId: updateSSHHost
+      summary: 更新 SSH 主机
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshHostInput' }
+      responses:
+        '200':
+          description: 更新后的主机
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshHost' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Ssh]
+      operationId: deleteSSHHost
+      summary: 删除 SSH 主机
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/hosts/{id}/test:
+    post:
+      tags: [Ssh]
+      operationId: testSSHHost
+      summary: 测试已保存主机连接
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 连接结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshTestResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/ssh/test:
+    post:
+      tags: [Ssh]
+      operationId: testSSHConnection
+      summary: 测试主机连接参数
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshHostInput' }
+      responses:
+        '200':
+          description: 连接结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshTestResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/ssh/groups/batch/delete:
+    post:
+      tags: [Ssh]
+      operationId: deleteSSHGroupsBatch
+      summary: 批量删除 SSH 分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdsRequest' }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/groups/batch/position:
+    post:
+      tags: [Ssh]
+      operationId: positionSSHGroupsBatch
+      summary: 批量移动/排序 SSH 分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshPositionRequest' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/groups:
+    post:
+      tags: [Ssh]
+      operationId: createSSHGroup
+      summary: 新建 SSH 分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshGroupInput' }
+      responses:
+        '201':
+          description: 新分组
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshGroup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/groups/{id}:
+    patch:
+      tags: [Ssh]
+      operationId: updateSSHGroup
+      summary: 更新 SSH 分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshGroupInput' }
+      responses:
+        '200':
+          description: 更新后的分组
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshGroup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Ssh]
+      operationId: deleteSSHGroup
+      summary: 删除 SSH 分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick:
+    get:
+      tags: [Ssh]
+      operationId: getSSHQuick
+      summary: 快捷命令分组列表
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 快捷命令
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups]
+                properties:
+                  groups:
+                    type: array
+                    items: { $ref: '#/components/schemas/SshQuickGroup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/quick/groups/batch/delete:
+    post:
+      tags: [Ssh]
+      operationId: deleteSSHQuickGroupsBatch
+      summary: 批量删除快捷命令分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdsRequest' }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/groups/batch/position:
+    post:
+      tags: [Ssh]
+      operationId: positionSSHQuickGroupsBatch
+      summary: 批量排序快捷命令分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshPositionRequest' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/groups/{id}/reorder:
+    post:
+      tags: [Ssh]
+      operationId: reorderSSHQuickGroup
+      summary: 移动快捷命令分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshReorderRequest' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/groups:
+    post:
+      tags: [Ssh]
+      operationId: createSSHQuickGroup
+      summary: 新建快捷命令分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickGroupInput' }
+      responses:
+        '201':
+          description: 新分组摘要
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshQuickGroupSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/quick/groups/{id}:
+    patch:
+      tags: [Ssh]
+      operationId: updateSSHQuickGroup
+      summary: 更新快捷命令分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickGroupInput' }
+      responses:
+        '200':
+          description: 更新后的分组摘要
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshQuickGroupSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Ssh]
+      operationId: deleteSSHQuickGroup
+      summary: 删除快捷命令分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/commands/batch/delete:
+    post:
+      tags: [Ssh]
+      operationId: deleteSSHQuickCommandsBatch
+      summary: 批量删除快捷命令
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdsRequest' }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/commands/batch/move:
+    post:
+      tags: [Ssh]
+      operationId: moveSSHQuickCommandsBatch
+      summary: 批量移动快捷命令
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickCommandsBatchMoveRequest' }
+      responses:
+        '200':
+          description: 移动结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [moved, groupId]
+                properties:
+                  moved: { type: integer }
+                  groupId: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/commands/batch/position:
+    post:
+      tags: [Ssh]
+      operationId: positionSSHQuickCommandsBatch
+      summary: 批量排序快捷命令
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickCommandsBatchPositionRequest' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/commands/{id}/reorder:
+    post:
+      tags: [Ssh]
+      operationId: reorderSSHQuickCommand
+      summary: 移动快捷命令
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickCommandReorderRequest' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/commands/{id}/move:
+    post:
+      tags: [Ssh]
+      operationId: moveSSHQuickCommand
+      summary: 移动快捷命令到分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickCommandMoveRequest' }
+      responses:
+        '200':
+          description: 更新后的快捷命令
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshQuickCommand' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/commands:
+    post:
+      tags: [Ssh]
+      operationId: createSSHQuickCommand
+      summary: 新建快捷命令
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickCommandInput' }
+      responses:
+        '201':
+          description: 新快捷命令
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshQuickCommand' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/quick/commands/{id}:
+    patch:
+      tags: [Ssh]
+      operationId: updateSSHQuickCommand
+      summary: 更新快捷命令
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshQuickCommandPatchRequest' }
+      responses:
+        '200':
+          description: 更新后的快捷命令
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshQuickCommand' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Ssh]
+      operationId: deleteSSHQuickCommand
+      summary: 删除快捷命令
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/history:
+    get:
+      tags: [Ssh]
+      operationId: getSSHHistory
+      summary: SSH 命令历史
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 命令历史
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshHistoryResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Ssh]
+      operationId: addSSHHistory
+      summary: 记录 SSH 命令历史
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshHistoryRequest' }
+      responses:
+        '200':
+          description: 命令历史
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshHistoryResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/ssh/sftp/sessions:
+    post:
+      tags: [Ssh]
+      operationId: createSSHSFTPSession
+      summary: 创建 SFTP 会话
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPSessionCreateRequest' }
+      responses:
+        '201':
+          description: SFTP 会话
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshSFTPSession' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/sessions/{id}:
+    delete:
+      tags: [Ssh]
+      operationId: closeSSHSFTPSession
+      summary: 关闭 SFTP 会话
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已关闭 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/list:
+    get:
+      tags: [Ssh]
+      operationId: listSSHSFTP
+      summary: SFTP 目录列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: sessionId, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string, default: / } }
+      responses:
+        '200':
+          description: 目录列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshSFTPListResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/mkdir:
+    post:
+      tags: [Ssh]
+      operationId: mkdirSSHSFTP
+      summary: SFTP 新建目录
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPPathNameRequest' }
+      responses:
+        '200':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/ssh/sftp/create:
+    post:
+      tags: [Ssh]
+      operationId: createSSHSFTPFile
+      summary: SFTP 新建文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPPathNameRequest' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/ssh/sftp/read:
+    get:
+      tags: [Ssh]
+      operationId: readSSHSFTP
+      summary: SFTP 读取文本文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: sessionId, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件内容或不可预览标记
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshSFTPReadResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/write:
+    post:
+      tags: [Ssh]
+      operationId: writeSSHSFTP
+      summary: SFTP 写入文本文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPWriteRequest' }
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/rename:
+    post:
+      tags: [Ssh]
+      operationId: renameSSHSFTP
+      summary: SFTP 重命名
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPPathNameRequest' }
+      responses:
+        '200':
+          description: 已重命名
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/ssh/sftp/delete:
+    post:
+      tags: [Ssh]
+      operationId: deleteSSHSFTP
+      summary: SFTP 删除路径
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPDeleteRequest' }
+      responses:
+        '200':
+          description: 已删除
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/download:
+    get:
+      tags: [Ssh]
+      operationId: downloadSSHSFTP
+      summary: SFTP 下载文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: sessionId, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件内容
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/upload:
+    post:
+      tags: [Ssh]
+      operationId: uploadSSHSFTP
+      summary: SFTP 上传文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: sessionId, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: name, in: query, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: 已上传
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/admin/overview:
+    get:
+      tags: [Admin]
+      operationId: getAdminOverview
+      summary: 系统概览
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 系统概览
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemOverview' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/runtime:
+    get:
+      tags: [Admin]
+      operationId: getAdminRuntime
+      summary: 运行时信息
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 运行时信息
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminRuntimeInfo' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/metrics:
+    get:
+      tags: [Admin]
+      operationId: getAdminMetrics
+      summary: 请求与资源指标
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 指标
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminMetricsResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/resources:
+    get:
+      tags: [Admin]
+      operationId: getAdminResources
+      summary: 实时资源快照
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 资源快照
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminResourceSnapshot' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/vacuum:
+    post:
+      tags: [Admin]
+      operationId: vacuumAdminDatabase
+      summary: 压缩数据库（超级管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: VACUUM 结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminVacuumResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/server/restart:
+    post:
+      tags: [Admin]
+      operationId: restartAdminServer
+      summary: 重启服务（超级管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '202':
+          description: 重启已触发
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminRestartResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/secret-key/rotate:
+    post:
+      tags: [Admin]
+      operationId: rotateAdminSecretKey
+      summary: 轮换敏感字段加密密钥（超级管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 轮换结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminSecretRotateResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/logs:
+    get:
+      tags: [Admin]
+      operationId: listAdminLogs
+      summary: 日志查询
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: after, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: before, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: levels, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        '200':
+          description: 日志分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminLogResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/logs/stats:
+    get:
+      tags: [Admin]
+      operationId: getAdminLogStats
+      summary: 日志统计
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 日志统计
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminLogStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/users:
+    get:
+      tags: [Admin]
+      operationId: listAdminUsers
+      summary: 用户列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: status, in: query, schema: { type: string, enum: [active, disabled] } }
+        - { name: role, in: query, schema: { type: string, enum: [superadmin, admin, member] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 4096 } }
+      responses:
+        '200':
+          description: 用户分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUserList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Admin]
+      operationId: createAdminUser
+      summary: 创建用户
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminUserCreateRequest' }
+      responses:
+        '201':
+          description: 新用户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/users/batch:
+    post:
+      tags: [Admin]
+      operationId: batchAdminUsers
+      summary: 批量操作用户
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminBatchUsersRequest' }
+      responses:
+        '200':
+          description: 批量结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminBatchUsersResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/users/{id}/status:
+    patch:
+      tags: [Admin]
+      operationId: setAdminUserStatus
+      summary: 启用/停用用户
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminUserStatusRequest' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/users/{id}/role:
+    patch:
+      tags: [Admin]
+      operationId: setAdminUserRole
+      summary: 修改用户角色（超级管理员）
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminUserRoleRequest' }
+      responses:
+        '200':
+          description: 更新后的用户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/users/{id}/transfer-superadmin:
+    post:
+      tags: [Admin]
+      operationId: transferAdminSuperadmin
+      summary: 转让超级管理员
+      description: 当前实现固定返回 403（超级管理员不允许转移）。
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/admin/users/{id}/password:
+    post:
+      tags: [Admin]
+      operationId: resetAdminUserPassword
+      summary: 重置用户密码
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminUserPasswordRequest' }
+      responses:
+        '200':
+          description: 已重置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/users/{id}/2fa/reset:
+    post:
+      tags: [Admin]
+      operationId: resetAdminUserTwoFactor
+      summary: 重置用户两步验证
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已重置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/users/{id}/sessions:
+    get:
+      tags: [Admin]
+      operationId: listAdminUserSessions
+      summary: 用户登录设备
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 登录设备
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserSessionList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Admin]
+      operationId: revokeAdminUserSessions
+      summary: 撤销用户全部会话
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已撤销数量
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RevokedResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/users/{id}/sessions/{sessionId}:
+    delete:
+      tags: [Admin]
+      operationId: revokeAdminUserSession
+      summary: 撤销用户单个会话
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已撤销 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/users/{id}:
+    delete:
+      tags: [Admin]
+      operationId: deleteAdminUser
+      summary: 删除用户
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  # END stage5-6 paths
+
   # END stage3-4 paths
 
 components:
@@ -8238,5 +10790,1597 @@ components:
       properties:
         file: { type: string }
         preview: { type: string }
+
+
+    # BEGIN stage5-6 schemas
+    ChatUser:
+      type: object
+      required: [id, username, displayName, avatar, online]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        avatar: { type: string }
+        online: { type: boolean }
+    FriendRelation:
+      type: string
+      enum: [friend, pending_out, pending_in, none]
+    FriendSearchUser:
+      allOf:
+        - $ref: '#/components/schemas/ChatUser'
+        - type: object
+          required: [relation, requestId]
+          properties:
+            relation: { $ref: '#/components/schemas/FriendRelation' }
+            requestId: { type: string, nullable: true }
+    ChatUserProfile:
+      allOf:
+        - $ref: '#/components/schemas/FriendSearchUser'
+        - type: object
+          required: [self, conversationId]
+          properties:
+            self: { type: boolean }
+            conversationId: { type: string, nullable: true }
+    FriendRequest:
+      type: object
+      required: [id, user, createdAt]
+      properties:
+        id: { type: string }
+        user: { $ref: '#/components/schemas/ChatUser' }
+        createdAt: { type: integer }
+    FriendRequests:
+      type: object
+      required: [incoming, outgoing]
+      properties:
+        incoming:
+          type: array
+          items: { $ref: '#/components/schemas/FriendRequest' }
+        outgoing:
+          type: array
+          items: { $ref: '#/components/schemas/FriendRequest' }
+    ChatReplyTo:
+      type: object
+      required: [id, fromId, fromName, fromAvatar, type, preview, recalled, available, createdAt]
+      properties:
+        id: { type: string }
+        fromId: { type: string }
+        fromName: { type: string }
+        fromAvatar: { type: string }
+        type: { type: string, enum: [text, image, file, voice, system] }
+        preview: { type: string }
+        recalled: { type: boolean }
+        available: { type: boolean }
+        createdAt: { type: integer }
+    ChatMessage:
+      type: object
+      required:
+        - id
+        - conversationId
+        - fromId
+        - fromName
+        - fromAvatar
+        - type
+        - content
+        - fileUrl
+        - thumbUrl
+        - size
+        - name
+        - duration
+        - replyTo
+        - createdAt
+        - mine
+      properties:
+        id: { type: string }
+        conversationId: { type: string }
+        fromId: { type: string }
+        fromName: { type: string }
+        fromAvatar: { type: string }
+        type: { type: string, enum: [text, image, file, voice, system] }
+        content: { type: string }
+        fileUrl: { type: string }
+        thumbUrl: { type: string }
+        size: { type: integer }
+        name: { type: string }
+        duration: { type: number }
+        replyTo:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ChatReplyTo'
+        createdAt: { type: integer }
+        mine: { type: boolean }
+    ChatConversation:
+      type: object
+      required:
+        - id
+        - type
+        - name
+        - displayName
+        - nickname
+        - groupNickname
+        - remark
+        - username
+        - avatar
+        - peerId
+        - self
+        - online
+        - muted
+        - pinned
+        - unread
+        - draft
+        - lastMessage
+        - memberCount
+        - role
+        - announcement
+        - ownerId
+        - createdAt
+        - updatedAt
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [direct, group] }
+        name: { type: string }
+        displayName: { type: string }
+        nickname: { type: string }
+        groupNickname: { type: string }
+        remark: { type: string }
+        username: { type: string }
+        avatar: { type: string }
+        peerId: { type: string }
+        self: { type: boolean }
+        online: { type: boolean }
+        muted: { type: boolean }
+        pinned: { type: boolean }
+        unread: { type: integer }
+        draft: { type: string }
+        lastMessage:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ChatMessage'
+        memberCount: { type: integer }
+        role: { type: string, enum: [owner, admin, member] }
+        announcement: { type: string }
+        ownerId: { type: string }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    ChatMember:
+      type: object
+      required: [userId, username, displayName, nickname, avatar, online, role, joinedAt]
+      properties:
+        userId: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        nickname: { type: string }
+        avatar: { type: string }
+        online: { type: boolean }
+        role: { type: string, enum: [owner, admin, member] }
+        joinedAt: { type: integer }
+    ChatMemberUser:
+      type: object
+      required: [id, username, displayName, avatar, online]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        avatar: { type: string }
+        online: { type: boolean }
+    GroupDetail:
+      type: object
+      required: [conversation, members, maxMembers]
+      properties:
+        conversation: { $ref: '#/components/schemas/ChatConversation' }
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/ChatMember' }
+        maxMembers: { type: integer }
+    ChatConversationPage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ChatConversation' }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    ChatFriendSearchPage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/FriendSearchUser' }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    ChatGroupCandidatesPage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor, maxMembers]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ChatMemberUser' }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+        maxMembers: { type: integer }
+    ChatGroupMembersResponse:
+      type: object
+      required: [members, maxMembers]
+      properties:
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/ChatMember' }
+        maxMembers: { type: integer }
+    ChatGroupAddMembersResponse:
+      type: object
+      required: [added, conversation]
+      properties:
+        added: { type: integer }
+        conversation:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ChatConversation'
+    ChatGroupRemoveMemberResponse:
+      type: object
+      required: [removed, conversation]
+      properties:
+        removed: { type: boolean }
+        conversation:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ChatConversation'
+    ChatGroupNicknameResponse:
+      type: object
+      required: [conversationId, userId, nickname, displayName]
+      properties:
+        conversationId: { type: string }
+        userId: { type: string }
+        nickname: { type: string }
+        displayName: { type: string }
+    ChatGroupMutedResponse:
+      type: object
+      required: [conversationId, muted]
+      properties:
+        conversationId: { type: string }
+        muted: { type: boolean }
+    ChatRecallResponse:
+      type: object
+      required: [recalled, skipped, messages]
+      properties:
+        recalled:
+          type: array
+          items: { type: string }
+        skipped: { type: integer }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/ChatMessage' }
+    ChatForwardResponse:
+      type: object
+      required: [forwarded, messages]
+      properties:
+        forwarded: { type: integer }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/ChatMessage' }
+    ChatClearResponse:
+      type: object
+      required: [cleared, clearedAt]
+      properties:
+        cleared: { type: boolean }
+        clearedAt: { type: integer }
+    ChatDraft:
+      type: object
+      required: [content, updatedAt]
+      properties:
+        content: { type: string }
+        updatedAt: { type: integer, nullable: true }
+    ChatNudgeResponse:
+      type: object
+      required: [online]
+      properties:
+        online: { type: boolean }
+        limited: { type: boolean }
+        retryAfterMs: { type: integer, nullable: true }
+        message:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ChatMessage'
+    ChatMessageListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ChatMessage' }
+    ChatFriendSendResponse:
+      type: object
+      required: [accepted, request, friend]
+      properties:
+        accepted: { type: boolean }
+        request:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/FriendRequest'
+        friend:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ChatUser'
+        conversation: { $ref: '#/components/schemas/ChatConversation' }
+    ChatFriendAcceptResponse:
+      type: object
+      required: [friend, conversation]
+      properties:
+        friend: { $ref: '#/components/schemas/ChatUser' }
+        conversation:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ChatConversation'
+    ChatSendRequest:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [text, image, file, voice] }
+        text: { type: string, maxLength: 4000 }
+        key: { type: string, maxLength: 100 }
+        name: { type: string, maxLength: 200 }
+        duration: { type: number, minimum: 0, maximum: 3600 }
+        replyToId: { type: string }
+    ChatConversationIDsRequest:
+      type: object
+      required: [conversationIds]
+      properties:
+        conversationIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+    ChatConversationPinnedBatchRequest:
+      type: object
+      required: [conversationIds, pinned]
+      properties:
+        conversationIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        pinned: { type: boolean }
+    ChatConversationMutedBatchRequest:
+      type: object
+      required: [conversationIds, muted]
+      properties:
+        conversationIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        muted: { type: boolean }
+    ChatPinnedRequest:
+      type: object
+      required: [pinned]
+      properties:
+        pinned: { type: boolean }
+    ChatMutedRequest:
+      type: object
+      required: [muted]
+      properties:
+        muted: { type: boolean }
+    ChatRemarkRequest:
+      type: object
+      required: [remark]
+      properties:
+        remark: { type: string, maxLength: 32 }
+    ChatForwardRequest:
+      type: object
+      required: [toConversationId, ids]
+      properties:
+        toConversationId: { type: string }
+        ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+    ChatGroupCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 30 }
+        memberIds:
+          type: array
+          items: { type: string }
+        avatar: { type: string, maxLength: 100 }
+    ChatGroupUpdateRequest:
+      type: object
+      properties:
+        name: { type: string, maxLength: 30 }
+        announcement: { type: string, maxLength: 500 }
+        avatar: { type: string, maxLength: 100 }
+    ChatGroupAddMembersRequest:
+      type: object
+      required: [userIds]
+      properties:
+        userIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+    ChatGroupNicknameRequest:
+      type: object
+      required: [nickname]
+      properties:
+        nickname: { type: string, maxLength: 32 }
+    ChatGroupTransferRequest:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string }
+    ChatFriendRequestCreate:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string }
+    ChatFriendIDsRequest:
+      type: object
+      required: [friendIds]
+      properties:
+        friendIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+    ChatFriendMutedBatchRequest:
+      type: object
+      required: [friendIds, muted]
+      properties:
+        friendIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        muted: { type: boolean }
+
+    Notification:
+      type: object
+      required:
+        - id
+        - kind
+        - title
+        - body
+        - app
+        - payload
+        - refType
+        - refId
+        - readAt
+        - createdAt
+        - updatedAt
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        title: { type: string }
+        body: { type: string }
+        app: { type: string }
+        payload:
+          type: object
+          additionalProperties: true
+        refType: { type: string }
+        refId: { type: string }
+        readAt: { type: integer, nullable: true }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    NotificationList:
+      type: object
+      required: [items, unread, hasMore, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Notification' }
+        unread: { type: integer }
+        hasMore: { type: boolean }
+        nextCursor: { type: string, nullable: true }
+    ForwardMethod:
+      type: string
+      enum: [GET, POST, PUT, PATCH, DELETE]
+    ForwardContentType:
+      type: string
+      enum: [application/json, application/x-www-form-urlencoded, text/plain]
+    ForwardKind:
+      type: string
+      enum: [chat, reminder, friend, presence, task, external]
+    NotificationForwardConfig:
+      type: object
+      required: [enabled, method, url, headers, body, contentType, kinds]
+      properties:
+        enabled: { type: boolean }
+        method: { $ref: '#/components/schemas/ForwardMethod' }
+        url: { type: string }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+        body: { type: string }
+        contentType: { $ref: '#/components/schemas/ForwardContentType' }
+        kinds:
+          type: array
+          items: { $ref: '#/components/schemas/ForwardKind' }
+    NotificationForwardPatch:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        method: { $ref: '#/components/schemas/ForwardMethod' }
+        url: { type: string }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+        body: { type: string }
+        contentType: { $ref: '#/components/schemas/ForwardContentType' }
+        kinds:
+          type: array
+          items: { $ref: '#/components/schemas/ForwardKind' }
+    NotificationReceiveSettings:
+      type: object
+      required: [enabled, token]
+      properties:
+        enabled: { type: boolean }
+        token: { type: string }
+    NotificationSettings:
+      type: object
+      required: [forward, receive]
+      properties:
+        forward: { $ref: '#/components/schemas/NotificationForwardConfig' }
+        receive: { $ref: '#/components/schemas/NotificationReceiveSettings' }
+    NotificationSettingsInput:
+      type: object
+      properties:
+        forward: { $ref: '#/components/schemas/NotificationForwardPatch' }
+        receive:
+          type: object
+          properties:
+            enabled: { type: boolean }
+    ForwardTestResult:
+      type: object
+      required: [ok, status, durationMs, response, attempts]
+      properties:
+        ok: { type: boolean }
+        status: { type: integer }
+        durationMs: { type: integer }
+        response: { type: string }
+        attempts: { type: integer }
+    NotificationUnreadResponse:
+      type: object
+      required: [count]
+      properties:
+        count: { type: integer }
+    NotificationUpdatedResponse:
+      type: object
+      required: [updated]
+      properties:
+        updated: { type: integer }
+    NotificationTokenResponse:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string }
+    NotificationKindRequest:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, minLength: 1, maxLength: 32 }
+    NotificationRefRequest:
+      type: object
+      required: [kind, refId]
+      properties:
+        kind: { type: string, minLength: 1, maxLength: 32 }
+        refId: { type: string, minLength: 1, maxLength: 64 }
+    NotificationReceiveResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        id: { type: string }
+        ignored: { type: boolean }
+
+    SshGroup:
+      type: object
+      required: [id, parentId, name, sortOrder]
+      properties:
+        id: { type: string }
+        parentId: { type: string, nullable: true }
+        name: { type: string }
+        sortOrder: { type: integer }
+    SshHost:
+      type: object
+      required:
+        - id
+        - groupId
+        - title
+        - host
+        - port
+        - username
+        - authType
+        - hasSecret
+        - createdAt
+        - updatedAt
+      properties:
+        id: { type: string }
+        groupId: { type: string, nullable: true }
+        title: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        username: { type: string }
+        authType: { type: string, enum: [password, key] }
+        hasSecret: { type: boolean }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    SshHostDetail:
+      allOf:
+        - $ref: '#/components/schemas/SshHost'
+        - type: object
+          required: [password, privateKey, passphrase]
+          properties:
+            password: { type: string }
+            privateKey: { type: string }
+            passphrase: { type: string }
+    SshTree:
+      type: object
+      required: [groups, hosts]
+      properties:
+        groups:
+          type: array
+          items: { $ref: '#/components/schemas/SshGroup' }
+        hosts:
+          type: array
+          items: { $ref: '#/components/schemas/SshHost' }
+    SshQuickCommand:
+      type: object
+      required: [id, groupId, title, command, enter, sortOrder]
+      properties:
+        id: { type: string }
+        groupId: { type: string }
+        title: { type: string }
+        command: { type: string }
+        enter: { type: boolean }
+        sortOrder: { type: integer }
+    SshQuickGroup:
+      type: object
+      required: [id, title, isDefault, sortOrder, commands]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        isDefault: { type: boolean }
+        sortOrder: { type: integer }
+        commands:
+          type: array
+          items: { $ref: '#/components/schemas/SshQuickCommand' }
+    SshQuickGroupSummary:
+      type: object
+      required: [id, title, isDefault, sortOrder]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        isDefault: { type: boolean }
+        sortOrder: { type: integer }
+    SshExportHost:
+      type: object
+      required: [title, host, port, username, authType, groupPath, sortOrder]
+      properties:
+        title: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        username: { type: string }
+        authType: { type: string, enum: [password, key] }
+        password: { type: string }
+        privateKey: { type: string }
+        passphrase: { type: string }
+        groupPath:
+          type: array
+          items: { type: string }
+        sortOrder: { type: integer }
+    SshExportConfig:
+      type: object
+      required: [format, version, exportedAt]
+      properties:
+        format: { type: string, const: haven-ssh }
+        version: { type: integer, const: 1 }
+        exportedAt: { type: string }
+        hosts:
+          type: object
+          properties:
+            groups:
+              type: array
+              items:
+                type: object
+                required: [name, path, sortOrder]
+                properties:
+                  name: { type: string }
+                  path:
+                    type: array
+                    items: { type: string }
+                  sortOrder: { type: integer }
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/SshExportHost' }
+        quickCommands:
+          type: object
+          properties:
+            groups:
+              type: array
+              items:
+                type: object
+                required: [title, isDefault, sortOrder, commands]
+                properties:
+                  title: { type: string }
+                  isDefault: { type: boolean }
+                  sortOrder: { type: integer }
+                  commands:
+                    type: array
+                    items:
+                      type: object
+                      required: [title, command, enter, sortOrder]
+                      properties:
+                        title: { type: string }
+                        command: { type: string }
+                        enter: { type: boolean }
+                        sortOrder: { type: integer }
+    SshImportResult:
+      type: object
+      required:
+        - groupsCreated
+        - hostsImported
+        - hostsSkipped
+        - quickGroupsCreated
+        - commandsImported
+        - commandsSkipped
+      properties:
+        groupsCreated: { type: integer }
+        hostsImported: { type: integer }
+        hostsSkipped: { type: integer }
+        quickGroupsCreated: { type: integer }
+        commandsImported: { type: integer }
+        commandsSkipped: { type: integer }
+    SshRemoteItem:
+      type: object
+      required: [name, type, fileType, size, mtime, mode, modeText, uid, gid, nlink, hardLink]
+      properties:
+        name: { type: string }
+        type: { type: string, enum: [dir, file] }
+        fileType: { type: string, enum: [dir, file, symlink] }
+        size: { type: integer }
+        mtime: { type: integer }
+        mode: { type: string }
+        modeText: { type: string }
+        uid: { type: integer }
+        gid: { type: integer }
+        nlink: { type: integer }
+        hardLink: { type: boolean }
+        linkTarget: { type: string }
+        linkTargetType: { type: string, enum: [dir, file, unknown] }
+        linkBroken: { type: boolean }
+    SshSFTPSession:
+      type: object
+      required: [id, home]
+      properties:
+        id: { type: string }
+        home: { type: string }
+    SshHostInput:
+      type: object
+      required: [title, host, username, authType]
+      properties:
+        title: { type: string }
+        host: { type: string }
+        port: { type: integer, minimum: 1, maximum: 65535, default: 22 }
+        username: { type: string }
+        authType: { type: string, enum: [password, key] }
+        password: { type: string }
+        privateKey: { type: string }
+        passphrase: { type: string }
+        groupId: { type: string, nullable: true }
+    SshGroupInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 64 }
+        parentId: { type: string, nullable: true }
+    SshPositionRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        beforeId: { type: string, nullable: true }
+        afterId: { type: string, nullable: true }
+        groupId: { type: string, nullable: true }
+        parentId: { type: string, nullable: true }
+    SshTestResponse:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    SshHistoryResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { type: string }
+    SshHistoryRequest:
+      type: object
+      required: [command]
+      properties:
+        command: { type: string, maxLength: 2000 }
+    SshQuickGroupInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, maxLength: 64 }
+    SshReorderRequest:
+      type: object
+      required: [toId]
+      properties:
+        toId: { type: string }
+    SshQuickCommandInput:
+      type: object
+      required: [groupId, title, command]
+      properties:
+        groupId: { type: string }
+        title: { type: string, maxLength: 64 }
+        command: { type: string, maxLength: 2000 }
+        enter: { type: boolean }
+    SshQuickCommandPatchRequest:
+      type: object
+      properties:
+        groupId: { type: string }
+        title: { type: string, maxLength: 64 }
+        command: { type: string, maxLength: 2000 }
+        enter: { type: boolean }
+    SshQuickCommandReorderRequest:
+      type: object
+      required: [groupId, toId]
+      properties:
+        groupId: { type: string }
+        toId: { type: string }
+    SshQuickCommandMoveRequest:
+      type: object
+      required: [groupId]
+      properties:
+        groupId: { type: string }
+    SshQuickCommandsBatchMoveRequest:
+      type: object
+      required: [ids, groupId]
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        groupId: { type: string }
+    SshQuickCommandsBatchPositionRequest:
+      type: object
+      required: [ids, groupId]
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        groupId: { type: string }
+        beforeId: { type: string, nullable: true }
+        afterId: { type: string, nullable: true }
+    SshSFTPSessionCreateRequest:
+      type: object
+      required: [hostId]
+      properties:
+        hostId: { type: string }
+    SshSFTPPathNameRequest:
+      type: object
+      required: [sessionId, path, name]
+      properties:
+        sessionId: { type: string }
+        path: { type: string, maxLength: 4096 }
+        name: { type: string, maxLength: 255 }
+    SshSFTPWriteRequest:
+      type: object
+      required: [sessionId, path, content]
+      properties:
+        sessionId: { type: string }
+        path: { type: string, maxLength: 4096 }
+        content: { type: string, maxLength: 1000000 }
+    SshSFTPDeleteRequest:
+      type: object
+      required: [sessionId, paths]
+      properties:
+        sessionId: { type: string }
+        paths:
+          type: array
+          minItems: 1
+          items: { type: string, maxLength: 4096 }
+    SshSFTPListResponse:
+      type: object
+      required: [path, items]
+      properties:
+        path: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SshRemoteItem' }
+    SshSFTPReadResponse:
+      oneOf:
+        - type: object
+          required: [type, data]
+          properties:
+            type: { type: string, const: text }
+            data: { type: string }
+        - type: object
+          required: [type]
+          properties:
+            type: { type: string, const: other }
+
+    AdminUser:
+      type: object
+      required:
+        - id
+        - username
+        - displayName
+        - role
+        - avatar
+        - twoFactorEnabled
+        - status
+        - sessionCount
+        - lastSeenAt
+        - online
+        - createdAt
+        - updatedAt
+      properties:
+        id: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        role: { type: string, enum: [superadmin, admin, member] }
+        avatar: { type: string }
+        twoFactorEnabled: { type: boolean }
+        status: { type: string, enum: [active, disabled] }
+        sessionCount: { type: integer }
+        lastSeenAt: { type: integer, nullable: true }
+        online: { type: boolean }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    AdminUserSummary:
+      type: object
+      required: [total, active, disabled, admins, online]
+      properties:
+        total: { type: integer }
+        active: { type: integer }
+        disabled: { type: integer }
+        admins: { type: integer }
+        online: { type: integer }
+    AdminUserList:
+      type: object
+      required: [items, total, page, pageSize, nextCursor, summary]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AdminUser' }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+        summary: { $ref: '#/components/schemas/AdminUserSummary' }
+    AdminUserSkipped:
+      type: object
+      required: [id, reason]
+      properties:
+        id: { type: string }
+        reason: { type: string }
+    AdminUserCreateRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string }
+        displayName: { type: string }
+        password: { type: string }
+        role: { type: string, enum: [admin, member] }
+    AdminUserStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [active, disabled] }
+    AdminUserRoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, enum: [admin, member] }
+    AdminUserPasswordRequest:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string }
+    AdminBatchUsersRequest:
+      type: object
+      required: [action, ids]
+      properties:
+        action: { type: string, enum: [disable, enable, reset2fa, delete] }
+        ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+    AdminBatchUsersResponse:
+      type: object
+      required: [updated, skipped]
+      properties:
+        updated: { type: integer }
+        skipped:
+          type: array
+          items: { $ref: '#/components/schemas/AdminUserSkipped' }
+    AdminLogEntry:
+      type: object
+      required: [id, time, level, msg, data]
+      properties:
+        id: { type: string }
+        time: { type: integer }
+        level: { type: string }
+        msg: { type: string }
+        requestId: { type: string }
+        userId: { type: string }
+        device: { type: string }
+        userAgent: { type: string }
+        method: { type: string }
+        url: { type: string }
+        status: { type: integer }
+        durationMs: { type: number }
+        data:
+          type: object
+          additionalProperties: true
+    AdminLogResult:
+      type: object
+      required: [items, hasMore, nextBefore]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AdminLogEntry' }
+        hasMore: { type: boolean }
+        nextBefore: { type: integer, nullable: true }
+    AdminLogStats:
+      type: object
+      required: [files, size, errors1h, errors24h]
+      properties:
+        files: { type: integer }
+        size: { type: integer }
+        errors1h: { type: integer }
+        errors24h: { type: integer }
+    AdminRuntimeInfo:
+      type: object
+      required: [node, nodeEnv, host, port, publicDir, pid, uptime, startedAt, restartEnabled]
+      properties:
+        node: { type: string }
+        nodeEnv: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        dataDir: { type: string }
+        publicDir: { type: string }
+        pid: { type: integer }
+        uptime: { type: integer }
+        startedAt: { type: integer }
+        restartEnabled: { type: boolean }
+    AdminDiskUsage:
+      type: object
+      required: [path, total, free, used, usage]
+      properties:
+        path: { type: string }
+        total: { type: integer }
+        free: { type: integer }
+        used: { type: integer }
+        usage: { type: number }
+    AdminRequestSnapshot:
+      type: object
+      required:
+        - startedAt
+        - total
+        - inFlight
+        - status2xx
+        - status3xx
+        - status4xx
+        - status5xx
+        - errorRate
+        - avgMs
+        - p95Ms
+      properties:
+        startedAt: { type: integer }
+        total: { type: integer }
+        inFlight: { type: integer }
+        status2xx: { type: integer }
+        status3xx: { type: integer }
+        status4xx: { type: integer }
+        status5xx: { type: integer }
+        errorRate: { type: number }
+        avgMs: { type: number }
+        p95Ms: { type: number }
+    AdminMetricSample:
+      type: object
+      required: [time, cpu, memory, hostCpu, hostMemory, hostSwap, disk, requests, errors]
+      properties:
+        time: { type: integer }
+        cpu: { type: number }
+        memory: { type: integer }
+        hostCpu: { type: number }
+        hostMemory: { type: integer }
+        hostSwap: { type: integer }
+        disk: { type: integer }
+        requests: { type: integer }
+        errors: { type: integer }
+    AdminMetricsResponse:
+      allOf:
+        - $ref: '#/components/schemas/AdminRequestSnapshot'
+        - type: object
+          required: [requests, series]
+          properties:
+            requests: { $ref: '#/components/schemas/AdminRequestSnapshot' }
+            series:
+              type: array
+              items: { $ref: '#/components/schemas/AdminMetricSample' }
+    AdminResourceSnapshot:
+      type: object
+      required: [at, totalMem, availableMem, swapTotal, swapFree, cpuUsage, disk]
+      properties:
+        at: { type: integer }
+        totalMem: { type: integer }
+        availableMem: { type: integer }
+        swapTotal: { type: integer }
+        swapFree: { type: integer }
+        cpuUsage: { type: number }
+        disk:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AdminDiskUsage'
+    AdminVacuumResponse:
+      type: object
+      required: [beforeBytes, afterBytes, freedBytes, durationMs]
+      properties:
+        beforeBytes: { type: integer }
+        afterBytes: { type: integer }
+        freedBytes: { type: integer }
+        durationMs: { type: integer }
+    AdminRestartResponse:
+      type: object
+      required: [ok, restarting]
+      properties:
+        ok: { type: boolean }
+        restarting: { type: boolean }
+    AdminSecretRotateResponse:
+      type: object
+      required: [keyId, reencrypted]
+      properties:
+        keyId: { type: string }
+        reencrypted: { type: integer }
+    UploadConfig:
+      type: object
+      required:
+        - fileManager
+        - chatImage
+        - chatVoice
+        - chatFile
+        - imageHost
+        - wallpaper
+        - avatar
+        - music
+        - musicCover
+        - musicVideo
+      properties:
+        fileManager: { type: integer }
+        chatImage: { type: integer }
+        chatVoice: { type: integer }
+        chatFile: { type: integer }
+        imageHost: { type: integer }
+        wallpaper: { type: integer }
+        avatar: { type: integer }
+        music: { type: integer }
+        musicCover: { type: integer }
+        musicVideo: { type: integer }
+    LimitsConfig:
+      type: object
+      required:
+        - pageSize
+        - bulk
+        - notes
+        - bookmarks
+        - images
+        - wallpapers
+        - music
+        - reminders
+        - ssh
+        - friends
+        - chat
+        - search
+        - files
+        - shares
+        - clipboard
+        - notifications
+        - tasks
+      properties:
+        pageSize: { type: integer }
+        bulk: { type: integer }
+        notes:
+          type: object
+          required: [count, folders, depth, direct]
+          properties:
+            count: { type: integer }
+            folders: { type: integer }
+            depth: { type: integer }
+            direct: { type: integer }
+        bookmarks:
+          type: object
+          required: [count, groups, depth]
+          properties:
+            count: { type: integer }
+            groups: { type: integer }
+            depth: { type: integer }
+        images:
+          type: object
+          required: [count]
+          properties:
+            count: { type: integer }
+        wallpapers:
+          type: object
+          required: [count]
+          properties:
+            count: { type: integer }
+        music:
+          type: object
+          required: [tracks, playlists, playlistTracks, favorites, favoritePlaylists]
+          properties:
+            tracks: { type: integer }
+            playlists: { type: integer }
+            playlistTracks: { type: integer }
+            favorites: { type: integer }
+            favoritePlaylists: { type: integer }
+        reminders:
+          type: object
+          required: [pending, total]
+          properties:
+            pending: { type: integer }
+            total: { type: integer }
+        ssh:
+          type: object
+          required: [hosts, groups, groupDepth, quickGroups, quickCommandsPerGroup, quickCommandsTotal]
+          properties:
+            hosts: { type: integer }
+            groups: { type: integer }
+            groupDepth: { type: integer }
+            quickGroups: { type: integer }
+            quickCommandsPerGroup: { type: integer }
+            quickCommandsTotal: { type: integer }
+        friends:
+          type: object
+          required: [max]
+          properties:
+            max: { type: integer }
+        chat:
+          type: object
+          required: [groupMembers, groups]
+          properties:
+            groupMembers: { type: integer }
+            groups: { type: integer }
+        search:
+          type: object
+          required: [engines, history]
+          properties:
+            engines: { type: integer }
+            history: { type: integer }
+        files:
+          type: object
+          required:
+            - favorites
+            - history
+            - textFileMb
+            - offlineDownloadGb
+            - scanFiles
+            - scanErrors
+            - searchEntries
+            - searchDepth
+            - searchSnapshotTtlSec
+            - searchSnapshotsPerUser
+          properties:
+            favorites: { type: integer }
+            history: { type: integer }
+            textFileMb: { type: integer }
+            offlineDownloadGb: { type: integer }
+            scanFiles: { type: integer }
+            scanErrors: { type: integer }
+            searchEntries: { type: integer }
+            searchDepth: { type: integer }
+            searchSnapshotTtlSec: { type: integer }
+            searchSnapshotsPerUser: { type: integer }
+        shares:
+          type: object
+          required: [maxExpireDays]
+          properties:
+            maxExpireDays: { type: integer }
+        clipboard:
+          type: object
+          required: [maxMb]
+          properties:
+            maxMb: { type: integer }
+        notifications:
+          type: object
+          required: [max]
+          properties:
+            max: { type: integer }
+        tasks:
+          type: object
+          required: [history]
+          properties:
+            history: { type: integer }
+    RateLimitsConfig:
+      type: object
+      required:
+        - apiPerMinute
+        - authPasswordlessPerMinute
+        - bookmarkMetadataPerMinute
+        - bookmarkIconPerMinute
+        - searchIconPerMinute
+        - shareUnlockPerMinute
+        - sshTestPerMinute
+        - forwardTestPerMinute
+      properties:
+        apiPerMinute: { type: integer }
+        authPasswordlessPerMinute: { type: integer }
+        bookmarkMetadataPerMinute: { type: integer }
+        bookmarkIconPerMinute: { type: integer }
+        searchIconPerMinute: { type: integer }
+        shareUnlockPerMinute: { type: integer }
+        sshTestPerMinute: { type: integer }
+        forwardTestPerMinute: { type: integer }
+    AdminConfig:
+      type: object
+      required:
+        - allowRegister
+        - files
+        - uploads
+        - sessions
+        - security
+        - shares
+        - logs
+        - notifications
+        - limits
+        - rateLimits
+        - runtime
+        - customHead
+        - customBody
+        - publicApi
+        - secretKeyId
+      properties:
+        allowRegister: { type: boolean }
+        files:
+          type: object
+          required: [allowConfigDir]
+          properties:
+            allowConfigDir: { type: boolean }
+        uploads: { $ref: '#/components/schemas/UploadConfig' }
+        sessions:
+          type: object
+          required: [ttlDays, maxPerUser, maxLifetimeDays]
+          properties:
+            ttlDays: { type: integer }
+            maxPerUser: { type: integer }
+            maxLifetimeDays: { type: integer }
+        security:
+          type: object
+          required: [loginWindowMinutes, loginMaxAttempts]
+          properties:
+            loginWindowMinutes: { type: integer }
+            loginMaxAttempts: { type: integer }
+        shares:
+          type: object
+          required: [monthlyLimit]
+          properties:
+            monthlyLimit: { type: integer }
+        logs:
+          type: object
+          required: [retentionDays, maxFileMb]
+          properties:
+            retentionDays: { type: integer }
+            maxFileMb: { type: integer }
+        notifications:
+          type: object
+          required: [forwardRetries]
+          properties:
+            forwardRetries: { type: integer }
+        limits: { $ref: '#/components/schemas/LimitsConfig' }
+        rateLimits: { $ref: '#/components/schemas/RateLimitsConfig' }
+        runtime:
+          type: object
+          required: [logLevel, cookieSecure, trustProxy]
+          properties:
+            logLevel:
+              type: string
+              enum: [trace, debug, info, warn, error, fatal, silent]
+            cookieSecure:
+              type: string
+              enum: [auto, always, never]
+            trustProxy: { type: string }
+        customHead: { type: string }
+        customBody: { type: string }
+        publicApi:
+          type: object
+          required:
+            - enabled
+            - tokenPrefix
+            - hasToken
+            - allowAnonymous
+            - rateLimitPerMinute
+            - randomWallpaper
+            - favicon
+          properties:
+            enabled: { type: boolean }
+            tokenPrefix: { type: string }
+            hasToken: { type: boolean }
+            allowAnonymous: { type: boolean }
+            rateLimitPerMinute: { type: integer }
+            randomWallpaper: { type: boolean }
+            favicon: { type: boolean }
+        secretKeyId: { type: string }
+    AdminConfigPatch:
+      type: object
+      additionalProperties: true
+    SystemOverview:
+      type: object
+      required:
+        - generatedAt
+        - server
+        - process
+        - host
+        - disk
+        - database
+        - app
+        - requests
+        - series
+        - logs
+      properties:
+        generatedAt: { type: integer }
+        server:
+          type: object
+          required:
+            - hostname
+            - platform
+            - distro
+            - release
+            - kernel
+            - arch
+            - node
+            - version
+            - env
+            - pid
+            - uptime
+            - startedAt
+            - dataDir
+          properties:
+            hostname: { type: string }
+            platform: { type: string }
+            distro: { type: string }
+            release: { type: string }
+            kernel: { type: string }
+            arch: { type: string }
+            node: { type: string }
+            version: { type: string }
+            env: { type: string }
+            pid: { type: integer }
+            uptime: { type: integer }
+            startedAt: { type: integer }
+            dataDir: { type: string }
+        process:
+          type: object
+          required: [cpu, rss, heapUsed, heapTotal, external, arrayBuffers]
+          properties:
+            cpu: { type: number }
+            rss: { type: integer }
+            heapUsed: { type: integer }
+            heapTotal: { type: integer }
+            external: { type: integer }
+            arrayBuffers: { type: integer }
+        host:
+          type: object
+          required: [cpu, memory]
+          properties:
+            cpu:
+              type: object
+              required: [model, cores, usage, load]
+              properties:
+                model: { type: string }
+                cores: { type: integer }
+                usage: { type: number }
+                load:
+                  type: array
+                  items: { type: number }
+            memory:
+              type: object
+              required: [total, free, used, usage, swapTotal, swapUsed, swapFree, swapUsage]
+              properties:
+                total: { type: integer }
+                free: { type: integer }
+                used: { type: integer }
+                usage: { type: number }
+                swapTotal: { type: integer }
+                swapUsed: { type: integer }
+                swapFree: { type: integer }
+                swapUsage: { type: number }
+        disk:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AdminDiskUsage'
+        database:
+          type: object
+          required: [fileSize, walSize, pageCount, pageSize, freePages]
+          properties:
+            fileSize: { type: integer }
+            walSize: { type: integer }
+            pageCount: { type: integer }
+            pageSize: { type: integer }
+            freePages: { type: integer }
+        app:
+          type: object
+          required:
+            - users
+            - onlineUsers
+            - connections
+            - sessions
+            - notes
+            - notesTrashed
+            - notebooks
+            - images
+            - imagesTrashed
+            - bookmarks
+            - bookmarkGroups
+            - bookmarksTrashed
+            - musicTracks
+            - musicPlaylists
+            - musicTracksTrashed
+            - musicPlaylistsTrashed
+            - wallpapers
+            - wallpapersTrashed
+            - shares
+            - remindersPending
+            - remindersCompleted
+            - notifications
+            - tasksRunning
+            - tasksQueued
+            - tasksDone
+            - tasksFailed
+            - libraryBlobs
+            - libraryBytes
+            - libraryReclaimableBlobs
+            - libraryReclaimableBytes
+          properties:
+            users:
+              type: object
+              required: [total, active, disabled, admins]
+              properties:
+                total: { type: integer }
+                active: { type: integer }
+                disabled: { type: integer }
+                admins: { type: integer }
+            onlineUsers: { type: integer }
+            connections: { type: integer }
+            sessions: { type: integer }
+            notes: { type: integer }
+            notesTrashed: { type: integer }
+            notebooks: { type: integer }
+            images: { type: integer }
+            imagesTrashed: { type: integer }
+            bookmarks: { type: integer }
+            bookmarkGroups: { type: integer }
+            bookmarksTrashed: { type: integer }
+            musicTracks: { type: integer }
+            musicPlaylists: { type: integer }
+            musicTracksTrashed: { type: integer }
+            musicPlaylistsTrashed: { type: integer }
+            wallpapers: { type: integer }
+            wallpapersTrashed: { type: integer }
+            shares: { type: integer }
+            remindersPending: { type: integer }
+            remindersCompleted: { type: integer }
+            notifications: { type: integer }
+            tasksRunning: { type: integer }
+            tasksQueued: { type: integer }
+            tasksDone: { type: integer }
+            tasksFailed: { type: integer }
+            libraryBlobs: { type: integer }
+            libraryBytes: { type: integer }
+            libraryReclaimableBlobs: { type: integer }
+            libraryReclaimableBytes: { type: integer }
+        requests: { $ref: '#/components/schemas/AdminRequestSnapshot' }
+        series:
+          type: array
+          items: { $ref: '#/components/schemas/AdminMetricSample' }
+        logs: { $ref: '#/components/schemas/AdminLogStats' }
+    # END stage5-6 schemas
 
     # END stage3-4 schemas

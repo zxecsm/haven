@@ -168,6 +168,8 @@ func (s *sessionService) closeSession(sessionID, reason string) {
 	if s.state.deps.CloseAllSessionConnections != nil {
 		s.state.deps.CloseAllSessionConnections(sessionID, reason)
 	}
+	s.state.closeRealtimeSession(sessionID, reason)
+	s.state.closeSSHSessionConnections(sessionID, reason)
 }
 
 func (s *sessionService) cookieSecure(c *gin.Context) bool {

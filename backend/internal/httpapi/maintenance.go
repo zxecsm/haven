@@ -45,6 +45,8 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 					if _, err := s.shareCleanupRevokedShares(ctx); err != nil && s.logger != nil {
 						s.logger.Warn("清理历史撤销分享失败", zap.Error(err))
 					}
+					_, _ = s.cleanupExpiredFriendRequests(ctx)
+					_, _ = s.cleanupClearedChatMessages(ctx)
 				}
 			}
 		}

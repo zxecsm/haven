@@ -1997,11 +1997,27 @@ func (s *serverState) musicPlayback(ctx context.Context, userID string) (*musicP
 /* ------------------------------- 设备/远程 ------------------------------- */
 
 var musicListUserDevicesFn = func(s *serverState, userID string) []musicDevice {
-	return []musicDevice{}
+	if s == nil || s.realtime == nil {
+		return []musicDevice{}
+	}
+	devices := s.realtime.listUserDevices(userID)
+	out := make([]musicDevice, 0, len(devices))
+	for _, device := range devices {
+		out = append(out, musicDevice{
+			ID:     device.ID,
+			Name:   device.Name,
+			Volume: device.Volume,
+			Rate:   device.Rate,
+		})
+	}
+	return out
 }
 
 var musicIsUserDeviceOnlineFn = func(s *serverState, userID, deviceID string) bool {
-	return false
+	if s == nil || s.realtime == nil {
+		return false
+	}
+	return s.realtime.isUserDeviceOnline(userID, deviceID)
 }
 
 func (s *serverState) musicDevices(userID string) []musicDevice {

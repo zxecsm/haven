@@ -1,4 +1,5 @@
 import { del, get, patch, post } from './http';
+import type { components } from './generated/schema';
 import type {
   NoteTreeChildrenResponse,
   PublicBookmarkPage,
@@ -9,13 +10,9 @@ import type {
   ShareListResponse,
 } from '@/types/api';
 
-export interface CreateShareOptions {
-  kind: 'file' | 'note' | 'bookmark_group' | 'playlist' | 'notebook';
-  target: string;
-  expiresHours?: number | null;
-  password?: string;
-  allowPrivateTracks?: boolean;
-}
+type Schemas = components['schemas'];
+
+export type CreateShareOptions = Schemas['ShareCreateRequest'];
 
 export interface ListShareOptions {
   kind?: ShareKind;
@@ -26,11 +23,7 @@ export interface ListShareOptions {
   cursor?: string;
 }
 
-export interface UpdateShareOptions {
-  expiresHours?: number | null;
-  password?: string;
-  allowPrivateTracks?: boolean;
-}
+export type UpdateShareOptions = Schemas['ShareUpdateRequest'];
 
 export const sharesApi = {
   options(): Promise<{ maxExpireDays: number }> {

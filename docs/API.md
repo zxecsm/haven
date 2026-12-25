@@ -2,12 +2,14 @@
 
 > 适用版本：当前仓库代码（2026-12）
 >
-> 生产环境默认由同一个 Express 服务同时托管前端和 API；开发环境前端在 `5556`，后端在 `5555`。
+> 后端为纯 Go 静态二进制（Gin + modernc SQLite），生产环境由同一个服务同时托管内嵌前端和 API；开发环境前端在 `5556`，后端在 `5555`。
+> 机器可读契约与请求/响应类型以 [`api/openapi.yaml`](../api/openapi.yaml) 为单一事实来源；WebSocket 协议与事件负载见 [`api/realtime.md`](../api/realtime.md)。本文档保留业务语义、限制与行为说明。
 
 - API Base URL：`http://<host>:5555/api`
-- WebSocket：`ws(s)://<host>:5555/ws`
+- WebSocket：`ws(s)://<host>:5555/ws`（终端：`ws(s)://<host>:5555/ws/terminal`）
 - 公开图床：`http://<host>:5555/i/:id`
 - 公开分享：`http://<host>:5555/s/:token`
+- 应用数据目录：`$HAVEN_DATA_DIR/.haven/`（配置/数据库/日志/统一文件库 blobs/缓存/上传临时/用户文件）
 
 ---
 
@@ -1063,7 +1065,7 @@ GET /api/notes/stats
 `DELETE /api/files`、`DELETE /api/files/trash`、`POST /api/files/trash/purge` 都是
 "先隔离改名、再限时预扫描、最后逐文件删除"：
 
-1. 真实目录立刻 `rename` 到 `.h_trash/.purge/<ulid>`，原位置瞬间消失，DB 里的记录
+1. 真实目录立刻 `rename` 到 `.haven/trash/files/<userId>/.purge/<ulid>`，原位置瞬间消失，DB 里的记录
    （回收站行、历史版本、草稿）同步删除；
 2. 对整个任务做一次有硬预算的预扫描（最多 2 万条 / 1.2 秒），扫得完就给出
    `filesTotal` / `bytesTotal`，扫不完则这两个字段保持 `null`；

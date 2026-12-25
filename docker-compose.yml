@@ -3,9 +3,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # 国内网络可设为 https://registry.npmmirror.com 加快依赖安装
+      # 国内网络可设为 https://registry.npmmirror.com / https://goproxy.cn,direct
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     container_name: haven
     restart: unless-stopped
     environment:
@@ -21,8 +22,8 @@ services:
     ports:
       - '5555:5555'
     volumes:
-      # 挂载目录 = 管理员的文件管理根目录；应用配置在 .h_config
-      # 保留 haven-data 卷名，避免升级后数据卷变成空目录
+      # 挂载目录 = 管理员的文件管理根目录；应用配置/数据库在 /data/.haven
+      # 保留 haven-data 卷名，避免升级后数据卷变成空目录；非 root(65532) 需对挂载目录有写权限
       - haven-data:/data
 
 volumes:

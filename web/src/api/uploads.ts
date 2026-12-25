@@ -1,6 +1,9 @@
+import type { components } from './generated/schema';
 import type { FileEntry } from '@/types/api';
 
 import { abortError } from '@/uploads/xhr';
+
+type Schemas = components['schemas'];
 
 /**
  * 断点续传客户端。
@@ -42,14 +45,7 @@ export interface UploadOptions {
   duration?: number;
 }
 
-interface UploadSession {
-  id: string;
-  offset: number;
-  size: number;
-  chunkSize: number;
-  minChunkSize?: number;
-  maxChunkSize?: number;
-}
+type UploadSession = Schemas['UploadStatusResponse'];
 
 const STORAGE_PREFIX = 'haven:upload:';
 const MAX_RETRIES = 4;

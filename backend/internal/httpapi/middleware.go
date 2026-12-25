@@ -289,6 +289,10 @@ func VerifyOriginMiddleware() gin.HandlerFunc {
 		if c.Request == nil || !pathIsAPI(c.Request.URL.Path) {
 			return
 		}
+		// 外部收信接口 /api/s/:token 不受 Cookie / CSRF Origin 校验限制（与原 Node 中间件顺序一致）
+		if strings.HasPrefix(c.Request.URL.Path, "/api/s/") {
+			return
+		}
 		if isReadMethod(c.Request.Method) {
 			return
 		}

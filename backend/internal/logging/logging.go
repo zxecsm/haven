@@ -2,11 +2,13 @@
 package logging
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -42,8 +44,41 @@ func zapLevel(level string) (zapcore.Level, bool) {
 
 // New 创建 logger 与关闭函数。文件输出使用 lumberjack：按配置限制单文件大小与保留天数，
 // 最多保留 60 个历史文件、不压缩（与原 Node 日志策略一致）。
+var (
+	levelObserversMu sync.RWMutex
+	levelObservers   = map[*zap.AtomicLevel]struct{}{}
+)
+
+// ValidLevel 判断日志级别名称是否合法。
+func ValidLevel(level string) bool {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "trace", "debug", "info", "warn", "error", "fatal", "silent":
+		return true
+	default:
+		return false
+	}
+}
+
+// SetLevel 动态更新所有由 New 创建的 logger 的级别。
+func SetLevel(level string) error {
+	if !ValidLevel(level) {
+		return errors.New("invalid log level")
+	}
+	zapLvl, _ := zapLevel(level)
+	levelObserversMu.RLock()
+	for lvl := range levelObservers {
+		lvl.SetLevel(zapLvl)
+	}
+	levelObserversMu.RUnlock()
+	return nil
+}
+
 func New(opts Options) (*zap.Logger, func(), error) {
 	level, withCaller := zapLevel(opts.Level)
+	atomicLevel := zap.NewAtomicLevelAt(level)
+	levelObserversMu.Lock()
+	levelObservers[&atomicLevel] = struct{}{}
+	levelObserversMu.Unlock()
 	maxFileMb := opts.MaxFileMb
 	if maxFileMb <= 0 {
 		maxFileMb = 10
@@ -79,7 +114,7 @@ func New(opts Options) (*zap.Logger, func(), error) {
 		}
 	}
 
-	core := zapcore.NewCore(enc, zapcore.NewMultiWriteSyncer(writers...), level)
+	core := zapcore.NewCore(enc, zapcore.NewMultiWriteSyncer(writers...), atomicLevel)
 	buildOpts := []zap.Option{zap.AddCallerSkip(0)}
 	if withCaller {
 		buildOpts = append(buildOpts, zap.AddCaller())
@@ -87,6 +122,9 @@ func New(opts Options) (*zap.Logger, func(), error) {
 	logger := zap.New(core, buildOpts...).With(zap.String("app", "haven"))
 	closeFn := func() {
 		_ = logger.Sync()
+		levelObserversMu.Lock()
+		delete(levelObservers, &atomicLevel)
+		levelObserversMu.Unlock()
 		for _, c := range closers {
 			if err := c.Close(); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "close log file: %v\n", err)

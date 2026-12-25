@@ -36,30 +36,44 @@ func (s *serverState) pushToUser(userID, topic string, data any) {
 	if s.deps.PushToUser != nil {
 		s.deps.PushToUser(userID, topic, data)
 	}
+	s.publishToUser(userID, topic, data, "")
+}
+
+func (s *serverState) pushToUserExceptConn(userID, topic string, data any, excludeConnID string) {
+	if s.deps.PushToUser != nil {
+		s.deps.PushToUser(userID, topic, data)
+	}
+	s.publishToUser(userID, topic, data, excludeConnID)
 }
 
 func (s *serverState) pushToUsers(userIDs []string, topic string, data any) {
 	if s.deps.PushToUsers != nil {
 		s.deps.PushToUsers(userIDs, topic, data)
 	}
+	s.publishToUsers(userIDs, topic, data, "")
 }
 
 func (s *serverState) pushToUserExceptSession(userID, topic string, data any, exceptSessionID string) {
 	if s.deps.PushToUserExceptSession != nil {
 		s.deps.PushToUserExceptSession(userID, topic, data, exceptSessionID)
 	}
+	s.publishToUserExceptSession(userID, topic, data, exceptSessionID)
 }
 
 func (s *serverState) closeAllUserConnections(userID, reason string) {
 	if s.deps.CloseAllUserConnections != nil {
 		s.deps.CloseAllUserConnections(userID, reason)
 	}
+	s.closeRealtimeConnections(userID, reason)
+	s.closeSSHUserConnections(userID, reason)
 }
 
 func (s *serverState) closeOtherUserConnections(userID, keepSessionID, reason string) {
 	if s.deps.CloseOtherUserConnections != nil {
 		s.deps.CloseOtherUserConnections(userID, keepSessionID, reason)
 	}
+	s.closeRealtimeOtherSessions(userID, keepSessionID, reason)
+	s.closeSSHOtherSessionConnections(userID, keepSessionID, reason)
 }
 
 func (s *serverState) friendIDs(ctx context.Context, userID string) ([]string, error) {

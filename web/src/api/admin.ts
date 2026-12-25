@@ -1,4 +1,5 @@
 import { del, get, post, patch, put, rawClient, type TrackOptions } from './http';
+import type { components } from './generated/schema';
 import type {
   AdminConfig,
   AdminLogResult,
@@ -9,6 +10,16 @@ import type {
   SystemOverview,
   UserSession,
 } from '@/types/api';
+
+type Schemas = components['schemas'];
+
+export type AdminCreateUserInput = Schemas['AdminUserCreateRequest'];
+export type AdminBatchUsersRequest = Schemas['AdminBatchUsersRequest'];
+export type AdminBatchUsersResponse = Schemas['AdminBatchUsersResponse'];
+export type AdminUserBatchAction = AdminBatchUsersRequest['action'];
+export type AdminConfigPatch = Schemas['AdminConfigPatch'];
+export type AdminUserRole = Schemas['AdminUserRoleRequest']['role'];
+export type AdminUserStatus = Schemas['AdminUserStatusRequest']['status'];
 
 export interface AdminUserQuery {
   q?: string;
@@ -43,20 +54,15 @@ export const adminApi = {
     });
   },
 
-  createUser(input: {
-    username: string;
-    displayName?: string;
-    password: string;
-    role?: 'admin' | 'member';
-  }): Promise<AdminUser> {
+  createUser(input: AdminCreateUserInput): Promise<AdminUser> {
     return post<AdminUser>('/admin/users', input);
   },
 
-  setUserStatus(id: string, status: 'active' | 'disabled'): Promise<{ ok: boolean }> {
+  setUserStatus(id: string, status: AdminUserStatus): Promise<{ ok: boolean }> {
     return patch(`/admin/users/${id}/status`, { status });
   },
 
-  setUserRole(id: string, role: 'admin' | 'member'): Promise<AdminUser> {
+  setUserRole(id: string, role: AdminUserRole): Promise<AdminUser> {
     return patch<AdminUser>(`/admin/users/${id}/role`, { role });
   },
 
@@ -86,11 +92,8 @@ export const adminApi = {
     return del(`/admin/users/${id}`);
   },
 
-  batchUsers(
-    action: 'disable' | 'enable' | 'reset2fa' | 'delete',
-    ids: string[],
-  ): Promise<{ updated: number; skipped: Array<{ id: string; reason: string }> }> {
-    return post('/admin/users/batch', { action, ids });
+  batchUsers(action: AdminUserBatchAction, ids: string[]): Promise<AdminBatchUsersResponse> {
+    return post<AdminBatchUsersResponse>('/admin/users/batch', { action, ids });
   },
 
   logs(query: AdminLogQuery = {}, options?: TrackOptions): Promise<AdminLogResult> {
@@ -123,7 +126,7 @@ export const adminApi = {
     return post<{ ok: boolean; restarting: boolean }>('/admin/server/restart');
   },
 
-  updateConfig(input: Record<string, unknown>): Promise<AdminConfig> {
+  updateConfig(input: AdminConfigPatch): Promise<AdminConfig> {
     return put<AdminConfig>('/admin/config', input);
   },
 

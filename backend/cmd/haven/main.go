@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // 静态二进制内嵌时区数据，运行时无需系统 tzdata
 
 	"go.uber.org/zap"
 
@@ -46,13 +47,27 @@ func run(args []string) int {
 	case "version", "--version", "-v":
 		fmt.Println("haven", version)
 		return 0
-	case "seed-demo", "set-superadmin":
-		fmt.Fprintf(os.Stderr, "子命令 %s 将在后续阶段实现（见 docs/go-migration-progress.md）\n", command)
-		return 2
+	case "seed-demo":
+		return runSeedDemo(args[1:])
+	case "set-superadmin":
+		return runSetSuperadmin(args[1:])
+	case "help", "--help", "-h":
+		printUsage(os.Stdout)
+		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "用法: haven [serve|healthcheck|version|seed-demo|set-superadmin]\n未知子命令: %s\n", command)
+		printUsage(os.Stderr)
+		fmt.Fprintf(os.Stderr, "未知子命令: %s\n", command)
 		return 2
 	}
+}
+
+func printUsage(w *os.File) {
+	fmt.Fprintln(w, "用法: haven [serve|healthcheck|version|seed-demo|set-superadmin]")
+	fmt.Fprintln(w, "  serve [--...]                 启动服务")
+	fmt.Fprintln(w, "  healthcheck                   健康检查（TCP 探测）")
+	fmt.Fprintln(w, "  version                       显示版本")
+	fmt.Fprintln(w, "  seed-demo [--force]           生成演示测试数据（默认只执行一次）")
+	fmt.Fprintln(w, "  set-superadmin <username>     将指定启用用户设为超级管理员（仅当不存在超级管理员时）")
 }
 
 func purgeExpiredSessions(ctx context.Context, d *db.DB, store *config.Store) {
@@ -90,8 +105,10 @@ func serve() int {
 	defer closeLogs()
 	defer func() { _ = logger.Sync() }()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(signalCtx)
+	defer cancel()
 
 	database, err := db.Open(paths.DBFile)
 	if err != nil {
@@ -116,6 +133,7 @@ func serve() int {
 		logger.Info("已创建初始管理员", zap.String("username", "admin"))
 	}
 	purgeExpiredSessions(ctx, database, store)
+	httpapi.CleanupLogs(paths.LogsDir, startupCfg.Logs.RetentionDays)
 	go func() {
 		ticker := time.NewTicker(30 * time.Minute)
 		defer ticker.Stop()
@@ -125,6 +143,18 @@ func serve() int {
 				return
 			case <-ticker.C:
 				purgeExpiredSessions(ctx, database, store)
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				httpapi.CleanupLogs(paths.LogsDir, store.Get().Logs.RetentionDays)
 			}
 		}
 	}()
@@ -152,6 +182,19 @@ func serve() int {
 		MaxHeaderBytes:    1 << 20,
 	}
 
+	restartCh := make(chan struct{}, 1)
+	httpapi.SetRestartHandler(func() {
+		// 给 202 响应留出写回时间，再由进程管理器（Docker/systemd）重新拉起
+		go func() {
+			time.Sleep(800 * time.Millisecond)
+			select {
+			case restartCh <- struct{}{}:
+			default:
+			}
+		}()
+	})
+	defer httpapi.ResetRestartStateForTest()
+
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("Haven starting",
@@ -165,22 +208,36 @@ func serve() int {
 		close(errCh)
 	}()
 
+	shutdown := func(reason string, exitCode int) int {
+		logger.Info("优雅关闭中", zap.String("reason", reason))
+		cancel()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer shutdownCancel()
+		httpapi.RunShutdownHooks(shutdownCtx)
+		if !httpapi.ShutdownActiveServers(shutdownCtx, 3000) {
+			logger.Warn("部分后台任务未能在超时前停止")
+		}
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			logger.Warn("HTTP 优雅关闭超时", zap.Error(err))
+			_ = server.Close()
+		}
+		return exitCode
+	}
+
 	select {
 	case err := <-errCh:
 		if err != nil {
 			logger.Error("HTTP 服务异常退出", zap.Error(err))
 			return 1
 		}
+		return 0
 	case <-ctx.Done():
-		logger.Info("收到退出信号，优雅关闭中")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			logger.Warn("HTTP 优雅关闭超时", zap.Error(err))
-			_ = server.Close()
-		}
+		return shutdown("signal", 0)
+	case <-restartCh:
+		logger.Warn("管理员请求重启服务")
+		// 与旧 server.ts 一致：正常退出码 0，由 Docker/systemd 自动拉起
+		return shutdown("restart", 0)
 	}
-	return 0
 }
 
 func healthcheck() int {

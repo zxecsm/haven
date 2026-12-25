@@ -5,7 +5,7 @@ export default [
     ignores: [
       '**/node_modules/**',
       '**/dist/**',
-      'server/app_data/**',
+      'backend/internal/web/public/**',
       'web/public/**',
     ],
   },

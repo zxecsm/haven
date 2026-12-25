@@ -1,4 +1,5 @@
 import { del, get, patch as httpPatch, post, rawClient } from './http';
+import type { components } from './generated/schema';
 import type {
   Bookmark,
   BookmarkGroup,
@@ -8,14 +9,9 @@ import type {
   SiteMetadata,
 } from '@/types/api';
 
-export interface BookmarkInput {
-  url: string;
-  title?: string;
-  groupId?: string | null;
-  icon?: string;
-  description?: string;
-  tags?: string[];
-}
+type Schemas = components['schemas'];
+
+export type BookmarkInput = Schemas['BookmarkCreateRequest'];
 
 export type BookmarkScope = 'all' | 'ungrouped' | 'group';
 

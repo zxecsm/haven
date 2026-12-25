@@ -1,7 +1,0 @@
-node_modules
-dist
-app_data
-public
-.env
-*.log
-coverage

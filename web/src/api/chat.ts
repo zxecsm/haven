@@ -1,28 +1,19 @@
 import { del, get, patch, post } from './http';
+import type { components } from './generated/schema';
 import { uploadWithResume, type UploadProgress } from './uploads';
 import type {
   ChatConversation,
-  ChatMember,
-  ChatMemberUser,
   ChatMessage,
   FriendRequest,
   FriendRequests,
-  FriendSearchUser,
   ChatUser,
   ChatUserProfile,
   GroupDetail,
-  GroupMemberCandidate,
 } from '@/types/api';
 
-export interface SendChatInput {
-  conversationId: string;
-  type: 'text' | 'image' | 'file' | 'voice';
-  text?: string;
-  key?: string;
-  name?: string;
-  duration?: number;
-  replyToId?: string;
-}
+type Schemas = components['schemas'];
+
+export type SendChatInput = Schemas['ChatSendRequest'] & { conversationId: string };
 
 export interface ChatUploadResult {
   key: string;
@@ -50,57 +41,18 @@ export interface ChatMessageQuery {
   limit?: number;
 }
 
-export interface ChatRecallResult {
-  recalled: string[];
-  skipped: number;
-  /** 原地替换后的消息对象（撤回后变为系统提示） */
-  messages?: ChatMessage[];
-}
-
-export interface GroupNicknameResult {
-  conversationId: string;
-  userId: string;
-  nickname: string;
-  displayName: string;
-}
-
-export interface ChatConversationPage {
-  items: ChatConversation[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
-
-export interface FriendSearchPage {
-  items: FriendSearchUser[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
+export type ChatRecallResult = Schemas['ChatRecallResponse'];
+export type GroupNicknameResult = Schemas['ChatGroupNicknameResponse'];
+export type ChatConversationPage = Schemas['ChatConversationPage'];
+export type FriendSearchPage = Schemas['ChatFriendSearchPage'];
+export type GroupUpdateInput = Schemas['ChatGroupUpdateRequest'];
+export type GroupUsersResult = Schemas['ChatGroupCandidatesPage'];
 
 export interface ChatConversationsQuery {
   page?: number;
   pageSize?: number;
   q?: string;
   cursor?: string;
-}
-
-export interface GroupUpdateInput {
-  name?: string;
-  announcement?: string;
-  avatar?: string;
-}
-
-export interface GroupUsersResult {
-  items: GroupMemberCandidate[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-  /** 当前配置的群成员上限（含群主） */
-  maxMembers: number;
 }
 
 export const chatApi = {
