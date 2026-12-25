@@ -185,20 +185,20 @@ func (s *serverState) handleGetAvatar(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	target := filepath.Join(s.paths.AvatarsThumbDir, fmt.Sprintf("%s-%d.png", userID, updatedAt))
-	thumbErr := imageutil.EnsureThumbnail(imageutil.ThumbnailTask{
+	targetBase := filepath.Join(s.paths.AvatarsThumbDir, fmt.Sprintf("%s-%d", userID, updatedAt))
+	thumbPath, thumbErr := imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:      s.paths.BlobPath(hash),
-		Target:      target,
+		Target:      targetBase,
 		Size:        128,
 		Fit:         "cover",
 		Quality:     85,
 		FailMessage: "无法生成头像缩略图",
 	})
 	if thumbErr == nil {
-		if data, readErr := os.ReadFile(target); readErr == nil {
+		if data, readErr := os.ReadFile(thumbPath); readErr == nil {
 			c.Header("Cache-Control", "private, max-age=86400")
 			c.Header("X-Content-Type-Options", "nosniff")
-			c.Header("Content-Type", "image/png")
+			c.Header("Content-Type", mediaMimeFromExt(thumbPath))
 			c.Status(http.StatusOK)
 			_, _ = c.Writer.Write(data)
 			return

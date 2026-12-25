@@ -1139,16 +1139,14 @@ GET /api/notes/stats
 
 公开 API 需要在管理后台开启，并配置 Token 与功能开关。
 
-Token 支持三种传入方式：
+Token 支持两种传入方式（不接受 URL query 传 Key）：
 
 ```http
 Authorization: Bearer <token>
 X-API-Key: <token>
-GET /api/public/...?key=<token>
 ```
 
-- JSON 请求推荐使用 Header。
-- `?key=` 主要用于图片嵌入（`<img src>` 无法设置 Header）；服务端日志和错误响应会对 `key` 做脱敏。
+- 推荐使用 Header；服务端日志和错误响应会对 Token 做脱敏。
 - 如果开启匿名访问，则可以不传 Token。
 
 | 方法 | 路径                   | 说明                               |

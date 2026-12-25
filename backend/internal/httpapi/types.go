@@ -22,6 +22,11 @@ type PublicUser struct {
 	UpdatedAt        int64  `json:"updatedAt"`
 }
 
+// userRowIsSuperadmin 统一超管判定：数据库标志位或角色为 superadmin 均视为超管（对齐旧版 isSuperadmin）。
+func userRowIsSuperadmin(row *db.UserRow) bool {
+	return row != nil && (row.IsSuperadmin == 1 || row.Role == "superadmin")
+}
+
 func toPublicUser(row *db.UserRow) *PublicUser {
 	if row == nil {
 		return nil

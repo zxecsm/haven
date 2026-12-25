@@ -2138,6 +2138,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/files/import-media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 扫描导入音乐 / 壁纸 */
+        post: operations["importFileMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files/favorites": {
         parameters: {
             query?: never;
@@ -6636,6 +6653,26 @@ export interface components {
             url: string;
             path: string;
             name?: string;
+        };
+        FileMediaImportRequest: {
+            path: string;
+            /** @enum {string} */
+            kind: "music" | "wallpaper";
+            /** @default true */
+            recursive: boolean;
+            /**
+             * @default private
+             * @enum {string}
+             */
+            visibility: "private" | "public";
+            /**
+             * @default auto
+             * @enum {string}
+             */
+            wallpaperType: "auto" | "desktop" | "mobile";
+            playlistId?: string;
+            /** @default true */
+            keepOriginal: boolean;
         };
         FileFavorite: {
             id: string;
@@ -12174,6 +12211,32 @@ export interface operations {
         };
         responses: {
             /** @description 离线下载任务已创建 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    importFileMedia: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FileMediaImportRequest"];
+            };
+        };
+        responses: {
+            /** @description 媒体导入任务已创建 */
             202: {
                 headers: {
                     [name: string]: unknown;

@@ -3205,6 +3205,28 @@ paths:
                 $ref: '#/components/schemas/TaskResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/import-media:
+    post:
+      tags: [Files]
+      operationId: importFileMedia
+      summary: 扫描导入音乐 / 壁纸
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileMediaImportRequest'
+      responses:
+        '202':
+          description: 媒体导入任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/files/favorites:
     get:
       tags: [Files]
@@ -10064,6 +10086,17 @@ components:
         url: { type: string }
         path: { type: string }
         name: { type: string }
+    FileMediaImportRequest:
+      type: object
+      required: [path, kind]
+      properties:
+        path: { type: string, minLength: 1, maxLength: 1024 }
+        kind: { type: string, enum: [music, wallpaper] }
+        recursive: { type: boolean, default: true }
+        visibility: { type: string, enum: [private, public], default: private }
+        wallpaperType: { type: string, enum: [auto, desktop, mobile], default: auto }
+        playlistId: { type: string }
+        keepOriginal: { type: boolean, default: true }
     FileFavorite:
       type: object
       required: [id, path, name, kind, createdAt]

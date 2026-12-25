@@ -106,6 +106,15 @@ func hintResponse(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveStatic(w http.ResponseWriter, r *http.Request, root fs.FS, rel string) bool {
+	// 拒绝隐藏文件、反斜杠和非法 fs 路径；命中后回退 SPA index（对齐旧版 express.static 的 dotfiles: ignore）。
+	if rel == "" || !fs.ValidPath(rel) || strings.Contains(rel, "\\") || strings.ContainsRune(rel, '\x00') {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
 	info, err := fs.Stat(root, rel)
 	if err != nil || info.IsDir() {
 		return false

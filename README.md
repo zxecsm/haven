@@ -26,7 +26,7 @@
 - **笔记**：Markdown 编辑、历史记录、笔记分类、FTS5 搜索、回收站、分享
 - **待办 / 倒计时**：任务提醒与持久化调度通知
 - **文件**：上传下载、在线预览、回收站、文件分享、后台任务、zip/unzip、离线下载
-- **图片 / 图床**：图片管理、纯 Go 缩略图、公开直链 `/i/:id`、回收站
+- **图片 / 图床**：图片管理、纯 Go 缩略图、公开直链 `/i/:id`、回收站（上传支持 JPG/PNG/WebP/GIF/BMP，暂不支持 AVIF）
 - **音乐**：歌曲、MV、歌单、歌词、收藏、公开音乐搜索、歌单分享、Subsonic 1.16.1 `/rest`
 - **终端**：SSH 主机管理、在线终端 `/ws/terminal`、SFTP 传输、快捷命令、known_hosts TOFU
 - **聊天 / 通知**：站内聊天/群聊/好友、WebSocket `/ws` 实时通道、外部收信 `/api/s/:token`、外部转发
@@ -77,18 +77,20 @@ services:
 > `.haven/users/<userId>/`；`.haven` 默认对文件 API 不可访问（含符号链接/junction 解析后的真实路径）。
 > 在「设置 → 系统配置」开启“允许文件管理器访问配置目录（.haven）”后，仅超级管理员可以通过文件管理器读写 `.haven`，
 > 普通用户、分享与公开接口仍不可访问。
-> 容器以非 root（distroless `nonroot`，UID 65532）运行，bind mount 时请确保挂载目录对该用户可写。
+> 容器以 root 运行，便于直接管理挂载目录中的全部文件。
+> 注意：Go 版使用全新的 `.haven` 数据布局，不兼容旧 Node 版的 `.h_config` / `.h_trash` 数据目录，升级需重新初始化。
 
 ## 环境变量
 
 | 变量                   | 默认值                     | 说明                                                                               |
 | ---------------------- | -------------------------- | ---------------------------------------------------------------------------------- |
 | `TZ`                   | 系统时区                   | 时区，例如 `Asia/Shanghai`；二进制已内嵌时区数据                                   |
+| `NODE_ENV`             | `development`              | `production` 时默认日志级别为 `info`，否则 `debug`；Docker 镜像已设为 `production` |
 | `HOST`                 | `::`                       | 监听地址。`::` 同时监听 IPv4 / IPv6；`0.0.0.0` 仅 IPv4；`127.0.0.1` / `::1` 仅本机 |
 | `PORT`                 | `5555`                     | 服务端口，修改后 Docker `ports`、Nginx / Caddy 反代、前端开发代理需同步修改        |
 | `COOKIE_SECURE`        | `auto`                     | `auto` 按请求协议判断；HTTPS 可设为 `always`/`true`，HTTP 设为 `never`/`false`     |
 | `TRUST_PROXY`          | `off`                      | 反向代理下解析真实客户端 IP，详见下方说明                                          |
-| `HAVEN_DATA_DIR`       | `/data`（本地开发 `app_data`） | 数据目录（数据库、配置、文件库、上传等，统一在 `.haven/` 下）                  |
+| `HAVEN_DATA_DIR`       | `app_data`（Docker 为 `/data`） | 数据目录（数据库、配置、文件库、上传等，统一在 `.haven/` 下）                 |
 | `HAVEN_PUBLIC_DIR`     | 内嵌前端                   | 外部前端构建产物目录（覆盖内嵌资源，便于热替换）                                   |
 | `HAVEN_ALLOW_RESTART`  | 关闭（Docker Compose 示例开启） | 允许管理员在页面触发服务重启，由 Docker / systemd 自动拉起                    |
 | `HAVEN_ADMIN_PASSWORD` | 随机生成                   | 首次启动创建管理员时使用的密码，不填则随机生成并打印到控制台                       |
@@ -133,6 +135,8 @@ npm run dev:all
 - 只想本机访问时设置 `HOST=127.0.0.1`（默认 `::` 会监听所有网卡，Windows 防火墙会首次询问一次网络权限；开发模式二进制固定编译到系统临时目录 `haven-dev/haven-dev(.exe)`，允许一次后后续自动重启不再弹窗）
 - 数据目录与日志级别也可用 `HAVEN_DATA_DIR`、`LOG_LEVEL` 覆盖（`dev` 默认 `./app_data` 与 `debug`）
 - 在 PowerShell 里覆盖环境变量：`$env:PORT = "5555"; npm run dev`；cmd 里：`set PORT=5555 && npm run dev`
+- 后端启动时会读取当前目录下可选的 `.env` 文件（已存在的进程环境变量优先），也支持 `HAVEN_ENV_FILE` 指定路径
+- `npm run web` / `npm run dev:web` 启动前端开发服务器，`npm run build:web` 仅构建前端
 
 ## 构建与测试
 
@@ -141,9 +145,10 @@ npm run gen          # 重新生成 OpenAPI Go/TS 类型（生成文件需提交
 npm run gen:check    # 重新生成并校验生成文件与提交一致
 npm run test         # go test ./...
 npm run lint         # gofmt -l / go vet ./... / 前端 typecheck
-npm run web          # 仅构建前端，产物在 web/dist
+npm run build:web    # 仅构建前端，产物在 web/dist
 npm run build        # 构建前端 → 复制到 backend/internal/web/public → 静态编译 backend/bin/haven(.exe)
-npm run smoke        # 冒烟测试（需先启动后端）
+npm run smoke        # 冒烟测试（需先启动后端；首次启动设置 HAVEN_ADMIN_PASSWORD=admin-pass-123 或传入 ADMIN_PASSWORD）
+npm run seed:demo    # 运行已构建二进制的 seed-demo（可选 -- --force）
 npm run bench        # Go benchmark（-benchmem）
 npm run vuln         # govulncheck ./...（未安装时跳过）
 npm run clean        # 清理 backend/bin 与 web/dist
@@ -177,7 +182,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven ./cmd/haven
 
 `seed-demo` 会在当前数据目录里生成一套覆盖主要功能的测试数据（守卫标记 `.haven/demo-seed.json`）：演示管理员/好友/陌生人、`test-data` 文件目录、笔记/书签/图床/壁纸/音乐（MV/歌单/Subsonic）/聊天与群聊/通知/SSH/分享/搜索/任务/会话/日志等。重复执行使用 `--force` 清理上次演示数据后重建。测试用户密码为 `demo-pass-1234`，带密码分享密码为 `share-pass-1234`。
 
-容器镜像使用多阶段构建：Node 仅用于构建 `web/dist`，Go 阶段 `CGO_ENABLED=0 -trimpath -ldflags "-s -w"` 静态编译并内嵌前端，运行阶段为 `gcr.io/distroless/static-debian12:nonroot`，健康检查使用二进制内置 `haven healthcheck`。
+容器镜像使用多阶段构建：Node 仅用于构建 `web/dist`，Go 阶段 `CGO_ENABLED=0 -trimpath -ldflags "-s -w"` 静态编译并内嵌前端，运行阶段为 `gcr.io/distroless/static-debian12`（以 root 运行，便于管理挂载目录中的全部文件），健康检查使用二进制内置 `haven healthcheck`。
 
 ## Nginx 反向代理
 
@@ -252,6 +257,13 @@ haven.example.com {
 ## 浏览器扩展
 
 源码在 [`expand`](expand) 目录（Manifest V3），接口地址与现有后端兼容；若修改公开接口请同步检查扩展保存书签流程。
+
+安装与使用：
+
+1. 打开 Chrome / Edge 的 `chrome://extensions`（Edge 为 `edge://extensions`），开启“开发者模式”。
+2. 点击“加载已解压的扩展程序”，选择仓库中的 `expand` 目录。
+3. 先在 Haven 页面登录，然后点击扩展图标保存当前页书签，或打开扩展配置 API 地址。
+4. 扩展中 `{{}}` 占位符会替换为当前页面 URL 等信息，格式示例：`http://192.168.1.10:5555/addbmk#{{url}}`（按扩展界面提示填写）。
 
 ## 歌词格式
 

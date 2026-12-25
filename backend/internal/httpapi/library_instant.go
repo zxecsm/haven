@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -336,16 +337,20 @@ func (s *serverState) libraryInstantCopyBlob(ctx context.Context, userID, source
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	temp, err := s.fileNewTempPath(userID, "copy")
-	if err != nil {
-		return err
+	// 目标同目录临时文件，支持跨挂载点并保证原子落位；权限沿用目标或 0644。
+	mode := os.FileMode(0o644)
+	if overwrite {
+		if info, err := os.Stat(targetAbs); err == nil {
+			mode = info.Mode().Perm()
+		}
 	}
+	temp := filepath.Join(filepath.Dir(targetAbs), ".file-copy-"+id.New()+".tmp")
 	in, err := os.Open(sourceAbs)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}

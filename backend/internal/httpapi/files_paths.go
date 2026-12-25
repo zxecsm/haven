@@ -121,7 +121,7 @@ func (s *serverState) fileAllowConfigDir(ctx context.Context, userID string) boo
 	if err != nil || row == nil {
 		return false
 	}
-	return row.IsSuperadmin == 1
+	return userRowIsSuperadmin(row)
 }
 
 func fileNormalizeRelRead(input string) (string, error) {
@@ -499,7 +499,7 @@ func (s *serverState) fileUserRoot(ctx context.Context, userID string) (string, 
 		if err != nil {
 			return "", err
 		}
-		if row != nil && row.IsSuperadmin == 1 {
+		if userRowIsSuperadmin(row) {
 			root = s.paths.DataDir
 		}
 	}

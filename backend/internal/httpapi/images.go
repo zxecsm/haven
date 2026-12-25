@@ -269,12 +269,12 @@ func (s *serverState) handleImageThumb(c *gin.Context) {
 	user := currentUserFrom(c)
 	thumbPath, err := s.mediaImageThumbnail(c.Request.Context(), user.ID, idValue)
 	if err != nil {
-		abortWithError(c, err)
+		s.handleImageFile(c)
 		return
 	}
 	f, info, err := mediaOpenFileWithInfo(thumbPath)
 	if err != nil {
-		abortWithError(c, apperr.NotFound("图片不存在"))
+		s.handleImageFile(c)
 		return
 	}
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")
@@ -465,12 +465,12 @@ func (s *serverState) registerPublicImageRoute(engine *gin.Engine) {
 func (s *serverState) handlePublicImageThumb(c *gin.Context) {
 	thumbPath, err := s.mediaImagePublicThumbnail(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		abortWithError(c, err)
+		s.handlePublicImage(c)
 		return
 	}
 	f, info, err := mediaOpenFileWithInfo(thumbPath)
 	if err != nil {
-		abortWithError(c, apperr.NotFound("图片不存在"))
+		s.handlePublicImage(c)
 		return
 	}
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")

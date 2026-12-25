@@ -301,17 +301,17 @@ func (s *serverState) handlePublicShareOwnerAvatar(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	target := filepath.Join(s.paths.AvatarsThumbDir, fmt.Sprintf("%s-%d.png", row.UserID, updatedAt))
-	thumbErr := imageutil.EnsureThumbnail(imageutil.ThumbnailTask{
+	targetBase := filepath.Join(s.paths.AvatarsThumbDir, fmt.Sprintf("%s-%d", row.UserID, updatedAt))
+	thumbPath, thumbErr := imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:      s.paths.BlobPath(hash),
-		Target:      target,
+		Target:      targetBase,
 		Size:        128,
 		Fit:         "cover",
 		Quality:     85,
 		FailMessage: "无法生成头像缩略图",
 	})
-	data, readErr := os.ReadFile(target)
-	contentType := "image/png"
+	data, readErr := os.ReadFile(thumbPath)
+	contentType := mediaMimeFromExt(thumbPath)
 	if thumbErr != nil || readErr != nil {
 		data, readErr = os.ReadFile(s.paths.BlobPath(hash))
 		if readErr != nil {
@@ -744,21 +744,17 @@ func (s *serverState) handlePublicShareCover(c *gin.Context) {
 			FailMessage:     "无法生成封面缩略图",
 			OversizeMessage: "封面尺寸过大，无法生成缩略图",
 		})
-		if thumbErr != nil {
-			abortWithError(c, thumbErr)
-			return
+		if thumbErr == nil {
+			if data, readErr := os.ReadFile(thumbPath); readErr == nil {
+				c.Header("Cache-Control", "private, max-age=86400")
+				c.Header("X-Content-Type-Options", "nosniff")
+				c.Header("Content-Type", shareCoverThumbContentType(thumbPath))
+				c.Status(http.StatusOK)
+				_, _ = c.Writer.Write(data)
+				return
+			}
 		}
-		data, readErr := os.ReadFile(thumbPath)
-		if readErr != nil {
-			abortWithError(c, apperr.NotFound("封面不存在"))
-			return
-		}
-		c.Header("Cache-Control", "private, max-age=86400")
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Type", shareCoverThumbContentType(thumbPath))
-		c.Status(http.StatusOK)
-		_, _ = c.Writer.Write(data)
-		return
+		// 缩略图失败回退到下方原封面
 	}
 	abs, mime, err := s.shareMusicPublicCover(ctx, row, trackID, unlocked)
 	if err != nil {
@@ -790,28 +786,9 @@ func (s *serverState) handlePublicShareIcon(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	ext := "png"
-	if idx := strings.LastIndexByte(path, '.'); idx >= 0 && idx < len(path)-1 {
-		ext = strings.ToLower(path[idx+1:])
-	}
-	contentType := "application/octet-stream"
-	switch ext {
-	case "png":
+	contentType := s.lib.BlobMime(ctx, filepath.Base(path))
+	if contentType == "" {
 		contentType = "image/png"
-	case "jpg", "jpeg":
-		contentType = "image/jpeg"
-	case "webp":
-		contentType = "image/webp"
-	case "gif":
-		contentType = "image/gif"
-	case "svg":
-		contentType = "image/svg+xml"
-	case "ico":
-		contentType = "image/x-icon"
-	case "avif":
-		contentType = "image/avif"
-	case "bmp":
-		contentType = "image/bmp"
 	}
 	data, readErr := os.ReadFile(path)
 	if readErr != nil {

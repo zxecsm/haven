@@ -673,13 +673,14 @@ func (c *realtimeClient) enqueue(data []byte) bool {
 		return false
 	default:
 	}
+	// 慢客户端只丢弃当前事件并保留连接（对齐旧实现），避免消息突发时踢人造成重连风暴。
 	if len(c.out) >= cap(c.out) {
-		return false
+		return true
 	}
 	size := int64(len(data))
 	pending := c.pendingBytes.Load()
 	if pending > 0 && pending+size > realtimeMaxBufferedBytes {
-		return false
+		return true
 	}
 	select {
 	case c.out <- data:
@@ -688,7 +689,7 @@ func (c *realtimeClient) enqueue(data []byte) bool {
 	case <-c.stop:
 		return false
 	default:
-		return false
+		return true
 	}
 }
 

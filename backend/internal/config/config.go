@@ -62,8 +62,44 @@ func parseCookieSecure(value string) string {
 	}
 }
 
+// loadDotEnv 读取当前目录下可选的 .env 文件；已存在的进程环境变量优先，不被覆盖。
+func loadDotEnv() {
+	path := strings.TrimSpace(os.Getenv("HAVEN_ENV_FILE"))
+	if path == "" {
+		path = ".env"
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); exists {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+			value = value[1 : len(value)-1]
+		}
+		_ = os.Setenv(key, value)
+	}
+}
+
 // LoadEnv 读取环境变量，语义对齐旧 server/src/config/env.ts。
 func LoadEnv() Env {
+	loadDotEnv()
 	nodeEnv := os.Getenv("NODE_ENV")
 	if nodeEnv == "" {
 		nodeEnv = "development"
@@ -84,7 +120,7 @@ func LoadEnv() Env {
 
 	dataDir := strings.TrimSpace(os.Getenv("HAVEN_DATA_DIR"))
 	if dataDir == "" {
-		dataDir = "/data"
+		dataDir = "app_data"
 	}
 	if abs, err := filepath.Abs(dataDir); err == nil {
 		dataDir = abs

@@ -14,6 +14,7 @@
 //   web        仅构建前端（web/dist）
 //   build      构建前端 → 复制到 backend/internal/web/public → 静态编译二进制
 //   smoke      运行冒烟测试 scripts/smoke.mjs
+//   seed-demo  运行已构建二进制的 seed-demo（需先 build）
 //   bench      运行 Go benchmark（-benchmem）
 //   vuln       govulncheck ./...
 //   clean      清理 backend/bin 与 web/dist
@@ -439,6 +440,15 @@ function smoke() {
   run(process.execPath, ['scripts/smoke.mjs'], { cwd: ROOT });
 }
 
+function seedDemo() {
+  const bin = join(BACKEND, 'bin', `haven${EXE}`);
+  if (!existsSync(bin)) fail('未找到 backend/bin/haven，请先执行 `npm run build` 或 `make build`');
+  run(bin, ['seed-demo', ...process.argv.slice(3)], {
+    cwd: ROOT,
+    env: { HAVEN_DATA_DIR: process.env.HAVEN_DATA_DIR || join(ROOT, 'app_data') },
+  });
+}
+
 function bench() {
   run('go', ['test', './...', '-run', '^$', '-bench', '.', '-benchmem'], {
     cwd: BACKEND,
@@ -473,6 +483,7 @@ const TARGETS = {
   web,
   build,
   smoke,
+  'seed-demo': seedDemo,
   bench,
   vuln,
   clean,

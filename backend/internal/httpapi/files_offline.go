@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 var (
@@ -69,7 +71,7 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 		if err != nil {
 			return nil, err
 		}
-		allowPrivate = row != nil && row.IsSuperadmin == 1
+		allowPrivate = userRowIsSuperadmin(row)
 	}
 	parsed, err := bmkParseHTTPURL(rawURL, true, allowPrivate)
 	if err != nil {
@@ -131,11 +133,8 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 			total = maxBytes
 		}
 	}
-	temp, err := s.fileNewTempPath(userID, "offline")
-	if err != nil {
-		return nil, err
-	}
-	out, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	temp := filepath.Join(filepath.Dir(target.Abs), ".file-offline-"+id.New()+".tmp")
+	out, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
 	}

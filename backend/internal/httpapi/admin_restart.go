@@ -263,7 +263,6 @@ func (s *serverState) registerAllAdminRoutes(api *gin.RouterGroup) {
 		return
 	}
 	admin := api.Group("/admin", s.session.requireAuth(), s.session.requireAdmin())
-	admin.Use(RequestMetricsMiddleware())
 
 	s.registerAdminConfigCore(admin)
 	admin.GET("/overview", s.handleAdminOverview)

@@ -102,7 +102,7 @@ func newServerState(deps Deps) *serverState {
 			detail:   "请求过于频繁，请稍后再试",
 		}
 	}, func(c *gin.Context) string {
-		return requestClientIP(c)
+		return ipKeyGenerator(requestClientIP(c))
 	}, false)
 
 	state.loginLimiter = newMemoryRateLimiter(func() rateLimitConfig {
@@ -115,7 +115,7 @@ func newServerState(deps Deps) *serverState {
 			recreateKey:    fmt.Sprintf("%d:%d", sec.LoginWindowMinutes, sec.LoginMaxAttempts),
 		}
 	}, func(c *gin.Context) string {
-		return requestClientIP(c)
+		return ipKeyGenerator(requestClientIP(c))
 	}, true)
 
 	state.statusLimiter = newMemoryRateLimiter(func() rateLimitConfig {
@@ -150,7 +150,8 @@ func New(deps Deps) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
 	engine.HandleMethodNotAllowed = false
-	engine.RedirectTrailingSlash = false
+	// 兼容旧版 Express 行为：集合根路径带尾斜杠时自动重定向到无斜杠形式。
+	engine.RedirectTrailingSlash = true
 	engine.RemoveExtraSlash = false
 	engine.MaxMultipartMemory = 0 // 不使用会缓存整表单的 ParseMultipartForm
 
@@ -158,6 +159,7 @@ func New(deps Deps) *gin.Engine {
 		RequestIDMiddleware(),
 		AccessLogMiddleware(deps.Logger),
 		TrustMiddleware(state.trust),
+		RequestMetricsMiddleware(),
 		SecurityHeadersMiddleware(),
 		CompressionMiddleware(),
 		RecoveryMiddleware(deps.Logger),
@@ -210,6 +212,19 @@ func New(deps Deps) *gin.Engine {
 	if deps.BackgroundCtx != nil && state.db != nil && state.config != nil {
 		state.startReminderScheduler(deps.BackgroundCtx)
 		state.startBackgroundMaintenance(deps.BackgroundCtx)
+		// 每 5 秒采样一次请求指标，供管理后台曲线图使用（对齐旧版）。
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-deps.BackgroundCtx.Done():
+					return
+				case <-ticker.C:
+					ensureAdminMetricSample(state)
+				}
+			}
+		}()
 	}
 	if deps.BackgroundCtx != nil {
 		stopBuildWatch := web.WatchWebBuild(state.env.PublicDir, func(build web.WebBuild) {

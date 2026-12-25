@@ -329,7 +329,7 @@ func (s *serverState) uploadResolveUserRoot(ctx context.Context, userID string) 
 		if err != nil {
 			return "", err
 		}
-		if row != nil && row.IsSuperadmin == 1 {
+		if userRowIsSuperadmin(row) {
 			root = s.paths.DataDir
 		}
 	}
@@ -501,6 +501,14 @@ func uploadCopyFileStream(src, dst string, exclusive bool, tc *taskRunContext) e
 }
 
 func uploadMoveIntoPlace(tempAbs, targetAbs string, overwrite bool, tc *taskRunContext) error {
+	// 新文件默认沿用 0644（受 umask 影响）；覆盖已有文件时保留原权限。
+	mode := os.FileMode(0o644)
+	if overwrite {
+		if info, err := os.Stat(targetAbs); err == nil {
+			mode = info.Mode().Perm()
+		}
+	}
+	_ = os.Chmod(tempAbs, mode)
 	if !overwrite {
 		if err := os.Link(tempAbs, targetAbs); err == nil {
 			_ = os.Remove(tempAbs)
@@ -527,7 +535,8 @@ func uploadMoveIntoPlace(tempAbs, targetAbs string, overwrite bool, tc *taskRunC
 			}
 		}
 	}
-	tmp := filepath.Join(filepath.Dir(tempAbs), "file-up-"+id.New()+".tmp")
+	// 临时文件必须放在目标目录，跨挂载点时才能通过同目录 rename 原子落位。
+	tmp := filepath.Join(filepath.Dir(targetAbs), ".file-up-"+id.New()+".tmp")
 	if err := uploadCopyFileStream(tempAbs, tmp, false, tc); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -542,6 +551,7 @@ func uploadMoveIntoPlace(tempAbs, targetAbs string, overwrite bool, tc *taskRunC
 		_ = os.Remove(tmp)
 		return err
 	}
+	_ = os.Chmod(targetAbs, mode)
 	_ = os.Remove(tempAbs)
 	return nil
 }
@@ -644,55 +654,35 @@ type uploadFileEntry struct {
 }
 
 func (s *serverState) uploadBuildEntry(ctx context.Context, userID, rel, abs, name string, wasSkipped bool) (*uploadFileEntry, error) {
-	root, err := s.uploadResolveUserRoot(ctx, userID)
+	_ = abs
+	resolved, err := s.fileDescribeEntry(ctx, userID, rel)
 	if err != nil {
 		return nil, err
 	}
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
-	realAbs, err := uploadResolveWithinRoot(root, abs, false, allowConfigDir)
-	if err != nil {
-		return nil, uploadPathError(err)
+	entry := s.fileToEntry(resolved, name, true)
+	if entry == nil {
+		return nil, uploadPathError(errors.New("无法读取文件信息"))
 	}
-	info, err := os.Stat(realAbs)
-	if err != nil {
-		return nil, err
-	}
-	kind := "file"
-	size := info.Size()
-	mime := uploadMimeOf(name)
-	ext := uploadExtensionOf(name)
-	isText := uploadIsTextName(name)
-	linkType := "file"
-	if info.IsDir() {
-		kind = "dir"
-		size = 0
-		mime = "inode/directory"
-		ext = ""
-		isText = false
-		linkType = "dir"
-	}
-	mtime := info.ModTime().UnixMilli()
-	perm := info.Mode().Perm()
 	return &uploadFileEntry{
-		Name:           name,
-		Path:           rel,
-		Kind:           kind,
-		Size:           size,
-		Mtime:          mtime,
-		Birthtime:      mtime,
-		Ctime:          mtime,
-		Mime:           mime,
-		Ext:            ext,
-		IsText:         isText,
-		Mode:           fmt.Sprintf("%03o", perm),
-		ModeText:       uploadPermissionText(perm),
-		UID:            0,
-		GID:            0,
-		Nlink:          1,
-		IsSymlink:      false,
-		HardLink:       false,
-		LinkTargetType: linkType,
-		LinkExternal:   false,
+		Name:           entry.Name,
+		Path:           entry.Path,
+		Kind:           entry.Kind,
+		Size:           entry.Size,
+		Mtime:          entry.Mtime,
+		Birthtime:      entry.Birthtime,
+		Ctime:          entry.Ctime,
+		Mime:           entry.Mime,
+		Ext:            entry.Ext,
+		IsText:         entry.IsText,
+		Mode:           entry.Mode,
+		ModeText:       entry.ModeText,
+		UID:            entry.UID,
+		GID:            entry.GID,
+		Nlink:          int(entry.Nlink),
+		IsSymlink:      entry.IsSymlink,
+		HardLink:       entry.HardLink,
+		LinkTargetType: entry.LinkTargetType,
+		LinkExternal:   entry.LinkExternal,
 		WasSkipped:     wasSkipped,
 	}, nil
 }

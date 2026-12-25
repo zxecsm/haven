@@ -375,6 +375,7 @@ func (s *serverState) registerFileRoutes(api *gin.RouterGroup) {
 	files.POST("/zip", s.handleFileZip)
 	files.POST("/unzip", s.handleFileUnzip)
 	files.POST("/offline", s.handleFileOffline)
+	files.POST("/import-media", s.handleFileImportMedia)
 
 	files.GET("/favorites", s.handleFileFavorites)
 	files.POST("/favorites", s.handleFileFavoriteToggle)

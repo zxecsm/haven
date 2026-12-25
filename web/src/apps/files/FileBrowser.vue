@@ -138,7 +138,9 @@ const props = defineProps<{
 const THUMB_MIN_BYTES = 100 * 1024;
 
 const inThumbnailDir = computed(
-  () => props.path === '/.haven/thumbnails' || props.path.startsWith('/.haven/thumbnails/'),
+  () =>
+    props.path === '/.haven/cache/thumbnails' ||
+    props.path.startsWith('/.haven/cache/thumbnails/'),
 );
 
 const isConfigDir = computed(

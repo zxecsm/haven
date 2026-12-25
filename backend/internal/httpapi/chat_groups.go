@@ -363,9 +363,12 @@ func (s *serverState) chatGroupUpdate(ctx context.Context, userID, convID string
 
 func (s *serverState) chatGroupAddMembers(ctx context.Context, userID, convID string, userIDs []string) (*chatGroupAddMembersResponse, error) {
 	repo := s.chatRepo()
-	conv, _, err := s.chatGroupRequire(ctx, repo, userID, convID)
+	conv, member, err := s.chatGroupRequire(ctx, repo, userID, convID)
 	if err != nil {
 		return nil, err
+	}
+	if member.Role != chatRoleOwner && member.Role != chatRoleAdmin {
+		return nil, apperr.Forbidden("只有群主或管理员可以邀请成员")
 	}
 	now := timeutil.NowMs()
 	uniqueIDs := make([]string, 0, len(userIDs))

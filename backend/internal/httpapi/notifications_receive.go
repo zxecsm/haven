@@ -256,6 +256,5 @@ func (s *serverState) notifyReceive(c *gin.Context) {
 
 // registerNotifyReceiveRoutes 在给定分组（旧实现挂载于 /api/s）上注册外部收信接口。
 func (s *serverState) registerNotifyReceiveRoutes(api *gin.RouterGroup) {
-	api.GET("/:token", s.notifyReceive)
-	api.POST("/:token", s.notifyReceive)
+	api.Any("/:token", s.notifyReceive)
 }

@@ -797,37 +797,31 @@ func (s *serverState) musicHandleCoverGet(c *gin.Context) {
 	}
 	user := currentUserFrom(c)
 	if hasSize {
-		path, err := s.musicCoverThumbnail(c.Request.Context(), user.ID, trackID, size)
-		if err != nil {
-			abortWithError(c, err)
-			return
+		if path, thumbErr := s.musicCoverThumbnail(c.Request.Context(), user.ID, trackID, size); thumbErr == nil {
+			if f, openErr := os.Open(path); openErr == nil {
+				info, statErr := f.Stat()
+				if statErr == nil {
+					contentType := "application/octet-stream"
+					switch strings.ToLower(filepath.Ext(path)) {
+					case ".png":
+						contentType = "image/png"
+					case ".jpg", ".jpeg":
+						contentType = "image/jpeg"
+					case ".webp":
+						contentType = "image/webp"
+					}
+					c.Header("Cache-Control", "private, max-age=31536000, immutable")
+					c.Header("X-Content-Type-Options", "nosniff")
+					c.Header("Content-Type", contentType)
+					c.Header("ETag", fileWeakETag(info))
+					http.ServeContent(c.Writer, c.Request, filepath.Base(path), info.ModTime(), f)
+					_ = f.Close()
+					return
+				}
+				_ = f.Close()
+			}
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			fileResponseError(c, err, "raw")
-			return
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			fileResponseError(c, err, "raw")
-			return
-		}
-		contentType := "application/octet-stream"
-		switch strings.ToLower(filepath.Ext(path)) {
-		case ".png":
-			contentType = "image/png"
-		case ".jpg", ".jpeg":
-			contentType = "image/jpeg"
-		case ".webp":
-			contentType = "image/webp"
-		}
-		c.Header("Cache-Control", "private, max-age=31536000, immutable")
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Type", contentType)
-		c.Header("ETag", fileWeakETag(info))
-		http.ServeContent(c.Writer, c.Request, filepath.Base(path), info.ModTime(), f)
-		return
+		// 缩略图失败回退到下方原封面
 	}
 	file, err := s.musicCoverFile(c.Request.Context(), user.ID, trackID)
 	if err != nil {

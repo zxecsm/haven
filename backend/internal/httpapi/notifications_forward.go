@@ -1054,7 +1054,7 @@ func (s *serverState) dispatchForward(notification notificationLike, user *db.Us
 		return
 	}
 	ctx := buildForwardContext(notification)
-	allowPrivate := user.IsSuperadmin == 1
+	allowPrivate := userRowIsSuperadmin(user)
 	selfToken := user.ReceiveToken
 	retries := 1
 	if s != nil && s.config != nil {

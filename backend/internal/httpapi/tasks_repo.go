@@ -7,10 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"go.uber.org/zap"
-
 	"github.com/zxecsm/haven/backend/internal/db"
-	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 type taskDBWrite struct {
@@ -363,84 +360,26 @@ func taskTrimNotifications(database *db.DB, userID string, keep int) error {
 	return err
 }
 
-// taskNotifyFailure 对齐旧 notificationService.push(task 失败通知) 的最小实现：
-// 未读去重合并、首次插入后裁剪、写入后推送 notify 事件。
+// taskNotifyFailure 复用统一通知推送路径：未读去重合并、裁剪、WS 推送与外部转发。
 func (s *serverState) taskNotifyFailure(t *taskRecord) error {
 	if s == nil || s.db == nil || s.db.SQL == nil {
 		return nil
 	}
-	ctx := context.Background()
-	now := taskNowMs()
-	payloadMap := map[string]any{
-		"taskId":   t.id,
-		"taskType": t.typeName,
-	}
-	payloadBytes, err := json.Marshal(taskNotifyPayload{TaskID: t.id, TaskType: t.typeName})
-	if err != nil {
-		return err
-	}
-	payloadJSON := string(payloadBytes)
 	bodyErr := t.errMsg
 	if bodyErr == "" {
 		bodyErr = "未知错误"
 	}
 	body := fmt.Sprintf("%s：%s", t.title, bodyErr)
-	dedupeKey := "task-failed:" + t.id
-
-	var existingID string
-	err = s.db.SQL.QueryRowContext(ctx, `SELECT id FROM notification
-         WHERE user_id = ? AND dedupe_key = ? AND read_at IS NULL
-         ORDER BY updated_at DESC
-         LIMIT 1`, t.userID, dedupeKey).Scan(&existingID)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-		existingID = ""
-	}
-	if err != nil {
-		return err
-	}
-
-	var row *taskNotificationRow
-	if existingID != "" {
-		row, err = taskScanNotificationRow(s.db.SQL.QueryRowContext(ctx, `UPDATE notification
-           SET kind = ?, title = ?, body = ?, app = ?, payload = ?,
-               ref_type = ?, ref_id = ?, updated_at = ?
-           WHERE id = ? AND read_at IS NULL
-           RETURNING `+taskNotificationColumns,
-			"task", "任务失败", body, "tasks", payloadJSON,
-			"task", t.id, now, existingID,
-		))
-	} else {
-		row, err = taskScanNotificationRow(s.db.SQL.QueryRowContext(ctx, `INSERT INTO notification
-             (id, user_id, kind, title, body, app, payload, dedupe_key, ref_type, ref_id, read_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-           RETURNING `+taskNotificationColumns,
-			id.New(), t.userID, "task", "任务失败", body, "tasks", payloadJSON,
-			dedupeKey, "task", t.id, now, now,
-		))
-		if err == nil {
-			if trimErr := taskTrimNotifications(s.db, t.userID, s.taskNotificationsLimit()); trimErr != nil {
-				s.taskLogWarn("通知裁剪失败", zap.String("userId", t.userID), zap.Error(trimErr))
-			}
-		}
-	}
-	if err != nil {
-		return err
-	}
-
-	public := taskNotificationPublic{
-		ID:        row.ID,
-		Kind:      row.Kind,
-		Title:     row.Title,
-		Body:      row.Body,
-		App:       row.App,
-		Payload:   payloadMap,
-		RefType:   row.RefType,
-		RefID:     row.RefID,
-		ReadAt:    row.ReadAt,
-		CreatedAt: row.CreatedAt,
-		UpdatedAt: row.UpdatedAt,
-	}
-	s.pushToUser(t.userID, "notify", taskNotifyEvent{Notification: public})
+	s.notificationPush(notificationPushInput{
+		UserID:    t.userID,
+		Kind:      "task",
+		Title:     "任务失败",
+		Body:      body,
+		App:       "tasks",
+		Payload:   map[string]any{"taskId": t.id, "taskType": t.typeName},
+		DedupeKey: "task-failed:" + t.id,
+		RefType:   "task",
+		RefID:     t.id,
+	})
 	return nil
 }

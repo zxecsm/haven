@@ -1577,6 +1577,19 @@ type bmkPageQuery struct {
 	Q        string
 }
 
+// bmkRejectDuplicateQuery 拒绝重复 query 参数（旧版 Zod 标量字段会 400）。
+func bmkRejectDuplicateQuery(c *gin.Context) error {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return nil
+	}
+	for key, values := range c.Request.URL.Query() {
+		if len(values) > 1 {
+			return fieldError(key, "查询参数只能出现一次")
+		}
+	}
+	return nil
+}
+
 func bmkQueryFirst(c *gin.Context, key string) (string, bool) {
 	if c.Request == nil || c.Request.URL == nil {
 		return "", false
@@ -1611,6 +1624,9 @@ func bmkCoerceIntQuery(field, raw string, min, max int) (int, error) {
 
 func bmkParsePageQuery(c *gin.Context) (bmkPageQuery, error) {
 	out := bmkPageQuery{Page: 1, PageSize: 60}
+	if err := bmkRejectDuplicateQuery(c); err != nil {
+		return out, err
+	}
 	if raw, ok := bmkQueryFirst(c, "page"); ok {
 		value, err := bmkCoerceIntQuery("page", raw, 1, math.MaxInt32)
 		if err != nil {
@@ -1682,6 +1698,9 @@ func bmkParseListQuery(c *gin.Context) (bmkListInput, error) {
 }
 
 func bmkParseSearchQuery(c *gin.Context) (string, int, error) {
+	if err := bmkRejectDuplicateQuery(c); err != nil {
+		return "", 0, err
+	}
 	rawQ, ok := bmkQueryFirst(c, "q")
 	if !ok {
 		return "", 0, invalidTypeError("q", "string", nil, false)

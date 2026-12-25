@@ -406,6 +406,10 @@ func (s *serverState) handleSearchServeIcon(c *gin.Context) {
 }
 
 func (s *serverState) handleSearchHistoryList(c *gin.Context) {
+	if err := bmkRejectDuplicateQuery(c); err != nil {
+		abortWithError(c, err)
+		return
+	}
 	maxLimit := s.searchLimits().History
 	if maxLimit < 1 {
 		maxLimit = 1

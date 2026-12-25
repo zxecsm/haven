@@ -22,6 +22,12 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 				s.logger.Warn("清理文件库失效引用失败", zap.Error(err))
 			}
 		}
+		// 撤销/过期分享在启动时先清理一次（与旧版一致），之后每天清理
+		if s.db != nil {
+			if _, err := s.shareCleanupRevokedShares(ctx); err != nil && s.logger != nil {
+				s.logger.Warn("清理历史撤销分享失败", zap.Error(err))
+			}
+		}
 
 		hourly := time.NewTicker(time.Hour)
 		daily := time.NewTicker(24 * time.Hour)
@@ -48,14 +54,8 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 					_, _ = s.cleanupExpiredFriendRequests(ctx)
 					_, _ = s.cleanupClearedChatMessages(ctx)
 					s.cleanupQuarantineForActiveUsers(ctx)
-					if s.lib != nil {
-						if _, err := s.lib.SweepLibrary(ctx, nil); err != nil && s.logger != nil {
-							s.logger.Warn("自动清理文件库失败", zap.Error(err))
-						}
-						if _, err := s.lib.PruneLibraryTrash(7 * 24 * 60 * 60 * 1000); err != nil && s.logger != nil {
-							s.logger.Warn("清理文件库临时目录失败", zap.Error(err))
-						}
-					}
+					// 文件库物理清理保留给超级管理员手动触发（POST /api/library/cleanup），
+					// 避免自动删除仍可用于秒传恢复的 blob。
 				}
 			}
 		}

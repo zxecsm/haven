@@ -822,7 +822,7 @@ func TestTaskErrorSanitizationAndFailureNotification(t *testing.T) {
 	if len(notifyPushes) != 1 {
 		t.Fatalf("notify pushes=%d want 1", len(notifyPushes))
 	}
-	event, ok := notifyPushes[0].Data.(taskNotifyEvent)
+	event, ok := notifyPushes[0].Data.(notificationNotifyEvent)
 	if !ok {
 		t.Fatalf("notify push type=%T", notifyPushes[0].Data)
 	}

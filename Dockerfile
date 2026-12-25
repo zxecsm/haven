@@ -43,13 +43,14 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out/data && chmod 0755 /out/data
 
 # ---------- runtime base ----------
-# distroless static 自带 CA 证书与时区；Go 二进制另有内嵌 tzdata，非 root 运行。
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime-base
-ENV HOST=0.0.0.0 \
+# distroless static 自带 CA 证书与时区；Go 二进制另有内嵌 tzdata。
+# 以 root 运行，便于容器内直接管理挂载目录的全部文件（文件管理器超级管理员根目录即 /data）。
+FROM gcr.io/distroless/static-debian12:latest AS runtime-base
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
     PORT=5555 \
     HAVEN_DATA_DIR=/data
 WORKDIR /app
-USER nonroot:nonroot
 EXPOSE 5555
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
@@ -62,10 +63,10 @@ CMD ["serve"]
 # 不再在 Docker buildx 里冷编译（cache mount 不会被 type=gha 缓存导出）。
 # buildx 命名上下文 havendist 指向只包含 haven 可执行文件的目录。
 FROM runtime-base AS runtime-dist
-COPY --from=havendist --chown=nonroot:nonroot /haven /usr/local/bin/haven
-COPY --chown=nonroot:nonroot backend/internal/web/public/.gitkeep /data/.gitkeep
+COPY --from=havendist /haven /usr/local/bin/haven
+COPY backend/internal/web/public/.gitkeep /data/.gitkeep
 
 # ---------- runtime: 本地 / 完整构建（默认目标，必须是最后一个 stage） ----------
 FROM runtime-base AS runtime
-COPY --from=go-build --chown=nonroot:nonroot /out/haven /usr/local/bin/haven
-COPY --from=go-build --chown=nonroot:nonroot /out/data /data
+COPY --from=go-build /out/haven /usr/local/bin/haven
+COPY --from=go-build /out/data /data

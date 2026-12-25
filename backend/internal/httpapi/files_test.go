@@ -1136,7 +1136,7 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 		t.Fatalf("zip ratio bomb should be rejected: %+v", ratioDone)
 	}
 
-	// 符号链接条目：统一拒绝解压
+	// 符号链接条目：按普通文件写出其目标路径文本（不创建真实链接）
 	filesTestWriteZip(t, filepath.Join(adminRoot, "link.zip"), func(zw *zip.Writer) {
 		fh := &zip.FileHeader{Name: "deep-link", Method: zip.Store}
 		fh.SetMode(os.ModeSymlink | 0o777)
@@ -1147,11 +1147,17 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 		_, _ = w.Write([]byte("target.txt"))
 	})
 	linkDone := e.waitTask(e.adminCookie, filesTestStartTask(t, e.jsonReq(http.MethodPost, "/api/files/unzip", e.adminCookie, map[string]any{"path": "/link.zip"})))
-	if linkDone["status"] != "error" || !strings.Contains(linkDone["error"].(string), "符号链接") {
-		t.Fatalf("symlink-entry unzip should be rejected: %+v", linkDone)
+	if linkDone["status"] != "done" {
+		t.Fatalf("symlink-entry unzip should succeed: %+v", linkDone)
+	}
+	if info, err := os.Lstat(filepath.Join(adminRoot, "link", "deep-link")); err != nil || fileInfoIsSymlink(info) {
+		t.Fatalf("symlink entry should be extracted as regular file: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(adminRoot, "link", "deep-link")); err != nil || string(got) != "target.txt" {
+		t.Fatalf("symlink entry content=%q err=%v", got, err)
 	}
 
-	// 真实软链接打包再解压：包含符号链接条目的压缩包直接拒绝
+	// 真实软链接打包再解压：解压为普通文件并写出链接目标路径文本
 	targetFile := filepath.Join(adminRoot, "real-target.txt")
 	if err := os.WriteFile(targetFile, []byte("real target content"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1166,8 +1172,11 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 		}
 		uz := e.jsonReq(http.MethodPost, "/api/files/unzip", e.adminCookie, map[string]any{"path": "/soft-pack.zip"})
 		uzd := e.waitTask(e.adminCookie, filesTestStartTask(t, uz))
-		if uzd["status"] != "error" || !strings.Contains(uzd["error"].(string), "符号链接") {
-			t.Fatalf("unzip symlink pack should be rejected: %+v", uzd)
+		if uzd["status"] != "done" {
+			t.Fatalf("unzip symlink pack should succeed: %+v", uzd)
+		}
+		if got, err := os.ReadFile(filepath.Join(adminRoot, "soft-pack", "soft-link.txt")); err != nil || string(got) != "real-target.txt" {
+			t.Fatalf("unzipped symlink target content=%q err=%v", got, err)
 		}
 	}
 }
@@ -1278,7 +1287,7 @@ func TestFilesStage3OfflineServeThumbAndUpload(t *testing.T) {
 		t.Fatalf("large HEAD length unexpected: %d %s", largeHead.code, largeHead.header.Get("Content-Length"))
 	}
 
-	// 缩略图：透明 PNG -> PNG，不透明 PNG/JPEG -> JPEG；超大长宽比/不支持格式报错
+	// 缩略图：透明 PNG -> PNG，不透明 PNG/JPEG -> JPEG；缩略图失败时回退原图
 	pngAlpha := filesTestPNG(t, 16, 16, true)
 	pngOpaque := filesTestPNG(t, 16, 16, false)
 	jpegBytes := filesTestJPEG(t, 16, 12)
@@ -1311,14 +1320,15 @@ func TestFilesStage3OfflineServeThumbAndUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	tallRes := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/thumb", map[string]string{"path": "/tall.png"}), e.adminCookie, nil)
-	if tallRes.code != http.StatusBadRequest {
-		t.Fatalf("tall thumb should be 400: %d %s", tallRes.code, tallRes.body)
+	if tallRes.code != http.StatusOK || !strings.Contains(tallRes.header.Get("Content-Type"), "image/png") || string(tallRes.body) != string(tall) {
+		t.Fatalf("tall thumb should fallback to original png: %d ct=%s", tallRes.code, tallRes.header.Get("Content-Type"))
 	}
-	if err := os.WriteFile(filepath.Join(adminRoot, "bad.svg"), []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), 0o644); err != nil {
+	svgData := []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)
+	if err := os.WriteFile(filepath.Join(adminRoot, "bad.svg"), svgData, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/thumb", map[string]string{"path": "/bad.svg"}), e.adminCookie, nil); res.code != http.StatusBadRequest {
-		t.Fatalf("svg thumb should be 400: %d %s", res.code, res.body)
+	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/thumb", map[string]string{"path": "/bad.svg"}), e.adminCookie, nil); res.code != http.StatusOK || !strings.Contains(res.header.Get("Content-Type"), "image/svg+xml") || res.header.Get("Content-Security-Policy") != "sandbox" {
+		t.Fatalf("svg thumb should fallback to original svg: %d ct=%s csp=%s", res.code, res.header.Get("Content-Type"), res.header.Get("Content-Security-Policy"))
 	}
 	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/thumb", map[string]string{"path": "/中文.txt"}), e.adminCookie, nil); res.code != http.StatusBadRequest || !strings.Contains(res.body2String(), "不是图片文件") {
 		t.Fatalf("non-image thumb should be 400: %d %s", res.code, res.body)

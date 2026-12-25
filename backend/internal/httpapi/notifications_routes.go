@@ -231,10 +231,7 @@ func parseNotificationSettingsInput(c *gin.Context) (*notificationSettingsInput,
 }
 
 func notifIsSuperadminRow(row *db.UserRow) bool {
-	if row == nil {
-		return false
-	}
-	return row.Role == "superadmin" || row.IsSuperadmin == 1
+	return userRowIsSuperadmin(row)
 }
 
 func (s *serverState) notifSettingsFor(ctx context.Context, userID string) (notificationSettingsResponse, error) {

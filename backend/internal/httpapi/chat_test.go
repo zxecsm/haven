@@ -1161,8 +1161,13 @@ func TestChatGroupsCRUDNicknamesLimitsHistory(t *testing.T) {
 	if len(candItems) != 1 || chatTestStr(candItems[0], "id") != carol.ID {
 		t.Fatalf("candidates=%s", candidates.body)
 	}
-	// 群满后邀请失败
-	overflow := e.req(http.MethodPost, "/api/chat/groups/"+groupID+"/members", aliceCookie, map[string]any{
+	// 普通成员不能邀请成员
+	memberInvite := e.req(http.MethodPost, "/api/chat/groups/"+groupID+"/members", aliceCookie, map[string]any{
+		"userIds": []string{carol.ID},
+	})
+	e.expectProblem(memberInvite, http.StatusForbidden, "FORBIDDEN", "只有群主或管理员可以邀请成员")
+	// 群满后邀请失败（群主邀请）
+	overflow := e.req(http.MethodPost, "/api/chat/groups/"+groupID+"/members", e.adminCookie, map[string]any{
 		"userIds": []string{carol.ID},
 	})
 	e.expectProblem(overflow, http.StatusBadRequest, "BAD_REQUEST", "群成员不能超过 3 人")
@@ -1270,14 +1275,14 @@ func TestChatGroupsCRUDNicknamesLimitsHistory(t *testing.T) {
 		}
 	}
 
-	// 邀请任意活跃成员可执行：先移除 bob 腾位置，再让 alice 邀请 carol
+	// 邀请任意活跃成员可执行：先移除 bob 腾位置，再由群主邀请 carol
 	removedBob := e.expect(e.req(http.MethodDelete, "/api/chat/groups/"+groupID+"/members/"+bob.ID, e.adminCookie, map[string]any{}), http.StatusOK)
 	if chatTestMap(t, removedBob)["removed"] != true {
 		t.Fatalf("remove bob=%s", removedBob.body)
 	}
 	// 被移除成员看不到会话
 	e.expect(e.req(http.MethodGet, "/api/chat/groups/"+groupID, bobCookie, nil), http.StatusNotFound)
-	added := e.expect(e.req(http.MethodPost, "/api/chat/groups/"+groupID+"/members", aliceCookie, map[string]any{
+	added := e.expect(e.req(http.MethodPost, "/api/chat/groups/"+groupID+"/members", e.adminCookie, map[string]any{
 		"userIds": []string{carol.ID},
 	}), http.StatusOK)
 	if chatTestNum(chatTestMap(t, added), "added") != 1 {

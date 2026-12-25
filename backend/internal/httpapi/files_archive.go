@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 const (
@@ -73,9 +74,8 @@ func fileZipEntryIsSpecial(fh *zip.FileHeader) bool {
 	if mode&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice|os.ModeIrregular) != 0 {
 		return true
 	}
-	if mode&os.ModeSymlink != 0 {
-		return true
-	}
+	// 符号链接条目（0o120000）解压时按普通文件写出其目标路径文本，不创建真实链接；
+	// 与旧版行为一致，也与 /api/files/zip 生成的条目保持自洽。
 	return false
 }
 
@@ -196,11 +196,8 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 		return nil, apperr.Conflict("同名文件已存在：" + name)
 	}
 
-	temp, err := s.fileNewTempPath(userID, "zip")
-	if err != nil {
-		return nil, err
-	}
-	output, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	temp := filepath.Join(filepath.Dir(target.Abs), ".file-zip-"+id.New()+".tmp")
+	output, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +380,7 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 			continue
 		}
 		if fileZipEntryIsSpecial(&fh.FileHeader) {
-			return nil, apperr.BadRequest("压缩包包含不支持的文件类型（如符号链接）")
+			return nil, apperr.BadRequest("压缩包包含不支持的文件类型（如设备、管道等特殊文件）")
 		}
 		destination := target.Abs
 		for _, seg := range segments {

@@ -167,13 +167,16 @@ func (s *serverState) fileReconcileTrashUser(ctx context.Context, userID string)
 	if err != nil {
 		return
 	}
+	// 回收站中无记录的残留条目只在长时间（7 天）无人认领后才清理，
+	// 避免意外中断/回滚失败时把用户文件立即永久删除。
+	orphanCutoff := time.Now().UnixMilli() - 7*24*60*60*1000
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == filePurgeDirName || valid[name] {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || info.ModTime().UnixMilli() >= cutoff {
+		if err != nil || info.ModTime().UnixMilli() >= orphanCutoff {
 			continue
 		}
 		_ = os.RemoveAll(filepath.Join(root, name))
@@ -287,6 +290,7 @@ func fileMeasureEntry(ctx *taskRunContext, abs string, budget *fileScanBudget) (
 func fileDeleteTree(ctx *taskRunContext, abs string, label string, countBytes bool) (fileDisposeStats, error) {
 	stats := fileDisposeStats{Failed: []fileDisposeFailure{}}
 	pendingDetail := 0
+	var statsMu sync.Mutex
 
 	display := func(path string) string {
 		rel, err := filepath.Rel(abs, path)
@@ -304,14 +308,25 @@ func fileDeleteTree(ctx *taskRunContext, abs string, label string, countBytes bo
 		return truncateString(msg, 1000)
 	}
 	record := func(bytes int64, path string) {
+		statsMu.Lock()
 		stats.Files++
 		stats.Bytes += bytes
-		ctx.Add(taskProgressAdd{Files: 1, Bytes: bytes})
 		pendingDetail++
+		detail := ""
 		if pendingDetail >= fileDetailEvery {
 			pendingDetail = 0
-			ctx.Set(taskProgressUpdate{Detail: taskStrPtr(truncateString("删除 "+display(path), 200))})
+			detail = truncateString("删除 "+display(path), 200)
 		}
+		statsMu.Unlock()
+		ctx.Add(taskProgressAdd{Files: 1, Bytes: bytes})
+		if detail != "" {
+			ctx.Set(taskProgressUpdate{Detail: taskStrPtr(detail)})
+		}
+	}
+	addFailure := func(path string, err error) {
+		statsMu.Lock()
+		stats.Failed = append(stats.Failed, fileDisposeFailure{Path: display(path), Error: safeMessage(err)})
+		statsMu.Unlock()
 	}
 
 	removeFile := func(path string) error {
@@ -331,14 +346,14 @@ func fileDeleteTree(ctx *taskRunContext, abs string, label string, countBytes bo
 			// 符号链接 / junction 只删除链接本身，绝不递归目标目录
 			if info, lstatErr := os.Lstat(path); lstatErr == nil && fileInfoIsSymlink(info) {
 				if fallbackErr := os.Remove(path); fallbackErr != nil {
-					stats.Failed = append(stats.Failed, fileDisposeFailure{Path: display(path), Error: safeMessage(fallbackErr)})
+					addFailure(path, fallbackErr)
 				}
 				return nil
 			}
 			// Windows 只读属性 / 特殊挂载兜底
 			_ = os.Chmod(path, 0o666)
 			if fallbackErr := os.RemoveAll(path); fallbackErr != nil {
-				stats.Failed = append(stats.Failed, fileDisposeFailure{Path: display(path), Error: safeMessage(fallbackErr)})
+				addFailure(path, fallbackErr)
 				return nil
 			}
 		}
@@ -388,9 +403,37 @@ func fileDeleteTree(ctx *taskRunContext, abs string, label string, countBytes bo
 				files = append(files, child)
 			}
 		}
-		for _, file := range files {
-			if err := removeFile(file); err != nil {
-				return stats, err
+		if len(files) <= 1 {
+			for _, file := range files {
+				if err := removeFile(file); err != nil {
+					return stats, err
+				}
+			}
+		} else {
+			sem := make(chan struct{}, fileUnlinkConcurrency)
+			var wg sync.WaitGroup
+			var errMu sync.Mutex
+			var firstErr error
+			for _, file := range files {
+				file := file
+				wg.Add(1)
+				sem <- struct{}{}
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					err := removeFile(file)
+					if err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+					}
+				}()
+			}
+			wg.Wait()
+			if firstErr != nil {
+				return stats, firstErr
 			}
 		}
 		stack = append(stack, frame{path: f.path, expanded: true, isDir: true})

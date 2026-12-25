@@ -190,7 +190,8 @@ func (s *serverState) handleFileThumb(c *gin.Context) {
 		OversizeMessage: "图片尺寸过大，无法生成缩略图",
 	})
 	if err != nil {
-		abortWithError(c, err)
+		// 缩略图失败时回退原图（缩略图只是优化，不应让图片在列表里直接裂掉）。
+		s.serveFileThumbFallback(c, resolved)
 		return
 	}
 	ext := fileExtensionOf(thumbPath)
@@ -205,13 +206,13 @@ func (s *serverState) handleFileThumb(c *gin.Context) {
 	}
 	f, err := os.Open(thumbPath)
 	if err != nil {
-		fileResponseError(c, err, "raw")
+		s.serveFileThumbFallback(c, resolved)
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		fileResponseError(c, err, "raw")
+		s.serveFileThumbFallback(c, resolved)
 		return
 	}
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")
@@ -219,4 +220,16 @@ func (s *serverState) handleFileThumb(c *gin.Context) {
 	c.Header("Content-Type", contentType)
 	c.Header("ETag", fileWeakETag(info))
 	http.ServeContent(c.Writer, c.Request, filepath.Base(thumbPath), info.ModTime(), f)
+}
+
+func (s *serverState) serveFileThumbFallback(c *gin.Context, resolved *fileResolved) {
+	if resolved == nil || resolved.Real == "" {
+		abortWithError(c, apperr.NotFound("文件不存在"))
+		return
+	}
+	name := fileBaseNameWith(resolved.Rel, resolved.AllowConfigDir)
+	if name == "" {
+		name = filepath.Base(resolved.Real)
+	}
+	fileServeOpen(c, resolved.Real, name, true, fileMimeOf(name), "private, max-age=31536000, immutable", "raw")
 }

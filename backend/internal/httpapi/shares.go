@@ -97,7 +97,7 @@ func shareParseListQuery(c *gin.Context) (kinds []string, kindsPresent bool, pag
 	var requestedPresent bool
 	if kindsRaw, present, kerr := shareQueryStringField(obj, "kinds", 200); kerr != nil {
 		return nil, false, 0, 0, "", kerr
-	} else if present {
+	} else if present && strings.TrimSpace(kindsRaw) != "" {
 		requestedPresent = true
 		for _, item := range strings.Split(kindsRaw, ",") {
 			trimmed := strings.TrimSpace(item)

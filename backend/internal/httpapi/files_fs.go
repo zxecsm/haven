@@ -4,9 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/zxecsm/haven/backend/internal/utils/id"
@@ -114,24 +112,16 @@ func fileCreateEntryLink(target, targetAbs string) error {
 	if _, err := os.Lstat(targetAbs); err == nil {
 		return errFileExists
 	}
-	if runtime.GOOS == "windows" && filepath.IsAbs(target) {
-		if err := os.Symlink(target, targetAbs); err == nil {
-			return nil
-		} else if fileIsExistsErr(err) {
+	// 没有创建符号链接的权限（Windows 普通用户、FAT/SMB 等）时降级为普通文件，
+	// 内容写入链接目标路径文本，保证复制/移动目录仍能完成（对齐旧实现）。
+	// 不再通过 cmd.exe 拼接路径，避免命令注入风险。
+	if err := os.WriteFile(targetAbs, []byte(target), 0o644); err != nil {
+		if fileIsExistsErr(err) {
 			return errFileExists
 		}
-		if _, err := os.Lstat(targetAbs); err == nil {
-			return errFileExists
-		}
-		// 普通权限下创建目录 junction 不需要额外权限（对齐旧实现）
-		if err := exec.Command("cmd", "/c", "mklink", "/J", targetAbs, target).Run(); err == nil {
-			return nil
-		}
-		if _, err := os.Lstat(targetAbs); err == nil {
-			return errFileExists
-		}
+		return err
 	}
-	return errors.New("无法创建符号链接")
+	return nil
 }
 
 func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail string, exclusive bool) error {
@@ -246,15 +236,18 @@ func (s *serverState) fileNewTempPath(userID, kind string) (string, error) {
 }
 
 func (s *serverState) fileAtomicWrite(userID, abs, content string) error {
-	tmp, err := s.fileNewTempPath(userID, "write")
-	if err != nil {
-		return err
+	_ = userID
+	// 临时文件放在目标同目录，保证同文件系统原子 rename；权限沿用原文件或 0644。
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(abs); err == nil {
+		mode = info.Mode().Perm()
 	}
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+	tmp := filepath.Join(filepath.Dir(abs), ".haven-write-"+id.New()+".tmp")
+	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := fileMovePath(tmp, abs, nil); err != nil {
+	if err := os.Rename(tmp, abs); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -262,10 +255,9 @@ func (s *serverState) fileAtomicWrite(userID, abs, content string) error {
 }
 
 func (s *serverState) fileWithOverwrite(userID, targetAbs string, action func() error) error {
-	backupAbs, err := s.fileNewTempPath(userID, "ow")
-	if err != nil {
-		return err
-	}
+	_ = userID
+	// 覆盖备份放在目标同目录，保证同文件系统 rename 原子性并支持跨挂载点场景。
+	backupAbs := filepath.Join(filepath.Dir(targetAbs), ".haven-ow-"+id.New())
 	if err := os.Rename(targetAbs, backupAbs); err != nil {
 		return err
 	}

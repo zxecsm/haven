@@ -128,12 +128,18 @@ func parsePublicFaviconQuery(c *gin.Context) (string, string, error) {
 	if !hasURL || len(urlValues) == 0 {
 		return "", "", invalidTypeError("url", "string", nil, false)
 	}
+	if len(urlValues) > 1 {
+		return "", "", fieldError("url", "url 参数只能出现一次")
+	}
 	rawURL := strings.TrimSpace(urlValues[0])
 	if err := checkStringRange(rawURL, "url", 1, 2048, "", ""); err != nil {
 		return "", "", err
 	}
 	format := "image"
 	if values, ok := query["format"]; ok && len(values) > 0 {
+		if len(values) > 1 {
+			return "", "", fieldError("format", "format 参数只能出现一次")
+		}
 		format = values[0]
 		if format != "image" && format != "json" {
 			return "", "", fieldError("format", `无效选项：期望以下之一 "image"|"json"`)

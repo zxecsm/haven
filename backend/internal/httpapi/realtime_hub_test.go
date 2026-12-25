@@ -1148,24 +1148,21 @@ func TestRealtimeHubSlowConsumerAndCleanup(t *testing.T) {
 	env := rtHubNewEnv(t, "")
 	slowUser, _, slowCookie := rtHubNewUserWithSession(t, env, "rt_slow_user")
 	fastUser, _, fastCookie := rtHubNewUserWithSession(t, env, "rt_fast_user")
-	_, slowID := rtHubDialRaw(t, env, slowCookie)
+	slowConn, slowID := rtHubDialRaw(t, env, slowCookie)
 	fast := rtHubDial(t, env, fastCookie, "")
 	fastConnID := rtHubHavenConnID(t, fast.nextType("haven", 2*time.Second))
 	rtHubSubscribe(t, fast, "ping")
 
 	payload := strings.Repeat("x", 64*1024)
-	dropped := false
 	for i := 0; i < 300; i++ {
 		env.state.publish("flood", map[string]any{"i": i, "blob": payload})
-		if !env.state.isUserConnection(slowUser.ID, slowID) {
-			dropped = true
-			break
-		}
 	}
-	if !dropped {
-		t.Fatal("slow consumer was not disconnected")
+	if !env.state.isUserConnection(slowUser.ID, slowID) {
+		t.Fatal("slow consumer should stay connected (only events dropped)")
 	}
-	rtHubWait(t, 2*time.Second, func() bool { return env.state.onlineCount() == 1 }, "slow client should be removed")
+	if env.state.onlineCount() != 2 {
+		t.Fatalf("online count=%d want 2", env.state.onlineCount())
+	}
 	if !env.state.isUserConnection(fastUser.ID, fastConnID) {
 		t.Fatal("fast client should remain connected")
 	}
@@ -1181,5 +1178,6 @@ func TestRealtimeHubSlowConsumerAndCleanup(t *testing.T) {
 	}
 
 	fast.closeClient()
-	rtHubWait(t, 2*time.Second, func() bool { return env.state.onlineCount() == 0 }, "fast client close cleanup")
+	_ = slowConn.Close()
+	rtHubWait(t, 2*time.Second, func() bool { return env.state.onlineCount() == 0 }, "client close cleanup")
 }

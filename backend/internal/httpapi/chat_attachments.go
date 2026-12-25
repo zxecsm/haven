@@ -73,18 +73,18 @@ func (s *serverState) serveChatThumb(c *gin.Context) {
 	}
 	thumbPath, contentType, err := s.chatThumbnailPath(c.Request.Context(), key)
 	if err != nil {
-		abortWithError(c, err)
+		s.serveChatFile(c)
 		return
 	}
 	f, err := os.Open(thumbPath)
 	if err != nil {
-		abortWithError(c, apperr.NotFound("图片不存在"))
+		s.serveChatFile(c)
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		abortWithError(c, apperr.NotFound("图片不存在"))
+		s.serveChatFile(c)
 		return
 	}
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")

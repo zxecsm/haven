@@ -98,7 +98,15 @@ var (
 	fileSnapshotMu    sync.Mutex
 	fileSnapshots     = map[string]*fileSearchSnapshot{}
 	fileSnapshotByKey = map[string]string{}
+
+	fileScanInflightMu sync.Mutex
+	fileScanInflight   = map[string]*fileSearchInflightEntry{}
 )
+
+type fileSearchInflightEntry struct {
+	task *taskView
+	done bool
+}
 
 func (s *serverState) fileSnapshotTTLMs() int64 {
 	sec := s.config.Get().Limits.Files.SearchSnapshotTtlSec
@@ -364,12 +372,34 @@ func (s *serverState) fileStartSearchScan(ctx context.Context, userID, path stri
 	if label == "/" {
 		label = "根目录"
 	}
+	inflightKey := fileSnapshotKey(userID, root, deep, revision)
+	if force {
+		inflightKey += "\x00force"
+	}
+	fileScanInflightMu.Lock()
+	if existing := fileScanInflight[inflightKey]; existing != nil {
+		task := existing.task
+		fileScanInflightMu.Unlock()
+		if task != nil {
+			return &fileSearchScanResult{Task: task}, nil
+		}
+		fileScanInflightMu.Lock()
+	}
+	entry := &fileSearchInflightEntry{}
 	task := s.taskStart(userID, taskStartOptions{
 		App:       "files",
 		Type:      "search-scan",
 		Title:     "搜索 " + label,
 		Ephemeral: true,
 	}, func(tctx *taskRunContext) (any, error) {
+		defer func() {
+			fileScanInflightMu.Lock()
+			entry.done = true
+			if fileScanInflight[inflightKey] == entry {
+				delete(fileScanInflight, inflightKey)
+			}
+			fileScanInflightMu.Unlock()
+		}()
 		snapshot, err := s.fileBuildSearchSnapshot(userID, root, deep, revision, tctx)
 		if err != nil {
 			return nil, err
@@ -382,6 +412,11 @@ func (s *serverState) fileStartSearchScan(ctx context.Context, userID, path stri
 			"builtAt":    snapshot.BuiltAt,
 		}, nil
 	})
+	if task != nil {
+		entry.task = task
+		fileScanInflight[inflightKey] = entry
+	}
+	fileScanInflightMu.Unlock()
 	return &fileSearchScanResult{Task: task}, nil
 }
 

@@ -252,12 +252,12 @@ func (s *serverState) handleWallpaperThumb(c *gin.Context) {
 	user := currentUserFrom(c)
 	thumbPath, err := s.mediaWallpaperThumbnail(c.Request.Context(), user.ID, idValue)
 	if err != nil {
-		abortWithError(c, err)
+		s.handleWallpaperFile(c)
 		return
 	}
 	f, info, err := mediaOpenFileWithInfo(thumbPath)
 	if err != nil {
-		abortWithError(c, apperr.NotFound("壁纸不存在"))
+		s.handleWallpaperFile(c)
 		return
 	}
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")

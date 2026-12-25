@@ -178,7 +178,7 @@ func parseAdminUserListQuery(c *gin.Context) (adminUserListQuery, error) {
 }
 
 func (s *serverState) isAdminTargetSuperadmin(row *db.UserRow) bool {
-	return row != nil && row.IsSuperadmin == 1
+	return userRowIsSuperadmin(row)
 }
 
 func (s *serverState) adminRequireActor(ctx context.Context, actorID string) (*db.UserRow, error) {
@@ -247,7 +247,7 @@ func (s *serverState) adminAudit(actorID, action string, targetIDs []string, ext
 
 // adminDeleteUserAccount 与旧 deleteUserAccount 一致：停用、清理会话/任务/目录/缩略图并删除用户。
 func (s *serverState) adminDeleteUserAccount(ctx context.Context, target *db.UserRow) error {
-	superadmin := target.IsSuperadmin == 1
+	superadmin := userRowIsSuperadmin(target)
 	if !superadmin {
 		if _, err := s.db.Users.SetStatus(ctx, target.ID, "disabled"); err != nil {
 			return err

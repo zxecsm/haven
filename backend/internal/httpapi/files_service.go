@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -966,8 +967,11 @@ func samePath(a, b string) bool {
 	if filepath.Clean(a) == filepath.Clean(b) {
 		return true
 	}
-	// Windows 大小写不敏感
-	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	// 仅在默认大小写不敏感的平台按忽略大小写比较；Linux 上允许仅大小写不同的重命名。
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return false
 }
 
 type fileTransferTargetInfo struct {
@@ -1236,16 +1240,18 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 			fileTrashReconcileMu.Unlock()
 			return ids, pathErr
 		}
-		trashAbs := filepath.Join(root, trashPath)
-		if err := fileMovePath(source.Abs, trashAbs, nil); err != nil {
-			fileTrashReconcileMu.Unlock()
-			return ids, err
-		}
+		// 先写回收站记录再移动文件：崩溃/失败时不会出现“文件在回收站但无记录”，
+		// 从而避免对账任务把用户文件当孤儿永久删除。
 		if err := fileTrashInsert(ctx, s, fileTrashRow{
 			ID: idValue, UserID: userID, OriginalPath: source.Rel, TrashPath: trashPath,
 			Name: name, Kind: kind, Size: size, DeletedAt: time.Now().UnixMilli(),
 		}); err != nil {
-			_ = fileMovePath(trashAbs, source.Abs, nil)
+			fileTrashReconcileMu.Unlock()
+			return ids, err
+		}
+		trashAbs := filepath.Join(root, trashPath)
+		if err := fileMovePath(source.Abs, trashAbs, nil); err != nil {
+			_ = fileTrashDeleteById(ctx, s, userID, idValue)
 			fileTrashReconcileMu.Unlock()
 			return ids, err
 		}

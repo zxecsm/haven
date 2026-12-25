@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"net/http"
 	"net/url"
@@ -435,16 +434,11 @@ func (s *serverState) handleBmkServeIcon(c *gin.Context) {
 		abortWithError(c, apperr.NotFound("图标不存在"))
 		return
 	}
-	mime := "application/octet-stream"
+	mime := "image/png"
 	var rowMime string
 	scanErr := s.db.SQL.QueryRowContext(ctx, "SELECT mime FROM library_blob WHERE hash = ?", file).Scan(&rowMime)
-	if scanErr == nil {
+	if scanErr == nil && rowMime != "" {
 		mime = rowMime
-	} else if scanErr == sql.ErrNoRows {
-		mime = "application/octet-stream"
-	}
-	if mime == "" {
-		mime = "image/png"
 	}
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")
 	c.Header("X-Content-Type-Options", "nosniff")

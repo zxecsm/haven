@@ -39,6 +39,10 @@ func (s *serverState) bmkHistoryMax(ctx context.Context) int {
 }
 
 func (s *serverState) handleBmkHistoryList(c *gin.Context) {
+	if err := bmkRejectDuplicateQuery(c); err != nil {
+		abortWithError(c, err)
+		return
+	}
 	maxLimit := s.bmkHistoryMax(c.Request.Context())
 	limit := 20
 	if maxLimit < limit {

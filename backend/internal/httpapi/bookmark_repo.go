@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf16"
+
+	"golang.org/x/net/idna"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/library"
@@ -297,6 +300,11 @@ func bmkParseHTTPURL(raw string, blockPrivate, allowPrivate bool) (*url.URL, err
 		return nil, apperr.BadRequest("URL 缺少主机名")
 	}
 	hostLower := strings.ToLower(hostname)
+	if net.ParseIP(hostLower) == nil {
+		if ascii, err := idna.Lookup.ToASCII(hostLower); err == nil && ascii != "" {
+			hostLower = strings.ToLower(ascii)
+		}
+	}
 	port := u.Port()
 	if port != "" {
 		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
@@ -314,6 +322,9 @@ func bmkParseHTTPURL(raw string, blockPrivate, allowPrivate bool) (*url.URL, err
 	u.Host = host
 	if u.Path == "" && u.Opaque == "" {
 		u.Path = "/"
+	} else if u.RawPath == "" {
+		// 对齐 WHATWG URL：折叠路径中的 . 与 .. 段（保留重复斜杠与尾斜杠）。
+		u.Path = bmkRemoveDotSegments(u.Path)
 	}
 
 	if blockPrivate && !allowPrivate {
@@ -325,6 +336,39 @@ func bmkParseHTTPURL(raw string, blockPrivate, allowPrivate bool) (*url.URL, err
 		}
 	}
 	return u, nil
+}
+
+func bmkRemoveDotSegments(p string) string {
+	if p == "" {
+		return p
+	}
+	trailing := strings.HasSuffix(p, "/")
+	parts := strings.Split(p, "/")
+	out := make([]string, 0, len(parts))
+	for i, seg := range parts {
+		if i == 0 && seg == "" {
+			out = append(out, "")
+			continue
+		}
+		switch seg {
+		case ".":
+			continue
+		case "..":
+			if len(out) > 1 {
+				out = out[:len(out)-1]
+			}
+		default:
+			out = append(out, seg)
+		}
+	}
+	res := strings.Join(out, "/")
+	if trailing && !strings.HasSuffix(res, "/") {
+		res += "/"
+	}
+	if res == "" {
+		return "/"
+	}
+	return res
 }
 
 func bmkNormalizeURL(raw string) (string, error) {
