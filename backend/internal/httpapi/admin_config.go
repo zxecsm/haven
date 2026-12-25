@@ -318,6 +318,9 @@ func (s *serverState) handleAdminPutConfig(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	if s.trust != nil {
+		s.trust.update(saved.Runtime.TrustProxy)
+	}
 	// runtime.logLevel 热更新日志级别
 	if raw, ok := patch.Raw["runtime"].(map[string]any); ok {
 		if _, has := raw["logLevel"]; has {

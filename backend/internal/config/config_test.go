@@ -164,16 +164,15 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if _, err := NewStore(paths, env); err == nil {
 		t.Fatal("expected validation failure for limits.bulk=0")
 	}
-	// 损坏 JSON 回落默认值
+	// 损坏 JSON 拒绝启动且不覆盖原文件，避免丢失加密密钥
 	if err := os.WriteFile(paths.ConfigFile, []byte(`{broken`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	store, err = NewStore(paths, env)
-	if err != nil {
-		t.Fatalf("corrupt json should fall back to defaults: %v", err)
+	if _, err := NewStore(paths, env); err == nil {
+		t.Fatal("expected corrupt config json to fail")
 	}
-	if store.Get().Limits.Bulk != 5000 {
-		t.Fatalf("corrupt json bulk = %d", store.Get().Limits.Bulk)
+	if raw, err := os.ReadFile(paths.ConfigFile); err != nil || string(raw) != `{broken` {
+		t.Fatalf("corrupt config should be kept untouched, got %q err=%v", string(raw), err)
 	}
 }
 

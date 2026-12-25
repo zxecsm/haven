@@ -13,7 +13,7 @@ export interface PendingFileMove {
 
 /** 根目录与系统保留目录不能作为移动来源 */
 export function isMovablePath(path: string): boolean {
-  return path !== '/' && path !== '/.haven' && path !== '/.h_trash';
+  return path !== '/' && path !== '/.haven';
 }
 
 export function parentDirOf(path: string): string {

@@ -765,16 +765,8 @@ func (s *serverState) musicCreateTrackFromBlob(ctx context.Context, userID, blob
 	if err != nil {
 		return nil, err
 	}
-	audioExt, err := musicExtensionFor(filename, blobMime)
-	if err != nil {
+	if _, err := musicExtensionFor(filename, blobMime); err != nil {
 		return nil, err
-	}
-	safeAudioMime := musicAudioMimeByExt[audioExt]
-	if safeAudioMime == "" {
-		safeAudioMime = "audio/mpeg"
-	}
-	if s.lib.BlobMime(ctx, blobHash) != safeAudioMime {
-		_ = s.lib.UpdateBlobMime(ctx, blobHash, safeAudioMime)
 	}
 	newID := id.New()
 	now := timeutil.NowMs()

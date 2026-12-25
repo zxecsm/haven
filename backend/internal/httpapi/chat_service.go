@@ -273,6 +273,12 @@ func (s *serverState) chatToPublicReply(row *chatMessageRow, viewerID string, ca
 			Type: chatTypeSystem, Preview: "消息已撤回", Recalled: true, Available: false, CreatedAt: 0,
 		}
 	}
+	if target.ConversationID != row.ConversationID {
+		return &chatReplyPublic{
+			ID: replyID, FromID: "", FromName: "", FromAvatar: "",
+			Type: chatTypeSystem, Preview: "消息不可见", Recalled: false, Available: false, CreatedAt: 0,
+		}
+	}
 	joinedRowid := cache.cachedJoinedRowid(viewerID, row.ConversationID)
 	if joinedRowid > 0 && target.Rowid <= joinedRowid {
 		return &chatReplyPublic{

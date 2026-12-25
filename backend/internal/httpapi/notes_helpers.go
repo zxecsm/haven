@@ -279,7 +279,7 @@ func noteFloorDiv64(a, b int64) int64 {
 }
 
 // ---------------------------------------------------------------------------
-// Notes cursors (compatible with old base64url format)
+// Notes cursors
 // ---------------------------------------------------------------------------
 
 func noteEncodeCursor(sortOrder, updatedAt int64, id string) string {

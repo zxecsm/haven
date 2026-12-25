@@ -432,6 +432,32 @@ func deleteTree(ctx context.Context, hooks *CleanupHooks, root string) (int64, i
 	return files, bytes, err
 }
 
+// PruneLibraryTrash 删除超过指定时间的文件库清理临时运行目录。
+func (s *Service) PruneLibraryTrash(olderThanMs int64) (int64, error) {
+	libraryMaintenanceMu.Lock()
+	defer libraryMaintenanceMu.Unlock()
+	root := s.Paths.TrashLibraryDir
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	cutoff := timeutil.NowMs() - olderThanMs
+	var removed int64
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || info.ModTime().UnixMilli() >= cutoff {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err == nil {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
 // EmptyLibraryTrash 彻底删除文件库清理临时目录。
 func (s *Service) EmptyLibraryTrash(ctx context.Context, hooks *CleanupHooks) (LibraryTrashCleanupResult, error) {
 	libraryMaintenanceMu.Lock()

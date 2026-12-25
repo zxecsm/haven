@@ -67,33 +67,10 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 		t.Fatalf("second migrate applied %d, want 0", len(again))
 	}
 
-	// checksum 漂移应拒绝启动
-	if _, err := d.SQL.ExecContext(ctx,
-		"UPDATE schema_version SET checksum = 'deadbeef' WHERE version = 1"); err != nil {
+	if ok, err := d.hasTable(ctx, "schema_version"); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := d.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "已被修改") {
-		t.Fatalf("expected checksum mismatch error, got %v", err)
-	}
-}
-
-func TestMigrateChecksumMismatchRejected(t *testing.T) {
-	ctx := context.Background()
-	d, err := Open(filepath.Join(t.TempDir(), "haven.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	if _, err := d.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.SQL.ExecContext(ctx,
-		"UPDATE schema_version SET checksum = 'tampered' WHERE version = 1"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = d.Migrate(ctx)
-	if err == nil || !strings.Contains(err.Error(), "已被修改") {
-		t.Fatalf("expected checksum mismatch error, got %v", err)
+	} else if ok {
+		t.Fatal("legacy schema_version table should not be created")
 	}
 }
 

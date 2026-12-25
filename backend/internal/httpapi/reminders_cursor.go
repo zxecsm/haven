@@ -88,11 +88,7 @@ func reminderCursorSafeInt(v any) (int64, bool) {
 func reminderDecodeCursor(raw string) (*reminderDecodedCursor, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		// Node's base64url decoder tolerates padding; accept padded input too.
-		decoded, err = base64.URLEncoding.DecodeString(raw)
-		if err != nil {
-			return nil, reminderInvalidCursorError()
-		}
+		return nil, reminderInvalidCursorError()
 	}
 	var value map[string]any
 	if err := json.Unmarshal(decoded, &value); err != nil || value == nil {

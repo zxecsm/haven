@@ -131,18 +131,7 @@ func fileCreateEntryLink(target, targetAbs string) error {
 			return errFileExists
 		}
 	}
-	f, err := os.OpenFile(targetAbs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		if fileIsExistsErr(err) {
-			return errFileExists
-		}
-		return err
-	}
-	if _, err := f.WriteString(target); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
+	return errors.New("无法创建符号链接")
 }
 
 func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail string, exclusive bool) error {
@@ -235,9 +224,33 @@ func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail strin
 	return nil
 }
 
-func fileAtomicWrite(abs, content string) error {
-	tmp := filepath.Join(filepath.Dir(abs), ".upload-"+id.New())
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+// fileTempDir 返回用户专属的内部临时目录（位于 .haven/uploads 下），
+// 用户文件目录中不再产生临时文件或覆盖备份。
+func (s *serverState) fileTempDir(userID string) (string, error) {
+	dir, err := s.uploadUserDir(userID)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func (s *serverState) fileNewTempPath(userID, kind string) (string, error) {
+	dir, err := s.fileTempDir(userID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "file-"+kind+"-"+id.New()+".tmp"), nil
+}
+
+func (s *serverState) fileAtomicWrite(userID, abs, content string) error {
+	tmp, err := s.fileNewTempPath(userID, "write")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -248,8 +261,11 @@ func fileAtomicWrite(abs, content string) error {
 	return nil
 }
 
-func fileWithOverwrite(targetAbs string, action func() error) error {
-	backupAbs := filepath.Join(filepath.Dir(targetAbs), ".haven-ow-"+id.New())
+func (s *serverState) fileWithOverwrite(userID, targetAbs string, action func() error) error {
+	backupAbs, err := s.fileNewTempPath(userID, "ow")
+	if err != nil {
+		return err
+	}
 	if err := os.Rename(targetAbs, backupAbs); err != nil {
 		return err
 	}

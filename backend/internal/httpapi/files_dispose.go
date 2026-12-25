@@ -124,6 +124,96 @@ func fileReleaseStaged(targets []*fileStagedEntry) {
 	}
 }
 
+const fileTempArtifactGraceMs int64 = 10 * 60 * 1000
+
+// fileIsInternalTempName 仅用于内部临时目录（.haven/uploads/<userId>）中的文件，
+// 用户文件目录中不会生成也不会被扫描这类临时文件。
+func fileIsInternalTempName(name string) bool {
+	if !strings.HasSuffix(name, ".tmp") {
+		return false
+	}
+	return strings.HasPrefix(name, "file-offline-") ||
+		strings.HasPrefix(name, "file-zip-") ||
+		strings.HasPrefix(name, "file-write-") ||
+		strings.HasPrefix(name, "file-ow-") ||
+		strings.HasPrefix(name, "file-up-") ||
+		strings.HasPrefix(name, "file-copy-")
+}
+
+func (s *serverState) fileReconcileTrashUser(ctx context.Context, userID string) {
+	fileTrashReconcileMu.Lock()
+	defer fileTrashReconcileMu.Unlock()
+	root, err := s.fileTrashRoot(userID)
+	if err != nil {
+		return
+	}
+	rows, err := fileTrashListByUser(ctx, s, userID)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().UnixMilli() - fileTempArtifactGraceMs
+	valid := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		abs := filepath.Join(root, row.TrashPath)
+		if _, err := os.Lstat(abs); err != nil {
+			if errors.Is(err, fs.ErrNotExist) && row.DeletedAt < cutoff {
+				_ = fileTrashDeleteById(ctx, s, userID, row.ID)
+			}
+			continue
+		}
+		valid[row.TrashPath] = true
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == filePurgeDirName || valid[name] {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().UnixMilli() >= cutoff {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(root, name))
+	}
+}
+
+func (s *serverState) fileCleanupTempArtifacts(ctx context.Context, userID string) int {
+	dir, err := s.uploadUserDir(userID)
+	if err != nil {
+		return 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	cutoff := time.Now().UnixMilli() - fileTempArtifactGraceMs
+	removed := 0
+	for _, entry := range entries {
+		if ctx != nil && ctx.Err() != nil {
+			return removed
+		}
+		name := entry.Name()
+		if !fileIsInternalTempName(name) {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		info, err := os.Lstat(full)
+		if err != nil || fileInfoIsSymlink(info) {
+			continue
+		}
+		if info.ModTime().UnixMilli() >= cutoff {
+			continue
+		}
+		if err := os.RemoveAll(full); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
 func (s *serverState) fileCollectQuarantineGarbage(ctx context.Context, userID string) {
 	purgeRoot, err := fileQuarantineRoot(s, userID)
 	if err != nil {

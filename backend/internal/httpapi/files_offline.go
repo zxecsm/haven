@@ -8,13 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
-	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 var (
@@ -133,7 +131,10 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 			total = maxBytes
 		}
 	}
-	temp := filepath.Join(dest.Abs, ".offline-"+id.New())
+	temp, err := s.fileNewTempPath(userID, "offline")
+	if err != nil {
+		return nil, err
+	}
 	out, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -280,7 +279,15 @@ func (s *serverState) libraryInstantFileTarget(ctx context.Context, userID strin
 		}
 		return nil, err
 	}
+	s.libraryInstantAfterFileWrite(ctx, userID, targetRel, overwrite)
 	return s.libraryInstantDescribeFile(ctx, userID, targetRel, name)
+}
+
+func (s *serverState) libraryInstantAfterFileWrite(ctx context.Context, userID, targetRel string, overwritten bool) {
+	if overwritten {
+		s.fileRevokeShares(ctx, userID, targetRel)
+	}
+	bumpFilesRevision(userID)
 }
 
 func (s *serverState) libraryInstantFileBackgroundCopy(userID, source, targetAbs, targetRel, destRel, name string, overwrite bool) {
@@ -296,6 +303,7 @@ func (s *serverState) libraryInstantFileBackgroundCopy(userID, source, targetAbs
 		})
 		return
 	}
+	s.libraryInstantAfterFileWrite(ctx, userID, targetRel, overwrite)
 	entry, err := s.libraryInstantDescribeFile(ctx, userID, targetRel, name)
 	if err != nil {
 		s.pushToUser(userID, "files", map[string]any{
@@ -328,11 +336,10 @@ func (s *serverState) libraryInstantCopyBlob(ctx context.Context, userID, source
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	tempDir := filepath.Join(s.paths.UploadsDir, userID)
-	if err := os.MkdirAll(tempDir, 0o700); err != nil {
+	temp, err := s.fileNewTempPath(userID, "copy")
+	if err != nil {
 		return err
 	}
-	temp := filepath.Join(tempDir, "copy-"+id.New()+".tmp")
 	in, err := os.Open(sourceAbs)
 	if err != nil {
 		return err
@@ -353,13 +360,12 @@ func (s *serverState) libraryInstantCopyBlob(ctx context.Context, userID, source
 	}
 	defer os.Remove(temp)
 	if overwrite {
-		if err := os.Rename(temp, targetAbs); err != nil {
-			_ = os.Remove(targetAbs)
-			if retryErr := os.Rename(temp, targetAbs); retryErr != nil {
-				return retryErr
+		return s.fileWithOverwrite(userID, targetAbs, func() error {
+			if err := os.Rename(temp, targetAbs); err == nil {
+				return nil
 			}
-		}
-		return nil
+			return uploadCopyFileStream(temp, targetAbs, false, nil)
+		})
 	}
 	if err := os.Link(temp, targetAbs); err == nil {
 		return nil
@@ -874,75 +880,25 @@ func (s *serverState) libraryInstantChatTarget(ctx context.Context, userID strin
 }
 
 func (s *serverState) libraryInstantSendChatMessage(ctx context.Context, userID string, blob *library.BlobInfo, spec libInstantChatAttachment, kind string, duration int64, replyToID *string, conversationID string) (any, error) {
-	var convType string
-	err := s.db.SQL.QueryRowContext(ctx, "SELECT type FROM chat_conversation WHERE id = ?", conversationID).Scan(&convType)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, apperr.NotFound("会话不存在")
+	durationVal := float64(duration)
+	replyID := ""
+	if replyToID != nil {
+		replyID = strings.TrimSpace(*replyToID)
 	}
+	message, err := s.chatSend(ctx, userID, chatSendInput{
+		ConversationID: conversationID,
+		Type:           kind,
+		Key:            blob.Hash,
+		HasKey:         true,
+		Name:           spec.Name,
+		HasName:        true,
+		Duration:       &durationVal,
+		ReplyToID:      replyID,
+	})
 	if err != nil {
 		return nil, err
 	}
-	var one int
-	err = s.db.SQL.QueryRowContext(ctx,
-		"SELECT 1 FROM chat_member WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL",
-		conversationID, userID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, apperr.NotFound("会话不存在")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if convType == "direct" {
-		var peerID string
-		_ = s.db.SQL.QueryRowContext(ctx,
-			"SELECT user_id FROM chat_member WHERE conversation_id = ? AND user_id <> ? AND left_at IS NULL LIMIT 1",
-			conversationID, userID).Scan(&peerID)
-		if peerID != "" && peerID != userID {
-			var friendCount int
-			_ = s.db.SQL.QueryRowContext(ctx,
-				"SELECT COUNT(*) FROM friendship WHERE user_id = ? AND friend_id = ?", userID, peerID).Scan(&friendCount)
-			if friendCount == 0 {
-				return nil, apperr.Forbidden("你们还不是朋友，请先发送好友申请")
-			}
-		}
-	}
-	messageID := id.New()
-	now := timeutil.NowMs()
-	var replyTo any
-	if replyToID != nil && *replyToID != "" {
-		replyTo = *replyToID
-	}
-	if _, err := s.db.SQL.ExecContext(ctx,
-		`INSERT INTO chat_message (id, conversation_id, from_id, type, content, meta, duration, reply_to_id, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		messageID, conversationID, userID, kind, blob.Hash, spec.Name, duration, replyTo, now); err != nil {
-		return nil, err
-	}
-	_, _ = s.db.SQL.ExecContext(ctx, "UPDATE chat_conversation SET updated_at = ? WHERE id = ?", now, conversationID)
-	userRow, _ := s.db.Users.FindByID(ctx, userID)
-	fromName := ""
-	fromAvatar := ""
-	if userRow != nil {
-		fromName = userRow.DisplayName
-		if fromName == "" {
-			fromName = userRow.Username
-		}
-		fromAvatar = toPublicUser(userRow).Avatar
-	}
-	thumbURL := ""
-	if kind == "image" {
-		if blob.Size >= 100*1024 {
-			thumbURL = "/api/chat/thumb/" + blob.Hash
-		} else {
-			thumbURL = spec.URL
-		}
-	}
-	return gin.H{
-		"id": messageID, "conversationId": conversationID, "fromId": userID,
-		"fromName": fromName, "fromAvatar": fromAvatar, "type": kind, "content": "",
-		"fileUrl": spec.URL, "thumbUrl": thumbURL, "size": blob.Size, "name": spec.Name,
-		"duration": duration, "replyTo": nil, "createdAt": now, "mine": true,
-	}, nil
+	return chatMessagePublicToMap(message), nil
 }
 
 /* ----------------------------------- 音乐 ----------------------------------- */
@@ -1029,10 +985,6 @@ func (s *serverState) libraryInstantMusicTarget(ctx context.Context, userID stri
 	}
 	if ext == "" {
 		return nil, apperr.BadRequest("只支持 mp3/flac/wav/ogg/m4a 等音频格式")
-	}
-	safeMime := libInstantAudioExtMime[ext]
-	if s.lib.BlobMime(ctx, blob.Hash) != safeMime {
-		_ = s.lib.UpdateBlobMime(ctx, blob.Hash, safeMime)
 	}
 	title := filename
 	if dot := strings.LastIndexByte(title, '.'); dot > 0 {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -781,7 +782,7 @@ func (s *serverState) fileWriteText(ctx context.Context, userID, rel, content st
 			return nil, err
 		}
 	}
-	if err := fileAtomicWrite(resolved.Real, content); err != nil {
+	if err := s.fileAtomicWrite(userID, resolved.Real, content); err != nil {
 		return nil, err
 	}
 	_, _ = fileDraftRemove(ctx, s, userID, resolved.Rel)
@@ -887,7 +888,7 @@ func fileIsReservedRootPath(rel string) bool {
 	if name == "" || strings.Contains(name, "/") {
 		return false
 	}
-	return strings.EqualFold(name, fileHiddenDirName) || strings.EqualFold(name, fileLegacyTrashName)
+	return strings.EqualFold(name, fileHiddenDirName)
 }
 
 func (s *serverState) fileRename(ctx context.Context, userID, rel, newName string) (*fileEntry, error) {
@@ -1062,7 +1063,7 @@ func (s *serverState) fileMove(ctx context.Context, userID string, rels []string
 			})
 		}
 		if target.Overwrite {
-			if err := fileWithOverwrite(target.Abs, runMove); err != nil {
+			if err := s.fileWithOverwrite(userID, target.Abs, runMove); err != nil {
 				return moved, err
 			}
 		} else if source.Stat != nil && source.Stat.Mode().IsRegular() && !fileInfoIsSymlink(source.Stat) {
@@ -1132,7 +1133,7 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 			return fileCopyPath(source.Abs, target.Abs, tctx, target.Name, false)
 		}
 		if target.Overwrite {
-			if err := fileWithOverwrite(target.Abs, runCopy); err != nil {
+			if err := s.fileWithOverwrite(userID, target.Abs, runCopy); err != nil {
 				return copied, err
 			}
 		} else if source.Stat != nil && source.Stat.Mode().IsRegular() && !fileInfoIsSymlink(source.Stat) {
@@ -1156,6 +1157,38 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 		tctx.Add(taskProgressAdd{Items: 1})
 	}
 	return copied, nil
+}
+
+var fileTrashReconcileMu sync.Mutex
+
+func fileIndexedName(name string, index int) string {
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		return name[:dot] + " (" + strconv.Itoa(index) + ")" + name[dot:]
+	}
+	return name + " (" + strconv.Itoa(index) + ")"
+}
+
+// fileUniqueTrashPath 同时检查磁盘与回收站表，避免崩溃残留记录与后续条目复用同一 trash_path。
+func (s *serverState) fileUniqueTrashPath(ctx context.Context, userID, root, name string) (string, error) {
+	candidate := name
+	for index := 1; ; index++ {
+		diskExists := false
+		if _, err := os.Lstat(filepath.Join(root, candidate)); err == nil {
+			diskExists = true
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		var count int64
+		if err := s.db.SQL.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM file_trash WHERE user_id = ? AND trash_path = ?",
+			userID, candidate).Scan(&count); err != nil {
+			return "", err
+		}
+		if !diskExists && count == 0 {
+			return candidate, nil
+		}
+		candidate = fileIndexedName(name, index+1)
+	}
 }
 
 func (s *serverState) fileTrash(ctx context.Context, userID string, rels []string, tctx *taskRunContext) ([]string, error) {
@@ -1197,17 +1230,26 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 		if kind == "file" && linkInfo != nil {
 			size = linkInfo.Size()
 		}
-		trashPath := fileUniqueNameIn(root, name)
+		fileTrashReconcileMu.Lock()
+		trashPath, pathErr := s.fileUniqueTrashPath(ctx, userID, root, name)
+		if pathErr != nil {
+			fileTrashReconcileMu.Unlock()
+			return ids, pathErr
+		}
+		trashAbs := filepath.Join(root, trashPath)
+		if err := fileMovePath(source.Abs, trashAbs, nil); err != nil {
+			fileTrashReconcileMu.Unlock()
+			return ids, err
+		}
 		if err := fileTrashInsert(ctx, s, fileTrashRow{
 			ID: idValue, UserID: userID, OriginalPath: source.Rel, TrashPath: trashPath,
 			Name: name, Kind: kind, Size: size, DeletedAt: time.Now().UnixMilli(),
 		}); err != nil {
+			_ = fileMovePath(trashAbs, source.Abs, nil)
+			fileTrashReconcileMu.Unlock()
 			return ids, err
 		}
-		if err := fileMovePath(source.Abs, filepath.Join(root, trashPath), nil); err != nil {
-			_ = fileTrashDeleteById(ctx, s, userID, idValue)
-			return ids, err
-		}
+		fileTrashReconcileMu.Unlock()
 		s.fileRevokeShares(ctx, userID, source.Rel)
 		ids = append(ids, idValue)
 		bumpFilesRevision(userID)
@@ -1455,7 +1497,7 @@ func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict
 		return fileMovePath(sourceAbs, target.Abs, nil)
 	}
 	if overwrite {
-		if err := fileWithOverwrite(target.Abs, runMove); err != nil {
+		if err := s.fileWithOverwrite(userID, target.Abs, runMove); err != nil {
 			return "", err
 		}
 	} else if source.Mode().IsRegular() && !fileInfoIsSymlink(source) {
@@ -1491,9 +1533,6 @@ func (s *serverState) filePurge(ctx context.Context, userID, idValue string, tct
 		return err
 	}
 	abs := filepath.Join(root, row.TrashPath)
-	_ = fileTrashDeleteById(ctx, s, userID, idValue)
-	fileRemoveExtrasForPath(ctx, s, userID, row.OriginalPath)
-	bumpFilesRevision(userID)
 	staged := fileStageForDelete(s, userID, abs, row.Name)
 	defer staged.release()
 	if tctx != nil {
@@ -1504,11 +1543,17 @@ func (s *serverState) filePurge(ctx context.Context, userID, idValue string, tct
 		if _, err := fileDisposeEntries([]*fileStagedEntry{staged}, tctx); err != nil {
 			return err
 		}
-		return nil
-	}
-	if _, err := fileDeleteTree(nil, staged.Abs, staged.Label, false); err != nil {
+	} else if _, err := fileDeleteTree(nil, staged.Abs, staged.Label, false); err != nil {
 		return err
 	}
+	if _, statErr := os.Lstat(abs); statErr == nil {
+		return apperr.New("DELETE_FAILED", "彻底删除失败", 500, "回收站文件删除失败，请稍后重试")
+	}
+	if err := fileTrashDeleteById(ctx, s, userID, idValue); err != nil {
+		return err
+	}
+	fileRemoveExtrasForPath(ctx, s, userID, row.OriginalPath)
+	bumpFilesRevision(userID)
 	return nil
 }
 
@@ -1554,10 +1599,14 @@ func (s *serverState) filePurgeMany(ctx context.Context, userID string, ids []st
 		ItemsTotal: taskI64Ptr(int64(len(ids))),
 		Detail:     taskStrPtr("正在彻底删除"),
 	})
-	purged := make([]string, 0, len(ids))
+	type purgeItem struct {
+		id   string
+		row  *fileTrashRow
+		abs  string
+		item *fileStagedEntry
+	}
+	items := make([]purgeItem, 0, len(ids))
 	failed := make([]map[string]string, 0)
-	targets := make([]*fileStagedEntry, 0, len(ids))
-	defer fileReleaseStaged(targets)
 	for _, idValue := range ids {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return nil, err
@@ -1575,16 +1624,33 @@ func (s *serverState) filePurgeMany(ctx context.Context, userID string, ids []st
 			return nil, err
 		}
 		abs := filepath.Join(root, row.TrashPath)
-		targets = append(targets, fileStageForDelete(s, userID, abs, row.Name))
-		_ = fileTrashDeleteById(ctx, s, userID, idValue)
-		fileRemoveExtrasForPath(ctx, s, userID, row.OriginalPath)
-		purged = append(purged, idValue)
+		items = append(items, purgeItem{id: idValue, row: row, abs: abs, item: fileStageForDelete(s, userID, abs, row.Name)})
 	}
-	bumpFilesRevision(userID)
+	targets := make([]*fileStagedEntry, 0, len(items))
+	for _, it := range items {
+		targets = append(targets, it.item)
+	}
+	defer fileReleaseStaged(targets)
 	if len(targets) > 0 {
 		if _, err := fileDisposeEntries(targets, tctx); err != nil {
 			return nil, err
 		}
+	}
+	purged := make([]string, 0, len(items))
+	for _, it := range items {
+		if _, statErr := os.Lstat(it.abs); statErr == nil {
+			failed = append(failed, map[string]string{"id": it.id, "error": "彻底删除失败"})
+			continue
+		}
+		if err := fileTrashDeleteById(ctx, s, userID, it.id); err != nil {
+			failed = append(failed, map[string]string{"id": it.id, "error": err.Error()})
+			continue
+		}
+		fileRemoveExtrasForPath(ctx, s, userID, it.row.OriginalPath)
+		purged = append(purged, it.id)
+	}
+	if len(purged) > 0 {
+		bumpFilesRevision(userID)
 	}
 	return map[string]any{"purged": purged, "failed": failed}, nil
 }

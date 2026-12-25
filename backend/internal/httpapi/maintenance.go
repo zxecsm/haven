@@ -47,6 +47,15 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 					}
 					_, _ = s.cleanupExpiredFriendRequests(ctx)
 					_, _ = s.cleanupClearedChatMessages(ctx)
+					s.cleanupQuarantineForActiveUsers(ctx)
+					if s.lib != nil {
+						if _, err := s.lib.SweepLibrary(ctx, nil); err != nil && s.logger != nil {
+							s.logger.Warn("自动清理文件库失败", zap.Error(err))
+						}
+						if _, err := s.lib.PruneLibraryTrash(7 * 24 * 60 * 60 * 1000); err != nil && s.logger != nil {
+							s.logger.Warn("清理文件库临时目录失败", zap.Error(err))
+						}
+					}
 				}
 			}
 		}
@@ -75,5 +84,9 @@ func (s *serverState) cleanupQuarantineForActiveUsers(ctx context.Context) {
 		default:
 		}
 		s.fileCollectQuarantineGarbage(ctx, user.ID)
+		s.fileReconcileTrashUser(ctx, user.ID)
+		if removed := s.fileCleanupTempArtifacts(ctx, user.ID); removed > 0 && s.logger != nil {
+			s.logger.Debug("已清理文件临时残留", zap.String("userId", user.ID), zap.Int("files", removed))
+		}
 	}
 }

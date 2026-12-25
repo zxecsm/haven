@@ -138,6 +138,10 @@ func TrustProxyMode(value string) (int, []string) {
 		return 1, nil
 	case "loopback":
 		return 0, []string{"127.0.0.1", "::1"}
+	case "linklocal":
+		return 0, []string{"169.254.0.0/16", "fe80::/10"}
+	case "uniquelocal":
+		return 0, []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"}
 	}
 	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 		return n, nil
@@ -758,10 +762,10 @@ func loadFileConfig(path string, env Env) (FileConfig, error) {
 	if text == "" {
 		return cfg, nil
 	}
-	// 损坏 JSON 按旧实现回落默认值并写回
+	// 损坏 JSON 直接拒绝启动，避免生成新密钥覆盖原有加密数据。
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(text), &top); err != nil {
-		return cfg, nil
+		return cfg, fmt.Errorf("config.json 解析失败：%w", err)
 	}
 	if _, ok := top["secretKeys"]; ok {
 		cfg.SecretKeys = SecretKeysConfig{}

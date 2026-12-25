@@ -266,7 +266,25 @@ func (s *serverState) adminDeleteUserAccount(ctx context.Context, target *db.Use
 		return err
 	}
 
-	// 清理失去全部成员的会话及其附件引用
+	if err := s.cleanupOrphanConversationsAfterUserDelete(ctx); err != nil {
+		return err
+	}
+
+	dirs := []string{
+		filepath.Join(s.paths.UploadsDir, target.ID),
+		filepath.Join(s.paths.TrashFilesDir, target.ID),
+	}
+	if !superadmin {
+		dirs = append(dirs, s.paths.UserFilesRoot(target.ID))
+	}
+	s.removeUserAccountFiles(target.ID, dirs)
+
+	s.logger.Warn("用户账号已删除", zap.String("userId", target.ID), zap.String("username", target.Username))
+	return nil
+}
+
+// cleanupOrphanConversationsAfterUserDelete 清理失去全部成员的会话及其附件引用。
+func (s *serverState) cleanupOrphanConversationsAfterUserDelete(ctx context.Context) error {
 	rows, err := s.db.SQL.QueryContext(ctx,
 		`SELECT c.id, c.avatar FROM chat_conversation c
 		 WHERE NOT EXISTS (
@@ -335,26 +353,6 @@ func (s *serverState) adminDeleteUserAccount(ctx context.Context, target *db.Use
 		}
 	}
 
-	dirs := []string{
-		filepath.Join(s.paths.UploadsDir, target.ID),
-		filepath.Join(s.paths.TrashFilesDir, target.ID),
-	}
-	if !superadmin {
-		dirs = append(dirs, s.paths.UserFilesRoot(target.ID))
-	}
-	for _, dir := range dirs {
-		if err := os.RemoveAll(dir); err != nil {
-			s.logger.Warn("删除用户目录失败", zap.String("path", dir), zap.Error(err))
-		}
-	}
-	if s.lib != nil {
-		s.lib.ClearUserFileThumbnails(target.ID)
-		s.lib.ClearUserAvatarThumbnails(target.ID)
-	} else {
-		_ = os.RemoveAll(filepath.Join(s.paths.ThumbnailsDir, target.ID))
-		clearUserAvatarThumbnails(s.paths.AvatarsThumbDir, target.ID)
-	}
-
 	for key := range attachmentKeys {
 		if !library.IsBlobHash(key) {
 			continue
@@ -373,9 +371,22 @@ func (s *serverState) adminDeleteUserAccount(ctx context.Context, target *db.Use
 			_, _ = s.lib.RemoveRefByBlob(ctx, "chat", key)
 		}
 	}
-
-	s.logger.Warn("用户账号已删除", zap.String("userId", target.ID), zap.String("username", target.Username))
 	return nil
+}
+
+func (s *serverState) removeUserAccountFiles(userID string, dirs []string) {
+	for _, dir := range dirs {
+		if err := os.RemoveAll(dir); err != nil {
+			s.logger.Warn("删除用户目录失败", zap.String("path", dir), zap.Error(err))
+		}
+	}
+	if s.lib != nil {
+		s.lib.ClearUserFileThumbnails(userID)
+		s.lib.ClearUserAvatarThumbnails(userID)
+	} else {
+		_ = os.RemoveAll(filepath.Join(s.paths.ThumbnailsDir, userID))
+		clearUserAvatarThumbnails(s.paths.AvatarsThumbDir, userID)
+	}
 }
 
 func clearUserUploadHashCache(userID string) {

@@ -1136,7 +1136,7 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 		t.Fatalf("zip ratio bomb should be rejected: %+v", ratioDone)
 	}
 
-	// 符号链接条目：旧实现把类型为 File 的链接当成普通文件解出目标文本
+	// 符号链接条目：统一拒绝解压
 	filesTestWriteZip(t, filepath.Join(adminRoot, "link.zip"), func(zw *zip.Writer) {
 		fh := &zip.FileHeader{Name: "deep-link", Method: zip.Store}
 		fh.SetMode(os.ModeSymlink | 0o777)
@@ -1147,15 +1147,11 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 		_, _ = w.Write([]byte("target.txt"))
 	})
 	linkDone := e.waitTask(e.adminCookie, filesTestStartTask(t, e.jsonReq(http.MethodPost, "/api/files/unzip", e.adminCookie, map[string]any{"path": "/link.zip"})))
-	if linkDone["status"] != "done" {
-		t.Fatalf("symlink-entry unzip should complete: %+v", linkDone)
-	}
-	linkText := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/text", map[string]string{"path": "/link/deep-link"}), e.adminCookie, nil)
-	if linkText.code != http.StatusOK || linkText.decode(t)["content"] != "target.txt" {
-		t.Fatalf("symlink entry should extract as regular file with target text: %d %s", linkText.code, linkText.body)
+	if linkDone["status"] != "error" || !strings.Contains(linkDone["error"].(string), "符号链接") {
+		t.Fatalf("symlink-entry unzip should be rejected: %+v", linkDone)
 	}
 
-	// 真实软链接打包再解压：不跟随目标内容
+	// 真实软链接打包再解压：包含符号链接条目的压缩包直接拒绝
 	targetFile := filepath.Join(adminRoot, "real-target.txt")
 	if err := os.WriteFile(targetFile, []byte("real target content"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1170,12 +1166,8 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 		}
 		uz := e.jsonReq(http.MethodPost, "/api/files/unzip", e.adminCookie, map[string]any{"path": "/soft-pack.zip"})
 		uzd := e.waitTask(e.adminCookie, filesTestStartTask(t, uz))
-		if uzd["status"] != "done" {
-			t.Fatalf("unzip symlink pack failed: %+v", uzd)
-		}
-		entry := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/text", map[string]string{"path": "/soft-pack/soft-link.txt"}), e.adminCookie, nil)
-		if entry.code != http.StatusOK || strings.TrimSpace(entry.decode(t)["content"].(string)) != "real-target.txt" {
-			t.Fatalf("symlink zip should preserve link text only: %d %s", entry.code, entry.body)
+		if uzd["status"] != "error" || !strings.Contains(uzd["error"].(string), "符号链接") {
+			t.Fatalf("unzip symlink pack should be rejected: %+v", uzd)
 		}
 	}
 }

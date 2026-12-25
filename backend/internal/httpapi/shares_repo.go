@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
-	"github.com/zxecsm/haven/backend/internal/utils/batch"
 	"github.com/zxecsm/haven/backend/internal/utils/cursor"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/password"
@@ -274,52 +273,6 @@ func shareRemove(ctx context.Context, q shareQuerier, userID, idValue string, no
 		return 0, err
 	}
 	return res.RowsAffected()
-}
-
-func shareRemoveByTarget(ctx context.Context, q shareQuerier, userID, kind, targetID string, now int64) (int64, error) {
-	res, err := q.ExecContext(ctx,
-		`UPDATE share SET revoked_at = ? WHERE user_id = ? AND kind = ? AND target_id = ? AND revoked_at IS NULL`,
-		now, userID, kind, targetID)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
-func shareRemoveByTargets(ctx context.Context, q shareQuerier, userID, kind string, targetIDs []string, now int64) (int64, error) {
-	unique := make([]string, 0, len(targetIDs))
-	seen := make(map[string]struct{}, len(targetIDs))
-	for _, target := range targetIDs {
-		if target == "" {
-			continue
-		}
-		if _, ok := seen[target]; ok {
-			continue
-		}
-		seen[target] = struct{}{}
-		unique = append(unique, target)
-	}
-	if len(unique) == 0 {
-		return 0, nil
-	}
-	var total int64
-	for _, chunk := range batch.Chunk(unique, batch.InternalBatchSize) {
-		args := make([]any, 0, len(chunk)+3)
-		args = append(args, now, userID, kind)
-		for _, v := range chunk {
-			args = append(args, v)
-		}
-		res, err := q.ExecContext(ctx,
-			`UPDATE share SET revoked_at = ?
-			 WHERE user_id = ? AND kind = ? AND revoked_at IS NULL
-			   AND target_id IN (`+notePlaceholders(len(chunk))+`)`, args...)
-		if err != nil {
-			return total, err
-		}
-		n, _ := res.RowsAffected()
-		total += n
-	}
-	return total, nil
 }
 
 func shareListActiveFileTargets(ctx context.Context, q shareQuerier, userID string) ([]*shareRow, error) {

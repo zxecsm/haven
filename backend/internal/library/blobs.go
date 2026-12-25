@@ -517,23 +517,27 @@ func (s *Service) MaxLibraryBytes(override ...int64) int64 {
 	return int64(10) * int64(config.GB)
 }
 
-// RemoveBlobThumbnails 删除按内容 hash 缓存的缩略图。
+// RemoveBlobThumbnails 删除按内容 hash 缓存的缩略图（包含音乐封面的任意尺寸缓存）。
 func (s *Service) RemoveBlobThumbnails(hash string) {
-	targets := []string{
-		filepath.Join(s.Paths.ThumbnailsDir, "chat", hash+"-320.webp"),
-		filepath.Join(s.Paths.ThumbnailsDir, "chat", hash+"-320.png"),
-		filepath.Join(s.Paths.ThumbnailsDir, "chat", hash+"-320.jpg"),
-		filepath.Join(s.Paths.ThumbnailsDir, "image-host", hash+"-320.webp"),
-		filepath.Join(s.Paths.ThumbnailsDir, "image-host", hash+"-320.png"),
-		filepath.Join(s.Paths.ThumbnailsDir, "image-host", hash+"-320.jpg"),
-		filepath.Join(s.Paths.ThumbnailsDir, "music", hash+"-320.webp"),
-		filepath.Join(s.Paths.ThumbnailsDir, "music", hash+"-320.png"),
-		filepath.Join(s.Paths.ThumbnailsDir, "music", hash+"-320.jpg"),
-		filepath.Join(s.Paths.ThumbnailsDir, "wallpapers", hash+"-v3.webp"),
-		filepath.Join(s.Paths.ThumbnailsDir, "wallpapers", hash+"-v3.png"),
-		filepath.Join(s.Paths.ThumbnailsDir, "wallpapers", hash+"-v3.jpg"),
+	dirs := []string{
+		filepath.Join(s.Paths.ThumbnailsDir, "chat"),
+		filepath.Join(s.Paths.ThumbnailsDir, "image-host"),
+		filepath.Join(s.Paths.ThumbnailsDir, "music"),
+		filepath.Join(s.Paths.ThumbnailsDir, "wallpapers"),
 	}
-	for _, target := range targets {
-		_ = os.Remove(target)
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if strings.HasPrefix(name, hash+"-") {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
 	}
 }

@@ -262,9 +262,6 @@ func uploadSafeJoin(root, rel string, allowConfigDir bool) (string, error) {
 }
 
 func uploadResolveWithinRoot(root, target string, allowMissing, allowConfigDir bool) (string, error) {
-	if !allowConfigDir {
-		return pathsafe.ResolveWithinRoot(root, target, allowMissing)
-	}
 	rootReal, err := fileResolveRealPath(root, 0)
 	if err != nil {
 		return "", err
@@ -282,7 +279,7 @@ func uploadResolveWithinRoot(root, target string, allowMissing, allowConfigDir b
 			return "", errors.New("路径越界")
 		}
 		joined := filepath.Join(parentReal, filepath.Base(probe))
-		if err := fileCheckRealAccess(rootReal, joined, true); err != nil {
+		if err := fileCheckRealAccess(rootReal, joined, allowConfigDir); err != nil {
 			return "", err
 		}
 		return joined, nil
@@ -294,7 +291,7 @@ func uploadResolveWithinRoot(root, target string, allowMissing, allowConfigDir b
 	if !fileIsWithinRoot(rootReal, realPath) {
 		return "", errors.New("路径越界")
 	}
-	if err := fileCheckRealAccess(rootReal, realPath, true); err != nil {
+	if err := fileCheckRealAccess(rootReal, realPath, allowConfigDir); err != nil {
 		return "", err
 	}
 	return realPath, nil
@@ -530,7 +527,7 @@ func uploadMoveIntoPlace(tempAbs, targetAbs string, overwrite bool, tc *taskRunC
 			}
 		}
 	}
-	tmp := targetAbs + ".haven-up-" + id.New()
+	tmp := filepath.Join(filepath.Dir(tempAbs), "file-up-"+id.New()+".tmp")
 	if err := uploadCopyFileStream(tempAbs, tmp, false, tc); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -1333,7 +1330,7 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 		if err != nil || now-info.ModTime().UnixMilli() < uploadStaleMs {
 			continue
 		}
-		if err := os.Remove(file); err != nil {
+		if err := os.RemoveAll(file); err != nil {
 			continue
 		}
 		dot := strings.LastIndex(name, ".")

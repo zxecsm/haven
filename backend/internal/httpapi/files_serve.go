@@ -133,7 +133,7 @@ func (s *serverState) handleFileRaw(c *gin.Context) {
 		return
 	}
 	inline := c.Query("download") != "1"
-	fileServeOpen(c, target.Abs, target.Name, inline, fileMimeOf(target.Name), "public, max-age=0", "raw")
+	fileServeOpen(c, target.Abs, target.Name, inline, fileMimeOf(target.Name), "private, no-store", "raw")
 }
 
 func (s *serverState) handleFileDownload(c *gin.Context) {
@@ -148,7 +148,7 @@ func (s *serverState) handleFileDownload(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	fileServeOpen(c, target.Abs, target.Name, false, fileMimeOf(target.Name), "public, max-age=0", "download")
+	fileServeOpen(c, target.Abs, target.Name, false, fileMimeOf(target.Name), "private, no-store", "download")
 }
 
 var fileThumbImageExt = map[string]bool{

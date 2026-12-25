@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 
@@ -13,16 +14,23 @@ import (
 
 // trustResolver 复刻 Express / proxy-addr 的 trust proxy、req.ip 与 req.protocol 语义。
 type trustResolver struct {
+	mu     sync.RWMutex
 	hops   int
 	ranges []netip.Prefix
 	listed bool
 }
 
 func newTrustResolver(value string) *trustResolver {
+	r := &trustResolver{}
+	r.update(value)
+	return r
+}
+
+func (t *trustResolver) update(value string) {
 	hops, list := config.TrustProxyMode(value)
-	r := &trustResolver{hops: hops}
+	next := &trustResolver{hops: hops}
 	if len(list) > 0 {
-		r.listed = true
+		next.listed = true
 		for _, item := range list {
 			item = strings.TrimSpace(item)
 			if item == "" {
@@ -30,37 +38,55 @@ func newTrustResolver(value string) *trustResolver {
 			}
 			if strings.Contains(item, "/") {
 				if prefix, err := netip.ParsePrefix(item); err == nil {
-					r.ranges = append(r.ranges, prefix.Masked())
+					next.ranges = append(next.ranges, prefix.Masked())
 				}
 				continue
 			}
 			if addr, err := netip.ParseAddr(item); err == nil {
 				addr = addr.Unmap()
-				r.ranges = append(r.ranges, netip.PrefixFrom(addr, addr.BitLen()))
+				next.ranges = append(next.ranges, netip.PrefixFrom(addr, addr.BitLen()))
 			}
 		}
 	}
-	return r
+	t.mu.Lock()
+	t.hops = next.hops
+	t.ranges = next.ranges
+	t.listed = next.listed
+	t.mu.Unlock()
+}
+
+func (t *trustResolver) isNoop() bool {
+	if t == nil {
+		return true
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return !t.listed && t.hops <= 0
 }
 
 func (t *trustResolver) trustAddr(addr string, index int) bool {
 	if t == nil {
 		return false
 	}
-	if t.listed {
+	t.mu.RLock()
+	listed := t.listed
+	hops := t.hops
+	ranges := t.ranges
+	t.mu.RUnlock()
+	if listed {
 		parsed, err := netip.ParseAddr(strings.TrimSpace(addr))
 		if err != nil {
 			return false
 		}
 		parsed = parsed.Unmap()
-		for _, prefix := range t.ranges {
+		for _, prefix := range ranges {
 			if prefix.Contains(parsed) {
 				return true
 			}
 		}
 		return false
 	}
-	return index < t.hops
+	return index < hops
 }
 
 func remoteHost(remoteAddr string) string {
@@ -101,7 +127,7 @@ func (t *trustResolver) ClientIP(r *http.Request) string {
 	if len(addrs) == 0 {
 		return ""
 	}
-	if t == nil || (!t.listed && t.hops <= 0) {
+	if t.isNoop() {
 		return addrs[0]
 	}
 	for i := 0; i < len(addrs)-1; i++ {

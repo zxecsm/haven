@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
-	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 const (
@@ -75,8 +74,7 @@ func fileZipEntryIsSpecial(fh *zip.FileHeader) bool {
 		return true
 	}
 	if mode&os.ModeSymlink != 0 {
-		// 旧实现把类型为 File 的软链接条目当普通文件解出目标路径文本，其它（目录等）拒绝
-		return fileZipEntryIsDir(fh)
+		return true
 	}
 	return false
 }
@@ -198,7 +196,10 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 		return nil, apperr.Conflict("同名文件已存在：" + name)
 	}
 
-	temp := filepath.Join(dest.Abs, ".zip-"+id.New())
+	temp, err := s.fileNewTempPath(userID, "zip")
+	if err != nil {
+		return nil, err
+	}
 	output, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err

@@ -249,8 +249,7 @@ func (s *serverState) deleteAccount(ctx context.Context, userID, passwordVal str
 			return apperr.BadRequest("两步验证码不正确")
 		}
 	}
-	superadmin := row.IsSuperadmin == 1
-	if superadmin {
+	if row.IsSuperadmin == 1 {
 		return apperr.BadRequest("超级管理员不能注销，请先转移身份")
 	}
 	if row.Role == "admin" {
@@ -262,37 +261,27 @@ func (s *serverState) deleteAccount(ctx context.Context, userID, passwordVal str
 			return apperr.BadRequest("至少需要保留一个启用状态的管理员")
 		}
 	}
-	if !superadmin {
-		if _, err := s.db.Users.SetStatus(ctx, row.ID, "disabled"); err != nil {
-			return err
-		}
+	if _, err := s.db.Users.SetStatus(ctx, row.ID, "disabled"); err != nil {
+		return err
 	}
 	if _, err := s.db.Sessions.DeleteByUser(ctx, row.ID); err != nil {
 		return err
 	}
 	s.closeAllUserConnections(row.ID, "account deleted")
+	clearUserUploadHashCache(row.ID)
 	s.cancelUserTasksAndWait(row.ID, 3000)
 	if _, err := s.db.Users.Remove(ctx, row.ID); err != nil {
 		return err
 	}
+	if err := s.cleanupOrphanConversationsAfterUserDelete(ctx); err != nil {
+		s.logger.Warn("清理注销用户会话失败", zap.String("userId", row.ID), zap.Error(err))
+	}
 	removeUserDirs := []string{
 		filepath.Join(s.paths.UploadsDir, row.ID),
 		filepath.Join(s.paths.TrashFilesDir, row.ID),
+		s.paths.UserFilesRoot(row.ID),
 	}
-	if !superadmin {
-		removeUserDirs = append(removeUserDirs, s.paths.UserFilesRoot(row.ID))
-	}
-	for _, dir := range removeUserDirs {
-		if err := os.RemoveAll(dir); err != nil {
-			s.logger.Warn("删除用户目录失败", zap.String("path", dir), zap.Error(err))
-		}
-	}
-	if s.lib != nil {
-		s.lib.ClearUserFileThumbnails(row.ID)
-		s.lib.ClearUserAvatarThumbnails(row.ID)
-	} else {
-		clearUserAvatarThumbnails(s.paths.AvatarsThumbDir, row.ID)
-	}
+	s.removeUserAccountFiles(row.ID, removeUserDirs)
 	s.logger.Warn("用户账号已删除", zap.String("userId", row.ID), zap.String("username", row.Username))
 	return nil
 }

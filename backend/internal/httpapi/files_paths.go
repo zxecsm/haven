@@ -30,10 +30,7 @@ import (
 - 新建文件名按跨平台安全集合校验（Windows 保留名、非法字符、结尾点/空格）
 */
 
-const (
-	fileHiddenDirName   = ".haven"
-	fileLegacyTrashName = ".h_trash"
-)
+const fileHiddenDirName = ".haven"
 
 var (
 	fileUserIDPattern      = regexp.MustCompile(`^[0-9A-Za-z_-]{16,64}$`)
@@ -43,14 +40,11 @@ var (
 )
 
 func fileIsReservedName(name string) bool {
-	return pathsafe.IsReservedName(name) || strings.EqualFold(name, fileLegacyTrashName)
+	return pathsafe.IsReservedName(name)
 }
 
 // fileIsReservedNameFor 按配置目录访问权限判断根目录下的保留名称是否不可见/不可访问。
 func fileIsReservedNameFor(name string, allowConfigDir bool) bool {
-	if strings.EqualFold(name, fileLegacyTrashName) {
-		return true
-	}
 	if strings.EqualFold(name, fileHiddenDirName) {
 		return !allowConfigDir
 	}
@@ -163,8 +157,6 @@ func fileNormalizeRelReadWith(input string, allowConfigDir bool) (string, error)
 			if !allowConfigDir {
 				return "", fileConfigDirDisabledError()
 			}
-		} else if first == fileLegacyTrashName {
-			return "", apperr.BadRequest("回收站请通过回收站页面访问")
 		}
 	}
 	return "/" + strings.Join(segments, "/"), nil
@@ -493,9 +485,6 @@ func fileCheckRealAccess(rootReal, realPath string, allowConfigDir bool) error {
 			return nil
 		}
 		return fileConfigDirDisabledError()
-	}
-	if strings.EqualFold(first, fileLegacyTrashName) {
-		return apperr.Forbidden("不能访问保留目录")
 	}
 	return nil
 }
