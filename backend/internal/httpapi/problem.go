@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/zxecsm/haven/backend/internal/apperr"
 )
 
 // ProblemDetails 是 RFC 9457 错误响应体（与 openapi.yaml ProblemDetails 一致）。
@@ -18,73 +20,17 @@ type ProblemDetails struct {
 	RequestID string `json:"requestId,omitempty"`
 }
 
-// AppError 是业务错误，HTTP 层统一映射为 problem+json。
-type AppError struct {
-	Code   string
-	Title  string
-	Detail string
-	Status int
-	Err    error
-}
+// AppError 保留为统一业务错误类型的别名。
+type AppError = apperr.Error
 
-func (e *AppError) Error() string {
-	if e.Detail != "" {
-		return e.Detail
-	}
-	if e.Err != nil {
-		return e.Err.Error()
-	}
-	return e.Title
-}
-
-func (e *AppError) Unwrap() error { return e.Err }
-
+// NewAppError 构造业务错误。
 func NewAppError(code, title string, status int, detail string) *AppError {
-	return &AppError{Code: code, Title: title, Status: status, Detail: detail}
+	return apperr.New(code, title, status, detail)
 }
 
-func BadRequest(detail string) *AppError {
-	return NewAppError("BAD_REQUEST", "请求参数不合法", http.StatusBadRequest, detail)
-}
-
-func ValidationFailed(detail string) *AppError {
-	return NewAppError("VALIDATION_FAILED", "请求参数不合法", http.StatusBadRequest, detail)
-}
-
-func Unauthorized(detail string) *AppError {
-	if detail == "" {
-		detail = "请先登录"
-	}
-	return NewAppError("AUTH_REQUIRED", "未登录", http.StatusUnauthorized, detail)
-}
-
-func Forbidden(detail string) *AppError {
-	if detail == "" {
-		detail = "没有权限执行该操作"
-	}
-	return NewAppError("FORBIDDEN", "禁止访问", http.StatusForbidden, detail)
-}
-
-func NotFound(detail string) *AppError {
-	if detail == "" {
-		detail = "资源不存在"
-	}
-	return NewAppError("NOT_FOUND", "未找到", http.StatusNotFound, detail)
-}
-
-func Conflict(detail string) *AppError {
-	return NewAppError("CONFLICT", "资源冲突", http.StatusConflict, detail)
-}
-
-func RateLimited(detail string) *AppError {
-	if detail == "" {
-		detail = "请求过于频繁，请稍后再试"
-	}
-	return NewAppError("RATE_LIMITED", "请求过于频繁", http.StatusTooManyRequests, detail)
-}
-
+// ProblemFromError 将业务错误映射为 problem+json。
 func ProblemFromError(err error, requestID, instance string) ProblemDetails {
-	var appErr *AppError
+	var appErr *apperr.Error
 	if errors.As(err, &appErr) {
 		return ProblemDetails{
 			Title:     appErr.Title,
@@ -119,4 +65,9 @@ func abortWithError(c *gin.Context, err error) {
 		instance = redactURL(c.Request.URL.RequestURI())
 	}
 	WriteProblem(c, ProblemFromError(err, requestID, instance))
+}
+
+// abortProblemDetail 用于直接构造指定 title/status/code 的业务错误。
+func abortProblemDetail(c *gin.Context, code, title string, status int, detail string) {
+	abortWithError(c, apperr.New(code, title, status, detail))
 }

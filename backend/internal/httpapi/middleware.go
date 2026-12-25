@@ -1,16 +1,22 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/utils/device"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/redact"
 )
@@ -59,12 +65,22 @@ func validRequestID(v string) bool {
 	return true
 }
 
+// TrustMiddleware 把解析好的 trust proxy 配置挂到请求上下文。
+func TrustMiddleware(resolver *trustResolver) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Set(trustResolverContextKey, resolver)
+	}
+}
+
 // AccessLogMiddleware 输出精简访问日志（已脱敏，不记录请求头与 Cookie）。
 func AccessLogMiddleware(logger *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		c.Next()
 
+		if logger == nil {
+			return
+		}
 		path := ""
 		method := ""
 		if c.Request != nil {
@@ -82,11 +98,20 @@ func AccessLogMiddleware(logger *zap.Logger) gin.HandlerFunc {
 			zap.String("url", path),
 			zap.Int("status", status),
 			zap.Float64("durationMs", durationMs),
-			zap.String("ip", c.ClientIP()),
+			zap.String("ip", requestClientIP(c)),
 		}
-		if userID, ok := c.Get("haven.userId"); ok {
+		if userID, ok := c.Get(userIDContextKey); ok {
 			if s, ok := userID.(string); ok && s != "" {
 				fields = append(fields, zap.String("userId", s))
+			}
+		}
+		if c.Request != nil {
+			userAgent := strings.TrimSpace(c.GetHeader("User-Agent"))
+			if userAgent != "" {
+				fields = append(fields,
+					zap.String("device", device.DescribeDevice(userAgent)),
+					zap.String("userAgent", truncateString(userAgent, 255)),
+				)
 			}
 		}
 		level := zap.InfoLevel
@@ -136,11 +161,13 @@ func RecoveryMiddleware(logger *zap.Logger) gin.HandlerFunc {
 				if rec == http.ErrAbortHandler {
 					panic(rec)
 				}
-				logger.Error("panic recovered",
-					zap.Any("panic", rec),
-					zap.String("requestId", RequestIDFrom(c)),
-					zap.String("stack", string(debug.Stack())),
-				)
+				if logger != nil {
+					logger.Error("panic recovered",
+						zap.Any("panic", rec),
+						zap.String("requestId", RequestIDFrom(c)),
+						zap.String("stack", string(debug.Stack())),
+					)
+				}
 				if c.Writer.Written() {
 					c.Abort()
 					return
@@ -170,7 +197,9 @@ func SecurityHeadersMiddleware() gin.HandlerFunc {
 		h.Set("X-Download-Options", "noopen")
 		h.Set("X-Permitted-Cross-Domain-Policies", "none")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Origin-Agent-Cluster", "?1")
+		h.Set("Strict-Transport-Security", "max-age=15552000; includeSubDomains")
 		h.Del("X-Powered-By")
 		c.Next()
 	}
@@ -185,21 +214,26 @@ func ErrorMiddleware(logger *zap.Logger) gin.HandlerFunc {
 		}
 		err := c.Errors.Last().Err
 		requestID := RequestIDFrom(c)
-		instance := redactURL(c.Request.URL.RequestURI())
+		instance := ""
+		if c.Request != nil {
+			instance = redactURL(c.Request.URL.RequestURI())
+		}
 
-		var appErr *AppError
+		var appErr *apperr.Error
 		if errors.As(err, &appErr) {
 			WriteProblem(c, ProblemFromError(err, requestID, instance))
 			return
 		}
 		// body 过大/类型不支持等框架层 4xx 不记作 500
 		if status, ok := frameworkStatus(err); ok {
-			title, code, detail := "请求无法处理", "BAD_REQUEST", "请求体格式不正确"
+			title, code, detail := "请求无法处理", "BAD_REQUEST", ""
 			switch status {
 			case http.StatusRequestEntityTooLarge:
 				title, code, detail = "请求体过大", "PAYLOAD_TOO_LARGE", "请求体超过允许的大小"
 			case http.StatusUnsupportedMediaType:
 				title, code, detail = "不支持的媒体类型", "UNSUPPORTED_MEDIA_TYPE", ""
+			case http.StatusBadRequest:
+				title, code, detail = "请求无法处理", "BAD_REQUEST", "请求体格式不正确"
 			}
 			WriteProblem(c, ProblemDetails{
 				Title:     title,
@@ -211,11 +245,13 @@ func ErrorMiddleware(logger *zap.Logger) gin.HandlerFunc {
 			})
 			return
 		}
-		logger.Error("unhandled request error",
-			zap.Error(err),
-			zap.String("requestId", requestID),
-			zap.String("url", instance),
-		)
+		if logger != nil {
+			logger.Error("unhandled request error",
+				zap.Error(err),
+				zap.String("requestId", requestID),
+				zap.String("url", instance),
+			)
+		}
 		WriteProblem(c, ProblemFromError(err, requestID, instance))
 	}
 }
@@ -244,6 +280,280 @@ func NotFoundAPIMiddleware() gin.HandlerFunc {
 			Instance:  instance,
 			RequestID: RequestIDFrom(c),
 		})
+	}
+}
+
+// VerifyOriginMiddleware 校验 /api 写请求的 Origin 与 Host 同源。
+func VerifyOriginMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request == nil || !pathIsAPI(c.Request.URL.Path) {
+			return
+		}
+		if isReadMethod(c.Request.Method) {
+			return
+		}
+		origin := c.GetHeader("Origin")
+		if origin == "" {
+			return
+		}
+		if originHostMatches(origin, c.Request.Host) {
+			return
+		}
+		abortWithError(c, apperr.New("CSRF_ORIGIN", "请求来源不合法", http.StatusForbidden, ""))
+	}
+}
+
+func originHostMatches(origin, requestHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" {
+		return false
+	}
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(hostname, ":") {
+		hostname = "[" + hostname + "]"
+	}
+	originHost := hostname
+	if port != "" {
+		originHost += ":" + port
+	}
+	return originHost == strings.TrimSpace(requestHost)
+}
+
+// ---------------- 压缩（gzip，跳过媒体流与 WebSocket 升级） ----------------
+
+const compressionThreshold = 1024
+
+func acceptsGzip(r *http.Request) bool {
+	header := r.Header.Get("Accept-Encoding")
+	if header == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		segments := strings.Split(part, ";")
+		name := strings.ToLower(strings.TrimSpace(segments[0]))
+		if name != "gzip" && name != "*" {
+			continue
+		}
+		rejected := false
+		for _, param := range segments[1:] {
+			param = strings.TrimSpace(param)
+			if strings.HasPrefix(strings.ToLower(param), "q=") {
+				q, err := strconv.ParseFloat(strings.TrimSpace(param[2:]), 64)
+				if err == nil && q <= 0 {
+					rejected = true
+				}
+			}
+		}
+		if !rejected {
+			return true
+		}
+	}
+	return false
+}
+
+func isCompressibleContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	if ct == "text/event-stream" {
+		return false
+	}
+	if strings.HasPrefix(ct, "text/") {
+		return true
+	}
+	switch ct {
+	case "application/json", "application/javascript", "application/x-javascript",
+		"application/xml", "application/x-www-form-urlencoded", "image/svg+xml":
+		return true
+	}
+	return strings.HasSuffix(ct, "+json") || strings.HasSuffix(ct, "+xml")
+}
+
+type compressResponseWriter struct {
+	gin.ResponseWriter
+	gzipOK      bool
+	statusCode  int
+	statusSet   bool
+	seenWrite   bool
+	decided     bool
+	committed   bool
+	compressing bool
+	gz          *gzip.Writer
+	buffer      bytes.Buffer
+	total       int
+}
+
+func (w *compressResponseWriter) WriteHeader(code int) {
+	if code > 0 && !w.committed && (!w.statusSet || w.statusCode != code) {
+		w.statusCode = code
+		w.statusSet = true
+	}
+}
+
+func (w *compressResponseWriter) WriteHeaderNow() {
+	// 延迟到首次达到压缩阈值或响应结束时再决定是否压缩，
+	// 避免 Gin 渲染器先调用 WriteHeaderNow() 导致大响应失去压缩机会。
+}
+
+func (w *compressResponseWriter) shouldCompress() bool {
+	if !w.gzipOK {
+		return false
+	}
+	if w.statusCode >= 100 && w.statusCode < 200 || w.statusCode == http.StatusNoContent || w.statusCode == http.StatusNotModified {
+		return false
+	}
+	if !isCompressibleContentType(w.Header().Get("Content-Type")) {
+		return false
+	}
+	if cl := w.Header().Get("Content-Length"); cl != "" {
+		if n, err := strconv.Atoi(cl); err == nil {
+			return n >= compressionThreshold
+		}
+	}
+	return w.total >= compressionThreshold
+}
+
+func (w *compressResponseWriter) start(force bool) error {
+	if w.decided {
+		return nil
+	}
+	w.decided = true
+	compress := w.shouldCompress()
+	if compress {
+		w.Header().Del("Content-Length")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.compressing = true
+	}
+	w.ResponseWriter.WriteHeader(w.statusCode)
+	w.ResponseWriter.WriteHeaderNow()
+	w.committed = true
+	if w.compressing {
+		w.gz = gzip.NewWriter(w.ResponseWriter)
+	}
+	if w.buffer.Len() > 0 {
+		data := w.buffer.Bytes()
+		w.buffer.Reset()
+		if w.compressing {
+			if _, err := w.gz.Write(data); err != nil {
+				return err
+			}
+		} else {
+			if _, err := w.ResponseWriter.Write(data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (w *compressResponseWriter) Write(data []byte) (int, error) {
+	if len(data) == 0 {
+		return 0, nil
+	}
+	w.seenWrite = true
+	w.total += len(data)
+	if !w.decided {
+		if _, err := w.buffer.Write(data); err != nil {
+			return 0, err
+		}
+		if w.total >= compressionThreshold {
+			if err := w.start(true); err != nil {
+				return 0, err
+			}
+		}
+		return len(data), nil
+	}
+	if w.compressing {
+		return w.gz.Write(data)
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *compressResponseWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func (w *compressResponseWriter) Status() int {
+	if w.statusSet {
+		return w.statusCode
+	}
+	return w.ResponseWriter.Status()
+}
+
+func (w *compressResponseWriter) Size() int {
+	return w.total
+}
+
+func (w *compressResponseWriter) Written() bool {
+	return w.seenWrite || w.ResponseWriter.Written()
+}
+
+func (w *compressResponseWriter) Flush() {
+	if !w.committed {
+		_ = w.start(true)
+	}
+	if w.gz != nil {
+		_ = w.gz.Flush()
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *compressResponseWriter) finish() {
+	if !w.decided {
+		_ = w.start(false)
+	}
+	if w.buffer.Len() > 0 {
+		if w.compressing && w.gz != nil {
+			_, _ = w.gz.Write(w.buffer.Bytes())
+		} else {
+			_, _ = w.ResponseWriter.Write(w.buffer.Bytes())
+		}
+		w.buffer.Reset()
+	}
+	if w.gz != nil {
+		_ = w.gz.Close()
+		w.gz = nil
+	}
+}
+
+// CompressionMiddleware 对齐旧 compression 中间件：跳过媒体流与 Upgrade，默认阈值 1KB。
+func CompressionMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		r := c.Request
+		if r == nil || r.Header.Get("Upgrade") != "" || isMediaStreamPath(r.URL.Path) || !acceptsGzip(r) {
+			c.Next()
+			return
+		}
+		orig := c.Writer
+		w := &compressResponseWriter{ResponseWriter: orig, gzipOK: true, statusCode: http.StatusOK}
+		c.Writer = w
+		defer func() {
+			if rec := recover(); rec != nil {
+				c.Writer = orig
+				panic(rec)
+			}
+		}()
+		c.Next()
+		w.finish()
+		c.Writer = orig
 	}
 }
 

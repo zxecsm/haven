@@ -15,10 +15,12 @@ import (
 
 // Options 控制日志输出。
 type Options struct {
-	Level     string
-	LogDir    string
-	ToConsole bool
-	ToFile    bool
+	Level         string
+	LogDir        string
+	ToConsole     bool
+	ToFile        bool
+	MaxFileMb     int // 单个日志文件上限（MB），<=0 时使用 10
+	RetentionDays int // 日志保留天数，<=0 时使用 14
 }
 
 func zapLevel(level string) (zapcore.Level, bool) {
@@ -38,9 +40,18 @@ func zapLevel(level string) (zapcore.Level, bool) {
 	}
 }
 
-// New 创建 logger 与关闭函数。文件输出使用 lumberjack：10MB 单文件、保留 60 份/14 天。
+// New 创建 logger 与关闭函数。文件输出使用 lumberjack：按配置限制单文件大小与保留天数，
+// 最多保留 60 个历史文件、不压缩（与原 Node 日志策略一致）。
 func New(opts Options) (*zap.Logger, func(), error) {
 	level, withCaller := zapLevel(opts.Level)
+	maxFileMb := opts.MaxFileMb
+	if maxFileMb <= 0 {
+		maxFileMb = 10
+	}
+	retentionDays := opts.RetentionDays
+	if retentionDays <= 0 {
+		retentionDays = 14
+	}
 	encCfg := zap.NewProductionEncoderConfig()
 	encCfg.TimeKey = "time"
 	encCfg.EncodeTime = zapcore.ISO8601TimeEncoder
@@ -56,9 +67,9 @@ func New(opts Options) (*zap.Logger, func(), error) {
 		if err := os.MkdirAll(opts.LogDir, 0o700); err == nil {
 			rotator := &lumberjack.Logger{
 				Filename:   filepath.Join(opts.LogDir, "haven.log"),
-				MaxSize:    10,
+				MaxSize:    maxFileMb,
 				MaxBackups: 60,
-				MaxAge:     14,
+				MaxAge:     retentionDays,
 				Compress:   false,
 			}
 			closers = append(closers, rotator)

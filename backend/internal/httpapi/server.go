@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"context"
+	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
 	"github.com/zxecsm/haven/backend/internal/config"
+	"github.com/zxecsm/haven/backend/internal/db"
 	"github.com/zxecsm/haven/backend/internal/httpapi/openapi"
+	"github.com/zxecsm/haven/backend/internal/library"
 )
 
 // Deps 是构建 HTTP 引擎所需依赖。
@@ -18,34 +21,155 @@ type Deps struct {
 	Config *config.Store
 	Logger *zap.Logger
 	Web    http.Handler
+
+	// 以下为阶段 1 业务依赖；全部零值安全（未提供时使用安全默认/空实现）。
+	DB      *db.DB
+	Library *library.Service
+
+	PushToUser              func(userID, topic string, data any)
+	PushToUsers             func(userIDs []string, topic string, data any)
+	PushToUserExceptSession func(userID, topic string, data any, exceptSessionID string)
+
+	CloseAllSessionConnections func(sessionID, reason string)
+	CloseAllUserConnections    func(userID, reason string)
+	CloseOtherUserConnections  func(userID, exceptSessionID, reason string)
+
+	FriendIDs func(ctx context.Context, userID string) ([]string, error)
+}
+
+type serverState struct {
+	deps          Deps
+	env           config.Env
+	paths         config.Paths
+	config        *config.Store
+	logger        *zap.Logger
+	db            *db.DB
+	lib           *library.Service
+	trust         *trustResolver
+	session       *sessionService
+	loginGuard    *loginGuard
+	passwordless  *passwordlessService
+	apiLimiter    *memoryRateLimiter
+	loginLimiter  *memoryRateLimiter
+	statusLimiter *memoryRateLimiter
+}
+
+func newServerState(deps Deps) *serverState {
+	if deps.Logger == nil {
+		deps.Logger = zap.NewNop()
+	}
+	if deps.Config == nil {
+		if store, err := config.NewStore(deps.Paths, deps.Env); err == nil {
+			deps.Config = store
+		}
+	}
+	if deps.Library == nil && deps.DB != nil {
+		deps.Library = &library.Service{DB: deps.DB, Paths: deps.Paths}
+	}
+	trustValue := deps.Env.TrustProxy
+	if deps.Config != nil {
+		if v := deps.Config.Get().Runtime.TrustProxy; v != "" {
+			trustValue = v
+		}
+	}
+	state := &serverState{
+		deps:   deps,
+		env:    deps.Env,
+		paths:  deps.Paths,
+		config: deps.Config,
+		logger: deps.Logger,
+		db:     deps.DB,
+		lib:    deps.Library,
+		trust:  newTrustResolver(trustValue),
+	}
+	state.session = &sessionService{state: state}
+	state.loginGuard = newLoginGuard()
+	state.passwordless = newPasswordlessService(state)
+
+	state.apiLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		cfg := state.config.Get()
+		return rateLimitConfig{
+			limit:    cfg.RateLimits.APIPerMinute,
+			windowMs: 60_000,
+			detail:   "请求过于频繁，请稍后再试",
+		}
+	}, func(c *gin.Context) string {
+		return requestClientIP(c)
+	}, false)
+
+	state.loginLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		sec := state.config.Get().Security
+		return rateLimitConfig{
+			limit:          sec.LoginMaxAttempts,
+			windowMs:       int64(sec.LoginWindowMinutes) * 60_000,
+			detail:         "登录尝试过于频繁，请稍后再试",
+			skipSuccessful: true,
+			recreateKey:    fmt.Sprintf("%d:%d", sec.LoginWindowMinutes, sec.LoginMaxAttempts),
+		}
+	}, func(c *gin.Context) string {
+		return requestClientIP(c)
+	}, true)
+
+	state.statusLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		cfg := state.config.Get()
+		return rateLimitConfig{
+			limit:          cfg.RateLimits.AuthPasswordlessPerMinute,
+			windowMs:       60_000,
+			detail:         "免密登录请求尝试次数过多，请稍后再试",
+			skipSuccessful: true,
+		}
+	}, passwordlessStatusKey, false)
+	return state
+}
+
+func apiPathLimiter(limiter *memoryRateLimiter) gin.HandlerFunc {
+	mw := limiter.Middleware()
+	return func(c *gin.Context) {
+		if c.Request == nil || !pathIsAPI(c.Request.URL.Path) {
+			return
+		}
+		mw(c)
+	}
 }
 
 // New 组装 Gin 引擎并注册全部路由。
 func New(deps Deps) *gin.Engine {
+	state := newServerState(deps)
+	if deps.Logger == nil {
+		deps.Logger = state.logger
+	}
+
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
-	engine.HandleMethodNotAllowed = true
+	engine.HandleMethodNotAllowed = false
 	engine.RedirectTrailingSlash = false
 	engine.RemoveExtraSlash = false
 	engine.MaxMultipartMemory = 0 // 不使用会缓存整表单的 ParseMultipartForm
 
-	configureTrustProxy(engine, deps.Env.TrustProxy)
-
 	engine.Use(
 		RequestIDMiddleware(),
 		AccessLogMiddleware(deps.Logger),
-		RecoveryMiddleware(deps.Logger),
+		TrustMiddleware(state.trust),
 		SecurityHeadersMiddleware(),
+		CompressionMiddleware(),
+		RecoveryMiddleware(deps.Logger),
 		ErrorMiddleware(deps.Logger),
+		BodyParserMiddleware(),
+		state.session.attachUser(),
+		apiPathLimiter(state.apiLimiter),
+		VerifyOriginMiddleware(),
 	)
 
 	api := engine.Group("/api")
 	registerHealth(api)
+	if state.db != nil && state.config != nil {
+		state.registerAuthRoutes(api)
+		state.registerUserRoutes(api)
+		state.registerSystemRoutes(api)
+	}
 
-	// /api 未匹配路由返回 problem+json
-	engine.NoMethod(NotFoundAPIMiddleware())
 	engine.NoRoute(func(c *gin.Context) {
-		if c.Request.URL.Path == "/api" || strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		if c.Request != nil && pathIsAPI(c.Request.URL.Path) {
 			NotFoundAPIMiddleware()(c)
 			return
 		}
@@ -58,19 +182,41 @@ func New(deps Deps) *gin.Engine {
 	return engine
 }
 
-func configureTrustProxy(engine *gin.Engine, value string) {
-	hops, list := config.TrustProxyMode(value)
-	if len(list) > 0 {
-		_ = engine.SetTrustedProxies(list)
-		return
-	}
-	if hops > 0 {
-		// 信任全部直连代理；精确的跳数解析在阶段 1 的中间件中实现
-		_ = engine.SetTrustedProxies([]string{"0.0.0.0/0", "::/0"})
-		return
-	}
-	_ = engine.SetTrustedProxies(nil)
-	engine.ForwardedByClientIP = false
+func (s *serverState) registerAuthRoutes(api *gin.RouterGroup) {
+	auth := api.Group("/auth")
+	auth.GET("/bootstrap", s.handleBootstrap)
+	auth.POST("/login", s.loginLimiter.Middleware(), s.handleLogin)
+	auth.POST("/register", s.loginLimiter.Middleware(), s.handleRegister)
+	auth.POST("/logout", s.handleLogout)
+	auth.POST("/passwordless/request", s.loginLimiter.Middleware(), s.handlePasswordlessRequest)
+	auth.POST("/passwordless/status", s.statusLimiter.Middleware(), s.handlePasswordlessStatus)
+	auth.POST("/passwordless/approve", s.session.requireAuth(), s.handlePasswordlessApprove)
+	auth.POST("/passwordless/deny", s.session.requireAuth(), s.handlePasswordlessDeny)
+}
+
+func (s *serverState) registerUserRoutes(api *gin.RouterGroup) {
+	users := api.Group("/users", s.session.requireAuth())
+	users.GET("/me", s.handleMe)
+	users.GET("/limits", s.handleLimits)
+	users.PATCH("/me", s.handleUpdateProfile)
+	users.POST("/password", s.handleChangePassword)
+	users.POST("/delete-account", s.handleDeleteAccount)
+	users.POST("/2fa/setup", s.handleTwoFactorSetup)
+	users.POST("/2fa/enable", s.handleTwoFactorEnable)
+	users.POST("/2fa/disable", s.handleTwoFactorDisable)
+	users.GET("/sessions", s.handleListSessions)
+	users.DELETE("/sessions/batch", s.handleRevokeSessionsBatch)
+	users.DELETE("/sessions", s.handleRevokeSessions)
+	users.DELETE("/sessions/:id", s.handleRevokeSession)
+	users.POST("/avatar", s.handleUploadAvatar)
+	users.DELETE("/avatar", s.handleRemoveAvatar)
+	users.GET("/avatar/:userId", s.handleGetAvatar)
+}
+
+func (s *serverState) registerSystemRoutes(api *gin.RouterGroup) {
+	system := api.Group("/system", s.session.requireAuth())
+	system.GET("/settings", s.handleGetSystemSettings)
+	system.PATCH("/settings", s.handlePatchSystemSettings)
 }
 
 func registerHealth(api *gin.RouterGroup) {

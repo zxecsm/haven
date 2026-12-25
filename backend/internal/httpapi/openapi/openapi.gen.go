@@ -7,12 +7,15 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/oapi-codegen/runtime"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 // Defines values for HealthResponseStatus.
@@ -24,6 +27,36 @@ const (
 func (e HealthResponseStatus) Valid() bool {
 	switch e {
 	case Ok:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PasswordlessApprovedResponseStatus.
+const (
+	Approved PasswordlessApprovedResponseStatus = "approved"
+)
+
+// Valid indicates whether the value is a known member of the PasswordlessApprovedResponseStatus enum.
+func (e PasswordlessApprovedResponseStatus) Valid() bool {
+	switch e {
+	case Approved:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PasswordlessPendingResponseStatus.
+const (
+	Pending PasswordlessPendingResponseStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the PasswordlessPendingResponseStatus enum.
+func (e PasswordlessPendingResponseStatus) Valid() bool {
+	switch e {
+	case Pending:
 		return true
 	default:
 		return false
@@ -77,19 +110,55 @@ func (e TaskStatus) Valid() bool {
 
 // Defines values for UserRole.
 const (
-	UserRoleAdmin      UserRole = "admin"
-	UserRoleSuperadmin UserRole = "superadmin"
-	UserRoleUser       UserRole = "user"
+	Admin      UserRole = "admin"
+	Member     UserRole = "member"
+	Superadmin UserRole = "superadmin"
 )
 
 // Valid indicates whether the value is a known member of the UserRole enum.
 func (e UserRole) Valid() bool {
 	switch e {
-	case UserRoleAdmin:
+	case Admin:
 		return true
-	case UserRoleSuperadmin:
+	case Member:
 		return true
-	case UserRoleUser:
+	case Superadmin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetUserAvatarParamsOriginal.
+const (
+	GetUserAvatarParamsOriginalN1   GetUserAvatarParamsOriginal = "1"
+	GetUserAvatarParamsOriginalTrue GetUserAvatarParamsOriginal = "true"
+)
+
+// Valid indicates whether the value is a known member of the GetUserAvatarParamsOriginal enum.
+func (e GetUserAvatarParamsOriginal) Valid() bool {
+	switch e {
+	case GetUserAvatarParamsOriginalN1:
+		return true
+	case GetUserAvatarParamsOriginalTrue:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RevokeUserSessionsParamsExceptCurrent.
+const (
+	RevokeUserSessionsParamsExceptCurrentN1   RevokeUserSessionsParamsExceptCurrent = "1"
+	RevokeUserSessionsParamsExceptCurrentTrue RevokeUserSessionsParamsExceptCurrent = "true"
+)
+
+// Valid indicates whether the value is a known member of the RevokeUserSessionsParamsExceptCurrent enum.
+func (e RevokeUserSessionsParamsExceptCurrent) Valid() bool {
+	switch e {
+	case RevokeUserSessionsParamsExceptCurrentN1:
+		return true
+	case RevokeUserSessionsParamsExceptCurrentTrue:
 		return true
 	default:
 		return false
@@ -98,8 +167,29 @@ func (e UserRole) Valid() bool {
 
 // AuthSessionResponse defines model for AuthSessionResponse.
 type AuthSessionResponse struct {
-	ExpiresAt int  `json:"expiresAt"`
-	User      User `json:"user"`
+	ExpiresAt int `json:"expiresAt"`
+
+	// User 返回给前端的公开用户信息，绝不包含密码哈希与两步验证密钥。
+	User User `json:"user"`
+}
+
+// BootstrapResponse defines model for BootstrapResponse.
+type BootstrapResponse struct {
+	AllowRegister bool   `json:"allowRegister"`
+	CustomBody    string `json:"customBody"`
+	CustomHead    string `json:"customHead"`
+}
+
+// ChangePasswordRequest defines model for ChangePasswordRequest.
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+// DeleteAccountRequest defines model for DeleteAccountRequest.
+type DeleteAccountRequest struct {
+	Code     *string `json:"code,omitempty"`
+	Password string  `json:"password"`
 }
 
 // HealthResponse defines model for HealthResponse.
@@ -112,6 +202,72 @@ type HealthResponse struct {
 
 // HealthResponseStatus defines model for HealthResponse.Status.
 type HealthResponseStatus string
+
+// LoginRequest defines model for LoginRequest.
+type LoginRequest struct {
+	Code     *string `json:"code,omitempty"`
+	Password *string `json:"password,omitempty"`
+	Username string  `json:"username"`
+}
+
+// OkResponse defines model for OkResponse.
+type OkResponse struct {
+	Ok bool `json:"ok"`
+}
+
+// PasswordlessApproveRequest defines model for PasswordlessApproveRequest.
+type PasswordlessApproveRequest struct {
+	Number    string `json:"number"`
+	RequestId string `json:"requestId"`
+}
+
+// PasswordlessApprovedResponse defines model for PasswordlessApprovedResponse.
+type PasswordlessApprovedResponse struct {
+	ExpiresAt int                                `json:"expiresAt"`
+	Status    PasswordlessApprovedResponseStatus `json:"status"`
+
+	// User 返回给前端的公开用户信息，绝不包含密码哈希与两步验证密钥。
+	User User `json:"user"`
+}
+
+// PasswordlessApprovedResponseStatus defines model for PasswordlessApprovedResponse.Status.
+type PasswordlessApprovedResponseStatus string
+
+// PasswordlessDenyRequest defines model for PasswordlessDenyRequest.
+type PasswordlessDenyRequest struct {
+	RequestId string `json:"requestId"`
+}
+
+// PasswordlessPendingResponse defines model for PasswordlessPendingResponse.
+type PasswordlessPendingResponse struct {
+	Status PasswordlessPendingResponseStatus `json:"status"`
+}
+
+// PasswordlessPendingResponseStatus defines model for PasswordlessPendingResponse.Status.
+type PasswordlessPendingResponseStatus string
+
+// PasswordlessRequest defines model for PasswordlessRequest.
+type PasswordlessRequest struct {
+	Username string `json:"username"`
+}
+
+// PasswordlessRequestResponse defines model for PasswordlessRequestResponse.
+type PasswordlessRequestResponse struct {
+	ExpiresAt int    `json:"expiresAt"`
+	Number    string `json:"number"`
+	RequestId string `json:"requestId"`
+}
+
+// PasswordlessStatusRequest defines model for PasswordlessStatusRequest.
+type PasswordlessStatusRequest struct {
+	RequestId string `json:"requestId"`
+	Username  string `json:"username"`
+}
+
+// PasswordlessStatusResponse defines model for PasswordlessStatusResponse.
+type PasswordlessStatusResponse struct {
+	union json.RawMessage
+}
 
 // ProblemDetails RFC 9457 Problem Details，全站统一错误响应体。
 type ProblemDetails struct {
@@ -127,6 +283,52 @@ type ProblemDetails struct {
 
 // ProblemDetailsType defines model for ProblemDetails.Type.
 type ProblemDetailsType string
+
+// ProfilePatch defines model for ProfilePatch.
+type ProfilePatch struct {
+	AllowRemoteLogin *bool   `json:"allowRemoteLogin,omitempty"`
+	DisplayName      *string `json:"displayName,omitempty"`
+	Stealth          *bool   `json:"stealth,omitempty"`
+	Username         *string `json:"username,omitempty"`
+}
+
+// RegisterRequest defines model for RegisterRequest.
+type RegisterRequest struct {
+	Password string `json:"password"`
+	Username string `json:"username"`
+}
+
+// RevokedResponse defines model for RevokedResponse.
+type RevokedResponse struct {
+	Revoked int `json:"revoked"`
+}
+
+// RuntimeLimits defines model for RuntimeLimits.
+type RuntimeLimits struct {
+	AvatarMaxBytes     int `json:"avatarMaxBytes"`
+	Bulk               int `json:"bulk"`
+	ClipboardMaxMb     int `json:"clipboardMaxMb"`
+	MusicCoverMaxBytes int `json:"musicCoverMaxBytes"`
+	NotificationsMax   int `json:"notificationsMax"`
+	SshGroups          int `json:"sshGroups"`
+	SshHosts           int `json:"sshHosts"`
+	TasksHistory       int `json:"tasksHistory"`
+}
+
+// SessionBatchRequest defines model for SessionBatchRequest.
+type SessionBatchRequest struct {
+	Ids []string `json:"ids"`
+}
+
+// SystemSettings defines model for SystemSettings.
+type SystemSettings struct {
+	AllowRegister bool `json:"allowRegister"`
+}
+
+// SystemSettingsPatch defines model for SystemSettingsPatch.
+type SystemSettingsPatch struct {
+	AllowRegister *bool `json:"allowRegister,omitempty"`
+}
 
 // TaskStatus defines model for TaskStatus.
 type TaskStatus string
@@ -153,6 +355,23 @@ type TaskView struct {
 	Type       string     `json:"type"`
 }
 
+// TwoFactorCodeRequest defines model for TwoFactorCodeRequest.
+type TwoFactorCodeRequest struct {
+	Code string `json:"code"`
+}
+
+// TwoFactorPasswordRequest defines model for TwoFactorPasswordRequest.
+type TwoFactorPasswordRequest struct {
+	Password string `json:"password"`
+}
+
+// TwoFactorSetupResponse defines model for TwoFactorSetupResponse.
+type TwoFactorSetupResponse struct {
+	OtpauthUrl string `json:"otpauthUrl"`
+	QrDataUrl  string `json:"qrDataUrl"`
+	Secret     string `json:"secret"`
+}
+
 // UploadSession defines model for UploadSession.
 type UploadSession struct {
 	ChunkSize int    `json:"chunkSize"`
@@ -161,20 +380,43 @@ type UploadSession struct {
 	Size      int    `json:"size"`
 }
 
-// User defines model for User.
+// User 返回给前端的公开用户信息，绝不包含密码哈希与两步验证密钥。
 type User struct {
-	AllowRemoteLogin *bool    `json:"allowRemoteLogin,omitempty"`
+	AllowRemoteLogin bool     `json:"allowRemoteLogin"`
+	Avatar           string   `json:"avatar"`
+	CreatedAt        int      `json:"createdAt"`
 	DisplayName      string   `json:"displayName"`
-	Has2fa           *bool    `json:"has2fa,omitempty"`
-	HasAvatar        *bool    `json:"hasAvatar,omitempty"`
+	ForwardEnabled   bool     `json:"forwardEnabled"`
+	ForwardUrl       string   `json:"forwardUrl"`
 	Id               string   `json:"id"`
 	Role             UserRole `json:"role"`
-	Stealth          *bool    `json:"stealth,omitempty"`
+	Stealth          bool     `json:"stealth"`
+	TwoFactorEnabled bool     `json:"twoFactorEnabled"`
+	UpdatedAt        int      `json:"updatedAt"`
 	Username         string   `json:"username"`
 }
 
 // UserRole defines model for User.Role.
 type UserRole string
+
+// UserSession defines model for UserSession.
+type UserSession struct {
+	Browser    string `json:"browser"`
+	CreatedAt  int    `json:"createdAt"`
+	Current    bool   `json:"current"`
+	Device     string `json:"device"`
+	ExpiresAt  int    `json:"expiresAt"`
+	Id         string `json:"id"`
+	Ip         string `json:"ip"`
+	LastSeenAt int    `json:"lastSeenAt"`
+	Mobile     bool   `json:"mobile"`
+	Os         string `json:"os"`
+}
+
+// UserSessionList defines model for UserSessionList.
+type UserSessionList struct {
+	Items []UserSession `json:"items"`
+}
 
 // Cursor defines model for Cursor.
 type Cursor = string
@@ -203,51 +445,221 @@ type RateLimited = ProblemDetails
 // Unauthorized RFC 9457 Problem Details，全站统一错误响应体。
 type Unauthorized = ProblemDetails
 
+// UploadAvatarMultipartBody defines body for UploadAvatar for multipart/form-data ContentType.
+type UploadAvatarMultipartBody struct {
+	File openapi_types.File `json:"file"`
+}
+
+// GetUserAvatarParams defines parameters for GetUserAvatar.
+type GetUserAvatarParams struct {
+	Original *GetUserAvatarParamsOriginal `form:"original,omitempty" json:"original,omitempty"`
+}
+
+// GetUserAvatarParamsOriginal defines parameters for GetUserAvatar.
+type GetUserAvatarParamsOriginal string
+
+// RevokeUserSessionsParams defines parameters for RevokeUserSessions.
+type RevokeUserSessionsParams struct {
+	ExceptCurrent *RevokeUserSessionsParamsExceptCurrent `form:"exceptCurrent,omitempty" json:"exceptCurrent,omitempty"`
+}
+
+// RevokeUserSessionsParamsExceptCurrent defines parameters for RevokeUserSessions.
+type RevokeUserSessionsParamsExceptCurrent string
+
+// LoginJSONRequestBody defines body for Login for application/json ContentType.
+type LoginJSONRequestBody = LoginRequest
+
+// ApprovePasswordlessLoginJSONRequestBody defines body for ApprovePasswordlessLogin for application/json ContentType.
+type ApprovePasswordlessLoginJSONRequestBody = PasswordlessApproveRequest
+
+// DenyPasswordlessLoginJSONRequestBody defines body for DenyPasswordlessLogin for application/json ContentType.
+type DenyPasswordlessLoginJSONRequestBody = PasswordlessDenyRequest
+
+// RequestPasswordlessLoginJSONRequestBody defines body for RequestPasswordlessLogin for application/json ContentType.
+type RequestPasswordlessLoginJSONRequestBody = PasswordlessRequest
+
+// GetPasswordlessStatusJSONRequestBody defines body for GetPasswordlessStatus for application/json ContentType.
+type GetPasswordlessStatusJSONRequestBody = PasswordlessStatusRequest
+
+// RegisterJSONRequestBody defines body for Register for application/json ContentType.
+type RegisterJSONRequestBody = RegisterRequest
+
+// UpdateSystemSettingsJSONRequestBody defines body for UpdateSystemSettings for application/json ContentType.
+type UpdateSystemSettingsJSONRequestBody = SystemSettingsPatch
+
+// DisableTwoFactorJSONRequestBody defines body for DisableTwoFactor for application/json ContentType.
+type DisableTwoFactorJSONRequestBody = TwoFactorPasswordRequest
+
+// EnableTwoFactorJSONRequestBody defines body for EnableTwoFactor for application/json ContentType.
+type EnableTwoFactorJSONRequestBody = TwoFactorCodeRequest
+
+// SetupTwoFactorJSONRequestBody defines body for SetupTwoFactor for application/json ContentType.
+type SetupTwoFactorJSONRequestBody = TwoFactorPasswordRequest
+
+// UploadAvatarMultipartRequestBody defines body for UploadAvatar for multipart/form-data ContentType.
+type UploadAvatarMultipartRequestBody UploadAvatarMultipartBody
+
+// DeleteAccountJSONRequestBody defines body for DeleteAccount for application/json ContentType.
+type DeleteAccountJSONRequestBody = DeleteAccountRequest
+
+// UpdateCurrentUserJSONRequestBody defines body for UpdateCurrentUser for application/json ContentType.
+type UpdateCurrentUserJSONRequestBody = ProfilePatch
+
+// ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
+type ChangePasswordJSONRequestBody = ChangePasswordRequest
+
+// RevokeUserSessionsBatchJSONRequestBody defines body for RevokeUserSessionsBatch for application/json ContentType.
+type RevokeUserSessionsBatchJSONRequestBody = SessionBatchRequest
+
+// AsPasswordlessPendingResponse returns the union data inside the PasswordlessStatusResponse as a PasswordlessPendingResponse
+func (t PasswordlessStatusResponse) AsPasswordlessPendingResponse() (PasswordlessPendingResponse, error) {
+	var body PasswordlessPendingResponse
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPasswordlessPendingResponse overwrites any union data inside the PasswordlessStatusResponse as the provided PasswordlessPendingResponse
+func (t *PasswordlessStatusResponse) FromPasswordlessPendingResponse(v PasswordlessPendingResponse) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergePasswordlessPendingResponse performs a merge with any union data inside the PasswordlessStatusResponse, using the provided PasswordlessPendingResponse
+func (t *PasswordlessStatusResponse) MergePasswordlessPendingResponse(v PasswordlessPendingResponse) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsPasswordlessApprovedResponse returns the union data inside the PasswordlessStatusResponse as a PasswordlessApprovedResponse
+func (t PasswordlessStatusResponse) AsPasswordlessApprovedResponse() (PasswordlessApprovedResponse, error) {
+	var body PasswordlessApprovedResponse
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPasswordlessApprovedResponse overwrites any union data inside the PasswordlessStatusResponse as the provided PasswordlessApprovedResponse
+func (t *PasswordlessStatusResponse) FromPasswordlessApprovedResponse(v PasswordlessApprovedResponse) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergePasswordlessApprovedResponse performs a merge with any union data inside the PasswordlessStatusResponse, using the provided PasswordlessApprovedResponse
+func (t *PasswordlessStatusResponse) MergePasswordlessApprovedResponse(v PasswordlessApprovedResponse) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t PasswordlessStatusResponse) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *PasswordlessStatusResponse) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
 // Stored as a slice of fixed-width chunks rather than one concatenated
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

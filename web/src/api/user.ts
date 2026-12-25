@@ -1,19 +1,15 @@
 import { get, patch, post, rawClient, del } from './http';
+import type { components } from './generated/schema';
 import { xhrUpload } from '@/uploads/xhr';
-import type { RuntimeLimits, User, UserSession } from '@/types/api';
+import type { RuntimeLimits, User } from '@/types/api';
 
-export interface ProfilePatch {
-  username?: string;
-  displayName?: string;
-  stealth?: boolean;
-  allowRemoteLogin?: boolean;
-}
+type Schemas = components['schemas'];
 
-export interface TwoFactorSetup {
-  secret: string;
-  otpauthUrl: string;
-  qrDataUrl: string;
-}
+export type ProfilePatch = Schemas['ProfilePatch'];
+export type TwoFactorSetup = Schemas['TwoFactorSetupResponse'];
+type UserSession = Schemas['UserSession'];
+type SystemSettings = Schemas['SystemSettings'];
+type SystemSettingsPatch = Schemas['SystemSettingsPatch'];
 
 export const userApi = {
   limits(): Promise<RuntimeLimits> {
@@ -38,6 +34,7 @@ export const userApi = {
   sessions(): Promise<{ items: UserSession[] }> {
     return get<{ items: UserSession[] }>('/users/sessions');
   },
+
 
   revokeSession(id: string): Promise<void> {
     return del(`/users/sessions/${id}`);
@@ -82,11 +79,11 @@ export const userApi = {
     return rawClient<User>('/users/avatar', { method: 'DELETE' });
   },
 
-  systemSettings(): Promise<{ allowRegister: boolean }> {
-    return get<{ allowRegister: boolean }>('/system/settings');
+  systemSettings(): Promise<SystemSettings> {
+    return get<SystemSettings>('/system/settings');
   },
 
-  updateSystemSettings(input: { allowRegister?: boolean }): Promise<{ allowRegister: boolean }> {
-    return patch<{ allowRegister: boolean }>('/system/settings', input as Record<string, unknown>);
+  updateSystemSettings(input: SystemSettingsPatch): Promise<SystemSettings> {
+    return patch<SystemSettings>('/system/settings', input as Record<string, unknown>);
   },
 };

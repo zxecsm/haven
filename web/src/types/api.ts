@@ -1,42 +1,16 @@
-export type UserRole = 'superadmin' | 'admin' | 'member';
+import type { components } from '@/api/generated/schema';
 
-export interface User {
-  id: string;
-  username: string;
-  displayName: string;
-  role: UserRole;
-  avatar: string;
-  stealth: boolean;
-  allowRemoteLogin: boolean;
-  twoFactorEnabled: boolean;
-  forwardEnabled: boolean;
-  forwardUrl: string;
-  createdAt: number;
-  updatedAt: number;
-}
+type Schemas = components['schemas'];
+
+/** 认证与用户基础类型直接引用 OpenAPI 生成的类型，保证前后端契约一致 */
+export type UserRole = Schemas['User']['role'];
+export type User = Schemas['User'];
 
 /** 服务端运行时可调限制，供前端提示与前置校验使用 */
-export interface RuntimeLimits {
-  bulk: number;
-  clipboardMaxMb: number;
-  notificationsMax: number;
-  tasksHistory: number;
-  sshHosts: number;
-  sshGroups: number;
-  avatarMaxBytes: number;
-  musicCoverMaxBytes: number;
-}
+export type RuntimeLimits = Schemas['RuntimeLimits'];
 
 /** RFC 9457 错误响应 */
-export interface ProblemDetails {
-  type: 'about:blank';
-  title: string;
-  status: number;
-  detail?: string;
-  instance?: string;
-  code: string;
-  requestId?: string;
-}
+export type ProblemDetails = Schemas['ProblemDetails'];
 
 /** 游标分页的通用返回 */
 export interface CursorPage<T> {
@@ -761,18 +735,7 @@ export interface NotificationList {
   nextCursor: string | null;
 }
 
-export interface UserSession {
-  id: string;
-  current: boolean;
-  browser: string;
-  os: string;
-  device: string;
-  mobile: boolean;
-  ip: string;
-  createdAt: number;
-  lastSeenAt: number;
-  expiresAt: number;
-}
+export type UserSession = Schemas['UserSession'];
 
 /* ------------------------------ 管理后台 ------------------------------ */
 

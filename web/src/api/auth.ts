@@ -1,14 +1,17 @@
 import { get, post } from './http';
+import type { components } from './generated/schema';
 import type { User } from '@/types/api';
 
-export interface LoginResult {
-  user: User;
-  expiresAt: number;
-}
+type Schemas = components['schemas'];
+
+export type LoginResult = Schemas['AuthSessionResponse'];
+export type BootstrapConfig = Schemas['BootstrapResponse'];
+export type PasswordlessRequestResult = Schemas['PasswordlessRequestResponse'];
+export type PasswordlessStatusResult = Schemas['PasswordlessStatusResponse'];
 
 export const authApi = {
-  bootstrap(): Promise<{ allowRegister: boolean }> {
-    return get<{ allowRegister: boolean }>('/auth/bootstrap');
+  bootstrap(): Promise<BootstrapConfig> {
+    return get<BootstrapConfig>('/auth/bootstrap');
   },
 
   login(username: string, password: string, code?: string): Promise<LoginResult> {
@@ -31,25 +34,17 @@ export const authApi = {
     return get<User>('/users/me');
   },
 
-  requestPasswordless(
-    username: string,
-  ): Promise<{ requestId: string; number: string; expiresAt: number }> {
-    return post<{ requestId: string; number: string; expiresAt: number }>(
-      '/auth/passwordless/request',
-      {
-        username,
-      },
-    );
+  requestPasswordless(username: string): Promise<PasswordlessRequestResult> {
+    return post<PasswordlessRequestResult>('/auth/passwordless/request', {
+      username,
+    });
   },
 
-  passwordlessStatus(
-    username: string,
-    requestId: string,
-  ): Promise<{ status: 'pending' } | (LoginResult & { status: 'approved' })> {
-    return post<{ status: 'pending' } | (LoginResult & { status: 'approved' })>(
-      '/auth/passwordless/status',
-      { username, requestId },
-    );
+  passwordlessStatus(username: string, requestId: string): Promise<PasswordlessStatusResult> {
+    return post<PasswordlessStatusResult>('/auth/passwordless/status', {
+      username,
+      requestId,
+    });
   },
 
   approvePasswordless(requestId: string, number: string): Promise<{ ok: boolean }> {

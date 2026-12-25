@@ -5,8 +5,8 @@
 
 ## 当前状态
 
-- 当前阶段：**阶段 0 已完成，等待进入阶段 1**
-- 已完成模块：健康检查 `/api/health`、配置/日志/路径基础设施、OpenAPI 契约骨架与代码生成、构建/测试/基准框架、文档模板
+- 当前阶段：**阶段 1 已完成，可以进入阶段 2**
+- 已完成模块：健康检查 `/api/health`、配置/日志/路径基础设施、SQLite 数据库与迁移/种子/仓储、认证与会话（登录/注册/登出/两步验证/免密登录/登录保护/登录通知）、用户资料/头像/登录设备/注销账号、系统设置、静态资源 SPA 注入与缓存、OpenAPI 契约扩充与 Go/前端类型生成、阶段 0/1 验收测试
 - 旧 `server/`（Node）保持原样，阶段 8 前不删除
 
 ## 环境与选型记录
@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | Go | `1.26.5`（`go.mod` 已写明） | 本机工具链 `go version go1.26.5 windows/amd64` |
 | HTTP | `gin-gonic/gin v1.12.0` | 仅使用 `net/http` 兼容处理，不使用会缓存整表单的 `ParseMultipartForm` |
-| 日志 | `go.uber.org/zap v1.28.0` + `lumberjack.v2 v2.2.1` | JSON 输出到 stderr 与 `.haven/logs/haven.log`（10MB 单文件，保留 60 份/14 天） |
+| 日志 | `go.uber.org/zap v1.28.0` + `lumberjack.v2 v2.2.1` | JSON 输出到 stderr 与 `.haven/logs/haven.log`；单文件大小/保留天数来自 `config.json` 的 `logs.maxFileMb`/`logs.retentionDays`（默认 10MB/14 天，最多 60 份历史文件、不压缩） |
 | ID | `oklog/ulid/v2 v2.1.2` | 26 位 ULID，单调递增 |
 | OpenAPI 生成 | `oapi-codegen/v2 v2.9.0`（go tool 固定版本） | 生成 Go 类型 + 内嵌 spec 到 `backend/internal/httpapi/openapi/openapi.gen.go`；oapi-codegen 不支持 Gin 路由生成，路由手写并用契约测试校验路径/操作一致 |
 | 前端类型生成 | `openapi-typescript v7.13.0`（web devDependency） | 生成 `web/src/api/generated/schema.d.ts` |
@@ -29,7 +29,9 @@
 2. `openapi-typescript@7.13.0` peer 依赖要求 `typescript@^5.x`，项目使用 TypeScript 6 → 使用 `npm install --legacy-peer-deps` 安装；生成结果与 `vue-tsc` 通过，待上游支持 TS6 后移除该参数。
 3. 本机无 `make`/POSIX shell → `Makefile` 按计划交付（CI/Linux 使用），本机门禁逐项执行等价命令并记录如下。
 4. `oapi-codegen` 不生成 Gin 绑定 → 采用生成类型 + 内嵌 spec + `gin` 手写路由，契约测试校验 `api/openapi.yaml` 与内嵌 spec 操作集合一致、operationId 唯一、tag 已声明、生成 TS 文件存在。
-5. `seed-demo`、`set-superadmin` 子命令入口已在 `cmd/haven/main.go` 声明，阶段 0 执行会以退出码 2 提示「后续阶段实现」；分别计划在阶段 6 与阶段 1/6 完成，不属于 HTTP 占位接口。
+5. `seed-demo`、`set-superadmin` 子命令入口已在 `cmd/haven/main.go` 声明，阶段 0 执行会以退出码 2 提示「后续阶段实现」；分别计划在阶段 6 与阶段 6 完成，不属于 HTTP 占位接口。
+6. OpenAPI 扩充后 `oapi-codegen` 为 `oneOf` 生成代码需要 `github.com/oapi-codegen/runtime v1.10.0` → 已通过 `go mod tidy` 作为直接依赖写入 `backend/go.mod`/`go.sum`（纯 Go，无 CGO）。
+7. 阶段 1 前端类型直接引用生成文件：`web/src/types/api.ts` 的 `User`/`UserRole`/`RuntimeLimits`/`ProblemDetails`/`UserSession`，以及 `web/src/api/{auth,user}.ts` 的认证/资料/两步验证/会话响应类型均来自 `web/src/api/generated/schema.d.ts`。
 
 ## 阶段 0：脚手架、契约基线与工程流程 ✅
 
@@ -59,15 +61,34 @@
 
 阶段 0 结论：验收门禁全部通过。
 
-## 阶段 1：公共基础层与认证闭环（未开始）
+## 阶段 1：公共基础层与认证闭环 ✅
 
-- [ ] 配置完整语义（`HAVEN_PUBLIC_DIR`/`COOKIE_SECURE`/`TRUST_PROXY`/`LOG_LEVEL`/`HAVEN_ALLOW_RESTART`/`HAVEN_ADMIN_PASSWORD`）与 config.json 全量配置节
-- [ ] 数据库基础设施：`modernc.org/sqlite`、pragma、FTS5 冒烟测试、`pressly/goose/v3` 迁移、初始管理员创建
-- [ ] 中间件全集：body 大小限制、compression 跳过媒体、trust proxy 精确解析、限流、Origin 校验、attachUser
-- [ ] 工具：ULID、时间、游标分页、Argon2id、token 哈希、AES-256-GCM、TOTP、排序 key、路径安全
-- [ ] `/api/auth` 全量（bootstrap/login/logout/register/passwordless/2FA/登录保护/登录通知）
-- [ ] `/api/users` 基础、`/api/system`、静态资源 SPA 注入（build meta/customHead/customBody）
-- [ ] 前端接入生成类型，登录/刷新/登出/两步验证页面可用
+- [x] 配置完整语义（`HAVEN_PUBLIC_DIR`/`COOKIE_SECURE`/`TRUST_PROXY`/`LOG_LEVEL`/`HAVEN_ALLOW_RESTART`/`HAVEN_ADMIN_PASSWORD`）与 config.json 全量配置节；数据统一位于 `$HAVEN_DATA_DIR/.haven/`
+- [x] 数据库基础设施：`modernc.org/sqlite`、WAL/pragma、FTS5 冒烟测试、`pressly/goose/v3` 迁移 + checksum 校验、初始管理员创建（随机密码仅打印凭据卡片）
+- [x] 中间件全集：body 大小限制（JSON 16MB / urlencoded 5MB / text 64KB，`/api/notes*` 跳过 JSON 限制）、gzip compression（阈值 1KB，跳过媒体流与 Upgrade）、trust proxy 精确解析（hops/CIDR/loopback、Express `req.ip`/`req.protocol` 语义）、draft-8 限流头（api/login/passwordless-status）、Origin 同源校验、attachUser、访问日志 device/userAgent/真实 IP、panic→problem+json
+- [x] 工具：ULID、时间（ms）、游标分页、Argon2id、token 哈希、AES-256-GCM、TOTP（含防重放与 otpauth URL）、排序 key、路径安全、图片嗅探/元数据/纯 Go 缩略图、multipart 流式解析、批量上限；均补充 Go 单测
+- [x] `/api/auth` 全量：bootstrap、login/logout、register 开关、loginGuard 递增延迟、会话滑动续期节流与每用户上限、2FA setup/enable/disable、免密登录 request/status/approve/deny（内存 TTL/每用户 3 条/复用/错数字作废）、登录通知推送回调（`PushToUserExceptSession`，排除新会话）
+- [x] `/api/users` 全量：me/limits、PATCH me（忽略转发配置）、修改密码踢其他设备、注销账号（2FA/超管/最后管理员保护、目录与头像缩略图清理、连接关闭回调）、登录设备列表/单删/批删/exceptCurrent/全部撤销、头像上传/读取（128px PNG 缩略图失败回退原图）/删除；头像统一走 `library` blob/ref 与 `imageutil`
+- [x] `/api/system/settings`：管理员读取、仅超级管理员修改 `allowRegister` 并持久化配置
+- [x] 静态资源托管：SPA 回退、`haven-build` meta 注入、`customHead/customBody` 注入与热更新、哈希资源长期缓存/固定文件名 `no-cache`+ETag、缺失 index 提示/503、`WatchWebBuild` 轮询回调
+- [x] `cmd/haven`：启动时 Ensure 路径→配置→日志（动态大小/保留天数）→打开 DB→迁移→初始管理员→周期清理过期会话与绝对生命周期会话→注入 batch 上限与 web/httpapi 依赖→退出时关闭 DB
+- [x] OpenAPI 扩充阶段 1 全部 `/api/auth`、`/api/users`、`/api/system` 路径与 schema；重新生成 Go/TS 类型；前端 `User`/`RuntimeLimits`/`ProblemDetails`/`UserSession` 与认证/用户 API 类型直接引用生成类型
+- [x] 测试：`backend/internal/httpapi/stage1*_test.go` 覆盖登录/会话/限流/CSRF/problem/2FA/免密/头像/通知回调/trust proxy/压缩/recovery/客户端校验；`backend/internal/web/web_test.go` 覆盖构建注入/缓存/热替换；`backend/internal/utils/*` 单测覆盖工具包
+
+### 阶段 1 验收门禁结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `go tool oapi-codegen -config ../api/oapi-codegen.yaml ../api/openapi.yaml` + `npx openapi-typescript ../api/openapi.yaml -o src/api/generated/schema.d.ts` | 通过；重复生成无 diff |
+| `gofmt -l .` | 无输出 |
+| `go vet ./...` | 通过 |
+| `go test ./...` | 通过（config/db/httpapi/web/utils/tests 全部 ok） |
+| `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven.exe ./cmd/haven` | 通过 |
+| `npm --prefix web run typecheck` | 通过（`vue-tsc --noEmit`） |
+| `npm --prefix web run build` | 通过，产物已复制到 `backend/internal/web/public/` |
+| 空数据目录首次启动实机验证 | 启动自动创建 `.haven/db/haven.db` 与 `config.json`，创建初始管理员 admin；`/api/health` 200；`/api/auth/login` 200 并下发 Cookie；`/api/users/me` 200；`/` 返回注入 `haven-build` 的前端页面 |
+
+阶段 1 结论：验收门禁全部通过。外部行为差异（托管头像格式集合、缩略图 PNG）已登记到 `docs/bugfix-log.md` 并同步更新 OpenAPI。
 
 ## 阶段 2：内容类 CRUD 模块（未开始）
 
@@ -140,5 +161,6 @@
 
 ## 下次开始前
 
-- 先读 `docs/API.md` §1–3、§21.1 与 `server/src/{config,middleware,auth,utils}`、`modules/{auth,user,system}`、对应测试。
-- 阶段 1 首个提交：数据库基础设施（modernc sqlite + pragma + FTS5 冒烟 + goose 迁移 + 管理员创建）。
+- 阶段 2 参考 `docs/API.md` §4–5、§7–8、§13–14、§16、§22 与 `server/src/modules/{notebooks,notes,clipboard,reminders,bookmarks,bookmark-groups,publicapi}` 及对应测试。
+- 阶段 2 每完成一个模块：迁移 SQL → repo/service → Gin handler → OpenAPI 与生成类型 → Go 测试 → 前端类型/页面验证 → 更新进度/缺陷日志并提交。
+- 阶段 1 留下的阶段 5 预留：实时 hub 接入 `httpapi.Deps` 推送/关闭连接回调与 `WatchWebBuild` 构建变化通知（当前回调默认为空实现，不影响阶段 1 行为）。

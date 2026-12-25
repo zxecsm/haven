@@ -17,8 +17,13 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/zxecsm/haven/backend/internal/config"
+	"github.com/zxecsm/haven/backend/internal/db"
 	"github.com/zxecsm/haven/backend/internal/httpapi"
+	"github.com/zxecsm/haven/backend/internal/library"
 	"github.com/zxecsm/haven/backend/internal/logging"
+	"github.com/zxecsm/haven/backend/internal/utils/batch"
+	"github.com/zxecsm/haven/backend/internal/utils/console"
+	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 	"github.com/zxecsm/haven/backend/internal/web"
 )
 
@@ -50,6 +55,13 @@ func run(args []string) int {
 	}
 }
 
+func purgeExpiredSessions(ctx context.Context, d *db.DB, store *config.Store) {
+	now := timeutil.NowMs()
+	maxLifetime := int64(store.Get().Sessions.MaxLifetimeDays) * 24 * 60 * 60 * 1000
+	_, _ = d.Sessions.PurgeExpired(ctx, now)
+	_, _ = d.Sessions.PurgeOlderThan(ctx, now-maxLifetime)
+}
+
 func serve() int {
 	env := config.LoadEnv()
 	paths := config.NewPaths(env.DataDir)
@@ -62,12 +74,14 @@ func serve() int {
 		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
 		return 1
 	}
-	logLevel := store.Get().Runtime.LogLevel
+	startupCfg := store.Get()
 	logger, closeLogs, err := logging.New(logging.Options{
-		Level:     logLevel,
-		LogDir:    paths.LogsDir,
-		ToConsole: true,
-		ToFile:    true,
+		Level:         startupCfg.Runtime.LogLevel,
+		LogDir:        paths.LogsDir,
+		ToConsole:     true,
+		ToFile:        true,
+		MaxFileMb:     startupCfg.Logs.MaxFileMb,
+		RetentionDays: startupCfg.Logs.RetentionDays,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化日志失败: %v\n", err)
@@ -76,12 +90,56 @@ func serve() int {
 	defer closeLogs()
 	defer func() { _ = logger.Sync() }()
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	database, err := db.Open(paths.DBFile)
+	if err != nil {
+		logger.Error("打开数据库失败", zap.Error(err))
+		return 1
+	}
+	defer func() {
+		if err := database.Close(); err != nil {
+			logger.Warn("关闭数据库失败", zap.Error(err))
+		}
+	}()
+	if _, err := database.Migrate(ctx); err != nil {
+		logger.Error("数据库迁移失败", zap.Error(err))
+		return 1
+	}
+	created, err := db.EnsureInitialUser(ctx, database, env.AdminPassword, os.Stdout, console.IsPlain(os.Stdout))
+	if err != nil {
+		logger.Error("初始化管理员失败", zap.Error(err))
+		return 1
+	}
+	if created {
+		logger.Info("已创建初始管理员", zap.String("username", "admin"))
+	}
+	purgeExpiredSessions(ctx, database, store)
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				purgeExpiredSessions(ctx, database, store)
+			}
+		}
+	}()
+
+	batch.SetBulkLimitProvider(func() int { return store.Get().Limits.Bulk })
+	lib := &library.Service{DB: database, Paths: paths}
+
 	engine := httpapi.New(httpapi.Deps{
-		Env:    env,
-		Paths:  paths,
-		Config: store,
-		Logger: logger,
-		Web:    web.Handler(web.Options{PublicDir: env.PublicDir}),
+		Env:     env,
+		Paths:   paths,
+		Config:  store,
+		Logger:  logger,
+		Web:     web.Handler(web.Options{PublicDir: env.PublicDir, Config: store}),
+		DB:      database,
+		Library: lib,
 	})
 
 	addr := net.JoinHostPort(env.Host, strconv.Itoa(env.Port))
@@ -92,9 +150,6 @@ func serve() int {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {
