@@ -217,10 +217,10 @@ func (s *serverState) libraryInstantFileTarget(ctx context.Context, userID strin
 	if err != nil {
 		return nil, err
 	}
-	if err := fileAssertCanCreateAt(dest.Rel, name); err != nil {
+	if err := fileAssertCanCreateAtWith(dest.Rel, name, dest.AllowConfigDir); err != nil {
 		return nil, err
 	}
-	targetRel, err := fileJoinRel(dest.Rel, name)
+	targetRel, err := fileJoinRelWith(dest.Rel, name, dest.AllowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func (s *serverState) libraryInstantFileTarget(ctx context.Context, userID strin
 			return entry, nil
 		case "rename":
 			name = fileUniqueNameIn(dest.Abs, name)
-			targetRel, err = fileJoinRel(dest.Rel, name)
+			targetRel, err = fileJoinRelWith(dest.Rel, name, dest.AllowConfigDir)
 			if err != nil {
 				return nil, err
 			}

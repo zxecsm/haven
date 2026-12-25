@@ -110,10 +110,10 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 	if err := fileAssertValidName(name); err != nil {
 		return nil, err
 	}
-	if err := fileAssertCanCreateAt(dest.Rel, name); err != nil {
+	if err := fileAssertCanCreateAtWith(dest.Rel, name, dest.AllowConfigDir); err != nil {
 		return nil, err
 	}
-	targetRel, err := fileJoinRel(dest.Rel, name)
+	targetRel, err := fileJoinRelWith(dest.Rel, name, dest.AllowConfigDir)
 	if err != nil {
 		return nil, err
 	}

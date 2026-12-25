@@ -6,9 +6,9 @@
 #
 #   gen        重新生成 OpenAPI(Go/TS) 产物（生成文件需提交）
 #   gen-check  重新生成并校验生成文件与提交一致
-#   dev        启动 Go 后端（监听 5555）
+#   dev        启动 Go 后端（监听 5555，Go 代码变更自动重编译并重启）
 #   dev-web    启动前端 Vite 开发服务器（5556，代理到 5555）
-#   dev-all    同时启动后端与前端
+#   dev-all    同时启动后端与前端（后端同样自动重启）
 #   test       go test ./...
 #   lint       gofmt -l / go vet ./... / 前端 typecheck
 #   web        仅构建前端

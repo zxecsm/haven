@@ -236,6 +236,7 @@ func (s *serverState) fileBuildSearchSnapshot(userID, root string, deep bool, re
 	if err != nil {
 		return nil, err
 	}
+	allowConfigDir := start.AllowConfigDir
 	limits := s.config.Get().Limits.Files
 	maxEntries := limits.SearchEntries
 	if maxEntries <= 0 {
@@ -270,10 +271,10 @@ func (s *serverState) fileBuildSearchSnapshot(userID, root string, deep bool, re
 				if err := ctx.ThrowIfAborted(); err != nil {
 					return nil, err
 				}
-				if dir.rel == "/" && fileIsReservedName(entry.Name()) {
+				if dir.rel == "/" && fileIsReservedNameFor(entry.Name(), allowConfigDir) {
 					continue
 				}
-				childRel, err := fileJoinRelRead(dir.rel, entry.Name())
+				childRel, err := fileJoinRelReadWith(dir.rel, entry.Name(), allowConfigDir)
 				if err != nil {
 					continue
 				}

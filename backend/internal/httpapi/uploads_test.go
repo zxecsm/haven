@@ -481,6 +481,19 @@ func TestUploadTestResumableFileConflictAndSecurity(t *testing.T) {
 		}
 	}
 
+	// 超级管理员开启配置目录访问后可上传到 .haven
+	_, _ = e.store.Update(func(c *config.FileConfig) error { c.Files.AllowConfigDir = true; return nil })
+	allowed := uploadTestFullFileUpload(t, e, e.adminCookie, []byte("config upload"), map[string]any{
+		"path": "/.haven", "name": "allowed.txt",
+	})
+	if allowed["path"] != "/.haven/allowed.txt" {
+		t.Fatalf("allowed upload=%+v", allowed)
+	}
+	if b, err := os.ReadFile(filepath.Join(e.dir, ".haven", "allowed.txt")); err != nil || string(b) != "config upload" {
+		t.Fatalf("uploaded config file missing: data=%q err=%v", b, err)
+	}
+	_, _ = e.store.Update(func(c *config.FileConfig) error { c.Files.AllowConfigDir = false; return nil })
+
 	outside := t.TempDir()
 	linkPath := filepath.Join(e.dir, "outside-link")
 	if err := os.Symlink(outside, linkPath); err == nil {

@@ -6,9 +6,9 @@
 // 目标：
 //   gen        重新生成 OpenAPI(Go/TS) 产物（生成文件需提交）
 //   gen-check  重新生成并校验生成文件与提交一致
-//   dev        启动 Go 后端（监听 5555）
+//   dev        启动 Go 后端（监听 5555，Go 代码变更自动重编译并重启）
 //   dev-web    启动前端 Vite 开发服务器（5556，代理到 5555）
-//   dev-all    同时启动后端与前端
+//   dev-all    同时启动后端与前端（后端同样自动重启）
 //   test       go test ./...
 //   lint       gofmt -l / go vet ./... / 前端 typecheck
 //   web        仅构建前端（web/dist）
@@ -19,7 +19,8 @@
 //   clean      清理 backend/bin 与 web/dist
 
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -108,21 +109,6 @@ function genCheck() {
   if (diff.status !== 0) fail('生成文件与提交不一致，请运行 `npm run gen`（或 `make gen`）并提交');
 }
 
-function devBackend() {
-  const dataDir = process.env.HAVEN_DATA_DIR || join(ROOT, 'app_data');
-  const logLevel = process.env.LOG_LEVEL || 'debug';
-  console.log(`[dev] 后端启动中  http://localhost:5555  HAVEN_DATA_DIR=${dataDir}  LOG_LEVEL=${logLevel}`);
-  run('go', ['run', './cmd/haven', 'serve'], {
-    cwd: BACKEND,
-    env: { ...goEnv(), HAVEN_DATA_DIR: dataDir, LOG_LEVEL: logLevel },
-  });
-}
-
-function devWeb() {
-  console.log('[dev] 前端启动中  http://localhost:5556');
-  run(NPM, ['--prefix', 'web', 'run', 'dev'], { cwd: ROOT });
-}
-
 function killChild(child) {
   if (!child || child.exitCode !== null || child.killed) return;
   if (IS_WIN) {
@@ -133,47 +119,258 @@ function killChild(child) {
   }
 }
 
+function stopChild(child) {
+  return new Promise((resolveDone) => {
+    if (!child || child.exitCode !== null) {
+      resolveDone();
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveDone();
+    };
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && !IS_WIN) {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+      }
+      done();
+    }, 5000);
+    timer.unref?.();
+    child.once('exit', done);
+    killChild(child);
+  });
+}
+
+function removeFileSafely(path) {
+  if (!path) return;
+  try {
+    rmSync(path, { force: true });
+  } catch {}
+}
+
+// 开发模式后端：先编译到系统临时目录，再运行；监听 Go 源文件变化后自动重编译并重启。
+// 编译失败时保留旧进程继续运行；编译成功才替换旧进程，避免端口占用和 Windows 上覆盖正在运行的 exe。
+function createBackendDev(label) {
+  const prefix = `[${label}]`;
+  const env = {
+    ...process.env,
+    ...goEnv(),
+    HAVEN_DATA_DIR: process.env.HAVEN_DATA_DIR || join(ROOT, 'app_data'),
+    LOG_LEVEL: process.env.LOG_LEVEL || 'debug',
+  };
+  const binDir = join(tmpdir(), `haven-dev-${process.pid}`);
+  let child = null;
+  let binPath = '';
+  let buildSeq = 0;
+  let watcher = null;
+  let debounceTimer = null;
+  let pendingReason = null;
+  let restarting = false;
+  let shuttingDown = false;
+
+  function build() {
+    mkdirSync(binDir, { recursive: true });
+    const out = join(binDir, `haven-${++buildSeq}${EXE}`);
+    const result = spawnSync('go', ['build', '-o', out, './cmd/haven'], {
+      cwd: BACKEND,
+      env,
+      stdio: 'inherit',
+    });
+    if (result.error) {
+      console.error(`${prefix} 无法执行 go build：${result.error.message}`);
+      return '';
+    }
+    return result.status === 0 ? out : '';
+  }
+
+  function spawnServer(bin) {
+    const proc = spawn(bin, ['serve'], { cwd: BACKEND, env, stdio: 'inherit' });
+    child = proc;
+    binPath = bin;
+    proc.on('error', (err) => {
+      console.error(`${prefix} 后端启动失败：${err.message}`);
+      if (child === proc) child = null;
+    });
+    proc.on('exit', (code, signal) => {
+      const expected = child !== proc;
+      if (child === proc) child = null;
+      if (!shuttingDown && !expected) {
+        const detail = signal ? `信号 ${signal}` : `退出码 ${code ?? 0}`;
+        console.error(`${prefix} 后端进程已退出（${detail}），等待下次代码变更自动重启`);
+      }
+    });
+  }
+
+  function isRelevant(filename) {
+    if (!filename) return true;
+    const rel = String(filename).replace(/\\/g, '/');
+    if (rel.startsWith('bin/') || rel.includes('/bin/')) return false;
+    const base = rel.slice(rel.lastIndexOf('/') + 1);
+    if (base.endsWith('_test.go')) return false;
+    return base.endsWith('.go') || base === 'go.mod' || base === 'go.sum' || base === 'go.work';
+  }
+
+  function scheduleRestart(reason) {
+    if (shuttingDown) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void restart(reason);
+    }, 300);
+  }
+
+  async function restart(reason) {
+    if (shuttingDown) return;
+    if (restarting) {
+      pendingReason = reason;
+      return;
+    }
+    restarting = true;
+    const startedAt = Date.now();
+    console.log(`${prefix} 检测到改动（${reason}），正在重新编译后端…`);
+    const nextBin = build();
+    if (!nextBin) {
+      console.error(`${prefix} 编译失败，当前进程保持不变；修复保存后会自动重试`);
+      restarting = false;
+      if (pendingReason && !shuttingDown) {
+        const nextReason = pendingReason;
+        pendingReason = null;
+        scheduleRestart(nextReason);
+      }
+      return;
+    }
+    if (shuttingDown) {
+      removeFileSafely(nextBin);
+      restarting = false;
+      return;
+    }
+    const oldChild = child;
+    const oldBin = binPath;
+    child = null;
+    binPath = '';
+    if (oldChild) await stopChild(oldChild);
+    removeFileSafely(oldBin);
+    if (shuttingDown) {
+      removeFileSafely(nextBin);
+      restarting = false;
+      return;
+    }
+    spawnServer(nextBin);
+    console.log(`${prefix} 后端已重启（${Date.now() - startedAt} ms）`);
+    restarting = false;
+    if (pendingReason && !shuttingDown) {
+      const nextReason = pendingReason;
+      pendingReason = null;
+      scheduleRestart(nextReason);
+    }
+  }
+
+  function startWatcher() {
+    try {
+      watcher = watch(BACKEND, { recursive: true }, (_event, filename) => {
+        if (shuttingDown || !isRelevant(filename)) return;
+        scheduleRestart(filename ? String(filename).replace(/\\/g, '/') : '后端文件变更');
+      });
+    } catch (err) {
+      console.error(`${prefix} 无法监听后端文件变化：${err.message}`);
+    }
+  }
+
+  return {
+    start() {
+      const displayPort = env.PORT || '5555';
+      console.log(
+        `${prefix} 后端启动中  http://localhost:${displayPort}  HAVEN_DATA_DIR=${env.HAVEN_DATA_DIR}  LOG_LEVEL=${env.LOG_LEVEL}`,
+      );
+      const bin = build();
+      if (bin) {
+        spawnServer(bin);
+      } else {
+        console.error(`${prefix} 初始编译失败，等待代码修复后自动重启`);
+      }
+      startWatcher();
+    },
+    close() {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      if (watcher) {
+        try {
+          watcher.close();
+        } catch {}
+      }
+      if (child) {
+        killChild(child);
+        child = null;
+      }
+      try {
+        rmSync(binDir, { recursive: true, force: true });
+      } catch {}
+    },
+  };
+}
+
+function devBackend() {
+  const backend = createBackendDev('dev');
+  const shutdown = (code = 0) => {
+    backend.close();
+    process.exit(code);
+  };
+  process.on('SIGINT', () => shutdown(0));
+  process.on('SIGTERM', () => shutdown(0));
+  process.on('exit', () => backend.close());
+  backend.start();
+}
+
+function devWeb() {
+  console.log('[dev] 前端启动中  http://localhost:5556');
+  run(NPM, ['--prefix', 'web', 'run', 'dev'], { cwd: ROOT });
+}
+
 function devAll() {
-  const children = [];
+  const backend = createBackendDev('dev-all');
+  let webChild = null;
   let shuttingDown = false;
 
   const shutdown = (code = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    for (const c of children) killChild(c);
+    backend.close();
+    killChild(webChild);
     process.exit(code);
   };
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
-
-  const spawnChild = (cmd, args, opts) => {
-    const spec = spawnSpec(cmd, args);
-    const child = spawn(spec.file, spec.args, {
-      ...opts,
-      stdio: 'inherit',
-      shell: spec.shell,
-    });
-    child.on('error', (err) => {
-      console.error(`[dev-all] 无法启动 ${cmd}：${err.message}`);
-      shutdown(1);
-    });
-    child.on('exit', (code) => {
-      if (!shuttingDown) {
-        console.error(`[dev-all] ${cmd} 已退出（退出码 ${code ?? 0}），正在停止另一个进程`);
-        shutdown(code ?? 0);
-      }
-    });
-    children.push(child);
-  };
-
-  const dataDir = process.env.HAVEN_DATA_DIR || join(ROOT, 'app_data');
-  const logLevel = process.env.LOG_LEVEL || 'debug';
-  console.log(`[dev-all] 后端 http://localhost:5555 ，前端 http://localhost:5556`);
-  spawnChild('go', ['run', './cmd/haven', 'serve'], {
-    cwd: BACKEND,
-    env: { ...process.env, ...goEnv(), HAVEN_DATA_DIR: dataDir, LOG_LEVEL: logLevel },
+  process.on('exit', () => {
+    backend.close();
+    killChild(webChild);
   });
-  spawnChild(NPM, ['--prefix', 'web', 'run', 'dev'], { cwd: ROOT });
+
+  console.log('[dev-all] 后端 http://localhost:5555 ，前端 http://localhost:5556');
+  backend.start();
+
+  const spec = spawnSpec(NPM, ['--prefix', 'web', 'run', 'dev']);
+  webChild = spawn(spec.file, spec.args, {
+    cwd: ROOT,
+    env: process.env,
+    stdio: 'inherit',
+    shell: spec.shell,
+  });
+  webChild.on('error', (err) => {
+    console.error(`[dev-all] 无法启动前端：${err.message}`);
+    shutdown(1);
+  });
+  webChild.on('exit', (code) => {
+    if (!shuttingDown) {
+      console.error(`[dev-all] 前端已退出（退出码 ${code ?? 0}），正在停止后端`);
+      shutdown(code ?? 0);
+    }
+  });
 }
 
 function test() {

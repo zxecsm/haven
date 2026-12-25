@@ -340,7 +340,16 @@ func TestFilesStage3PathSecurityAndCRUD(t *testing.T) {
 		}
 	}
 
-	// .haven 永远不可访问（逻辑路径与列表）
+	// 默认关闭时 .haven 不可访问（逻辑路径与列表）
+	rootList := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/", "showHidden": "1"}), e.adminCookie, nil)
+	if rootList.code != http.StatusOK {
+		t.Fatalf("root list failed: %d %s", rootList.code, rootList.body)
+	}
+	for _, item := range rootList.decode(t)["entries"].([]any) {
+		if item.(map[string]any)["name"] == ".haven" {
+			t.Fatalf("root listing leaked .haven while disabled")
+		}
+	}
 	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/.haven"}), e.adminCookie, nil); res.code != http.StatusForbidden {
 		t.Fatalf(".haven list should be forbidden: %d %s", res.code, res.body)
 	}
@@ -350,12 +359,47 @@ func TestFilesStage3PathSecurityAndCRUD(t *testing.T) {
 	if res := e.jsonReq(http.MethodPost, "/api/files/file", e.adminCookie, map[string]any{"path": "/", "name": ".haven", "content": "x"}); res.code != http.StatusBadRequest {
 		t.Fatalf("root .haven create should be 400: %d %s", res.code, res.body)
 	}
-	// 启用 allowConfigDir 后仍然不可访问
+
+	// 超级管理员开启 allowConfigDir 后可读写 .haven
 	_, _ = e.store.Update(func(c *config.FileConfig) error { c.Files.AllowConfigDir = true; return nil })
-	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/.haven"}), e.adminCookie, nil); res.code != http.StatusForbidden {
-		t.Fatalf(".haven must stay forbidden: %d %s", res.code, res.body)
+	enabledRoot := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/", "showHidden": "1"}), e.adminCookie, nil)
+	if enabledRoot.code != http.StatusOK {
+		t.Fatalf("enabled root list failed: %d %s", enabledRoot.code, enabledRoot.body)
+	}
+	foundConfigDir := false
+	for _, item := range enabledRoot.decode(t)["entries"].([]any) {
+		if item.(map[string]any)["name"] == ".haven" {
+			foundConfigDir = true
+		}
+	}
+	if !foundConfigDir {
+		t.Fatalf("root listing missing .haven while enabled: %s", enabledRoot.body)
+	}
+	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/.haven"}), e.adminCookie, nil); res.code != http.StatusOK {
+		t.Fatalf(".haven list should be allowed when enabled: %d %s", res.code, res.body)
+	}
+	probe := e.createFile(e.adminCookie, "/.haven", "probe.txt", "config-dir-ok")
+	if probe["path"] != "/.haven/probe.txt" {
+		t.Fatalf("create in .haven unexpected: %+v", probe)
+	}
+	probeText := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/text", map[string]string{"path": "/.haven/probe.txt"}), e.adminCookie, nil)
+	if probeText.code != http.StatusOK || probeText.decode(t)["content"] != "config-dir-ok" {
+		t.Fatalf("read .haven file failed: %d %s", probeText.code, probeText.body)
+	}
+	if res := e.jsonReq(http.MethodPut, "/api/files/text", e.adminCookie, map[string]any{"path": "/.haven/probe.txt", "content": "updated"}); res.code != http.StatusOK {
+		t.Fatalf("write .haven file failed: %d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodPatch, "/api/files/rename", e.adminCookie, map[string]any{"path": "/.haven", "name": "moved-haven"}); res.code != http.StatusForbidden {
+		t.Fatalf(".haven itself must not be renamed: %d %s", res.code, res.body)
+	}
+	// 普通成员即使全局开启也不能访问
+	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/.haven"}), e.memberCookie, nil); res.code != http.StatusForbidden {
+		t.Fatalf("member .haven access should stay forbidden: %d %s", res.code, res.body)
 	}
 	_, _ = e.store.Update(func(c *config.FileConfig) error { c.Files.AllowConfigDir = false; return nil })
+	if res := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/.haven"}), e.adminCookie, nil); res.code != http.StatusForbidden {
+		t.Fatalf(".haven must be forbidden again after disabling: %d %s", res.code, res.body)
+	}
 
 	// 子目录里同名普通隐藏项允许
 	e.createDir(e.adminCookie, "/", "sub")

@@ -189,8 +189,8 @@ func fileDirentSortEntry(entry os.DirEntry) fileEntry {
 	return fileEntry{Kind: kind, Name: entry.Name()}
 }
 
-func fileVisibleName(parentRel, name, q string, showHidden bool) bool {
-	if parentRel == "/" && fileIsReservedName(name) {
+func fileVisibleName(parentRel, name, q string, showHidden, allowConfigDir bool) bool {
+	if parentRel == "/" && fileIsReservedNameFor(name, allowConfigDir) {
 		return false
 	}
 	if !showHidden && strings.HasPrefix(name, ".") {
@@ -199,11 +199,11 @@ func fileVisibleName(parentRel, name, q string, showHidden bool) bool {
 	if q != "" && !strings.Contains(strings.ToLower(name), q) {
 		return false
 	}
-	return fileSafeChildRel(parentRel, name) != nil
+	return fileSafeChildRel(parentRel, name, allowConfigDir) != nil
 }
 
-func fileSafeChildRel(parentRel, name string) *string {
-	rel, err := fileJoinRelRead(parentRel, name)
+func fileSafeChildRel(parentRel, name string, allowConfigDir bool) *string {
+	rel, err := fileJoinRelReadWith(parentRel, name, allowConfigDir)
 	if err != nil {
 		return nil
 	}
@@ -232,6 +232,7 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 	}
 	q := strings.ToLower(strings.TrimSpace(opts.Q))
 	showHidden := opts.ShowHidden
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
 
 	parent, err := s.fileResolveExistingDir(ctx, userID, rel)
 	if err != nil {
@@ -247,7 +248,7 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 	}
 	baseVisible := make([]os.DirEntry, 0, len(dirents))
 	for _, dirent := range dirents {
-		if fileVisibleName(parent.Rel, dirent.Name(), "", true) {
+		if fileVisibleName(parent.Rel, dirent.Name(), "", true, allowConfigDir) {
 			baseVisible = append(baseVisible, dirent)
 		}
 	}
@@ -433,7 +434,7 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 
 	var parentView *string
 	if parent.Rel != "/" {
-		parentPath, _ := fileParentRel(parent.Rel)
+		parentPath, _ := fileParentRelWith(parent.Rel, allowConfigDir)
 		parentView = &parentPath
 	}
 	return &fileListResult{
@@ -468,9 +469,10 @@ func (s *serverState) fileExistingNames(ctx context.Context, userID, rel string,
 	if err != nil {
 		return nil, err
 	}
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
 	existing := map[string]bool{}
 	for _, dirent := range dirents {
-		if parent.Rel == "/" && fileIsReservedName(dirent.Name()) {
+		if parent.Rel == "/" && fileIsReservedNameFor(dirent.Name(), allowConfigDir) {
 			continue
 		}
 		existing[dirent.Name()] = true
@@ -512,16 +514,17 @@ func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeF
 	if err != nil {
 		return nil, err
 	}
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
 	children := make([]fileTreeEntry, 0)
 	for _, dirent := range dirents {
 		isSymlink := fileDirentIsSymlink(dirent)
 		if !includeFiles && !dirent.IsDir() && !isSymlink {
 			continue
 		}
-		if parent.Rel == "/" && fileIsReservedName(dirent.Name()) {
+		if parent.Rel == "/" && fileIsReservedNameFor(dirent.Name(), allowConfigDir) {
 			continue
 		}
-		childRelPtr := fileSafeChildRel(parent.Rel, dirent.Name())
+		childRelPtr := fileSafeChildRel(parent.Rel, dirent.Name(), allowConfigDir)
 		if childRelPtr == nil {
 			continue
 		}
@@ -646,15 +649,16 @@ func (s *serverState) fileComplete(ctx context.Context, userID, input string) ([
 		return nil, err
 	}
 	dirents, _ := os.ReadDir(parent.Abs)
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
 	matched := make([]os.DirEntry, 0)
 	for _, dirent := range dirents {
-		if parent.Rel == "/" && fileIsReservedName(dirent.Name()) {
+		if parent.Rel == "/" && fileIsReservedNameFor(dirent.Name(), allowConfigDir) {
 			continue
 		}
 		if prefix != "" && !strings.HasPrefix(strings.ToLower(dirent.Name()), prefix) {
 			continue
 		}
-		if fileSafeChildRel(parent.Rel, dirent.Name()) == nil {
+		if fileSafeChildRel(parent.Rel, dirent.Name(), allowConfigDir) == nil {
 			continue
 		}
 		matched = append(matched, dirent)
@@ -672,7 +676,7 @@ func (s *serverState) fileComplete(ctx context.Context, userID, input string) ([
 	}
 	items := make([]fileCompleteItem, 0, len(matched))
 	for _, dirent := range matched {
-		childRelPtr := fileSafeChildRel(parent.Rel, dirent.Name())
+		childRelPtr := fileSafeChildRel(parent.Rel, dirent.Name(), allowConfigDir)
 		if childRelPtr == nil {
 			continue
 		}
@@ -756,7 +760,7 @@ func (s *serverState) fileWriteText(ctx context.Context, userID, rel, content st
 	if resolved.TargetStat == nil || !resolved.TargetStat.Mode().IsRegular() {
 		return nil, apperr.BadRequest("不是文件")
 	}
-	name := fileBaseName(resolved.Rel)
+	name := fileBaseNameWith(resolved.Rel, resolved.AllowConfigDir)
 	textMax := s.fileTextMaxBytes()
 	if !fileIsProbablyTextFile(resolved.Real, resolved.TargetStat.Size(), textMax) {
 		return nil, apperr.BadRequest("该文件不是文本文件，无法在线编辑")
@@ -797,15 +801,16 @@ func (s *serverState) fileCreateDir(ctx context.Context, userID, parentRel, name
 	} else if err := fileAssertReadableName(name); err != nil {
 		return nil, err
 	}
-	if err := fileAssertCanCreateAt(parentRel, name); err != nil {
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	if err := fileAssertCanCreateAtWith(parentRel, name, allowConfigDir); err != nil {
 		return nil, err
 	}
 	var rel string
 	var err error
 	if strictName {
-		rel, err = fileJoinRel(parentRel, name)
+		rel, err = fileJoinRelWith(parentRel, name, allowConfigDir)
 	} else {
-		rel, err = fileJoinRelRead(parentRel, name)
+		rel, err = fileJoinRelReadWith(parentRel, name, allowConfigDir)
 	}
 	if err != nil {
 		return nil, err
@@ -844,10 +849,11 @@ func (s *serverState) fileCreateFile(ctx context.Context, userID, parentRel, nam
 	if err := fileAssertValidName(name); err != nil {
 		return nil, err
 	}
-	if err := fileAssertCanCreateAt(parentRel, name); err != nil {
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	if err := fileAssertCanCreateAtWith(parentRel, name, allowConfigDir); err != nil {
 		return nil, err
 	}
-	rel, err := fileJoinRel(parentRel, name)
+	rel, err := fileJoinRelWith(parentRel, name, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -877,7 +883,11 @@ func (s *serverState) fileCreateFile(ctx context.Context, userID, parentRel, nam
 }
 
 func fileIsReservedRootPath(rel string) bool {
-	return rel == "/.haven" || rel == "/.h_trash"
+	name := strings.TrimPrefix(rel, "/")
+	if name == "" || strings.Contains(name, "/") {
+		return false
+	}
+	return strings.EqualFold(name, fileHiddenDirName) || strings.EqualFold(name, fileLegacyTrashName)
 }
 
 func (s *serverState) fileRename(ctx context.Context, userID, rel, newName string) (*fileEntry, error) {
@@ -897,14 +907,15 @@ func (s *serverState) fileRename(ctx context.Context, userID, rel, newName strin
 	if fileIsReservedRootPath(source.Rel) {
 		return nil, apperr.Forbidden("系统保留目录不能重命名")
 	}
-	parentRelValue, err := fileParentRel(source.Rel)
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	parentRelValue, err := fileParentRelWith(source.Rel, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
-	if err := fileAssertCanCreateAt(parentRelValue, newName); err != nil {
+	if err := fileAssertCanCreateAtWith(parentRelValue, newName, allowConfigDir); err != nil {
 		return nil, err
 	}
-	targetRel, err := fileJoinRel(parentRelValue, newName)
+	targetRel, err := fileJoinRelWith(parentRelValue, newName, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -971,7 +982,8 @@ func fileIsRealDirectory(resolved *fileResolved) bool {
 
 func (s *serverState) fileTransferTarget(ctx context.Context, userID string, dest, source *fileResolved, desiredName, conflict string) (*fileTransferTargetInfo, error) {
 	name := desiredName
-	rel, err := fileJoinRelRead(dest.Rel, name)
+	allowConfigDir := dest.AllowConfigDir
+	rel, err := fileJoinRelReadWith(dest.Rel, name, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -988,7 +1000,7 @@ func (s *serverState) fileTransferTarget(ctx context.Context, userID string, des
 	}
 	if conflict == "rename" {
 		name = fileUniqueNameIn(dest.Abs, name)
-		rel, err = fileJoinRelRead(dest.Rel, name)
+		rel, err = fileJoinRelReadWith(dest.Rel, name, allowConfigDir)
 		if err != nil {
 			return nil, err
 		}
@@ -1027,11 +1039,11 @@ func (s *serverState) fileMove(ctx context.Context, userID string, rels []string
 		if source.Rel == "/" {
 			return moved, apperr.Forbidden("不能移动根目录")
 		}
-		name := fileBaseName(source.Rel)
+		name := fileBaseNameWith(source.Rel, source.AllowConfigDir)
 		if fileIsReservedRootPath(source.Rel) {
 			return moved, apperr.Forbidden("系统保留目录不能移动")
 		}
-		if err := fileAssertCanCreateAt(dest.Rel, name); err != nil {
+		if err := fileAssertCanCreateAtWith(dest.Rel, name, dest.AllowConfigDir); err != nil {
 			return moved, err
 		}
 		if fileIsRealDirectory(source) {
@@ -1098,11 +1110,11 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 		if source.Rel == "/" {
 			return copied, apperr.Forbidden("不能复制根目录")
 		}
-		name := fileBaseName(source.Rel)
+		name := fileBaseNameWith(source.Rel, source.AllowConfigDir)
 		if fileIsReservedRootPath(source.Rel) {
 			return copied, apperr.Forbidden("系统保留目录不能复制")
 		}
-		if err := fileAssertCanCreateAt(dest.Rel, name); err != nil {
+		if err := fileAssertCanCreateAtWith(dest.Rel, name, dest.AllowConfigDir); err != nil {
 			return copied, err
 		}
 		if fileIsRealDirectory(source) {
@@ -1173,7 +1185,7 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 		if fileIsReservedRootPath(source.Rel) {
 			return ids, apperr.Forbidden("系统保留目录不能删除")
 		}
-		name := fileBaseName(source.Rel)
+		name := fileBaseNameWith(source.Rel, source.AllowConfigDir)
 		idValue := id.New()
 		linkInfo := source.Stat
 		isRealDir := fileInfoIsRealDir(linkInfo)
@@ -1217,8 +1229,9 @@ func (s *serverState) fileRemove(ctx context.Context, userID string, rels []stri
 		Detail:     taskStrPtr("正在删除"),
 	})
 	type sourceItem struct {
-		abs string
-		rel string
+		abs            string
+		rel            string
+		allowConfigDir bool
 	}
 	sources := make([]sourceItem, 0, len(rels))
 	for _, rel := range rels {
@@ -1238,7 +1251,7 @@ func (s *serverState) fileRemove(ctx context.Context, userID string, rels []stri
 		if fileIsReservedRootPath(source.Rel) {
 			return nil, apperr.Forbidden("系统保留目录不能删除")
 		}
-		sources = append(sources, sourceItem{abs: source.Abs, rel: source.Rel})
+		sources = append(sources, sourceItem{abs: source.Abs, rel: source.Rel, allowConfigDir: source.AllowConfigDir})
 	}
 	targets := make([]*fileStagedEntry, 0, len(sources))
 	defer fileReleaseStaged(targets)
@@ -1246,7 +1259,7 @@ func (s *serverState) fileRemove(ctx context.Context, userID string, rels []stri
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return nil, err
 		}
-		targets = append(targets, fileStageForDelete(s, userID, source.abs, fileBaseName(source.rel)))
+		targets = append(targets, fileStageForDelete(s, userID, source.abs, fileBaseNameWith(source.rel, source.allowConfigDir)))
 		fileRemoveExtrasForPath(ctx, s, userID, source.rel)
 	}
 	for _, source := range sources {
@@ -1347,7 +1360,8 @@ func (s *serverState) fileListTrash(ctx context.Context, userID string, page, pa
 }
 
 func (s *serverState) fileEnsureDirChain(ctx context.Context, userID, relDir string) error {
-	normalized, err := fileNormalizeRelRead(relDir)
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	normalized, err := fileNormalizeRelReadWith(relDir, allowConfigDir)
 	if err != nil {
 		return err
 	}
@@ -1356,7 +1370,7 @@ func (s *serverState) fileEnsureDirChain(ctx context.Context, userID, relDir str
 		if seg == "" {
 			continue
 		}
-		current, err = fileJoinRelRead(current, seg)
+		current, err = fileJoinRelReadWith(current, seg, allowConfigDir)
 		if err != nil {
 			return err
 		}
@@ -1401,7 +1415,8 @@ func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict
 		_ = fileTrashDeleteById(ctx, s, userID, idValue)
 		return "", apperr.NotFound("回收站文件已丢失")
 	}
-	parentRelPath, err := fileParentRel(row.OriginalPath)
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	parentRelPath, err := fileParentRelWith(row.OriginalPath, allowConfigDir)
 	if err != nil {
 		return "", err
 	}
@@ -1420,7 +1435,7 @@ func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict
 		}
 		if conflict == "rename" {
 			name := fileUniqueNameIn(filepath.Dir(target.Abs), row.Name)
-			targetRel, err := fileJoinRelRead(parentRelPath, name)
+			targetRel, err := fileJoinRelReadWith(parentRelPath, name, allowConfigDir)
 			if err != nil {
 				return "", err
 			}
@@ -1529,7 +1544,7 @@ func (s *serverState) fileRestoreMany(ctx context.Context, userID string, ids []
 			continue
 		}
 		restored = append(restored, path)
-		tctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("恢复 " + fileBaseName(path))})
+		tctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("恢复 " + fileBaseNameWith(path, s.fileAllowConfigDir(ctx, userID)))})
 	}
 	return map[string]any{"restored": restored, "failed": failed}, nil
 }
@@ -1815,6 +1830,6 @@ func (s *serverState) fileResolveDownload(ctx context.Context, userID, rel strin
 		return nil, apperr.BadRequest("不是文件")
 	}
 	return &fileDownloadTarget{
-		Abs: resolved.Real, Name: fileBaseName(resolved.Rel), Rel: resolved.Rel,
+		Abs: resolved.Real, Name: fileBaseNameWith(resolved.Rel, resolved.AllowConfigDir), Rel: resolved.Rel,
 	}, nil
 }

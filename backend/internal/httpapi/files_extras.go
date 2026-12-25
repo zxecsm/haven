@@ -89,7 +89,7 @@ func (s *serverState) fileToggleFavorite(ctx context.Context, userID, rel string
 	if count >= limit {
 		return nil, apperr.BadRequest(fmt.Sprintf("收藏夹最多 %d 项，请先取消一些收藏", limit))
 	}
-	name := fileBaseName(resolved.Rel)
+	name := fileBaseNameWith(resolved.Rel, resolved.AllowConfigDir)
 	if name == "" {
 		name = "根目录"
 	}
@@ -133,7 +133,7 @@ func (s *serverState) fileRecordHistory(ctx context.Context, userID, rel string)
 	if err != nil {
 		return err
 	}
-	name := fileBaseName(resolved.Rel)
+	name := fileBaseNameWith(resolved.Rel, resolved.AllowConfigDir)
 	if name == "" {
 		name = "根目录"
 	}
@@ -152,7 +152,7 @@ func (s *serverState) fileRecordHistory(ctx context.Context, userID, rel string)
 }
 
 func (s *serverState) fileDraftGet(ctx context.Context, userID, rel string) (*fileDraftView, error) {
-	normalized, err := fileNormalizeRelRead(rel)
+	normalized, err := fileNormalizeRelReadWith(rel, s.fileAllowConfigDir(ctx, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ func (s *serverState) fileSaveDraft(ctx context.Context, userID, rel, content st
 }
 
 func (s *serverState) fileRemoveDraft(ctx context.Context, userID, rel string) error {
-	normalized, err := fileNormalizeRelRead(rel)
+	normalized, err := fileNormalizeRelReadWith(rel, s.fileAllowConfigDir(ctx, userID))
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func (s *serverState) fileRemoveDraft(ctx context.Context, userID, rel string) e
 }
 
 func (s *serverState) fileRevisions(ctx context.Context, userID, rel string) ([]fileRevisionView, error) {
-	normalized, err := fileNormalizeRelRead(rel)
+	normalized, err := fileNormalizeRelReadWith(rel, s.fileAllowConfigDir(ctx, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (s *serverState) fileRevisionGet(ctx context.Context, userID, revisionID st
 }
 
 func (s *serverState) fileClearRevisions(ctx context.Context, userID, rel string) (int64, error) {
-	normalized, err := fileNormalizeRelRead(rel)
+	normalized, err := fileNormalizeRelReadWith(rel, s.fileAllowConfigDir(ctx, userID))
 	if err != nil {
 		return 0, err
 	}

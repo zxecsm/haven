@@ -74,7 +74,9 @@ services:
 > 上传临时文件 `.haven/uploads/`、普通用户文件 `.haven/users/<userId>/`。
 >
 > 超级管理员的文件管理根目录就是 `$HAVEN_DATA_DIR`（默认 `/data`），普通用户只能访问自己的
-> `.haven/users/<userId>/`；`.haven` 对文件 API 始终保留不可访问（含符号链接/junction 解析后的真实路径）。
+> `.haven/users/<userId>/`；`.haven` 默认对文件 API 不可访问（含符号链接/junction 解析后的真实路径）。
+> 在「设置 → 系统配置」开启“允许文件管理器访问配置目录（.haven）”后，仅超级管理员可以通过文件管理器读写 `.haven`，
+> 普通用户、分享与公开接口仍不可访问。
 > 容器以非 root（distroless `nonroot`，UID 65532）运行，bind mount 时请确保挂载目录对该用户可写。
 
 ## 环境变量
@@ -115,16 +117,17 @@ Nginx 需设置 `X-Forwarded-For $proxy_add_x_forwarded_for`；Caddy 会自动�
 # 首次：安装前端依赖
 npm run setup
 
-# 启动 Go 后端（监听 5555；数据目录默认 ./app_data）
+# 启动 Go 后端（监听 5555；数据目录默认 ./app_data；修改 Go 代码自动重编译并重启）
 npm run dev
 
 # 另开终端启动前端开发服务器（5556，代理 /api 与 /ws 到 5555）
 npm run dev:web
 
-# 或者一条命令同时启动前后端（Ctrl+C 一起退出）
+# 或者一条命令同时启动前后端（Ctrl+C 一起退出；后端修改后自动重启）
 npm run dev:all
 ```
 
+- `dev` / `dev:all` 监听 `backend/` 下的 Go 源文件与 `go.mod` / `go.sum`，保存后自动编译并重启后端；编译失败会打印错误并保留旧进程，修复保存后自动重试
 - 前后端可通过 `HOST`、`PORT` 覆盖监听地址和端口
 - 前端开发代理默认指向 `http://127.0.0.1:5555`，后端端口不同时设置 `HAVEN_BACKEND`
 - 只想本机访问时设置 `HOST=127.0.0.1`

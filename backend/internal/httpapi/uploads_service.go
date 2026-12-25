@@ -243,6 +243,63 @@ func uploadNormalizeRel(input string) (string, error) {
 	return normalized, nil
 }
 
+func uploadNormalizeRelWith(input string, allowConfigDir bool) (string, error) {
+	if !allowConfigDir {
+		return uploadNormalizeRel(input)
+	}
+	return fileNormalizeRelReadWith(input, true)
+}
+
+func uploadSafeJoin(root, rel string, allowConfigDir bool) (string, error) {
+	if !allowConfigDir {
+		return pathsafe.SafeJoin(root, strings.TrimPrefix(rel, "/"))
+	}
+	target := filepath.Join(root, strings.TrimPrefix(rel, "/"))
+	if !fileIsWithinRoot(root, target) {
+		return "", errors.New("路径越界")
+	}
+	return target, nil
+}
+
+func uploadResolveWithinRoot(root, target string, allowMissing, allowConfigDir bool) (string, error) {
+	if !allowConfigDir {
+		return pathsafe.ResolveWithinRoot(root, target, allowMissing)
+	}
+	rootReal, err := fileResolveRealPath(root, 0)
+	if err != nil {
+		return "", err
+	}
+	probe := target
+	if _, err := os.Lstat(probe); err != nil {
+		if !allowMissing {
+			return "", err
+		}
+		parentReal, err := fileResolveRealPath(filepath.Dir(probe), 0)
+		if err != nil {
+			return "", err
+		}
+		if !fileIsWithinRoot(rootReal, parentReal) {
+			return "", errors.New("路径越界")
+		}
+		joined := filepath.Join(parentReal, filepath.Base(probe))
+		if err := fileCheckRealAccess(rootReal, joined, true); err != nil {
+			return "", err
+		}
+		return joined, nil
+	}
+	realPath, err := fileResolveRealPath(probe, 0)
+	if err != nil {
+		return "", err
+	}
+	if !fileIsWithinRoot(rootReal, realPath) {
+		return "", errors.New("路径越界")
+	}
+	if err := fileCheckRealAccess(rootReal, realPath, true); err != nil {
+		return "", err
+	}
+	return realPath, nil
+}
+
 func uploadRelJoin(parent, name string) string {
 	if parent == "/" || parent == "" {
 		return "/" + name
@@ -292,7 +349,8 @@ type uploadResolvedDir struct {
 }
 
 func (s *serverState) uploadResolveExistingDir(ctx context.Context, userID, relInput string) (*uploadResolvedDir, error) {
-	rel, err := uploadNormalizeRel(relInput)
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	rel, err := uploadNormalizeRelWith(relInput, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +358,7 @@ func (s *serverState) uploadResolveExistingDir(ctx context.Context, userID, relI
 	if err != nil {
 		return nil, err
 	}
-	abs, err := pathsafe.SafeJoin(root, strings.TrimPrefix(rel, "/"))
+	abs, err := uploadSafeJoin(root, rel, allowConfigDir)
 	if err != nil {
 		return nil, uploadPathError(err)
 	}
@@ -310,7 +368,7 @@ func (s *serverState) uploadResolveExistingDir(ctx context.Context, userID, relI
 		}
 		return nil, err
 	}
-	realAbs, err := pathsafe.ResolveWithinRoot(root, abs, false)
+	realAbs, err := uploadResolveWithinRoot(root, abs, false, allowConfigDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, apperr.NotFound("文件或目录不存在")
@@ -341,7 +399,8 @@ func (s *serverState) uploadResolveNewTargetInDir(ctx context.Context, userID st
 	if err := uploadAssertValidName(name); err != nil {
 		return nil, err
 	}
-	rel, err := uploadNormalizeRel(uploadRelJoin(dest.rel, name))
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	rel, err := uploadNormalizeRelWith(uploadRelJoin(dest.rel, name), allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -349,11 +408,11 @@ func (s *serverState) uploadResolveNewTargetInDir(ctx context.Context, userID st
 	if err != nil {
 		return nil, err
 	}
-	abs, err := pathsafe.SafeJoin(root, strings.TrimPrefix(rel, "/"))
+	abs, err := uploadSafeJoin(root, rel, allowConfigDir)
 	if err != nil {
 		return nil, uploadPathError(err)
 	}
-	if _, err := pathsafe.ResolveWithinRoot(root, abs, true); err != nil {
+	if _, err := uploadResolveWithinRoot(root, abs, true, allowConfigDir); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, apperr.NotFound("文件或目录不存在")
 		}
@@ -592,7 +651,8 @@ func (s *serverState) uploadBuildEntry(ctx context.Context, userID, rel, abs, na
 	if err != nil {
 		return nil, err
 	}
-	realAbs, err := pathsafe.ResolveWithinRoot(root, abs, false)
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	realAbs, err := uploadResolveWithinRoot(root, abs, false, allowConfigDir)
 	if err != nil {
 		return nil, uploadPathError(err)
 	}

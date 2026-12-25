@@ -183,10 +183,10 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 	if err != nil {
 		return nil, err
 	}
-	if err := fileAssertCanCreateAt(dest.Rel, name); err != nil {
+	if err := fileAssertCanCreateAtWith(dest.Rel, name, dest.AllowConfigDir); err != nil {
 		return nil, err
 	}
-	targetRel, err := fileJoinRel(dest.Rel, name)
+	targetRel, err := fileJoinRelWith(dest.Rel, name, dest.AllowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +228,7 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 			_ = output.Close()
 			return nil, apperr.BadRequest("不能压缩根目录")
 		}
-		entryName := fileBaseName(source.Rel)
+		entryName := fileBaseNameWith(source.Rel, source.AllowConfigDir)
 		if err := fileZipAddTree(tctx, zw, source.Abs, entryName); err != nil {
 			_ = zw.Close()
 			_ = output.Close()
@@ -289,21 +289,22 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 	if destRel != nil && *destRel != "" {
 		targetRelValue = *destRel
 	} else {
-		folder := fileBaseName(source.Rel)
+		allowConfigDir := source.AllowConfigDir
+		folder := fileBaseNameWith(source.Rel, allowConfigDir)
 		if len(folder) >= 4 && strings.EqualFold(folder[len(folder)-4:], ".zip") {
 			folder = folder[:len(folder)-4]
 		}
 		if folder == "" {
 			folder = "解压文件"
 		}
-		parent, err := fileParentRel(source.Rel)
+		parent, err := fileParentRelWith(source.Rel, allowConfigDir)
 		if err != nil {
 			return nil, err
 		}
 		candidate := folder
 		index := 1
 		for {
-			joined, err := fileJoinRel(parent, candidate)
+			joined, err := fileJoinRelWith(parent, candidate, allowConfigDir)
 			if err != nil {
 				return nil, err
 			}
@@ -317,7 +318,7 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 			index++
 			candidate = fmt.Sprintf("%s (%d)", folder, index)
 		}
-		targetRelValue, err = fileJoinRel(parent, candidate)
+		targetRelValue, err = fileJoinRelWith(parent, candidate, allowConfigDir)
 		if err != nil {
 			return nil, err
 		}

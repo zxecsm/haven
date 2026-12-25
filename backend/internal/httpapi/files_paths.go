@@ -46,6 +46,17 @@ func fileIsReservedName(name string) bool {
 	return pathsafe.IsReservedName(name) || strings.EqualFold(name, fileLegacyTrashName)
 }
 
+// fileIsReservedNameFor 按配置目录访问权限判断根目录下的保留名称是否不可见/不可访问。
+func fileIsReservedNameFor(name string, allowConfigDir bool) bool {
+	if strings.EqualFold(name, fileLegacyTrashName) {
+		return true
+	}
+	if strings.EqualFold(name, fileHiddenDirName) {
+		return !allowConfigDir
+	}
+	return false
+}
+
 func fileAssertValidName(name string) error {
 	if name == "" || name == "." || name == ".." {
 		return apperr.BadRequest("文件名不合法")
@@ -100,7 +111,30 @@ func fileConfigDirDisabledError() error {
 	)
 }
 
+// fileAllowConfigDir 判断当前用户是否可以通过文件 API 访问 .haven。
+// 只有超级管理员且系统配置开启 files.allowConfigDir 时才允许。
+func (s *serverState) fileAllowConfigDir(ctx context.Context, userID string) bool {
+	if s == nil || s.config == nil || !s.config.Get().Files.AllowConfigDir {
+		return false
+	}
+	if s.db == nil || s.db.Users == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	row, err := s.db.Users.FindByID(ctx, userID)
+	if err != nil || row == nil {
+		return false
+	}
+	return row.IsSuperadmin == 1
+}
+
 func fileNormalizeRelRead(input string) (string, error) {
+	return fileNormalizeRelReadWith(input, false)
+}
+
+func fileNormalizeRelReadWith(input string, allowConfigDir bool) (string, error) {
 	if jsLength(input) > 1024 {
 		return "", apperr.BadRequest("路径过长")
 	}
@@ -126,9 +160,10 @@ func fileNormalizeRelRead(input string) (string, error) {
 	if len(segments) > 0 {
 		first := strings.ToLower(segments[0])
 		if first == fileHiddenDirName {
-			return "", fileConfigDirDisabledError()
-		}
-		if first == fileLegacyTrashName {
+			if !allowConfigDir {
+				return "", fileConfigDirDisabledError()
+			}
+		} else if first == fileLegacyTrashName {
 			return "", apperr.BadRequest("回收站请通过回收站页面访问")
 		}
 	}
@@ -136,35 +171,47 @@ func fileNormalizeRelRead(input string) (string, error) {
 }
 
 func fileJoinRel(parentRel, name string) (string, error) {
+	return fileJoinRelWith(parentRel, name, false)
+}
+
+func fileJoinRelWith(parentRel, name string, allowConfigDir bool) (string, error) {
 	if err := fileAssertValidName(name); err != nil {
 		return "", err
 	}
-	parent, err := fileNormalizeRelRead(parentRel)
+	parent, err := fileNormalizeRelReadWith(parentRel, allowConfigDir)
 	if err != nil {
 		return "", err
 	}
 	if parent == "/" {
-		return fileNormalizeRelRead("/" + name)
+		return fileNormalizeRelReadWith("/"+name, allowConfigDir)
 	}
-	return fileNormalizeRelRead(parent + "/" + name)
+	return fileNormalizeRelReadWith(parent+"/"+name, allowConfigDir)
 }
 
 func fileJoinRelRead(parentRel, name string) (string, error) {
+	return fileJoinRelReadWith(parentRel, name, false)
+}
+
+func fileJoinRelReadWith(parentRel, name string, allowConfigDir bool) (string, error) {
 	if err := fileAssertReadableName(name); err != nil {
 		return "", err
 	}
-	parent, err := fileNormalizeRelRead(parentRel)
+	parent, err := fileNormalizeRelReadWith(parentRel, allowConfigDir)
 	if err != nil {
 		return "", err
 	}
 	if parent == "/" {
-		return fileNormalizeRelRead("/" + name)
+		return fileNormalizeRelReadWith("/"+name, allowConfigDir)
 	}
-	return fileNormalizeRelRead(parent + "/" + name)
+	return fileNormalizeRelReadWith(parent+"/"+name, allowConfigDir)
 }
 
 func fileAssertCanCreateAt(parentRel, name string) error {
-	parent, err := fileNormalizeRelRead(parentRel)
+	return fileAssertCanCreateAtWith(parentRel, name, false)
+}
+
+func fileAssertCanCreateAtWith(parentRel, name string, allowConfigDir bool) error {
+	parent, err := fileNormalizeRelReadWith(parentRel, allowConfigDir)
 	if err != nil {
 		return err
 	}
@@ -175,7 +222,11 @@ func fileAssertCanCreateAt(parentRel, name string) error {
 }
 
 func fileParentRel(rel string) (string, error) {
-	normalized, err := fileNormalizeRelRead(rel)
+	return fileParentRelWith(rel, false)
+}
+
+func fileParentRelWith(rel string, allowConfigDir bool) (string, error) {
+	normalized, err := fileNormalizeRelReadWith(rel, allowConfigDir)
 	if err != nil {
 		return "", err
 	}
@@ -190,7 +241,11 @@ func fileParentRel(rel string) (string, error) {
 }
 
 func fileBaseName(rel string) string {
-	normalized, err := fileNormalizeRelRead(rel)
+	return fileBaseNameWith(rel, false)
+}
+
+func fileBaseNameWith(rel string, allowConfigDir bool) string {
+	normalized, err := fileNormalizeRelReadWith(rel, allowConfigDir)
 	if err != nil || normalized == "/" {
 		return ""
 	}
@@ -381,15 +436,16 @@ type fileWalkOptions struct {
 }
 
 type fileResolved struct {
-	Root       string
-	RootReal   string
-	Abs        string
-	Real       string
-	Rel        string
-	Stat       os.FileInfo
-	TargetStat os.FileInfo
-	LinkTarget string
-	External   bool
+	Root           string
+	RootReal       string
+	Abs            string
+	Real           string
+	Rel            string
+	AllowConfigDir bool
+	Stat           os.FileInfo
+	TargetStat     os.FileInfo
+	LinkTarget     string
+	External       bool
 }
 
 func fileInfoIsRealDir(info os.FileInfo) bool {
@@ -426,13 +482,16 @@ func fileResolveRealPath(path string, depth int) (string, error) {
 	return path, nil
 }
 
-func fileCheckRealAccess(rootReal, realPath string) error {
+func fileCheckRealAccess(rootReal, realPath string, allowConfigDir bool) error {
 	rel, err := filepath.Rel(rootReal, realPath)
 	if err != nil {
 		return nil
 	}
 	first := strings.Split(filepath.ToSlash(rel), "/")[0]
 	if strings.EqualFold(first, fileHiddenDirName) {
+		if allowConfigDir {
+			return nil
+		}
 		return fileConfigDirDisabledError()
 	}
 	if strings.EqualFold(first, fileLegacyTrashName) {
@@ -484,11 +543,12 @@ func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fil
 	if err != nil {
 		return nil, err
 	}
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
 	rootReal := root
 	if r, err := fileResolveRealPath(root, 0); err == nil {
 		rootReal = r
 	}
-	normalized, err := fileNormalizeRelRead(rel)
+	normalized, err := fileNormalizeRelReadWith(rel, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -515,7 +575,7 @@ func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fil
 				if perr != nil || !fileIsWithinRoot(rootReal, parentReal) {
 					return nil, apperr.Forbidden("路径超出可访问目录")
 				}
-				if err := fileCheckRealAccess(rootReal, parentReal); err != nil {
+				if err := fileCheckRealAccess(rootReal, parentReal, allowConfigDir); err != nil {
 					return nil, err
 				}
 				real = filepath.Join(parentReal, segment)
@@ -538,7 +598,7 @@ func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fil
 				}
 			}
 			if resolvedReal != "" {
-				accessErr := fileCheckRealAccess(rootReal, resolvedReal)
+				accessErr := fileCheckRealAccess(rootReal, resolvedReal, allowConfigDir)
 				blocked := accessErr != nil || !fileIsWithinRoot(rootReal, resolvedReal)
 				if blocked {
 					if !opts.allowExternalFinal {
@@ -560,7 +620,7 @@ func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fil
 			if resolvedReal == "" || !fileIsWithinRoot(rootReal, resolvedReal) {
 				return nil, apperr.Forbidden("符号链接指向可访问目录之外")
 			}
-			if err := fileCheckRealAccess(rootReal, resolvedReal); err != nil {
+			if err := fileCheckRealAccess(rootReal, resolvedReal, allowConfigDir); err != nil {
 				return nil, err
 			}
 			target, serr := os.Stat(current)
@@ -597,15 +657,16 @@ func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fil
 		}
 	}
 	return &fileResolved{
-		Root:       root,
-		RootReal:   rootReal,
-		Abs:        current,
-		Real:       real,
-		Rel:        normalized,
-		Stat:       finalStat,
-		TargetStat: targetStat,
-		LinkTarget: linkTarget,
-		External:   external,
+		Root:           root,
+		RootReal:       rootReal,
+		Abs:            current,
+		Real:           real,
+		Rel:            normalized,
+		AllowConfigDir: allowConfigDir,
+		Stat:           finalStat,
+		TargetStat:     targetStat,
+		LinkTarget:     linkTarget,
+		External:       external,
 	}, nil
 }
 
@@ -622,7 +683,8 @@ func (s *serverState) fileResolveExistingDir(ctx context.Context, userID, rel st
 }
 
 func (s *serverState) fileResolveNewTarget(ctx context.Context, userID, rel string) (*fileResolved, error) {
-	normalized, err := fileNormalizeRelRead(rel)
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	normalized, err := fileNormalizeRelReadWith(rel, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -649,20 +711,21 @@ func (s *serverState) fileDescribeChild(ctx context.Context, userID string, pare
 	if err != nil {
 		return nil, nil
 	}
-	rel, err := fileJoinRelRead(parent.Rel, name)
+	rel, err := fileJoinRelReadWith(parent.Rel, name, parent.AllowConfigDir)
 	if err != nil {
 		return nil, err
 	}
 	if !fileInfoIsSymlink(info) {
 		return &fileResolved{
-			Root:       parent.Root,
-			RootReal:   parent.RootReal,
-			Abs:        abs,
-			Real:       filepath.Join(parent.Real, name),
-			Rel:        rel,
-			Stat:       info,
-			TargetStat: info,
-			External:   false,
+			Root:           parent.Root,
+			RootReal:       parent.RootReal,
+			Abs:            abs,
+			Real:           filepath.Join(parent.Real, name),
+			Rel:            rel,
+			AllowConfigDir: parent.AllowConfigDir,
+			Stat:           info,
+			TargetStat:     info,
+			External:       false,
 		}, nil
 	}
 	return s.fileWalk(ctx, userID, rel, fileWalkOptions{finalMustExist: true, allowExternalFinal: true})
@@ -753,7 +816,7 @@ func (s *serverState) fileToEntry(resolved *fileResolved, name string, follow bo
 	}
 	displayName := name
 	if displayName == "" {
-		displayName = fileBaseName(resolved.Rel)
+		displayName = fileBaseNameWith(resolved.Rel, resolved.AllowConfigDir)
 	}
 	var size int64
 	if kind == "file" {
