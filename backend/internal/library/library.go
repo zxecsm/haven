@@ -1,24 +1,30 @@
-// Package library 提供阶段 1 最小可用的统一文件库存储（blob + ref）。
-// 阶段 3 将替换为完整 libraryService（GC、秒传、清理、缩略图等）。
+// Package library 提供统一文件库存储（内容寻址 blob + 引用）、秒传挑战、
+// 回收清理与缩略图缓存清理。
 package library
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 
+	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/config"
 	"github.com/zxecsm/haven/backend/internal/db"
 	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 )
 
-// Service 是内容寻址 blob 与引用表的最小实现。
+const (
+	// BookmarkIconPreviewOwner 是书签图标预览临时引用的 owner_type。
+	BookmarkIconPreviewOwner = "bookmark_icon_preview"
+)
+
+// Service 是内容寻址 blob 与引用表的实现。
 type Service struct {
 	DB    *db.DB
 	Paths config.Paths
+	// Config 可选；设置后文件库大小上限跟随上传配置动态变化。
+	Config *config.Store
 }
 
 // StoredBlob 是入库结果。
@@ -29,13 +35,17 @@ type StoredBlob struct {
 	Mime      string
 }
 
-// HashBuffer 返回内容 SHA-256（hex）。
-func HashBuffer(buf []byte) string {
-	sum := sha256.Sum256(buf)
-	return hex.EncodeToString(sum[:])
+// BookmarkIconPreviewID 返回预览引用的 owner_id（userId:hash）。
+func BookmarkIconPreviewID(userID, hash string) string {
+	return userID + ":" + hash
 }
 
-// IsBlobHash 判断是否为 64 位小写十六进制 SHA-256。
+// HashBuffer 返回内容完整 BLAKE3（hex）。
+func HashBuffer(buf []byte) string {
+	return FullHashBuffer(buf)
+}
+
+// IsBlobHash 判断是否为 64 位小写十六进制哈希。
 func IsBlobHash(value string) bool {
 	if len(value) != 64 {
 		return false
@@ -53,48 +63,59 @@ func IsBlobHash(value string) bool {
 // StoreBuffer 将内容写入内容寻址 blob 并登记 library_blob。
 func (s *Service) StoreBuffer(ctx context.Context, buf []byte, mime string) (*StoredBlob, error) {
 	if len(buf) == 0 {
-		return nil, errors.New("文件为空")
+		return nil, apperr.BadRequest("文件为空")
 	}
-	hash := HashBuffer(buf)
-	quick := sha256.Sum256([]byte(hash))
-	quickHash := hex.EncodeToString(quick[:16])
-	target := s.Paths.BlobPath(hash)
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+	hash := FullHashBuffer(buf)
+	quickHash := QuickHashBuffer(buf)
+	target, err := s.BlobPath(hash)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(target); err != nil {
-		tmp := target + ".tmp-" + timeutil.NowMsString()
-		if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+	blob, err := s.blobByHash(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	missing := !blobFileExists(target)
+	if blob == nil || missing {
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return nil, err
 		}
-		if err := os.Rename(tmp, target); err != nil {
-			_ = os.Remove(tmp)
-			if _, statErr := os.Stat(target); statErr != nil {
+		if blob == nil {
+			if err := writeBufferExclusiveAtomic(target, buf); err != nil && !errors.Is(err, os.ErrExist) {
+				// 目标已存在视为并发写入完成
+				if _, statErr := os.Stat(target); statErr != nil {
+					return nil, err
+				}
+			}
+			if err := s.ensureBlobRow(ctx, hash, quickHash, int64(len(buf)), mime); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := replaceFileAtomically(target, func(temp string) error {
+				return writeBufferToPath(temp, buf)
+			}); err != nil {
 				return nil, err
 			}
 		}
 	}
-	now := timeutil.NowMs()
-	if _, err := s.DB.SQL.ExecContext(ctx,
-		`INSERT INTO library_blob (hash, quick_hash, size, mime, created_at)
-		 VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(hash) DO UPDATE SET mime = excluded.mime`,
-		hash, quickHash, len(buf), mime, now); err != nil {
-		return nil, err
-	}
-	return &StoredBlob{Hash: hash, QuickHash: quickHash, Size: int64(len(buf)), Mime: mime}, nil
+	return &StoredBlob{
+		Hash:      hash,
+		QuickHash: quickHash,
+		Size:      int64(len(buf)),
+		Mime:      cleanMime(mime),
+	}, nil
 }
 
 // SetRef 建立或更新业务对象对 blob 的引用。
 func (s *Service) SetRef(ctx context.Context, ownerType, ownerID, userID, blobHash string) error {
-	var exists int
-	if err := s.DB.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM library_blob WHERE hash = ?", blobHash).Scan(&exists); err != nil {
+	blob, err := s.blobByHash(ctx, blobHash)
+	if err != nil {
 		return err
 	}
-	if exists == 0 {
-		return errors.New("文件库内容不存在")
+	if blob == nil {
+		return apperr.BadRequest("文件库内容不存在")
 	}
-	_, err := s.DB.SQL.ExecContext(ctx,
+	_, err = s.DB.SQL.ExecContext(ctx,
 		`INSERT INTO library_ref (owner_type, owner_id, user_id, blob_hash, created_at)
 		 VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT(owner_type, owner_id)
@@ -124,6 +145,9 @@ func (s *Service) RefHash(ctx context.Context, ownerType, ownerID string) string
 // BlobMime 返回 blob 的 MIME。
 func (s *Service) BlobMime(ctx context.Context, hash string) string {
 	var mime string
+	if s == nil || s.DB == nil {
+		return "application/octet-stream"
+	}
 	err := s.DB.SQL.QueryRowContext(ctx, "SELECT mime FROM library_blob WHERE hash = ?", hash).Scan(&mime)
 	if err != nil || mime == "" {
 		return "application/octet-stream"

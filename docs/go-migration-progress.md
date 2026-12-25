@@ -5,8 +5,8 @@
 
 ## 当前状态
 
-- 当前阶段：**阶段 2 已完成，可以进入阶段 3**
-- 已完成模块：阶段 0/1 全部基础与认证闭环；阶段 2 的笔记分类（递归树/位置/回收站/恢复清理）、笔记（FTS5/LIKE 搜索、树/列表/标签、历史版本、草稿、回收站、批量、Markdown 导入导出 ZIP）、剪贴板、待办提醒（分页游标/摘要/批量/持久化调度器与通知）、书签与书签分组（元信息抓取、SSRF 防护、图标库/缓存/限流、Netscape 导入导出、回收站、历史）、公开 API 基础（Token 轮换、功能开关、鉴权中间件、favicon 磁盘缓存与接口）、后台配置读写（完整配置深合并校验）；OpenAPI 阶段 2 契约与前端生成类型同步
+- 当前阶段：**阶段 3 已完成，可以进入阶段 4**
+- 已完成模块：阶段 0/1 全部基础与认证闭环；阶段 2 内容类 CRUD/书签/待办/公开 API 基础；阶段 3 任务中心（持久化/队列/取消/中断恢复/失败通知/WS 推送回调）、完整统一文件库（BLAKE3 内容寻址、blob/ref、失效引用与手动清理/隔离区、探测与秒传挑战、缩略图清理、智能缩略图）、文件管理器（路径安全与 `.haven` 保护、CRUD/树/搜索快照/回收站/收藏/历史/草稿/版本/zip-unzip/离线下载/Range 下载/缩略图）、断点续传上传（分片/续传/409+偏移头/冲突策略/跨设备任务/过期清理/文件与聊天附件/MV 落盘）、启动维护（中断任务、隔离区与过期上传清理、每小时失效引用清理）
 - 旧 `server/`（Node）保持原样，阶段 8 前不删除
 
 ## 环境与选型记录
@@ -119,15 +119,29 @@
 
 阶段 2 结论：验收门禁全部通过。
 
-## 阶段 3：统一文件库、文件、上传、任务与缩略图核心（未开始）
+## 阶段 3：统一文件库、文件、上传、任务与缩略图核心 ✅
 
-- [ ] libraryService（blob/ref/GC/秒传）
-- [ ] 文件 CRUD + `.haven` 保护 + 回收站
-- [ ] `/api/uploads` 断点续传
-- [ ] 任务中心（worker pool、取消、重启恢复、WS tasks 事件）
-- [ ] 压缩包 zip/unzip 与安全限制
-- [ ] 纯 Go 缩略图/图片元数据与格式能力暴露
-- [ ] 前端文件/上传/任务页面
+- [x] **任务中心**：`task` 表持久化 + 内存队列与状态机，每用户重任务并发 3 / 轻任务并发 2，`queued/running/done/error/cancelled/interrupted`，进度节流推送（topic `tasks`）、错误路径脱敏 `[data]`、失败通知去重写入与 `notify` 推送、任务历史按 `limits.tasks.history` 裁剪、取消运行/排队任务、等待/清理用户任务、启动将运行/排队任务标记 interrupted、重启后 DB 历史详情可读；`/api/tasks` 全路由
+- [x] **统一文件库（libraryService）**：纯 Go BLAKE3 内容寻址（与旧协议兼容）、`StoreBuffer/StoreFile/StoreTemp/StoreTempWithHash` 流式哈希+原子落盘+去重、引用增删/按 blob 清理、历史业务表引用兜底 SQL、失效引用清理、手动清理把无引用 blob 移入 `.haven/trash/library/<runId>` 隔离区、清空隔离区、可回收统计、`probe` 快速哈希探测与分块挑战 `challenge/verify`、`instant-upload` 多目标（avatar/bookmark-icon/file/image/wallpaper/music/chat）、缩略图按范围清理；`/api/library/*` 路由及管理员权限
+- [x] **文件管理器**：超级管理员根 `$HAVEN_DATA_DIR`、成员根 `.haven/users/<id>`；逻辑路径与真实路径（含 Windows junction）都拒绝 `.haven` 与越界/符号链接逃逸；列表/排序/分页/隐藏文件、目录树/补全/stat/exists、文本读写（大小与二进制校验）、新建目录/文件、重命名、移动/复制（异步任务+进度+取消）、递归大小、chmod/chown、搜索快照 scan/page、文件回收站（异步移入/恢复/彻底删除/清空/配额）、zip 打包与解压（路径穿越/绝对路径/保留目录/条目数/总大小/压缩比限制、符号链接安全、临时落盘改名）、离线下载（SSRF 流式下载+大小限制+临时改名）、收藏/历史/草稿/版本、raw/download/thumb（Range/ETag/If-None-Match/Cache-Control/Content-Disposition/主动内容 CSP 安全）、异步删除隔离区与启动清理；`/api/files/*` 全部路由（`/import-media` 依赖阶段 4 媒体服务，留待阶段 4 接入，不建空桩）
+- [x] **断点续传上传**：`/api/uploads` 创建/状态/追加上传/完成/取消；动态分片大小（4MB–50MB，约 200 片）、顺序偏移校验与 409 `UPLOAD_OFFSET` + `X-Upload-Offset`、流式写入不缓存整文件、元数据/分片/增量 BLAKE3 哈希状态落盘可跨重启续传、7 天过期分片惰性/启动/每日清理；file 目标按安全路径与冲突策略 error/overwrite/rename/skip 落盘（跨设备走异步任务），chat 附件与 music-video 目标按现有 schema/library 落库（后续阶段补全业务联动）；part 目录位于 `paths.UploadsDir/<userId>`，删除账号清理
+- [x] **缩略图与图片**：保留头像 PNG 行为；新增 `imageutil.EnsureSmartThumbnail`（透明通道 PNG / 不透明 JPEG 质量 85、EXIF 方向、像素/边长/比例限制、single-flight、并发信号量、失败负缓存），文件缩略图缓存位于 `.haven/cache/thumbnails`；托管/图标格式拒绝策略延续阶段 1/2
+- [x] **启动与维护**：`httpapi.New` 初始化任务管理器（恢复 interrupted）、启动任务路由/上传/文件库/文件路由；传入 `BackgroundCtx` 时启动提醒调度器与后台维护（启动清过期上传、清理删除隔离区残留、每小时清理失效引用、每日清理过期上传）
+- [x] **前端**：现有文件管理/上传/拖动/回收站/任务页面与 `web/src/api/{files,uploads,tasks}.ts` 已对接上述 Go 接口，typecheck/build 通过（无需修改交互）
+- [x] **测试**：新增 `tasks_test.go`、`upload*_test.go`、`files_test.go`、`library` 包单测、`utils/imageutil/smart_test.go`、`stage3_integration_test.go` 等，覆盖任务队列/取消/重启恢复/失败通知、文件路径安全/CRUD/任务/回收站/extras/zip-unzip 安全/离线/raw Range/缩略图、上传续传/偏移 409/冲突/重启/清理、library 去重/引用/GC/隔离区/挑战/秒传、智能缩略图 PNG/JPEG
+
+### 阶段 3 验收门禁结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `gofmt -l .` | 无输出 |
+| `go vet ./...` | 通过 |
+| `go test ./...` | 通过（config/db/httpapi/library/web/utils/tests 全部 ok） |
+| `npm --prefix web run typecheck` | 通过 |
+| `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven.exe ./cmd/haven` | 通过 |
+| 全链路集成测试 | `stage3_integration_test.go` 覆盖文件创建/读取/列表/.haven 拒绝/移动任务轮询/断点续传偏移 409 与完成落盘/文件库清理预览/任务列表 |
+
+阶段 3 结论：验收门禁全部通过。`/import-media` 与聊天/MV 附件后续业务联动分别在阶段 4/5 完整接入；`upload` 目标的 chat/music-video 已先写入现有表与 library 以保证不丢数据。
 
 ## 阶段 4：媒体、分享与搜索（未开始）
 
@@ -180,6 +194,6 @@
 
 ## 下次开始前
 
-- 阶段 3 参考 `docs/API.md` §6、§19–20 与 `server/src/modules/{files,uploads,tasks}`、`server/src/utils/{thumbnail,imageMeta,multipart,fs}`、`server/src/realtime/protocol.ts`（任务事件）及对应测试。
-- 阶段 3 需扩展 `internal/library` 为完整 libraryService（GC、秒传、清理、缩略图缓存）并接入文件/上传/任务/媒体基础服务；注意阶段 2 已通过 `library_blob`/`library_ref` 写入头像与书签图标，保持表结构兼容。
-- 阶段 5 预留：实时 hub 接入 `httpapi.Deps` 推送/关闭连接/连接校验回调（剪贴板 `clientConnId` 验证、登录通知、待办通知推送与构建变化通知）；阶段 4 补全公开 API 壁纸接口；阶段 6 接日志级别热更新与完整管理后台。
+- 阶段 4 参考 `docs/API.md` §7、§9–10、§12、§15–16 与 `server/src/modules/{images,wallpapers,library,music,subsonic,shares,search,publicapi}` 及对应测试（media/library/instant/search-sync/subsonic/shares/publicapi-favicon）。
+- 阶段 4 注意沿用阶段 3 的 `library.Service`、任务中心、文件路径/缩略图/媒体 Range 基础；补全 `/api/files/import-media`、公开 API 壁纸接口、`uploads` chat/music-video 业务联动，以及阶段 2 书签图标预览与分享复制 helper。
+- 阶段 5 预留：实时 hub 接入 `httpapi.Deps` 推送/关闭连接/连接校验回调（剪贴板 `clientConnId` 验证、登录通知、待办通知推送、任务事件、构建变化通知）；阶段 6 接日志级别热更新、完整管理后台与 `seed-demo`/`set-superadmin` 子命令。

@@ -271,10 +271,14 @@ func (s *serverState) deleteAccount(ctx context.Context, userID, passwordVal str
 		return err
 	}
 	s.closeAllUserConnections(row.ID, "account deleted")
+	s.cancelUserTasksAndWait(row.ID, 3000)
 	if _, err := s.db.Users.Remove(ctx, row.ID); err != nil {
 		return err
 	}
-	removeUserDirs := []string{filepath.Join(s.paths.UploadsDir, row.ID)}
+	removeUserDirs := []string{
+		filepath.Join(s.paths.UploadsDir, row.ID),
+		filepath.Join(s.paths.TrashFilesDir, row.ID),
+	}
 	if !superadmin {
 		removeUserDirs = append(removeUserDirs, s.paths.UserFilesRoot(row.ID))
 	}
@@ -283,7 +287,12 @@ func (s *serverState) deleteAccount(ctx context.Context, userID, passwordVal str
 			s.logger.Warn("删除用户目录失败", zap.String("path", dir), zap.Error(err))
 		}
 	}
-	clearUserAvatarThumbnails(s.paths.AvatarsThumbDir, row.ID)
+	if s.lib != nil {
+		s.lib.ClearUserFileThumbnails(row.ID)
+		s.lib.ClearUserAvatarThumbnails(row.ID)
+	} else {
+		clearUserAvatarThumbnails(s.paths.AvatarsThumbDir, row.ID)
+	}
 	s.logger.Warn("用户账号已删除", zap.String("userId", row.ID), zap.String("username", row.Username))
 	return nil
 }

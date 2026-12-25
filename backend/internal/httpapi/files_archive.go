@@ -1,0 +1,466 @@
+package httpapi
+
+import (
+	"archive/zip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/utils/id"
+)
+
+const (
+	fileMaxUnzipFiles      = 20000
+	fileMaxUnzipBytes      = int64(20) * 1024 * 1024 * 1024
+	fileMaxUnzipRatio      = 200
+	fileMaxUnzipRatioSlack = int64(32) * 1024 * 1024
+)
+
+var fileDriveSegmentPattern = regexp.MustCompile(`^[A-Za-z]:`)
+
+func fileSafeEntrySegments(entryPath string) ([]string, error) {
+	if entryPath == "" || strings.ContainsRune(entryPath, '\x00') {
+		return nil, apperr.BadRequest("压缩包内包含非法路径")
+	}
+	raw := strings.ReplaceAll(entryPath, "\\", "/")
+	if strings.HasPrefix(entryPath, "/") || strings.HasPrefix(entryPath, "\\") ||
+		strings.HasPrefix(raw, "/") || fileDriveSegmentPattern.MatchString(entryPath) {
+		return nil, apperr.BadRequest("压缩包包含非法路径")
+	}
+	segments := make([]string, 0)
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		segments = append(segments, seg)
+	}
+	for _, seg := range segments {
+		if seg == ".." {
+			return nil, apperr.BadRequest("压缩包包含路径穿越")
+		}
+	}
+	for _, seg := range segments {
+		if fileDriveSegmentPattern.MatchString(seg) {
+			return nil, apperr.BadRequest("压缩包包含非法路径")
+		}
+	}
+	if len(segments) > 0 && fileIsReservedName(segments[0]) {
+		return nil, apperr.BadRequest("压缩包包含系统保留目录")
+	}
+	for _, seg := range segments {
+		if err := fileAssertValidName(seg); err != nil {
+			return nil, apperr.BadRequest("压缩包内包含非法文件名")
+		}
+	}
+	return segments, nil
+}
+
+func fileZipEntryIsDir(fh *zip.FileHeader) bool {
+	mode := fh.Mode()
+	if mode.IsDir() {
+		return true
+	}
+	return strings.HasSuffix(fh.Name, "/")
+}
+
+func fileZipEntryIsSpecial(fh *zip.FileHeader) bool {
+	mode := fh.Mode()
+	if mode&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice|os.ModeIrregular) != 0 {
+		return true
+	}
+	if mode&os.ModeSymlink != 0 {
+		// 旧实现把类型为 File 的软链接条目当普通文件解出目标路径文本，其它（目录等）拒绝
+		return fileZipEntryIsDir(fh)
+	}
+	return false
+}
+
+func fileZipAddTree(ctx *taskRunContext, zw *zip.Writer, abs, entryName string) error {
+	if err := ctx.ThrowIfAborted(); err != nil {
+		return err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil || info == nil {
+		return nil
+	}
+	if fileInfoIsSymlink(info) {
+		target, err := os.Readlink(abs)
+		if err != nil || target == "" {
+			return nil
+		}
+		fh := &zip.FileHeader{Name: entryName, Method: zip.Store}
+		fh.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(fh)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write([]byte(target)); err != nil {
+			return err
+		}
+		ctx.Add(taskProgressAdd{Files: 1, Bytes: int64(len(target)), Detail: taskStrPtr("正在压缩 " + entryName)})
+		return nil
+	}
+	if info.Mode().IsRegular() {
+		src, err := os.Open(abs)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		fh := &zip.FileHeader{Name: entryName, Method: zip.Deflate}
+		fh.Modified = info.ModTime()
+		fh.SetMode(info.Mode())
+		w, err := zw.CreateHeader(fh)
+		if err != nil {
+			return err
+		}
+		buf := make([]byte, 128*1024)
+		for {
+			if err := ctx.ThrowIfAborted(); err != nil {
+				return err
+			}
+			n, readErr := src.Read(buf)
+			if n > 0 {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					return werr
+				}
+				ctx.Add(taskProgressAdd{Bytes: int64(n), Detail: taskStrPtr("正在压缩 " + entryName)})
+			}
+			if readErr != nil {
+				if errors.Is(readErr, io.EOF) {
+					break
+				}
+				return readErr
+			}
+		}
+		ctx.Add(taskProgressAdd{Files: 1, Detail: taskStrPtr("正在压缩 " + entryName)})
+		return nil
+	}
+	if info.IsDir() {
+		entries, err := os.ReadDir(abs)
+		if err != nil {
+			return nil
+		}
+		if len(entries) == 0 {
+			name := entryName
+			if !strings.HasSuffix(name, "/") {
+				name += "/"
+			}
+			fh := &zip.FileHeader{Name: name, Method: zip.Store}
+			fh.Modified = info.ModTime()
+			fh.SetMode(os.ModeDir | info.Mode().Perm())
+			if _, err := zw.CreateHeader(fh); err != nil {
+				return err
+			}
+			ctx.Add(taskProgressAdd{Files: 1, Detail: taskStrPtr("正在压缩 " + entryName)})
+			return nil
+		}
+		for _, entry := range entries {
+			if err := ctx.ThrowIfAborted(); err != nil {
+				return err
+			}
+			if err := fileZipAddTree(ctx, zw, filepath.Join(abs, entry.Name()), entryName+"/"+entry.Name()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []string, destRel, name string, tctx *taskRunContext) (map[string]any, error) {
+	if err := fileAssertValidName(name); err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".zip") {
+		name += ".zip"
+	}
+	dest, err := s.fileResolveExistingDir(ctx, userID, destRel)
+	if err != nil {
+		return nil, err
+	}
+	if err := fileAssertCanCreateAt(dest.Rel, name); err != nil {
+		return nil, err
+	}
+	targetRel, err := fileJoinRel(dest.Rel, name)
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.fileResolveNewTarget(ctx, userID, targetRel)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(target.Abs); err == nil {
+		return nil, apperr.Conflict("同名文件已存在：" + name)
+	}
+
+	temp := filepath.Join(dest.Abs, ".zip-"+id.New())
+	output, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(temp)
+		}
+	}()
+	zw := zip.NewWriter(output)
+	tctx.Set(taskProgressUpdate{Detail: taskStrPtr("正在压缩 " + name)})
+	for _, rel := range rels {
+		if err := tctx.ThrowIfAborted(); err != nil {
+			_ = zw.Close()
+			_ = output.Close()
+			return nil, err
+		}
+		source, err := s.fileDescribeEntry(ctx, userID, rel)
+		if err != nil {
+			_ = zw.Close()
+			_ = output.Close()
+			return nil, err
+		}
+		if source.Rel == "/" {
+			_ = zw.Close()
+			_ = output.Close()
+			return nil, apperr.BadRequest("不能压缩根目录")
+		}
+		entryName := fileBaseName(source.Rel)
+		if err := fileZipAddTree(tctx, zw, source.Abs, entryName); err != nil {
+			_ = zw.Close()
+			_ = output.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		_ = output.Close()
+		return nil, err
+	}
+	if err := output.Close(); err != nil {
+		return nil, err
+	}
+	if err := tctx.ThrowIfAborted(); err != nil {
+		return nil, err
+	}
+	if err := fileMoveFileExclusive(temp, target.Abs, nil); err != nil {
+		if fileIsExistsErr(err) {
+			return nil, apperr.Conflict("同名文件已存在：" + name)
+		}
+		return nil, err
+	}
+	success = true
+	bumpFilesRevision(userID)
+	tctx.Set(taskProgressUpdate{
+		FilesDone: taskI64Ptr(1), FilesTotal: taskI64Ptr(1),
+		Detail: taskStrPtr("压缩完成"),
+	})
+	return map[string]any{"path": target.Rel}, nil
+}
+
+func fileUnzipRatioLimit(archiveSize int64) int64 {
+	if archiveSize < 0 {
+		archiveSize = 0
+	}
+	if archiveSize > (fileMaxUnzipBytes-fileMaxUnzipRatioSlack)/fileMaxUnzipRatio {
+		return fileMaxUnzipBytes
+	}
+	limit := archiveSize*fileMaxUnzipRatio + fileMaxUnzipRatioSlack
+	if limit > fileMaxUnzipBytes {
+		limit = fileMaxUnzipBytes
+	}
+	return limit
+}
+
+func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, destRel *string, tctx *taskRunContext) (map[string]any, error) {
+	source, err := s.fileResolveExisting(ctx, userID, rel)
+	if err != nil {
+		return nil, err
+	}
+	if source.TargetStat == nil || !source.TargetStat.Mode().IsRegular() {
+		return nil, apperr.BadRequest("只能解压文件")
+	}
+	if !strings.HasSuffix(strings.ToLower(rel), ".zip") {
+		return nil, apperr.BadRequest("只支持 zip 压缩包")
+	}
+	var targetRelValue string
+	if destRel != nil && *destRel != "" {
+		targetRelValue = *destRel
+	} else {
+		folder := fileBaseName(source.Rel)
+		if len(folder) >= 4 && strings.EqualFold(folder[len(folder)-4:], ".zip") {
+			folder = folder[:len(folder)-4]
+		}
+		if folder == "" {
+			folder = "解压文件"
+		}
+		parent, err := fileParentRel(source.Rel)
+		if err != nil {
+			return nil, err
+		}
+		candidate := folder
+		index := 1
+		for {
+			joined, err := fileJoinRel(parent, candidate)
+			if err != nil {
+				return nil, err
+			}
+			probe, err := s.fileResolveNewTarget(ctx, userID, joined)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := os.Stat(probe.Abs); err != nil {
+				break
+			}
+			index++
+			candidate = fmt.Sprintf("%s (%d)", folder, index)
+		}
+		targetRelValue, err = fileJoinRel(parent, candidate)
+		if err != nil {
+			return nil, err
+		}
+	}
+	target, err := s.fileResolveNewTarget(ctx, userID, targetRelValue)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(target.Abs); err == nil {
+		return nil, apperr.Conflict("目标文件夹已存在")
+	}
+	if err := os.Mkdir(target.Abs, 0o755); err != nil {
+		if fileIsExistsErr(err) || os.IsExist(err) {
+			return nil, apperr.Conflict("目标文件夹已存在")
+		}
+		return nil, err
+	}
+	created := true
+	defer func() {
+		if created {
+			_ = os.RemoveAll(target.Abs)
+		}
+	}()
+
+	reader, err := zip.OpenReader(source.Real)
+	if err != nil {
+		return nil, apperr.BadRequest("压缩包格式不正确")
+	}
+	defer reader.Close()
+	files := reader.File
+	if len(files) > fileMaxUnzipFiles {
+		return nil, apperr.BadRequest(fmt.Sprintf("压缩包内文件数量超过上限（%d）", fileMaxUnzipFiles))
+	}
+	var declaredBytes uint64
+	maxDeclared := uint64(fileMaxUnzipBytes)
+	for _, fh := range files {
+		if fh.UncompressedSize64 > maxDeclared || declaredBytes > maxDeclared-fh.UncompressedSize64 {
+			return nil, apperr.BadRequest("压缩包解压后体积超过上限")
+		}
+		declaredBytes += fh.UncompressedSize64
+	}
+	archiveSize := source.TargetStat.Size()
+	if archiveSize < 0 {
+		archiveSize = 0
+	}
+	ratioLimit := fileUnzipRatioLimit(archiveSize)
+	if declaredBytes > uint64(ratioLimit) {
+		return nil, apperr.BadRequest("压缩包压缩比异常，已拒绝解压")
+	}
+
+	var processed, totalBytes int64
+	for _, fh := range files {
+		if err := tctx.ThrowIfAborted(); err != nil {
+			return nil, err
+		}
+		segments, err := fileSafeEntrySegments(fh.Name)
+		if err != nil {
+			return nil, err
+		}
+		if len(segments) == 0 {
+			continue
+		}
+		if fileZipEntryIsSpecial(&fh.FileHeader) {
+			return nil, apperr.BadRequest("压缩包包含不支持的文件类型（如符号链接）")
+		}
+		destination := target.Abs
+		for _, seg := range segments {
+			destination = filepath.Join(destination, seg)
+		}
+		if !fileIsWithinRoot(target.Abs, destination) {
+			return nil, apperr.BadRequest("压缩包包含路径穿越")
+		}
+		if fileZipEntryIsDir(&fh.FileHeader) {
+			if err := os.MkdirAll(destination, 0o755); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+				return nil, err
+			}
+			in, err := fh.Open()
+			if err != nil {
+				return nil, apperr.BadRequest("压缩包文件损坏")
+			}
+			out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			if err != nil {
+				_ = in.Close()
+				if fileIsExistsErr(err) || os.IsExist(err) {
+					return nil, apperr.Conflict("压缩包内存在重复条目")
+				}
+				return nil, err
+			}
+			buf := make([]byte, 128*1024)
+			copyErr := error(nil)
+			for {
+				if abortErr := tctx.ThrowIfAborted(); abortErr != nil {
+					copyErr = abortErr
+					break
+				}
+				n, readErr := in.Read(buf)
+				if n > 0 {
+					totalBytes += int64(n)
+					if totalBytes > fileMaxUnzipBytes {
+						copyErr = apperr.BadRequest("压缩包解压后体积超过上限")
+						break
+					}
+					if totalBytes > ratioLimit {
+						copyErr = apperr.BadRequest("压缩包压缩比异常，已拒绝解压")
+						break
+					}
+					if _, werr := out.Write(buf[:n]); werr != nil {
+						copyErr = werr
+						break
+					}
+				}
+				if readErr != nil {
+					if errors.Is(readErr, io.EOF) {
+						break
+					}
+					copyErr = apperr.BadRequest("压缩包文件损坏")
+					break
+				}
+			}
+			_ = in.Close()
+			closeErr := out.Close()
+			if copyErr != nil {
+				return nil, copyErr
+			}
+			if closeErr != nil {
+				return nil, closeErr
+			}
+		}
+		processed++
+		tctx.Set(taskProgressUpdate{
+			FilesDone: taskI64Ptr(processed), FilesTotal: taskI64Ptr(int64(len(files))),
+			Detail: taskStrPtr("正在解压 " + fh.Name),
+		})
+	}
+	tctx.Set(taskProgressUpdate{
+		FilesDone: taskI64Ptr(int64(len(files))), FilesTotal: taskI64Ptr(int64(len(files))),
+		Detail: taskStrPtr("解压完成"),
+	})
+	bumpFilesRevision(userID)
+	created = false
+	return map[string]any{"path": target.Rel}, nil
+}

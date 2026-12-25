@@ -1,0 +1,65 @@
+package httpapi
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+)
+
+// startBackgroundMaintenance 启动阶段 3 的后台维护任务（仅生产启动时传入 BackgroundCtx 才会运行）。
+func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
+	go func() {
+		// 启动时清理过期上传分片与删除隔离区残留
+		if removed := s.cleanupStaleUploads(); removed > 0 && s.logger != nil {
+			s.logger.Info("已清理过期上传分片", zap.Int("files", removed))
+		}
+		s.cleanupQuarantineForActiveUsers(ctx)
+
+		// 每小时清理文件库失效引用（只删 library_ref，不删除 blob）
+		if s.lib != nil && s.db != nil {
+			if _, err := s.lib.CleanupOrphanRefs(ctx, nil); err != nil && s.logger != nil {
+				s.logger.Warn("清理文件库失效引用失败", zap.Error(err))
+			}
+		}
+
+		hourly := time.NewTicker(time.Hour)
+		daily := time.NewTicker(24 * time.Hour)
+		defer hourly.Stop()
+		defer daily.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hourly.C:
+				if s.lib != nil && s.db != nil {
+					if _, err := s.lib.CleanupOrphanRefs(ctx, nil); err != nil && s.logger != nil {
+						s.logger.Warn("清理文件库失效引用失败", zap.Error(err))
+					}
+				}
+			case <-daily.C:
+				if removed := s.cleanupStaleUploads(); removed > 0 && s.logger != nil {
+					s.logger.Info("已清理过期上传分片", zap.Int("files", removed))
+				}
+			}
+		}
+	}()
+}
+
+func (s *serverState) cleanupQuarantineForActiveUsers(ctx context.Context) {
+	if s.db == nil {
+		return
+	}
+	users, err := s.db.Users.ListActive(ctx)
+	if err != nil {
+		return
+	}
+	for _, user := range users {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		s.fileCollectQuarantineGarbage(ctx, user.ID)
+	}
+}

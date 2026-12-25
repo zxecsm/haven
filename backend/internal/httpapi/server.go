@@ -65,7 +65,10 @@ func newServerState(deps Deps) *serverState {
 		}
 	}
 	if deps.Library == nil && deps.DB != nil {
-		deps.Library = &library.Service{DB: deps.DB, Paths: deps.Paths}
+		deps.Library = &library.Service{DB: deps.DB, Paths: deps.Paths, Config: deps.Config}
+	}
+	if deps.Library != nil && deps.Library.Config == nil && deps.Config != nil {
+		deps.Library.Config = deps.Config
 	}
 	trustValue := deps.Env.TrustProxy
 	if deps.Config != nil {
@@ -165,6 +168,7 @@ func New(deps Deps) *gin.Engine {
 	api := engine.Group("/api")
 	registerHealth(api)
 	if state.db != nil && state.config != nil {
+		state.initTaskManager()
 		state.registerAuthRoutes(api)
 		state.registerUserRoutes(api)
 		state.registerSystemRoutes(api)
@@ -176,9 +180,14 @@ func New(deps Deps) *gin.Engine {
 		state.registerBookmarkGroupRoutes(api)
 		state.registerAdminConfigRoutes(api)
 		state.registerPublicAPIRoutes(api)
+		state.registerTaskRoutes(api)
+		state.registerUploadRoutes(api)
+		state.registerLibraryRoutes(api)
+		state.registerFileRoutes(api)
 	}
 	if deps.BackgroundCtx != nil && state.db != nil && state.config != nil {
 		state.startReminderScheduler(deps.BackgroundCtx)
+		state.startBackgroundMaintenance(deps.BackgroundCtx)
 	}
 
 	engine.NoRoute(func(c *gin.Context) {

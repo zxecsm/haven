@@ -38,3 +38,7 @@
 | 书签元信息抓取 | Go 使用 `goquery` + 标准库自定义 HTTP 客户端实现 SSRF 防护（解析后逐 IP 检验并固定拨号、重定向逐跳校验、响应大小/超时/跳数限制），错误文案与旧实现对齐；不依赖 Node `node-html-parser`/自定义 dns lookup |
 | 公开 API favicon 缓存目录 | 按新数据根约定存于 `.haven/cache/favicons/`（旧为 `.h_config/favicons/`），不迁移旧缓存；缓存键/TTL/负缓存/容量清理语义保持一致 |
 | 待办调度器与通知 | 阶段 2 调度器已实现持久化 `notified_at` 认领、通知表去重写入与 `pushToUser` 推送，并兼容重启；外部通知转发与 WebSocket hub 推送在阶段 5 接入，剪贴板 `clientConnId` 归属校验也待阶段 5 连接表接入 |
+| 文件库哈希 | 阶段 1 最小 library 曾临时使用 SHA-256；阶段 3 按旧协议改为纯 Go BLAKE3 内容寻址（`quickHash`/分块挑战/引用一致），阶段 1/2 头像与书签图标仍通过同一 `StoreBuffer` 写入，测试覆盖兼容；无旧数据迁移 |
+| 文件缩略图格式 | 旧 Node 缩略图统一输出 WebP；Go 阶段 3 新增透明检测智能缩略图：有透明像素输出 PNG，否则输出 JPEG（质量 85），缓存位于 `.haven/cache/thumbnails`；HTTP 缩略图接口按实际格式返回 Content-Type，旧 WebP 缓存不迁移 |
+| 文件管理器 `.haven` 保护 | 超级管理员根为 `$HAVEN_DATA_DIR`，成员根为 `.haven/users/<userId>`；所有用户（含超级管理员）逻辑路径与真实路径（符号链接/Windows junction）均禁止访问 `.haven`，`files.allowConfigDir` 不再暴露内部目录 |
+| 阶段 3 未接入项 | `/api/files/import-media` 依赖阶段 4 的壁纸/音乐服务（阶段 4 接入）；`/instant-upload` 的 image/wallpaper/music 目标及上传 chat/music-video 目前只写最小 DB/library 数据，完整封面/标签/通知联动在阶段 4/5 补全；实时任务/通知推送回调已预留 |

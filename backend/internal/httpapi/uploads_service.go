@@ -1,0 +1,1315 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/config"
+	"github.com/zxecsm/haven/backend/internal/utils/id"
+	"github.com/zxecsm/haven/backend/internal/utils/pathsafe"
+	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
+)
+
+var (
+	uploadUserIDPattern      = regexp.MustCompile(`^[0-9A-Za-z_-]{16,64}$`)
+	uploadInvalidNamePattern = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`)
+	uploadReservedName       = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$`)
+)
+
+// uploadSameDeviceFn 可在测试中替换以覆盖跨设备完成后台任务分支。
+var uploadSameDeviceFn = func(a, b string) bool { return uploadSameDevice(a, b) }
+
+type uploadMeta struct {
+	ID             string `json:"id"`
+	UserID         string `json:"userId"`
+	Purpose        string `json:"purpose"`
+	Name           string `json:"name"`
+	Mime           string `json:"mime"`
+	Size           int64  `json:"size"`
+	Kind           string `json:"kind,omitempty"`
+	Path           string `json:"path,omitempty"`
+	Conflict       string `json:"conflict,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+	ReplyToID      string `json:"replyToId,omitempty"`
+	TrackID        string `json:"trackId,omitempty"`
+	Duration       int64  `json:"duration,omitempty"`
+	TaskID         string `json:"taskId,omitempty"`
+	CreatedAt      int64  `json:"createdAt"`
+}
+
+type uploadOffsetError struct {
+	err    *apperr.Error
+	Offset int64
+}
+
+func uploadNewOffsetError(offset int64) error {
+	return &uploadOffsetError{
+		err:    apperr.New("UPLOAD_OFFSET", "上传偏移不一致", http.StatusConflict, fmt.Sprintf("服务器已收到 %d 字节", offset)),
+		Offset: offset,
+	}
+}
+
+func (e *uploadOffsetError) Error() string { return e.err.Error() }
+func (e *uploadOffsetError) Unwrap() error { return e.err }
+
+func uploadAsOffsetError(err error) (*uploadOffsetError, bool) {
+	var target *uploadOffsetError
+	if errors.As(err, &target) {
+		return target, true
+	}
+	return nil, false
+}
+
+type uploadLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	uploadLocksMu sync.Mutex
+	uploadLocks   = map[string]*uploadLockEntry{}
+)
+
+func uploadLockKey(uploadsDir, userID, uploadID string) string {
+	return uploadsDir + "\x00" + userID + ":" + uploadID
+}
+
+func uploadAcquireLock(key string) func() {
+	uploadLocksMu.Lock()
+	entry := uploadLocks[key]
+	if entry == nil {
+		entry = &uploadLockEntry{}
+		uploadLocks[key] = entry
+	}
+	entry.refs++
+	uploadLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		uploadLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(uploadLocks, key)
+		}
+		uploadLocksMu.Unlock()
+	}
+}
+
+func (s *serverState) uploadUserDir(userID string) (string, error) {
+	if !uploadUserIDPattern.MatchString(userID) {
+		return "", apperr.Forbidden("用户标识不合法")
+	}
+	return filepath.Join(s.paths.UploadsDir, userID), nil
+}
+
+func (s *serverState) uploadPartPath(userID, uploadID string) (string, error) {
+	dir, err := s.uploadUserDir(userID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, uploadID+".part"), nil
+}
+
+func (s *serverState) uploadMetaPath(userID, uploadID string) (string, error) {
+	dir, err := s.uploadUserDir(userID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, uploadID+".json"), nil
+}
+
+func uploadSizeOf(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return 0
+	}
+	return info.Size()
+}
+
+func (s *serverState) uploadReadMeta(userID, uploadID string) (*uploadMeta, error) {
+	if !id.IsUlid(uploadID) {
+		return nil, apperr.BadRequest("上传会话 ID 不正确")
+	}
+	metaPath, err := s.uploadMetaPath(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return nil, apperr.NotFound("上传会话不存在或已过期")
+	}
+	var meta uploadMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil, apperr.NotFound("上传会话已损坏")
+	}
+	if meta.ID != uploadID || meta.UserID != userID {
+		return nil, apperr.NotFound("上传会话不存在")
+	}
+	return &meta, nil
+}
+
+func (s *serverState) uploadWriteMeta(userID, uploadID string, meta *uploadMeta) error {
+	metaPath, err := s.uploadMetaPath(userID, uploadID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(metaPath, data, 0o600)
+}
+
+func uploadFormatBytes(value int64) string {
+	const gb int64 = 1024 * 1024 * 1024
+	if value >= gb {
+		if value%gb == 0 {
+			return strconv.FormatInt(value/gb, 10) + "GB"
+		}
+		return strconv.FormatFloat(float64(value)/float64(gb), 'f', 1, 64) + "GB"
+	}
+	return strconv.FormatInt(int64(math.Round(float64(value)/float64(1024*1024))), 10) + "MB"
+}
+
+func uploadFormatMb(value int64) string {
+	const gb int64 = 1024 * 1024 * 1024
+	if value >= gb {
+		f := float64(value) / float64(gb)
+		if f == math.Trunc(f) {
+			return strconv.FormatInt(int64(f), 10) + "GB"
+		}
+		return strconv.FormatFloat(f, 'f', 1, 64) + "GB"
+	}
+	f := float64(value) / float64(1024*1024)
+	if f == math.Trunc(f) {
+		return strconv.FormatInt(int64(f), 10) + "MB"
+	}
+	return strconv.FormatFloat(f, 'f', 1, 64) + "MB"
+}
+
+func uploadAssertValidName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return apperr.BadRequest("文件名不合法")
+	}
+	if jsLength(name) > 255 {
+		return apperr.BadRequest("文件名过长")
+	}
+	if uploadInvalidNamePattern.MatchString(name) {
+		return apperr.BadRequest("文件名包含非法字符")
+	}
+	if uploadReservedName.MatchString(name) {
+		return apperr.BadRequest("文件名是系统保留名")
+	}
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return apperr.BadRequest("文件名不能以点或空格结尾")
+	}
+	return nil
+}
+
+func uploadAssertCanCreateAt(parentRel, name string) error {
+	if parentRel == "/" && pathsafe.IsReservedName(name) {
+		return apperr.BadRequest("根目录下不能创建系统保留名称")
+	}
+	return nil
+}
+
+func uploadNormalizeRel(input string) (string, error) {
+	normalized, err := pathsafe.NormalizeRel(input)
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case msg == "路径过长", msg == "路径不能包含反斜杠", msg == "路径不合法", msg == "不能访问保留目录":
+			return "", apperr.BadRequest(msg)
+		case strings.Contains(msg, "非法名称"):
+			return "", apperr.BadRequest("文件名包含非法字符")
+		default:
+			return "", apperr.BadRequest("路径不合法")
+		}
+	}
+	return normalized, nil
+}
+
+func uploadRelJoin(parent, name string) string {
+	if parent == "/" || parent == "" {
+		return "/" + name
+	}
+	return parent + "/" + name
+}
+
+func uploadPathError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "保留目录"):
+		return apperr.Forbidden("不能访问保留目录")
+	case strings.Contains(msg, "穿越"), strings.Contains(msg, "不合法"):
+		return apperr.BadRequest("路径不合法")
+	default:
+		return apperr.Forbidden("路径超出可访问目录")
+	}
+}
+
+func (s *serverState) uploadResolveUserRoot(ctx context.Context, userID string) (string, error) {
+	if !uploadUserIDPattern.MatchString(userID) {
+		return "", apperr.Forbidden("用户标识不合法")
+	}
+	root := s.paths.UserFilesRoot(userID)
+	if s.db != nil && s.db.Users != nil {
+		row, err := s.db.Users.FindByID(ctx, userID)
+		if err != nil {
+			return "", err
+		}
+		if row != nil && row.IsSuperadmin == 1 {
+			root = s.paths.DataDir
+		}
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	return root, nil
+}
+
+type uploadResolvedDir struct {
+	rel  string
+	abs  string
+	real string
+}
+
+func (s *serverState) uploadResolveExistingDir(ctx context.Context, userID, relInput string) (*uploadResolvedDir, error) {
+	rel, err := uploadNormalizeRel(relInput)
+	if err != nil {
+		return nil, err
+	}
+	root, err := s.uploadResolveUserRoot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	abs, err := pathsafe.SafeJoin(root, strings.TrimPrefix(rel, "/"))
+	if err != nil {
+		return nil, uploadPathError(err)
+	}
+	if _, err := os.Lstat(abs); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, apperr.NotFound("文件或目录不存在")
+		}
+		return nil, err
+	}
+	realAbs, err := pathsafe.ResolveWithinRoot(root, abs, false)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, apperr.NotFound("文件或目录不存在")
+		}
+		return nil, uploadPathError(err)
+	}
+	info, err := os.Stat(realAbs)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, apperr.NotFound("文件或目录不存在")
+		}
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, apperr.BadRequest("目标不是目录")
+	}
+	return &uploadResolvedDir{rel: rel, abs: abs, real: realAbs}, nil
+}
+
+type uploadNewTarget struct {
+	rel    string
+	abs    string
+	exists bool
+	isDir  bool
+}
+
+func (s *serverState) uploadResolveNewTargetInDir(ctx context.Context, userID string, dest *uploadResolvedDir, name string) (*uploadNewTarget, error) {
+	if err := uploadAssertValidName(name); err != nil {
+		return nil, err
+	}
+	rel, err := uploadNormalizeRel(uploadRelJoin(dest.rel, name))
+	if err != nil {
+		return nil, err
+	}
+	root, err := s.uploadResolveUserRoot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	abs, err := pathsafe.SafeJoin(root, strings.TrimPrefix(rel, "/"))
+	if err != nil {
+		return nil, uploadPathError(err)
+	}
+	if _, err := pathsafe.ResolveWithinRoot(root, abs, true); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, apperr.NotFound("文件或目录不存在")
+		}
+		return nil, uploadPathError(err)
+	}
+	target := &uploadNewTarget{rel: rel, abs: abs}
+	info, err := os.Lstat(abs)
+	if err == nil {
+		target.exists = true
+		target.isDir = info.IsDir()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return target, nil
+}
+
+func uploadUniqueNameIn(dirAbs, name string) (string, error) {
+	index := 1
+	candidate := name
+	for {
+		if _, err := os.Lstat(filepath.Join(dirAbs, candidate)); err != nil {
+			return candidate, nil
+		}
+		index++
+		dot := strings.LastIndex(name, ".")
+		if dot > 0 {
+			candidate = name[:dot] + " (" + strconv.Itoa(index) + ")" + name[dot:]
+		} else {
+			candidate = name + " (" + strconv.Itoa(index) + ")"
+		}
+	}
+}
+
+func uploadCopyFileStream(src, dst string, exclusive bool, tc *taskRunContext) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	flags := os.O_WRONLY | os.O_CREATE
+	if exclusive {
+		flags |= os.O_EXCL
+	} else {
+		flags |= os.O_TRUNC
+	}
+	out, err := os.OpenFile(dst, flags, 0o600)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 256*1024)
+	for {
+		n, readErr := in.Read(buf)
+		if n > 0 {
+			if tc != nil {
+				if err := tc.ThrowIfAborted(); err != nil {
+					_ = out.Close()
+					if exclusive {
+						_ = os.Remove(dst)
+					}
+					return err
+				}
+			}
+			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+				_ = out.Close()
+				if exclusive {
+					_ = os.Remove(dst)
+				}
+				return writeErr
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			_ = out.Close()
+			if exclusive {
+				_ = os.Remove(dst)
+			}
+			return readErr
+		}
+	}
+	if err := out.Close(); err != nil {
+		if exclusive {
+			_ = os.Remove(dst)
+		}
+		return err
+	}
+	return nil
+}
+
+func uploadMoveIntoPlace(tempAbs, targetAbs string, overwrite bool, tc *taskRunContext) error {
+	if !overwrite {
+		if err := os.Link(tempAbs, targetAbs); err == nil {
+			_ = os.Remove(tempAbs)
+			return nil
+		} else if errors.Is(err, fs.ErrExist) {
+			return fs.ErrExist
+		}
+		if _, statErr := os.Stat(targetAbs); statErr == nil {
+			return fs.ErrExist
+		}
+		if err := uploadCopyFileStream(tempAbs, targetAbs, true, tc); err != nil {
+			return err
+		}
+		_ = os.Remove(tempAbs)
+		return nil
+	}
+	if uploadSameDevice(tempAbs, targetAbs) {
+		if err := os.Rename(tempAbs, targetAbs); err == nil {
+			return nil
+		}
+		if removeErr := os.Remove(targetAbs); removeErr == nil {
+			if err := os.Rename(tempAbs, targetAbs); err == nil {
+				return nil
+			}
+		}
+	}
+	tmp := targetAbs + ".haven-up-" + id.New()
+	if err := uploadCopyFileStream(tempAbs, tmp, false, tc); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, targetAbs); err != nil {
+		if removeErr := os.Remove(targetAbs); removeErr == nil {
+			if retryErr := os.Rename(tmp, targetAbs); retryErr == nil {
+				_ = os.Remove(tempAbs)
+				return nil
+			}
+		}
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Remove(tempAbs)
+	return nil
+}
+
+var uploadMimeMap = map[string]string{
+	"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+	"webp": "image/webp", "avif": "image/avif", "bmp": "image/bmp", "ico": "image/x-icon",
+	"svg": "image/svg+xml", "mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg",
+	"flac": "audio/flac", "m4a": "audio/mp4", "aac": "audio/aac", "mp4": "video/mp4",
+	"webm": "video/webm", "mkv": "video/x-matroska", "mov": "video/quicktime",
+	"pdf": "application/pdf", "zip": "application/zip", "rar": "application/vnd.rar",
+	"7z": "application/x-7z-compressed", "tar": "application/x-tar", "gz": "application/gzip",
+	"json": "application/json", "xml": "application/xml", "txt": "text/plain",
+	"md": "text/markdown", "css": "text/css", "html": "text/html", "js": "text/javascript",
+	"mjs": "text/javascript", "cjs": "text/javascript", "map": "application/json",
+	"wasm": "application/wasm", "webmanifest": "application/manifest+json", "vue": "text/plain",
+	"yml": "text/yaml", "yaml": "text/yaml", "csv": "text/csv", "log": "text/plain",
+	"sh": "text/x-shellscript", "py": "text/x-python", "go": "text/x-go", "rs": "text/x-rust",
+	"java": "text/x-java", "c": "text/x-c", "cpp": "text/x-c++", "h": "text/x-c", "sql": "text/x-sql",
+}
+
+var uploadTextExt = map[string]bool{
+	"txt": true, "md": true, "markdown": true, "json": true, "jsonc": true, "xml": true,
+	"yml": true, "yaml": true, "toml": true, "ini": true, "conf": true, "env": true,
+	"css": true, "scss": true, "less": true, "html": true, "htm": true, "js": true, "jsx": true,
+	"mjs": true, "cjs": true, "ts": true, "tsx": true, "vue": true, "svelte": true, "log": true,
+	"csv": true, "tsv": true, "sh": true, "bash": true, "zsh": true, "ps1": true, "py": true,
+	"go": true, "rs": true, "java": true, "kt": true, "c": true, "h": true, "cpp": true, "hpp": true,
+	"cs": true, "php": true, "rb": true, "lua": true, "sql": true,
+}
+
+func uploadExtensionOf(name string) string {
+	dot := strings.LastIndex(name, ".")
+	if dot <= 0 {
+		return ""
+	}
+	return strings.ToLower(name[dot+1:])
+}
+
+func uploadMimeOf(name string) string {
+	if mime, ok := uploadMimeMap[uploadExtensionOf(name)]; ok {
+		return mime
+	}
+	return "application/octet-stream"
+}
+
+func uploadIsTextName(name string) bool {
+	lower := strings.ToLower(name)
+	if uploadTextExt[uploadExtensionOf(lower)] {
+		return true
+	}
+	switch lower {
+	case "dockerfile", "makefile", "license", "readme", "changelog", ".env", ".gitignore",
+		".editorconfig", ".npmrc", ".prettierrc", ".eslintrc":
+		return true
+	}
+	return false
+}
+
+func uploadPermissionText(mode os.FileMode) string {
+	bits := []struct {
+		bit  os.FileMode
+		char byte
+	}{
+		{0o400, 'r'}, {0o200, 'w'}, {0o100, 'x'}, {0o040, 'r'}, {0o020, 'w'}, {0o010, 'x'},
+		{0o004, 'r'}, {0o002, 'w'}, {0o001, 'x'},
+	}
+	out := make([]byte, len(bits))
+	for i, item := range bits {
+		if mode&item.bit != 0 {
+			out[i] = item.char
+		} else {
+			out[i] = '-'
+		}
+	}
+	return string(out)
+}
+
+type uploadFileEntry struct {
+	Name           string `json:"name"`
+	Path           string `json:"path"`
+	Kind           string `json:"kind"`
+	Size           int64  `json:"size"`
+	Mtime          int64  `json:"mtime"`
+	Birthtime      int64  `json:"birthtime"`
+	Ctime          int64  `json:"ctime"`
+	Mime           string `json:"mime"`
+	Ext            string `json:"ext"`
+	IsText         bool   `json:"isText"`
+	Mode           string `json:"mode"`
+	ModeText       string `json:"modeText"`
+	UID            int    `json:"uid"`
+	GID            int    `json:"gid"`
+	Nlink          int    `json:"nlink"`
+	IsSymlink      bool   `json:"isSymlink"`
+	HardLink       bool   `json:"hardLink"`
+	LinkTargetType string `json:"linkTargetType"`
+	LinkExternal   bool   `json:"linkExternal"`
+	WasSkipped     bool   `json:"wasSkipped,omitempty"`
+}
+
+func (s *serverState) uploadBuildEntry(ctx context.Context, userID, rel, abs, name string, wasSkipped bool) (*uploadFileEntry, error) {
+	root, err := s.uploadResolveUserRoot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	realAbs, err := pathsafe.ResolveWithinRoot(root, abs, false)
+	if err != nil {
+		return nil, uploadPathError(err)
+	}
+	info, err := os.Stat(realAbs)
+	if err != nil {
+		return nil, err
+	}
+	kind := "file"
+	size := info.Size()
+	mime := uploadMimeOf(name)
+	ext := uploadExtensionOf(name)
+	isText := uploadIsTextName(name)
+	linkType := "file"
+	if info.IsDir() {
+		kind = "dir"
+		size = 0
+		mime = "inode/directory"
+		ext = ""
+		isText = false
+		linkType = "dir"
+	}
+	mtime := info.ModTime().UnixMilli()
+	perm := info.Mode().Perm()
+	return &uploadFileEntry{
+		Name:           name,
+		Path:           rel,
+		Kind:           kind,
+		Size:           size,
+		Mtime:          mtime,
+		Birthtime:      mtime,
+		Ctime:          mtime,
+		Mime:           mime,
+		Ext:            ext,
+		IsText:         isText,
+		Mode:           fmt.Sprintf("%03o", perm),
+		ModeText:       uploadPermissionText(perm),
+		UID:            0,
+		GID:            0,
+		Nlink:          1,
+		IsSymlink:      false,
+		HardLink:       false,
+		LinkTargetType: linkType,
+		LinkExternal:   false,
+		WasSkipped:     wasSkipped,
+	}, nil
+}
+
+func (s *serverState) uploadFinishFile(ctx context.Context, userID string, meta *uploadMeta, tc *taskRunContext) (*uploadFileEntry, error) {
+	if tc != nil {
+		if err := tc.ThrowIfAborted(); err != nil {
+			return nil, err
+		}
+	}
+	tempAbs, err := s.uploadPartPath(userID, meta.ID)
+	if err != nil {
+		return nil, err
+	}
+	filename := meta.Name
+	if err := uploadAssertValidName(filename); err != nil {
+		return nil, err
+	}
+	destRel := meta.Path
+	if destRel == "" {
+		destRel = "/"
+	}
+	dest, err := s.uploadResolveExistingDir(ctx, userID, destRel)
+	if err != nil {
+		return nil, err
+	}
+	if err := uploadAssertCanCreateAt(dest.rel, filename); err != nil {
+		return nil, err
+	}
+	name := filename
+	target, err := s.uploadResolveNewTargetInDir(ctx, userID, dest, name)
+	if err != nil {
+		return nil, err
+	}
+	conflict := meta.Conflict
+	if conflict == "" {
+		conflict = "rename"
+	}
+	overwrite := false
+	if target.exists {
+		switch conflict {
+		case "error":
+			return nil, apperr.Conflict(fmt.Sprintf("同名文件已存在：%s", name))
+		case "skip":
+			_ = os.Remove(tempAbs)
+			entry, entryErr := s.uploadBuildEntry(ctx, userID, target.rel, target.abs, name, false)
+			if entryErr != nil || entry == nil {
+				return nil, apperr.Conflict(fmt.Sprintf("同名文件已存在：%s", name))
+			}
+			entry.WasSkipped = true
+			return entry, nil
+		case "rename":
+			name, err = uploadUniqueNameIn(dest.real, name)
+			if err != nil {
+				return nil, err
+			}
+			target, err = s.uploadResolveNewTargetInDir(ctx, userID, dest, name)
+			if err != nil {
+				return nil, err
+			}
+		case "overwrite":
+			if target.isDir {
+				return nil, apperr.Conflict("同名文件夹已存在，无法覆盖")
+			}
+			overwrite = true
+		default:
+			return nil, apperr.BadRequest("冲突处理方式不正确")
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(target.abs), 0o700); err != nil {
+		return nil, err
+	}
+	if err := uploadMoveIntoPlace(tempAbs, target.abs, overwrite, tc); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil, apperr.Conflict(fmt.Sprintf("同名文件已存在：%s", name))
+		}
+		return nil, err
+	}
+	entry, err := s.uploadBuildEntry(ctx, userID, target.rel, target.abs, name, false)
+	if err != nil {
+		return nil, err
+	}
+	if entry == nil {
+		return nil, errors.New("保存上传文件失败")
+	}
+	return entry, nil
+}
+
+type uploadInitResponse struct {
+	ID           string `json:"id"`
+	Offset       int64  `json:"offset"`
+	Size         int64  `json:"size"`
+	ChunkSize    int64  `json:"chunkSize"`
+	MinChunkSize int64  `json:"minChunkSize"`
+	MaxChunkSize int64  `json:"maxChunkSize"`
+	Name         string `json:"name"`
+	Purpose      string `json:"purpose"`
+}
+
+type uploadStatusResponse struct {
+	ID           string `json:"id"`
+	Purpose      string `json:"purpose"`
+	Name         string `json:"name"`
+	Size         int64  `json:"size"`
+	Offset       int64  `json:"offset"`
+	ChunkSize    int64  `json:"chunkSize"`
+	MinChunkSize int64  `json:"minChunkSize"`
+	MaxChunkSize int64  `json:"maxChunkSize"`
+}
+
+func (s *serverState) uploadConfig() config.FileConfig {
+	if s.config == nil {
+		return config.DefaultFileConfig(config.Env{LogLevel: "silent"})
+	}
+	return s.config.Get()
+}
+
+func (s *serverState) uploadInit(ctx context.Context, userID string, input *uploadInitInput) (*uploadInitResponse, error) {
+	name := noteTrimSpace(input.Name)
+	mime := truncateString(noteTrimSpace(input.Mime), 200)
+	targetPath := ""
+	kind := ""
+	conversationID := ""
+	replyToID := ""
+	trackID := ""
+	var duration int64
+
+	if input.Size < 0 {
+		return nil, apperr.BadRequest("文件大小不合法")
+	}
+
+	switch input.Purpose {
+	case "file":
+		cfg := s.uploadConfig()
+		limit := cfg.Uploads.FileManager
+		if input.Size > limit {
+			return nil, apperr.BadRequest("单个文件不能超过 " + uploadFormatBytes(limit))
+		}
+		if err := uploadAssertValidName(name); err != nil {
+			return nil, err
+		}
+		dest, err := s.uploadResolveExistingDir(ctx, userID, input.Path)
+		if err != nil {
+			return nil, err
+		}
+		if err := uploadAssertCanCreateAt(dest.rel, name); err != nil {
+			return nil, err
+		}
+		targetPath = dest.rel
+		conflict := input.Conflict
+		if conflict == "" {
+			conflict = "rename"
+		}
+		target, err := s.uploadResolveNewTargetInDir(ctx, userID, dest, name)
+		if err != nil {
+			return nil, err
+		}
+		if target.exists {
+			if conflict == "error" {
+				return nil, apperr.Conflict(fmt.Sprintf("同名文件已存在：%s", name))
+			}
+			if conflict == "rename" {
+				name, err = uploadUniqueNameIn(dest.real, name)
+				if err != nil {
+					return nil, err
+				}
+			} else if conflict == "overwrite" && target.isDir {
+				return nil, apperr.Conflict("同名文件夹已存在，无法覆盖")
+			}
+		}
+	case "music-video":
+		if input.TrackID == "" || !id.IsUlid(input.TrackID) {
+			return nil, apperr.BadRequest("歌曲 ID 不正确")
+		}
+		spec, err := s.uploadMusicVideoSpec(ctx, userID, input.TrackID, name, mime, input.Size)
+		if err != nil {
+			return nil, err
+		}
+		name = spec.Name
+		mime = spec.Mime
+		trackID = input.TrackID
+	case "chat":
+		kind = input.Kind
+		if kind == "" {
+			return nil, apperr.BadRequest("缺少附件类型")
+		}
+		if input.Size == 0 {
+			return nil, apperr.BadRequest("文件为空")
+		}
+		limits := uploadChatLimits(s.uploadConfig())
+		limit := limits[kind]
+		if input.Size > limit {
+			label := "文件"
+			if kind == "image" {
+				label = "图片"
+			} else if kind == "voice" {
+				label = "语音"
+			}
+			return nil, apperr.BadRequest(label + "不能超过 " + uploadFormatBytes(limit))
+		}
+		if input.ConversationID != nil {
+			if !id.IsUlid(*input.ConversationID) {
+				return nil, apperr.BadRequest("会话不正确")
+			}
+			if _, err := s.uploadRequireConversationMember(ctx, userID, *input.ConversationID); err != nil {
+				return nil, err
+			}
+			conversationID = *input.ConversationID
+		}
+		if input.ReplyToID != nil {
+			if !id.IsUlid(*input.ReplyToID) {
+				return nil, apperr.BadRequest("回复的消息不正确")
+			}
+			if conversationID == "" {
+				return nil, apperr.BadRequest("回复消息缺少会话")
+			}
+			replyToID = *input.ReplyToID
+		}
+		if input.Duration != nil {
+			value := *input.Duration
+			if value < 0 || value > 3600 {
+				return nil, apperr.BadRequest("语音时长不正确")
+			}
+			duration = value
+		}
+		spec, err := uploadAttachmentSpec(kind, mime, name)
+		if err != nil {
+			return nil, err
+		}
+		name = spec.Name
+		mime = spec.Mime
+	default:
+		return nil, apperr.BadRequest("上传用途不正确")
+	}
+
+	s.uploadScheduleStaleCleanup(userID)
+
+	uploadID := id.New()
+	chunkSize := uploadChooseChunkSize(input.Size)
+	meta := &uploadMeta{
+		ID:             uploadID,
+		UserID:         userID,
+		Purpose:        input.Purpose,
+		Name:           name,
+		Mime:           mime,
+		Size:           input.Size,
+		Kind:           kind,
+		Path:           targetPath,
+		ConversationID: conversationID,
+		ReplyToID:      replyToID,
+		TrackID:        trackID,
+		Duration:       duration,
+		TaskID:         "",
+		CreatedAt:      timeutil.NowMs(),
+	}
+	if input.Purpose == "file" {
+		meta.Conflict = input.Conflict
+		if meta.Conflict == "" {
+			meta.Conflict = "rename"
+		}
+	}
+	dir, err := s.uploadUserDir(userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	partPath := filepath.Join(dir, uploadID+".part")
+	if err := os.WriteFile(partPath, []byte{}, 0o600); err != nil {
+		return nil, err
+	}
+	if err := s.uploadWriteMeta(userID, uploadID, meta); err != nil {
+		return nil, err
+	}
+	return &uploadInitResponse{
+		ID:           uploadID,
+		Offset:       0,
+		Size:         input.Size,
+		ChunkSize:    chunkSize,
+		MinChunkSize: uploadMinChunkSize,
+		MaxChunkSize: uploadMaxChunkSize,
+		Name:         name,
+		Purpose:      input.Purpose,
+	}, nil
+}
+
+func (s *serverState) uploadStatus(ctx context.Context, userID, uploadID string) (*uploadStatusResponse, error) {
+	meta, err := s.uploadReadMeta(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	partPath, err := s.uploadPartPath(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	offset := uploadSizeOf(partPath)
+	return &uploadStatusResponse{
+		ID:           meta.ID,
+		Purpose:      meta.Purpose,
+		Name:         meta.Name,
+		Size:         meta.Size,
+		Offset:       offset,
+		ChunkSize:    uploadChooseChunkSize(meta.Size),
+		MinChunkSize: uploadMinChunkSize,
+		MaxChunkSize: uploadMaxChunkSize,
+	}, nil
+}
+
+func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string, offset int64, req *http.Request) (int64, error) {
+	_ = ctx
+	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
+	unlock := uploadAcquireLock(key)
+	defer unlock()
+
+	meta, err := s.uploadReadMeta(userID, uploadID)
+	if err != nil {
+		return 0, err
+	}
+	partPath, err := s.uploadPartPath(userID, uploadID)
+	if err != nil {
+		return 0, err
+	}
+	current := uploadSizeOf(partPath)
+	if offset != current {
+		return 0, uploadNewOffsetError(current)
+	}
+	remaining := meta.Size - current
+	if remaining < 0 {
+		return 0, uploadNewOffsetError(current)
+	}
+	if remaining == 0 {
+		uploadDrainBody(req.Body)
+		return current, nil
+	}
+	if req.ContentLength >= 0 {
+		declared := req.ContentLength
+		if declared > remaining {
+			return 0, apperr.BadRequest("本次分片超过文件剩余大小")
+		}
+		if declared > uploadMaxChunkSize {
+			return 0, apperr.BadRequest("分片不能超过 50MB")
+		}
+	}
+
+	var hashSession *uploadHashSession
+	if meta.Purpose == "chat" {
+		hashSession, err = uploadEnsureHashSession(s, userID, uploadID, partPath)
+		if err != nil {
+			return 0, err
+		}
+	}
+	cacheKey := userID + ":" + uploadID
+	discardCache := func() {
+		if hashSession != nil {
+			uploadHashCacheDelete(cacheKey)
+		}
+	}
+
+	file, err := os.OpenFile(partPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		discardCache()
+		return 0, err
+	}
+	var written int64
+	buf := make([]byte, 256*1024)
+	for {
+		n, readErr := req.Body.Read(buf)
+		if n > 0 {
+			prospective := written + int64(n)
+			if prospective > remaining {
+				discardCache()
+				_ = file.Close()
+				return 0, apperr.BadRequest("本次分片超过文件剩余大小")
+			}
+			if prospective > uploadMaxChunkSize {
+				discardCache()
+				_ = file.Close()
+				return 0, apperr.BadRequest("分片不能超过 50MB")
+			}
+			if _, writeErr := file.Write(buf[:n]); writeErr != nil {
+				discardCache()
+				_ = file.Close()
+				return 0, writeErr
+			}
+			if hashSession != nil {
+				hashSession.hasher.update(buf[:n])
+			}
+			written = prospective
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			discardCache()
+			_ = file.Close()
+			return 0, readErr
+		}
+	}
+	if err := file.Close(); err != nil {
+		discardCache()
+		return 0, err
+	}
+	if hashSession != nil {
+		hashSession.offset = current + written
+		_ = s.uploadSaveHashState(userID, uploadID, hashSession)
+	}
+	return current + written, nil
+}
+
+type uploadCompleteOutcome struct {
+	task   *taskView
+	result any
+}
+
+func (s *serverState) uploadComplete(ctx context.Context, userID, uploadID string, tc *taskRunContext) (any, error) {
+	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
+	unlock := uploadAcquireLock(key)
+	defer unlock()
+	return s.uploadCompleteLocked(ctx, userID, uploadID, tc)
+}
+
+func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadID string) (*uploadCompleteOutcome, error) {
+	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
+	unlock := uploadAcquireLock(key)
+	defer unlock()
+
+	meta, metaErr := s.uploadReadMeta(userID, uploadID)
+	if metaErr != nil || meta == nil || meta.Purpose != "file" {
+		result, err := s.uploadCompleteLocked(ctx, userID, uploadID, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &uploadCompleteOutcome{result: result}, nil
+	}
+
+	destRel := meta.Path
+	if destRel == "" {
+		destRel = "/"
+	}
+	dest, err := s.uploadResolveExistingDir(ctx, userID, destRel)
+	if err != nil {
+		return nil, err
+	}
+	partPath, err := s.uploadPartPath(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if uploadSameDeviceFn(partPath, dest.abs) {
+		result, err := s.uploadCompleteLocked(ctx, userID, uploadID, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &uploadCompleteOutcome{result: result}, nil
+	}
+
+	uploadActiveTasksMu.Lock()
+	if existing := uploadActiveTasks[key]; existing != nil {
+		uploadActiveTasksMu.Unlock()
+		return &uploadCompleteOutcome{task: existing}, nil
+	}
+	uploadActiveTasksMu.Unlock()
+
+	task := s.taskStart(
+		userID,
+		taskStartOptions{App: "files", Type: "upload-complete", Title: "上传落盘：" + meta.Name},
+		func(tc *taskRunContext) (any, error) {
+			lockKey := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
+			taskUnlock := uploadAcquireLock(lockKey)
+			defer taskUnlock()
+			defer func() {
+				uploadActiveTasksMu.Lock()
+				delete(uploadActiveTasks, lockKey)
+				uploadActiveTasksMu.Unlock()
+			}()
+			return s.uploadCompleteLocked(tc, userID, uploadID, tc)
+		},
+	)
+	if task == nil {
+		result, err := s.uploadCompleteLocked(ctx, userID, uploadID, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &uploadCompleteOutcome{result: result}, nil
+	}
+	uploadActiveTasksMu.Lock()
+	uploadActiveTasks[key] = task
+	uploadActiveTasksMu.Unlock()
+	if task.ID != "" {
+		meta.TaskID = task.ID
+		_ = s.uploadWriteMeta(userID, uploadID, meta)
+	}
+	return &uploadCompleteOutcome{task: task}, nil
+}
+
+var (
+	uploadActiveTasksMu sync.Mutex
+	uploadActiveTasks   = map[string]*taskView{}
+)
+
+func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID string, tc *taskRunContext) (any, error) {
+	if replay := s.uploadChatReplay(ctx, userID, uploadID); replay != nil {
+		return replay, nil
+	}
+	if tc != nil {
+		if err := tc.ThrowIfAborted(); err != nil {
+			return nil, err
+		}
+	}
+	meta, err := s.uploadReadMeta(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	partPath, err := s.uploadPartPath(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	size := uploadSizeOf(partPath)
+	if size != meta.Size {
+		return nil, uploadNewOffsetError(size)
+	}
+
+	var result any
+	switch meta.Purpose {
+	case "file":
+		if tc != nil {
+			detail := "正在落盘 " + meta.Name
+			filesTotal := int64(1)
+			tc.Set(taskProgressUpdate{FilesTotal: &filesTotal, Detail: &detail})
+		}
+		entry, err := s.uploadFinishFile(ctx, userID, meta, tc)
+		if err != nil {
+			return nil, err
+		}
+		result = entry
+		if tc != nil {
+			filesDone := int64(1)
+			filesTotal := int64(1)
+			detail := "落盘完成"
+			tc.Set(taskProgressUpdate{FilesDone: &filesDone, FilesTotal: &filesTotal, Detail: &detail})
+		}
+	case "music-video":
+		if meta.TrackID == "" {
+			return nil, apperr.BadRequest("上传会话缺少歌曲 ID")
+		}
+		attached, err := s.uploadAttachMusicVideo(ctx, userID, meta, partPath)
+		if err != nil {
+			return nil, err
+		}
+		result = attached
+	default:
+		hashSession, err := uploadEnsureHashSession(s, userID, uploadID, partPath)
+		if err != nil {
+			return nil, err
+		}
+		fullHash := hashSession.hasher.digestHex()
+		uploadHashCacheDelete(userID + ":" + uploadID)
+		quickHash, err := s.uploadQuickHashFile(partPath)
+		if err != nil {
+			return nil, err
+		}
+		attachment, err := s.uploadChatSaveFile(ctx, userID, meta, partPath, fullHash, quickHash)
+		if err != nil {
+			return nil, err
+		}
+		if meta.ConversationID != "" {
+			message, err := s.uploadChatSend(ctx, userID, uploadID, meta, attachment)
+			if err != nil {
+				return nil, err
+			}
+			combined := make(map[string]any, len(attachment)+1)
+			for k, v := range attachment {
+				combined[k] = v
+			}
+			combined["message"] = message
+			result = combined
+		} else {
+			result = attachment
+		}
+	}
+
+	if metaPath, pathErr := s.uploadMetaPath(userID, uploadID); pathErr == nil {
+		_ = os.Remove(metaPath)
+	}
+	if hashPath, pathErr := s.uploadHashStatePath(userID, uploadID); pathErr == nil {
+		_ = os.Remove(hashPath)
+	}
+	uploadHashCacheDelete(userID + ":" + uploadID)
+	return result, nil
+}
+
+func (s *serverState) uploadAbort(ctx context.Context, userID, uploadID string) error {
+	_ = ctx
+	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
+	unlock := uploadAcquireLock(key)
+	defer unlock()
+	if _, err := s.uploadReadMeta(userID, uploadID); err != nil {
+		return err
+	}
+	if partPath, err := s.uploadPartPath(userID, uploadID); err == nil {
+		_ = os.Remove(partPath)
+	}
+	if metaPath, err := s.uploadMetaPath(userID, uploadID); err == nil {
+		_ = os.Remove(metaPath)
+	}
+	if hashPath, err := s.uploadHashStatePath(userID, uploadID); err == nil {
+		_ = os.Remove(hashPath)
+	}
+	uploadHashCacheDelete(userID + ":" + uploadID)
+	return nil
+}
+
+func (s *serverState) uploadCleanupStaleUser(userID string) int {
+	if !uploadUserIDPattern.MatchString(userID) {
+		return 0
+	}
+	dir := filepath.Join(s.paths.UploadsDir, userID)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	now := timeutil.NowMs()
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".json") &&
+			!strings.HasSuffix(name, ".hash") && !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		file := filepath.Join(dir, name)
+		info, err := os.Lstat(file)
+		if err != nil || now-info.ModTime().UnixMilli() < uploadStaleMs {
+			continue
+		}
+		if err := os.Remove(file); err != nil {
+			continue
+		}
+		dot := strings.LastIndex(name, ".")
+		if dot > 0 {
+			base := name[:dot]
+			if id.IsUlid(base) {
+				uploadHashCacheDelete(userID + ":" + base)
+			}
+		}
+		removed++
+	}
+	return removed
+}
+
+// cleanupStaleUploads 清理所有用户超过 7 天未活动的上传临时文件，返回删除的文件数。
+func (s *serverState) cleanupStaleUploads() int {
+	entries, err := os.ReadDir(s.paths.UploadsDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		removed += s.uploadCleanupStaleUser(entry.Name())
+	}
+	return removed
+}
+
+var uploadStaleCleanupRunning sync.Map
+
+func (s *serverState) uploadScheduleStaleCleanup(userID string) {
+	key := s.paths.UploadsDir + "\x00" + userID
+	if _, loaded := uploadStaleCleanupRunning.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer uploadStaleCleanupRunning.Delete(key)
+		_ = s.uploadCleanupStaleUser(userID)
+	}()
+}
