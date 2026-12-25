@@ -5,6 +5,8 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
+	"unicode/utf8"
 )
 
 // HiddenDirName 是数据根下的唯一保留目录名，文件 API 禁止访问。
@@ -59,7 +62,7 @@ func parseCookieSecure(value string) string {
 	}
 }
 
-// LoadEnv 读取环境变量，语义对齐 README 与旧 server/src/config/env.ts。
+// LoadEnv 读取环境变量，语义对齐旧 server/src/config/env.ts。
 func LoadEnv() Env {
 	nodeEnv := os.Getenv("NODE_ENV")
 	if nodeEnv == "" {
@@ -168,6 +171,7 @@ type Paths struct {
 	TrashFilesDir   string
 	CacheDir        string
 	ThumbnailsDir   string
+	AvatarsThumbDir string
 	LogsDir         string
 }
 
@@ -192,11 +196,12 @@ func NewPaths(dataDir string) Paths {
 		TrashFilesDir:   filepath.Join(hidden, "trash", "files"),
 		CacheDir:        filepath.Join(hidden, "cache"),
 		ThumbnailsDir:   filepath.Join(hidden, "cache", "thumbnails"),
+		AvatarsThumbDir: filepath.Join(hidden, "cache", "thumbnails", "avatars"),
 		LogsDir:         filepath.Join(hidden, "logs"),
 	}
 }
 
-// Ensure 创建数据根与内部目录，权限遵循 .haven 0700、子目录 0750。
+// Ensure 创建数据根与内部目录，权限遵循 .haven 0700、子目录 0700。
 func (p Paths) Ensure() error {
 	dirs := []struct {
 		path string
@@ -216,6 +221,7 @@ func (p Paths) Ensure() error {
 		{p.TrashFilesDir, 0o700},
 		{p.CacheDir, 0o700},
 		{p.ThumbnailsDir, 0o700},
+		{p.AvatarsThumbDir, 0o700},
 		{p.LogsDir, 0o700},
 	}
 	for _, d := range dirs {
@@ -226,60 +232,454 @@ func (p Paths) Ensure() error {
 	return nil
 }
 
+// BlobPath 返回内容寻址 blob 的路径（size 进度的前三层前缀）。
+func (p Paths) BlobPath(hash string) string {
+	if len(hash) < 6 {
+		return filepath.Join(p.BlobsDir, hash)
+	}
+	return filepath.Join(p.BlobsDir, hash[0:2], hash[2:4], hash[4:6], hash)
+}
+
+// UserFilesRoot 返回普通用户的文件根目录（members 私有的 .haven/users/<id>）。
+func (p Paths) UserFilesRoot(userID string) string {
+	return filepath.Join(p.UsersDir, userID)
+}
+
+// EnsureMasterKey 读取或生成 .haven/secrets/master.key（32 字节随机数，0600）。
+func EnsureMasterKey(paths Paths) ([]byte, error) {
+	if data, err := os.ReadFile(paths.MasterKeyFile); err == nil && len(data) >= 32 {
+		return data, nil
+	}
+	if err := os.MkdirAll(paths.SecretsDir, 0o700); err != nil {
+		return nil, err
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	tmp := paths.MasterKeyFile + ".tmp"
+	if err := os.WriteFile(tmp, key, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, paths.MasterKeyFile); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	return key, nil
+}
+
+const (
+	MB = 1024 * 1024
+	GB = 1024 * MB
+)
+
+// FilesConfig 是文件管理器行为。
+type FilesConfig struct {
+	AllowConfigDir bool `json:"allowConfigDir"`
+}
+
+// UploadsConfig 是各上传用途大小上限（字节）。
+type UploadsConfig struct {
+	FileManager int64 `json:"fileManager"`
+	ChatImage   int64 `json:"chatImage"`
+	ChatVoice   int64 `json:"chatVoice"`
+	ChatFile    int64 `json:"chatFile"`
+	ImageHost   int64 `json:"imageHost"`
+	Wallpaper   int64 `json:"wallpaper"`
+	Avatar      int64 `json:"avatar"`
+	Music       int64 `json:"music"`
+	MusicCover  int64 `json:"musicCover"`
+	MusicVideo  int64 `json:"musicVideo"`
+}
+
+// SessionsConfig 是会话策略。
+type SessionsConfig struct {
+	TTLDays         int `json:"ttlDays"`
+	MaxPerUser      int `json:"maxPerUser"`
+	MaxLifetimeDays int `json:"maxLifetimeDays"`
+}
+
+// SecurityConfig 是登录失败限流策略。
+type SecurityConfig struct {
+	LoginWindowMinutes int `json:"loginWindowMinutes"`
+	LoginMaxAttempts   int `json:"loginMaxAttempts"`
+}
+
+type SharesConfig struct {
+	MonthlyLimit int `json:"monthlyLimit"`
+}
+
+type LogsConfig struct {
+	RetentionDays int `json:"retentionDays"`
+	MaxFileMb     int `json:"maxFileMb"`
+}
+
+type NotificationsConfig struct {
+	ForwardRetries int `json:"forwardRetries"`
+}
+
+type LimitsNotes struct {
+	Count   int `json:"count"`
+	Folders int `json:"folders"`
+	Depth   int `json:"depth"`
+	Direct  int `json:"direct"`
+}
+
+type LimitsBookmarks struct {
+	Count  int `json:"count"`
+	Groups int `json:"groups"`
+	Depth  int `json:"depth"`
+}
+
+type LimitsCount struct {
+	Count int `json:"count"`
+}
+
+type LimitsMusic struct {
+	Tracks            int `json:"tracks"`
+	Playlists         int `json:"playlists"`
+	PlaylistTracks    int `json:"playlistTracks"`
+	Favorites         int `json:"favorites"`
+	FavoritePlaylists int `json:"favoritePlaylists"`
+}
+
+type LimitsReminders struct {
+	Pending int `json:"pending"`
+	Total   int `json:"total"`
+}
+
+type LimitsSSH struct {
+	Hosts                 int `json:"hosts"`
+	Groups                int `json:"groups"`
+	GroupDepth            int `json:"groupDepth"`
+	QuickGroups           int `json:"quickGroups"`
+	QuickCommandsPerGroup int `json:"quickCommandsPerGroup"`
+	QuickCommandsTotal    int `json:"quickCommandsTotal"`
+}
+
+type LimitsFriends struct {
+	Max int `json:"max"`
+}
+
+type LimitsChat struct {
+	GroupMembers int `json:"groupMembers"`
+	Groups       int `json:"groups"`
+}
+
+type LimitsSearch struct {
+	Engines int `json:"engines"`
+	History int `json:"history"`
+}
+
+type LimitsFiles struct {
+	Favorites              int `json:"favorites"`
+	History                int `json:"history"`
+	TextFileMb             int `json:"textFileMb"`
+	OfflineDownloadGb      int `json:"offlineDownloadGb"`
+	ScanFiles              int `json:"scanFiles"`
+	ScanErrors             int `json:"scanErrors"`
+	SearchEntries          int `json:"searchEntries"`
+	SearchDepth            int `json:"searchDepth"`
+	SearchSnapshotTtlSec   int `json:"searchSnapshotTtlSec"`
+	SearchSnapshotsPerUser int `json:"searchSnapshotsPerUser"`
+}
+
+type LimitsShares struct {
+	MaxExpireDays int `json:"maxExpireDays"`
+}
+
+type LimitsClipboard struct {
+	MaxMb int `json:"maxMb"`
+}
+
+type LimitsNotifications struct {
+	Max int `json:"max"`
+}
+
+type LimitsTasks struct {
+	History int `json:"history"`
+}
+
+// LimitsConfig 是用户内容配额与接口限制。
+type LimitsConfig struct {
+	PageSize      int                 `json:"pageSize"`
+	Bulk          int                 `json:"bulk"`
+	Notes         LimitsNotes         `json:"notes"`
+	Bookmarks     LimitsBookmarks     `json:"bookmarks"`
+	Images        LimitsCount         `json:"images"`
+	Wallpapers    LimitsCount         `json:"wallpapers"`
+	Music         LimitsMusic         `json:"music"`
+	Reminders     LimitsReminders     `json:"reminders"`
+	SSH           LimitsSSH           `json:"ssh"`
+	Friends       LimitsFriends       `json:"friends"`
+	Chat          LimitsChat          `json:"chat"`
+	Search        LimitsSearch        `json:"search"`
+	Files         LimitsFiles         `json:"files"`
+	Shares        LimitsShares        `json:"shares"`
+	Clipboard     LimitsClipboard     `json:"clipboard"`
+	Notifications LimitsNotifications `json:"notifications"`
+	Tasks         LimitsTasks         `json:"tasks"`
+}
+
+// RateLimitsConfig 是接口限流（次/分钟）。
+type RateLimitsConfig struct {
+	APIPerMinute              int `json:"apiPerMinute"`
+	AuthPasswordlessPerMinute int `json:"authPasswordlessPerMinute"`
+	BookmarkMetadataPerMinute int `json:"bookmarkMetadataPerMinute"`
+	BookmarkIconPerMinute     int `json:"bookmarkIconPerMinute"`
+	SearchIconPerMinute       int `json:"searchIconPerMinute"`
+	ShareUnlockPerMinute      int `json:"shareUnlockPerMinute"`
+	SSHTestPerMinute          int `json:"sshTestPerMinute"`
+	ForwardTestPerMinute      int `json:"forwardTestPerMinute"`
+}
+
 // RuntimeConfig 是 config.json 中可热改的运行参数。
 type RuntimeConfig struct {
 	LogLevel     string `json:"logLevel"`
 	CookieSecure string `json:"cookieSecure"`
 	TrustProxy   string `json:"trustProxy"`
-	AllowRestart bool   `json:"allowRestart"`
 }
 
-// FileConfig 是 config.json 的结构。阶段 0 仅包含登录页与运行参数，
-// 后续阶段在保持 JSON 字段向后兼容的前提下扩展业务配置节。
+// PublicAPIConfig 是对外公开只读接口配置。
+type PublicAPIConfig struct {
+	Enabled            bool   `json:"enabled"`
+	TokenHash          string `json:"tokenHash"`
+	TokenPrefix        string `json:"tokenPrefix"`
+	AllowAnonymous     bool   `json:"allowAnonymous"`
+	RateLimitPerMinute int    `json:"rateLimitPerMinute"`
+	RandomWallpaper    bool   `json:"randomWallpaper"`
+	Favicon            bool   `json:"favicon"`
+}
+
+// SecretKeysConfig 是敏感字段加密密钥环。
+type SecretKeysConfig struct {
+	Current string            `json:"current"`
+	Keys    map[string]string `json:"keys"`
+}
+
+// FileConfig 是 config.json 的完整结构（对齐旧 ConfigFileSchema）。
 type FileConfig struct {
-	AllowRegister bool          `json:"allowRegister"`
-	CustomHead    string        `json:"customHead"`
-	CustomBody    string        `json:"customBody"`
-	Runtime       RuntimeConfig `json:"runtime"`
+	AllowRegister bool                `json:"allowRegister"`
+	Files         FilesConfig         `json:"files"`
+	Uploads       UploadsConfig       `json:"uploads"`
+	Sessions      SessionsConfig      `json:"sessions"`
+	Security      SecurityConfig      `json:"security"`
+	Shares        SharesConfig        `json:"shares"`
+	Logs          LogsConfig          `json:"logs"`
+	Notifications NotificationsConfig `json:"notifications"`
+	Limits        LimitsConfig        `json:"limits"`
+	RateLimits    RateLimitsConfig    `json:"rateLimits"`
+	Runtime       RuntimeConfig       `json:"runtime"`
+	CustomHead    string              `json:"customHead"`
+	CustomBody    string              `json:"customBody"`
+	PublicAPI     PublicAPIConfig     `json:"publicApi"`
+	SecretKeys    SecretKeysConfig    `json:"secretKeys"`
+}
+
+func defaultLimits() LimitsConfig {
+	return LimitsConfig{
+		PageSize:   200,
+		Bulk:       5000,
+		Notes:      LimitsNotes{Count: 10000, Folders: 1000, Depth: 8, Direct: 1000},
+		Bookmarks:  LimitsBookmarks{Count: 20000, Groups: 1000, Depth: 8},
+		Images:     LimitsCount{Count: 10000},
+		Wallpapers: LimitsCount{Count: 10000},
+		Music: LimitsMusic{
+			Tracks: 10000, Playlists: 500, PlaylistTracks: 2000, Favorites: 2000, FavoritePlaylists: 2000,
+		},
+		Reminders: LimitsReminders{Pending: 5000, Total: 20000},
+		SSH: LimitsSSH{
+			Hosts: 1000, Groups: 200, GroupDepth: 4, QuickGroups: 100,
+			QuickCommandsPerGroup: 200, QuickCommandsTotal: 2000,
+		},
+		Friends: LimitsFriends{Max: 5000},
+		Chat:    LimitsChat{GroupMembers: 200, Groups: 0},
+		Search:  LimitsSearch{Engines: 20, History: 100},
+		Files: LimitsFiles{
+			Favorites: 200, History: 100, TextFileMb: 10, OfflineDownloadGb: 10,
+			ScanFiles: 5000, ScanErrors: 12, SearchEntries: 200000, SearchDepth: 0,
+			SearchSnapshotTtlSec: 300, SearchSnapshotsPerUser: 4,
+		},
+		Shares:        LimitsShares{MaxExpireDays: 365},
+		Clipboard:     LimitsClipboard{MaxMb: 2},
+		Notifications: LimitsNotifications{Max: 1000},
+		Tasks:         LimitsTasks{History: 100},
+	}
+}
+
+func defaultRateLimits() RateLimitsConfig {
+	return RateLimitsConfig{
+		APIPerMinute:              600,
+		AuthPasswordlessPerMinute: 20,
+		BookmarkMetadataPerMinute: 20,
+		BookmarkIconPerMinute:     60,
+		SearchIconPerMinute:       20,
+		ShareUnlockPerMinute:      10,
+		SSHTestPerMinute:          5,
+		ForwardTestPerMinute:      5,
+	}
+}
+
+func randomSecret() string {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(key)
 }
 
 // DefaultFileConfig 根据环境变量生成默认配置。
 func DefaultFileConfig(env Env) FileConfig {
 	return FileConfig{
 		AllowRegister: false,
-		CustomHead:    "",
-		CustomBody:    "",
+		Files:         FilesConfig{AllowConfigDir: false},
+		Uploads: UploadsConfig{
+			FileManager: 10 * GB,
+			ChatImage:   20 * MB,
+			ChatVoice:   10 * MB,
+			ChatFile:    10 * GB,
+			ImageHost:   20 * MB,
+			Wallpaper:   20 * MB,
+			Avatar:      5 * MB,
+			Music:       50 * MB,
+			MusicCover:  5 * MB,
+			MusicVideo:  200 * MB,
+		},
+		Sessions:      SessionsConfig{TTLDays: 7, MaxPerUser: 100, MaxLifetimeDays: 60},
+		Security:      SecurityConfig{LoginWindowMinutes: 30, LoginMaxAttempts: 30},
+		Shares:        SharesConfig{MonthlyLimit: 100},
+		Logs:          LogsConfig{RetentionDays: 14, MaxFileMb: 10},
+		Notifications: NotificationsConfig{ForwardRetries: 1},
+		Limits:        defaultLimits(),
+		RateLimits:    defaultRateLimits(),
 		Runtime: RuntimeConfig{
 			LogLevel:     env.LogLevel,
 			CookieSecure: env.CookieSecure,
 			TrustProxy:   env.TrustProxy,
-			AllowRestart: env.AllowRestart,
+		},
+		CustomHead: "",
+		CustomBody: "",
+		PublicAPI: PublicAPIConfig{
+			Enabled: false, TokenHash: "", TokenPrefix: "", AllowAnonymous: false,
+			RateLimitPerMinute: 60, RandomWallpaper: true, Favicon: true,
+		},
+		SecretKeys: SecretKeysConfig{
+			Current: "default",
+			Keys:    map[string]string{"default": randomSecret()},
 		},
 	}
 }
 
-func normalizeFileConfig(c *FileConfig) {
-	if !logLevels[c.Runtime.LogLevel] {
-		c.Runtime.LogLevel = "info"
+func inRange(name string, v, min, max int) error {
+	if v < min || v > max {
+		return fmt.Errorf("%s 必须在 %d-%d 之间", name, min, max)
 	}
-	switch c.Runtime.CookieSecure {
-	case "auto", "always", "never":
-	default:
-		c.Runtime.CookieSecure = "auto"
-	}
-	if strings.TrimSpace(c.Runtime.TrustProxy) == "" {
-		c.Runtime.TrustProxy = "off"
-	}
-	if len(c.CustomHead) > 100_000 {
-		c.CustomHead = c.CustomHead[:100_000]
-	}
-	if len(c.CustomBody) > 100_000 {
-		c.CustomBody = c.CustomBody[:100_000]
-	}
+	return nil
 }
 
-// Validate 校验配置合法性。
+func inRange64(name string, v, min, max int64) error {
+	if v < min || v > max {
+		return fmt.Errorf("%s 必须在 %d-%d 之间", name, min, max)
+	}
+	return nil
+}
+
+// Validate 校验配置合法性（对齐旧 ConfigFileSchema 的范围约束）。
 func (c FileConfig) Validate() error {
+	for name, v := range map[string]int64{
+		"uploads.fileManager": c.Uploads.FileManager,
+		"uploads.chatImage":   c.Uploads.ChatImage,
+		"uploads.chatVoice":   c.Uploads.ChatVoice,
+		"uploads.chatFile":    c.Uploads.ChatFile,
+		"uploads.imageHost":   c.Uploads.ImageHost,
+		"uploads.wallpaper":   c.Uploads.Wallpaper,
+		"uploads.music":       c.Uploads.Music,
+	} {
+		if err := inRange64(name, v, 1, 100*GB); err != nil {
+			return err
+		}
+	}
+	if err := inRange64("uploads.avatar", c.Uploads.Avatar, 1, 100*MB); err != nil {
+		return err
+	}
+	if err := inRange64("uploads.musicCover", c.Uploads.MusicCover, 1, 100*MB); err != nil {
+		return err
+	}
+	if c.Uploads.MusicVideo <= 0 {
+		return errors.New("uploads.musicVideo 必须为正整数")
+	}
+	for name, pair := range map[string][3]int{
+		"sessions.ttlDays":                    {c.Sessions.TTLDays, 1, 365},
+		"sessions.maxPerUser":                 {c.Sessions.MaxPerUser, 1, 1000},
+		"sessions.maxLifetimeDays":            {c.Sessions.MaxLifetimeDays, 1, 365},
+		"security.loginWindowMinutes":         {c.Security.LoginWindowMinutes, 1, 1440},
+		"security.loginMaxAttempts":           {c.Security.LoginMaxAttempts, 1, 1000},
+		"shares.monthlyLimit":                 {c.Shares.MonthlyLimit, 0, 10000},
+		"logs.retentionDays":                  {c.Logs.RetentionDays, 1, 365},
+		"logs.maxFileMb":                      {c.Logs.MaxFileMb, 1, 1024},
+		"notifications.forwardRetries":        {c.Notifications.ForwardRetries, 0, 5},
+		"limits.pageSize":                     {c.Limits.PageSize, 1, 500},
+		"limits.bulk":                         {c.Limits.Bulk, 1, 1000000},
+		"limits.notes.count":                  {c.Limits.Notes.Count, 1, 1000000},
+		"limits.notes.folders":                {c.Limits.Notes.Folders, 1, 100000},
+		"limits.notes.depth":                  {c.Limits.Notes.Depth, 1, 32},
+		"limits.notes.direct":                 {c.Limits.Notes.Direct, 1, 100000},
+		"limits.bookmarks.count":              {c.Limits.Bookmarks.Count, 1, 1000000},
+		"limits.bookmarks.groups":             {c.Limits.Bookmarks.Groups, 1, 100000},
+		"limits.bookmarks.depth":              {c.Limits.Bookmarks.Depth, 1, 32},
+		"limits.images.count":                 {c.Limits.Images.Count, 1, 1000000},
+		"limits.wallpapers.count":             {c.Limits.Wallpapers.Count, 1, 1000000},
+		"limits.music.tracks":                 {c.Limits.Music.Tracks, 1, 1000000},
+		"limits.music.playlists":              {c.Limits.Music.Playlists, 1, 100000},
+		"limits.music.playlistTracks":         {c.Limits.Music.PlaylistTracks, 1, 100000},
+		"limits.music.favorites":              {c.Limits.Music.Favorites, 1, 100000},
+		"limits.music.favoritePlaylists":      {c.Limits.Music.FavoritePlaylists, 1, 100000},
+		"limits.reminders.pending":            {c.Limits.Reminders.Pending, 1, 100000},
+		"limits.reminders.total":              {c.Limits.Reminders.Total, 1, 1000000},
+		"limits.ssh.hosts":                    {c.Limits.SSH.Hosts, 1, 100000},
+		"limits.ssh.groups":                   {c.Limits.SSH.Groups, 1, 10000},
+		"limits.ssh.groupDepth":               {c.Limits.SSH.GroupDepth, 1, 32},
+		"limits.ssh.quickGroups":              {c.Limits.SSH.QuickGroups, 1, 10000},
+		"limits.ssh.quickCommandsPerGroup":    {c.Limits.SSH.QuickCommandsPerGroup, 1, 10000},
+		"limits.ssh.quickCommandsTotal":       {c.Limits.SSH.QuickCommandsTotal, 1, 100000},
+		"limits.friends.max":                  {c.Limits.Friends.Max, 1, 100000},
+		"limits.chat.groupMembers":            {c.Limits.Chat.GroupMembers, 1, 10000},
+		"limits.chat.groups":                  {c.Limits.Chat.Groups, 0, 100000},
+		"limits.search.engines":               {c.Limits.Search.Engines, 1, 1000},
+		"limits.search.history":               {c.Limits.Search.History, 1, 10000},
+		"limits.files.favorites":              {c.Limits.Files.Favorites, 1, 100000},
+		"limits.files.history":                {c.Limits.Files.History, 1, 10000},
+		"limits.files.textFileMb":             {c.Limits.Files.TextFileMb, 1, 100},
+		"limits.files.offlineDownloadGb":      {c.Limits.Files.OfflineDownloadGb, 1, 10240},
+		"limits.files.scanFiles":              {c.Limits.Files.ScanFiles, 1, 100000},
+		"limits.files.scanErrors":             {c.Limits.Files.ScanErrors, 1, 1000},
+		"limits.files.searchEntries":          {c.Limits.Files.SearchEntries, 0, 10000000},
+		"limits.files.searchDepth":            {c.Limits.Files.SearchDepth, 0, 1024},
+		"limits.files.searchSnapshotTtlSec":   {c.Limits.Files.SearchSnapshotTtlSec, 30, 86400},
+		"limits.files.searchSnapshotsPerUser": {c.Limits.Files.SearchSnapshotsPerUser, 1, 32},
+		"limits.shares.maxExpireDays":         {c.Limits.Shares.MaxExpireDays, 1, 3650},
+		"limits.clipboard.maxMb":              {c.Limits.Clipboard.MaxMb, 1, 100},
+		"limits.notifications.max":            {c.Limits.Notifications.Max, 1, 100000},
+		"limits.tasks.history":                {c.Limits.Tasks.History, 1, 10000},
+	} {
+		if err := inRange(name, pair[0], pair[1], pair[2]); err != nil {
+			return err
+		}
+	}
+	for name, v := range map[string]int{
+		"rateLimits.apiPerMinute":              c.RateLimits.APIPerMinute,
+		"rateLimits.authPasswordlessPerMinute": c.RateLimits.AuthPasswordlessPerMinute,
+		"rateLimits.bookmarkMetadataPerMinute": c.RateLimits.BookmarkMetadataPerMinute,
+		"rateLimits.bookmarkIconPerMinute":     c.RateLimits.BookmarkIconPerMinute,
+		"rateLimits.searchIconPerMinute":       c.RateLimits.SearchIconPerMinute,
+		"rateLimits.shareUnlockPerMinute":      c.RateLimits.ShareUnlockPerMinute,
+		"rateLimits.sshTestPerMinute":          c.RateLimits.SSHTestPerMinute,
+		"rateLimits.forwardTestPerMinute":      c.RateLimits.ForwardTestPerMinute,
+	} {
+		if err := inRange(name, v, 1, 100000); err != nil {
+			return err
+		}
+	}
 	if !logLevels[c.Runtime.LogLevel] {
 		return fmt.Errorf("runtime.logLevel 不合法：%s", c.Runtime.LogLevel)
 	}
@@ -288,8 +688,37 @@ func (c FileConfig) Validate() error {
 	default:
 		return fmt.Errorf("runtime.cookieSecure 不合法：%s", c.Runtime.CookieSecure)
 	}
-	if len(c.CustomHead) > 100_000 || len(c.CustomBody) > 100_000 {
-		return errors.New("自定义代码超过 100000 字节上限")
+	if utf8.RuneCountInString(c.Runtime.TrustProxy) > 200 {
+		return errors.New("runtime.trustProxy 过长")
+	}
+	if utf8.RuneCountInString(c.CustomHead) > 100000 || utf8.RuneCountInString(c.CustomBody) > 100000 {
+		return errors.New("自定义代码超过 100000 字符上限")
+	}
+	if err := inRange("publicApi.rateLimitPerMinute", c.PublicAPI.RateLimitPerMinute, 1, 6000); err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(c.PublicAPI.TokenHash) > 128 {
+		return errors.New("publicApi.tokenHash 过长")
+	}
+	if utf8.RuneCountInString(c.PublicAPI.TokenPrefix) > 16 {
+		return errors.New("publicApi.tokenPrefix 过长")
+	}
+	if n := utf8.RuneCountInString(c.SecretKeys.Current); n < 1 || n > 64 {
+		return errors.New("secretKeys.current 长度需为 1-64")
+	}
+	if len(c.SecretKeys.Keys) == 0 {
+		return errors.New("secretKeys.keys 不能为空")
+	}
+	if len(c.SecretKeys.Keys) > 10000 {
+		return errors.New("secretKeys.keys 数量过多")
+	}
+	for id, value := range c.SecretKeys.Keys {
+		if n := utf8.RuneCountInString(id); n < 1 || n > 64 {
+			return fmt.Errorf("secretKeys.keys 键长度不合法：%s", id)
+		}
+		if n := utf8.RuneCountInString(value); n < 32 || n > 256 {
+			return fmt.Errorf("secretKeys.keys.%s 长度需为 32-256", id)
+		}
 	}
 	return nil
 }
@@ -298,17 +727,18 @@ func (c FileConfig) Validate() error {
 type Store struct {
 	path string
 	env  Env
-	cur  atomic.Value // FileConfig
+	mu   sync.Mutex
+	cur  FileConfig
 }
 
-// NewStore 加载 config.json；不存在或损坏时用默认值并写回一份。
+// NewStore 加载 config.json；不存在或损坏时用默认值并写回规范化结果。
 func NewStore(paths Paths, env Env) (*Store, error) {
 	s := &Store{path: paths.ConfigFile, env: env}
 	cur, err := loadFileConfig(paths.ConfigFile, env)
 	if err != nil {
 		return nil, err
 	}
-	s.cur.Store(cur)
+	s.cur = cur
 	if err := writeFileConfigAtomic(paths.ConfigFile, cur); err != nil {
 		return nil, err
 	}
@@ -322,17 +752,29 @@ func loadFileConfig(path string, env Env) (FileConfig, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return cfg, nil
 		}
-		return cfg, fmt.Errorf("read config.json: %w", err)
+		return cfg, fmt.Errorf("读取 config.json 失败：%w", err)
 	}
-	if len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return cfg, fmt.Errorf("config.json 解析失败：%w", err)
-		}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return cfg, nil
+	}
+	// 损坏 JSON 按旧实现回落默认值并写回
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &top); err != nil {
+		return cfg, nil
+	}
+	if _, ok := top["secretKeys"]; ok {
+		cfg.SecretKeys = SecretKeysConfig{}
+	}
+	if err := json.Unmarshal([]byte(text), &cfg); err != nil {
+		return cfg, fmt.Errorf("config.json 校验失败：%w", err)
+	}
+	if cfg.SecretKeys.Keys == nil {
+		cfg.SecretKeys.Keys = map[string]string{}
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, fmt.Errorf("config.json 校验失败：%w", err)
 	}
-	normalizeFileConfig(&cfg)
 	return cfg, nil
 }
 
@@ -346,6 +788,10 @@ func writeFileConfigAtomic(path string, cfg FileConfig) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("write config.json: %w", err)
 	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		// Windows 上权限位受限，忽略失败
+		_ = err
+	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("rename config.json: %w", err)
@@ -353,23 +799,42 @@ func writeFileConfigAtomic(path string, cfg FileConfig) error {
 	return nil
 }
 
-// Get 返回当前配置快照（并发安全，调用方不得修改返回结构内的可变引用；
-// FileConfig 全部为值类型/字符串，此处直接返回值）。
-func (s *Store) Get() FileConfig {
-	return s.cur.Load().(FileConfig)
+func cloneConfig(c FileConfig) FileConfig {
+	keys := make(map[string]string, len(c.SecretKeys.Keys))
+	for k, v := range c.SecretKeys.Keys {
+		keys[k] = v
+	}
+	c.SecretKeys.Keys = keys
+	return c
 }
 
-// Update 合并修改、校验并原子写回 config.json。
-func (s *Store) Update(fn func(*FileConfig)) (FileConfig, error) {
-	next := s.Get()
-	fn(&next)
-	normalizeFileConfig(&next)
+// Get 返回当前配置快照（并发安全，返回深拷贝）。
+func (s *Store) Get() FileConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneConfig(s.cur)
+}
+
+// Update 应用修改、校验并原子写回 config.json。
+func (s *Store) Update(fn func(*FileConfig) error) (FileConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := cloneConfig(s.cur)
+	if err := fn(&next); err != nil {
+		return FileConfig{}, err
+	}
+	if next.SecretKeys.Keys == nil {
+		next.SecretKeys.Keys = map[string]string{}
+	}
 	if err := next.Validate(); err != nil {
 		return FileConfig{}, err
 	}
 	if err := writeFileConfigAtomic(s.path, next); err != nil {
 		return FileConfig{}, err
 	}
-	s.cur.Store(next)
-	return next, nil
+	s.cur = next
+	return cloneConfig(next), nil
 }
+
+// MustGet 便于服务层在已持有 Store 时快速读取。
+func (s *Store) MustGet() FileConfig { return s.Get() }
