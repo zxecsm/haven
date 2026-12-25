@@ -109,25 +109,46 @@ Nginx 需设置 `X-Forwarded-For $proxy_add_x_forwarded_for`；Caddy 会自动�
 
 ## 本地开发
 
-需要 Go 1.26+ 与 Node.js 24+。
+需要 Go 1.26+ 与 Node.js 24+。所有工程命令统一收在 `scripts/tasks.mjs`，Windows（PowerShell / cmd）与 Linux / macOS 用法一致，无需安装 `make`：
 
 ```bash
-# 安装前端依赖
-npm --prefix web install
+# 首次：安装前端依赖
+npm run setup
 
 # 启动 Go 后端（监听 5555；数据目录默认 ./app_data）
-cd backend
-HAVEN_DATA_DIR=../app_data LOG_LEVEL=debug go run ./cmd/haven serve
+npm run dev
 
 # 另开终端启动前端开发服务器（5556，代理 /api 与 /ws 到 5555）
-npm --prefix web run dev
+npm run dev:web
+
+# 或者一条命令同时启动前后端（Ctrl+C 一起退出）
+npm run dev:all
 ```
 
 - 前后端可通过 `HOST`、`PORT` 覆盖监听地址和端口
 - 前端开发代理默认指向 `http://127.0.0.1:5555`，后端端口不同时设置 `HAVEN_BACKEND`
 - 只想本机访问时设置 `HOST=127.0.0.1`
+- 数据目录与日志级别也可用 `HAVEN_DATA_DIR`、`LOG_LEVEL` 覆盖（`dev` 默认 `./app_data` 与 `debug`）
+- 在 PowerShell 里覆盖环境变量：`$env:PORT = "5555"; npm run dev`；cmd 里：`set PORT=5555 && npm run dev`
 
 ## 构建与测试
+
+```bash
+npm run gen          # 重新生成 OpenAPI Go/TS 类型（生成文件需提交）
+npm run gen:check    # 重新生成并校验生成文件与提交一致
+npm run test         # go test ./...
+npm run lint         # gofmt -l / go vet ./... / 前端 typecheck
+npm run web          # 仅构建前端，产物在 web/dist
+npm run build        # 构建前端 → 复制到 backend/internal/web/public → 静态编译 backend/bin/haven(.exe)
+npm run smoke        # 冒烟测试（需先启动后端）
+npm run bench        # Go benchmark（-benchmem）
+npm run vuln         # govulncheck ./...（未安装时跳过）
+npm run clean        # 清理 backend/bin 与 web/dist
+```
+
+Linux / macOS 上也可以继续用 `make <target>`（`make dev`、`make test`、`make build` 等），Makefile 只是转发到同一份脚本，目标名与 `npm run` 一一对应（`dev:web` 对应 `make dev-web`，`dev:all` 对应 `make dev-all`，`gen:check` 对应 `make gen-check`）。
+
+手动执行底层命令的方式保持不变：
 
 ```bash
 # 生成 OpenAPI Go/TS 类型（需要 backend/go.mod 中的 go tool oapi-codegen）
@@ -150,8 +171,6 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven ./cmd/haven
 ./bin/haven set-superadmin <username>
 ./bin/haven seed-demo [--force]
 ```
-
-`make` 目标沿用：`make gen`、`make gen-check`、`make test`、`make lint`、`make web`、`make build`、`make bench`、`make dev`。
 
 `seed-demo` 会在当前数据目录里生成一套覆盖主要功能的测试数据（守卫标记 `.haven/demo-seed.json`）：演示管理员/好友/陌生人、`test-data` 文件目录、笔记/书签/图床/壁纸/音乐（MV/歌单/Subsonic）/聊天与群聊/通知/SSH/分享/搜索/任务/会话/日志等。重复执行使用 `--force` 清理上次演示数据后重建。测试用户密码为 `demo-pass-1234`，带密码分享密码为 `share-pass-1234`。
 

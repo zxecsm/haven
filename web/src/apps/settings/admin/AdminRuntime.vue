@@ -225,10 +225,13 @@ onBeforeUnmount(clearPoll);
 
         <div v-if="info" class="info-grid">
           <div class="info">
-            <span>运行环境</span><b>{{ info.nodeEnv }}</b>
+            <span>应用版本</span><b>Haven v{{ info.version }}</b>
           </div>
           <div class="info">
-            <span>Node</span><b>{{ info.node }}</b>
+            <span>Go 版本</span><b>{{ info.goVersion }}</b>
+          </div>
+          <div class="info">
+            <span>运行环境</span><b>{{ info.env }}</b>
           </div>
           <div class="info">
             <span>监听地址</span><b>{{ info.host }}:{{ info.port }}</b>

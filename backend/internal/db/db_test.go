@@ -51,12 +51,10 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 3 {
-		t.Fatalf("applied %d migrations, want 3", len(applied))
+	if len(applied) != 1 {
+		t.Fatalf("applied %d migrations, want 1", len(applied))
 	}
-	if applied[0].Version != 1 || applied[0].Name != "init" ||
-		applied[1].Version != 2 || applied[1].Name != "chat-thread-pin" ||
-		applied[2].Version != 3 || applied[2].Name != "hot-query-indexes" {
+	if applied[0].Version != 1 || applied[0].Name != "init" {
 		t.Fatalf("unexpected migrations: %+v", applied)
 	}
 
@@ -72,10 +70,6 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 	// checksum 漂移应拒绝启动
 	if _, err := d.SQL.ExecContext(ctx,
 		"UPDATE schema_version SET checksum = 'deadbeef' WHERE version = 1"); err != nil {
-		t.Fatal(err)
-	}
-	// 让 v2 处于未记录状态以触发完整校验路径
-	if _, err := d.SQL.ExecContext(ctx, "DELETE FROM schema_version WHERE version = 3"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "已被修改") {
@@ -94,7 +88,7 @@ func TestMigrateChecksumMismatchRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := d.SQL.ExecContext(ctx,
-		"UPDATE schema_version SET checksum = 'tampered' WHERE version = 2"); err != nil {
+		"UPDATE schema_version SET checksum = 'tampered' WHERE version = 1"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = d.Migrate(ctx)

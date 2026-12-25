@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/utils/console"
 )
 
 const adminRestartCooldownMs int64 = 30_000
@@ -91,8 +92,9 @@ func (s *serverState) handleAdminRestart(c *gin.Context) {
 }
 
 type adminRuntimeInfo struct {
-	Node           string  `json:"node"`
-	NodeEnv        string  `json:"nodeEnv"`
+	Version        string  `json:"version"`
+	GoVersion      string  `json:"goVersion"`
+	Env            string  `json:"env"`
 	Host           string  `json:"host"`
 	Port           int     `json:"port"`
 	DataDir        *string `json:"dataDir,omitempty"`
@@ -103,23 +105,28 @@ type adminRuntimeInfo struct {
 	RestartEnabled bool    `json:"restartEnabled"`
 }
 
+func (s *serverState) resolvedEnv() string {
+	envName := s.env.NodeEnv
+	if envName == "" {
+		envName = os.Getenv("NODE_ENV")
+	}
+	if envName == "" {
+		envName = "development"
+	}
+	return envName
+}
+
 func (s *serverState) handleAdminRuntime(c *gin.Context) {
 	user := currentUserFrom(c)
-	nodeEnv := s.env.NodeEnv
-	if nodeEnv == "" {
-		nodeEnv = os.Getenv("NODE_ENV")
-	}
-	if nodeEnv == "" {
-		nodeEnv = "development"
-	}
 	uptime := int64(math.Round(float64(time.Now().UnixMilli()-adminProcessStartedAt) / 1000.0))
 	if uptime < 0 {
 		uptime = 0
 	}
 	now := time.Now().UnixMilli()
 	out := adminRuntimeInfo{
-		Node:           runtime.Version(),
-		NodeEnv:        nodeEnv,
+		Version:        console.Version,
+		GoVersion:      runtime.Version(),
+		Env:            s.resolvedEnv(),
 		Host:           s.env.Host,
 		Port:           s.env.Port,
 		PublicDir:      s.env.PublicDir,

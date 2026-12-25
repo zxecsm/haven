@@ -180,7 +180,8 @@ func TestAdminStage6RestartEnabledAndCooldown(t *testing.T) {
 
 	var runtimeInfo map[string]any
 	adminTestJSON(t, ts.do(http.MethodGet, "/api/admin/runtime", requestOptions{cookie: cookie}), &runtimeInfo)
-	if runtimeInfo["restartEnabled"] != true || runtimeInfo["nodeEnv"] != "test" {
+	if runtimeInfo["restartEnabled"] != true || runtimeInfo["env"] != "test" ||
+		runtimeInfo["version"] != "1.0.0" || !strings.HasPrefix(runtimeInfo["goVersion"].(string), "go") {
 		t.Fatalf("runtime info=%v", runtimeInfo)
 	}
 	res := ts.do(http.MethodPost, "/api/admin/server/restart", requestOptions{cookie: cookie})

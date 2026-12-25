@@ -69,6 +69,10 @@ function formatTime(ms: number): string {
   });
 }
 
+function formatGoVersion(value: string): string {
+  return value.replace(/^go/, '') || '—';
+}
+
 const series = computed(() => data.value?.series ?? []);
 const cpuSeries = computed(() => series.value.map((item) => item.cpu));
 const memSeries = computed(() => series.value.map((item) => item.memory));
@@ -126,7 +130,7 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
             <strong>{{ data.process.cpu.toFixed(1) }}%</strong>
           </div>
           <Sparkline :values="cpuSeries" />
-          <p>PID {{ data.server.pid }} · Node {{ data.server.node }}</p>
+          <p>PID {{ data.server.pid }} · Go {{ formatGoVersion(data.server.goVersion) }}</p>
         </article>
 
         <article class="metric-card">
@@ -178,10 +182,10 @@ const errorSeries = computed(() => series.value.map((item) => item.errors));
             <dd>{{ data.server.kernel }}</dd>
             <dt>架构</dt>
             <dd>{{ data.server.arch }}</dd>
-            <dt>Node</dt>
-            <dd>{{ data.server.node }}</dd>
+            <dt>Go 版本</dt>
+            <dd>{{ data.server.goVersion }}</dd>
             <dt>应用版本</dt>
-            <dd>{{ data.server.version }} · {{ data.server.env }}</dd>
+            <dd>Haven v{{ data.server.version }} · {{ data.server.env }}</dd>
             <dt>进程</dt>
             <dd>PID {{ data.server.pid }}</dd>
             <dt>启动时间</dt>

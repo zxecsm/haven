@@ -7796,8 +7796,9 @@ export interface components {
             errors24h: number;
         };
         AdminRuntimeInfo: {
-            node: string;
-            nodeEnv: string;
+            version: string;
+            goVersion: string;
+            env: string;
             host: string;
             port: number;
             dataDir?: string;
@@ -8020,7 +8021,7 @@ export interface components {
                 release: string;
                 kernel: string;
                 arch: string;
-                node: string;
+                goVersion: string;
                 version: string;
                 env: string;
                 pid: number;

@@ -28,7 +28,7 @@ import (
 	"github.com/zxecsm/haven/backend/internal/web"
 )
 
-const version = "1.0.0"
+const version = console.Version
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -75,6 +75,59 @@ func purgeExpiredSessions(ctx context.Context, d *db.DB, store *config.Store) {
 	maxLifetime := int64(store.Get().Sessions.MaxLifetimeDays) * 24 * 60 * 60 * 1000
 	_, _ = d.Sessions.PurgeExpired(ctx, now)
 	_, _ = d.Sessions.PurgeOlderThan(ctx, now-maxLifetime)
+}
+
+// startupAccessURLs 生成启动摘要里可访问的地址列表（对齐旧 Node 服务的展示方式）。
+func startupAccessURLs(host string, port int) []string {
+	portText := strconv.Itoa(port)
+	seen := make(map[string]bool, 4)
+	urls := make([]string, 0, 4)
+	add := func(h string) {
+		if h == "" {
+			return
+		}
+		url := "http://" + net.JoinHostPort(h, portText)
+		if seen[url] {
+			return
+		}
+		seen[url] = true
+		urls = append(urls, url)
+	}
+
+	wildcard := host == "" || host == "0.0.0.0" || host == "::" || host == "[::]"
+	if !wildcard {
+		add(strings.Trim(host, "[]"))
+		return urls
+	}
+	add("localhost")
+	add("127.0.0.1")
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return urls
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addresses {
+			var ip net.IP
+			switch value := addr.(type) {
+			case *net.IPNet:
+				ip = value.IP
+			case *net.IPAddr:
+				ip = value.IP
+			}
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				continue
+			}
+			add(ip.String())
+		}
+	}
+	return urls
 }
 
 func serve() int {
@@ -195,6 +248,18 @@ func serve() int {
 	})
 	defer httpapi.ResetRestartStateForTest()
 
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		logger.Error("HTTP 服务启动失败", zap.Error(err))
+		return 1
+	}
+	details := []string{"访问地址"}
+	for _, url := range startupAccessURLs(env.Host, env.Port) {
+		details = append(details, "  "+url)
+	}
+	details = append(details, "数据目录", "  "+paths.DataDir)
+	fmt.Fprint(os.Stdout, console.StartupSummary("后端已启动", details, console.IsPlain(os.Stdout)))
+
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("Haven starting",
@@ -202,7 +267,7 @@ func serve() int {
 			zap.String("addr", addr),
 			zap.String("dataDir", paths.DataDir),
 		)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)

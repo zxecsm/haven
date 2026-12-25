@@ -14,6 +14,8 @@ import (
 	goload "github.com/shirou/gopsutil/v4/load"
 	gomem "github.com/shirou/gopsutil/v4/mem"
 	goprocess "github.com/shirou/gopsutil/v4/process"
+
+	"github.com/zxecsm/haven/backend/internal/utils/console"
 )
 
 type adminOverviewServer struct {
@@ -23,7 +25,7 @@ type adminOverviewServer struct {
 	Release   string `json:"release"`
 	Kernel    string `json:"kernel"`
 	Arch      string `json:"arch"`
-	Node      string `json:"node"`
+	GoVersion string `json:"goVersion"`
 	Version   string `json:"version"`
 	Env       string `json:"env"`
 	PID       int    `json:"pid"`
@@ -303,13 +305,6 @@ func (s *serverState) buildAdminOverview(ctx context.Context) (*adminOverview, e
 	if uptime < 0 {
 		uptime = 0
 	}
-	nodeEnv := s.env.NodeEnv
-	if nodeEnv == "" {
-		nodeEnv = os.Getenv("NODE_ENV")
-	}
-	if nodeEnv == "" {
-		nodeEnv = "development"
-	}
 	dataDir := s.env.DataDir
 	if dataDir == "" {
 		dataDir = s.paths.DataDir
@@ -329,9 +324,9 @@ func (s *serverState) buildAdminOverview(ctx context.Context) (*adminOverview, e
 			Release:   kernelVersion,
 			Kernel:    kernelVersion,
 			Arch:      arch,
-			Node:      runtime.Version(),
-			Version:   "1.0.0",
-			Env:       nodeEnv,
+			GoVersion: runtime.Version(),
+			Version:   console.Version,
+			Env:       s.resolvedEnv(),
 			PID:       os.Getpid(),
 			Uptime:    uptime,
 			StartedAt: now - uptime*1000,

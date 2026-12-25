@@ -11839,10 +11839,11 @@ components:
         errors24h: { type: integer }
     AdminRuntimeInfo:
       type: object
-      required: [node, nodeEnv, host, port, publicDir, pid, uptime, startedAt, restartEnabled]
+      required: [version, goVersion, env, host, port, publicDir, pid, uptime, startedAt, restartEnabled]
       properties:
-        node: { type: string }
-        nodeEnv: { type: string }
+        version: { type: string }
+        goVersion: { type: string }
+        env: { type: string }
         host: { type: string }
         port: { type: integer }
         dataDir: { type: string }
@@ -12235,7 +12236,7 @@ components:
             - release
             - kernel
             - arch
-            - node
+            - goVersion
             - version
             - env
             - pid
@@ -12249,7 +12250,7 @@ components:
             release: { type: string }
             kernel: { type: string }
             arch: { type: string }
-            node: { type: string }
+            goVersion: { type: string }
             version: { type: string }
             env: { type: string }
             pid: { type: integer }

@@ -1,57 +1,62 @@
 # Haven Makefile —— 固定工程命令入口
-# 约定：
-#   make gen    重新生成 OpenAPI(Go/TS) 产物（生成文件需提交）
-#   make dev    启动 Go 后端（监听 5555）；前端另开 npm --prefix web run dev（5556 代理到 5555）
-#   make test   go test ./...
-#   make lint   gofmt -l / go vet ./... / 前端 typecheck
-#   make build  构建前端 → 复制到 backend/internal/web/public → 静态编译二进制
-#   make web    仅构建前端
-#   make bench  运行 Go benchmark（-benchmem）
-#   make vuln   govulncheck ./...
+# 实际逻辑统一在 scripts/tasks.mjs（跨平台，无第三方依赖），make 只做转发。
+#
+# Linux / macOS：make <target>      或 npm run <target>
+# Windows      ：npm run <target>   （PowerShell / cmd 均可，无需安装 make）
+#
+#   gen        重新生成 OpenAPI(Go/TS) 产物（生成文件需提交）
+#   gen-check  重新生成并校验生成文件与提交一致
+#   dev        启动 Go 后端（监听 5555）
+#   dev-web    启动前端 Vite 开发服务器（5556，代理到 5555）
+#   dev-all    同时启动后端与前端
+#   test       go test ./...
+#   lint       gofmt -l / go vet ./... / 前端 typecheck
+#   web        仅构建前端
+#   build      构建前端 → 复制到 backend/internal/web/public → 静态编译二进制
+#   smoke      运行冒烟测试（scripts/smoke.mjs）
+#   bench      运行 Go benchmark（-benchmem）
+#   vuln       govulncheck ./...
+#   clean      清理 backend/bin 与 web/dist
 
-SHELL := /bin/sh
-BIN := backend/bin/haven
-GO_PROXY ?= https://goproxy.cn,direct
-ENV_PREFIX := CGO_ENABLED=0 GOFLAGS=-mod=mod GOPROXY=$(GO_PROXY)
-OAPI_CODEGEN := go tool oapi-codegen
+NODE ?= node
 
-.PHONY: gen gen-check dev test lint web build smoke bench vuln clean
+.PHONY: gen gen-check dev dev-web dev-all test lint web build smoke bench vuln clean
 
 gen:
-	cd backend && $(OAPI_CODEGEN) -config ../api/oapi-codegen.yaml ../api/openapi.yaml
-	cd web && npx openapi-typescript ../api/openapi.yaml -o src/api/generated/schema.d.ts
+	$(NODE) scripts/tasks.mjs gen
 
-gen-check: gen
-	@git diff --exit-code -- api/openapi.yaml backend/internal/httpapi/openapi/openapi.gen.go web/src/api/generated/schema.d.ts || (echo "生成文件与提交不一致，请运行 make gen 并提交" && exit 1)
+gen-check:
+	$(NODE) scripts/tasks.mjs gen-check
 
 dev:
-	cd backend && HAVEN_DATA_DIR=$${HAVEN_DATA_DIR:-../app_data} LOG_LEVEL=$${LOG_LEVEL:-debug} go run ./cmd/haven serve
+	$(NODE) scripts/tasks.mjs dev
+
+dev-web:
+	$(NODE) scripts/tasks.mjs dev-web
+
+dev-all:
+	$(NODE) scripts/tasks.mjs dev-all
 
 test:
-	cd backend && go test ./...
+	$(NODE) scripts/tasks.mjs test
 
 lint:
-	@test -z "$$(cd backend && gofmt -l .)" || (echo "需要 gofmt: $$(cd backend && gofmt -l .)" && exit 1)
-	cd backend && go vet ./...
-	npm --prefix web run typecheck
+	$(NODE) scripts/tasks.mjs lint
 
 web:
-	npm --prefix web run build
+	$(NODE) scripts/tasks.mjs web
 
-build: web
-	rm -rf backend/internal/web/public/* && cp -r web/dist/. backend/internal/web/public/ && touch backend/internal/web/public/.gitkeep
-	mkdir -p backend/bin
-	cd backend && $(ENV_PREFIX) go build -trimpath -ldflags "-s -w" -o bin/haven ./cmd/haven
-	@echo "built $(BIN)"
+build:
+	$(NODE) scripts/tasks.mjs build
 
 smoke:
-	node scripts/smoke.mjs
+	$(NODE) scripts/tasks.mjs smoke
 
 bench:
-	cd backend && go test ./... -run '^$$' -bench . -benchmem
+	$(NODE) scripts/tasks.mjs bench
 
 vuln:
-	cd backend && go vet ./... && (command -v govulncheck >/dev/null && govulncheck ./... || echo "govulncheck 未安装，跳过")
+	$(NODE) scripts/tasks.mjs vuln
 
 clean:
-	rm -rf backend/bin web/dist
+	$(NODE) scripts/tasks.mjs clean
