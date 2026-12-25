@@ -596,6 +596,1639 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/notes:
+    get:
+      tags: [Notes]
+      operationId: listNotes
+      summary: 笔记列表 / 搜索（带 q 走 FTS5）
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: notebookId, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string, maxLength: 32 } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: 笔记摘要分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteListResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Notes]
+      operationId: createNote
+      summary: 新建笔记
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NoteCreateRequest' }
+      responses:
+        '201':
+          description: 新笔记
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/tree:
+    get:
+      tags: [Notes]
+      operationId: getNoteTree
+      summary: 侧边栏全量树
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 分类与笔记扁平树
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteTreeResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/tree/children:
+    get:
+      tags: [Notes]
+      operationId: getNoteTreeChildren
+      summary: 懒加载子节点
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: parentType, in: query, schema: { type: string, enum: [root, folder, note], default: root } }
+        - { name: parentId, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        '200':
+          description: 子节点
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteTreeChildrenResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/tree/path/{id}:
+    get:
+      tags: [Notes]
+      operationId: getNoteTreePath
+      summary: 笔记祖先路径
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 祖先路径
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteTreePathResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/notes/stats:
+    get:
+      tags: [Notes]
+      operationId: getNoteStats
+      summary: 笔记统计
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 统计
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/export:
+    get:
+      tags: [Notes]
+      operationId: exportNotes
+      summary: 导出全部笔记为 Markdown ZIP
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: ZIP 压缩包
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Notes]
+      operationId: exportSelectedNotes
+      summary: 导出选中笔记为 Markdown ZIP
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: ZIP 压缩包
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/import:
+    post:
+      tags: [Notes]
+      operationId: importNotes
+      summary: 导入 Markdown
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NoteImportRequest' }
+      responses:
+        '200':
+          description: 导入结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteImportResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/revisions/{id}:
+    get:
+      tags: [Notes]
+      operationId: getNoteRevision
+      summary: 笔记历史版本详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 历史版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteRevisionDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/notes/{id}/revisions:
+    get:
+      tags: [Notes]
+      operationId: listNoteRevisions
+      summary: 笔记历史版本列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 历史版本列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/NoteRevision' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Notes]
+      operationId: clearNoteRevisions
+      summary: 清空笔记历史版本
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/{id}/draft:
+    get:
+      tags: [Notes]
+      operationId: getNoteDraft
+      summary: 读取自动保存草稿
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 草稿或 null
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteDraft' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Notes]
+      operationId: saveNoteDraft
+      summary: 保存草稿
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NoteDraftInput' }
+      responses:
+        '200':
+          description: 保存时间
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [savedAt]
+                properties:
+                  savedAt: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Notes]
+      operationId: removeNoteDraft
+      summary: 删除草稿
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/trash:
+    get:
+      tags: [Notes]
+      operationId: listNoteTrash
+      summary: 笔记回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        '200':
+          description: 回收站分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteTrashListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Notes]
+      operationId: emptyNoteTrash
+      summary: 清空笔记回收站
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/trash/restore:
+    post:
+      tags: [Notes]
+      operationId: restoreNote
+      summary: 恢复单篇笔记
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties: { id: { type: string } }
+      responses:
+        '200':
+          description: 恢复数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [restored]
+                properties: { restored: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/trash/restore-batch:
+    post:
+      tags: [Notes]
+      operationId: restoreNotesBatch
+      summary: 批量恢复笔记
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 恢复结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [restored, skipped]
+                properties:
+                  restored: { type: integer }
+                  skipped: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/trash/purge:
+    post:
+      tags: [Notes]
+      operationId: purgeNotesBatch
+      summary: 批量彻底删除笔记
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 删除结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purged, skipped]
+                properties:
+                  purged: { type: integer }
+                  skipped: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/trash/{id}:
+    delete:
+      tags: [Notes]
+      operationId: purgeNote
+      summary: 彻底删除单篇笔记
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已彻底删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/batch/delete:
+    post:
+      tags: [Notes]
+      operationId: trashNotesBatch
+      summary: 批量移入回收站
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 移入数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties: { removed: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/batch/move:
+    post:
+      tags: [Notes]
+      operationId: moveNotesBatch
+      summary: 批量移动笔记
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+                notebookId: { type: string, nullable: true }
+      responses:
+        '200':
+          description: 移动结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [moved, notes]
+                properties:
+                  moved: { type: integer }
+                  notes: { type: array, items: { $ref: '#/components/schemas/NoteSummary' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notes/{id}:
+    get:
+      tags: [Notes]
+      operationId: getNote
+      summary: 笔记详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 笔记详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Notes]
+      operationId: updateNote
+      summary: 更新笔记
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NoteUpdateRequest' }
+      responses:
+        '200':
+          description: 更新后的笔记
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Notes]
+      operationId: deleteNote
+      summary: 移入回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已移入回收站 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/notes/{id}/position:
+    patch:
+      tags: [Notes]
+      operationId: positionNote
+      summary: 拖拽定位笔记
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotePositionRequest' }
+      responses:
+        '200':
+          description: 定位后的笔记摘要
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/notebooks:
+    get:
+      tags: [Notebooks]
+      operationId: listNotebooks
+      summary: 分类列表 / 搜索
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        '200':
+          description: 分类列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Notebook' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Notebooks]
+      operationId: createNotebook
+      summary: 新建分类
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotebookCreateRequest' }
+      responses:
+        '201':
+          description: 新分类
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Notebook' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notebooks/count:
+    get:
+      tags: [Notebooks]
+      operationId: countNotebooks
+      summary: 分类总数
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 分类总数
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total]
+                properties: { total: { type: integer } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notebooks/{id}:
+    patch:
+      tags: [Notebooks]
+      operationId: updateNotebook
+      summary: 修改分类
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotebookUpdateRequest' }
+      responses:
+        '200':
+          description: 更新后的分类
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Notebook' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Notebooks]
+      operationId: deleteNotebook
+      summary: 移入回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已移入回收站 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/notebooks/{id}/position:
+    patch:
+      tags: [Notebooks]
+      operationId: positionNotebook
+      summary: 拖拽定位分类
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotebookPositionRequest' }
+      responses:
+        '200':
+          description: 定位结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotebookPositionResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/notebooks/restore-batch:
+    post:
+      tags: [Notebooks]
+      operationId: restoreNotebooksBatch
+      summary: 批量恢复分类
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 恢复结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [restored, skipped]
+                properties:
+                  restored: { type: integer }
+                  skipped: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/notebooks/purge:
+    post:
+      tags: [Notebooks]
+      operationId: purgeNotebooks
+      summary: 批量彻底删除分类及笔记
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [folders, notes]
+                properties:
+                  folders: { type: integer }
+                  notes: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/clipboard:
+    get:
+      tags: [Clipboard]
+      operationId: getClipboard
+      summary: 读取最新剪贴板
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 剪贴板内容
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClipboardContent' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Clipboard]
+      operationId: saveClipboard
+      summary: 写入剪贴板
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ClipboardInput' }
+      responses:
+        '200':
+          description: 保存后的剪贴板
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClipboardContent' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/BadRequest' }
+
+  /api/reminders:
+    get:
+      tags: [Reminders]
+      operationId: listReminders
+      summary: 待办分页
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [pending, done], default: pending } }
+        - { name: group, in: query, schema: { type: string, enum: [due, plain] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: 待办分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReminderPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Reminders]
+      operationId: createReminder
+      summary: 新建待办
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReminderCreateRequest' }
+      responses:
+        '201':
+          description: 新待办
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reminder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/reminders/summary:
+    get:
+      tags: [Reminders]
+      operationId: getReminderSummary
+      summary: 待办摘要
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 摘要
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReminderCounts' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/reminders/completed:
+    delete:
+      tags: [Reminders]
+      operationId: clearCompletedReminders
+      summary: 清空已完成待办
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties: { removed: { type: integer } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/reminders/batch:
+    post:
+      tags: [Reminders]
+      operationId: batchReminders
+      summary: 批量操作待办
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReminderBatchRequest' }
+      responses:
+        '200':
+          description: 影响数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [affected]
+                properties: { affected: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/reminders/{id}:
+    patch:
+      tags: [Reminders]
+      operationId: updateReminder
+      summary: 更新待办
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReminderUpdateRequest' }
+      responses:
+        '200':
+          description: 更新后的待办
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reminder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Reminders]
+      operationId: deleteReminder
+      summary: 删除待办
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/reminders/{id}/toggle:
+    post:
+      tags: [Reminders]
+      operationId: toggleReminder
+      summary: 切换待办完成状态
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 更新后的待办
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reminder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/bookmarks/tree:
+    get:
+      tags: [Bookmarks]
+      operationId: getBookmarkTree
+      summary: 书签分组树与计数
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 分组树
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookmarkTree' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/list:
+    get:
+      tags: [Bookmarks]
+      operationId: listBookmarks
+      summary: 书签分页列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all, ungrouped, group], default: all } }
+        - { name: groupId, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 书签分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookmarkListResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/search:
+    get:
+      tags: [Bookmarks]
+      operationId: searchBookmarks
+      summary: 搜索书签
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: 搜索结果
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Bookmark' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/export:
+    get:
+      tags: [Bookmarks]
+      operationId: exportBookmarks
+      summary: 导出浏览器书签 HTML
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 书签 HTML
+          content:
+            text/html:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/fetch:
+    post:
+      tags: [Bookmarks]
+      operationId: fetchBookmarkMetadata
+      summary: 抓取网页元信息
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties: { url: { type: string } }
+      responses:
+        '200':
+          description: 网页元信息
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SiteMetadata' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/bookmarks/icons/{file}:
+    get:
+      tags: [Bookmarks]
+      operationId: getBookmarkIcon
+      summary: 读取书签图标
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 图标图片
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/x-icon: { schema: { type: string, format: binary } }
+            image/bmp: { schema: { type: string, format: binary } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/bookmarks/icon:
+    post:
+      tags: [Bookmarks]
+      operationId: uploadBookmarkIcon
+      summary: 上传书签图标
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkIconUploadRequest' }
+      responses:
+        '201':
+          description: 已保存的图标哈希
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [file]
+                properties: { file: { type: string } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/bookmarks/import:
+    post:
+      tags: [Bookmarks]
+      operationId: importBookmarks
+      summary: 导入浏览器书签 HTML
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          text/html:
+            schema: { type: string }
+      responses:
+        '200':
+          description: 导入结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, bookmarks, skipped]
+                properties:
+                  groups: { type: integer }
+                  bookmarks: { type: integer }
+                  skipped: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/trash:
+    post:
+      tags: [Bookmarks]
+      operationId: trashBookmarks
+      summary: 批量移入回收站
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 移入数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trashed]
+                properties: { trashed: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      tags: [Bookmarks]
+      operationId: listBookmarkTrash
+      summary: 书签回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 回收站分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookmarkTrashListResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Bookmarks]
+      operationId: emptyBookmarkTrash
+      summary: 清空书签回收站
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清理数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purged]
+                properties: { purged: { type: integer } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/trash/count:
+    get:
+      tags: [Bookmarks]
+      operationId: countBookmarkTrash
+      summary: 书签回收站数量
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties: { count: { type: integer } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/trash/restore:
+    post:
+      tags: [Bookmarks]
+      operationId: restoreBookmarks
+      summary: 批量恢复书签
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 恢复数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [restored]
+                properties: { restored: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/trash/purge:
+    post:
+      tags: [Bookmarks]
+      operationId: purgeBookmarks
+      summary: 批量彻底删除书签
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purged]
+                properties: { purged: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/trash/{id}:
+    delete:
+      tags: [Bookmarks]
+      operationId: purgeBookmark
+      summary: 彻底删除单个书签
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已彻底删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/move:
+    post:
+      tags: [Bookmarks]
+      operationId: moveBookmarks
+      summary: 批量移动书签
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkMoveRequest' }
+      responses:
+        '200':
+          description: 移动数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [moved]
+                properties: { moved: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/reorder:
+    post:
+      tags: [Bookmarks]
+      operationId: reorderBookmarks
+      summary: 批量重排书签
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkMoveRequest' }
+      responses:
+        '200':
+          description: 移动数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [moved]
+                properties: { moved: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmarks/{id}:
+    get:
+      tags: [Bookmarks]
+      operationId: getBookmark
+      summary: 书签详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 书签
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bookmark' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Bookmarks]
+      operationId: updateBookmark
+      summary: 更新书签
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkUpdateRequest' }
+      responses:
+        '200':
+          description: 更新后的书签
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bookmark' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Bookmarks]
+      operationId: deleteBookmark
+      summary: 移入回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已移入回收站 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/bookmarks/{id}/position:
+    patch:
+      tags: [Bookmarks]
+      operationId: positionBookmark
+      summary: 拖拽定位书签
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkPositionRequest' }
+      responses:
+        '200':
+          description: 定位后的书签
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bookmark' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/bookmarks/{id}/icon:
+    get:
+      tags: [Bookmarks]
+      operationId: resolveBookmarkIcon
+      summary: 按书签 URL 解析图标并跳转
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '302':
+          description: 跳转到已缓存的图标文件
+          headers:
+            Location: { schema: { type: string } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    post:
+      tags: [Bookmarks]
+      operationId: fetchBookmarkIcon
+      summary: 重新抓取书签图标
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 更新后的书签
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bookmark' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/bookmarks:
+    post:
+      tags: [Bookmarks]
+      operationId: createBookmark
+      summary: 新建书签
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkCreateRequest' }
+      responses:
+        '201':
+          description: 新书签
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bookmark' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/bookmark-groups:
+    post:
+      tags: [BookmarkGroups]
+      operationId: createBookmarkGroup
+      summary: 新建书签分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkGroupCreateRequest' }
+      responses:
+        '201':
+          description: 新分组
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookmarkGroup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmark-groups/reorder:
+    post:
+      tags: [BookmarkGroups]
+      operationId: reorderBookmarkGroups
+      summary: 批量重排书签分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, items: { type: string } }
+                parentId: { type: string, nullable: true }
+      responses:
+        '200':
+          description: 移动数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [moved]
+                properties: { moved: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmark-groups/batch/delete:
+    post:
+      tags: [BookmarkGroups]
+      operationId: deleteBookmarkGroupsBatch
+      summary: 批量删除书签分组
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        '200':
+          description: 删除数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties: { removed: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/bookmark-groups/{id}:
+    patch:
+      tags: [BookmarkGroups]
+      operationId: updateBookmarkGroup
+      summary: 修改书签分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookmarkGroupUpdateRequest' }
+      responses:
+        '200':
+          description: 更新后的分组
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookmarkGroup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [BookmarkGroups]
+      operationId: deleteBookmarkGroup
+      summary: 删除书签分组
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/search/bookmark-history:
+    get:
+      tags: [Search]
+      operationId: listBookmarkHistory
+      summary: 最近打开的书签历史
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 书签历史
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/BookmarkHistoryEntry' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Search]
+      operationId: recordBookmarkHistory
+      summary: 记录打开书签
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bookmarkId]
+              properties: { bookmarkId: { type: string } }
+      responses:
+        '204': { description: 已记录 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Search]
+      operationId: clearBookmarkHistory
+      summary: 清空书签历史
+      security:
+        - cookieAuth: []
+      responses:
+        '204': { description: 已清空 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/admin/config:
+    get:
+      tags: [Admin]
+      operationId: getAdminConfig
+      summary: 读取系统配置（管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 系统配置
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      tags: [Admin]
+      operationId: updateAdminConfig
+      summary: 更新系统配置（敏感项仅超级管理员）
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: 更新后的系统配置
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/public-api/rotate:
+    post:
+      tags: [Admin]
+      operationId: rotatePublicAPIToken
+      summary: 轮换公开 API Token（超级管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 新 Token（只返回一次）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, prefix]
+                properties:
+                  token: { type: string }
+                  prefix: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/public/favicon:
+    get:
+      tags: [PublicApi]
+      operationId: getPublicFavicon
+      summary: 获取网站图标（公开 API）
+      parameters:
+        - { name: url, in: query, required: true, schema: { type: string, maxLength: 2048 } }
+        - { name: format, in: query, schema: { type: string, enum: [image, json], default: image } }
+      responses:
+        '200':
+          description: 图标图片或 JSON
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/x-icon:
+              schema: { type: string, format: binary }
+            application/json:
+              schema:
+                type: object
+                required: [mime, dataUrl]
+                properties:
+                  mime: { type: string }
+                  dataUrl: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
 components:
   securitySchemes:
     cookieAuth:
@@ -999,6 +2632,464 @@ components:
       properties:
         allowRegister:
           type: boolean
+    NoteStatus:
+      type: string
+      enum: [active, archived, trashed]
+    NoteSummary:
+      type: object
+      required:
+        - id
+        - title
+        - excerpt
+        - snippet
+        - sortOrder
+        - notebookId
+        - parentNoteId
+        - tags
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id: { type: string }
+        title: { type: string }
+        excerpt: { type: string }
+        snippet: { type: string, nullable: true }
+        sortOrder: { type: integer }
+        notebookId: { type: string, nullable: true }
+        parentNoteId: { type: string, nullable: true }
+        tags: { type: array, items: { type: string } }
+        status: { $ref: '#/components/schemas/NoteStatus' }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+        rank: { type: number }
+    NoteDetail:
+      allOf:
+        - $ref: '#/components/schemas/NoteSummary'
+        - type: object
+          required: [content]
+          properties:
+            content: { type: string }
+    NoteListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/NoteSummary' }
+        nextCursor: { type: string, nullable: true }
+    NoteCreateRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        content: { type: string }
+        notebookId: { type: string, nullable: true }
+        parentNoteId: { type: string, nullable: true }
+        tags: { type: array, items: { type: string } }
+    NoteUpdateRequest:
+      type: object
+      properties:
+        title: { type: string }
+        content: { type: string }
+        baseUpdatedAt: { type: integer }
+        notebookId: { type: string, nullable: true }
+        parentNoteId: { type: string, nullable: true }
+        tags: { type: array, items: { type: string } }
+    NotePositionRequest:
+      type: object
+      properties:
+        notebookId: { type: string, nullable: true }
+        parentNoteId: { type: string, nullable: true }
+        beforeId: { type: string, nullable: true }
+        afterId: { type: string, nullable: true }
+    NoteTreeFolder:
+      type: object
+      required: [id, name, parentId, sortOrder]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        parentId: { type: string, nullable: true }
+        sortOrder: { type: integer }
+        hasChildren: { type: boolean }
+    NoteTreeNote:
+      type: object
+      required: [id, title, parentNoteId, notebookId, sortOrder, updatedAt, excerpt]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        parentNoteId: { type: string, nullable: true }
+        notebookId: { type: string, nullable: true }
+        sortOrder: { type: integer }
+        updatedAt: { type: integer }
+        excerpt: { type: string }
+        hasChildren: { type: boolean }
+    NoteTreeResponse:
+      type: object
+      required: [folders, notes]
+      properties:
+        folders: { type: array, items: { $ref: '#/components/schemas/NoteTreeFolder' } }
+        notes: { type: array, items: { $ref: '#/components/schemas/NoteTreeNote' } }
+    NoteTreeChildrenResponse:
+      type: object
+      required: [folders, notes, nextCursor]
+      properties:
+        folders: { type: array, items: { $ref: '#/components/schemas/NoteTreeFolder' } }
+        notes: { type: array, items: { $ref: '#/components/schemas/NoteTreeNote' } }
+        nextCursor: { type: string, nullable: true }
+    NoteTreePathResponse:
+      type: object
+      required: [folders, notes]
+      properties:
+        folders:
+          type: array
+          items:
+            type: object
+            required: [id, name, parentId, sortOrder]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              parentId: { type: string, nullable: true }
+              sortOrder: { type: integer }
+        notes:
+          type: array
+          items:
+            type: object
+            required: [id, title, parentNoteId]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              parentNoteId: { type: string, nullable: true }
+    NoteStats:
+      type: object
+      required: [notes, folders, trashed]
+      properties:
+        notes: { type: integer }
+        folders: { type: integer }
+        trashed: { type: integer }
+    NoteImportRequest:
+      type: object
+      required: [files]
+      properties:
+        notebookId: { type: string, nullable: true }
+        files:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [name, content]
+            properties:
+              name: { type: string }
+              content: { type: string }
+    NoteImportResponse:
+      type: object
+      required: [imported, failed]
+      properties:
+        imported: { type: integer }
+        failed:
+          type: array
+          items:
+            type: object
+            required: [name, error]
+            properties:
+              name: { type: string }
+              error: { type: string }
+    NoteRevision:
+      type: object
+      required: [id, title, size, createdAt]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        size: { type: integer }
+        createdAt: { type: integer }
+    NoteRevisionDetail:
+      allOf:
+        - $ref: '#/components/schemas/NoteRevision'
+        - type: object
+          required: [noteId, content]
+          properties:
+            noteId: { type: string }
+            content: { type: string }
+    NoteDraft:
+      type: object
+      nullable: true
+      required: [title, content, tags, baseUpdatedAt, updatedAt]
+      properties:
+        title: { type: string }
+        content: { type: string }
+        tags: { type: array, items: { type: string } }
+        baseUpdatedAt: { type: integer, nullable: true }
+        updatedAt: { type: integer }
+    NoteDraftInput:
+      type: object
+      properties:
+        title: { type: string }
+        content: { type: string }
+        tags: { type: array, items: { type: string } }
+        baseUpdatedAt: { type: integer, nullable: true }
+    NoteTrashItem:
+      type: object
+      required: [kind, id, title, excerpt, deletedAt, childCount]
+      properties:
+        kind: { type: string, enum: [note, folder] }
+        id: { type: string }
+        title: { type: string }
+        excerpt: { type: string }
+        deletedAt: { type: integer, nullable: true }
+        childCount: { type: integer }
+    NoteTrashListResponse:
+      type: object
+      required: [items, total, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/NoteTrashItem' } }
+        total: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    Notebook:
+      type: object
+      required: [id, name, parentId, sortOrder, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        parentId: { type: string, nullable: true }
+        sortOrder: { type: integer }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    NotebookCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        parentId: { type: string, nullable: true }
+    NotebookUpdateRequest:
+      type: object
+      properties:
+        name: { type: string }
+        parentId: { type: string, nullable: true }
+        sortOrder: { type: integer }
+    NotebookPositionRequest:
+      type: object
+      properties:
+        parentId: { type: string, nullable: true }
+        beforeId: { type: string, nullable: true }
+        afterId: { type: string, nullable: true }
+    NotebookPositionResponse:
+      type: object
+      required: [folder, siblings]
+      properties:
+        folder: { $ref: '#/components/schemas/Notebook' }
+        siblings:
+          type: array
+          items:
+            type: object
+            required: [id, sortOrder]
+            properties:
+              id: { type: string }
+              sortOrder: { type: integer }
+    ClipboardContent:
+      type: object
+      required: [text, source, updatedAt]
+      properties:
+        text: { type: string }
+        source: { type: string }
+        updatedAt: { type: integer }
+    ClipboardInput:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
+        source: { type: string }
+        clientConnId: { type: string }
+    Reminder:
+      type: object
+      required: [id, title, note, dueAt, remindAt, doneAt, pinned, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        note: { type: string }
+        dueAt: { type: integer, nullable: true }
+        remindAt: { type: integer, nullable: true }
+        doneAt: { type: integer, nullable: true }
+        pinned: { type: boolean }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    ReminderCreateRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        note: { type: string }
+        dueAt: { type: integer, nullable: true }
+        remindAt: { type: integer, nullable: true }
+        pinned: { type: boolean }
+    ReminderUpdateRequest:
+      type: object
+      properties:
+        title: { type: string }
+        note: { type: string }
+        dueAt: { type: integer, nullable: true }
+        remindAt: { type: integer, nullable: true }
+        pinned: { type: boolean }
+    ReminderPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Reminder' } }
+        nextCursor: { type: string, nullable: true }
+    ReminderCounts:
+      type: object
+      required: [pending, done, pendingDue, pendingPlain, pendingSoon]
+      properties:
+        pending: { type: integer }
+        done: { type: integer }
+        pendingDue: { type: integer }
+        pendingPlain: { type: integer }
+        pendingSoon: { type: integer }
+    ReminderBatchRequest:
+      type: object
+      required: [action, ids]
+      properties:
+        action:
+          type: string
+          enum: [complete, uncomplete, pin, unpin, delete]
+        ids: { type: array, minItems: 1, items: { type: string } }
+    BookmarkGroup:
+      type: object
+      required: [id, name, parentId, icon, sortOrder]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        parentId: { type: string, nullable: true }
+        icon: { type: string }
+        sortOrder: { type: integer }
+    BookmarkGroupCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        parentId: { type: string, nullable: true }
+    BookmarkGroupUpdateRequest:
+      type: object
+      properties:
+        name: { type: string }
+        parentId: { type: string, nullable: true }
+    Bookmark:
+      type: object
+      required:
+        - id
+        - title
+        - url
+        - icon
+        - description
+        - tags
+        - groupId
+        - sortOrder
+        - deletedAt
+        - createdAt
+        - updatedAt
+      properties:
+        id: { type: string }
+        title: { type: string }
+        url: { type: string }
+        icon: { type: string }
+        description: { type: string }
+        tags: { type: array, items: { type: string } }
+        groupId: { type: string, nullable: true }
+        sortOrder: { type: integer }
+        deletedAt: { type: integer, nullable: true }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    BookmarkCounts:
+      type: object
+      required: [all, ungrouped, trash, missingIcons, byGroup]
+      properties:
+        all: { type: integer }
+        ungrouped: { type: integer }
+        trash: { type: integer }
+        missingIcons: { type: integer }
+        byGroup:
+          type: object
+          additionalProperties: { type: integer }
+    BookmarkTree:
+      type: object
+      required: [groups, counts]
+      properties:
+        groups: { type: array, items: { $ref: '#/components/schemas/BookmarkGroup' } }
+        counts: { $ref: '#/components/schemas/BookmarkCounts' }
+    BookmarkListResult:
+      type: object
+      required: [items, total, page, pageSize, nextCursor, counts]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Bookmark' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+        counts: { $ref: '#/components/schemas/BookmarkCounts' }
+    BookmarkTrashListResult:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Bookmark' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    BookmarkCreateRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+        title: { type: string }
+        groupId: { type: string, nullable: true }
+        icon: { type: string }
+        description: { type: string }
+        tags: { type: array, items: { type: string } }
+    BookmarkUpdateRequest:
+      type: object
+      properties:
+        url: { type: string }
+        title: { type: string }
+        groupId: { type: string, nullable: true }
+        icon: { type: string }
+        description: { type: string }
+        tags: { type: array, items: { type: string } }
+        baseUpdatedAt: { type: integer }
+    BookmarkPositionRequest:
+      type: object
+      required: [groupId]
+      properties:
+        groupId: { type: string, nullable: true }
+        beforeId: { type: string, nullable: true }
+        afterId: { type: string, nullable: true }
+    BookmarkMoveRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+        groupId: { type: string, nullable: true }
+    BookmarkIconUploadRequest:
+      type: object
+      required: [data, mime]
+      properties:
+        data: { type: string }
+        mime: { type: string }
+    BookmarkHistoryEntry:
+      type: object
+      required: [bookmarkId, title, url, icon, openedAt]
+      properties:
+        bookmarkId: { type: string }
+        title: { type: string }
+        url: { type: string }
+        icon: { type: string }
+        openedAt: { type: integer }
+    SiteMetadata:
+      type: object
+      required: [url, title, description, siteName, icon]
+      properties:
+        url: { type: string }
+        title: { type: string }
+        description: { type: string }
+        siteName: { type: string }
+        icon: { type: string }
     TaskStatus:
       type: string
       enum: [queued, running, done, error, cancelled, interrupted]

@@ -18,91 +18,18 @@ export interface CursorPage<T> {
   nextCursor: string | null;
 }
 
-export type NoteStatus = 'active' | 'archived' | 'trashed';
-
-export interface NoteSummary {
-  id: string;
-  title: string;
-  excerpt: string;
-  snippet: string | null;
-  sortOrder: number;
-  notebookId: string | null;
-  /** 父笔记：非 null 表示这是树里的子页面 */
-  parentNoteId: string | null;
-  tags: string[];
-  status: NoteStatus;
-  createdAt: number;
-  updatedAt: number;
-  rank?: number;
-}
-
-export interface NoteDetail extends NoteSummary {
-  content: string;
-}
-
-export interface Notebook {
-  id: string;
-  name: string;
-  parentId: string | null;
-  sortOrder: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface NoteRevision {
-  id: string;
-  title: string;
-  size: number;
-  createdAt: number;
-}
-
-export interface NoteRevisionDetail extends NoteRevision {
-  noteId: string;
-  content: string;
-}
-
-/** 侧边栏树：文件夹 + 笔记的扁平数据，前端组树 */
-export interface NoteTreeFolder {
-  id: string;
-  name: string;
-  parentId: string | null;
-  sortOrder: number;
-  hasChildren?: boolean;
-}
-
-export interface NoteTreeNote {
-  id: string;
-  title: string;
-  parentNoteId: string | null;
-  notebookId: string | null;
-  sortOrder: number;
-  updatedAt: number;
-  excerpt: string;
-  hasChildren?: boolean;
-}
-
-export interface NoteTreeResponse {
-  folders: NoteTreeFolder[];
-  notes: NoteTreeNote[];
-}
-
-export interface NoteTreeChildrenResponse {
-  folders: NoteTreeFolder[];
-  notes: NoteTreeNote[];
-  nextCursor: string | null;
-}
-
-export interface NoteTreePathResponse {
-  folders: Array<{ id: string; name: string; parentId: string | null; sortOrder: number }>;
-  notes: Array<{ id: string; title: string; parentNoteId: string | null }>;
-}
-
-/** 侧边栏底部统计：活跃笔记、未删除分类、回收站删除根数量 */
-export interface NoteStats {
-  notes: number;
-  folders: number;
-  trashed: number;
-}
+export type NoteStatus = Schemas['NoteStatus'];
+export type NoteSummary = Schemas['NoteSummary'];
+export type NoteDetail = Schemas['NoteDetail'];
+export type Notebook = Schemas['Notebook'];
+export type NoteRevision = Schemas['NoteRevision'];
+export type NoteRevisionDetail = Schemas['NoteRevisionDetail'];
+export type NoteTreeFolder = Schemas['NoteTreeFolder'];
+export type NoteTreeNote = Schemas['NoteTreeNote'];
+export type NoteTreeResponse = Schemas['NoteTreeResponse'];
+export type NoteTreeChildrenResponse = Schemas['NoteTreeChildrenResponse'];
+export type NoteTreePathResponse = Schemas['NoteTreePathResponse'];
+export type NoteStats = Schemas['NoteStats'];
 
 /* ------------------------------- 文件 ------------------------------- */
 
@@ -392,49 +319,11 @@ export interface TrashListResult {
 
 /* ------------------------------- 书签 ------------------------------- */
 
-export interface BookmarkGroup {
-  id: string;
-  name: string;
-  parentId: string | null;
-  icon: string;
-  sortOrder: number;
-}
-
-export interface Bookmark {
-  id: string;
-  title: string;
-  url: string;
-  icon: string;
-  description: string;
-  tags: string[];
-  groupId: string | null;
-  sortOrder: number;
-  deletedAt: number | null;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface BookmarkCounts {
-  all: number;
-  ungrouped: number;
-  trash: number;
-  missingIcons: number;
-  byGroup: Record<string, number>;
-}
-
-export interface BookmarkTree {
-  groups: BookmarkGroup[];
-  counts: BookmarkCounts;
-}
-
-export interface BookmarkListResult {
-  items: Bookmark[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-  counts: BookmarkCounts;
-}
+export type BookmarkGroup = Schemas['BookmarkGroup'];
+export type Bookmark = Schemas['Bookmark'];
+export type BookmarkCounts = Schemas['BookmarkCounts'];
+export type BookmarkTree = Schemas['BookmarkTree'];
+export type BookmarkListResult = Schemas['BookmarkListResult'];
 
 export interface SearchEngine {
   id: string;
@@ -463,29 +352,9 @@ export interface SearchHistoryEntry {
   time: number;
 }
 
-export interface BookmarkHistoryEntry {
-  bookmarkId: string;
-  title: string;
-  url: string;
-  icon: string;
-  openedAt: number;
-}
-
-export interface BookmarkTrashListResult {
-  items: Bookmark[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
-
-export interface SiteMetadata {
-  url: string;
-  title: string;
-  description: string;
-  siteName: string;
-  icon: string;
-}
+export type BookmarkHistoryEntry = Schemas['BookmarkHistoryEntry'];
+export type BookmarkTrashListResult = Schemas['BookmarkTrashListResult'];
+export type SiteMetadata = Schemas['SiteMetadata'];
 
 /* ------------------------------- 壁纸 ------------------------------- */
 
@@ -1050,17 +919,7 @@ export interface ForwardTestResult {
 
 /* ------------------------------ 待办 ------------------------------ */
 
-export interface Reminder {
-  id: string;
-  title: string;
-  note: string;
-  dueAt: number | null;
-  remindAt: number | null;
-  doneAt: number | null;
-  pinned: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
+export type Reminder = Schemas['Reminder'];
 
 /* -------------------------------- 图床 -------------------------------- */
 

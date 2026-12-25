@@ -33,3 +33,8 @@
 | 两步验证二维码 | Go 使用 `github.com/skip2/go-qrcode` 在服务器端直接生成 240px PNG data URL（深色 `#0a101c`/浅色 `#ffffff`、1 模块静区）；二维码内容与 `otpauth://` URL 格式一致，但 PNG 像素格式/压缩编码细节与 Node `qrcode` 不保证逐字节相同 |
 | 中间件细节 | `compression` 按纯 Go gzip 实现（阈值 1KB、跳过媒体流与 Upgrade），不依赖 Node `compression`；`trust proxy` 按 Express/proxy-addr 语义自行解析 hops/CIDR/loopback 与 `X-Forwarded-*`；限流使用进程内固定窗口并输出 draft-8 头（`RateLimit`/`RateLimit-Policy`/429 `Retry-After`） |
 | 登录失败保护 | `loginGuard` 与旧实现保持一致（按用户名 30 分钟记录、递增延迟 250ms→3s 上限、最多 10000 条），Go 侧新增单测并确保并发安全 |
+| 乐观锁时间戳单调递增 | 笔记/书签更新时若 `nowMs <= existing.updatedAt` 则使用 `existing.updatedAt + 1`，避免 Go 进程内同一毫秒连续请求导致 `baseUpdatedAt` 乐观锁冲突检测失效；旧 Node 实现依赖请求间隔大于 1ms，行为风险登记为修复项，回归测试 `TestStage2FullServerIntegration` |
+| 笔记分类排序 | 旧实现用 `localeCompare('zh-CN')` 排序分类名；Go 使用 `utils/sortkey` 拼音键近似，保证相同中文/英文名称顺序稳定；前后端列表顺序回归测试见 `stage2_notes_test.go` |
+| 书签元信息抓取 | Go 使用 `goquery` + 标准库自定义 HTTP 客户端实现 SSRF 防护（解析后逐 IP 检验并固定拨号、重定向逐跳校验、响应大小/超时/跳数限制），错误文案与旧实现对齐；不依赖 Node `node-html-parser`/自定义 dns lookup |
+| 公开 API favicon 缓存目录 | 按新数据根约定存于 `.haven/cache/favicons/`（旧为 `.h_config/favicons/`），不迁移旧缓存；缓存键/TTL/负缓存/容量清理语义保持一致 |
+| 待办调度器与通知 | 阶段 2 调度器已实现持久化 `notified_at` 认领、通知表去重写入与 `pushToUser` 推送，并兼容重启；外部通知转发与 WebSocket hub 推送在阶段 5 接入，剪贴板 `clientConnId` 归属校验也待阶段 5 连接表接入 |

@@ -1,10 +1,7 @@
 import { get, post } from './http';
+import type { components } from './generated/schema';
 
-export interface ClipboardContent {
-  text: string;
-  source: string;
-  updatedAt: number;
-}
+export type ClipboardContent = components['schemas']['ClipboardContent'];
 
 export const clipboardApi = {
   get(): Promise<ClipboardContent> {

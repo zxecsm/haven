@@ -133,13 +133,14 @@ func serve() int {
 	lib := &library.Service{DB: database, Paths: paths}
 
 	engine := httpapi.New(httpapi.Deps{
-		Env:     env,
-		Paths:   paths,
-		Config:  store,
-		Logger:  logger,
-		Web:     web.Handler(web.Options{PublicDir: env.PublicDir, Config: store}),
-		DB:      database,
-		Library: lib,
+		Env:           env,
+		Paths:         paths,
+		Config:        store,
+		Logger:        logger,
+		Web:           web.Handler(web.Options{PublicDir: env.PublicDir, Config: store}),
+		BackgroundCtx: ctx,
+		DB:            database,
+		Library:       lib,
 	})
 
 	addr := net.JoinHostPort(env.Host, strconv.Itoa(env.Port))

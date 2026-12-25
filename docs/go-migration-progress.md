@@ -5,8 +5,8 @@
 
 ## 当前状态
 
-- 当前阶段：**阶段 1 已完成，可以进入阶段 2**
-- 已完成模块：健康检查 `/api/health`、配置/日志/路径基础设施、SQLite 数据库与迁移/种子/仓储、认证与会话（登录/注册/登出/两步验证/免密登录/登录保护/登录通知）、用户资料/头像/登录设备/注销账号、系统设置、静态资源 SPA 注入与缓存、OpenAPI 契约扩充与 Go/前端类型生成、阶段 0/1 验收测试
+- 当前阶段：**阶段 2 已完成，可以进入阶段 3**
+- 已完成模块：阶段 0/1 全部基础与认证闭环；阶段 2 的笔记分类（递归树/位置/回收站/恢复清理）、笔记（FTS5/LIKE 搜索、树/列表/标签、历史版本、草稿、回收站、批量、Markdown 导入导出 ZIP）、剪贴板、待办提醒（分页游标/摘要/批量/持久化调度器与通知）、书签与书签分组（元信息抓取、SSRF 防护、图标库/缓存/限流、Netscape 导入导出、回收站、历史）、公开 API 基础（Token 轮换、功能开关、鉴权中间件、favicon 磁盘缓存与接口）、后台配置读写（完整配置深合并校验）；OpenAPI 阶段 2 契约与前端生成类型同步
 - 旧 `server/`（Node）保持原样，阶段 8 前不删除
 
 ## 环境与选型记录
@@ -32,6 +32,8 @@
 5. `seed-demo`、`set-superadmin` 子命令入口已在 `cmd/haven/main.go` 声明，阶段 0 执行会以退出码 2 提示「后续阶段实现」；分别计划在阶段 6 与阶段 6 完成，不属于 HTTP 占位接口。
 6. OpenAPI 扩充后 `oapi-codegen` 为 `oneOf` 生成代码需要 `github.com/oapi-codegen/runtime v1.10.0` → 已通过 `go mod tidy` 作为直接依赖写入 `backend/go.mod`/`go.sum`（纯 Go，无 CGO）。
 7. 阶段 1 前端类型直接引用生成文件：`web/src/types/api.ts` 的 `User`/`UserRole`/`RuntimeLimits`/`ProblemDetails`/`UserSession`，以及 `web/src/api/{auth,user}.ts` 的认证/资料/两步验证/会话响应类型均来自 `web/src/api/generated/schema.d.ts`。
+8. 阶段 2 元信息抓取使用 `github.com/PuerkitoBio/goquery v1.14.0`（按计划引入，纯 Go，无 CGO）解析 HTML；SSRF 防护用标准库自定义 `http.Client`（DNS 解析后按 IP 校验并固定拨号、重定向逐跳校验、限制响应大小/超时/重定向次数）实现，不依赖 Node 的 `node-html-parser`/自定义 dns lookup。
+9. 阶段 2 前端类型继续引用生成文件：`web/src/types/api.ts` 的笔记/分类/待办/书签/书签分组/站点元信息类型，以及 `web/src/api/clipboard.ts` 的类型改为引用 `schema.d.ts`；现有笔记、书签、待办、剪贴板页面无需修改调用路径即可对接 Go 后端。
 
 ## 阶段 0：脚手架、契约基线与工程流程 ✅
 
@@ -90,15 +92,32 @@
 
 阶段 1 结论：验收门禁全部通过。外部行为差异（托管头像格式集合、缩略图 PNG）已登记到 `docs/bugfix-log.md` 并同步更新 OpenAPI。
 
-## 阶段 2：内容类 CRUD 模块（未开始）
+## 阶段 2：内容类 CRUD 模块 ✅
 
-- [ ] notebooks
-- [ ] notes（FTS5、历史版本、草稿、回收站、批量）
-- [ ] clipboard
-- [ ] reminders（调度器）
-- [ ] bookmarks + bookmark-groups（抓取、图标、导入导出、历史）
-- [ ] publicapi（Token/开关/鉴权）
-- [ ] 前端逐页接入
+- [x] `notebooks`：递归树/搜索含祖先/计数/创建/更新/位置拖拽/删除（整棵子树进回收站）/批量恢复/彻底删除与层级、数量限制；排序使用 `utils/sortkey` 拼音键近似 JS `localeCompare('zh-CN')`
+- [x] `notes`：笔记 CRUD、游标分页（手动顺序 + 更新时间 + ID）、FTS5（trigram）搜索与 1-2 字 LIKE 回退、标签同步、树/懒加载子节点/祖先路径/统计、乐观锁 `NOTE_CONFLICT`、历史版本（保留 20 条）、草稿（含 `baseUpdatedAt` 冲突）、回收站恢复/彻底删除/清空、批量移动/删除（动态 `limits.bulk`）、Markdown 导入与 ZIP 导出（路由级 16MB JSON / 48MB 导入限制，鉴权后解析）；子笔记分类约束与删除清理、超限跳过等不变量按旧测试实现
+- [x] `clipboard`：GET/POST、空白保留、单用户仅保留最新一条、空内容 `CLIPBOARD_EMPTY`、大小上限 `CLIPBOARD_TOO_LARGE`（413）、实时推送事件（`fromConnId` 校验将在阶段 5 接入 WebSocket hub 连接表）
+- [x] `reminders`：分页（scope/group/limit/cursor/page 跳页）、摘要（pending/done/pendingDue/pendingPlain/pendingSoon 2 天阈值）、CRUD、toggle、批量动作（complete/uncomplete/pin/unpin/delete）、清空已完成、配额限制；持久化调度器（首轮 1s 后每 30s、`notified_at` 去重并写通知/推送，重启不丢调度，超过 24h 过期标记，失败释放认领）
+- [x] `bookmarks` + `bookmark-groups`：分组树与计数、书签全量/分组/未分组列表与服务端分页/游标、搜索（标题/URL/标签）、创建/更新（`BOOKMARK_CONFLICT` 乐观锁）/拖拽定位/移动/重排、回收站（搜索游标绑定、批量恢复/彻底删除/清空）、嵌套分组移动自身校验与 8 层限制、分组批量删除级联、浏览器书签 HTML 导入导出（安全实体处理、data URI 图标限制、按实际新增校验上限）、元信息抓取与图标上传/解析/重定向/读取鉴权（库 blob+ref、预览归属、按用户限流 20/20 次/分钟）
+- [x] `publicapi` 基础：公开 API 配置（启用/匿名/限流/功能开关）、超级管理员 Token 轮换（`hapi_` 前缀，仅返回一次明文）、Header/401/404/429 鉴权中间件与 CORS/CORP/`X-Robots-Tag` 头、`GET /api/public/favicon`（磁盘缓存 7 天/负缓存 60s/容量上限清理/SSRF 防护/`format=image|json`）；壁纸公开接口待阶段 4 `wallpapers` 模块一并提供（不建空桩）
+- [x] 后台配置：`GET/PUT /api/admin/config` 完整配置深合并与范围校验（旧 `limits/rateLimits/uploads/...` 增量更新保留未提交字段）、敏感项角色边界（普通管理员仅 `shares`/`runtime.logLevel`）、普通管理员响应裁剪、`POST /api/admin/public-api/rotate`；日志级别运行时热更新留待阶段 6 统一日志管理接入
+- [x] OpenAPI 阶段 2 全部新路径/schema 补齐并生成 Go/TS；`web/src/types/api.ts` 与 `web/src/api/clipboard.ts` 接入生成类型
+- [x] 测试：新增 `stage2_*_test.go`、`bookmark_stage2_test.go`、`favicon_cache_test.go` 覆盖笔记/分类不变量、FTS 同步、回收站、草稿/历史、导入导出、批量上限、剪贴板、待办游标/分页/摘要/批量/调度器、书签 CRUD/分组/导入导出/409/SSRF/图标/历史/限流、公开 API 配置/Token/缓存/限流、后台配置角色边界与动态 limits.bulk 集成
+
+### 阶段 2 验收门禁结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `go tool oapi-codegen` + `npx openapi-typescript` | 通过；阶段 2 契约合法且生成成功 |
+| `gofmt -l .` | 无输出 |
+| `go vet ./...` | 通过 |
+| `go test ./...` | 通过（config/db/httpapi/web/utils/tests 全部 ok） |
+| `npm --prefix web run typecheck` | 通过 |
+| `npm --prefix web run build` | 通过，产物已复制到 `backend/internal/web/public/` |
+| `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven.exe ./cmd/haven` | 通过（约 30.1 MB） |
+| 实机启动验证 | `/api/notes` 创建 201、FTS 搜索命中、`/api/clipboard` 200、`/api/reminders` 201、`/api/bookmark-groups`/`/api/bookmarks` 201、`/api/bookmarks/tree` 200 |
+
+阶段 2 结论：验收门禁全部通过。
 
 ## 阶段 3：统一文件库、文件、上传、任务与缩略图核心（未开始）
 
@@ -161,6 +180,6 @@
 
 ## 下次开始前
 
-- 阶段 2 参考 `docs/API.md` §4–5、§7–8、§13–14、§16、§22 与 `server/src/modules/{notebooks,notes,clipboard,reminders,bookmarks,bookmark-groups,publicapi}` 及对应测试。
-- 阶段 2 每完成一个模块：迁移 SQL → repo/service → Gin handler → OpenAPI 与生成类型 → Go 测试 → 前端类型/页面验证 → 更新进度/缺陷日志并提交。
-- 阶段 1 留下的阶段 5 预留：实时 hub 接入 `httpapi.Deps` 推送/关闭连接回调与 `WatchWebBuild` 构建变化通知（当前回调默认为空实现，不影响阶段 1 行为）。
+- 阶段 3 参考 `docs/API.md` §6、§19–20 与 `server/src/modules/{files,uploads,tasks}`、`server/src/utils/{thumbnail,imageMeta,multipart,fs}`、`server/src/realtime/protocol.ts`（任务事件）及对应测试。
+- 阶段 3 需扩展 `internal/library` 为完整 libraryService（GC、秒传、清理、缩略图缓存）并接入文件/上传/任务/媒体基础服务；注意阶段 2 已通过 `library_blob`/`library_ref` 写入头像与书签图标，保持表结构兼容。
+- 阶段 5 预留：实时 hub 接入 `httpapi.Deps` 推送/关闭连接/连接校验回调（剪贴板 `clientConnId` 验证、登录通知、待办通知推送与构建变化通知）；阶段 4 补全公开 API 壁纸接口；阶段 6 接日志级别热更新与完整管理后台。

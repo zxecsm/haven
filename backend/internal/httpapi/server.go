@@ -16,11 +16,12 @@ import (
 
 // Deps 是构建 HTTP 引擎所需依赖。
 type Deps struct {
-	Env    config.Env
-	Paths  config.Paths
-	Config *config.Store
-	Logger *zap.Logger
-	Web    http.Handler
+	Env           config.Env
+	Paths         config.Paths
+	Config        *config.Store
+	Logger        *zap.Logger
+	Web           http.Handler
+	BackgroundCtx context.Context
 
 	// 以下为阶段 1 业务依赖；全部零值安全（未提供时使用安全默认/空实现）。
 	DB      *db.DB
@@ -158,6 +159,7 @@ func New(deps Deps) *gin.Engine {
 		state.session.attachUser(),
 		apiPathLimiter(state.apiLimiter),
 		VerifyOriginMiddleware(),
+		PublicAPIHeadersMiddleware(),
 	)
 
 	api := engine.Group("/api")
@@ -166,6 +168,17 @@ func New(deps Deps) *gin.Engine {
 		state.registerAuthRoutes(api)
 		state.registerUserRoutes(api)
 		state.registerSystemRoutes(api)
+		state.registerNoteRoutes(api)
+		state.registerNotebookRoutes(api)
+		state.registerClipboardRoutes(api)
+		state.registerReminderRoutes(api)
+		state.registerBookmarkRoutes(api)
+		state.registerBookmarkGroupRoutes(api)
+		state.registerAdminConfigRoutes(api)
+		state.registerPublicAPIRoutes(api)
+	}
+	if deps.BackgroundCtx != nil && state.db != nil && state.config != nil {
+		state.startReminderScheduler(deps.BackgroundCtx)
 	}
 
 	engine.NoRoute(func(c *gin.Context) {

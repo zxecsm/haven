@@ -33,6 +33,45 @@ func (e HealthResponseStatus) Valid() bool {
 	}
 }
 
+// Defines values for NoteStatus.
+const (
+	Active   NoteStatus = "active"
+	Archived NoteStatus = "archived"
+	Trashed  NoteStatus = "trashed"
+)
+
+// Valid indicates whether the value is a known member of the NoteStatus enum.
+func (e NoteStatus) Valid() bool {
+	switch e {
+	case Active:
+		return true
+	case Archived:
+		return true
+	case Trashed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NoteTrashItemKind.
+const (
+	NoteTrashItemKindFolder NoteTrashItemKind = "folder"
+	NoteTrashItemKindNote   NoteTrashItemKind = "note"
+)
+
+// Valid indicates whether the value is a known member of the NoteTrashItemKind enum.
+func (e NoteTrashItemKind) Valid() bool {
+	switch e {
+	case NoteTrashItemKindFolder:
+		return true
+	case NoteTrashItemKindNote:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PasswordlessApprovedResponseStatus.
 const (
 	Approved PasswordlessApprovedResponseStatus = "approved"
@@ -50,13 +89,13 @@ func (e PasswordlessApprovedResponseStatus) Valid() bool {
 
 // Defines values for PasswordlessPendingResponseStatus.
 const (
-	Pending PasswordlessPendingResponseStatus = "pending"
+	PasswordlessPendingResponseStatusPending PasswordlessPendingResponseStatus = "pending"
 )
 
 // Valid indicates whether the value is a known member of the PasswordlessPendingResponseStatus enum.
 func (e PasswordlessPendingResponseStatus) Valid() bool {
 	switch e {
-	case Pending:
+	case PasswordlessPendingResponseStatusPending:
 		return true
 	default:
 		return false
@@ -78,30 +117,57 @@ func (e ProblemDetailsType) Valid() bool {
 	}
 }
 
+// Defines values for ReminderBatchRequestAction.
+const (
+	Complete   ReminderBatchRequestAction = "complete"
+	Delete     ReminderBatchRequestAction = "delete"
+	Pin        ReminderBatchRequestAction = "pin"
+	Uncomplete ReminderBatchRequestAction = "uncomplete"
+	Unpin      ReminderBatchRequestAction = "unpin"
+)
+
+// Valid indicates whether the value is a known member of the ReminderBatchRequestAction enum.
+func (e ReminderBatchRequestAction) Valid() bool {
+	switch e {
+	case Complete:
+		return true
+	case Delete:
+		return true
+	case Pin:
+		return true
+	case Uncomplete:
+		return true
+	case Unpin:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TaskStatus.
 const (
-	Cancelled   TaskStatus = "cancelled"
-	Done        TaskStatus = "done"
-	Error       TaskStatus = "error"
-	Interrupted TaskStatus = "interrupted"
-	Queued      TaskStatus = "queued"
-	Running     TaskStatus = "running"
+	TaskStatusCancelled   TaskStatus = "cancelled"
+	TaskStatusDone        TaskStatus = "done"
+	TaskStatusError       TaskStatus = "error"
+	TaskStatusInterrupted TaskStatus = "interrupted"
+	TaskStatusQueued      TaskStatus = "queued"
+	TaskStatusRunning     TaskStatus = "running"
 )
 
 // Valid indicates whether the value is a known member of the TaskStatus enum.
 func (e TaskStatus) Valid() bool {
 	switch e {
-	case Cancelled:
+	case TaskStatusCancelled:
 		return true
-	case Done:
+	case TaskStatusDone:
 		return true
-	case Error:
+	case TaskStatusError:
 		return true
-	case Interrupted:
+	case TaskStatusInterrupted:
 		return true
-	case Queued:
+	case TaskStatusQueued:
 		return true
-	case Running:
+	case TaskStatusRunning:
 		return true
 	default:
 		return false
@@ -123,6 +189,102 @@ func (e UserRole) Valid() bool {
 	case Member:
 		return true
 	case Superadmin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListBookmarksParamsScope.
+const (
+	All       ListBookmarksParamsScope = "all"
+	Group     ListBookmarksParamsScope = "group"
+	Ungrouped ListBookmarksParamsScope = "ungrouped"
+)
+
+// Valid indicates whether the value is a known member of the ListBookmarksParamsScope enum.
+func (e ListBookmarksParamsScope) Valid() bool {
+	switch e {
+	case All:
+		return true
+	case Group:
+		return true
+	case Ungrouped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetNoteTreeChildrenParamsParentType.
+const (
+	GetNoteTreeChildrenParamsParentTypeFolder GetNoteTreeChildrenParamsParentType = "folder"
+	GetNoteTreeChildrenParamsParentTypeNote   GetNoteTreeChildrenParamsParentType = "note"
+	GetNoteTreeChildrenParamsParentTypeRoot   GetNoteTreeChildrenParamsParentType = "root"
+)
+
+// Valid indicates whether the value is a known member of the GetNoteTreeChildrenParamsParentType enum.
+func (e GetNoteTreeChildrenParamsParentType) Valid() bool {
+	switch e {
+	case GetNoteTreeChildrenParamsParentTypeFolder:
+		return true
+	case GetNoteTreeChildrenParamsParentTypeNote:
+		return true
+	case GetNoteTreeChildrenParamsParentTypeRoot:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetPublicFaviconParamsFormat.
+const (
+	Image GetPublicFaviconParamsFormat = "image"
+	Json  GetPublicFaviconParamsFormat = "json"
+)
+
+// Valid indicates whether the value is a known member of the GetPublicFaviconParamsFormat enum.
+func (e GetPublicFaviconParamsFormat) Valid() bool {
+	switch e {
+	case Image:
+		return true
+	case Json:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListRemindersParamsScope.
+const (
+	ListRemindersParamsScopeDone    ListRemindersParamsScope = "done"
+	ListRemindersParamsScopePending ListRemindersParamsScope = "pending"
+)
+
+// Valid indicates whether the value is a known member of the ListRemindersParamsScope enum.
+func (e ListRemindersParamsScope) Valid() bool {
+	switch e {
+	case ListRemindersParamsScopeDone:
+		return true
+	case ListRemindersParamsScopePending:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListRemindersParamsGroup.
+const (
+	Due   ListRemindersParamsGroup = "due"
+	Plain ListRemindersParamsGroup = "plain"
+)
+
+// Valid indicates whether the value is a known member of the ListRemindersParamsGroup enum.
+func (e ListRemindersParamsGroup) Valid() bool {
+	switch e {
+	case Due:
+		return true
+	case Plain:
 		return true
 	default:
 		return false
@@ -173,6 +335,125 @@ type AuthSessionResponse struct {
 	User User `json:"user"`
 }
 
+// Bookmark defines model for Bookmark.
+type Bookmark struct {
+	CreatedAt   int      `json:"createdAt"`
+	DeletedAt   int      `json:"deletedAt"`
+	Description string   `json:"description"`
+	GroupId     string   `json:"groupId"`
+	Icon        string   `json:"icon"`
+	Id          string   `json:"id"`
+	SortOrder   int      `json:"sortOrder"`
+	Tags        []string `json:"tags"`
+	Title       string   `json:"title"`
+	UpdatedAt   int      `json:"updatedAt"`
+	Url         string   `json:"url"`
+}
+
+// BookmarkCounts defines model for BookmarkCounts.
+type BookmarkCounts struct {
+	All          int            `json:"all"`
+	ByGroup      map[string]int `json:"byGroup"`
+	MissingIcons int            `json:"missingIcons"`
+	Trash        int            `json:"trash"`
+	Ungrouped    int            `json:"ungrouped"`
+}
+
+// BookmarkCreateRequest defines model for BookmarkCreateRequest.
+type BookmarkCreateRequest struct {
+	Description *string   `json:"description,omitempty"`
+	GroupId     *string   `json:"groupId,omitempty"`
+	Icon        *string   `json:"icon,omitempty"`
+	Tags        *[]string `json:"tags,omitempty"`
+	Title       *string   `json:"title,omitempty"`
+	Url         string    `json:"url"`
+}
+
+// BookmarkGroup defines model for BookmarkGroup.
+type BookmarkGroup struct {
+	Icon      string `json:"icon"`
+	Id        string `json:"id"`
+	Name      string `json:"name"`
+	ParentId  string `json:"parentId"`
+	SortOrder int    `json:"sortOrder"`
+}
+
+// BookmarkGroupCreateRequest defines model for BookmarkGroupCreateRequest.
+type BookmarkGroupCreateRequest struct {
+	Name     string  `json:"name"`
+	ParentId *string `json:"parentId,omitempty"`
+}
+
+// BookmarkGroupUpdateRequest defines model for BookmarkGroupUpdateRequest.
+type BookmarkGroupUpdateRequest struct {
+	Name     *string `json:"name,omitempty"`
+	ParentId *string `json:"parentId,omitempty"`
+}
+
+// BookmarkHistoryEntry defines model for BookmarkHistoryEntry.
+type BookmarkHistoryEntry struct {
+	BookmarkId string `json:"bookmarkId"`
+	Icon       string `json:"icon"`
+	OpenedAt   int    `json:"openedAt"`
+	Title      string `json:"title"`
+	Url        string `json:"url"`
+}
+
+// BookmarkIconUploadRequest defines model for BookmarkIconUploadRequest.
+type BookmarkIconUploadRequest struct {
+	Data string `json:"data"`
+	Mime string `json:"mime"`
+}
+
+// BookmarkListResult defines model for BookmarkListResult.
+type BookmarkListResult struct {
+	Counts     BookmarkCounts `json:"counts"`
+	Items      []Bookmark     `json:"items"`
+	NextCursor string         `json:"nextCursor"`
+	Page       int            `json:"page"`
+	PageSize   int            `json:"pageSize"`
+	Total      int            `json:"total"`
+}
+
+// BookmarkMoveRequest defines model for BookmarkMoveRequest.
+type BookmarkMoveRequest struct {
+	GroupId *string  `json:"groupId,omitempty"`
+	Ids     []string `json:"ids"`
+}
+
+// BookmarkPositionRequest defines model for BookmarkPositionRequest.
+type BookmarkPositionRequest struct {
+	AfterId  *string `json:"afterId,omitempty"`
+	BeforeId *string `json:"beforeId,omitempty"`
+	GroupId  string  `json:"groupId"`
+}
+
+// BookmarkTrashListResult defines model for BookmarkTrashListResult.
+type BookmarkTrashListResult struct {
+	Items      []Bookmark `json:"items"`
+	NextCursor string     `json:"nextCursor"`
+	Page       int        `json:"page"`
+	PageSize   int        `json:"pageSize"`
+	Total      int        `json:"total"`
+}
+
+// BookmarkTree defines model for BookmarkTree.
+type BookmarkTree struct {
+	Counts BookmarkCounts  `json:"counts"`
+	Groups []BookmarkGroup `json:"groups"`
+}
+
+// BookmarkUpdateRequest defines model for BookmarkUpdateRequest.
+type BookmarkUpdateRequest struct {
+	BaseUpdatedAt *int      `json:"baseUpdatedAt,omitempty"`
+	Description   *string   `json:"description,omitempty"`
+	GroupId       *string   `json:"groupId,omitempty"`
+	Icon          *string   `json:"icon,omitempty"`
+	Tags          *[]string `json:"tags,omitempty"`
+	Title         *string   `json:"title,omitempty"`
+	Url           *string   `json:"url,omitempty"`
+}
+
 // BootstrapResponse defines model for BootstrapResponse.
 type BootstrapResponse struct {
 	AllowRegister bool   `json:"allowRegister"`
@@ -184,6 +465,20 @@ type BootstrapResponse struct {
 type ChangePasswordRequest struct {
 	CurrentPassword string `json:"currentPassword"`
 	NewPassword     string `json:"newPassword"`
+}
+
+// ClipboardContent defines model for ClipboardContent.
+type ClipboardContent struct {
+	Source    string `json:"source"`
+	Text      string `json:"text"`
+	UpdatedAt int    `json:"updatedAt"`
+}
+
+// ClipboardInput defines model for ClipboardInput.
+type ClipboardInput struct {
+	ClientConnId *string `json:"clientConnId,omitempty"`
+	Source       *string `json:"source,omitempty"`
+	Text         string  `json:"text"`
 }
 
 // DeleteAccountRequest defines model for DeleteAccountRequest.
@@ -208,6 +503,243 @@ type LoginRequest struct {
 	Code     *string `json:"code,omitempty"`
 	Password *string `json:"password,omitempty"`
 	Username string  `json:"username"`
+}
+
+// NoteCreateRequest defines model for NoteCreateRequest.
+type NoteCreateRequest struct {
+	Content      *string   `json:"content,omitempty"`
+	NotebookId   *string   `json:"notebookId,omitempty"`
+	ParentNoteId *string   `json:"parentNoteId,omitempty"`
+	Tags         *[]string `json:"tags,omitempty"`
+	Title        string    `json:"title"`
+}
+
+// NoteDetail defines model for NoteDetail.
+type NoteDetail struct {
+	Content      string     `json:"content"`
+	CreatedAt    int        `json:"createdAt"`
+	Excerpt      string     `json:"excerpt"`
+	Id           string     `json:"id"`
+	NotebookId   string     `json:"notebookId"`
+	ParentNoteId string     `json:"parentNoteId"`
+	Rank         *float32   `json:"rank,omitempty"`
+	Snippet      string     `json:"snippet"`
+	SortOrder    int        `json:"sortOrder"`
+	Status       NoteStatus `json:"status"`
+	Tags         []string   `json:"tags"`
+	Title        string     `json:"title"`
+	UpdatedAt    int        `json:"updatedAt"`
+}
+
+// NoteDraft defines model for NoteDraft.
+type NoteDraft struct {
+	BaseUpdatedAt int      `json:"baseUpdatedAt"`
+	Content       string   `json:"content"`
+	Tags          []string `json:"tags"`
+	Title         string   `json:"title"`
+	UpdatedAt     int      `json:"updatedAt"`
+}
+
+// NoteDraftInput defines model for NoteDraftInput.
+type NoteDraftInput struct {
+	BaseUpdatedAt *int      `json:"baseUpdatedAt,omitempty"`
+	Content       *string   `json:"content,omitempty"`
+	Tags          *[]string `json:"tags,omitempty"`
+	Title         *string   `json:"title,omitempty"`
+}
+
+// NoteImportRequest defines model for NoteImportRequest.
+type NoteImportRequest struct {
+	Files []struct {
+		Content string `json:"content"`
+		Name    string `json:"name"`
+	} `json:"files"`
+	NotebookId *string `json:"notebookId,omitempty"`
+}
+
+// NoteImportResponse defines model for NoteImportResponse.
+type NoteImportResponse struct {
+	Failed []struct {
+		Error string `json:"error"`
+		Name  string `json:"name"`
+	} `json:"failed"`
+	Imported int `json:"imported"`
+}
+
+// NoteListResponse defines model for NoteListResponse.
+type NoteListResponse struct {
+	Items      []NoteSummary `json:"items"`
+	NextCursor string        `json:"nextCursor"`
+}
+
+// NotePositionRequest defines model for NotePositionRequest.
+type NotePositionRequest struct {
+	AfterId      *string `json:"afterId,omitempty"`
+	BeforeId     *string `json:"beforeId,omitempty"`
+	NotebookId   *string `json:"notebookId,omitempty"`
+	ParentNoteId *string `json:"parentNoteId,omitempty"`
+}
+
+// NoteRevision defines model for NoteRevision.
+type NoteRevision struct {
+	CreatedAt int    `json:"createdAt"`
+	Id        string `json:"id"`
+	Size      int    `json:"size"`
+	Title     string `json:"title"`
+}
+
+// NoteRevisionDetail defines model for NoteRevisionDetail.
+type NoteRevisionDetail struct {
+	Content   string `json:"content"`
+	CreatedAt int    `json:"createdAt"`
+	Id        string `json:"id"`
+	NoteId    string `json:"noteId"`
+	Size      int    `json:"size"`
+	Title     string `json:"title"`
+}
+
+// NoteStats defines model for NoteStats.
+type NoteStats struct {
+	Folders int `json:"folders"`
+	Notes   int `json:"notes"`
+	Trashed int `json:"trashed"`
+}
+
+// NoteStatus defines model for NoteStatus.
+type NoteStatus string
+
+// NoteSummary defines model for NoteSummary.
+type NoteSummary struct {
+	CreatedAt    int        `json:"createdAt"`
+	Excerpt      string     `json:"excerpt"`
+	Id           string     `json:"id"`
+	NotebookId   string     `json:"notebookId"`
+	ParentNoteId string     `json:"parentNoteId"`
+	Rank         *float32   `json:"rank,omitempty"`
+	Snippet      string     `json:"snippet"`
+	SortOrder    int        `json:"sortOrder"`
+	Status       NoteStatus `json:"status"`
+	Tags         []string   `json:"tags"`
+	Title        string     `json:"title"`
+	UpdatedAt    int        `json:"updatedAt"`
+}
+
+// NoteTrashItem defines model for NoteTrashItem.
+type NoteTrashItem struct {
+	ChildCount int               `json:"childCount"`
+	DeletedAt  int               `json:"deletedAt"`
+	Excerpt    string            `json:"excerpt"`
+	Id         string            `json:"id"`
+	Kind       NoteTrashItemKind `json:"kind"`
+	Title      string            `json:"title"`
+}
+
+// NoteTrashItemKind defines model for NoteTrashItem.Kind.
+type NoteTrashItemKind string
+
+// NoteTrashListResponse defines model for NoteTrashListResponse.
+type NoteTrashListResponse struct {
+	Items      []NoteTrashItem `json:"items"`
+	NextCursor string          `json:"nextCursor"`
+	Total      int             `json:"total"`
+}
+
+// NoteTreeChildrenResponse defines model for NoteTreeChildrenResponse.
+type NoteTreeChildrenResponse struct {
+	Folders    []NoteTreeFolder `json:"folders"`
+	NextCursor string           `json:"nextCursor"`
+	Notes      []NoteTreeNote   `json:"notes"`
+}
+
+// NoteTreeFolder defines model for NoteTreeFolder.
+type NoteTreeFolder struct {
+	HasChildren *bool  `json:"hasChildren,omitempty"`
+	Id          string `json:"id"`
+	Name        string `json:"name"`
+	ParentId    string `json:"parentId"`
+	SortOrder   int    `json:"sortOrder"`
+}
+
+// NoteTreeNote defines model for NoteTreeNote.
+type NoteTreeNote struct {
+	Excerpt      string `json:"excerpt"`
+	HasChildren  *bool  `json:"hasChildren,omitempty"`
+	Id           string `json:"id"`
+	NotebookId   string `json:"notebookId"`
+	ParentNoteId string `json:"parentNoteId"`
+	SortOrder    int    `json:"sortOrder"`
+	Title        string `json:"title"`
+	UpdatedAt    int    `json:"updatedAt"`
+}
+
+// NoteTreePathResponse defines model for NoteTreePathResponse.
+type NoteTreePathResponse struct {
+	Folders []struct {
+		Id        string `json:"id"`
+		Name      string `json:"name"`
+		ParentId  string `json:"parentId"`
+		SortOrder int    `json:"sortOrder"`
+	} `json:"folders"`
+	Notes []struct {
+		Id           string `json:"id"`
+		ParentNoteId string `json:"parentNoteId"`
+		Title        string `json:"title"`
+	} `json:"notes"`
+}
+
+// NoteTreeResponse defines model for NoteTreeResponse.
+type NoteTreeResponse struct {
+	Folders []NoteTreeFolder `json:"folders"`
+	Notes   []NoteTreeNote   `json:"notes"`
+}
+
+// NoteUpdateRequest defines model for NoteUpdateRequest.
+type NoteUpdateRequest struct {
+	BaseUpdatedAt *int      `json:"baseUpdatedAt,omitempty"`
+	Content       *string   `json:"content,omitempty"`
+	NotebookId    *string   `json:"notebookId,omitempty"`
+	ParentNoteId  *string   `json:"parentNoteId,omitempty"`
+	Tags          *[]string `json:"tags,omitempty"`
+	Title         *string   `json:"title,omitempty"`
+}
+
+// Notebook defines model for Notebook.
+type Notebook struct {
+	CreatedAt int    `json:"createdAt"`
+	Id        string `json:"id"`
+	Name      string `json:"name"`
+	ParentId  string `json:"parentId"`
+	SortOrder int    `json:"sortOrder"`
+	UpdatedAt int    `json:"updatedAt"`
+}
+
+// NotebookCreateRequest defines model for NotebookCreateRequest.
+type NotebookCreateRequest struct {
+	Name     string  `json:"name"`
+	ParentId *string `json:"parentId,omitempty"`
+}
+
+// NotebookPositionRequest defines model for NotebookPositionRequest.
+type NotebookPositionRequest struct {
+	AfterId  *string `json:"afterId,omitempty"`
+	BeforeId *string `json:"beforeId,omitempty"`
+	ParentId *string `json:"parentId,omitempty"`
+}
+
+// NotebookPositionResponse defines model for NotebookPositionResponse.
+type NotebookPositionResponse struct {
+	Folder   Notebook `json:"folder"`
+	Siblings []struct {
+		Id        string `json:"id"`
+		SortOrder int    `json:"sortOrder"`
+	} `json:"siblings"`
+}
+
+// NotebookUpdateRequest defines model for NotebookUpdateRequest.
+type NotebookUpdateRequest struct {
+	Name      *string `json:"name,omitempty"`
+	ParentId  *string `json:"parentId,omitempty"`
+	SortOrder *int    `json:"sortOrder,omitempty"`
 }
 
 // OkResponse defines model for OkResponse.
@@ -298,6 +830,61 @@ type RegisterRequest struct {
 	Username string `json:"username"`
 }
 
+// Reminder defines model for Reminder.
+type Reminder struct {
+	CreatedAt int    `json:"createdAt"`
+	DoneAt    int    `json:"doneAt"`
+	DueAt     int    `json:"dueAt"`
+	Id        string `json:"id"`
+	Note      string `json:"note"`
+	Pinned    bool   `json:"pinned"`
+	RemindAt  int    `json:"remindAt"`
+	Title     string `json:"title"`
+	UpdatedAt int    `json:"updatedAt"`
+}
+
+// ReminderBatchRequest defines model for ReminderBatchRequest.
+type ReminderBatchRequest struct {
+	Action ReminderBatchRequestAction `json:"action"`
+	Ids    []string                   `json:"ids"`
+}
+
+// ReminderBatchRequestAction defines model for ReminderBatchRequest.Action.
+type ReminderBatchRequestAction string
+
+// ReminderCounts defines model for ReminderCounts.
+type ReminderCounts struct {
+	Done         int `json:"done"`
+	Pending      int `json:"pending"`
+	PendingDue   int `json:"pendingDue"`
+	PendingPlain int `json:"pendingPlain"`
+	PendingSoon  int `json:"pendingSoon"`
+}
+
+// ReminderCreateRequest defines model for ReminderCreateRequest.
+type ReminderCreateRequest struct {
+	DueAt    *int    `json:"dueAt,omitempty"`
+	Note     *string `json:"note,omitempty"`
+	Pinned   *bool   `json:"pinned,omitempty"`
+	RemindAt *int    `json:"remindAt,omitempty"`
+	Title    string  `json:"title"`
+}
+
+// ReminderPage defines model for ReminderPage.
+type ReminderPage struct {
+	Items      []Reminder `json:"items"`
+	NextCursor string     `json:"nextCursor"`
+}
+
+// ReminderUpdateRequest defines model for ReminderUpdateRequest.
+type ReminderUpdateRequest struct {
+	DueAt    *int    `json:"dueAt,omitempty"`
+	Note     *string `json:"note,omitempty"`
+	Pinned   *bool   `json:"pinned,omitempty"`
+	RemindAt *int    `json:"remindAt,omitempty"`
+	Title    *string `json:"title,omitempty"`
+}
+
 // RevokedResponse defines model for RevokedResponse.
 type RevokedResponse struct {
 	Revoked int `json:"revoked"`
@@ -318,6 +905,15 @@ type RuntimeLimits struct {
 // SessionBatchRequest defines model for SessionBatchRequest.
 type SessionBatchRequest struct {
 	Ids []string `json:"ids"`
+}
+
+// SiteMetadata defines model for SiteMetadata.
+type SiteMetadata struct {
+	Description string `json:"description"`
+	Icon        string `json:"icon"`
+	SiteName    string `json:"siteName"`
+	Title       string `json:"title"`
+	Url         string `json:"url"`
 }
 
 // SystemSettings defines model for SystemSettings.
@@ -445,6 +1041,169 @@ type RateLimited = ProblemDetails
 // Unauthorized RFC 9457 Problem Details，全站统一错误响应体。
 type Unauthorized = ProblemDetails
 
+// UpdateAdminConfigJSONBody defines body for UpdateAdminConfig for application/json ContentType.
+type UpdateAdminConfigJSONBody map[string]any
+
+// DeleteBookmarkGroupsBatchJSONBody defines body for DeleteBookmarkGroupsBatch for application/json ContentType.
+type DeleteBookmarkGroupsBatchJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// ReorderBookmarkGroupsJSONBody defines body for ReorderBookmarkGroups for application/json ContentType.
+type ReorderBookmarkGroupsJSONBody struct {
+	Ids      []string `json:"ids"`
+	ParentId *string  `json:"parentId,omitempty"`
+}
+
+// FetchBookmarkMetadataJSONBody defines body for FetchBookmarkMetadata for application/json ContentType.
+type FetchBookmarkMetadataJSONBody struct {
+	Url string `json:"url"`
+}
+
+// ListBookmarksParams defines parameters for ListBookmarks.
+type ListBookmarksParams struct {
+	Scope    *ListBookmarksParamsScope `form:"scope,omitempty" json:"scope,omitempty"`
+	GroupId  *string                   `form:"groupId,omitempty" json:"groupId,omitempty"`
+	Q        *string                   `form:"q,omitempty" json:"q,omitempty"`
+	Page     *int                      `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int                      `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string                   `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListBookmarksParamsScope defines parameters for ListBookmarks.
+type ListBookmarksParamsScope string
+
+// SearchBookmarksParams defines parameters for SearchBookmarks.
+type SearchBookmarksParams struct {
+	Q     *string `form:"q,omitempty" json:"q,omitempty"`
+	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListBookmarkTrashParams defines parameters for ListBookmarkTrash.
+type ListBookmarkTrashParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Q        *string `form:"q,omitempty" json:"q,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// TrashBookmarksJSONBody defines body for TrashBookmarks for application/json ContentType.
+type TrashBookmarksJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// PurgeBookmarksJSONBody defines body for PurgeBookmarks for application/json ContentType.
+type PurgeBookmarksJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// RestoreBookmarksJSONBody defines body for RestoreBookmarks for application/json ContentType.
+type RestoreBookmarksJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// ListNotebooksParams defines parameters for ListNotebooks.
+type ListNotebooksParams struct {
+	Q     *string `form:"q,omitempty" json:"q,omitempty"`
+	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// PurgeNotebooksJSONBody defines body for PurgeNotebooks for application/json ContentType.
+type PurgeNotebooksJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// RestoreNotebooksBatchJSONBody defines body for RestoreNotebooksBatch for application/json ContentType.
+type RestoreNotebooksBatchJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// ListNotesParams defines parameters for ListNotes.
+type ListNotesParams struct {
+	Q          *string `form:"q,omitempty" json:"q,omitempty"`
+	NotebookId *string `form:"notebookId,omitempty" json:"notebookId,omitempty"`
+	Tag        *string `form:"tag,omitempty" json:"tag,omitempty"`
+	Cursor     *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit      *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// TrashNotesBatchJSONBody defines body for TrashNotesBatch for application/json ContentType.
+type TrashNotesBatchJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// MoveNotesBatchJSONBody defines body for MoveNotesBatch for application/json ContentType.
+type MoveNotesBatchJSONBody struct {
+	Ids        []string `json:"ids"`
+	NotebookId *string  `json:"notebookId,omitempty"`
+}
+
+// ExportSelectedNotesJSONBody defines body for ExportSelectedNotes for application/json ContentType.
+type ExportSelectedNotesJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// ListNoteTrashParams defines parameters for ListNoteTrash.
+type ListNoteTrashParams struct {
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// PurgeNotesBatchJSONBody defines body for PurgeNotesBatch for application/json ContentType.
+type PurgeNotesBatchJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// RestoreNoteJSONBody defines body for RestoreNote for application/json ContentType.
+type RestoreNoteJSONBody struct {
+	Id string `json:"id"`
+}
+
+// RestoreNotesBatchJSONBody defines body for RestoreNotesBatch for application/json ContentType.
+type RestoreNotesBatchJSONBody struct {
+	Ids []string `json:"ids"`
+}
+
+// GetNoteTreeChildrenParams defines parameters for GetNoteTreeChildren.
+type GetNoteTreeChildrenParams struct {
+	ParentType *GetNoteTreeChildrenParamsParentType `form:"parentType,omitempty" json:"parentType,omitempty"`
+	ParentId   *string                              `form:"parentId,omitempty" json:"parentId,omitempty"`
+	Cursor     *string                              `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit      *int                                 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetNoteTreeChildrenParamsParentType defines parameters for GetNoteTreeChildren.
+type GetNoteTreeChildrenParamsParentType string
+
+// GetPublicFaviconParams defines parameters for GetPublicFavicon.
+type GetPublicFaviconParams struct {
+	Url    string                        `form:"url" json:"url"`
+	Format *GetPublicFaviconParamsFormat `form:"format,omitempty" json:"format,omitempty"`
+}
+
+// GetPublicFaviconParamsFormat defines parameters for GetPublicFavicon.
+type GetPublicFaviconParamsFormat string
+
+// ListRemindersParams defines parameters for ListReminders.
+type ListRemindersParams struct {
+	Scope  *ListRemindersParamsScope `form:"scope,omitempty" json:"scope,omitempty"`
+	Group  *ListRemindersParamsGroup `form:"group,omitempty" json:"group,omitempty"`
+	Limit  *int                      `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor *string                   `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Page   *int                      `form:"page,omitempty" json:"page,omitempty"`
+}
+
+// ListRemindersParamsScope defines parameters for ListReminders.
+type ListRemindersParamsScope string
+
+// ListRemindersParamsGroup defines parameters for ListReminders.
+type ListRemindersParamsGroup string
+
+// RecordBookmarkHistoryJSONBody defines body for RecordBookmarkHistory for application/json ContentType.
+type RecordBookmarkHistoryJSONBody struct {
+	BookmarkId string `json:"bookmarkId"`
+}
+
 // UploadAvatarMultipartBody defines body for UploadAvatar for multipart/form-data ContentType.
 type UploadAvatarMultipartBody struct {
 	File openapi_types.File `json:"file"`
@@ -466,6 +1225,9 @@ type RevokeUserSessionsParams struct {
 // RevokeUserSessionsParamsExceptCurrent defines parameters for RevokeUserSessions.
 type RevokeUserSessionsParamsExceptCurrent string
 
+// UpdateAdminConfigJSONRequestBody defines body for UpdateAdminConfig for application/json ContentType.
+type UpdateAdminConfigJSONRequestBody UpdateAdminConfigJSONBody
+
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
 
@@ -483,6 +1245,111 @@ type GetPasswordlessStatusJSONRequestBody = PasswordlessStatusRequest
 
 // RegisterJSONRequestBody defines body for Register for application/json ContentType.
 type RegisterJSONRequestBody = RegisterRequest
+
+// CreateBookmarkGroupJSONRequestBody defines body for CreateBookmarkGroup for application/json ContentType.
+type CreateBookmarkGroupJSONRequestBody = BookmarkGroupCreateRequest
+
+// DeleteBookmarkGroupsBatchJSONRequestBody defines body for DeleteBookmarkGroupsBatch for application/json ContentType.
+type DeleteBookmarkGroupsBatchJSONRequestBody DeleteBookmarkGroupsBatchJSONBody
+
+// ReorderBookmarkGroupsJSONRequestBody defines body for ReorderBookmarkGroups for application/json ContentType.
+type ReorderBookmarkGroupsJSONRequestBody ReorderBookmarkGroupsJSONBody
+
+// UpdateBookmarkGroupJSONRequestBody defines body for UpdateBookmarkGroup for application/json ContentType.
+type UpdateBookmarkGroupJSONRequestBody = BookmarkGroupUpdateRequest
+
+// CreateBookmarkJSONRequestBody defines body for CreateBookmark for application/json ContentType.
+type CreateBookmarkJSONRequestBody = BookmarkCreateRequest
+
+// FetchBookmarkMetadataJSONRequestBody defines body for FetchBookmarkMetadata for application/json ContentType.
+type FetchBookmarkMetadataJSONRequestBody FetchBookmarkMetadataJSONBody
+
+// UploadBookmarkIconJSONRequestBody defines body for UploadBookmarkIcon for application/json ContentType.
+type UploadBookmarkIconJSONRequestBody = BookmarkIconUploadRequest
+
+// MoveBookmarksJSONRequestBody defines body for MoveBookmarks for application/json ContentType.
+type MoveBookmarksJSONRequestBody = BookmarkMoveRequest
+
+// ReorderBookmarksJSONRequestBody defines body for ReorderBookmarks for application/json ContentType.
+type ReorderBookmarksJSONRequestBody = BookmarkMoveRequest
+
+// TrashBookmarksJSONRequestBody defines body for TrashBookmarks for application/json ContentType.
+type TrashBookmarksJSONRequestBody TrashBookmarksJSONBody
+
+// PurgeBookmarksJSONRequestBody defines body for PurgeBookmarks for application/json ContentType.
+type PurgeBookmarksJSONRequestBody PurgeBookmarksJSONBody
+
+// RestoreBookmarksJSONRequestBody defines body for RestoreBookmarks for application/json ContentType.
+type RestoreBookmarksJSONRequestBody RestoreBookmarksJSONBody
+
+// UpdateBookmarkJSONRequestBody defines body for UpdateBookmark for application/json ContentType.
+type UpdateBookmarkJSONRequestBody = BookmarkUpdateRequest
+
+// PositionBookmarkJSONRequestBody defines body for PositionBookmark for application/json ContentType.
+type PositionBookmarkJSONRequestBody = BookmarkPositionRequest
+
+// SaveClipboardJSONRequestBody defines body for SaveClipboard for application/json ContentType.
+type SaveClipboardJSONRequestBody = ClipboardInput
+
+// CreateNotebookJSONRequestBody defines body for CreateNotebook for application/json ContentType.
+type CreateNotebookJSONRequestBody = NotebookCreateRequest
+
+// PurgeNotebooksJSONRequestBody defines body for PurgeNotebooks for application/json ContentType.
+type PurgeNotebooksJSONRequestBody PurgeNotebooksJSONBody
+
+// RestoreNotebooksBatchJSONRequestBody defines body for RestoreNotebooksBatch for application/json ContentType.
+type RestoreNotebooksBatchJSONRequestBody RestoreNotebooksBatchJSONBody
+
+// UpdateNotebookJSONRequestBody defines body for UpdateNotebook for application/json ContentType.
+type UpdateNotebookJSONRequestBody = NotebookUpdateRequest
+
+// PositionNotebookJSONRequestBody defines body for PositionNotebook for application/json ContentType.
+type PositionNotebookJSONRequestBody = NotebookPositionRequest
+
+// CreateNoteJSONRequestBody defines body for CreateNote for application/json ContentType.
+type CreateNoteJSONRequestBody = NoteCreateRequest
+
+// TrashNotesBatchJSONRequestBody defines body for TrashNotesBatch for application/json ContentType.
+type TrashNotesBatchJSONRequestBody TrashNotesBatchJSONBody
+
+// MoveNotesBatchJSONRequestBody defines body for MoveNotesBatch for application/json ContentType.
+type MoveNotesBatchJSONRequestBody MoveNotesBatchJSONBody
+
+// ExportSelectedNotesJSONRequestBody defines body for ExportSelectedNotes for application/json ContentType.
+type ExportSelectedNotesJSONRequestBody ExportSelectedNotesJSONBody
+
+// ImportNotesJSONRequestBody defines body for ImportNotes for application/json ContentType.
+type ImportNotesJSONRequestBody = NoteImportRequest
+
+// PurgeNotesBatchJSONRequestBody defines body for PurgeNotesBatch for application/json ContentType.
+type PurgeNotesBatchJSONRequestBody PurgeNotesBatchJSONBody
+
+// RestoreNoteJSONRequestBody defines body for RestoreNote for application/json ContentType.
+type RestoreNoteJSONRequestBody RestoreNoteJSONBody
+
+// RestoreNotesBatchJSONRequestBody defines body for RestoreNotesBatch for application/json ContentType.
+type RestoreNotesBatchJSONRequestBody RestoreNotesBatchJSONBody
+
+// UpdateNoteJSONRequestBody defines body for UpdateNote for application/json ContentType.
+type UpdateNoteJSONRequestBody = NoteUpdateRequest
+
+// SaveNoteDraftJSONRequestBody defines body for SaveNoteDraft for application/json ContentType.
+type SaveNoteDraftJSONRequestBody = NoteDraftInput
+
+// PositionNoteJSONRequestBody defines body for PositionNote for application/json ContentType.
+type PositionNoteJSONRequestBody = NotePositionRequest
+
+// CreateReminderJSONRequestBody defines body for CreateReminder for application/json ContentType.
+type CreateReminderJSONRequestBody = ReminderCreateRequest
+
+// BatchRemindersJSONRequestBody defines body for BatchReminders for application/json ContentType.
+type BatchRemindersJSONRequestBody = ReminderBatchRequest
+
+// UpdateReminderJSONRequestBody defines body for UpdateReminder for application/json ContentType.
+type UpdateReminderJSONRequestBody = ReminderUpdateRequest
+
+// RecordBookmarkHistoryJSONRequestBody defines body for RecordBookmarkHistory for application/json ContentType.
+type RecordBookmarkHistoryJSONRequestBody RecordBookmarkHistoryJSONBody
 
 // UpdateSystemSettingsJSONRequestBody defines body for UpdateSystemSettings for application/json ContentType.
 type UpdateSystemSettingsJSONRequestBody = SystemSettingsPatch
@@ -578,88 +1445,169 @@ func (t *PasswordlessStatusResponse) UnmarshalJSON(b []byte) error {
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"jQnx7/6R2yP/PwAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

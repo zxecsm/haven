@@ -1,0 +1,179 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/utils/imageutil"
+)
+
+var publicAPISchemeRe = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://`)
+
+type publicIconFlight struct {
+	done chan struct{}
+	data []byte
+	mime string
+	err  error
+}
+
+var publicIconFlights = struct {
+	sync.Mutex
+	m map[string]*publicIconFlight
+}{m: make(map[string]*publicIconFlight)}
+
+func (s *serverState) publicFaviconCacheDir() string {
+	return filepath.Join(s.paths.CacheDir, "favicons")
+}
+
+func (s *serverState) resolvePublicIconURL(raw string) (*url.URL, error) {
+	value := strings.TrimSpace(raw)
+	hasScheme := publicAPISchemeRe.MatchString(value)
+	if !hasScheme && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, ".")) {
+		return nil, apperr.BadRequest("url 需要是完整网址或域名，例如 https://example.com")
+	}
+	target := value
+	if !hasScheme {
+		target = "https://" + value
+	}
+	parsed, err := bmkParseHTTPURL(target, true, false)
+	if err != nil {
+		return nil, err
+	}
+	if !hasScheme && !strings.Contains(parsed.Hostname(), ".") {
+		return nil, apperr.BadRequest("url 需要是完整网址或域名，例如 https://example.com")
+	}
+	return parsed, nil
+}
+
+func (s *serverState) fetchPublicIcon(parsed *url.URL, cacheKey string) ([]byte, string, error) {
+	cacheDir := s.publicFaviconCacheDir()
+	meta, err := s.bmkFetchSiteMetadata(context.Background(), parsed.String(), bmkFetchMetaOptions{})
+	if err != nil {
+		var appErr *apperr.Error
+		if errors.As(err, &appErr) && appErr.Status < 500 {
+			_ = rememberFaviconMiss(cacheDir, cacheKey)
+		}
+		return nil, "", err
+	}
+	if meta.Icon == "" {
+		_ = rememberFaviconMiss(cacheDir, cacheKey)
+		return nil, "", apperr.NotFound("没有找到网站图标")
+	}
+	data, err := os.ReadFile(s.paths.BlobPath(meta.Icon))
+	if err != nil {
+		_ = rememberFaviconMiss(cacheDir, cacheKey)
+		return nil, "", apperr.NotFound("没有找到网站图标")
+	}
+	sniffed := imageutil.Sniff(data)
+	if sniffed == nil || sniffed.Mime == "image/svg+xml" {
+		_ = rememberFaviconMiss(cacheDir, cacheKey)
+		return nil, "", apperr.NotFound("没有找到网站图标")
+	}
+	_ = writeFaviconCache(cacheDir, cacheKey, data)
+	return data, sniffed.Mime, nil
+}
+
+func (s *serverState) loadPublicIcon(rawURL string) ([]byte, string, error) {
+	parsed, err := s.resolvePublicIconURL(rawURL)
+	if err != nil {
+		return nil, "", err
+	}
+	cacheKey := strings.ToLower(parsed.Hostname())
+	cacheDir := s.publicFaviconCacheDir()
+	if cached := readFaviconCache(cacheDir, cacheKey); cached != nil {
+		return cached.Data, cached.Mime, nil
+	}
+	if isFaviconMissRecent(cacheDir, cacheKey) {
+		return nil, "", apperr.NotFound("暂时没有找到网站图标，请稍后重试")
+	}
+	flightKey := cacheDir + ":" + cacheKey
+	publicIconFlights.Lock()
+	if existing := publicIconFlights.m[flightKey]; existing != nil {
+		publicIconFlights.Unlock()
+		<-existing.done
+		return existing.data, existing.mime, existing.err
+	}
+	flight := &publicIconFlight{done: make(chan struct{})}
+	publicIconFlights.m[flightKey] = flight
+	publicIconFlights.Unlock()
+
+	go func() {
+		data, mime, fetchErr := s.fetchPublicIcon(parsed, cacheKey)
+		flight.data = data
+		flight.mime = mime
+		flight.err = fetchErr
+		close(flight.done)
+		publicIconFlights.Lock()
+		delete(publicIconFlights.m, flightKey)
+		publicIconFlights.Unlock()
+	}()
+	<-flight.done
+	return flight.data, flight.mime, flight.err
+}
+
+func parsePublicFaviconQuery(c *gin.Context) (string, string, error) {
+	query := c.Request.URL.Query()
+	urlValues, hasURL := query["url"]
+	if !hasURL || len(urlValues) == 0 {
+		return "", "", invalidTypeError("url", "string", nil, false)
+	}
+	rawURL := strings.TrimSpace(urlValues[0])
+	if err := checkStringRange(rawURL, "url", 1, 2048, "", ""); err != nil {
+		return "", "", err
+	}
+	format := "image"
+	if values, ok := query["format"]; ok && len(values) > 0 {
+		format = values[0]
+		if format != "image" && format != "json" {
+			return "", "", fieldError("format", `无效选项：期望以下之一 "image"|"json"`)
+		}
+	}
+	return rawURL, format, nil
+}
+
+func (s *serverState) handlePublicFavicon(c *gin.Context) {
+	rawURL, format, err := parsePublicFaviconQuery(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	data, mime, err := s.loadPublicIcon(rawURL)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if format == "json" {
+		c.Header("Cache-Control", "public, max-age=3600")
+		c.JSON(http.StatusOK, struct {
+			Mime    string `json:"mime"`
+			DataURL string `json:"dataUrl"`
+		}{
+			Mime:    mime,
+			DataURL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data),
+		})
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=604800")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	c.Header("Content-Type", mime)
+	c.Status(http.StatusOK)
+	_, _ = c.Writer.Write(data)
+}
+
+func (s *serverState) registerPublicAPIRoutes(api *gin.RouterGroup) {
+	group := api.Group("/public")
+	limiter := newPublicAPILimiter()
+	group.GET("/favicon", s.requirePublicAPIFeature(limiter, "favicon"), s.handlePublicFavicon)
+}
