@@ -5,8 +5,8 @@
 
 ## 当前状态
 
-- 当前阶段：**阶段 3 已完成，可以进入阶段 4**
-- 已完成模块：阶段 0/1 全部基础与认证闭环；阶段 2 内容类 CRUD/书签/待办/公开 API 基础；阶段 3 任务中心（持久化/队列/取消/中断恢复/失败通知/WS 推送回调）、完整统一文件库（BLAKE3 内容寻址、blob/ref、失效引用与手动清理/隔离区、探测与秒传挑战、缩略图清理、智能缩略图）、文件管理器（路径安全与 `.haven` 保护、CRUD/树/搜索快照/回收站/收藏/历史/草稿/版本/zip-unzip/离线下载/Range 下载/缩略图）、断点续传上传（分片/续传/409+偏移头/冲突策略/跨设备任务/过期清理/文件与聊天附件/MV 落盘）、启动维护（中断任务、隔离区与过期上传清理、每小时失效引用清理）
+- 当前阶段：**阶段 4 已完成，可以进入阶段 5**
+- 已完成模块：阶段 0/1 基础与认证闭环；阶段 2 内容类 CRUD/书签/待办/公开 API 基础；阶段 3 任务中心、统一文件库、文件管理器、断点续传上传与缩略图核心；阶段 4 图床与 `/i/:id`、壁纸与公开 API 壁纸、音乐（曲目/歌单/收藏/播放状态/MV/封面/Range 流）、Subsonic `/rest` 兼容接口、统一分享（含公开分享/密码解锁/保存到空间/下载流媒体）、搜索（引擎/图标/历史）、文件操作时分享撤销钩子、维护任务清理历史撤销分享
 - 旧 `server/`（Node）保持原样，阶段 8 前不删除
 
 ## 环境与选型记录
@@ -34,6 +34,8 @@
 7. 阶段 1 前端类型直接引用生成文件：`web/src/types/api.ts` 的 `User`/`UserRole`/`RuntimeLimits`/`ProblemDetails`/`UserSession`，以及 `web/src/api/{auth,user}.ts` 的认证/资料/两步验证/会话响应类型均来自 `web/src/api/generated/schema.d.ts`。
 8. 阶段 2 元信息抓取使用 `github.com/PuerkitoBio/goquery v1.14.0`（按计划引入，纯 Go，无 CGO）解析 HTML；SSRF 防护用标准库自定义 `http.Client`（DNS 解析后按 IP 校验并固定拨号、重定向逐跳校验、限制响应大小/超时/重定向次数）实现，不依赖 Node 的 `node-html-parser`/自定义 dns lookup。
 9. 阶段 2 前端类型继续引用生成文件：`web/src/types/api.ts` 的笔记/分类/待办/书签/书签分组/站点元信息类型，以及 `web/src/api/clipboard.ts` 的类型改为引用 `schema.d.ts`；现有笔记、书签、待办、剪贴板页面无需修改调用路径即可对接 Go 后端。
+10. 阶段 3 文件库按旧协议改为纯 Go BLAKE3 内容寻址（`internal/library/blake3.go`，与旧 `hash-wasm` 结果一致；`quickHash`/分块挑战/秒传兼容）；统一 blob 存于 `.haven/library/blobs/aa/bb/cc/<hash>`，无引用清理移入 `.haven/trash/library` 延迟回收。
+11. 阶段 4 音乐标签/封面解析新增 `github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8`（按计划引入，纯 Go，无 CGO）；WAV 时长使用标准库解析；Subsonic XML 使用 `encoding/xml`；缩略图继续使用 `imageutil.EnsureSmartThumbnail`（透明 PNG / 不透明 JPEG）。
 
 ## 阶段 0：脚手架、契约基线与工程流程 ✅
 
@@ -143,15 +145,28 @@
 
 阶段 3 结论：验收门禁全部通过。`/import-media` 与聊天/MV 附件后续业务联动分别在阶段 4/5 完整接入；`upload` 目标的 chat/music-video 已先写入现有表与 library 以保证不丢数据。
 
-## 阶段 4：媒体、分享与搜索（未开始）
+## 阶段 4：媒体、分享与搜索 ✅
 
-- [ ] images（图床、`/i/:id`）
-- [ ] wallpapers
-- [ ] library 完整功能
-- [ ] music + subsonic `/rest`
-- [ ] shares（公开分享、`/s/:token`）
-- [ ] search
-- [ ] 前端页面接入
+- [x] **图床 images**：`/api/images` 上传/列表/计数/原图/缩略图/批量删除/回收站恢复与彻底删除/空回收站/删除；游标分页、内容去重与回收站同内容复活、每用户与上传大小限制、blob/ref、实时 `images` 推送；公开 `GET /i/:id`（仅 active，长期缓存、内容嗅探 MIME、Range、CORP/CSP、限流）与 `/i/:id/thumb`；不支持格式（AVIF/SVG/ICO/HEIC）400 `UNSUPPORTED_IMAGE_FORMAT`
+- [x] **壁纸 wallpapers**：`/api/wallpapers` 列表/计数/随机/文件/缩略图/上传/类型修改/收藏（收藏时自动复制私有副本）/复制/批量收藏/删除/可见性/回收站恢复彻底删除清空/槽位 desktop|mobile 与删除自动清空；权限规则（普通管理员不可见/删他人私密，超级管理员可删）；上传同内容回收站复活；按真实内容 MIME；实时 `wallpapers`/`user` 槽位推送；公开 API `GET /api/public/wallpapers/random`（默认图片 `no-store`，`format=json`）与 `/api/public/wallpapers/:id/file`（复用公开 API 功能开关/Token/限流头/CORS 设置）
+- [x] **音乐 music**：`/api/music` 曲目上传（WAV 时长解析 + go 标签解析 MP3/FLAC/M4A/OGG 标签与封面）、每用户重复曲目复用 blob、可见性/所有者/管理员权限、搜索排序/游标/批量（收藏、可见性、删除）、回收站恢复/彻底删除/清空/上传复活；歌单 CRUD/公开/收藏/复制/批量/回收站/条目添加移除重排拖拽/封面；播放状态与队列/远程设备离线冲突；MV 分片上传完成落库、替换删除与 Range 播放；音频流 Range（跳过压缩）、封面/缩略图；Subsonic 账号管理接口
+- [x] **Subsonic `/rest`**：`/rest/:method`（含 `.view`）认证支持明文/enc 加密密码、token+salt（可复用不误锁）、凭据解密/轮换/禁用/删除与失败锁定；JSON 默认与 XML（`f=xml`）envelope；错误 HTTP 200 + Subsonic code/message；ping/license/folders/indexes/artists/artist/album/albumList2/albumList/directory/song/search2/3/random/genres/starred/star/unstar/rating/scrobble/playlists CRUD/lyrics（含 OpenSubsonic 结构化歌词与 `.lrc` 解析）/scan status/startScan/OpenSubsonic extensions；stream/download Range、cover/avatar 公开与私有鉴权
+- [x] **分享 shares**：`/api/shares` 列表（分页/过滤/月度统计）与 limits、创建（file/dir/note/notebook/bookmark_group/playlist 等种类校验）、编辑过期/密码/权限、批量撤销与单个撤销（撤销保留月度配额）、过期/权限配置；公开 `/api/public/shares` 信息/解锁（argon2 密码 + HMAC Cookie `haven_share_<token>` 或 `X-Share-Password`，解锁限流 draft-8 头）/笔记/分类子节点/书签分组分页与图标/目录列表与下载（路径包含与符号链接安全、Range/CORS/缓存/内容处置）/播放列表私有曲目过滤与流媒体/封面/歌词/保存到个人空间（目标归属校验、复制前回滚、跳过保留路径与符号链接）；停用用户拒绝；文件改名/移动/覆盖/删除/回收站与上传覆盖自动撤销对应路径分享；维护任务定期清理历史撤销/过期分享
+- [x] **搜索 search**：`/api/search` 搜索引擎 CRUD（默认 Bing 懒创建、数量限制）、当前引擎、图标上传/SSRF 安全抓取（超级管理员可访问内网）/读取（归属与缓存头）、搜索历史记录/去重/裁剪/清空与 URL 归一化、实时 `search` 推送；既有 `/api/search/bookmark-history` 保留并同步推送
+- [x] 前端现有图床/壁纸/音乐/分享/搜索页面 API 调用与响应形状保持兼容，typecheck/build 通过；OpenAPI 补齐阶段 3/4 全部已注册路由（150 路径/193 操作 + 107 schema，含 `/i/{id}`、`/rest/{method}`、公开分享与公开壁纸），重新生成 Go/TS 类型并将图床/壁纸/音乐/分享/搜索核心类型改为引用生成类型
+- [x] 测试：新增 `media_stage4_test.go`、`media_music_test.go`、`subsonic_test.go`、`shares_test.go`、`search_test.go`，覆盖图床/壁纸/公开壁纸权限复用/音乐上传流 Range/MV/歌单/播放/Subsonic 认证与各接口 XML 响应/分享密码解锁保存与路径安全/文件自动撤销/搜索 CRUD 同步与图标 SSRF
+
+### 阶段 4 验收门禁结果
+
+| 命令 | 结果 |
+| --- | --- |
+| `gofmt -l .` | 无输出 |
+| `go vet ./...` | 通过 |
+| `go test ./...` | 通过（全部包 ok） |
+| `npm --prefix web run typecheck` | 通过 |
+| `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven.exe ./cmd/haven` | 通过 |
+
+阶段 4 结论：验收门禁全部通过。`/api/files/import-media`（扫描文件导入壁纸/音乐，依赖音乐元数据与任务服务）与阶段 3 提到的上传 chat/music-video 完整业务联动留待阶段 5 一并收尾，未建空桩。
 
 ## 阶段 5：实时通道、聊天与通知（未开始）
 
@@ -194,6 +209,6 @@
 
 ## 下次开始前
 
-- 阶段 4 参考 `docs/API.md` §7、§9–10、§12、§15–16 与 `server/src/modules/{images,wallpapers,library,music,subsonic,shares,search,publicapi}` 及对应测试（media/library/instant/search-sync/subsonic/shares/publicapi-favicon）。
-- 阶段 4 注意沿用阶段 3 的 `library.Service`、任务中心、文件路径/缩略图/媒体 Range 基础；补全 `/api/files/import-media`、公开 API 壁纸接口、`uploads` chat/music-video 业务联动，以及阶段 2 书签图标预览与分享复制 helper。
-- 阶段 5 预留：实时 hub 接入 `httpapi.Deps` 推送/关闭连接/连接校验回调（剪贴板 `clientConnId` 验证、登录通知、待办通知推送、任务事件、构建变化通知）；阶段 6 接日志级别热更新、完整管理后台与 `seed-demo`/`set-superadmin` 子命令。
+- 阶段 5 参考 `docs/API.md` §11、§13–14、§18、§22、`api/realtime.md` 与 `server/src/modules/{chat,notifications,presence}`、`server/src/realtime/*`、`server/src/api/notify*.ts`（外部收信 `/api/s/:token`）及对应测试（chat/notify/ws/realtime 等）。
+- 阶段 5 接入真实 WebSocket hub 后替换 `httpapi.Deps` 当前空回调：推送（用户/多用户/排除会话/排除连接/主题广播）、关闭连接（会话/用户/其它会话）、剪贴板 `clientConnId` 校验、登录通知、待办/任务/搜索/分享/图床等实时事件、`WatchWebBuild` 构建变化通知；聊天附件/上传与通知转发在此阶段完整联动。
+- 阶段 6 接日志级别热更新、完整管理后台（用户/日志/指标/重启/overview）、SSH/SFTP/终端与 `seed-demo`/`set-superadmin` 子命令；阶段 4 遗留的 `/api/files/import-media` 与 chat/music-video 完整业务联动也在阶段 5/6 收口。

@@ -934,6 +934,7 @@ func (s *serverState) fileRename(ctx context.Context, userID, rel, newName strin
 			return nil, err
 		}
 	}
+	s.fileRevokeShares(ctx, userID, source.Rel)
 	bumpFilesRevision(userID)
 	renamed, err := s.fileDescribeEntry(ctx, userID, target.Rel)
 	if err != nil {
@@ -1066,6 +1067,10 @@ func (s *serverState) fileMove(ctx context.Context, userID string, rels []string
 				return moved, err
 			}
 		}
+		if target.Overwrite {
+			s.fileRevokeShares(ctx, userID, target.Rel)
+		}
+		s.fileRevokeShares(ctx, userID, source.Rel)
 		moved = append(moved, target.Rel)
 		bumpFilesRevision(userID)
 		tctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("已移动 " + target.Name)})
@@ -1131,6 +1136,9 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 				return copied, err
 			}
 		}
+		if target.Overwrite {
+			s.fileRevokeShares(ctx, userID, target.Rel)
+		}
 		copied = append(copied, target.Rel)
 		bumpFilesRevision(userID)
 		tctx.Add(taskProgressAdd{Items: 1})
@@ -1188,6 +1196,7 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 			_ = fileTrashDeleteById(ctx, s, userID, idValue)
 			return ids, err
 		}
+		s.fileRevokeShares(ctx, userID, source.Rel)
 		ids = append(ids, idValue)
 		bumpFilesRevision(userID)
 		files := int64(0)
@@ -1239,6 +1248,9 @@ func (s *serverState) fileRemove(ctx context.Context, userID string, rels []stri
 		}
 		targets = append(targets, fileStageForDelete(s, userID, source.abs, fileBaseName(source.rel)))
 		fileRemoveExtrasForPath(ctx, s, userID, source.rel)
+	}
+	for _, source := range sources {
+		s.fileRevokeShares(ctx, userID, source.rel)
 	}
 	bumpFilesRevision(userID)
 	result, err := fileDisposeEntries(targets, tctx)
@@ -1442,6 +1454,9 @@ func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict
 		if err := runMove(); err != nil {
 			return "", err
 		}
+	}
+	if overwrite {
+		s.fileRevokeShares(ctx, userID, target.Rel)
 	}
 	_ = fileTrashDeleteById(ctx, s, userID, idValue)
 	bumpFilesRevision(userID)

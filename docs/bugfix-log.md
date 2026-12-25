@@ -41,4 +41,9 @@
 | 文件库哈希 | 阶段 1 最小 library 曾临时使用 SHA-256；阶段 3 按旧协议改为纯 Go BLAKE3 内容寻址（`quickHash`/分块挑战/引用一致），阶段 1/2 头像与书签图标仍通过同一 `StoreBuffer` 写入，测试覆盖兼容；无旧数据迁移 |
 | 文件缩略图格式 | 旧 Node 缩略图统一输出 WebP；Go 阶段 3 新增透明检测智能缩略图：有透明像素输出 PNG，否则输出 JPEG（质量 85），缓存位于 `.haven/cache/thumbnails`；HTTP 缩略图接口按实际格式返回 Content-Type，旧 WebP 缓存不迁移 |
 | 文件管理器 `.haven` 保护 | 超级管理员根为 `$HAVEN_DATA_DIR`，成员根为 `.haven/users/<userId>`；所有用户（含超级管理员）逻辑路径与真实路径（符号链接/Windows junction）均禁止访问 `.haven`，`files.allowConfigDir` 不再暴露内部目录 |
-| 阶段 3 未接入项 | `/api/files/import-media` 依赖阶段 4 的壁纸/音乐服务（阶段 4 接入）；`/instant-upload` 的 image/wallpaper/music 目标及上传 chat/music-video 目前只写最小 DB/library 数据，完整封面/标签/通知联动在阶段 4/5 补全；实时任务/通知推送回调已预留 |
+| 阶段 3 未接入项 | `/api/files/import-media` 依赖音乐/壁纸服务（留待阶段 5 收口）；`/instant-upload` 的 image/wallpaper/music 目标及上传 chat/music-video 目前只写最小 DB/library 数据，完整封面/标签/通知联动在阶段 5 补全；实时任务/通知推送回调已预留 |
+| 图床/壁纸/音乐封面缩略图 | 旧 Node 缩略图统一 WebP；Go 使用 `imageutil.EnsureSmartThumbnail` 输出透明 PNG 或不透明 JPEG（质量 85），缓存目录沿用 `.haven/cache/thumbnails/<前缀>` 命名模式但扩展名为 `.png`/`.jpg`；HTTP 响应按实际格式返回 `Content-Type`，旧 WebP 缓存不迁移 |
+| 音乐元数据解析 | 旧 Node 使用 `music-metadata`；Go 使用 `github.com/dhowden/tag` 解析 MP3/FLAC/M4A/OGG 标签与封面，WAV 时长用标准库解析；未覆盖的格式标签行为与原库可能存在差异，时长/标题/艺术家/专辑/封面等核心字段保持兼容 |
+| Subsonic `/rest` | Go 按旧协议实现 JSON 默认 + XML（`f=xml`）envelope、明文/enc/token+salt 认证与失败锁定；二进制流接口（stream/download/cover/avatar）按实际文件内容或 MIME 白名单返回，Range/Content-Disposition 与错误 HTTP 状态按旧实现保持一致 |
+| 分享密码与解锁 Cookie | 沿用 argon2id 密码哈希与 HMAC 签名 Cookie `haven_share_<token>`（HttpOnly/Lax/Path/MaxAge/Secure 语义一致）；解锁限流复用 Go 内存固定窗口并输出 draft-8 头；文件改名/移动/覆盖/删除/回收站/上传覆盖时自动撤销对应路径分享，历史撤销分享由每日维护任务清理 |
+| 搜索图标抓取 | Go 复用书签模块 SSRF 安全 HTTP 客户端（解析 IP 校验、固定拨号、逐跳重定向校验、响应大小/超时限制）；超级管理员保留内网抓取豁免；图标存储继续走统一 `library` blob/ref（不建模块独立目录） |

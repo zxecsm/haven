@@ -18,6 +18,162 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for FileEntryKind.
+const (
+	FileEntryKindDir  FileEntryKind = "dir"
+	FileEntryKindFile FileEntryKind = "file"
+)
+
+// Valid indicates whether the value is a known member of the FileEntryKind enum.
+func (e FileEntryKind) Valid() bool {
+	switch e {
+	case FileEntryKindDir:
+		return true
+	case FileEntryKindFile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileEntryLinkTargetType.
+const (
+	FileEntryLinkTargetTypeDir     FileEntryLinkTargetType = "dir"
+	FileEntryLinkTargetTypeFile    FileEntryLinkTargetType = "file"
+	FileEntryLinkTargetTypeUnknown FileEntryLinkTargetType = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the FileEntryLinkTargetType enum.
+func (e FileEntryLinkTargetType) Valid() bool {
+	switch e {
+	case FileEntryLinkTargetTypeDir:
+		return true
+	case FileEntryLinkTargetTypeFile:
+		return true
+	case FileEntryLinkTargetTypeUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileFavoriteKind.
+const (
+	FileFavoriteKindDir  FileFavoriteKind = "dir"
+	FileFavoriteKindFile FileFavoriteKind = "file"
+)
+
+// Valid indicates whether the value is a known member of the FileFavoriteKind enum.
+func (e FileFavoriteKind) Valid() bool {
+	switch e {
+	case FileFavoriteKindDir:
+		return true
+	case FileFavoriteKindFile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileHistoryEntryKind.
+const (
+	FileHistoryEntryKindDir  FileHistoryEntryKind = "dir"
+	FileHistoryEntryKindFile FileHistoryEntryKind = "file"
+)
+
+// Valid indicates whether the value is a known member of the FileHistoryEntryKind enum.
+func (e FileHistoryEntryKind) Valid() bool {
+	switch e {
+	case FileHistoryEntryKindDir:
+		return true
+	case FileHistoryEntryKindFile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileRestoreBatchRequestConflict.
+const (
+	FileRestoreBatchRequestConflictError     FileRestoreBatchRequestConflict = "error"
+	FileRestoreBatchRequestConflictOverwrite FileRestoreBatchRequestConflict = "overwrite"
+	FileRestoreBatchRequestConflictRename    FileRestoreBatchRequestConflict = "rename"
+)
+
+// Valid indicates whether the value is a known member of the FileRestoreBatchRequestConflict enum.
+func (e FileRestoreBatchRequestConflict) Valid() bool {
+	switch e {
+	case FileRestoreBatchRequestConflictError:
+		return true
+	case FileRestoreBatchRequestConflictOverwrite:
+		return true
+	case FileRestoreBatchRequestConflictRename:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileRestoreRequestConflict.
+const (
+	FileRestoreRequestConflictError     FileRestoreRequestConflict = "error"
+	FileRestoreRequestConflictOverwrite FileRestoreRequestConflict = "overwrite"
+	FileRestoreRequestConflictRename    FileRestoreRequestConflict = "rename"
+)
+
+// Valid indicates whether the value is a known member of the FileRestoreRequestConflict enum.
+func (e FileRestoreRequestConflict) Valid() bool {
+	switch e {
+	case FileRestoreRequestConflictError:
+		return true
+	case FileRestoreRequestConflictOverwrite:
+		return true
+	case FileRestoreRequestConflictRename:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileTransferRequestConflict.
+const (
+	FileTransferRequestConflictError     FileTransferRequestConflict = "error"
+	FileTransferRequestConflictOverwrite FileTransferRequestConflict = "overwrite"
+	FileTransferRequestConflictRename    FileTransferRequestConflict = "rename"
+)
+
+// Valid indicates whether the value is a known member of the FileTransferRequestConflict enum.
+func (e FileTransferRequestConflict) Valid() bool {
+	switch e {
+	case FileTransferRequestConflictError:
+		return true
+	case FileTransferRequestConflictOverwrite:
+		return true
+	case FileTransferRequestConflictRename:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileTreeEntryKind.
+const (
+	FileTreeEntryKindDir  FileTreeEntryKind = "dir"
+	FileTreeEntryKindFile FileTreeEntryKind = "file"
+)
+
+// Valid indicates whether the value is a known member of the FileTreeEntryKind enum.
+func (e FileTreeEntryKind) Valid() bool {
+	switch e {
+	case FileTreeEntryKindDir:
+		return true
+	case FileTreeEntryKindFile:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HealthResponseStatus.
 const (
 	Ok HealthResponseStatus = "ok"
@@ -27,6 +183,258 @@ const (
 func (e HealthResponseStatus) Valid() bool {
 	switch e {
 	case Ok:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LibraryCleanupThumbnailsRequestScope.
+const (
+	LibraryCleanupThumbnailsRequestScopeAvatars    LibraryCleanupThumbnailsRequestScope = "avatars"
+	LibraryCleanupThumbnailsRequestScopeChat       LibraryCleanupThumbnailsRequestScope = "chat"
+	LibraryCleanupThumbnailsRequestScopeFiles      LibraryCleanupThumbnailsRequestScope = "files"
+	LibraryCleanupThumbnailsRequestScopeImageHost  LibraryCleanupThumbnailsRequestScope = "image-host"
+	LibraryCleanupThumbnailsRequestScopeMusic      LibraryCleanupThumbnailsRequestScope = "music"
+	LibraryCleanupThumbnailsRequestScopeWallpapers LibraryCleanupThumbnailsRequestScope = "wallpapers"
+)
+
+// Valid indicates whether the value is a known member of the LibraryCleanupThumbnailsRequestScope enum.
+func (e LibraryCleanupThumbnailsRequestScope) Valid() bool {
+	switch e {
+	case LibraryCleanupThumbnailsRequestScopeAvatars:
+		return true
+	case LibraryCleanupThumbnailsRequestScopeChat:
+		return true
+	case LibraryCleanupThumbnailsRequestScopeFiles:
+		return true
+	case LibraryCleanupThumbnailsRequestScopeImageHost:
+		return true
+	case LibraryCleanupThumbnailsRequestScopeMusic:
+		return true
+	case LibraryCleanupThumbnailsRequestScopeWallpapers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LibraryInstantUploadRequestPurpose.
+const (
+	LibraryInstantUploadRequestPurposeAvatar       LibraryInstantUploadRequestPurpose = "avatar"
+	LibraryInstantUploadRequestPurposeBookmarkIcon LibraryInstantUploadRequestPurpose = "bookmark-icon"
+	LibraryInstantUploadRequestPurposeChat         LibraryInstantUploadRequestPurpose = "chat"
+	LibraryInstantUploadRequestPurposeFile         LibraryInstantUploadRequestPurpose = "file"
+	LibraryInstantUploadRequestPurposeImage        LibraryInstantUploadRequestPurpose = "image"
+	LibraryInstantUploadRequestPurposeMusic        LibraryInstantUploadRequestPurpose = "music"
+	LibraryInstantUploadRequestPurposeWallpaper    LibraryInstantUploadRequestPurpose = "wallpaper"
+)
+
+// Valid indicates whether the value is a known member of the LibraryInstantUploadRequestPurpose enum.
+func (e LibraryInstantUploadRequestPurpose) Valid() bool {
+	switch e {
+	case LibraryInstantUploadRequestPurposeAvatar:
+		return true
+	case LibraryInstantUploadRequestPurposeBookmarkIcon:
+		return true
+	case LibraryInstantUploadRequestPurposeChat:
+		return true
+	case LibraryInstantUploadRequestPurposeFile:
+		return true
+	case LibraryInstantUploadRequestPurposeImage:
+		return true
+	case LibraryInstantUploadRequestPurposeMusic:
+		return true
+	case LibraryInstantUploadRequestPurposeWallpaper:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LibraryInstantUploadRequestType.
+const (
+	LibraryInstantUploadRequestTypeAuto    LibraryInstantUploadRequestType = "auto"
+	LibraryInstantUploadRequestTypeDesktop LibraryInstantUploadRequestType = "desktop"
+	LibraryInstantUploadRequestTypeMobile  LibraryInstantUploadRequestType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the LibraryInstantUploadRequestType enum.
+func (e LibraryInstantUploadRequestType) Valid() bool {
+	switch e {
+	case LibraryInstantUploadRequestTypeAuto:
+		return true
+	case LibraryInstantUploadRequestTypeDesktop:
+		return true
+	case LibraryInstantUploadRequestTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LibraryInstantUploadRequestVisibility.
+const (
+	LibraryInstantUploadRequestVisibilityPrivate LibraryInstantUploadRequestVisibility = "private"
+	LibraryInstantUploadRequestVisibilityPublic  LibraryInstantUploadRequestVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the LibraryInstantUploadRequestVisibility enum.
+func (e LibraryInstantUploadRequestVisibility) Valid() bool {
+	switch e {
+	case LibraryInstantUploadRequestVisibilityPrivate:
+		return true
+	case LibraryInstantUploadRequestVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicBatchVisibilityRequestVisibility.
+const (
+	MusicBatchVisibilityRequestVisibilityPrivate MusicBatchVisibilityRequestVisibility = "private"
+	MusicBatchVisibilityRequestVisibilityPublic  MusicBatchVisibilityRequestVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the MusicBatchVisibilityRequestVisibility enum.
+func (e MusicBatchVisibilityRequestVisibility) Valid() bool {
+	switch e {
+	case MusicBatchVisibilityRequestVisibilityPrivate:
+		return true
+	case MusicBatchVisibilityRequestVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicPlaybackInputRepeat.
+const (
+	MusicPlaybackInputRepeatAll MusicPlaybackInputRepeat = "all"
+	MusicPlaybackInputRepeatOff MusicPlaybackInputRepeat = "off"
+	MusicPlaybackInputRepeatOne MusicPlaybackInputRepeat = "one"
+)
+
+// Valid indicates whether the value is a known member of the MusicPlaybackInputRepeat enum.
+func (e MusicPlaybackInputRepeat) Valid() bool {
+	switch e {
+	case MusicPlaybackInputRepeatAll:
+		return true
+	case MusicPlaybackInputRepeatOff:
+		return true
+	case MusicPlaybackInputRepeatOne:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicPlaybackStateRepeat.
+const (
+	MusicPlaybackStateRepeatAll MusicPlaybackStateRepeat = "all"
+	MusicPlaybackStateRepeatOff MusicPlaybackStateRepeat = "off"
+	MusicPlaybackStateRepeatOne MusicPlaybackStateRepeat = "one"
+)
+
+// Valid indicates whether the value is a known member of the MusicPlaybackStateRepeat enum.
+func (e MusicPlaybackStateRepeat) Valid() bool {
+	switch e {
+	case MusicPlaybackStateRepeatAll:
+		return true
+	case MusicPlaybackStateRepeatOff:
+		return true
+	case MusicPlaybackStateRepeatOne:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicPlaylistVisibility.
+const (
+	MusicPlaylistVisibilityPrivate MusicPlaylistVisibility = "private"
+	MusicPlaylistVisibilityPublic  MusicPlaylistVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the MusicPlaylistVisibility enum.
+func (e MusicPlaylistVisibility) Valid() bool {
+	switch e {
+	case MusicPlaylistVisibilityPrivate:
+		return true
+	case MusicPlaylistVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicPlaylistCreateRequestVisibility.
+const (
+	MusicPlaylistCreateRequestVisibilityPrivate MusicPlaylistCreateRequestVisibility = "private"
+	MusicPlaylistCreateRequestVisibilityPublic  MusicPlaylistCreateRequestVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the MusicPlaylistCreateRequestVisibility enum.
+func (e MusicPlaylistCreateRequestVisibility) Valid() bool {
+	switch e {
+	case MusicPlaylistCreateRequestVisibilityPrivate:
+		return true
+	case MusicPlaylistCreateRequestVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicPlaylistPatchRequestVisibility.
+const (
+	MusicPlaylistPatchRequestVisibilityPrivate MusicPlaylistPatchRequestVisibility = "private"
+	MusicPlaylistPatchRequestVisibilityPublic  MusicPlaylistPatchRequestVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the MusicPlaylistPatchRequestVisibility enum.
+func (e MusicPlaylistPatchRequestVisibility) Valid() bool {
+	switch e {
+	case MusicPlaylistPatchRequestVisibilityPrivate:
+		return true
+	case MusicPlaylistPatchRequestVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicTrackVisibility.
+const (
+	MusicTrackVisibilityPrivate MusicTrackVisibility = "private"
+	MusicTrackVisibilityPublic  MusicTrackVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the MusicTrackVisibility enum.
+func (e MusicTrackVisibility) Valid() bool {
+	switch e {
+	case MusicTrackVisibilityPrivate:
+		return true
+	case MusicTrackVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MusicTrackUpdateRequestVisibility.
+const (
+	MusicTrackUpdateRequestVisibilityPrivate MusicTrackUpdateRequestVisibility = "private"
+	MusicTrackUpdateRequestVisibilityPublic  MusicTrackUpdateRequestVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the MusicTrackUpdateRequestVisibility enum.
+func (e MusicTrackUpdateRequestVisibility) Valid() bool {
+	switch e {
+	case MusicTrackUpdateRequestVisibilityPrivate:
+		return true
+	case MusicTrackUpdateRequestVisibilityPublic:
 		return true
 	default:
 		return false
@@ -144,6 +552,99 @@ func (e ReminderBatchRequestAction) Valid() bool {
 	}
 }
 
+// Defines values for SearchHistoryEntryKind.
+const (
+	SearchHistoryEntryKindSearch SearchHistoryEntryKind = "search"
+	SearchHistoryEntryKindUrl    SearchHistoryEntryKind = "url"
+)
+
+// Valid indicates whether the value is a known member of the SearchHistoryEntryKind enum.
+func (e SearchHistoryEntryKind) Valid() bool {
+	switch e {
+	case SearchHistoryEntryKindSearch:
+		return true
+	case SearchHistoryEntryKindUrl:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SearchHistoryRecordRequestKind.
+const (
+	SearchHistoryRecordRequestKindSearch SearchHistoryRecordRequestKind = "search"
+	SearchHistoryRecordRequestKindUrl    SearchHistoryRecordRequestKind = "url"
+)
+
+// Valid indicates whether the value is a known member of the SearchHistoryRecordRequestKind enum.
+func (e SearchHistoryRecordRequestKind) Valid() bool {
+	switch e {
+	case SearchHistoryRecordRequestKindSearch:
+		return true
+	case SearchHistoryRecordRequestKindUrl:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ShareCreateRequestKind.
+const (
+	ShareCreateRequestKindBookmarkGroup ShareCreateRequestKind = "bookmark_group"
+	ShareCreateRequestKindFile          ShareCreateRequestKind = "file"
+	ShareCreateRequestKindNote          ShareCreateRequestKind = "note"
+	ShareCreateRequestKindNotebook      ShareCreateRequestKind = "notebook"
+	ShareCreateRequestKindPlaylist      ShareCreateRequestKind = "playlist"
+)
+
+// Valid indicates whether the value is a known member of the ShareCreateRequestKind enum.
+func (e ShareCreateRequestKind) Valid() bool {
+	switch e {
+	case ShareCreateRequestKindBookmarkGroup:
+		return true
+	case ShareCreateRequestKindFile:
+		return true
+	case ShareCreateRequestKindNote:
+		return true
+	case ShareCreateRequestKindNotebook:
+		return true
+	case ShareCreateRequestKindPlaylist:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ShareKind.
+const (
+	ShareKindBookmarkGroup ShareKind = "bookmark_group"
+	ShareKindDir           ShareKind = "dir"
+	ShareKindFile          ShareKind = "file"
+	ShareKindNote          ShareKind = "note"
+	ShareKindNotebook      ShareKind = "notebook"
+	ShareKindPlaylist      ShareKind = "playlist"
+)
+
+// Valid indicates whether the value is a known member of the ShareKind enum.
+func (e ShareKind) Valid() bool {
+	switch e {
+	case ShareKindBookmarkGroup:
+		return true
+	case ShareKindDir:
+		return true
+	case ShareKindFile:
+		return true
+	case ShareKindNote:
+		return true
+	case ShareKindNotebook:
+		return true
+	case ShareKindPlaylist:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TaskStatus.
 const (
 	TaskStatusCancelled   TaskStatus = "cancelled"
@@ -174,6 +675,90 @@ func (e TaskStatus) Valid() bool {
 	}
 }
 
+// Defines values for TrashItemKind.
+const (
+	TrashItemKindDir  TrashItemKind = "dir"
+	TrashItemKindFile TrashItemKind = "file"
+)
+
+// Valid indicates whether the value is a known member of the TrashItemKind enum.
+func (e TrashItemKind) Valid() bool {
+	switch e {
+	case TrashItemKindDir:
+		return true
+	case TrashItemKindFile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UploadInitRequestConflict.
+const (
+	UploadInitRequestConflictError     UploadInitRequestConflict = "error"
+	UploadInitRequestConflictOverwrite UploadInitRequestConflict = "overwrite"
+	UploadInitRequestConflictRename    UploadInitRequestConflict = "rename"
+	UploadInitRequestConflictSkip      UploadInitRequestConflict = "skip"
+)
+
+// Valid indicates whether the value is a known member of the UploadInitRequestConflict enum.
+func (e UploadInitRequestConflict) Valid() bool {
+	switch e {
+	case UploadInitRequestConflictError:
+		return true
+	case UploadInitRequestConflictOverwrite:
+		return true
+	case UploadInitRequestConflictRename:
+		return true
+	case UploadInitRequestConflictSkip:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UploadInitRequestKind.
+const (
+	UploadInitRequestKindFile  UploadInitRequestKind = "file"
+	UploadInitRequestKindImage UploadInitRequestKind = "image"
+	UploadInitRequestKindVoice UploadInitRequestKind = "voice"
+)
+
+// Valid indicates whether the value is a known member of the UploadInitRequestKind enum.
+func (e UploadInitRequestKind) Valid() bool {
+	switch e {
+	case UploadInitRequestKindFile:
+		return true
+	case UploadInitRequestKindImage:
+		return true
+	case UploadInitRequestKindVoice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UploadInitRequestPurpose.
+const (
+	UploadInitRequestPurposeChat       UploadInitRequestPurpose = "chat"
+	UploadInitRequestPurposeFile       UploadInitRequestPurpose = "file"
+	UploadInitRequestPurposeMusicVideo UploadInitRequestPurpose = "music-video"
+)
+
+// Valid indicates whether the value is a known member of the UploadInitRequestPurpose enum.
+func (e UploadInitRequestPurpose) Valid() bool {
+	switch e {
+	case UploadInitRequestPurposeChat:
+		return true
+	case UploadInitRequestPurposeFile:
+		return true
+	case UploadInitRequestPurposeMusicVideo:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for UserRole.
 const (
 	Admin      UserRole = "admin"
@@ -195,21 +780,357 @@ func (e UserRole) Valid() bool {
 	}
 }
 
+// Defines values for WallpaperType.
+const (
+	WallpaperTypeDesktop WallpaperType = "desktop"
+	WallpaperTypeMobile  WallpaperType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the WallpaperType enum.
+func (e WallpaperType) Valid() bool {
+	switch e {
+	case WallpaperTypeDesktop:
+		return true
+	case WallpaperTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WallpaperVisibility.
+const (
+	WallpaperVisibilityPrivate WallpaperVisibility = "private"
+	WallpaperVisibilityPublic  WallpaperVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the WallpaperVisibility enum.
+func (e WallpaperVisibility) Valid() bool {
+	switch e {
+	case WallpaperVisibilityPrivate:
+		return true
+	case WallpaperVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WallpaperBatchVisibilityRequestVisibility.
+const (
+	WallpaperBatchVisibilityRequestVisibilityPrivate WallpaperBatchVisibilityRequestVisibility = "private"
+	WallpaperBatchVisibilityRequestVisibilityPublic  WallpaperBatchVisibilityRequestVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the WallpaperBatchVisibilityRequestVisibility enum.
+func (e WallpaperBatchVisibilityRequestVisibility) Valid() bool {
+	switch e {
+	case WallpaperBatchVisibilityRequestVisibilityPrivate:
+		return true
+	case WallpaperBatchVisibilityRequestVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WallpaperPatchRequestType.
+const (
+	WallpaperPatchRequestTypeDesktop WallpaperPatchRequestType = "desktop"
+	WallpaperPatchRequestTypeMobile  WallpaperPatchRequestType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the WallpaperPatchRequestType enum.
+func (e WallpaperPatchRequestType) Valid() bool {
+	switch e {
+	case WallpaperPatchRequestTypeDesktop:
+		return true
+	case WallpaperPatchRequestTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WallpaperPatchRequestVisibility.
+const (
+	WallpaperPatchRequestVisibilityPrivate WallpaperPatchRequestVisibility = "private"
+	WallpaperPatchRequestVisibilityPublic  WallpaperPatchRequestVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the WallpaperPatchRequestVisibility enum.
+func (e WallpaperPatchRequestVisibility) Valid() bool {
+	switch e {
+	case WallpaperPatchRequestVisibilityPrivate:
+		return true
+	case WallpaperPatchRequestVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WallpaperUploadResultType.
+const (
+	WallpaperUploadResultTypeDesktop WallpaperUploadResultType = "desktop"
+	WallpaperUploadResultTypeMobile  WallpaperUploadResultType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the WallpaperUploadResultType enum.
+func (e WallpaperUploadResultType) Valid() bool {
+	switch e {
+	case WallpaperUploadResultTypeDesktop:
+		return true
+	case WallpaperUploadResultTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WallpaperUploadResultVisibility.
+const (
+	WallpaperUploadResultVisibilityPrivate WallpaperUploadResultVisibility = "private"
+	WallpaperUploadResultVisibilityPublic  WallpaperUploadResultVisibility = "public"
+)
+
+// Valid indicates whether the value is a known member of the WallpaperUploadResultVisibility enum.
+func (e WallpaperUploadResultVisibility) Valid() bool {
+	switch e {
+	case WallpaperUploadResultVisibilityPrivate:
+		return true
+	case WallpaperUploadResultVisibilityPublic:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListBookmarksParamsScope.
 const (
-	All       ListBookmarksParamsScope = "all"
-	Group     ListBookmarksParamsScope = "group"
-	Ungrouped ListBookmarksParamsScope = "ungrouped"
+	ListBookmarksParamsScopeAll       ListBookmarksParamsScope = "all"
+	ListBookmarksParamsScopeGroup     ListBookmarksParamsScope = "group"
+	ListBookmarksParamsScopeUngrouped ListBookmarksParamsScope = "ungrouped"
 )
 
 // Valid indicates whether the value is a known member of the ListBookmarksParamsScope enum.
 func (e ListBookmarksParamsScope) Valid() bool {
 	switch e {
-	case All:
+	case ListBookmarksParamsScopeAll:
 		return true
-	case Group:
+	case ListBookmarksParamsScopeGroup:
 		return true
-	case Ungrouped:
+	case ListBookmarksParamsScopeUngrouped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListFilesParamsSort.
+const (
+	ListFilesParamsSortCtime ListFilesParamsSort = "ctime"
+	ListFilesParamsSortMtime ListFilesParamsSort = "mtime"
+	ListFilesParamsSortName  ListFilesParamsSort = "name"
+	ListFilesParamsSortSize  ListFilesParamsSort = "size"
+)
+
+// Valid indicates whether the value is a known member of the ListFilesParamsSort enum.
+func (e ListFilesParamsSort) Valid() bool {
+	switch e {
+	case ListFilesParamsSortCtime:
+		return true
+	case ListFilesParamsSortMtime:
+		return true
+	case ListFilesParamsSortName:
+		return true
+	case ListFilesParamsSortSize:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListFilesParamsDir.
+const (
+	ListFilesParamsDirAsc  ListFilesParamsDir = "asc"
+	ListFilesParamsDirDesc ListFilesParamsDir = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListFilesParamsDir enum.
+func (e ListFilesParamsDir) Valid() bool {
+	switch e {
+	case ListFilesParamsDirAsc:
+		return true
+	case ListFilesParamsDirDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListFilesParamsShowHidden.
+const (
+	ListFilesParamsShowHiddenN0 ListFilesParamsShowHidden = 0
+	ListFilesParamsShowHiddenN1 ListFilesParamsShowHidden = 1
+)
+
+// Valid indicates whether the value is a known member of the ListFilesParamsShowHidden enum.
+func (e ListFilesParamsShowHidden) Valid() bool {
+	switch e {
+	case ListFilesParamsShowHiddenN0:
+		return true
+	case ListFilesParamsShowHiddenN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetFileSearchPageParamsSort.
+const (
+	GetFileSearchPageParamsSortCtime GetFileSearchPageParamsSort = "ctime"
+	GetFileSearchPageParamsSortMtime GetFileSearchPageParamsSort = "mtime"
+	GetFileSearchPageParamsSortName  GetFileSearchPageParamsSort = "name"
+	GetFileSearchPageParamsSortSize  GetFileSearchPageParamsSort = "size"
+)
+
+// Valid indicates whether the value is a known member of the GetFileSearchPageParamsSort enum.
+func (e GetFileSearchPageParamsSort) Valid() bool {
+	switch e {
+	case GetFileSearchPageParamsSortCtime:
+		return true
+	case GetFileSearchPageParamsSortMtime:
+		return true
+	case GetFileSearchPageParamsSortName:
+		return true
+	case GetFileSearchPageParamsSortSize:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetFileSearchPageParamsDir.
+const (
+	GetFileSearchPageParamsDirAsc  GetFileSearchPageParamsDir = "asc"
+	GetFileSearchPageParamsDirDesc GetFileSearchPageParamsDir = "desc"
+)
+
+// Valid indicates whether the value is a known member of the GetFileSearchPageParamsDir enum.
+func (e GetFileSearchPageParamsDir) Valid() bool {
+	switch e {
+	case GetFileSearchPageParamsDirAsc:
+		return true
+	case GetFileSearchPageParamsDirDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetFileSearchPageParamsShowHidden.
+const (
+	GetFileSearchPageParamsShowHiddenN0 GetFileSearchPageParamsShowHidden = 0
+	GetFileSearchPageParamsShowHiddenN1 GetFileSearchPageParamsShowHidden = 1
+)
+
+// Valid indicates whether the value is a known member of the GetFileSearchPageParamsShowHidden enum.
+func (e GetFileSearchPageParamsShowHidden) Valid() bool {
+	switch e {
+	case GetFileSearchPageParamsShowHiddenN0:
+		return true
+	case GetFileSearchPageParamsShowHiddenN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetFileTreeParamsIncludeFiles.
+const (
+	GetFileTreeParamsIncludeFilesN0 GetFileTreeParamsIncludeFiles = 0
+	GetFileTreeParamsIncludeFilesN1 GetFileTreeParamsIncludeFiles = 1
+)
+
+// Valid indicates whether the value is a known member of the GetFileTreeParamsIncludeFiles enum.
+func (e GetFileTreeParamsIncludeFiles) Valid() bool {
+	switch e {
+	case GetFileTreeParamsIncludeFilesN0:
+		return true
+	case GetFileTreeParamsIncludeFilesN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListMusicTracksParamsScope.
+const (
+	ListMusicTracksParamsScopeAll       ListMusicTracksParamsScope = "all"
+	ListMusicTracksParamsScopeFavorites ListMusicTracksParamsScope = "favorites"
+	ListMusicTracksParamsScopeMine      ListMusicTracksParamsScope = "mine"
+)
+
+// Valid indicates whether the value is a known member of the ListMusicTracksParamsScope enum.
+func (e ListMusicTracksParamsScope) Valid() bool {
+	switch e {
+	case ListMusicTracksParamsScopeAll:
+		return true
+	case ListMusicTracksParamsScopeFavorites:
+		return true
+	case ListMusicTracksParamsScopeMine:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListMusicTracksParamsSort.
+const (
+	Album   ListMusicTracksParamsSort = "album"
+	Artist  ListMusicTracksParamsSort = "artist"
+	Created ListMusicTracksParamsSort = "created"
+	Recent  ListMusicTracksParamsSort = "recent"
+	Title   ListMusicTracksParamsSort = "title"
+)
+
+// Valid indicates whether the value is a known member of the ListMusicTracksParamsSort enum.
+func (e ListMusicTracksParamsSort) Valid() bool {
+	switch e {
+	case Album:
+		return true
+	case Artist:
+		return true
+	case Created:
+		return true
+	case Recent:
+		return true
+	case Title:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListMusicTracksParamsHasVideo.
+const (
+	ListMusicTracksParamsHasVideoFalse ListMusicTracksParamsHasVideo = "false"
+	ListMusicTracksParamsHasVideoN0    ListMusicTracksParamsHasVideo = "0"
+	ListMusicTracksParamsHasVideoN1    ListMusicTracksParamsHasVideo = "1"
+	ListMusicTracksParamsHasVideoTrue  ListMusicTracksParamsHasVideo = "true"
+)
+
+// Valid indicates whether the value is a known member of the ListMusicTracksParamsHasVideo enum.
+func (e ListMusicTracksParamsHasVideo) Valid() bool {
+	switch e {
+	case ListMusicTracksParamsHasVideoFalse:
+		return true
+	case ListMusicTracksParamsHasVideoN0:
+		return true
+	case ListMusicTracksParamsHasVideoN1:
+		return true
+	case ListMusicTracksParamsHasVideoTrue:
 		return true
 	default:
 		return false
@@ -239,16 +1160,52 @@ func (e GetNoteTreeChildrenParamsParentType) Valid() bool {
 
 // Defines values for GetPublicFaviconParamsFormat.
 const (
-	Image GetPublicFaviconParamsFormat = "image"
-	Json  GetPublicFaviconParamsFormat = "json"
+	GetPublicFaviconParamsFormatImage GetPublicFaviconParamsFormat = "image"
+	GetPublicFaviconParamsFormatJson  GetPublicFaviconParamsFormat = "json"
 )
 
 // Valid indicates whether the value is a known member of the GetPublicFaviconParamsFormat enum.
 func (e GetPublicFaviconParamsFormat) Valid() bool {
 	switch e {
-	case Image:
+	case GetPublicFaviconParamsFormatImage:
 		return true
-	case Json:
+	case GetPublicFaviconParamsFormatJson:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetPublicRandomWallpaperParamsType.
+const (
+	GetPublicRandomWallpaperParamsTypeDesktop GetPublicRandomWallpaperParamsType = "desktop"
+	GetPublicRandomWallpaperParamsTypeMobile  GetPublicRandomWallpaperParamsType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the GetPublicRandomWallpaperParamsType enum.
+func (e GetPublicRandomWallpaperParamsType) Valid() bool {
+	switch e {
+	case GetPublicRandomWallpaperParamsTypeDesktop:
+		return true
+	case GetPublicRandomWallpaperParamsTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetPublicRandomWallpaperParamsFormat.
+const (
+	GetPublicRandomWallpaperParamsFormatImage GetPublicRandomWallpaperParamsFormat = "image"
+	GetPublicRandomWallpaperParamsFormatJson  GetPublicRandomWallpaperParamsFormat = "json"
+)
+
+// Valid indicates whether the value is a known member of the GetPublicRandomWallpaperParamsFormat enum.
+func (e GetPublicRandomWallpaperParamsFormat) Valid() bool {
+	switch e {
+	case GetPublicRandomWallpaperParamsFormatImage:
+		return true
+	case GetPublicRandomWallpaperParamsFormatJson:
 		return true
 	default:
 		return false
@@ -291,6 +1248,33 @@ func (e ListRemindersParamsGroup) Valid() bool {
 	}
 }
 
+// Defines values for ListSharesParamsKind.
+const (
+	ListSharesParamsKindBookmarkGroup ListSharesParamsKind = "bookmark_group"
+	ListSharesParamsKindFile          ListSharesParamsKind = "file"
+	ListSharesParamsKindNote          ListSharesParamsKind = "note"
+	ListSharesParamsKindNotebook      ListSharesParamsKind = "notebook"
+	ListSharesParamsKindPlaylist      ListSharesParamsKind = "playlist"
+)
+
+// Valid indicates whether the value is a known member of the ListSharesParamsKind enum.
+func (e ListSharesParamsKind) Valid() bool {
+	switch e {
+	case ListSharesParamsKindBookmarkGroup:
+		return true
+	case ListSharesParamsKindFile:
+		return true
+	case ListSharesParamsKindNote:
+		return true
+	case ListSharesParamsKindNotebook:
+		return true
+	case ListSharesParamsKindPlaylist:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetUserAvatarParamsOriginal.
 const (
 	GetUserAvatarParamsOriginalN1   GetUserAvatarParamsOriginal = "1"
@@ -321,6 +1305,126 @@ func (e RevokeUserSessionsParamsExceptCurrent) Valid() bool {
 	case RevokeUserSessionsParamsExceptCurrentN1:
 		return true
 	case RevokeUserSessionsParamsExceptCurrentTrue:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListWallpapersParamsScope.
+const (
+	ListWallpapersParamsScopeAll       ListWallpapersParamsScope = "all"
+	ListWallpapersParamsScopeFavorites ListWallpapersParamsScope = "favorites"
+	ListWallpapersParamsScopeMine      ListWallpapersParamsScope = "mine"
+	ListWallpapersParamsScopePublic    ListWallpapersParamsScope = "public"
+)
+
+// Valid indicates whether the value is a known member of the ListWallpapersParamsScope enum.
+func (e ListWallpapersParamsScope) Valid() bool {
+	switch e {
+	case ListWallpapersParamsScopeAll:
+		return true
+	case ListWallpapersParamsScopeFavorites:
+		return true
+	case ListWallpapersParamsScopeMine:
+		return true
+	case ListWallpapersParamsScopePublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListWallpapersParamsType.
+const (
+	ListWallpapersParamsTypeDesktop ListWallpapersParamsType = "desktop"
+	ListWallpapersParamsTypeMobile  ListWallpapersParamsType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the ListWallpapersParamsType enum.
+func (e ListWallpapersParamsType) Valid() bool {
+	switch e {
+	case ListWallpapersParamsTypeDesktop:
+		return true
+	case ListWallpapersParamsTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListWallpapersSlashParamsScope.
+const (
+	ListWallpapersSlashParamsScopeAll       ListWallpapersSlashParamsScope = "all"
+	ListWallpapersSlashParamsScopeFavorites ListWallpapersSlashParamsScope = "favorites"
+	ListWallpapersSlashParamsScopeMine      ListWallpapersSlashParamsScope = "mine"
+	ListWallpapersSlashParamsScopePublic    ListWallpapersSlashParamsScope = "public"
+)
+
+// Valid indicates whether the value is a known member of the ListWallpapersSlashParamsScope enum.
+func (e ListWallpapersSlashParamsScope) Valid() bool {
+	switch e {
+	case ListWallpapersSlashParamsScopeAll:
+		return true
+	case ListWallpapersSlashParamsScopeFavorites:
+		return true
+	case ListWallpapersSlashParamsScopeMine:
+		return true
+	case ListWallpapersSlashParamsScopePublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListWallpapersSlashParamsType.
+const (
+	ListWallpapersSlashParamsTypeDesktop ListWallpapersSlashParamsType = "desktop"
+	ListWallpapersSlashParamsTypeMobile  ListWallpapersSlashParamsType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the ListWallpapersSlashParamsType enum.
+func (e ListWallpapersSlashParamsType) Valid() bool {
+	switch e {
+	case ListWallpapersSlashParamsTypeDesktop:
+		return true
+	case ListWallpapersSlashParamsTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetRandomWallpaperParamsType.
+const (
+	GetRandomWallpaperParamsTypeDesktop GetRandomWallpaperParamsType = "desktop"
+	GetRandomWallpaperParamsTypeMobile  GetRandomWallpaperParamsType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the GetRandomWallpaperParamsType enum.
+func (e GetRandomWallpaperParamsType) Valid() bool {
+	switch e {
+	case GetRandomWallpaperParamsTypeDesktop:
+		return true
+	case GetRandomWallpaperParamsTypeMobile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SetWallpaperSlotParamsType.
+const (
+	SetWallpaperSlotParamsTypeDesktop SetWallpaperSlotParamsType = "desktop"
+	SetWallpaperSlotParamsTypeMobile  SetWallpaperSlotParamsType = "mobile"
+)
+
+// Valid indicates whether the value is a known member of the SetWallpaperSlotParamsType enum.
+func (e SetWallpaperSlotParamsType) Valid() bool {
+	switch e {
+	case SetWallpaperSlotParamsTypeDesktop:
+		return true
+	case SetWallpaperSlotParamsTypeMobile:
 		return true
 	default:
 		return false
@@ -487,6 +1591,287 @@ type DeleteAccountRequest struct {
 	Password string  `json:"password"`
 }
 
+// DirSizeResult defines model for DirSizeResult.
+type DirSizeResult struct {
+	Dirs  int    `json:"dirs"`
+	Files int    `json:"files"`
+	Path  string `json:"path"`
+	Size  int    `json:"size"`
+}
+
+// FileChownRequest defines model for FileChownRequest.
+type FileChownRequest struct {
+	Gid       int      `json:"gid"`
+	Paths     []string `json:"paths"`
+	Recursive *bool    `json:"recursive,omitempty"`
+	Uid       int      `json:"uid"`
+}
+
+// FileCreateRequest defines model for FileCreateRequest.
+type FileCreateRequest struct {
+	Content *string `json:"content,omitempty"`
+	Name    string  `json:"name"`
+	Path    string  `json:"path"`
+}
+
+// FileDraft defines model for FileDraft.
+type FileDraft struct {
+	Content   string `json:"content"`
+	Size      int    `json:"size"`
+	UpdatedAt int    `json:"updatedAt"`
+}
+
+// FileDraftRequest defines model for FileDraftRequest.
+type FileDraftRequest struct {
+	Content string `json:"content"`
+	Path    string `json:"path"`
+}
+
+// FileDraftSaveResponse defines model for FileDraftSaveResponse.
+type FileDraftSaveResponse struct {
+	SavedAt int `json:"savedAt"`
+}
+
+// FileEntry defines model for FileEntry.
+type FileEntry struct {
+	Birthtime      int                     `json:"birthtime"`
+	Ctime          int                     `json:"ctime"`
+	Ext            string                  `json:"ext"`
+	Gid            int                     `json:"gid"`
+	HardLink       bool                    `json:"hardLink"`
+	IsSymlink      bool                    `json:"isSymlink"`
+	IsText         bool                    `json:"isText"`
+	Kind           FileEntryKind           `json:"kind"`
+	LinkExternal   bool                    `json:"linkExternal"`
+	LinkTarget     *string                 `json:"linkTarget,omitempty"`
+	LinkTargetType FileEntryLinkTargetType `json:"linkTargetType"`
+	Mime           string                  `json:"mime"`
+	Mode           string                  `json:"mode"`
+	ModeText       string                  `json:"modeText"`
+	Mtime          int                     `json:"mtime"`
+	Name           string                  `json:"name"`
+	Nlink          int                     `json:"nlink"`
+	Path           string                  `json:"path"`
+	Size           int                     `json:"size"`
+	Uid            int                     `json:"uid"`
+	WasSkipped     *bool                   `json:"wasSkipped,omitempty"`
+}
+
+// FileEntryKind defines model for FileEntry.Kind.
+type FileEntryKind string
+
+// FileEntryLinkTargetType defines model for FileEntry.LinkTargetType.
+type FileEntryLinkTargetType string
+
+// FileExistsRequest defines model for FileExistsRequest.
+type FileExistsRequest struct {
+	Names []string `json:"names"`
+	Path  string   `json:"path"`
+}
+
+// FileExistsResponse defines model for FileExistsResponse.
+type FileExistsResponse struct {
+	Existing []string `json:"existing"`
+}
+
+// FileFavorite defines model for FileFavorite.
+type FileFavorite struct {
+	CreatedAt int              `json:"createdAt"`
+	Id        string           `json:"id"`
+	Kind      FileFavoriteKind `json:"kind"`
+	Name      string           `json:"name"`
+	Path      string           `json:"path"`
+}
+
+// FileFavoriteKind defines model for FileFavorite.Kind.
+type FileFavoriteKind string
+
+// FileFavoriteList defines model for FileFavoriteList.
+type FileFavoriteList struct {
+	Items []FileFavorite `json:"items"`
+}
+
+// FileFavoriteToggleResponse defines model for FileFavoriteToggleResponse.
+type FileFavoriteToggleResponse struct {
+	Favorite  *FileFavorite `json:"favorite,omitempty"`
+	Favorited bool          `json:"favorited"`
+}
+
+// FileHistoryEntry defines model for FileHistoryEntry.
+type FileHistoryEntry struct {
+	Id       string               `json:"id"`
+	Kind     FileHistoryEntryKind `json:"kind"`
+	Name     string               `json:"name"`
+	OpenedAt int                  `json:"openedAt"`
+	Path     string               `json:"path"`
+}
+
+// FileHistoryEntryKind defines model for FileHistoryEntry.Kind.
+type FileHistoryEntryKind string
+
+// FileHistoryList defines model for FileHistoryList.
+type FileHistoryList struct {
+	Items []FileHistoryEntry `json:"items"`
+}
+
+// FileListResult defines model for FileListResult.
+type FileListResult struct {
+	Counts struct {
+		Dirs  int `json:"dirs"`
+		Files int `json:"files"`
+	} `json:"counts"`
+	Entries    []FileEntry `json:"entries"`
+	NextCursor string      `json:"nextCursor"`
+	Page       int         `json:"page"`
+	PageSize   int         `json:"pageSize"`
+	Parent     string      `json:"parent"`
+	Path       string      `json:"path"`
+	Rev        string      `json:"rev"`
+	Total      int         `json:"total"`
+}
+
+// FileModeRequest defines model for FileModeRequest.
+type FileModeRequest struct {
+	Mode      string   `json:"mode"`
+	Paths     []string `json:"paths"`
+	Recursive *bool    `json:"recursive,omitempty"`
+}
+
+// FileOfflineRequest defines model for FileOfflineRequest.
+type FileOfflineRequest struct {
+	Name *string `json:"name,omitempty"`
+	Path string  `json:"path"`
+	Url  string  `json:"url"`
+}
+
+// FilePathNameRequest defines model for FilePathNameRequest.
+type FilePathNameRequest struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// FilePathRequest defines model for FilePathRequest.
+type FilePathRequest struct {
+	Path string `json:"path"`
+}
+
+// FileRestoreBatchRequest defines model for FileRestoreBatchRequest.
+type FileRestoreBatchRequest struct {
+	Conflict *FileRestoreBatchRequestConflict `json:"conflict,omitempty"`
+	Ids      []string                         `json:"ids"`
+}
+
+// FileRestoreBatchRequestConflict defines model for FileRestoreBatchRequest.Conflict.
+type FileRestoreBatchRequestConflict string
+
+// FileRestoreRequest defines model for FileRestoreRequest.
+type FileRestoreRequest struct {
+	Conflict *FileRestoreRequestConflict `json:"conflict,omitempty"`
+	Id       string                      `json:"id"`
+}
+
+// FileRestoreRequestConflict defines model for FileRestoreRequest.Conflict.
+type FileRestoreRequestConflict string
+
+// FileRestoreResponse defines model for FileRestoreResponse.
+type FileRestoreResponse struct {
+	Path string `json:"path"`
+}
+
+// FileRevision defines model for FileRevision.
+type FileRevision struct {
+	CreatedAt int    `json:"createdAt"`
+	Id        string `json:"id"`
+	Name      string `json:"name"`
+	Size      int    `json:"size"`
+}
+
+// FileRevisionDetail defines model for FileRevisionDetail.
+type FileRevisionDetail struct {
+	Content   string `json:"content"`
+	CreatedAt int    `json:"createdAt"`
+	Id        string `json:"id"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Size      int    `json:"size"`
+}
+
+// FileRevisionList defines model for FileRevisionList.
+type FileRevisionList struct {
+	Items []FileRevision `json:"items"`
+}
+
+// FileSearchScanRequest defines model for FileSearchScanRequest.
+type FileSearchScanRequest struct {
+	Deep  *bool   `json:"deep,omitempty"`
+	Force *bool   `json:"force,omitempty"`
+	Path  *string `json:"path,omitempty"`
+}
+
+// FileTextResult defines model for FileTextResult.
+type FileTextResult struct {
+	Content string `json:"content"`
+	Mtime   int    `json:"mtime"`
+	Path    string `json:"path"`
+	Size    int    `json:"size"`
+}
+
+// FileTextWriteRequest defines model for FileTextWriteRequest.
+type FileTextWriteRequest struct {
+	Content string `json:"content"`
+	Path    string `json:"path"`
+}
+
+// FileTransferRequest defines model for FileTransferRequest.
+type FileTransferRequest struct {
+	Conflict *FileTransferRequestConflict `json:"conflict,omitempty"`
+	Paths    []string                     `json:"paths"`
+	To       string                       `json:"to"`
+}
+
+// FileTransferRequestConflict defines model for FileTransferRequest.Conflict.
+type FileTransferRequestConflict string
+
+// FileTreeEntry defines model for FileTreeEntry.
+type FileTreeEntry struct {
+	Kind FileTreeEntryKind `json:"kind"`
+	Name string            `json:"name"`
+	Path string            `json:"path"`
+}
+
+// FileTreeEntryKind defines model for FileTreeEntry.Kind.
+type FileTreeEntryKind string
+
+// FileTreePage defines model for FileTreePage.
+type FileTreePage struct {
+	Items      []FileTreeEntry `json:"items"`
+	NextCursor string          `json:"nextCursor"`
+}
+
+// FileUnzipRequest defines model for FileUnzipRequest.
+type FileUnzipRequest struct {
+	Dest *string `json:"dest,omitempty"`
+	Path string  `json:"path"`
+}
+
+// FileWriteResult defines model for FileWriteResult.
+type FileWriteResult struct {
+	Mtime int `json:"mtime"`
+	Size  int `json:"size"`
+}
+
+// FileZipRequest defines model for FileZipRequest.
+type FileZipRequest struct {
+	Dest  string   `json:"dest"`
+	Name  string   `json:"name"`
+	Paths []string `json:"paths"`
+}
+
+// FilesPathsRequest defines model for FilesPathsRequest.
+type FilesPathsRequest struct {
+	Paths []string `json:"paths"`
+}
+
 // HealthResponse defines model for HealthResponse.
 type HealthResponse struct {
 	Status HealthResponseStatus `json:"status"`
@@ -498,11 +1883,353 @@ type HealthResponse struct {
 // HealthResponseStatus defines model for HealthResponse.Status.
 type HealthResponseStatus string
 
+// HostedImage defines model for HostedImage.
+type HostedImage struct {
+	CreatedAt int    `json:"createdAt"`
+	Height    int    `json:"height"`
+	Html      string `json:"html"`
+	Id        string `json:"id"`
+	Markdown  string `json:"markdown"`
+	Mime      string `json:"mime"`
+	Size      int    `json:"size"`
+	ThumbUrl  string `json:"thumbUrl"`
+	Title     string `json:"title"`
+	Url       string `json:"url"`
+	Width     int    `json:"width"`
+}
+
+// IdsRequest defines model for IdsRequest.
+type IdsRequest struct {
+	Ids []string `json:"ids"`
+}
+
+// ImageCounts defines model for ImageCounts.
+type ImageCounts struct {
+	Active int `json:"active"`
+	Trash  int `json:"trash"`
+}
+
+// ImagePage defines model for ImagePage.
+type ImagePage struct {
+	Items      []HostedImage `json:"items"`
+	NextCursor string        `json:"nextCursor"`
+	Page       int           `json:"page"`
+	PageSize   int           `json:"pageSize"`
+	Total      int           `json:"total"`
+}
+
+// ImageUploadResult defines model for ImageUploadResult.
+type ImageUploadResult struct {
+	CreatedAt int    `json:"createdAt"`
+	Duplicate *bool  `json:"duplicate,omitempty"`
+	Height    int    `json:"height"`
+	Html      string `json:"html"`
+	Id        string `json:"id"`
+	Markdown  string `json:"markdown"`
+	Mime      string `json:"mime"`
+	Restored  *bool  `json:"restored,omitempty"`
+	Size      int    `json:"size"`
+	ThumbUrl  string `json:"thumbUrl"`
+	Title     string `json:"title"`
+	Url       string `json:"url"`
+	Width     int    `json:"width"`
+}
+
+// JsonObject defines model for JsonObject.
+type JsonObject map[string]any
+
+// LibraryChallengeVerifyRequest defines model for LibraryChallengeVerifyRequest.
+type LibraryChallengeVerifyRequest struct {
+	ChallengeId string `json:"challengeId"`
+	Responses   []struct {
+		Hash  string `json:"hash"`
+		Index int    `json:"index"`
+	} `json:"responses"`
+}
+
+// LibraryChallengeVerifyResponse defines model for LibraryChallengeVerifyResponse.
+type LibraryChallengeVerifyResponse struct {
+	Passed bool `json:"passed"`
+}
+
+// LibraryCleanupPreviewResponse defines model for LibraryCleanupPreviewResponse.
+type LibraryCleanupPreviewResponse struct {
+	Blobs int `json:"blobs"`
+	Bytes int `json:"bytes"`
+}
+
+// LibraryCleanupThumbnailsRequest defines model for LibraryCleanupThumbnailsRequest.
+type LibraryCleanupThumbnailsRequest struct {
+	Scope []LibraryCleanupThumbnailsRequestScope `json:"scope"`
+}
+
+// LibraryCleanupThumbnailsRequestScope defines model for LibraryCleanupThumbnailsRequest.Scope.
+type LibraryCleanupThumbnailsRequestScope string
+
+// LibraryInstantUploadRequest defines model for LibraryInstantUploadRequest.
+type LibraryInstantUploadRequest struct {
+	ChallengeId string                                 `json:"challengeId"`
+	FullHash    string                                 `json:"fullHash"`
+	Name        *string                                `json:"name,omitempty"`
+	Path        *string                                `json:"path,omitempty"`
+	PlaylistId  *string                                `json:"playlistId,omitempty"`
+	Purpose     LibraryInstantUploadRequestPurpose     `json:"purpose"`
+	Title       *string                                `json:"title,omitempty"`
+	Type        *LibraryInstantUploadRequestType       `json:"type,omitempty"`
+	Visibility  *LibraryInstantUploadRequestVisibility `json:"visibility,omitempty"`
+}
+
+// LibraryInstantUploadRequestPurpose defines model for LibraryInstantUploadRequest.Purpose.
+type LibraryInstantUploadRequestPurpose string
+
+// LibraryInstantUploadRequestType defines model for LibraryInstantUploadRequest.Type.
+type LibraryInstantUploadRequestType string
+
+// LibraryInstantUploadRequestVisibility defines model for LibraryInstantUploadRequest.Visibility.
+type LibraryInstantUploadRequestVisibility string
+
+// LibraryProbeRequest defines model for LibraryProbeRequest.
+type LibraryProbeRequest struct {
+	QuickHash string `json:"quickHash"`
+	Size      int    `json:"size"`
+}
+
 // LoginRequest defines model for LoginRequest.
 type LoginRequest struct {
 	Code     *string `json:"code,omitempty"`
 	Password *string `json:"password,omitempty"`
 	Username string  `json:"username"`
+}
+
+// MusicBatchFavoriteRequest defines model for MusicBatchFavoriteRequest.
+type MusicBatchFavoriteRequest struct {
+	Favorite bool     `json:"favorite"`
+	Ids      []string `json:"ids"`
+}
+
+// MusicBatchResultResponse defines model for MusicBatchResultResponse.
+type MusicBatchResultResponse struct {
+	Skipped int `json:"skipped"`
+	Updated int `json:"updated"`
+}
+
+// MusicBatchVisibilityRequest defines model for MusicBatchVisibilityRequest.
+type MusicBatchVisibilityRequest struct {
+	Ids        []string                              `json:"ids"`
+	Visibility MusicBatchVisibilityRequestVisibility `json:"visibility"`
+}
+
+// MusicBatchVisibilityRequestVisibility defines model for MusicBatchVisibilityRequest.Visibility.
+type MusicBatchVisibilityRequestVisibility string
+
+// MusicCounts defines model for MusicCounts.
+type MusicCounts struct {
+	All               int `json:"all"`
+	FavoritePlaylists int `json:"favoritePlaylists"`
+	Favorites         int `json:"favorites"`
+	Mine              int `json:"mine"`
+	TrashPlaylists    int `json:"trashPlaylists"`
+	TrashTracks       int `json:"trashTracks"`
+	Videos            int `json:"videos"`
+}
+
+// MusicDevice defines model for MusicDevice.
+type MusicDevice struct {
+	Id     string  `json:"id"`
+	Name   string  `json:"name"`
+	Rate   float32 `json:"rate"`
+	Volume float32 `json:"volume"`
+}
+
+// MusicDeviceList defines model for MusicDeviceList.
+type MusicDeviceList struct {
+	Items []MusicDevice `json:"items"`
+}
+
+// MusicFavoriteRequest defines model for MusicFavoriteRequest.
+type MusicFavoriteRequest struct {
+	Favorite bool `json:"favorite"`
+}
+
+// MusicPlaybackInput defines model for MusicPlaybackInput.
+type MusicPlaybackInput struct {
+	Claim      *bool                     `json:"claim,omitempty"`
+	DeviceId   string                    `json:"deviceId"`
+	DeviceName *string                   `json:"deviceName,omitempty"`
+	Playing    *bool                     `json:"playing,omitempty"`
+	Position   *float32                  `json:"position,omitempty"`
+	Queue      *[]string                 `json:"queue,omitempty"`
+	Repeat     *MusicPlaybackInputRepeat `json:"repeat,omitempty"`
+	Shuffle    *bool                     `json:"shuffle,omitempty"`
+	TrackId    *string                   `json:"trackId,omitempty"`
+}
+
+// MusicPlaybackInputRepeat defines model for MusicPlaybackInput.Repeat.
+type MusicPlaybackInputRepeat string
+
+// MusicPlaybackState defines model for MusicPlaybackState.
+type MusicPlaybackState struct {
+	DeviceId   string                   `json:"deviceId"`
+	DeviceName string                   `json:"deviceName"`
+	Playing    bool                     `json:"playing"`
+	Position   float32                  `json:"position"`
+	Queue      []MusicTrack             `json:"queue"`
+	Repeat     MusicPlaybackStateRepeat `json:"repeat"`
+	ServerNow  int                      `json:"serverNow"`
+	Shuffle    bool                     `json:"shuffle"`
+	Track      MusicTrack               `json:"track"`
+	UpdatedAt  int                      `json:"updatedAt"`
+}
+
+// MusicPlaybackStateRepeat defines model for MusicPlaybackState.Repeat.
+type MusicPlaybackStateRepeat string
+
+// MusicPlaylist defines model for MusicPlaylist.
+type MusicPlaylist struct {
+	CoverUrl      string                  `json:"coverUrl"`
+	CreatedAt     int                     `json:"createdAt"`
+	Favorite      bool                    `json:"favorite"`
+	FavoriteCount int                     `json:"favoriteCount"`
+	Id            string                  `json:"id"`
+	Name          string                  `json:"name"`
+	OwnerId       string                  `json:"ownerId"`
+	OwnerName     string                  `json:"ownerName"`
+	OwnerUsername string                  `json:"ownerUsername"`
+	TrackCount    int                     `json:"trackCount"`
+	UpdatedAt     int                     `json:"updatedAt"`
+	Visibility    MusicPlaylistVisibility `json:"visibility"`
+}
+
+// MusicPlaylistVisibility defines model for MusicPlaylist.Visibility.
+type MusicPlaylistVisibility string
+
+// MusicPlaylistCopyRequest defines model for MusicPlaylistCopyRequest.
+type MusicPlaylistCopyRequest struct {
+	Name *string `json:"name,omitempty"`
+}
+
+// MusicPlaylistCreateRequest defines model for MusicPlaylistCreateRequest.
+type MusicPlaylistCreateRequest struct {
+	Name       string                                `json:"name"`
+	Visibility *MusicPlaylistCreateRequestVisibility `json:"visibility,omitempty"`
+}
+
+// MusicPlaylistCreateRequestVisibility defines model for MusicPlaylistCreateRequest.Visibility.
+type MusicPlaylistCreateRequestVisibility string
+
+// MusicPlaylistDetail defines model for MusicPlaylistDetail.
+type MusicPlaylistDetail struct {
+	Playlist MusicPlaylist `json:"playlist"`
+	Tracks   []MusicTrack  `json:"tracks"`
+}
+
+// MusicPlaylistPage defines model for MusicPlaylistPage.
+type MusicPlaylistPage struct {
+	Items      []MusicPlaylist `json:"items"`
+	NextCursor string          `json:"nextCursor"`
+	Page       int             `json:"page"`
+	PageSize   int             `json:"pageSize"`
+	Total      int             `json:"total"`
+}
+
+// MusicPlaylistPatchRequest defines model for MusicPlaylistPatchRequest.
+type MusicPlaylistPatchRequest struct {
+	Name       *string                              `json:"name,omitempty"`
+	Visibility *MusicPlaylistPatchRequestVisibility `json:"visibility,omitempty"`
+}
+
+// MusicPlaylistPatchRequestVisibility defines model for MusicPlaylistPatchRequest.Visibility.
+type MusicPlaylistPatchRequestVisibility string
+
+// MusicPlaylistTrackAddRequest defines model for MusicPlaylistTrackAddRequest.
+type MusicPlaylistTrackAddRequest struct {
+	TrackId string `json:"trackId"`
+}
+
+// MusicPlaylistTracksPositionRequest defines model for MusicPlaylistTracksPositionRequest.
+type MusicPlaylistTracksPositionRequest struct {
+	AfterId  *string  `json:"afterId,omitempty"`
+	BeforeId *string  `json:"beforeId,omitempty"`
+	Ids      []string `json:"ids"`
+}
+
+// MusicPlaylistTracksResponse defines model for MusicPlaylistTracksResponse.
+type MusicPlaylistTracksResponse struct {
+	Items []MusicTrack `json:"items"`
+}
+
+// MusicPositionRequest defines model for MusicPositionRequest.
+type MusicPositionRequest struct {
+	AfterId  *string `json:"afterId,omitempty"`
+	BeforeId *string `json:"beforeId,omitempty"`
+}
+
+// MusicRemoteRequest defines model for MusicRemoteRequest.
+type MusicRemoteRequest struct {
+	Command        map[string]any `json:"command"`
+	FromDeviceId   string         `json:"fromDeviceId"`
+	FromDeviceName *string        `json:"fromDeviceName,omitempty"`
+	TargetDeviceId string         `json:"targetDeviceId"`
+}
+
+// MusicTrack defines model for MusicTrack.
+type MusicTrack struct {
+	Album         string               `json:"album"`
+	Artist        string               `json:"artist"`
+	CoverUrl      string               `json:"coverUrl"`
+	CreatedAt     int                  `json:"createdAt"`
+	Duplicate     *bool                `json:"duplicate,omitempty"`
+	Duration      float32              `json:"duration"`
+	Favorite      bool                 `json:"favorite"`
+	HasLyrics     bool                 `json:"hasLyrics"`
+	HasVideo      bool                 `json:"hasVideo"`
+	Id            string               `json:"id"`
+	Lyrics        *string              `json:"lyrics,omitempty"`
+	OwnerId       string               `json:"ownerId"`
+	OwnerName     string               `json:"ownerName"`
+	OwnerUsername string               `json:"ownerUsername"`
+	Restored      *bool                `json:"restored,omitempty"`
+	Size          int                  `json:"size"`
+	StreamUrl     string               `json:"streamUrl"`
+	Title         string               `json:"title"`
+	VideoSize     int                  `json:"videoSize"`
+	VideoUrl      string               `json:"videoUrl"`
+	Visibility    MusicTrackVisibility `json:"visibility"`
+}
+
+// MusicTrackVisibility defines model for MusicTrack.Visibility.
+type MusicTrackVisibility string
+
+// MusicTrackPage defines model for MusicTrackPage.
+type MusicTrackPage struct {
+	Items      []MusicTrack `json:"items"`
+	NextCursor string       `json:"nextCursor"`
+	Page       int          `json:"page"`
+	PageSize   int          `json:"pageSize"`
+	Total      int          `json:"total"`
+}
+
+// MusicTrackUpdateRequest defines model for MusicTrackUpdateRequest.
+type MusicTrackUpdateRequest struct {
+	Album      *string                            `json:"album,omitempty"`
+	Artist     *string                            `json:"artist,omitempty"`
+	Cover      *string                            `json:"cover,omitempty"`
+	Lyrics     *string                            `json:"lyrics,omitempty"`
+	Title      *string                            `json:"title,omitempty"`
+	Visibility *MusicTrackUpdateRequestVisibility `json:"visibility,omitempty"`
+}
+
+// MusicTrackUpdateRequestVisibility defines model for MusicTrackUpdateRequest.Visibility.
+type MusicTrackUpdateRequestVisibility string
+
+// MusicUpdatedResponse defines model for MusicUpdatedResponse.
+type MusicUpdatedResponse struct {
+	Updated int `json:"updated"`
+}
+
+// MusicVideoLimitResponse defines model for MusicVideoLimitResponse.
+type MusicVideoLimitResponse struct {
+	MaxBytes int `json:"maxBytes"`
 }
 
 // NoteCreateRequest defines model for NoteCreateRequest.
@@ -824,6 +2551,53 @@ type ProfilePatch struct {
 	Username         *string `json:"username,omitempty"`
 }
 
+// PublicBookmark defines model for PublicBookmark.
+type PublicBookmark struct {
+	CreatedAt   int      `json:"createdAt"`
+	Description string   `json:"description"`
+	IconUrl     string   `json:"iconUrl"`
+	Id          string   `json:"id"`
+	Tags        []string `json:"tags"`
+	Title       string   `json:"title"`
+	Url         string   `json:"url"`
+}
+
+// PublicBookmarkPage defines model for PublicBookmarkPage.
+type PublicBookmarkPage struct {
+	Items      []PublicBookmark `json:"items"`
+	NextCursor string           `json:"nextCursor"`
+	Page       int              `json:"page"`
+	PageSize   int              `json:"pageSize"`
+	Total      int              `json:"total"`
+}
+
+// PublicShareLyricsResponse defines model for PublicShareLyricsResponse.
+type PublicShareLyricsResponse struct {
+	Lyrics string `json:"lyrics"`
+}
+
+// PublicShareSaveRequest defines model for PublicShareSaveRequest.
+type PublicShareSaveRequest struct {
+	BookmarkId *string `json:"bookmarkId,omitempty"`
+	DestPath   *string `json:"destPath,omitempty"`
+	EntryPath  *string `json:"entryPath,omitempty"`
+	GroupId    *string `json:"groupId,omitempty"`
+	Name       *string `json:"name,omitempty"`
+	NotebookId *string `json:"notebookId,omitempty"`
+	PlaylistId *string `json:"playlistId,omitempty"`
+	TrackId    *string `json:"trackId,omitempty"`
+}
+
+// PublicShareUnlockRequest defines model for PublicShareUnlockRequest.
+type PublicShareUnlockRequest struct {
+	Password string `json:"password"`
+}
+
+// PurgedResponse defines model for PurgedResponse.
+type PurgedResponse struct {
+	Purged int `json:"purged"`
+}
+
 // RegisterRequest defines model for RegisterRequest.
 type RegisterRequest struct {
 	Password string `json:"password"`
@@ -885,6 +2659,16 @@ type ReminderUpdateRequest struct {
 	Title    *string `json:"title,omitempty"`
 }
 
+// RemovedResponse defines model for RemovedResponse.
+type RemovedResponse struct {
+	Removed int `json:"removed"`
+}
+
+// RestoredResponse defines model for RestoredResponse.
+type RestoredResponse struct {
+	Restored int `json:"restored"`
+}
+
 // RevokedResponse defines model for RevokedResponse.
 type RevokedResponse struct {
 	Revoked int `json:"revoked"`
@@ -902,9 +2686,193 @@ type RuntimeLimits struct {
 	TasksHistory       int `json:"tasksHistory"`
 }
 
+// SearchCurrentEngineRequest defines model for SearchCurrentEngineRequest.
+type SearchCurrentEngineRequest struct {
+	EngineId string `json:"engineId"`
+}
+
+// SearchCurrentEngineResponse defines model for SearchCurrentEngineResponse.
+type SearchCurrentEngineResponse struct {
+	EngineId string `json:"engineId"`
+}
+
+// SearchEngine defines model for SearchEngine.
+type SearchEngine struct {
+	Color     string `json:"color"`
+	Icon      string `json:"icon"`
+	Id        string `json:"id"`
+	Letter    string `json:"letter"`
+	Name      string `json:"name"`
+	SortOrder int    `json:"sortOrder"`
+	Url       string `json:"url"`
+}
+
+// SearchEngineInput defines model for SearchEngineInput.
+type SearchEngineInput struct {
+	Color  *string `json:"color,omitempty"`
+	Icon   *string `json:"icon,omitempty"`
+	Letter *string `json:"letter,omitempty"`
+	Name   string  `json:"name"`
+	Url    string  `json:"url"`
+}
+
+// SearchEngineLimits defines model for SearchEngineLimits.
+type SearchEngineLimits struct {
+	Engines int `json:"engines"`
+	History int `json:"history"`
+}
+
+// SearchEngineListResult defines model for SearchEngineListResult.
+type SearchEngineListResult struct {
+	CurrentEngineId string              `json:"currentEngineId"`
+	Items           []SearchEngine      `json:"items"`
+	Limits          *SearchEngineLimits `json:"limits,omitempty"`
+}
+
+// SearchEngineUpdateRequest defines model for SearchEngineUpdateRequest.
+type SearchEngineUpdateRequest struct {
+	Color  *string `json:"color,omitempty"`
+	Icon   *string `json:"icon,omitempty"`
+	Letter *string `json:"letter,omitempty"`
+	Name   *string `json:"name,omitempty"`
+	Url    *string `json:"url,omitempty"`
+}
+
+// SearchHistoryEntry defines model for SearchHistoryEntry.
+type SearchHistoryEntry struct {
+	EngineId   string                 `json:"engineId"`
+	EngineName string                 `json:"engineName"`
+	Id         string                 `json:"id"`
+	Kind       SearchHistoryEntryKind `json:"kind"`
+	Query      string                 `json:"query"`
+	Time       int                    `json:"time"`
+}
+
+// SearchHistoryEntryKind defines model for SearchHistoryEntry.Kind.
+type SearchHistoryEntryKind string
+
+// SearchHistoryListResponse defines model for SearchHistoryListResponse.
+type SearchHistoryListResponse struct {
+	Items []SearchHistoryEntry `json:"items"`
+}
+
+// SearchHistoryRecordRequest defines model for SearchHistoryRecordRequest.
+type SearchHistoryRecordRequest struct {
+	EngineId *string                         `json:"engineId,omitempty"`
+	Kind     *SearchHistoryRecordRequestKind `json:"kind,omitempty"`
+	Query    string                          `json:"query"`
+}
+
+// SearchHistoryRecordRequestKind defines model for SearchHistoryRecordRequest.Kind.
+type SearchHistoryRecordRequestKind string
+
+// SearchIconFetchRequest defines model for SearchIconFetchRequest.
+type SearchIconFetchRequest struct {
+	Url string `json:"url"`
+}
+
+// SearchIconFetchResponse defines model for SearchIconFetchResponse.
+type SearchIconFetchResponse struct {
+	File    string  `json:"file"`
+	Preview *string `json:"preview,omitempty"`
+}
+
+// SearchIconUploadRequest defines model for SearchIconUploadRequest.
+type SearchIconUploadRequest struct {
+	Data string `json:"data"`
+	Mime string `json:"mime"`
+}
+
+// SearchIconUploadResponse defines model for SearchIconUploadResponse.
+type SearchIconUploadResponse struct {
+	File string `json:"file"`
+}
+
+// SearchPageResult defines model for SearchPageResult.
+type SearchPageResult struct {
+	HasMore  bool               `json:"hasMore"`
+	Items    []FileEntry        `json:"items"`
+	Limit    int                `json:"limit"`
+	Offset   int                `json:"offset"`
+	Snapshot SearchSnapshotInfo `json:"snapshot"`
+	Total    int                `json:"total"`
+}
+
+// SearchScanResponse defines model for SearchScanResponse.
+type SearchScanResponse struct {
+	Snapshot *SearchSnapshotInfo `json:"snapshot,omitempty"`
+	Task     *TaskView           `json:"task,omitempty"`
+}
+
+// SearchSnapshotInfo defines model for SearchSnapshotInfo.
+type SearchSnapshotInfo struct {
+	BuiltAt   int    `json:"builtAt"`
+	Id        string `json:"id"`
+	Stale     bool   `json:"stale"`
+	Total     int    `json:"total"`
+	Truncated bool   `json:"truncated"`
+}
+
 // SessionBatchRequest defines model for SessionBatchRequest.
 type SessionBatchRequest struct {
 	Ids []string `json:"ids"`
+}
+
+// ShareCreateRequest defines model for ShareCreateRequest.
+type ShareCreateRequest struct {
+	AllowPrivateTracks *bool                  `json:"allowPrivateTracks,omitempty"`
+	ExpiresHours       *int                   `json:"expiresHours,omitempty"`
+	Kind               ShareCreateRequestKind `json:"kind"`
+	Password           *string                `json:"password,omitempty"`
+	Target             string                 `json:"target"`
+}
+
+// ShareCreateRequestKind defines model for ShareCreateRequest.Kind.
+type ShareCreateRequestKind string
+
+// ShareItem defines model for ShareItem.
+type ShareItem struct {
+	AllowPrivateTracks bool      `json:"allowPrivateTracks"`
+	CreatedAt          int       `json:"createdAt"`
+	Downloads          int       `json:"downloads"`
+	ExpiresAt          int       `json:"expiresAt"`
+	HasPassword        bool      `json:"hasPassword"`
+	Id                 string    `json:"id"`
+	Kind               ShareKind `json:"kind"`
+	LastAccessAt       int       `json:"lastAccessAt"`
+	Target             string    `json:"target"`
+	Title              string    `json:"title"`
+	Token              string    `json:"token"`
+	Url                string    `json:"url"`
+	Views              int       `json:"views"`
+}
+
+// ShareKind defines model for ShareKind.
+type ShareKind string
+
+// ShareLimitsResponse defines model for ShareLimitsResponse.
+type ShareLimitsResponse struct {
+	MaxExpireDays int `json:"maxExpireDays"`
+}
+
+// ShareListResponse defines model for ShareListResponse.
+type ShareListResponse struct {
+	Items   []ShareItem `json:"items"`
+	Monthly struct {
+		Limit int `json:"limit"`
+		Used  int `json:"used"`
+	} `json:"monthly"`
+	NextCursor string `json:"nextCursor"`
+	Page       int    `json:"page"`
+	PageSize   int    `json:"pageSize"`
+	Total      int    `json:"total"`
+}
+
+// ShareUpdateRequest defines model for ShareUpdateRequest.
+type ShareUpdateRequest struct {
+	AllowPrivateTracks *bool   `json:"allowPrivateTracks,omitempty"`
+	ExpiresHours       *int    `json:"expiresHours,omitempty"`
+	Password           *string `json:"password,omitempty"`
 }
 
 // SiteMetadata defines model for SiteMetadata.
@@ -916,6 +2884,20 @@ type SiteMetadata struct {
 	Url         string `json:"url"`
 }
 
+// SubsonicAccountStatus defines model for SubsonicAccountStatus.
+type SubsonicAccountStatus struct {
+	Enabled     bool    `json:"enabled"`
+	HasPassword bool    `json:"hasPassword"`
+	Password    *string `json:"password,omitempty"`
+	ServerPath  string  `json:"serverPath"`
+	Username    string  `json:"username"`
+}
+
+// SubsonicSetEnabledRequest defines model for SubsonicSetEnabledRequest.
+type SubsonicSetEnabledRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
 // SystemSettings defines model for SystemSettings.
 type SystemSettings struct {
 	AllowRegister bool `json:"allowRegister"`
@@ -924,6 +2906,45 @@ type SystemSettings struct {
 // SystemSettingsPatch defines model for SystemSettingsPatch.
 type SystemSettingsPatch struct {
 	AllowRegister *bool `json:"allowRegister,omitempty"`
+}
+
+// TaskDetail defines model for TaskDetail.
+type TaskDetail struct {
+	App        string     `json:"app"`
+	BytesDone  *int       `json:"bytesDone,omitempty"`
+	BytesTotal *int       `json:"bytesTotal,omitempty"`
+	CreatedAt  *int       `json:"createdAt,omitempty"`
+	Detail     *string    `json:"detail,omitempty"`
+	Ephemeral  *bool      `json:"ephemeral,omitempty"`
+	Error      *string    `json:"error,omitempty"`
+	FilesDone  *int       `json:"filesDone,omitempty"`
+	FilesTotal *int       `json:"filesTotal,omitempty"`
+	FinishedAt *int       `json:"finishedAt,omitempty"`
+	HasResult  *bool      `json:"hasResult,omitempty"`
+	Id         string     `json:"id"`
+	ItemsDone  *int       `json:"itemsDone,omitempty"`
+	ItemsTotal *int       `json:"itemsTotal,omitempty"`
+	Result     any        `json:"result,omitempty"`
+	StartedAt  *int       `json:"startedAt,omitempty"`
+	Status     TaskStatus `json:"status"`
+	Title      string     `json:"title"`
+	Type       string     `json:"type"`
+}
+
+// TaskListResponse defines model for TaskListResponse.
+type TaskListResponse struct {
+	Active int        `json:"active"`
+	Items  []TaskView `json:"items"`
+}
+
+// TaskRemovedResponse defines model for TaskRemovedResponse.
+type TaskRemovedResponse struct {
+	Removed int `json:"removed"`
+}
+
+// TaskResponse defines model for TaskResponse.
+type TaskResponse struct {
+	Task TaskView `json:"task"`
 }
 
 // TaskStatus defines model for TaskStatus.
@@ -951,6 +2972,33 @@ type TaskView struct {
 	Type       string     `json:"type"`
 }
 
+// TrashCountResponse defines model for TrashCountResponse.
+type TrashCountResponse struct {
+	Total int `json:"total"`
+}
+
+// TrashItem defines model for TrashItem.
+type TrashItem struct {
+	DeletedAt    int           `json:"deletedAt"`
+	Id           string        `json:"id"`
+	Kind         TrashItemKind `json:"kind"`
+	Name         string        `json:"name"`
+	OriginalPath string        `json:"originalPath"`
+	Size         int           `json:"size"`
+}
+
+// TrashItemKind defines model for TrashItem.Kind.
+type TrashItemKind string
+
+// TrashListResult defines model for TrashListResult.
+type TrashListResult struct {
+	Items      []TrashItem `json:"items"`
+	NextCursor string      `json:"nextCursor"`
+	Page       int         `json:"page"`
+	PageSize   int         `json:"pageSize"`
+	Total      int         `json:"total"`
+}
+
 // TwoFactorCodeRequest defines model for TwoFactorCodeRequest.
 type TwoFactorCodeRequest struct {
 	Code string `json:"code"`
@@ -968,12 +3016,65 @@ type TwoFactorSetupResponse struct {
 	Secret     string `json:"secret"`
 }
 
+// UploadInitRequest defines model for UploadInitRequest.
+type UploadInitRequest struct {
+	Conflict       *UploadInitRequestConflict `json:"conflict,omitempty"`
+	ConversationId *string                    `json:"conversationId,omitempty"`
+	Duration       *int                       `json:"duration,omitempty"`
+	Kind           *UploadInitRequestKind     `json:"kind,omitempty"`
+	Mime           *string                    `json:"mime,omitempty"`
+	Name           string                     `json:"name"`
+	Path           *string                    `json:"path,omitempty"`
+	Purpose        UploadInitRequestPurpose   `json:"purpose"`
+	ReplyToId      *string                    `json:"replyToId,omitempty"`
+	Size           int                        `json:"size"`
+	TrackId        *string                    `json:"trackId,omitempty"`
+}
+
+// UploadInitRequestConflict defines model for UploadInitRequest.Conflict.
+type UploadInitRequestConflict string
+
+// UploadInitRequestKind defines model for UploadInitRequest.Kind.
+type UploadInitRequestKind string
+
+// UploadInitRequestPurpose defines model for UploadInitRequest.Purpose.
+type UploadInitRequestPurpose string
+
+// UploadInitResponse defines model for UploadInitResponse.
+type UploadInitResponse struct {
+	ChunkSize    int    `json:"chunkSize"`
+	Id           string `json:"id"`
+	MaxChunkSize int    `json:"maxChunkSize"`
+	MinChunkSize int    `json:"minChunkSize"`
+	Name         string `json:"name"`
+	Offset       int    `json:"offset"`
+	Purpose      string `json:"purpose"`
+	Size         int    `json:"size"`
+}
+
+// UploadOffsetResponse defines model for UploadOffsetResponse.
+type UploadOffsetResponse struct {
+	Offset int `json:"offset"`
+}
+
 // UploadSession defines model for UploadSession.
 type UploadSession struct {
 	ChunkSize int    `json:"chunkSize"`
 	Id        string `json:"id"`
 	Offset    int    `json:"offset"`
 	Size      int    `json:"size"`
+}
+
+// UploadStatusResponse defines model for UploadStatusResponse.
+type UploadStatusResponse struct {
+	ChunkSize    int    `json:"chunkSize"`
+	Id           string `json:"id"`
+	MaxChunkSize int    `json:"maxChunkSize"`
+	MinChunkSize int    `json:"minChunkSize"`
+	Name         string `json:"name"`
+	Offset       int    `json:"offset"`
+	Purpose      string `json:"purpose"`
+	Size         int    `json:"size"`
 }
 
 // User 返回给前端的公开用户信息，绝不包含密码哈希与两步验证密钥。
@@ -1012,6 +3113,143 @@ type UserSession struct {
 // UserSessionList defines model for UserSessionList.
 type UserSessionList struct {
 	Items []UserSession `json:"items"`
+}
+
+// Wallpaper defines model for Wallpaper.
+type Wallpaper struct {
+	CreatedAt     int                 `json:"createdAt"`
+	Favorite      bool                `json:"favorite"`
+	FavoriteCount int                 `json:"favoriteCount"`
+	Height        int                 `json:"height"`
+	Id            string              `json:"id"`
+	OwnerId       string              `json:"ownerId"`
+	OwnerName     string              `json:"ownerName"`
+	OwnerUsername string              `json:"ownerUsername"`
+	Size          int                 `json:"size"`
+	ThumbUrl      string              `json:"thumbUrl"`
+	Title         string              `json:"title"`
+	Type          WallpaperType       `json:"type"`
+	UpdatedAt     int                 `json:"updatedAt"`
+	Url           string              `json:"url"`
+	Visibility    WallpaperVisibility `json:"visibility"`
+	Width         int                 `json:"width"`
+}
+
+// WallpaperType defines model for Wallpaper.Type.
+type WallpaperType string
+
+// WallpaperVisibility defines model for Wallpaper.Visibility.
+type WallpaperVisibility string
+
+// WallpaperBatchFavoriteRequest defines model for WallpaperBatchFavoriteRequest.
+type WallpaperBatchFavoriteRequest struct {
+	Favorite bool     `json:"favorite"`
+	Ids      []string `json:"ids"`
+}
+
+// WallpaperBatchVisibilityRequest defines model for WallpaperBatchVisibilityRequest.
+type WallpaperBatchVisibilityRequest struct {
+	Ids        []string                                  `json:"ids"`
+	Visibility WallpaperBatchVisibilityRequestVisibility `json:"visibility"`
+}
+
+// WallpaperBatchVisibilityRequestVisibility defines model for WallpaperBatchVisibilityRequest.Visibility.
+type WallpaperBatchVisibilityRequestVisibility string
+
+// WallpaperCopyResponse defines model for WallpaperCopyResponse.
+type WallpaperCopyResponse struct {
+	Duplicate bool      `json:"duplicate"`
+	Restored  *bool     `json:"restored,omitempty"`
+	Wallpaper Wallpaper `json:"wallpaper"`
+}
+
+// WallpaperCounts defines model for WallpaperCounts.
+type WallpaperCounts struct {
+	Trash int `json:"trash"`
+}
+
+// WallpaperFavoriteManyResponse defines model for WallpaperFavoriteManyResponse.
+type WallpaperFavoriteManyResponse struct {
+	Copied  int `json:"copied"`
+	Updated int `json:"updated"`
+}
+
+// WallpaperFavoriteRequest defines model for WallpaperFavoriteRequest.
+type WallpaperFavoriteRequest struct {
+	Favorite bool `json:"favorite"`
+}
+
+// WallpaperFavoriteResponse defines model for WallpaperFavoriteResponse.
+type WallpaperFavoriteResponse struct {
+	Copied    bool      `json:"copied"`
+	Wallpaper Wallpaper `json:"wallpaper"`
+}
+
+// WallpaperPage defines model for WallpaperPage.
+type WallpaperPage struct {
+	Items      []Wallpaper `json:"items"`
+	NextCursor string      `json:"nextCursor"`
+	Page       int         `json:"page"`
+	PageSize   int         `json:"pageSize"`
+	Total      int         `json:"total"`
+}
+
+// WallpaperPatchRequest defines model for WallpaperPatchRequest.
+type WallpaperPatchRequest struct {
+	Title      *string                          `json:"title,omitempty"`
+	Type       *WallpaperPatchRequestType       `json:"type,omitempty"`
+	Visibility *WallpaperPatchRequestVisibility `json:"visibility,omitempty"`
+}
+
+// WallpaperPatchRequestType defines model for WallpaperPatchRequest.Type.
+type WallpaperPatchRequestType string
+
+// WallpaperPatchRequestVisibility defines model for WallpaperPatchRequest.Visibility.
+type WallpaperPatchRequestVisibility string
+
+// WallpaperSlotRequest defines model for WallpaperSlotRequest.
+type WallpaperSlotRequest struct {
+	WallpaperId string `json:"wallpaperId"`
+}
+
+// WallpaperSlots defines model for WallpaperSlots.
+type WallpaperSlots struct {
+	Desktop Wallpaper `json:"desktop"`
+	Mobile  Wallpaper `json:"mobile"`
+}
+
+// WallpaperUploadResult defines model for WallpaperUploadResult.
+type WallpaperUploadResult struct {
+	CreatedAt     int                             `json:"createdAt"`
+	Duplicate     *bool                           `json:"duplicate,omitempty"`
+	Favorite      bool                            `json:"favorite"`
+	FavoriteCount int                             `json:"favoriteCount"`
+	Height        int                             `json:"height"`
+	Id            string                          `json:"id"`
+	OwnerId       string                          `json:"ownerId"`
+	OwnerName     string                          `json:"ownerName"`
+	OwnerUsername string                          `json:"ownerUsername"`
+	Restored      *bool                           `json:"restored,omitempty"`
+	Size          int                             `json:"size"`
+	ThumbUrl      string                          `json:"thumbUrl"`
+	Title         string                          `json:"title"`
+	Type          WallpaperUploadResultType       `json:"type"`
+	UpdatedAt     int                             `json:"updatedAt"`
+	Url           string                          `json:"url"`
+	Visibility    WallpaperUploadResultVisibility `json:"visibility"`
+	Width         int                             `json:"width"`
+}
+
+// WallpaperUploadResultType defines model for WallpaperUploadResult.Type.
+type WallpaperUploadResultType string
+
+// WallpaperUploadResultVisibility defines model for WallpaperUploadResult.Visibility.
+type WallpaperUploadResultVisibility string
+
+// WallpaperVisibilityResponse defines model for WallpaperVisibilityResponse.
+type WallpaperVisibilityResponse struct {
+	Skipped int `json:"skipped"`
+	Updated int `json:"updated"`
 }
 
 // Cursor defines model for Cursor.
@@ -1102,6 +3340,250 @@ type RestoreBookmarksJSONBody struct {
 	Ids []string `json:"ids"`
 }
 
+// CompleteFilePathParams defines parameters for CompleteFilePath.
+type CompleteFilePathParams struct {
+	Path *string `form:"path,omitempty" json:"path,omitempty"`
+}
+
+// DownloadFileParams defines parameters for DownloadFile.
+type DownloadFileParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// HeadFileDownloadParams defines parameters for HeadFileDownload.
+type HeadFileDownloadParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// DeleteFileDraftParams defines parameters for DeleteFileDraft.
+type DeleteFileDraftParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// GetFileDraftParams defines parameters for GetFileDraft.
+type GetFileDraftParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// ListFilesParams defines parameters for ListFiles.
+type ListFilesParams struct {
+	Path       *string                    `form:"path,omitempty" json:"path,omitempty"`
+	Page       *int                       `form:"page,omitempty" json:"page,omitempty"`
+	PageSize   *int                       `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit      *int                       `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor     *string                    `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Sort       *ListFilesParamsSort       `form:"sort,omitempty" json:"sort,omitempty"`
+	Dir        *ListFilesParamsDir        `form:"dir,omitempty" json:"dir,omitempty"`
+	Q          *string                    `form:"q,omitempty" json:"q,omitempty"`
+	ShowHidden *ListFilesParamsShowHidden `form:"showHidden,omitempty" json:"showHidden,omitempty"`
+}
+
+// ListFilesParamsSort defines parameters for ListFiles.
+type ListFilesParamsSort string
+
+// ListFilesParamsDir defines parameters for ListFiles.
+type ListFilesParamsDir string
+
+// ListFilesParamsShowHidden defines parameters for ListFiles.
+type ListFilesParamsShowHidden int
+
+// GetFileRawParams defines parameters for GetFileRaw.
+type GetFileRawParams struct {
+	Path     string  `form:"path" json:"path"`
+	Download *string `form:"download,omitempty" json:"download,omitempty"`
+}
+
+// HeadFileRawParams defines parameters for HeadFileRaw.
+type HeadFileRawParams struct {
+	Path     string  `form:"path" json:"path"`
+	Download *string `form:"download,omitempty" json:"download,omitempty"`
+}
+
+// ClearFileRevisionsParams defines parameters for ClearFileRevisions.
+type ClearFileRevisionsParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// ListFileRevisionsParams defines parameters for ListFileRevisions.
+type ListFileRevisionsParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// GetFileSearchPageParams defines parameters for GetFileSearchPage.
+type GetFileSearchPageParams struct {
+	SnapshotId string                             `form:"snapshotId" json:"snapshotId"`
+	Q          string                             `form:"q" json:"q"`
+	Offset     *int                               `form:"offset,omitempty" json:"offset,omitempty"`
+	Limit      *int                               `form:"limit,omitempty" json:"limit,omitempty"`
+	Sort       *GetFileSearchPageParamsSort       `form:"sort,omitempty" json:"sort,omitempty"`
+	Dir        *GetFileSearchPageParamsDir        `form:"dir,omitempty" json:"dir,omitempty"`
+	ShowHidden *GetFileSearchPageParamsShowHidden `form:"showHidden,omitempty" json:"showHidden,omitempty"`
+}
+
+// GetFileSearchPageParamsSort defines parameters for GetFileSearchPage.
+type GetFileSearchPageParamsSort string
+
+// GetFileSearchPageParamsDir defines parameters for GetFileSearchPage.
+type GetFileSearchPageParamsDir string
+
+// GetFileSearchPageParamsShowHidden defines parameters for GetFileSearchPage.
+type GetFileSearchPageParamsShowHidden int
+
+// GetFileSizeSyncParams defines parameters for GetFileSizeSync.
+type GetFileSizeSyncParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// StatFileParams defines parameters for StatFile.
+type StatFileParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// GetFileTextParams defines parameters for GetFileText.
+type GetFileTextParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// GetFileThumbParams defines parameters for GetFileThumb.
+type GetFileThumbParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// HeadFileThumbParams defines parameters for HeadFileThumb.
+type HeadFileThumbParams struct {
+	Path string `form:"path" json:"path"`
+}
+
+// ListFileTrashParams defines parameters for ListFileTrash.
+type ListFileTrashParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetFileTreeParams defines parameters for GetFileTree.
+type GetFileTreeParams struct {
+	Path         *string                        `form:"path,omitempty" json:"path,omitempty"`
+	IncludeFiles *GetFileTreeParamsIncludeFiles `form:"includeFiles,omitempty" json:"includeFiles,omitempty"`
+	Limit        *int                           `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor       *string                        `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetFileTreeParamsIncludeFiles defines parameters for GetFileTree.
+type GetFileTreeParamsIncludeFiles int
+
+// ListImagesParams defines parameters for ListImages.
+type ListImagesParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListImagesSlashParams defines parameters for ListImagesSlash.
+type ListImagesSlashParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListImageTrashParams defines parameters for ListImageTrash.
+type ListImageTrashParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// UploadImageMultipartBody defines body for UploadImage for multipart/form-data ContentType.
+type UploadImageMultipartBody struct {
+	File  *openapi_types.File `json:"file,omitempty"`
+	Title *string             `json:"title,omitempty"`
+}
+
+// GetMusicCoverParams defines parameters for GetMusicCover.
+type GetMusicCoverParams struct {
+	Size *int `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// ListMusicPlaylistsParams defines parameters for ListMusicPlaylists.
+type ListMusicPlaylistsParams struct {
+	Q        *string `form:"q,omitempty" json:"q,omitempty"`
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit    *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListFavoriteMusicPlaylistsParams defines parameters for ListFavoriteMusicPlaylists.
+type ListFavoriteMusicPlaylistsParams struct {
+	Q        *string `form:"q,omitempty" json:"q,omitempty"`
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit    *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListPublicMusicPlaylistsParams defines parameters for ListPublicMusicPlaylists.
+type ListPublicMusicPlaylistsParams struct {
+	Q        *string `form:"q,omitempty" json:"q,omitempty"`
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit    *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListMusicPlaylistTrashParams defines parameters for ListMusicPlaylistTrash.
+type ListMusicPlaylistTrashParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListMusicTracksParams defines parameters for ListMusicTracks.
+type ListMusicTracksParams struct {
+	Q        *string                        `form:"q,omitempty" json:"q,omitempty"`
+	Scope    *ListMusicTracksParamsScope    `form:"scope,omitempty" json:"scope,omitempty"`
+	Page     *int                           `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int                           `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit    *int                           `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor   *string                        `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Sort     *ListMusicTracksParamsSort     `form:"sort,omitempty" json:"sort,omitempty"`
+	HasVideo *ListMusicTracksParamsHasVideo `form:"hasVideo,omitempty" json:"hasVideo,omitempty"`
+}
+
+// ListMusicTracksParamsScope defines parameters for ListMusicTracks.
+type ListMusicTracksParamsScope string
+
+// ListMusicTracksParamsSort defines parameters for ListMusicTracks.
+type ListMusicTracksParamsSort string
+
+// ListMusicTracksParamsHasVideo defines parameters for ListMusicTracks.
+type ListMusicTracksParamsHasVideo string
+
+// ListMusicTrackTrashParams defines parameters for ListMusicTrackTrash.
+type ListMusicTrackTrashParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// EditMusicTrackMultipartBody defines body for EditMusicTrack for multipart/form-data ContentType.
+type EditMusicTrackMultipartBody struct {
+	Album      *string             `json:"album,omitempty"`
+	Artist     *string             `json:"artist,omitempty"`
+	Cover      *openapi_types.File `json:"cover,omitempty"`
+	Lyrics     *string             `json:"lyrics,omitempty"`
+	Title      *string             `json:"title,omitempty"`
+	Visibility *string             `json:"visibility,omitempty"`
+}
+
+// UploadMusicMultipartBody defines body for UploadMusic for multipart/form-data ContentType.
+type UploadMusicMultipartBody struct {
+	File       *openapi_types.File `json:"file,omitempty"`
+	Lyrics     *string             `json:"lyrics,omitempty"`
+	PlaylistId *string             `json:"playlistId,omitempty"`
+	Visibility *string             `json:"visibility,omitempty"`
+}
+
 // ListNotebooksParams defines parameters for ListNotebooks.
 type ListNotebooksParams struct {
 	Q     *string `form:"q,omitempty" json:"q,omitempty"`
@@ -1184,6 +3666,53 @@ type GetPublicFaviconParams struct {
 // GetPublicFaviconParamsFormat defines parameters for GetPublicFavicon.
 type GetPublicFaviconParamsFormat string
 
+// GetPublicShareParams defines parameters for GetPublicShare.
+type GetPublicShareParams struct {
+	Path     *string `form:"path,omitempty" json:"path,omitempty"`
+	Page     *string `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *string `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit    *string `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetPublicShareBookmarksParams defines parameters for GetPublicShareBookmarks.
+type GetPublicShareBookmarksParams struct {
+	Page     *string `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *string `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit    *string `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetPublicShareCoverParams defines parameters for GetPublicShareCover.
+type GetPublicShareCoverParams struct {
+	Size *int `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// DownloadPublicShareParams defines parameters for DownloadPublicShare.
+type DownloadPublicShareParams struct {
+	Path   *string `form:"path,omitempty" json:"path,omitempty"`
+	Inline *string `form:"inline,omitempty" json:"inline,omitempty"`
+	V      *string `form:"v,omitempty" json:"v,omitempty"`
+}
+
+// GetPublicShareNotebookChildrenParams defines parameters for GetPublicShareNotebookChildren.
+type GetPublicShareNotebookChildrenParams struct {
+	FolderId *string `form:"folderId,omitempty" json:"folderId,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetPublicRandomWallpaperParams defines parameters for GetPublicRandomWallpaper.
+type GetPublicRandomWallpaperParams struct {
+	Type   *GetPublicRandomWallpaperParamsType   `form:"type,omitempty" json:"type,omitempty"`
+	Format *GetPublicRandomWallpaperParamsFormat `form:"format,omitempty" json:"format,omitempty"`
+}
+
+// GetPublicRandomWallpaperParamsType defines parameters for GetPublicRandomWallpaper.
+type GetPublicRandomWallpaperParamsType string
+
+// GetPublicRandomWallpaperParamsFormat defines parameters for GetPublicRandomWallpaper.
+type GetPublicRandomWallpaperParamsFormat string
+
 // ListRemindersParams defines parameters for ListReminders.
 type ListRemindersParams struct {
 	Scope  *ListRemindersParamsScope `form:"scope,omitempty" json:"scope,omitempty"`
@@ -1202,6 +3731,29 @@ type ListRemindersParamsGroup string
 // RecordBookmarkHistoryJSONBody defines body for RecordBookmarkHistory for application/json ContentType.
 type RecordBookmarkHistoryJSONBody struct {
 	BookmarkId string `json:"bookmarkId"`
+}
+
+// ListSearchHistoryParams defines parameters for ListSearchHistory.
+type ListSearchHistoryParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListSharesParams defines parameters for ListShares.
+type ListSharesParams struct {
+	Kind     *ListSharesParamsKind `form:"kind,omitempty" json:"kind,omitempty"`
+	Kinds    *string               `form:"kinds,omitempty" json:"kinds,omitempty"`
+	Page     *int                  `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int                  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Limit    *int                  `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor   *string               `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListSharesParamsKind defines parameters for ListShares.
+type ListSharesParamsKind string
+
+// AppendUploadChunkParams defines parameters for AppendUploadChunk.
+type AppendUploadChunkParams struct {
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // UploadAvatarMultipartBody defines body for UploadAvatar for multipart/form-data ContentType.
@@ -1224,6 +3776,152 @@ type RevokeUserSessionsParams struct {
 
 // RevokeUserSessionsParamsExceptCurrent defines parameters for RevokeUserSessions.
 type RevokeUserSessionsParamsExceptCurrent string
+
+// ListWallpapersParams defines parameters for ListWallpapers.
+type ListWallpapersParams struct {
+	Scope    *ListWallpapersParamsScope `form:"scope,omitempty" json:"scope,omitempty"`
+	Type     *ListWallpapersParamsType  `form:"type,omitempty" json:"type,omitempty"`
+	Page     *int                       `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int                       `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string                    `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListWallpapersParamsScope defines parameters for ListWallpapers.
+type ListWallpapersParamsScope string
+
+// ListWallpapersParamsType defines parameters for ListWallpapers.
+type ListWallpapersParamsType string
+
+// ListWallpapersSlashParams defines parameters for ListWallpapersSlash.
+type ListWallpapersSlashParams struct {
+	Scope    *ListWallpapersSlashParamsScope `form:"scope,omitempty" json:"scope,omitempty"`
+	Type     *ListWallpapersSlashParamsType  `form:"type,omitempty" json:"type,omitempty"`
+	Page     *int                            `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int                            `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string                         `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListWallpapersSlashParamsScope defines parameters for ListWallpapersSlash.
+type ListWallpapersSlashParamsScope string
+
+// ListWallpapersSlashParamsType defines parameters for ListWallpapersSlash.
+type ListWallpapersSlashParamsType string
+
+// GetRandomWallpaperParams defines parameters for GetRandomWallpaper.
+type GetRandomWallpaperParams struct {
+	Type *GetRandomWallpaperParamsType `form:"type,omitempty" json:"type,omitempty"`
+}
+
+// GetRandomWallpaperParamsType defines parameters for GetRandomWallpaper.
+type GetRandomWallpaperParamsType string
+
+// SetWallpaperSlotParamsType defines parameters for SetWallpaperSlot.
+type SetWallpaperSlotParamsType string
+
+// ListWallpaperTrashParams defines parameters for ListWallpaperTrash.
+type ListWallpaperTrashParams struct {
+	Page     *int    `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Cursor   *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// UploadWallpaperMultipartBody defines body for UploadWallpaper for multipart/form-data ContentType.
+type UploadWallpaperMultipartBody struct {
+	File       *openapi_types.File `json:"file,omitempty"`
+	Title      *string             `json:"title,omitempty"`
+	Type       *string             `json:"type,omitempty"`
+	Visibility *string             `json:"visibility,omitempty"`
+}
+
+// SubsonicDeleteParams defines parameters for SubsonicDelete.
+type SubsonicDeleteParams struct {
+	U      *string `form:"u,omitempty" json:"u,omitempty"`
+	T      *string `form:"t,omitempty" json:"t,omitempty"`
+	S      *string `form:"s,omitempty" json:"s,omitempty"`
+	P      *string `form:"p,omitempty" json:"p,omitempty"`
+	V      *string `form:"v,omitempty" json:"v,omitempty"`
+	C      *string `form:"c,omitempty" json:"c,omitempty"`
+	F      *string `form:"f,omitempty" json:"f,omitempty"`
+	Id     *string `form:"id,omitempty" json:"id,omitempty"`
+	Format *string `form:"format,omitempty" json:"format,omitempty"`
+	Query  *string `form:"query,omitempty" json:"query,omitempty"`
+	Size   *int    `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// SubsonicGetParams defines parameters for SubsonicGet.
+type SubsonicGetParams struct {
+	U      *string `form:"u,omitempty" json:"u,omitempty"`
+	T      *string `form:"t,omitempty" json:"t,omitempty"`
+	S      *string `form:"s,omitempty" json:"s,omitempty"`
+	P      *string `form:"p,omitempty" json:"p,omitempty"`
+	V      *string `form:"v,omitempty" json:"v,omitempty"`
+	C      *string `form:"c,omitempty" json:"c,omitempty"`
+	F      *string `form:"f,omitempty" json:"f,omitempty"`
+	Id     *string `form:"id,omitempty" json:"id,omitempty"`
+	Format *string `form:"format,omitempty" json:"format,omitempty"`
+	Query  *string `form:"query,omitempty" json:"query,omitempty"`
+	Size   *int    `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// SubsonicHeadParams defines parameters for SubsonicHead.
+type SubsonicHeadParams struct {
+	U      *string `form:"u,omitempty" json:"u,omitempty"`
+	T      *string `form:"t,omitempty" json:"t,omitempty"`
+	S      *string `form:"s,omitempty" json:"s,omitempty"`
+	P      *string `form:"p,omitempty" json:"p,omitempty"`
+	V      *string `form:"v,omitempty" json:"v,omitempty"`
+	C      *string `form:"c,omitempty" json:"c,omitempty"`
+	F      *string `form:"f,omitempty" json:"f,omitempty"`
+	Id     *string `form:"id,omitempty" json:"id,omitempty"`
+	Format *string `form:"format,omitempty" json:"format,omitempty"`
+	Query  *string `form:"query,omitempty" json:"query,omitempty"`
+	Size   *int    `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// SubsonicPatchParams defines parameters for SubsonicPatch.
+type SubsonicPatchParams struct {
+	U      *string `form:"u,omitempty" json:"u,omitempty"`
+	T      *string `form:"t,omitempty" json:"t,omitempty"`
+	S      *string `form:"s,omitempty" json:"s,omitempty"`
+	P      *string `form:"p,omitempty" json:"p,omitempty"`
+	V      *string `form:"v,omitempty" json:"v,omitempty"`
+	C      *string `form:"c,omitempty" json:"c,omitempty"`
+	F      *string `form:"f,omitempty" json:"f,omitempty"`
+	Id     *string `form:"id,omitempty" json:"id,omitempty"`
+	Format *string `form:"format,omitempty" json:"format,omitempty"`
+	Query  *string `form:"query,omitempty" json:"query,omitempty"`
+	Size   *int    `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// SubsonicPostParams defines parameters for SubsonicPost.
+type SubsonicPostParams struct {
+	U      *string `form:"u,omitempty" json:"u,omitempty"`
+	T      *string `form:"t,omitempty" json:"t,omitempty"`
+	S      *string `form:"s,omitempty" json:"s,omitempty"`
+	P      *string `form:"p,omitempty" json:"p,omitempty"`
+	V      *string `form:"v,omitempty" json:"v,omitempty"`
+	C      *string `form:"c,omitempty" json:"c,omitempty"`
+	F      *string `form:"f,omitempty" json:"f,omitempty"`
+	Id     *string `form:"id,omitempty" json:"id,omitempty"`
+	Format *string `form:"format,omitempty" json:"format,omitempty"`
+	Query  *string `form:"query,omitempty" json:"query,omitempty"`
+	Size   *int    `form:"size,omitempty" json:"size,omitempty"`
+}
+
+// SubsonicPutParams defines parameters for SubsonicPut.
+type SubsonicPutParams struct {
+	U      *string `form:"u,omitempty" json:"u,omitempty"`
+	T      *string `form:"t,omitempty" json:"t,omitempty"`
+	S      *string `form:"s,omitempty" json:"s,omitempty"`
+	P      *string `form:"p,omitempty" json:"p,omitempty"`
+	V      *string `form:"v,omitempty" json:"v,omitempty"`
+	C      *string `form:"c,omitempty" json:"c,omitempty"`
+	F      *string `form:"f,omitempty" json:"f,omitempty"`
+	Id     *string `form:"id,omitempty" json:"id,omitempty"`
+	Format *string `form:"format,omitempty" json:"format,omitempty"`
+	Query  *string `form:"query,omitempty" json:"query,omitempty"`
+	Size   *int    `form:"size,omitempty" json:"size,omitempty"`
+}
 
 // UpdateAdminConfigJSONRequestBody defines body for UpdateAdminConfig for application/json ContentType.
 type UpdateAdminConfigJSONRequestBody UpdateAdminConfigJSONBody
@@ -1291,6 +3989,183 @@ type PositionBookmarkJSONRequestBody = BookmarkPositionRequest
 // SaveClipboardJSONRequestBody defines body for SaveClipboard for application/json ContentType.
 type SaveClipboardJSONRequestBody = ClipboardInput
 
+// RemoveFilesJSONRequestBody defines body for RemoveFiles for application/json ContentType.
+type RemoveFilesJSONRequestBody = FilesPathsRequest
+
+// RemoveFilesSlashJSONRequestBody defines body for RemoveFilesSlash for application/json ContentType.
+type RemoveFilesSlashJSONRequestBody = FilesPathsRequest
+
+// ChownFilesJSONRequestBody defines body for ChownFiles for application/json ContentType.
+type ChownFilesJSONRequestBody = FileChownRequest
+
+// CopyFilesJSONRequestBody defines body for CopyFiles for application/json ContentType.
+type CopyFilesJSONRequestBody = FileTransferRequest
+
+// CreateFileDirJSONRequestBody defines body for CreateFileDir for application/json ContentType.
+type CreateFileDirJSONRequestBody = FileCreateRequest
+
+// SaveFileDraftJSONRequestBody defines body for SaveFileDraft for application/json ContentType.
+type SaveFileDraftJSONRequestBody = FileDraftRequest
+
+// CheckFilesExistJSONRequestBody defines body for CheckFilesExist for application/json ContentType.
+type CheckFilesExistJSONRequestBody = FileExistsRequest
+
+// ToggleFileFavoriteJSONRequestBody defines body for ToggleFileFavorite for application/json ContentType.
+type ToggleFileFavoriteJSONRequestBody = FilePathRequest
+
+// DeleteFileFavoritesBatchJSONRequestBody defines body for DeleteFileFavoritesBatch for application/json ContentType.
+type DeleteFileFavoritesBatchJSONRequestBody = IdsRequest
+
+// CreateFileJSONRequestBody defines body for CreateFile for application/json ContentType.
+type CreateFileJSONRequestBody = FileCreateRequest
+
+// RecordFileHistoryJSONRequestBody defines body for RecordFileHistory for application/json ContentType.
+type RecordFileHistoryJSONRequestBody = FilePathRequest
+
+// DeleteFileHistoryBatchJSONRequestBody defines body for DeleteFileHistoryBatch for application/json ContentType.
+type DeleteFileHistoryBatchJSONRequestBody = IdsRequest
+
+// ChmodFilesJSONRequestBody defines body for ChmodFiles for application/json ContentType.
+type ChmodFilesJSONRequestBody = FileModeRequest
+
+// MoveFilesJSONRequestBody defines body for MoveFiles for application/json ContentType.
+type MoveFilesJSONRequestBody = FileTransferRequest
+
+// CreateFileOfflineJSONRequestBody defines body for CreateFileOffline for application/json ContentType.
+type CreateFileOfflineJSONRequestBody = FileOfflineRequest
+
+// RenameFileJSONRequestBody defines body for RenameFile for application/json ContentType.
+type RenameFileJSONRequestBody = FilePathNameRequest
+
+// ScanFileSearchJSONRequestBody defines body for ScanFileSearch for application/json ContentType.
+type ScanFileSearchJSONRequestBody = FileSearchScanRequest
+
+// CreateFileSizeTaskJSONRequestBody defines body for CreateFileSizeTask for application/json ContentType.
+type CreateFileSizeTaskJSONRequestBody = FileSearchScanRequest
+
+// SaveFileTextJSONRequestBody defines body for SaveFileText for application/json ContentType.
+type SaveFileTextJSONRequestBody = FileTextWriteRequest
+
+// TrashFilesJSONRequestBody defines body for TrashFiles for application/json ContentType.
+type TrashFilesJSONRequestBody = FilesPathsRequest
+
+// PurgeFilesBatchJSONRequestBody defines body for PurgeFilesBatch for application/json ContentType.
+type PurgeFilesBatchJSONRequestBody = IdsRequest
+
+// RestoreFileJSONRequestBody defines body for RestoreFile for application/json ContentType.
+type RestoreFileJSONRequestBody = FileRestoreRequest
+
+// RestoreFilesBatchJSONRequestBody defines body for RestoreFilesBatch for application/json ContentType.
+type RestoreFilesBatchJSONRequestBody = FileRestoreBatchRequest
+
+// UnzipFileJSONRequestBody defines body for UnzipFile for application/json ContentType.
+type UnzipFileJSONRequestBody = FileUnzipRequest
+
+// ZipFilesJSONRequestBody defines body for ZipFiles for application/json ContentType.
+type ZipFilesJSONRequestBody = FileZipRequest
+
+// DeleteImagesBatchJSONRequestBody defines body for DeleteImagesBatch for application/json ContentType.
+type DeleteImagesBatchJSONRequestBody = IdsRequest
+
+// PurgeImagesJSONRequestBody defines body for PurgeImages for application/json ContentType.
+type PurgeImagesJSONRequestBody = IdsRequest
+
+// RestoreImagesJSONRequestBody defines body for RestoreImages for application/json ContentType.
+type RestoreImagesJSONRequestBody = IdsRequest
+
+// UploadImageMultipartRequestBody defines body for UploadImage for multipart/form-data ContentType.
+type UploadImageMultipartRequestBody UploadImageMultipartBody
+
+// VerifyLibraryChallengeJSONRequestBody defines body for VerifyLibraryChallenge for application/json ContentType.
+type VerifyLibraryChallengeJSONRequestBody = LibraryChallengeVerifyRequest
+
+// CleanupLibraryThumbnailsJSONRequestBody defines body for CleanupLibraryThumbnails for application/json ContentType.
+type CleanupLibraryThumbnailsJSONRequestBody = LibraryCleanupThumbnailsRequest
+
+// InstantLibraryUploadJSONRequestBody defines body for InstantLibraryUpload for application/json ContentType.
+type InstantLibraryUploadJSONRequestBody = LibraryInstantUploadRequest
+
+// ProbeLibraryJSONRequestBody defines body for ProbeLibrary for application/json ContentType.
+type ProbeLibraryJSONRequestBody = LibraryProbeRequest
+
+// SetMusicPlaybackJSONRequestBody defines body for SetMusicPlayback for application/json ContentType.
+type SetMusicPlaybackJSONRequestBody = MusicPlaybackInput
+
+// CreateMusicPlaylistJSONRequestBody defines body for CreateMusicPlaylist for application/json ContentType.
+type CreateMusicPlaylistJSONRequestBody = MusicPlaylistCreateRequest
+
+// BatchDeleteMusicPlaylistsJSONRequestBody defines body for BatchDeleteMusicPlaylists for application/json ContentType.
+type BatchDeleteMusicPlaylistsJSONRequestBody = IdsRequest
+
+// BatchVisibilityMusicPlaylistsJSONRequestBody defines body for BatchVisibilityMusicPlaylists for application/json ContentType.
+type BatchVisibilityMusicPlaylistsJSONRequestBody = MusicBatchVisibilityRequest
+
+// PurgeMusicPlaylistsJSONRequestBody defines body for PurgeMusicPlaylists for application/json ContentType.
+type PurgeMusicPlaylistsJSONRequestBody = IdsRequest
+
+// RestoreMusicPlaylistsJSONRequestBody defines body for RestoreMusicPlaylists for application/json ContentType.
+type RestoreMusicPlaylistsJSONRequestBody = IdsRequest
+
+// UpdateMusicPlaylistJSONRequestBody defines body for UpdateMusicPlaylist for application/json ContentType.
+type UpdateMusicPlaylistJSONRequestBody = MusicPlaylistPatchRequest
+
+// CopyMusicPlaylistJSONRequestBody defines body for CopyMusicPlaylist for application/json ContentType.
+type CopyMusicPlaylistJSONRequestBody = MusicPlaylistCopyRequest
+
+// FavoriteMusicPlaylistJSONRequestBody defines body for FavoriteMusicPlaylist for application/json ContentType.
+type FavoriteMusicPlaylistJSONRequestBody = MusicFavoriteRequest
+
+// PositionMusicPlaylistJSONRequestBody defines body for PositionMusicPlaylist for application/json ContentType.
+type PositionMusicPlaylistJSONRequestBody = MusicPositionRequest
+
+// AddMusicPlaylistTrackJSONRequestBody defines body for AddMusicPlaylistTrack for application/json ContentType.
+type AddMusicPlaylistTrackJSONRequestBody = MusicPlaylistTrackAddRequest
+
+// AddMusicPlaylistTracksBatchJSONRequestBody defines body for AddMusicPlaylistTracksBatch for application/json ContentType.
+type AddMusicPlaylistTracksBatchJSONRequestBody = IdsRequest
+
+// RemoveMusicPlaylistTracksBatchJSONRequestBody defines body for RemoveMusicPlaylistTracksBatch for application/json ContentType.
+type RemoveMusicPlaylistTracksBatchJSONRequestBody = IdsRequest
+
+// PositionMusicPlaylistTracksJSONRequestBody defines body for PositionMusicPlaylistTracks for application/json ContentType.
+type PositionMusicPlaylistTracksJSONRequestBody = MusicPlaylistTracksPositionRequest
+
+// PositionMusicPlaylistTrackJSONRequestBody defines body for PositionMusicPlaylistTrack for application/json ContentType.
+type PositionMusicPlaylistTrackJSONRequestBody = MusicPositionRequest
+
+// SendMusicRemoteJSONRequestBody defines body for SendMusicRemote for application/json ContentType.
+type SendMusicRemoteJSONRequestBody = MusicRemoteRequest
+
+// UpdateMusicSubsonicJSONRequestBody defines body for UpdateMusicSubsonic for application/json ContentType.
+type UpdateMusicSubsonicJSONRequestBody = SubsonicSetEnabledRequest
+
+// BatchDeleteMusicTracksJSONRequestBody defines body for BatchDeleteMusicTracks for application/json ContentType.
+type BatchDeleteMusicTracksJSONRequestBody = IdsRequest
+
+// BatchFavoriteMusicTracksJSONRequestBody defines body for BatchFavoriteMusicTracks for application/json ContentType.
+type BatchFavoriteMusicTracksJSONRequestBody = MusicBatchFavoriteRequest
+
+// BatchVisibilityMusicTracksJSONRequestBody defines body for BatchVisibilityMusicTracks for application/json ContentType.
+type BatchVisibilityMusicTracksJSONRequestBody = MusicBatchVisibilityRequest
+
+// PurgeMusicTracksJSONRequestBody defines body for PurgeMusicTracks for application/json ContentType.
+type PurgeMusicTracksJSONRequestBody = IdsRequest
+
+// RestoreMusicTracksJSONRequestBody defines body for RestoreMusicTracks for application/json ContentType.
+type RestoreMusicTracksJSONRequestBody = IdsRequest
+
+// UpdateMusicTrackJSONRequestBody defines body for UpdateMusicTrack for application/json ContentType.
+type UpdateMusicTrackJSONRequestBody = MusicTrackUpdateRequest
+
+// EditMusicTrackMultipartRequestBody defines body for EditMusicTrack for multipart/form-data ContentType.
+type EditMusicTrackMultipartRequestBody EditMusicTrackMultipartBody
+
+// FavoriteMusicTrackJSONRequestBody defines body for FavoriteMusicTrack for application/json ContentType.
+type FavoriteMusicTrackJSONRequestBody = MusicFavoriteRequest
+
+// UploadMusicMultipartRequestBody defines body for UploadMusic for multipart/form-data ContentType.
+type UploadMusicMultipartRequestBody UploadMusicMultipartBody
+
 // CreateNotebookJSONRequestBody defines body for CreateNotebook for application/json ContentType.
 type CreateNotebookJSONRequestBody = NotebookCreateRequest
 
@@ -1339,6 +4214,12 @@ type SaveNoteDraftJSONRequestBody = NoteDraftInput
 // PositionNoteJSONRequestBody defines body for PositionNote for application/json ContentType.
 type PositionNoteJSONRequestBody = NotePositionRequest
 
+// SavePublicShareJSONRequestBody defines body for SavePublicShare for application/json ContentType.
+type SavePublicShareJSONRequestBody = PublicShareSaveRequest
+
+// UnlockPublicShareJSONRequestBody defines body for UnlockPublicShare for application/json ContentType.
+type UnlockPublicShareJSONRequestBody = PublicShareUnlockRequest
+
 // CreateReminderJSONRequestBody defines body for CreateReminder for application/json ContentType.
 type CreateReminderJSONRequestBody = ReminderCreateRequest
 
@@ -1351,8 +4232,38 @@ type UpdateReminderJSONRequestBody = ReminderUpdateRequest
 // RecordBookmarkHistoryJSONRequestBody defines body for RecordBookmarkHistory for application/json ContentType.
 type RecordBookmarkHistoryJSONRequestBody RecordBookmarkHistoryJSONBody
 
+// SetCurrentSearchEngineJSONRequestBody defines body for SetCurrentSearchEngine for application/json ContentType.
+type SetCurrentSearchEngineJSONRequestBody = SearchCurrentEngineRequest
+
+// CreateSearchEngineJSONRequestBody defines body for CreateSearchEngine for application/json ContentType.
+type CreateSearchEngineJSONRequestBody = SearchEngineInput
+
+// UpdateSearchEngineJSONRequestBody defines body for UpdateSearchEngine for application/json ContentType.
+type UpdateSearchEngineJSONRequestBody = SearchEngineUpdateRequest
+
+// RecordSearchHistoryJSONRequestBody defines body for RecordSearchHistory for application/json ContentType.
+type RecordSearchHistoryJSONRequestBody = SearchHistoryRecordRequest
+
+// UploadSearchIconJSONRequestBody defines body for UploadSearchIcon for application/json ContentType.
+type UploadSearchIconJSONRequestBody = SearchIconUploadRequest
+
+// FetchSearchIconJSONRequestBody defines body for FetchSearchIcon for application/json ContentType.
+type FetchSearchIconJSONRequestBody = SearchIconFetchRequest
+
+// CreateShareJSONRequestBody defines body for CreateShare for application/json ContentType.
+type CreateShareJSONRequestBody = ShareCreateRequest
+
+// RevokeSharesBatchJSONRequestBody defines body for RevokeSharesBatch for application/json ContentType.
+type RevokeSharesBatchJSONRequestBody = IdsRequest
+
+// UpdateShareJSONRequestBody defines body for UpdateShare for application/json ContentType.
+type UpdateShareJSONRequestBody = ShareUpdateRequest
+
 // UpdateSystemSettingsJSONRequestBody defines body for UpdateSystemSettings for application/json ContentType.
 type UpdateSystemSettingsJSONRequestBody = SystemSettingsPatch
+
+// InitUploadJSONRequestBody defines body for InitUpload for application/json ContentType.
+type InitUploadJSONRequestBody = UploadInitRequest
 
 // DisableTwoFactorJSONRequestBody defines body for DisableTwoFactor for application/json ContentType.
 type DisableTwoFactorJSONRequestBody = TwoFactorPasswordRequest
@@ -1377,6 +4288,33 @@ type ChangePasswordJSONRequestBody = ChangePasswordRequest
 
 // RevokeUserSessionsBatchJSONRequestBody defines body for RevokeUserSessionsBatch for application/json ContentType.
 type RevokeUserSessionsBatchJSONRequestBody = SessionBatchRequest
+
+// BatchDeleteWallpapersJSONRequestBody defines body for BatchDeleteWallpapers for application/json ContentType.
+type BatchDeleteWallpapersJSONRequestBody = IdsRequest
+
+// BatchFavoriteWallpapersJSONRequestBody defines body for BatchFavoriteWallpapers for application/json ContentType.
+type BatchFavoriteWallpapersJSONRequestBody = WallpaperBatchFavoriteRequest
+
+// BatchVisibilityWallpapersJSONRequestBody defines body for BatchVisibilityWallpapers for application/json ContentType.
+type BatchVisibilityWallpapersJSONRequestBody = WallpaperBatchVisibilityRequest
+
+// SetWallpaperSlotJSONRequestBody defines body for SetWallpaperSlot for application/json ContentType.
+type SetWallpaperSlotJSONRequestBody = WallpaperSlotRequest
+
+// PurgeWallpapersJSONRequestBody defines body for PurgeWallpapers for application/json ContentType.
+type PurgeWallpapersJSONRequestBody = IdsRequest
+
+// RestoreWallpapersJSONRequestBody defines body for RestoreWallpapers for application/json ContentType.
+type RestoreWallpapersJSONRequestBody = IdsRequest
+
+// UploadWallpaperMultipartRequestBody defines body for UploadWallpaper for multipart/form-data ContentType.
+type UploadWallpaperMultipartRequestBody UploadWallpaperMultipartBody
+
+// UpdateWallpaperJSONRequestBody defines body for UpdateWallpaper for application/json ContentType.
+type UpdateWallpaperJSONRequestBody = WallpaperPatchRequest
+
+// FavoriteWallpaperJSONRequestBody defines body for FavoriteWallpaper for application/json ContentType.
+type FavoriteWallpaperJSONRequestBody = WallpaperFavoriteRequest
 
 // AsPasswordlessPendingResponse returns the union data inside the PasswordlessStatusResponse as a PasswordlessPendingResponse
 func (t PasswordlessStatusResponse) AsPasswordlessPendingResponse() (PasswordlessPendingResponse, error) {
@@ -1445,169 +4383,348 @@ func (t *PasswordlessStatusResponse) UnmarshalJSON(b []byte) error {
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"jQnx7/6R2yP/PwAA//8=",
+	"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",
+	"TAIxoCDpYhH8oZhDG5PLhOj35PnT5/9PAAAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

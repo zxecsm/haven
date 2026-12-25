@@ -41,9 +41,21 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 				if removed := s.cleanupStaleUploads(); removed > 0 && s.logger != nil {
 					s.logger.Info("已清理过期上传分片", zap.Int("files", removed))
 				}
+				if s.db != nil {
+					if _, err := s.shareCleanupRevokedShares(ctx); err != nil && s.logger != nil {
+						s.logger.Warn("清理历史撤销分享失败", zap.Error(err))
+					}
+				}
 			}
 		}
 	}()
+}
+
+func (s *serverState) fileRevokeShares(ctx context.Context, userID string, paths ...string) {
+	if len(paths) == 0 {
+		return
+	}
+	_, _ = s.shareRevokeFileSharesForPaths(ctx, userID, paths)
 }
 
 func (s *serverState) cleanupQuarantineForActiveUsers(ctx context.Context) {

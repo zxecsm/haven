@@ -153,30 +153,8 @@ export interface FileHistoryEntry {
 
 export type ShareKind = 'file' | 'dir' | 'note' | 'bookmark_group' | 'playlist' | 'notebook';
 
-export interface ShareItem {
-  id: string;
-  kind: ShareKind;
-  target: string;
-  title: string;
-  token: string;
-  url: string;
-  hasPassword: boolean;
-  allowPrivateTracks: boolean;
-  expiresAt: number | null;
-  createdAt: number;
-  lastAccessAt: number | null;
-  views: number;
-  downloads: number;
-}
-
-export interface ShareListResponse {
-  items: ShareItem[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-  monthly: { used: number; limit: number };
-}
+export type ShareItem = Schemas['ShareItem'];
+export type ShareListResponse = Schemas['ShareListResponse'];
 
 export interface FileRevision {
   id: string;
@@ -325,32 +303,9 @@ export type BookmarkCounts = Schemas['BookmarkCounts'];
 export type BookmarkTree = Schemas['BookmarkTree'];
 export type BookmarkListResult = Schemas['BookmarkListResult'];
 
-export interface SearchEngine {
-  id: string;
-  name: string;
-  letter: string;
-  color: string;
-  url: string;
-  icon: string;
-  sortOrder: number;
-}
-
-export interface SearchEngineListResult {
-  items: SearchEngine[];
-  currentEngineId: string | null;
-  /** 服务端当前配置的数量上限 */
-  limits?: { engines: number; history: number };
-}
-
-export interface SearchHistoryEntry {
-  id: string;
-  query: string;
-  engineId: string | null;
-  engineName: string;
-  /** search = 用搜索引擎搜的；url = 直接打开的网址 */
-  kind: 'search' | 'url';
-  time: number;
-}
+export type SearchEngine = Schemas['SearchEngine'];
+export type SearchEngineListResult = Schemas['SearchEngineListResult'];
+export type SearchHistoryEntry = Schemas['SearchHistoryEntry'];
 
 export type BookmarkHistoryEntry = Schemas['BookmarkHistoryEntry'];
 export type BookmarkTrashListResult = Schemas['BookmarkTrashListResult'];
@@ -360,72 +315,19 @@ export type SiteMetadata = Schemas['SiteMetadata'];
 
 export type WallpaperVisibility = 'public' | 'private';
 
-export interface Wallpaper {
-  id: string;
-  title: string;
-  type: 'desktop' | 'mobile';
-  width: number;
-  height: number;
-  size: number;
-  visibility: WallpaperVisibility;
-  ownerId: string;
-  ownerName: string;
-  ownerUsername: string;
-  favorite: boolean;
-  favoriteCount: number;
-  createdAt: number;
-  updatedAt: number;
-  url: string;
-  thumbUrl: string;
-}
+export type Wallpaper = Schemas['Wallpaper'];
 
 /* ------------------------------- 音乐 ------------------------------- */
 
 export type MusicVisibility = 'public' | 'private';
 
-export interface MusicTrack {
-  id: string;
-  title: string;
-  artist: string;
-  album: string;
-  duration: number;
-  favorite: boolean;
-  visibility: MusicVisibility;
-  ownerId: string;
-  ownerName: string;
-  ownerUsername: string;
-  size: number;
-  createdAt: number;
-  hasLyrics: boolean;
-  hasVideo: boolean;
-  videoSize: number;
-  streamUrl: string;
-  videoUrl: string;
-  coverUrl: string;
-  lyrics?: string;
-}
+export type MusicTrack = Schemas['MusicTrack'];
 
 export type MusicRepeat = 'off' | 'all' | 'one';
 
-export interface MusicPlaybackState {
-  track: MusicTrack | null;
-  queue: MusicTrack[];
-  position: number;
-  playing: boolean;
-  repeat: MusicRepeat;
-  shuffle: boolean;
-  deviceId: string;
-  deviceName: string;
-  updatedAt: number;
-  serverNow: number;
-}
+export type MusicPlaybackState = Schemas['MusicPlaybackState'];
 
-export interface MusicDevice {
-  id: string;
-  name: string;
-  volume: number;
-  rate: number;
-}
+export type MusicDevice = Schemas['MusicDevice'];
 
 export type MusicRemoteCommand =
   | { type: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'sync' }
@@ -443,20 +345,7 @@ export type MusicRemoteCommand =
   | { type: 'shuffle'; shuffle: boolean }
   | { type: 'playMode'; repeat: MusicRepeat; shuffle: boolean };
 
-export interface MusicPlaylist {
-  id: string;
-  name: string;
-  visibility: MusicVisibility;
-  ownerId: string;
-  ownerName: string;
-  ownerUsername: string;
-  trackCount: number;
-  favorite: boolean;
-  favoriteCount: number;
-  coverUrl: string;
-  createdAt: number;
-  updatedAt: number;
-}
+export type MusicPlaylist = Schemas['MusicPlaylist'];
 
 /* ------------------------------- 聊天 ------------------------------- */
 
@@ -923,19 +812,7 @@ export type Reminder = Schemas['Reminder'];
 
 /* -------------------------------- 图床 -------------------------------- */
 
-export interface HostedImage {
-  id: string;
-  title: string;
-  width: number;
-  height: number;
-  size: number;
-  mime: string;
-  createdAt: number;
-  url: string;
-  thumbUrl: string;
-  markdown: string;
-  html: string;
-}
+export type HostedImage = Schemas['HostedImage'];
 
 /* --------------------------------- SSH --------------------------------- */
 

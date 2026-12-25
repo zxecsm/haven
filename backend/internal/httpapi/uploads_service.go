@@ -714,6 +714,9 @@ func (s *serverState) uploadFinishFile(ctx context.Context, userID string, meta 
 		}
 		return nil, err
 	}
+	if overwrite {
+		s.fileRevokeShares(ctx, userID, target.rel)
+	}
 	entry, err := s.uploadBuildEntry(ctx, userID, target.rel, target.abs, name, false)
 	if err != nil {
 		return nil, err

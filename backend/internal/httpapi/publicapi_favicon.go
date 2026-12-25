@@ -176,4 +176,5 @@ func (s *serverState) registerPublicAPIRoutes(api *gin.RouterGroup) {
 	group := api.Group("/public")
 	limiter := newPublicAPILimiter()
 	group.GET("/favicon", s.requirePublicAPIFeature(limiter, "favicon"), s.handlePublicFavicon)
+	s.registerPublicAPIWallpaperRoutes(group, limiter)
 }

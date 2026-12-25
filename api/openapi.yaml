@@ -2229,6 +2229,4015 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/RateLimited' }
 
+  # BEGIN stage3-4 paths
+  /api/tasks:
+    get:
+      tags: [Tasks]
+      operationId: listTasks
+      summary: 任务列表
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/tasks/finished:
+    delete:
+      tags: [Tasks]
+      operationId: clearFinishedTasks
+      summary: 清理已完成任务
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 已清理数量
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskRemovedResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/tasks/{id}:
+    get:
+      tags: [Tasks]
+      operationId: getTask
+      summary: 任务详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDetail'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Tasks]
+      operationId: removeTask
+      summary: 移除任务
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已移除
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/tasks/{id}/cancel:
+    post:
+      tags: [Tasks]
+      operationId: cancelTask
+      summary: 取消任务
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 取消任务
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskView'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/uploads:
+    post:
+      tags: [Uploads]
+      operationId: initUpload
+      summary: 创建断点续传会话
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadInitRequest'
+      responses:
+        '201':
+          description: 上传会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadInitResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/uploads/{id}:
+    get:
+      tags: [Uploads]
+      operationId: getUploadStatus
+      summary: 查询上传会话状态
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 查询上传会话状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadStatusResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Uploads]
+      operationId: appendUploadChunk
+      summary: 追加上传分片
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: 追加上传分片
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadOffsetResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Uploads]
+      operationId: abortUpload
+      summary: 取消上传会话
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已取消
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/uploads/{id}/complete:
+    post:
+      tags: [Uploads]
+      operationId: completeUpload
+      summary: 完成上传
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 完成上传
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '202':
+          description: 跨设备落盘后台任务
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+  /api/library/probe:
+    post:
+      tags: [Library]
+      operationId: probeLibrary
+      summary: 探测秒传
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LibraryProbeRequest'
+      responses:
+        '200':
+          description: 探测秒传
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/library/challenge/verify:
+    post:
+      tags: [Library]
+      operationId: verifyLibraryChallenge
+      summary: 校验秒传挑战
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LibraryChallengeVerifyRequest'
+      responses:
+        '200':
+          description: 校验秒传挑战
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryChallengeVerifyResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/library/instant-upload:
+    post:
+      tags: [Library]
+      operationId: instantLibraryUpload
+      summary: 秒传落盘
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LibraryInstantUploadRequest'
+      responses:
+        '200':
+          description: 秒传落盘
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/library/cleanup-preview:
+    get:
+      tags: [Library]
+      operationId: getLibraryCleanupPreview
+      summary: 清理预览（超级管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清理预览（超级管理员）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryCleanupPreviewResponse'
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/library/cleanup:
+    post:
+      tags: [Library]
+      operationId: cleanupLibrary
+      summary: 清理文件库（超级管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '202':
+          description: 清理任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/library/cleanup-trash:
+    post:
+      tags: [Library]
+      operationId: cleanupLibraryTrash
+      summary: 清空文件库临时目录（超级管理员）
+      security:
+        - cookieAuth: []
+      responses:
+        '202':
+          description: 清理任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/library/cleanup-thumbnails:
+    post:
+      tags: [Library]
+      operationId: cleanupLibraryThumbnails
+      summary: 清理缩略图（超级管理员）
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LibraryCleanupThumbnailsRequest'
+      responses:
+        '202':
+          description: 清理任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files:
+    delete:
+      tags: [Files]
+      operationId: removeFiles
+      summary: 删除文件或目录
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilesPathsRequest'
+      responses:
+        '202':
+          description: 删除任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/:
+    delete:
+      tags: [Files]
+      operationId: removeFilesSlash
+      summary: 删除文件或目录（尾斜杠）
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilesPathsRequest'
+      responses:
+        '202':
+          description: 删除任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/list:
+    get:
+      tags: [Files]
+      operationId: listFiles
+      summary: 目录列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, schema: { type: string, default: / } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [name, size, mtime, ctime] } }
+        - { name: dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: showHidden, in: query, schema: { type: integer, enum: [0, 1] } }
+      responses:
+        '200':
+          description: 目录列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileListResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/exists:
+    post:
+      tags: [Files]
+      operationId: checkFilesExist
+      summary: 检查同名文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileExistsRequest'
+      responses:
+        '200':
+          description: 检查同名文件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileExistsResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/tree:
+    get:
+      tags: [Files]
+      operationId: getFileTree
+      summary: 目录树
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, schema: { type: string } }
+        - { name: includeFiles, in: query, schema: { type: integer, enum: [0, 1] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 目录树
+          content:
+            application/json:
+              schema:
+                { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/complete:
+    get:
+      tags: [Files]
+      operationId: completeFilePath
+      summary: 路径补全
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 路径补全
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileTreePage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/stat:
+    get:
+      tags: [Files]
+      operationId: statFile
+      summary: 文件信息
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileEntry'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/search/scan:
+    post:
+      tags: [Files]
+      operationId: scanFileSearch
+      summary: 扫描文件搜索快照
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileSearchScanRequest'
+      responses:
+        '200':
+          description: 扫描文件搜索快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchScanResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/search/page:
+    get:
+      tags: [Files]
+      operationId: getFileSearchPage
+      summary: 分页查询文件搜索快照
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: snapshotId, in: query, required: true, schema: { type: string } }
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: sort, in: query, schema: { type: string, enum: [name, size, mtime, ctime] } }
+        - { name: dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: showHidden, in: query, schema: { type: integer, enum: [0, 1] } }
+      responses:
+        '200':
+          description: 分页查询文件搜索快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchPageResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/text:
+    get:
+      tags: [Files]
+      operationId: getFileText
+      summary: 读取文本文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 读取文本文件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileTextResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [Files]
+      operationId: saveFileText
+      summary: 写入文本文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileTextWriteRequest'
+      responses:
+        '200':
+          description: 写入文本文件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileWriteResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/dir:
+    post:
+      tags: [Files]
+      operationId: createFileDir
+      summary: 新建目录
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileCreateRequest'
+      responses:
+        '200':
+          description: 新建目录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileEntry'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/file:
+    post:
+      tags: [Files]
+      operationId: createFile
+      summary: 新建文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileCreateRequest'
+      responses:
+        '200':
+          description: 新建文件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileEntry'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/rename:
+    patch:
+      tags: [Files]
+      operationId: renameFile
+      summary: 重命名
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilePathNameRequest'
+      responses:
+        '200':
+          description: 重命名
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileEntry'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/move:
+    post:
+      tags: [Files]
+      operationId: moveFiles
+      summary: 移动文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileTransferRequest'
+      responses:
+        '202':
+          description: 移动任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/copy:
+    post:
+      tags: [Files]
+      operationId: copyFiles
+      summary: 复制文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileTransferRequest'
+      responses:
+        '202':
+          description: 复制任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/size:
+    get:
+      tags: [Files]
+      operationId: getFileSizeSync
+      summary: 同步计算目录大小
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 同步计算目录大小
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirSizeResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Files]
+      operationId: createFileSizeTask
+      summary: 异步计算目录大小
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileSearchScanRequest'
+      responses:
+        '202':
+          description: 计算任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/mode:
+    post:
+      tags: [Files]
+      operationId: chmodFiles
+      summary: 修改权限
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileModeRequest'
+      responses:
+        '202':
+          description: 修改权限任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/chown:
+    post:
+      tags: [Files]
+      operationId: chownFiles
+      summary: 修改属主
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileChownRequest'
+      responses:
+        '202':
+          description: 修改属主任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/trash:
+    post:
+      tags: [Files]
+      operationId: trashFiles
+      summary: 批量移入回收站
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilesPathsRequest'
+      responses:
+        '202':
+          description: 回收任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Files]
+      operationId: emptyFileTrash
+      summary: 清空文件回收站
+      security:
+        - cookieAuth: []
+      responses:
+        '202':
+          description: 清空任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      tags: [Files]
+      operationId: listFileTrash
+      summary: 文件回收站列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件回收站列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrashListResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/trash/count:
+    get:
+      tags: [Files]
+      operationId: countFileTrash
+      summary: 文件回收站数量
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 文件回收站数量
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrashCountResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/trash/restore:
+    post:
+      tags: [Files]
+      operationId: restoreFile
+      summary: 恢复单个文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileRestoreRequest'
+      responses:
+        '200':
+          description: 恢复单个文件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileRestoreResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/trash/restore-batch:
+    post:
+      tags: [Files]
+      operationId: restoreFilesBatch
+      summary: 批量恢复文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileRestoreBatchRequest'
+      responses:
+        '202':
+          description: 恢复任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/trash/purge:
+    post:
+      tags: [Files]
+      operationId: purgeFilesBatch
+      summary: 批量彻底删除文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '202':
+          description: 彻底删除任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/trash/{id}:
+    delete:
+      tags: [Files]
+      operationId: purgeFile
+      summary: 彻底删除单个回收站文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已彻底删除
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/zip:
+    post:
+      tags: [Files]
+      operationId: zipFiles
+      summary: 压缩文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileZipRequest'
+      responses:
+        '202':
+          description: 压缩任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/unzip:
+    post:
+      tags: [Files]
+      operationId: unzipFile
+      summary: 解压文件
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileUnzipRequest'
+      responses:
+        '202':
+          description: 解压任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/offline:
+    post:
+      tags: [Files]
+      operationId: createFileOffline
+      summary: 离线下载
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileOfflineRequest'
+      responses:
+        '202':
+          description: 离线下载任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/favorites:
+    get:
+      tags: [Files]
+      operationId: listFileFavorites
+      summary: 文件收藏列表
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 文件收藏列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileFavoriteList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Files]
+      operationId: toggleFileFavorite
+      summary: 切换文件收藏
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilePathRequest'
+      responses:
+        '200':
+          description: 切换文件收藏
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileFavoriteToggleResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Files]
+      operationId: clearFileFavorites
+      summary: 清空文件收藏
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清空文件收藏
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/favorites/batch/delete:
+    post:
+      tags: [Files]
+      operationId: deleteFileFavoritesBatch
+      summary: 批量删除文件收藏
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量删除文件收藏
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/history:
+    get:
+      tags: [Files]
+      operationId: listFileHistory
+      summary: 文件访问历史
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 文件访问历史
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileHistoryList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Files]
+      operationId: recordFileHistory
+      summary: 记录文件访问历史
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilePathRequest'
+      responses:
+        '200':
+          description: 记录文件访问历史
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Files]
+      operationId: clearFileHistory
+      summary: 清空文件历史
+      security:
+        - cookieAuth: []
+      responses:
+        '204':
+          description: 已清空
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/history/batch/delete:
+    post:
+      tags: [Files]
+      operationId: deleteFileHistoryBatch
+      summary: 批量删除文件历史
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量删除文件历史
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/draft:
+    get:
+      tags: [Files]
+      operationId: getFileDraft
+      summary: 读取文件草稿
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 读取文件草稿
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDraft'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [Files]
+      operationId: saveFileDraft
+      summary: 保存文件草稿
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileDraftRequest'
+      responses:
+        '200':
+          description: 保存文件草稿
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDraftSaveResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Files]
+      operationId: deleteFileDraft
+      summary: 删除文件草稿
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已删除
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/revisions:
+    get:
+      tags: [Files]
+      operationId: listFileRevisions
+      summary: 文件历史版本列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件历史版本列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileRevisionList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Files]
+      operationId: clearFileRevisions
+      summary: 清空文件历史版本
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 清空文件历史版本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/revisions/cleanup:
+    post:
+      tags: [Files]
+      operationId: cleanupFileRevisions
+      summary: 清理文件历史版本
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清理文件历史版本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/revisions/{id}:
+    get:
+      tags: [Files]
+      operationId: getFileRevision
+      summary: 文件历史版本详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件历史版本详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileRevisionDetail'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/thumb:
+    get:
+      tags: [Files]
+      operationId: getFileThumb
+      summary: 文件缩略图
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件缩略图
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    head:
+      tags: [Files]
+      operationId: headFileThumb
+      summary: 文件缩略图元信息
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 文件缩略图响应头
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/download:
+    get:
+      tags: [Files]
+      operationId: downloadFile
+      summary: 下载文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 下载文件
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    head:
+      tags: [Files]
+      operationId: headFileDownload
+      summary: 下载文件元信息
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 下载响应头
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/files/raw:
+    get:
+      tags: [Files]
+      operationId: getFileRaw
+      summary: 读取原始文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: download, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 读取原始文件
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    head:
+      tags: [Files]
+      operationId: headFileRaw
+      summary: 读取原始文件元信息
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: download, in: query, schema: { type: string } }
+      responses:
+        '204':
+          description: 原始文件响应头
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images:
+    get:
+      tags: [Images]
+      operationId: listImages
+      summary: 图片列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 图片列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImagePage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/:
+    get:
+      tags: [Images]
+      operationId: listImagesSlash
+      summary: 图片列表（尾斜杠）
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 图片列表（尾斜杠）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImagePage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/counts:
+    get:
+      tags: [Images]
+      operationId: getImageCounts
+      summary: 图片数量
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 图片数量
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageCounts'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/thumb/{id}:
+    get:
+      tags: [Images]
+      operationId: getImageThumb
+      summary: 图片缩略图
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 图片缩略图
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/file/{id}:
+    get:
+      tags: [Images]
+      operationId: getImageFile
+      summary: 图片原文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 图片原文件
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            image/avif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/batch/delete:
+    post:
+      tags: [Images]
+      operationId: deleteImagesBatch
+      summary: 批量删除图片
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量删除图片
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/trash:
+    get:
+      tags: [Images]
+      operationId: listImageTrash
+      summary: 图片回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 图片回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImagePage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Images]
+      operationId: emptyImageTrash
+      summary: 清空图片回收站
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清空图片回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/trash/restore:
+    post:
+      tags: [Images]
+      operationId: restoreImages
+      summary: 恢复图片
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 恢复图片
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoredResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/trash/purge:
+    post:
+      tags: [Images]
+      operationId: purgeImages
+      summary: 彻底删除图片
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 彻底删除图片
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/{id}:
+    delete:
+      tags: [Images]
+      operationId: deleteImage
+      summary: 删除图片
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已移入回收站
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/images/upload:
+    post:
+      tags: [Images]
+      operationId: uploadImage
+      summary: 上传图片
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                title:
+                  type: string
+      responses:
+        '201':
+          description: 图片已保存
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageUploadResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /i/{id}:
+    get:
+      tags: [Images]
+      operationId: getPublicImage
+      summary: 公开图片直链
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开图片直链
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            image/avif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /i/{id}/thumb:
+    get:
+      tags: [Images]
+      operationId: getPublicImageThumb
+      summary: 公开图片缩略图
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开图片缩略图
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/wallpapers:
+    get:
+      tags: [Wallpapers]
+      operationId: listWallpapers
+      summary: 壁纸列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [mine, public, favorites, all] } }
+        - { name: type, in: query, schema: { type: string, enum: [desktop, mobile] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 壁纸列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/:
+    get:
+      tags: [Wallpapers]
+      operationId: listWallpapersSlash
+      summary: 壁纸列表（尾斜杠）
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [mine, public, favorites, all] } }
+        - { name: type, in: query, schema: { type: string, enum: [desktop, mobile] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 壁纸列表（尾斜杠）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/counts:
+    get:
+      tags: [Wallpapers]
+      operationId: getWallpaperCounts
+      summary: 壁纸回收站数量
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 壁纸回收站数量
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperCounts'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/random:
+    get:
+      tags: [Wallpapers]
+      operationId: getRandomWallpaper
+      summary: 随机壁纸
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: type, in: query, schema: { type: string, enum: [desktop, mobile] } }
+      responses:
+        '200':
+          description: 随机壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallpaper'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/slots:
+    get:
+      tags: [Wallpapers]
+      operationId: getWallpaperSlots
+      summary: 壁纸槽位
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 壁纸槽位
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperSlots'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/slots/{type}:
+    put:
+      tags: [Wallpapers]
+      operationId: setWallpaperSlot
+      summary: 设置壁纸槽位
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: type, in: path, required: true, schema: { type: string, enum: [desktop, mobile] } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WallpaperSlotRequest'
+      responses:
+        '200':
+          description: 设置壁纸槽位
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperSlots'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/file/{id}:
+    get:
+      tags: [Wallpapers]
+      operationId: getWallpaperFile
+      summary: 壁纸原文件
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 壁纸原文件
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/thumb/{id}:
+    get:
+      tags: [Wallpapers]
+      operationId: getWallpaperThumb
+      summary: 壁纸缩略图
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 壁纸缩略图
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/trash:
+    get:
+      tags: [Wallpapers]
+      operationId: listWallpaperTrash
+      summary: 壁纸回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 壁纸回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Wallpapers]
+      operationId: emptyWallpaperTrash
+      summary: 清空壁纸回收站
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清空壁纸回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/trash/restore:
+    post:
+      tags: [Wallpapers]
+      operationId: restoreWallpapers
+      summary: 恢复壁纸
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 恢复壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoredResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/trash/purge:
+    post:
+      tags: [Wallpapers]
+      operationId: purgeWallpapers
+      summary: 彻底删除壁纸
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 彻底删除壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/batch/favorite:
+    post:
+      tags: [Wallpapers]
+      operationId: batchFavoriteWallpapers
+      summary: 批量收藏壁纸
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WallpaperBatchFavoriteRequest'
+      responses:
+        '200':
+          description: 批量收藏壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperFavoriteManyResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/batch/delete:
+    post:
+      tags: [Wallpapers]
+      operationId: batchDeleteWallpapers
+      summary: 批量删除壁纸
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量删除壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/batch/visibility:
+    post:
+      tags: [Wallpapers]
+      operationId: batchVisibilityWallpapers
+      summary: 批量设置壁纸可见性
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WallpaperBatchVisibilityRequest'
+      responses:
+        '200':
+          description: 批量设置壁纸可见性
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperVisibilityResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/{id}:
+    patch:
+      tags: [Wallpapers]
+      operationId: updateWallpaper
+      summary: 更新壁纸
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WallpaperPatchRequest'
+      responses:
+        '200':
+          description: 更新壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallpaper'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Wallpapers]
+      operationId: deleteWallpaper
+      summary: 删除壁纸
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已移入回收站
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/{id}/favorite:
+    post:
+      tags: [Wallpapers]
+      operationId: favoriteWallpaper
+      summary: 收藏壁纸
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WallpaperFavoriteRequest'
+      responses:
+        '200':
+          description: 收藏壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperFavoriteResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/{id}/copy:
+    post:
+      tags: [Wallpapers]
+      operationId: copyWallpaper
+      summary: 复制壁纸
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 复制壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperCopyResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/wallpapers/upload:
+    post:
+      tags: [Wallpapers]
+      operationId: uploadWallpaper
+      summary: 上传壁纸
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                type:
+                  type: string
+                title:
+                  type: string
+                visibility:
+                  type: string
+      responses:
+        '201':
+          description: 壁纸已保存
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WallpaperUploadResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/subsonic:
+    get:
+      tags: [Music]
+      operationId: getMusicSubsonic
+      summary: Subsonic 账号状态
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Subsonic 账号状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubsonicAccountStatus'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Music]
+      operationId: rotateMusicSubsonic
+      summary: 生成 Subsonic 密码
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 生成 Subsonic 密码
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubsonicAccountStatus'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Music]
+      operationId: updateMusicSubsonic
+      summary: 启用或禁用 Subsonic
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubsonicSetEnabledRequest'
+      responses:
+        '200':
+          description: 启用或禁用 Subsonic
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubsonicAccountStatus'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Music]
+      operationId: removeMusicSubsonic
+      summary: 删除 Subsonic 密码
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 删除 Subsonic 密码
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubsonicAccountStatus'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks:
+    get:
+      tags: [Music]
+      operationId: listMusicTracks
+      summary: 曲目列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: scope, in: query, schema: { type: string, enum: [mine, all, favorites] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [recent, created, title, artist, album] } }
+        - { name: hasVideo, in: query, schema: { type: string, enum: ['1', '0', 'true', 'false'] } }
+      responses:
+        '200':
+          description: 曲目列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrackPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/counts:
+    get:
+      tags: [Music]
+      operationId: getMusicTrackCounts
+      summary: 音乐计数
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 音乐计数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicCounts'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/batch/favorite:
+    post:
+      tags: [Music]
+      operationId: batchFavoriteMusicTracks
+      summary: 批量收藏曲目
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicBatchFavoriteRequest'
+      responses:
+        '200':
+          description: 批量收藏曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicUpdatedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/batch/visibility:
+    post:
+      tags: [Music]
+      operationId: batchVisibilityMusicTracks
+      summary: 批量设置曲目可见性
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicBatchVisibilityRequest'
+      responses:
+        '200':
+          description: 批量设置曲目可见性
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicBatchResultResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/batch/delete:
+    post:
+      tags: [Music]
+      operationId: batchDeleteMusicTracks
+      summary: 批量删除曲目
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量删除曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/trash:
+    get:
+      tags: [Music]
+      operationId: listMusicTrackTrash
+      summary: 曲目回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 曲目回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrackPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Music]
+      operationId: emptyMusicTrackTrash
+      summary: 清空曲目回收站
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清空曲目回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/trash/restore:
+    post:
+      tags: [Music]
+      operationId: restoreMusicTracks
+      summary: 恢复曲目
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 恢复曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoredResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/trash/purge:
+    post:
+      tags: [Music]
+      operationId: purgeMusicTracks
+      summary: 彻底删除曲目
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 彻底删除曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/{id}/save:
+    post:
+      tags: [Music]
+      operationId: saveMusicTrack
+      summary: 保存公开曲目
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 保存公开曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrack'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/{id}/edit:
+    post:
+      tags: [Music]
+      operationId: editMusicTrack
+      summary: 编辑曲目及封面
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                cover:
+                  type: string
+                  format: binary
+                title:
+                  type: string
+                artist:
+                  type: string
+                album:
+                  type: string
+                lyrics:
+                  type: string
+                visibility:
+                  type: string
+      responses:
+        '200':
+          description: 编辑曲目及封面
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrack'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/{id}:
+    get:
+      tags: [Music]
+      operationId: getMusicTrack
+      summary: 曲目详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 曲目详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrack'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Music]
+      operationId: updateMusicTrack
+      summary: 更新曲目
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicTrackUpdateRequest'
+      responses:
+        '200':
+          description: 更新曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrack'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Music]
+      operationId: deleteMusicTrack
+      summary: 删除曲目
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已移入回收站
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/{id}/favorite:
+    patch:
+      tags: [Music]
+      operationId: favoriteMusicTrack
+      summary: 收藏曲目
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicFavoriteRequest'
+      responses:
+        '200':
+          description: 收藏曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrack'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/tracks/{id}/video:
+    delete:
+      tags: [Music]
+      operationId: deleteMusicTrackVideo
+      summary: 删除曲目视频
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 删除曲目视频
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrack'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/video-limit:
+    get:
+      tags: [Music]
+      operationId: getMusicVideoLimit
+      summary: 视频大小限制
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 视频大小限制
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicVideoLimitResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/video/{id}:
+    get:
+      tags: [Music]
+      operationId: getMusicVideo
+      summary: 读取视频
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 读取视频
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+            video/webm:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/stream/{id}:
+    get:
+      tags: [Music]
+      operationId: streamMusic
+      summary: 流式播放音频
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 流式播放音频
+          content:
+            audio/mpeg:
+              schema: { type: string, format: binary }
+            audio/flac:
+              schema: { type: string, format: binary }
+            audio/ogg:
+              schema: { type: string, format: binary }
+            audio/wav:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/cover/{id}:
+    get:
+      tags: [Music]
+      operationId: getMusicCover
+      summary: 曲目封面
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer, minimum: 32, maximum: 1024 } }
+      responses:
+        '200':
+          description: 曲目封面
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/devices:
+    get:
+      tags: [Music]
+      operationId: listMusicDevices
+      summary: 播放设备列表
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 播放设备列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicDeviceList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/remote:
+    post:
+      tags: [Music]
+      operationId: sendMusicRemote
+      summary: 发送远程控制命令
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicRemoteRequest'
+      responses:
+        '200':
+          description: 发送远程控制命令
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playback:
+    get:
+      tags: [Music]
+      operationId: getMusicPlayback
+      summary: 读取播放状态
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 读取播放状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaybackState'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [Music]
+      operationId: setMusicPlayback
+      summary: 更新播放状态
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPlaybackInput'
+      responses:
+        '200':
+          description: 更新播放状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaybackState'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists:
+    get:
+      tags: [Music]
+      operationId: listMusicPlaylists
+      summary: 歌单列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 歌单列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylistPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Music]
+      operationId: createMusicPlaylist
+      summary: 新建歌单
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPlaylistCreateRequest'
+      responses:
+        '201':
+          description: 新歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylist'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/favorites:
+    get:
+      tags: [Music]
+      operationId: listFavoriteMusicPlaylists
+      summary: 收藏的歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 收藏的歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylistPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/public:
+    get:
+      tags: [Music]
+      operationId: listPublicMusicPlaylists
+      summary: 公开歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylistPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/batch/visibility:
+    post:
+      tags: [Music]
+      operationId: batchVisibilityMusicPlaylists
+      summary: 批量设置歌单可见性
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicBatchVisibilityRequest'
+      responses:
+        '200':
+          description: 批量设置歌单可见性
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicBatchResultResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/batch/delete:
+    post:
+      tags: [Music]
+      operationId: batchDeleteMusicPlaylists
+      summary: 批量删除歌单
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量删除歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicBatchResultResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/trash:
+    get:
+      tags: [Music]
+      operationId: listMusicPlaylistTrash
+      summary: 歌单回收站
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 歌单回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylistPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Music]
+      operationId: emptyMusicPlaylistTrash
+      summary: 清空歌单回收站
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 清空歌单回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/trash/restore:
+    post:
+      tags: [Music]
+      operationId: restoreMusicPlaylists
+      summary: 恢复歌单
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 恢复歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoredResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/trash/purge:
+    post:
+      tags: [Music]
+      operationId: purgeMusicPlaylists
+      summary: 彻底删除歌单
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 彻底删除歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurgedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}:
+    get:
+      tags: [Music]
+      operationId: getMusicPlaylist
+      summary: 歌单详情
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 歌单详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylistDetail'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Music]
+      operationId: updateMusicPlaylist
+      summary: 更新歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPlaylistPatchRequest'
+      responses:
+        '200':
+          description: 更新歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylist'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Music]
+      operationId: deleteMusicPlaylist
+      summary: 删除歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已删除
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/tracks:
+    get:
+      tags: [Music]
+      operationId: listMusicPlaylistTracks
+      summary: 歌单曲目列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 歌单曲目列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylistTracksResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Music]
+      operationId: addMusicPlaylistTrack
+      summary: 添加曲目到歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPlaylistTrackAddRequest'
+      responses:
+        '200':
+          description: 添加曲目到歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicBatchResultResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/tracks/batch:
+    post:
+      tags: [Music]
+      operationId: addMusicPlaylistTracksBatch
+      summary: 批量添加曲目到歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量添加曲目到歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicBatchResultResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/tracks/batch-remove:
+    post:
+      tags: [Music]
+      operationId: removeMusicPlaylistTracksBatch
+      summary: 批量从歌单移除曲目
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量从歌单移除曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/tracks/position:
+    patch:
+      tags: [Music]
+      operationId: positionMusicPlaylistTracks
+      summary: 批量调整歌单曲目顺序
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPlaylistTracksPositionRequest'
+      responses:
+        '200':
+          description: 批量调整歌单曲目顺序
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/tracks/{trackId}/position:
+    patch:
+      tags: [Music]
+      operationId: positionMusicPlaylistTrack
+      summary: 调整单首曲目顺序
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPositionRequest'
+      responses:
+        '200':
+          description: 调整单首曲目顺序
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/position:
+    patch:
+      tags: [Music]
+      operationId: positionMusicPlaylist
+      summary: 调整歌单顺序
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPositionRequest'
+      responses:
+        '200':
+          description: 调整歌单顺序
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylist'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/tracks/{trackId}:
+    delete:
+      tags: [Music]
+      operationId: removeMusicPlaylistTrack
+      summary: 从歌单移除曲目
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 从歌单移除曲目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/favorite:
+    post:
+      tags: [Music]
+      operationId: favoriteMusicPlaylist
+      summary: 收藏歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicFavoriteRequest'
+      responses:
+        '200':
+          description: 收藏歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylist'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/playlists/{id}/copy:
+    post:
+      tags: [Music]
+      operationId: copyMusicPlaylist
+      summary: 复制歌单
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MusicPlaylistCopyRequest'
+      responses:
+        '201':
+          description: 新歌单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicPlaylist'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/music/upload:
+    post:
+      tags: [Music]
+      operationId: uploadMusic
+      summary: 上传音频
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                lyrics:
+                  type: string
+                visibility:
+                  type: string
+                playlistId:
+                  type: string
+      responses:
+        '201':
+          description: 曲目已保存
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MusicTrack'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /rest/{method}:
+    get:
+      tags: [Subsonic]
+      operationId: subsonicGet
+      summary: Subsonic 兼容接口 GET
+      parameters:
+        - { name: method, in: path, required: true, schema: { type: string } }
+        - { name: u, in: query, schema: { type: string } }
+        - { name: t, in: query, schema: { type: string } }
+        - { name: s, in: query, schema: { type: string } }
+        - { name: p, in: query, schema: { type: string } }
+        - { name: v, in: query, schema: { type: string } }
+        - { name: c, in: query, schema: { type: string } }
+        - { name: f, in: query, schema: { type: string } }
+        - { name: id, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string } }
+        - { name: query, in: query, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Subsonic 兼容接口 GET
+          content:
+            application/json:
+              schema:
+                { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    post:
+      tags: [Subsonic]
+      operationId: subsonicPost
+      summary: Subsonic 兼容接口 POST
+      parameters:
+        - { name: method, in: path, required: true, schema: { type: string } }
+        - { name: u, in: query, schema: { type: string } }
+        - { name: t, in: query, schema: { type: string } }
+        - { name: s, in: query, schema: { type: string } }
+        - { name: p, in: query, schema: { type: string } }
+        - { name: v, in: query, schema: { type: string } }
+        - { name: c, in: query, schema: { type: string } }
+        - { name: f, in: query, schema: { type: string } }
+        - { name: id, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string } }
+        - { name: query, in: query, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Subsonic 兼容接口 POST
+          content:
+            application/json:
+              schema:
+                { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    put:
+      tags: [Subsonic]
+      operationId: subsonicPut
+      summary: Subsonic 兼容接口 PUT
+      parameters:
+        - { name: method, in: path, required: true, schema: { type: string } }
+        - { name: u, in: query, schema: { type: string } }
+        - { name: t, in: query, schema: { type: string } }
+        - { name: s, in: query, schema: { type: string } }
+        - { name: p, in: query, schema: { type: string } }
+        - { name: v, in: query, schema: { type: string } }
+        - { name: c, in: query, schema: { type: string } }
+        - { name: f, in: query, schema: { type: string } }
+        - { name: id, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string } }
+        - { name: query, in: query, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Subsonic 兼容接口 PUT
+          content:
+            application/json:
+              schema:
+                { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    patch:
+      tags: [Subsonic]
+      operationId: subsonicPatch
+      summary: Subsonic 兼容接口 PATCH
+      parameters:
+        - { name: method, in: path, required: true, schema: { type: string } }
+        - { name: u, in: query, schema: { type: string } }
+        - { name: t, in: query, schema: { type: string } }
+        - { name: s, in: query, schema: { type: string } }
+        - { name: p, in: query, schema: { type: string } }
+        - { name: v, in: query, schema: { type: string } }
+        - { name: c, in: query, schema: { type: string } }
+        - { name: f, in: query, schema: { type: string } }
+        - { name: id, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string } }
+        - { name: query, in: query, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Subsonic 兼容接口 PATCH
+          content:
+            application/json:
+              schema:
+                { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    delete:
+      tags: [Subsonic]
+      operationId: subsonicDelete
+      summary: Subsonic 兼容接口 DELETE
+      parameters:
+        - { name: method, in: path, required: true, schema: { type: string } }
+        - { name: u, in: query, schema: { type: string } }
+        - { name: t, in: query, schema: { type: string } }
+        - { name: s, in: query, schema: { type: string } }
+        - { name: p, in: query, schema: { type: string } }
+        - { name: v, in: query, schema: { type: string } }
+        - { name: c, in: query, schema: { type: string } }
+        - { name: f, in: query, schema: { type: string } }
+        - { name: id, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string } }
+        - { name: query, in: query, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Subsonic 兼容接口 DELETE
+          content:
+            application/json:
+              schema:
+                { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    head:
+      tags: [Subsonic]
+      operationId: subsonicHead
+      summary: Subsonic 兼容接口 HEAD
+      parameters:
+        - { name: method, in: path, required: true, schema: { type: string } }
+        - { name: u, in: query, schema: { type: string } }
+        - { name: t, in: query, schema: { type: string } }
+        - { name: s, in: query, schema: { type: string } }
+        - { name: p, in: query, schema: { type: string } }
+        - { name: v, in: query, schema: { type: string } }
+        - { name: c, in: query, schema: { type: string } }
+        - { name: f, in: query, schema: { type: string } }
+        - { name: id, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string } }
+        - { name: query, in: query, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Subsonic 兼容接口 HEAD
+          content:
+            application/json:
+              schema:
+                { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/shares:
+    get:
+      tags: [Shares]
+      operationId: listShares
+      summary: 分享列表
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [file, note, bookmark_group, playlist, notebook] } }
+        - { name: kinds, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 分享列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareListResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Shares]
+      operationId: createShare
+      summary: 创建分享
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShareCreateRequest'
+      responses:
+        '201':
+          description: 新分享
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareItem'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/shares/limits:
+    get:
+      tags: [Shares]
+      operationId: getShareLimits
+      summary: 分享限制
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 分享限制
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareLimitsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/shares/batch:
+    delete:
+      tags: [Shares]
+      operationId: revokeSharesBatch
+      summary: 批量撤销分享
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdsRequest'
+      responses:
+        '200':
+          description: 批量撤销分享
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevokedResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/shares/{id}:
+    patch:
+      tags: [Shares]
+      operationId: updateShare
+      summary: 更新分享
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShareUpdateRequest'
+      responses:
+        '200':
+          description: 更新分享
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareItem'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Shares]
+      operationId: revokeShare
+      summary: 撤销分享
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已撤销
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/public/shares/{token}:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShare
+      summary: 公开分享信息
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: string } }
+        - { name: pageSize, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开分享信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/unlock:
+    post:
+      tags: [PublicShares]
+      operationId: unlockPublicShare
+      summary: 解锁公开分享
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicShareUnlockRequest'
+      responses:
+        '200':
+          description: 解锁公开分享
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/owner/avatar:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareOwnerAvatar
+      summary: 分享者头像
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 分享者头像
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/notebook/children:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareNotebookChildren
+      summary: 公开笔记分类子节点
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: folderId, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开笔记分类子节点
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/bookmarks:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareBookmarks
+      summary: 公开书签分页
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: page, in: query, schema: { type: string } }
+        - { name: pageSize, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开书签分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicBookmarkPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/save:
+    post:
+      tags: [PublicShares]
+      operationId: savePublicShare
+      summary: 转存公开分享内容
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicShareSaveRequest'
+      responses:
+        '200':
+          description: 转存公开分享内容
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/notebook/notes/{noteId}:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareNotebookNote
+      summary: 公开笔记详情
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: noteId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开笔记详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/download:
+    get:
+      tags: [PublicShares]
+      operationId: downloadPublicShare
+      summary: 下载分享文件
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string } }
+        - { name: inline, in: query, schema: { type: string } }
+        - { name: v, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 下载分享文件
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/lyrics/{trackId}:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareLyrics
+      summary: 公开分享歌词
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开分享歌词
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicShareLyricsResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/stream/{trackId}:
+    get:
+      tags: [PublicShares]
+      operationId: streamPublicShare
+      summary: 播放公开分享音频
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 播放公开分享音频
+          content:
+            audio/mpeg:
+              schema: { type: string, format: binary }
+            audio/flac:
+              schema: { type: string, format: binary }
+            audio/ogg:
+              schema: { type: string, format: binary }
+            audio/wav:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/video/{trackId}:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareVideo
+      summary: 读取公开分享视频
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 读取公开分享视频
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+            video/webm:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/cover/{trackId}:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareCover
+      summary: 读取公开分享封面
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: string } }
+        - { name: size, in: query, schema: { type: integer, minimum: 32, maximum: 1024 } }
+      responses:
+        '200':
+          description: 读取公开分享封面
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/shares/{token}/icon/{bookmarkId}:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareIcon
+      summary: 读取公开分享书签图标
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: bookmarkId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 读取公开分享书签图标
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            image/svg+xml:
+              schema: { type: string, format: binary }
+            image/x-icon:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/search/engines:
+    get:
+      tags: [Search]
+      operationId: listSearchEngines
+      summary: 搜索引擎列表
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 搜索引擎列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchEngineListResult'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Search]
+      operationId: createSearchEngine
+      summary: 新建搜索引擎
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchEngineInput'
+      responses:
+        '201':
+          description: 新搜索引擎
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchEngine'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/search/engines/{id}:
+    patch:
+      tags: [Search]
+      operationId: updateSearchEngine
+      summary: 更新搜索引擎
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchEngineUpdateRequest'
+      responses:
+        '200':
+          description: 更新搜索引擎
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchEngine'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Search]
+      operationId: deleteSearchEngine
+      summary: 删除搜索引擎
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已删除
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/search/current-engine:
+    put:
+      tags: [Search]
+      operationId: setCurrentSearchEngine
+      summary: 设置当前搜索引擎
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchCurrentEngineRequest'
+      responses:
+        '200':
+          description: 设置当前搜索引擎
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchCurrentEngineResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/search/icons:
+    post:
+      tags: [Search]
+      operationId: uploadSearchIcon
+      summary: 上传搜索引擎图标
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchIconUploadRequest'
+      responses:
+        '201':
+          description: 图标文件哈希
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchIconUploadResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/search/icons/fetch:
+    post:
+      tags: [Search]
+      operationId: fetchSearchIcon
+      summary: 抓取搜索引擎图标
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchIconFetchRequest'
+      responses:
+        '200':
+          description: 抓取搜索引擎图标
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchIconFetchResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/search/icons/{file}:
+    get:
+      tags: [Search]
+      operationId: getSearchIcon
+      summary: 读取搜索引擎图标
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 读取搜索引擎图标
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            image/svg+xml:
+              schema: { type: string, format: binary }
+            image/x-icon:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/search/history:
+    get:
+      tags: [Search]
+      operationId: listSearchHistory
+      summary: 搜索历史
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: 搜索历史
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchHistoryListResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Search]
+      operationId: recordSearchHistory
+      summary: 记录搜索历史
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchHistoryRecordRequest'
+      responses:
+        '204':
+          description: 已记录
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [Search]
+      operationId: clearSearchHistory
+      summary: 清空搜索历史
+      security:
+        - cookieAuth: []
+      responses:
+        '204':
+          description: 已清空
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/public/wallpapers/random:
+    get:
+      tags: [PublicApi]
+      operationId: getPublicRandomWallpaper
+      summary: 随机公开壁纸
+      parameters:
+        - { name: type, in: query, schema: { type: string, enum: [desktop, mobile] } }
+        - { name: format, in: query, schema: { type: string, enum: [image, json], default: image } }
+      responses:
+        '200':
+          description: 随机公开壁纸
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallpaper'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/public/wallpapers/{id}/file:
+    get:
+      tags: [PublicApi]
+      operationId: getPublicWallpaperFile
+      summary: 公开壁纸原文件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 公开壁纸原文件
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  # END stage3-4 paths
+
 components:
   securitySchemes:
     cookieAuth:
@@ -3150,3 +7159,1084 @@ components:
           type: integer
         chunkSize:
           type: integer
+    # BEGIN stage3-4 schemas
+    TaskDetail:
+      allOf:
+        - $ref: '#/components/schemas/TaskView'
+        - type: object
+          properties:
+            result: {}
+    TaskListResponse:
+      type: object
+      required: [items, active]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/TaskView' } }
+        active: { type: integer }
+    TaskRemovedResponse:
+      type: object
+      required: [removed]
+      properties: { removed: { type: integer } }
+    TaskResponse:
+      type: object
+      required: [task]
+      properties:
+        task: { $ref: '#/components/schemas/TaskView' }
+    JsonObject:
+      type: object
+      additionalProperties: true
+    IdsRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+    RemovedResponse:
+      type: object
+      required: [removed]
+      properties: { removed: { type: integer } }
+    RestoredResponse:
+      type: object
+      required: [restored]
+      properties: { restored: { type: integer } }
+    PurgedResponse:
+      type: object
+      required: [purged]
+      properties: { purged: { type: integer } }
+    UploadInitRequest:
+      type: object
+      required: [purpose, name, size]
+      properties:
+        purpose: { type: string, enum: [file, chat, music-video] }
+        name: { type: string }
+        size: { type: integer, minimum: 0 }
+        mime: { type: string }
+        kind: { type: string, enum: [image, voice, file] }
+        path: { type: string }
+        conflict: { type: string, enum: [error, overwrite, rename, skip] }
+        conversationId: { type: string }
+        replyToId: { type: string }
+        trackId: { type: string }
+        duration: { type: integer }
+    UploadInitResponse:
+      type: object
+      required: [id, offset, size, chunkSize, minChunkSize, maxChunkSize, name, purpose]
+      properties:
+        id: { type: string }
+        offset: { type: integer }
+        size: { type: integer }
+        chunkSize: { type: integer }
+        minChunkSize: { type: integer }
+        maxChunkSize: { type: integer }
+        name: { type: string }
+        purpose: { type: string }
+    UploadStatusResponse:
+      type: object
+      required: [id, purpose, name, size, offset, chunkSize, minChunkSize, maxChunkSize]
+      properties:
+        id: { type: string }
+        purpose: { type: string }
+        name: { type: string }
+        size: { type: integer }
+        offset: { type: integer }
+        chunkSize: { type: integer }
+        minChunkSize: { type: integer }
+        maxChunkSize: { type: integer }
+    UploadOffsetResponse:
+      type: object
+      required: [offset]
+      properties:
+        offset: { type: integer }
+    LibraryProbeRequest:
+      type: object
+      required: [size, quickHash]
+      properties:
+        size: { type: integer, minimum: 1 }
+        quickHash: { type: string, pattern: '^[a-f0-9]{64}$' }
+    LibraryChallengeVerifyRequest:
+      type: object
+      required: [challengeId, responses]
+      properties:
+        challengeId: { type: string, pattern: '^[a-f0-9]{32}$' }
+        responses:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            type: object
+            required: [index, hash]
+            properties:
+              index: { type: integer, minimum: 0 }
+              hash: { type: string, pattern: '^[a-f0-9]{64}$' }
+    LibraryInstantUploadRequest:
+      type: object
+      required: [challengeId, fullHash, purpose]
+      properties:
+        challengeId: { type: string, pattern: '^[a-f0-9]{32}$' }
+        fullHash: { type: string, pattern: '^[a-f0-9]{64}$' }
+        purpose:
+          type: string
+          enum: [file, chat, music, wallpaper, image, avatar, bookmark-icon]
+        path: { type: string }
+        name: { type: string }
+        visibility: { type: string, enum: [public, private] }
+        title: { type: string }
+        type: { type: string, enum: [auto, desktop, mobile] }
+        playlistId: { type: string }
+    LibraryCleanupThumbnailsRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            type: string
+            enum: [image-host, chat, music, wallpapers, avatars, files]
+    LibraryChallengeVerifyResponse:
+      type: object
+      required: [passed]
+      properties:
+        passed: { type: boolean }
+    LibraryCleanupPreviewResponse:
+      type: object
+      required: [blobs, bytes]
+      properties:
+        blobs: { type: integer }
+        bytes: { type: integer }
+    FileEntry:
+      type: object
+      required:
+        - name
+        - path
+        - kind
+        - size
+        - mtime
+        - birthtime
+        - ctime
+        - mime
+        - ext
+        - isText
+        - mode
+        - modeText
+        - uid
+        - gid
+        - nlink
+        - isSymlink
+        - hardLink
+        - linkTargetType
+        - linkExternal
+      properties:
+        name: { type: string }
+        path: { type: string }
+        kind: { type: string, enum: [file, dir] }
+        size: { type: integer }
+        mtime: { type: integer }
+        birthtime: { type: integer }
+        ctime: { type: integer }
+        mime: { type: string }
+        ext: { type: string }
+        isText: { type: boolean }
+        mode: { type: string }
+        modeText: { type: string }
+        uid: { type: integer }
+        gid: { type: integer }
+        nlink: { type: integer }
+        isSymlink: { type: boolean }
+        hardLink: { type: boolean }
+        linkTarget: { type: string }
+        linkTargetType: { type: string, enum: [file, dir, unknown] }
+        linkExternal: { type: boolean }
+        wasSkipped: { type: boolean }
+    FileTreeEntry:
+      type: object
+      required: [name, path, kind]
+      properties:
+        name: { type: string }
+        path: { type: string }
+        kind: { type: string, enum: [file, dir] }
+    FileTreePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FileTreeEntry' } }
+        nextCursor: { type: string, nullable: true }
+    FileListResult:
+      type: object
+      required: [path, parent, entries, total, counts, page, pageSize, rev, nextCursor]
+      properties:
+        path: { type: string }
+        parent: { type: string, nullable: true }
+        entries: { type: array, items: { $ref: '#/components/schemas/FileEntry' } }
+        total: { type: integer }
+        counts:
+          type: object
+          required: [dirs, files]
+          properties:
+            dirs: { type: integer }
+            files: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        rev: { type: string }
+        nextCursor: { type: string, nullable: true }
+    FileExistsRequest:
+      type: object
+      required: [path, names]
+      properties:
+        path: { type: string }
+        names: { type: array, items: { type: string } }
+    FileExistsResponse:
+      type: object
+      required: [existing]
+      properties:
+        existing: { type: array, items: { type: string } }
+    SearchSnapshotInfo:
+      type: object
+      required: [id, builtAt, total, truncated, stale]
+      properties:
+        id: { type: string }
+        builtAt: { type: integer }
+        total: { type: integer }
+        truncated: { type: boolean }
+        stale: { type: boolean }
+    SearchScanResponse:
+      type: object
+      properties:
+        snapshot: { $ref: '#/components/schemas/SearchSnapshotInfo' }
+        task: { $ref: '#/components/schemas/TaskView' }
+    SearchPageResult:
+      type: object
+      required: [items, total, offset, limit, hasMore, snapshot]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FileEntry' } }
+        total: { type: integer }
+        offset: { type: integer }
+        limit: { type: integer }
+        hasMore: { type: boolean }
+        snapshot: { $ref: '#/components/schemas/SearchSnapshotInfo' }
+    FileTextResult:
+      type: object
+      required: [path, content, mtime, size]
+      properties:
+        path: { type: string }
+        content: { type: string }
+        mtime: { type: integer }
+        size: { type: integer }
+    FileTextWriteRequest:
+      type: object
+      required: [path, content]
+      properties:
+        path: { type: string }
+        content: { type: string }
+    FileWriteResult:
+      type: object
+      required: [mtime, size]
+      properties:
+        mtime: { type: integer }
+        size: { type: integer }
+    FileCreateRequest:
+      type: object
+      required: [path, name]
+      properties:
+        path: { type: string }
+        name: { type: string }
+        content: { type: string }
+    FilePathRequest:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string }
+    FilePathNameRequest:
+      type: object
+      required: [path, name]
+      properties:
+        path: { type: string }
+        name: { type: string }
+    FilesPathsRequest:
+      type: object
+      required: [paths]
+      properties:
+        paths: { type: array, minItems: 1, items: { type: string } }
+    FileTransferRequest:
+      type: object
+      required: [paths, to]
+      properties:
+        paths: { type: array, minItems: 1, items: { type: string } }
+        to: { type: string }
+        conflict: { type: string, enum: [error, overwrite, rename] }
+    FileSearchScanRequest:
+      type: object
+      properties:
+        path: { type: string }
+        deep: { type: boolean }
+        force: { type: boolean }
+    DirSizeResult:
+      type: object
+      required: [path, size, files, dirs]
+      properties:
+        path: { type: string }
+        size: { type: integer }
+        files: { type: integer }
+        dirs: { type: integer }
+    FileModeRequest:
+      type: object
+      required: [paths, mode]
+      properties:
+        paths: { type: array, minItems: 1, items: { type: string } }
+        mode: { type: string }
+        recursive: { type: boolean }
+    FileChownRequest:
+      type: object
+      required: [paths, uid, gid]
+      properties:
+        paths: { type: array, minItems: 1, items: { type: string } }
+        uid: { type: integer }
+        gid: { type: integer }
+        recursive: { type: boolean }
+    FileZipRequest:
+      type: object
+      required: [paths, dest, name]
+      properties:
+        paths: { type: array, minItems: 1, items: { type: string } }
+        dest: { type: string }
+        name: { type: string }
+    FileUnzipRequest:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string }
+        dest: { type: string }
+    FileOfflineRequest:
+      type: object
+      required: [url, path]
+      properties:
+        url: { type: string }
+        path: { type: string }
+        name: { type: string }
+    FileFavorite:
+      type: object
+      required: [id, path, name, kind, createdAt]
+      properties:
+        id: { type: string }
+        path: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [file, dir] }
+        createdAt: { type: integer }
+    FileFavoriteList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FileFavorite' } }
+    FileFavoriteToggleResponse:
+      type: object
+      required: [favorited]
+      properties:
+        favorited: { type: boolean }
+        favorite: { $ref: '#/components/schemas/FileFavorite' }
+    FileHistoryEntry:
+      type: object
+      required: [id, path, name, kind, openedAt]
+      properties:
+        id: { type: string }
+        path: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [file, dir] }
+        openedAt: { type: integer }
+    FileHistoryList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FileHistoryEntry' } }
+    FileDraft:
+      type: object
+      nullable: true
+      required: [content, size, updatedAt]
+      properties:
+        content: { type: string }
+        size: { type: integer }
+        updatedAt: { type: integer }
+    FileDraftRequest:
+      type: object
+      required: [path, content]
+      properties:
+        path: { type: string }
+        content: { type: string }
+    FileDraftSaveResponse:
+      type: object
+      required: [savedAt]
+      properties:
+        savedAt: { type: integer }
+    FileRevision:
+      type: object
+      required: [id, name, size, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        size: { type: integer }
+        createdAt: { type: integer }
+    FileRevisionDetail:
+      allOf:
+        - $ref: '#/components/schemas/FileRevision'
+        - type: object
+          required: [path, content]
+          properties:
+            path: { type: string }
+            content: { type: string }
+    FileRevisionList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FileRevision' } }
+    TrashItem:
+      type: object
+      required: [id, name, originalPath, kind, size, deletedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        originalPath: { type: string }
+        kind: { type: string, enum: [file, dir] }
+        size: { type: integer }
+        deletedAt: { type: integer }
+    TrashListResult:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/TrashItem' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    TrashCountResponse:
+      type: object
+      required: [total]
+      properties:
+        total: { type: integer }
+    FileRestoreRequest:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        conflict: { type: string, enum: [error, overwrite, rename] }
+    FileRestoreResponse:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string }
+    FileRestoreBatchRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+        conflict: { type: string, enum: [error, overwrite, rename] }
+    HostedImage:
+      type: object
+      required: [id, title, width, height, size, mime, createdAt, url, thumbUrl, markdown, html]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        width: { type: integer }
+        height: { type: integer }
+        size: { type: integer }
+        mime: { type: string }
+        createdAt: { type: integer }
+        url: { type: string }
+        thumbUrl: { type: string }
+        markdown: { type: string }
+        html: { type: string }
+    ImageUploadResult:
+      allOf:
+        - $ref: '#/components/schemas/HostedImage'
+        - type: object
+          properties:
+            duplicate: { type: boolean }
+            restored: { type: boolean }
+    ImagePage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/HostedImage' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    ImageCounts:
+      type: object
+      required: [active, trash]
+      properties:
+        active: { type: integer }
+        trash: { type: integer }
+    Wallpaper:
+      type: object
+      required:
+        - id
+        - title
+        - type
+        - width
+        - height
+        - size
+        - visibility
+        - ownerId
+        - ownerName
+        - ownerUsername
+        - favorite
+        - favoriteCount
+        - createdAt
+        - updatedAt
+        - url
+        - thumbUrl
+      properties:
+        id: { type: string }
+        title: { type: string }
+        type: { type: string, enum: [desktop, mobile] }
+        width: { type: integer }
+        height: { type: integer }
+        size: { type: integer }
+        visibility: { type: string, enum: [public, private] }
+        ownerId: { type: string }
+        ownerName: { type: string }
+        ownerUsername: { type: string }
+        favorite: { type: boolean }
+        favoriteCount: { type: integer }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+        url: { type: string }
+        thumbUrl: { type: string }
+    WallpaperUploadResult:
+      allOf:
+        - $ref: '#/components/schemas/Wallpaper'
+        - type: object
+          properties:
+            duplicate: { type: boolean }
+            restored: { type: boolean }
+    WallpaperPage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Wallpaper' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    WallpaperSlots:
+      type: object
+      required: [desktop, mobile]
+      properties:
+        desktop:
+          allOf:
+            - $ref: '#/components/schemas/Wallpaper'
+          nullable: true
+        mobile:
+          allOf:
+            - $ref: '#/components/schemas/Wallpaper'
+          nullable: true
+    WallpaperCounts:
+      type: object
+      required: [trash]
+      properties:
+        trash: { type: integer }
+    WallpaperSlotRequest:
+      type: object
+      required: [wallpaperId]
+      properties:
+        wallpaperId: { type: string, nullable: true }
+    WallpaperPatchRequest:
+      type: object
+      properties:
+        title: { type: string }
+        type: { type: string, enum: [desktop, mobile] }
+        visibility: { type: string, enum: [public, private] }
+    WallpaperFavoriteRequest:
+      type: object
+      required: [favorite]
+      properties:
+        favorite: { type: boolean }
+    WallpaperBatchFavoriteRequest:
+      type: object
+      required: [ids, favorite]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+        favorite: { type: boolean }
+    WallpaperBatchVisibilityRequest:
+      type: object
+      required: [ids, visibility]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+        visibility: { type: string, enum: [public, private] }
+    WallpaperFavoriteManyResponse:
+      type: object
+      required: [updated, copied]
+      properties:
+        updated: { type: integer }
+        copied: { type: integer }
+    WallpaperVisibilityResponse:
+      type: object
+      required: [updated, skipped]
+      properties:
+        updated: { type: integer }
+        skipped: { type: integer }
+    WallpaperFavoriteResponse:
+      type: object
+      required: [wallpaper, copied]
+      properties:
+        wallpaper: { $ref: '#/components/schemas/Wallpaper' }
+        copied: { type: boolean }
+    WallpaperCopyResponse:
+      type: object
+      required: [wallpaper, duplicate]
+      properties:
+        wallpaper: { $ref: '#/components/schemas/Wallpaper' }
+        duplicate: { type: boolean }
+        restored: { type: boolean }
+    MusicTrack:
+      type: object
+      required:
+        - id
+        - title
+        - artist
+        - album
+        - duration
+        - favorite
+        - visibility
+        - ownerId
+        - ownerName
+        - ownerUsername
+        - size
+        - createdAt
+        - hasLyrics
+        - hasVideo
+        - videoSize
+        - streamUrl
+        - videoUrl
+        - coverUrl
+      properties:
+        id: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        album: { type: string }
+        duration: { type: number }
+        favorite: { type: boolean }
+        visibility: { type: string, enum: [public, private] }
+        ownerId: { type: string }
+        ownerName: { type: string }
+        ownerUsername: { type: string }
+        size: { type: integer }
+        createdAt: { type: integer }
+        hasLyrics: { type: boolean }
+        hasVideo: { type: boolean }
+        videoSize: { type: integer }
+        streamUrl: { type: string }
+        videoUrl: { type: string }
+        coverUrl: { type: string }
+        lyrics: { type: string }
+        duplicate: { type: boolean }
+        restored: { type: boolean }
+    MusicPlaylist:
+      type: object
+      required:
+        - id
+        - name
+        - visibility
+        - ownerId
+        - ownerName
+        - ownerUsername
+        - trackCount
+        - favorite
+        - favoriteCount
+        - coverUrl
+        - createdAt
+        - updatedAt
+      properties:
+        id: { type: string }
+        name: { type: string }
+        visibility: { type: string, enum: [public, private] }
+        ownerId: { type: string }
+        ownerName: { type: string }
+        ownerUsername: { type: string }
+        trackCount: { type: integer }
+        favorite: { type: boolean }
+        favoriteCount: { type: integer }
+        coverUrl: { type: string }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    MusicTrackPage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/MusicTrack' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    MusicPlaylistPage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/MusicPlaylist' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    MusicPlaybackState:
+      type: object
+      required: [track, queue, position, playing, repeat, shuffle, deviceId, deviceName, updatedAt, serverNow]
+      properties:
+        track:
+          allOf:
+            - $ref: '#/components/schemas/MusicTrack'
+          nullable: true
+        queue: { type: array, items: { $ref: '#/components/schemas/MusicTrack' } }
+        position: { type: number }
+        playing: { type: boolean }
+        repeat: { type: string, enum: [off, all, one] }
+        shuffle: { type: boolean }
+        deviceId: { type: string }
+        deviceName: { type: string }
+        updatedAt: { type: integer }
+        serverNow: { type: integer }
+    MusicDevice:
+      type: object
+      required: [id, name, volume, rate]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        volume: { type: number }
+        rate: { type: number }
+    MusicDeviceList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/MusicDevice' } }
+    MusicCounts:
+      type: object
+      required: [mine, all, favorites, videos, favoritePlaylists, trashTracks, trashPlaylists]
+      properties:
+        mine: { type: integer }
+        all: { type: integer }
+        favorites: { type: integer }
+        videos: { type: integer }
+        favoritePlaylists: { type: integer }
+        trashTracks: { type: integer }
+        trashPlaylists: { type: integer }
+    MusicTrackUpdateRequest:
+      type: object
+      properties:
+        title: { type: string }
+        artist: { type: string }
+        album: { type: string }
+        lyrics: { type: string }
+        cover: { type: string }
+        visibility: { type: string, enum: [public, private] }
+    MusicFavoriteRequest:
+      type: object
+      required: [favorite]
+      properties:
+        favorite: { type: boolean }
+    MusicBatchFavoriteRequest:
+      type: object
+      required: [ids, favorite]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+        favorite: { type: boolean }
+    MusicBatchVisibilityRequest:
+      type: object
+      required: [ids, visibility]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+        visibility: { type: string, enum: [public, private] }
+    MusicUpdatedResponse:
+      type: object
+      required: [updated]
+      properties: { updated: { type: integer } }
+    MusicBatchResultResponse:
+      type: object
+      required: [updated, skipped]
+      properties:
+        updated: { type: integer }
+        skipped: { type: integer }
+    MusicVideoLimitResponse:
+      type: object
+      required: [maxBytes]
+      properties: { maxBytes: { type: integer } }
+    MusicRemoteRequest:
+      type: object
+      required: [targetDeviceId, fromDeviceId, command]
+      properties:
+        targetDeviceId: { type: string }
+        fromDeviceId: { type: string }
+        fromDeviceName: { type: string }
+        command: { type: object, additionalProperties: true }
+    MusicPlaybackInput:
+      type: object
+      required: [deviceId]
+      properties:
+        trackId: { type: string, nullable: true }
+        queue: { type: array, items: { type: string } }
+        position: { type: number }
+        playing: { type: boolean }
+        repeat: { type: string, enum: [off, all, one] }
+        shuffle: { type: boolean }
+        deviceId: { type: string }
+        deviceName: { type: string }
+        claim: { type: boolean }
+    MusicPlaylistCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        visibility: { type: string, enum: [public, private] }
+    MusicPlaylistPatchRequest:
+      type: object
+      properties:
+        name: { type: string }
+        visibility: { type: string, enum: [public, private] }
+    MusicPlaylistDetail:
+      type: object
+      required: [playlist, tracks]
+      properties:
+        playlist: { $ref: '#/components/schemas/MusicPlaylist' }
+        tracks: { type: array, items: { $ref: '#/components/schemas/MusicTrack' } }
+    MusicPlaylistTracksResponse:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/MusicTrack' } }
+    MusicPositionRequest:
+      type: object
+      properties:
+        beforeId: { type: string, nullable: true }
+        afterId: { type: string, nullable: true }
+    MusicPlaylistTracksPositionRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids: { type: array, minItems: 1, items: { type: string } }
+        beforeId: { type: string, nullable: true }
+        afterId: { type: string, nullable: true }
+    MusicPlaylistTrackAddRequest:
+      type: object
+      required: [trackId]
+      properties:
+        trackId: { type: string }
+    MusicPlaylistCopyRequest:
+      type: object
+      properties:
+        name: { type: string }
+    SubsonicAccountStatus:
+      type: object
+      required: [enabled, hasPassword, username, serverPath]
+      properties:
+        enabled: { type: boolean }
+        hasPassword: { type: boolean }
+        username: { type: string }
+        serverPath: { type: string }
+        password: { type: string }
+    SubsonicSetEnabledRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    ShareKind:
+      type: string
+      enum: [file, dir, note, bookmark_group, playlist, notebook]
+    ShareItem:
+      type: object
+      required:
+        - id
+        - kind
+        - target
+        - title
+        - token
+        - url
+        - hasPassword
+        - allowPrivateTracks
+        - expiresAt
+        - createdAt
+        - lastAccessAt
+        - views
+        - downloads
+      properties:
+        id: { type: string }
+        kind: { $ref: '#/components/schemas/ShareKind' }
+        target: { type: string }
+        title: { type: string }
+        token: { type: string }
+        url: { type: string }
+        hasPassword: { type: boolean }
+        allowPrivateTracks: { type: boolean }
+        expiresAt: { type: integer, nullable: true }
+        createdAt: { type: integer }
+        lastAccessAt: { type: integer, nullable: true }
+        views: { type: integer }
+        downloads: { type: integer }
+    ShareListResponse:
+      type: object
+      required: [items, total, page, pageSize, nextCursor, monthly]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ShareItem' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+        monthly:
+          type: object
+          required: [used, limit]
+          properties:
+            used: { type: integer }
+            limit: { type: integer }
+    ShareLimitsResponse:
+      type: object
+      required: [maxExpireDays]
+      properties:
+        maxExpireDays: { type: integer }
+    ShareCreateRequest:
+      type: object
+      required: [kind, target]
+      properties:
+        kind: { type: string, enum: [file, note, bookmark_group, playlist, notebook] }
+        target: { type: string }
+        expiresHours: { type: integer, nullable: true }
+        password: { type: string }
+        allowPrivateTracks: { type: boolean }
+    ShareUpdateRequest:
+      type: object
+      properties:
+        expiresHours: { type: integer, nullable: true }
+        password: { type: string }
+        allowPrivateTracks: { type: boolean }
+    PublicShareUnlockRequest:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string }
+    PublicShareSaveRequest:
+      type: object
+      properties:
+        name: { type: string }
+        bookmarkId: { type: string }
+        groupId: { type: string }
+        notebookId: { type: string }
+        trackId: { type: string }
+        playlistId: { type: string }
+        entryPath: { type: string }
+        destPath: { type: string }
+    PublicShareLyricsResponse:
+      type: object
+      required: [lyrics]
+      properties:
+        lyrics: { type: string, nullable: true }
+    PublicBookmark:
+      type: object
+      required: [id, title, url, description, tags, iconUrl, createdAt]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        url: { type: string }
+        description: { type: string }
+        tags: { type: array, items: { type: string } }
+        iconUrl: { type: string }
+        createdAt: { type: integer }
+    PublicBookmarkPage:
+      type: object
+      required: [items, total, page, pageSize, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/PublicBookmark' } }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+        nextCursor: { type: string, nullable: true }
+    SearchEngine:
+      type: object
+      required: [id, name, letter, color, url, icon, sortOrder]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        letter: { type: string }
+        color: { type: string }
+        url: { type: string }
+        icon: { type: string }
+        sortOrder: { type: integer }
+    SearchEngineInput:
+      type: object
+      required: [name, url]
+      properties:
+        name: { type: string }
+        letter: { type: string }
+        color: { type: string }
+        url: { type: string }
+        icon: { type: string }
+    SearchEngineUpdateRequest:
+      type: object
+      properties:
+        name: { type: string }
+        letter: { type: string }
+        color: { type: string }
+        url: { type: string }
+        icon: { type: string }
+    SearchEngineLimits:
+      type: object
+      required: [engines, history]
+      properties:
+        engines: { type: integer }
+        history: { type: integer }
+    SearchEngineListResult:
+      type: object
+      required: [items, currentEngineId]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SearchEngine' } }
+        currentEngineId: { type: string, nullable: true }
+        limits: { $ref: '#/components/schemas/SearchEngineLimits' }
+    SearchHistoryEntry:
+      type: object
+      required: [id, query, engineId, engineName, kind, time]
+      properties:
+        id: { type: string }
+        query: { type: string }
+        engineId: { type: string, nullable: true }
+        engineName: { type: string }
+        kind: { type: string, enum: [search, url] }
+        time: { type: integer }
+    SearchHistoryListResponse:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SearchHistoryEntry' } }
+    SearchHistoryRecordRequest:
+      type: object
+      required: [query]
+      properties:
+        query: { type: string }
+        engineId: { type: string, nullable: true }
+        kind: { type: string, enum: [search, url] }
+    SearchCurrentEngineRequest:
+      type: object
+      required: [engineId]
+      properties:
+        engineId: { type: string }
+    SearchCurrentEngineResponse:
+      type: object
+      required: [engineId]
+      properties:
+        engineId: { type: string }
+    SearchIconUploadRequest:
+      type: object
+      required: [data, mime]
+      properties:
+        data: { type: string }
+        mime: { type: string }
+    SearchIconFetchRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+    SearchIconUploadResponse:
+      type: object
+      required: [file]
+      properties:
+        file: { type: string }
+    SearchIconFetchResponse:
+      type: object
+      required: [file]
+      properties:
+        file: { type: string }
+        preview: { type: string }
+
+    # END stage3-4 schemas
