@@ -101,7 +101,7 @@ func fileConfigDirDisabledError() error {
 		"CONFIG_DIR_DISABLED",
 		"配置目录访问已关闭",
 		403,
-		"请到「设置 → 系统配置」中开启“允许访问配置目录”",
+		"请到「设置 → 系统 → 系统设置」中开启“允许访问配置目录”",
 	)
 }
 

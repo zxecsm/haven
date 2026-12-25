@@ -426,7 +426,7 @@ const configForm = ref({
 
 const loginLimitHint = computed(
   () =>
-    `同一个 IP 在 ${configForm.value.loginWindowMinutes} 分钟内输错 ${configForm.value.loginMaxAttempts} 次后，会被暂停登录，直到这个时间段结束。只影响该 IP，不会锁死账号。`,
+    `同一个 IP 在 ${configForm.value.loginWindowMinutes} 分钟内登录、注册或免密请求失败 ${configForm.value.loginMaxAttempts} 次后，会被暂停这些请求，直到这个时间段结束。只影响该 IP，不会锁死账号。`,
 );
 
 const taskStore = useTaskStore();
@@ -760,8 +760,12 @@ async function changePassword(): Promise<void> {
     message.warning('两次输入的新密码不一致');
     return;
   }
-  if (passwordForm.next.length < 6) {
-    message.warning('新密码至少 6 位');
+  if (passwordForm.next.length < 6 || passwordForm.next.length > 128) {
+    message.warning('新密码长度需为 6-128 位');
+    return;
+  }
+  if (passwordForm.next === passwordForm.current) {
+    message.warning('新密码不能与当前密码相同');
     return;
   }
 
@@ -1562,7 +1566,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 v-model:value="passwordForm.next"
                 type="password"
                 show-password-on="click"
-                placeholder="至少 6 位"
+                placeholder="6-128 位"
               />
             </FormField>
             <FormField label="确认新密码"
@@ -2093,7 +2097,7 @@ function showAvatar(url: string | null | undefined): boolean {
               <span v-if="configLoading" class="block-tip">加载中…</span>
             </div>
             <p class="block-tip">
-              上传大小修改后立即用于新请求；日志单文件大小需要重启服务后生效。
+              除「日志单文件」需要重启服务外，其余配置保存后立即对新请求或新数据生效；日志保留天数在下次日志清理时按新值执行。
             </p>
 
             <template v-if="isSuper">
@@ -2101,38 +2105,66 @@ function showAvatar(url: string | null | undefined): boolean {
               <div class="config-grid">
                 <label class="field"
                   ><span>文件管理器</span
-                  ><NInputNumber v-model:value="configForm.uploads.fileManager" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.fileManager"
+                    :min="1"
+                    :max="102400"
                 /></label>
                 <label class="field"
                   ><span>聊天图片</span
-                  ><NInputNumber v-model:value="configForm.uploads.chatImage" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.chatImage"
+                    :min="1"
+                    :max="102400"
                 /></label>
                 <label class="field"
                   ><span>聊天语音</span
-                  ><NInputNumber v-model:value="configForm.uploads.chatVoice" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.chatVoice"
+                    :min="1"
+                    :max="102400"
                 /></label>
                 <label class="field"
                   ><span>聊天文件</span
-                  ><NInputNumber v-model:value="configForm.uploads.chatFile" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.chatFile"
+                    :min="1"
+                    :max="102400"
                 /></label>
                 <label class="field"
                   ><span>图床图片</span
-                  ><NInputNumber v-model:value="configForm.uploads.imageHost" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.imageHost"
+                    :min="1"
+                    :max="102400"
                 /></label>
                 <label class="field"
                   ><span>壁纸</span
-                  ><NInputNumber v-model:value="configForm.uploads.wallpaper" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.wallpaper"
+                    :min="1"
+                    :max="102400"
                 /></label>
                 <label class="field"
                   ><span>头像</span
-                  ><NInputNumber v-model:value="configForm.uploads.avatar" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.avatar"
+                    :min="1"
+                    :max="100"
                 /></label>
                 <label class="field"
-                  ><span>音乐</span><NInputNumber v-model:value="configForm.uploads.music" :min="1"
+                  ><span>音乐</span
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.music"
+                    :min="1"
+                    :max="102400"
                 /></label>
                 <label class="field"
                   ><span>音乐封面</span
-                  ><NInputNumber v-model:value="configForm.uploads.musicCover" :min="1"
+                  ><NInputNumber
+                    v-model:value="configForm.uploads.musicCover"
+                    :min="1"
+                    :max="100"
                 /></label>
                 <label class="field"
                   ><span>音乐 MV</span
@@ -2177,7 +2209,9 @@ function showAvatar(url: string | null | undefined): boolean {
               /></label>
             </div>
 
-            <p class="block-tip">分享上限按自然月统计每用户新建的分享数；填 0 表示不限制。</p>
+            <p class="block-tip">
+              分享上限按自然月统计每用户新建的分享数，当月已撤销的分享仍计入；填 0 表示不限制。
+            </p>
 
             <template v-if="isSuper">
               <h4 class="sub-title">日志与清理</h4>
@@ -2202,7 +2236,7 @@ function showAvatar(url: string | null | undefined): boolean {
 
               <h4 class="sub-title">内容配额</h4>
               <p class="block-tip">
-                配额是软上限：调低不会删除任何现有数据，超限用户只能先删除内容再新增；回收站内容继续占用配额，恢复回收站内容不会被拦截。
+                配额是软上限：调低不会删除任何现有数据，超限用户只能先删除内容再新增；回收站内容继续占用总配额。恢复回收站内容不检查总配额，但仍会检查层级、目标目录数量或未完成待办数量等局部限制。
               </p>
 
               <h5 class="config-group">笔记</h5>
@@ -2447,7 +2481,7 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="100"
                 /></label>
                 <label class="field"
-                  ><span>离线下载（GB）</span
+                  ><span>离线下载单文件上限（GB）</span
                   ><NInputNumber
                     v-model:value="configForm.limits.files.offlineDownloadGb"
                     :min="1"
@@ -2496,7 +2530,7 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="32"
                 /></label>
                 <label class="field"
-                  ><span>列表每页上限</span
+                  ><span>媒体列表每页上限</span
                   ><NInputNumber v-model:value="configForm.limits.pageSize" :min="1" :max="500"
                 /></label>
                 <label class="field"
@@ -2519,8 +2553,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 /></label>
               </div>
               <p class="block-tip">
-                批量操作上限用于图床、壁纸、音乐、SSH
-                等批量接口；列表每页上限限制分页接口一次返回的条数。
+                批量操作上限用于笔记、书签、待办、图床、壁纸、音乐、SSH、文件与后台批量接口；媒体列表每页上限目前只限制图床和壁纸列表分页，其它列表使用各自固定上限。
               </p>
 
               <h4 class="sub-title">接口限流（次 / 分钟）</h4>

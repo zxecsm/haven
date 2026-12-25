@@ -33,8 +33,10 @@ func zapLevel(level string) (zapcore.Level, bool) {
 		return zapcore.InfoLevel, true
 	case "warn":
 		return zapcore.WarnLevel, false
-	case "error", "fatal":
+	case "error":
 		return zapcore.ErrorLevel, false
+	case "fatal":
+		return zapcore.FatalLevel, false
 	case "silent":
 		return zapcore.FatalLevel + 1, false
 	default:

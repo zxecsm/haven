@@ -43,7 +43,7 @@ const LOG_LEVEL_HELP: Record<AdminConfig['runtime']['logLevel'], string> = {
   info: '正常请求与运行状态，生产推荐',
   warn: '警告、4xx 请求和管理员操作',
   error: '5xx 错误和未捕获异常',
-  fatal: '致命错误，通常表示进程无法继续',
+  fatal: '仅致命错误，通常表示进程无法继续（当前项目几乎没有）',
   silent: '不输出日志',
 };
 const cookieSecureOptions = [
@@ -145,10 +145,7 @@ async function save(): Promise<void> {
           },
     });
     config.value = updated;
-    message.success('运行配置已保存');
-    if (isSuper.value) {
-      message.info('Cookie Secure 和 Trust Proxy 修改后，建议重启服务确保完全生效');
-    }
+    message.success('运行配置已保存，立即生效');
   } catch (err) {
     message.error((err as Error).message);
   } finally {
@@ -258,7 +255,7 @@ onBeforeUnmount(clearPoll);
         <div class="block-head">
           <div>
             <h2>运行时配置</h2>
-            <p>日志级别保存后立即生效；Cookie Secure 每次下发 Cookie 时读取。</p>
+            <p>运行时配置保存后立即对后续请求生效；日志级别即时生效，Cookie Secure 每次下发 Cookie 时读取。</p>
           </div>
         </div>
 
@@ -283,7 +280,7 @@ onBeforeUnmount(clearPoll);
             </FormField>
             <FormField
               label="Trust Proxy"
-              hint="修改后需重启服务；不确定时选 off，反向代理一般选 loopback / uniquelocal / 1。"
+              hint="保存后立即对后续请求生效；不确定时选 off，反向代理一般选 loopback / uniquelocal / 1。"
             >
               <Select v-model:value="trustProxyMode" size="small" :options="trustProxyOptions" />
               <NInput

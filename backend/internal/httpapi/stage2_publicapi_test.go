@@ -220,6 +220,10 @@ func TestAdminConfigAndPublicAPIFavicon(t *testing.T) {
 	if apiKey.code != 200 {
 		t.Fatalf("x-api-key=%d %s", apiKey.code, apiKey.body)
 	}
+	queryKey := ts.do(http.MethodGet, "/api/public/favicon?url=cached.example&format=json&key="+token, requestOptions{})
+	if queryKey.code != 200 {
+		t.Fatalf("query key=%d %s", queryKey.code, queryKey.body)
+	}
 
 	// 功能开关关闭时 404
 	put = ts.do(http.MethodPut, "/api/admin/config", requestOptions{

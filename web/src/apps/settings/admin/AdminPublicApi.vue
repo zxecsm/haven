@@ -104,7 +104,10 @@ onMounted(() => void load());
           <label class="row">
             <span>
               <b>随机壁纸</b>
-              <small>GET /api/public/wallpapers/random · 默认直接返回图片</small>
+              <small
+                >GET /api/public/wallpapers/random 与 /api/public/wallpapers/:id/file ·
+                默认直接返回图片</small
+              >
             </span>
             <NSwitch v-model:value="form.randomWallpaper" :disabled="!form.enabled" />
           </label>
@@ -240,8 +243,9 @@ onMounted(() => void load());
               <b>图片响应</b>：<code>Content-Type: image/*</code>，<code>Cache-Control: no-store</code>（保证每次随机）。
             </p>
             <p>
-              <b>JSON 响应</b>：<code>{ id, title, type, width, height, size, url }</code>，其中
-              <code>url</code> 可直接访问图片。
+              <b>JSON 响应</b>：包含
+              <code>id</code>、<code>title</code>、<code>type</code>、<code>width</code>、<code>height</code>、<code>size</code>、<code>url</code>、<code>thumbUrl</code>
+              等壁纸字段，其中 <code>url</code> 可直接访问图片。
             </p>
           </div>
           <div class="examples">
@@ -257,7 +261,9 @@ onMounted(() => void load());
             <code>GET /api/public/wallpapers/:id/file</code>
             <span class="badge">返回图片</span>
           </header>
-          <p class="endpoint-desc">按 ID 读取某张公开壁纸的原图，适合已经拿到固定 ID 的场景。</p>
+          <p class="endpoint-desc">
+            按 ID 读取某张公开壁纸的原图，适合已经拿到固定 ID 的场景；需要开启上方的「随机壁纸」开关。
+          </p>
           <table class="params">
             <thead>
               <tr>
@@ -341,8 +347,8 @@ onMounted(() => void load());
               <b>JSON 响应</b>：<code>{ mime, dataUrl }</code>，<code>Cache-Control: public, max-age=3600</code>。
             </p>
             <p>
-              抓取限制：页面最大 1MB、图标最大 512KB；图标必须是 png / jpg / gif / webp / avif / ico / bmp /
-              svg。找不到图标时返回 404。
+              抓取限制：页面最大 1MB、图标最大 512KB；图标必须是 png / jpg / gif / webp / avif / ico / bmp。
+              出于安全考虑不支持 SVG 图标。找不到图标时返回 404。
             </p>
           </div>
           <div class="examples">

@@ -91,7 +91,13 @@ func takePublicAPIToken(r *http.Request) string {
 	if header := r.Header.Get("Authorization"); len(header) >= 7 && strings.EqualFold(header[:7], "bearer ") {
 		return strings.TrimSpace(header[7:])
 	}
-	return r.Header.Get("X-API-Key")
+	if header := strings.TrimSpace(r.Header.Get("X-API-Key")); header != "" {
+		return header
+	}
+	if r.URL != nil {
+		return strings.TrimSpace(r.URL.Query().Get("key"))
+	}
+	return ""
 }
 
 func hashPublicAPIToken(token string) string {
