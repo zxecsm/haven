@@ -19,7 +19,16 @@
 //   clean      清理 backend/bin 与 web/dist
 
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -163,10 +172,12 @@ function createBackendDev(label) {
     HAVEN_DATA_DIR: process.env.HAVEN_DATA_DIR || join(ROOT, 'app_data'),
     LOG_LEVEL: process.env.LOG_LEVEL || 'debug',
   };
-  const binDir = join(tmpdir(), `haven-dev-${process.pid}`);
+  // 固定编译输出路径：Windows 防火墙按可执行文件路径记录规则，
+  // 每次重编译都换文件名（或换 PID 目录）会导致每次都重新弹窗询问网络权限。
+  const binDir = join(tmpdir(), 'haven-dev');
+  const stableBin = join(binDir, `haven-dev${EXE}`);
+  const nextBin = join(binDir, `haven-dev.next${EXE}`);
   let child = null;
-  let binPath = '';
-  let buildSeq = 0;
   let watcher = null;
   let debounceTimer = null;
   let pendingReason = null;
@@ -175,8 +186,8 @@ function createBackendDev(label) {
 
   function build() {
     mkdirSync(binDir, { recursive: true });
-    const out = join(binDir, `haven-${++buildSeq}${EXE}`);
-    const result = spawnSync('go', ['build', '-o', out, './cmd/haven'], {
+    removeFileSafely(nextBin);
+    const result = spawnSync('go', ['build', '-o', nextBin, './cmd/haven'], {
       cwd: BACKEND,
       env,
       stdio: 'inherit',
@@ -185,13 +196,24 @@ function createBackendDev(label) {
       console.error(`${prefix} 无法执行 go build：${result.error.message}`);
       return '';
     }
-    return result.status === 0 ? out : '';
+    return result.status === 0 ? nextBin : '';
+  }
+
+  // 先编译到 next，停掉旧进程后再替换到固定路径，避免 Windows 上覆盖正在运行的 exe。
+  function promote(next) {
+    try {
+      removeFileSafely(stableBin);
+      renameSync(next, stableBin);
+      return stableBin;
+    } catch (err) {
+      console.error(`${prefix} 替换开发二进制失败：${err.message}`);
+      return next;
+    }
   }
 
   function spawnServer(bin) {
     const proc = spawn(bin, ['serve'], { cwd: BACKEND, env, stdio: 'inherit' });
     child = proc;
-    binPath = bin;
     proc.on('error', (err) => {
       console.error(`${prefix} 后端启动失败：${err.message}`);
       if (child === proc) child = null;
@@ -233,8 +255,8 @@ function createBackendDev(label) {
     restarting = true;
     const startedAt = Date.now();
     console.log(`${prefix} 检测到改动（${reason}），正在重新编译后端…`);
-    const nextBin = build();
-    if (!nextBin) {
+    const built = build();
+    if (!built) {
       console.error(`${prefix} 编译失败，当前进程保持不变；修复保存后会自动重试`);
       restarting = false;
       if (pendingReason && !shuttingDown) {
@@ -245,22 +267,19 @@ function createBackendDev(label) {
       return;
     }
     if (shuttingDown) {
-      removeFileSafely(nextBin);
+      removeFileSafely(built);
       restarting = false;
       return;
     }
     const oldChild = child;
-    const oldBin = binPath;
     child = null;
-    binPath = '';
     if (oldChild) await stopChild(oldChild);
-    removeFileSafely(oldBin);
     if (shuttingDown) {
-      removeFileSafely(nextBin);
+      removeFileSafely(built);
       restarting = false;
       return;
     }
-    spawnServer(nextBin);
+    spawnServer(promote(built));
     console.log(`${prefix} 后端已重启（${Date.now() - startedAt} ms）`);
     restarting = false;
     if (pendingReason && !shuttingDown) {
@@ -289,7 +308,7 @@ function createBackendDev(label) {
       );
       const bin = build();
       if (bin) {
-        spawnServer(bin);
+        spawnServer(promote(bin));
       } else {
         console.error(`${prefix} 初始编译失败，等待代码修复后自动重启`);
       }
@@ -308,9 +327,8 @@ function createBackendDev(label) {
         killChild(child);
         child = null;
       }
-      try {
-        rmSync(binDir, { recursive: true, force: true });
-      } catch {}
+      removeFileSafely(stableBin);
+      removeFileSafely(nextBin);
     },
   };
 }
