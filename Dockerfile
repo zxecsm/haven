@@ -15,7 +15,8 @@ COPY web/package*.json ./
 RUN --mount=type=cache,id=npm-web,target=/root/.npm,sharing=locked \
     npm ci --registry=$NPM_REGISTRY --no-audit --no-fund --prefer-offline
 COPY web/ ./
-RUN npm run build
+# 类型检查在 CI test job / 本地 npm run lint 中执行，镜像里只打包，省约 30 秒
+RUN npm run build:only
 
 # ---------- go build base ----------
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS go-base
@@ -29,6 +30,7 @@ ENV CGO_ENABLED=0 \
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,id=gomod,target=/go/pkg/mod \
     go mod download
 
 # 本地/完整构建：编译时嵌入上面 web 阶段产物
@@ -36,14 +38,7 @@ FROM go-base AS go-build
 COPY backend/ ./
 COPY --from=web /web/dist/. ./internal/web/public/
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags "-s -w" -o /out/haven ./cmd/haven && \
-    mkdir -p /out/data && chmod 0755 /out/data
-
-# CI 复用预构建前端产物（buildx 命名上下文 webdist=./prebuilt/web）
-FROM go-base AS go-build-prebuilt
-COPY backend/ ./
-COPY --from=webdist . ./internal/web/public/
-RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,id=gomod,target=/go/pkg/mod \
     go build -trimpath -ldflags "-s -w" -o /out/haven ./cmd/haven && \
     mkdir -p /out/data && chmod 0755 /out/data
 
@@ -62,10 +57,13 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 ENTRYPOINT ["/usr/local/bin/haven"]
 CMD ["serve"]
 
-# ---------- runtime-dist: CI 复用预构建前端 ----------
+# ---------- runtime-dist: CI 复用预构建后端二进制（已内嵌前端） ----------
+# 二进制由 CI 的 prepare-server job 用原生 Go 工具链交叉编译并通过 artifact 传入，
+# 不再在 Docker buildx 里冷编译（cache mount 不会被 type=gha 缓存导出）。
+# buildx 命名上下文 havendist 指向只包含 haven 可执行文件的目录。
 FROM runtime-base AS runtime-dist
-COPY --from=go-build-prebuilt --chown=nonroot:nonroot /out/haven /usr/local/bin/haven
-COPY --from=go-build-prebuilt --chown=nonroot:nonroot /out/data /data
+COPY --from=havendist --chown=nonroot:nonroot /haven /usr/local/bin/haven
+COPY --chown=nonroot:nonroot backend/internal/web/public/.gitkeep /data/.gitkeep
 
 # ---------- runtime: 本地 / 完整构建（默认目标，必须是最后一个 stage） ----------
 FROM runtime-base AS runtime

@@ -88,9 +88,10 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Build web
+        # 类型检查由 test job 并行执行，这里只打包以尽快产出前端产物
         run: |
           npm ci --no-audit --no-fund
-          npm run build
+          npm run build:only
         working-directory: web
 
       - name: Upload web dist
@@ -101,23 +102,17 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build:
-    needs: [test, prepare-web]
+  prepare-server:
+    needs: prepare-web
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-            arch: amd64
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-
+          - goarch: amd64
+          - goarch: arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -128,10 +123,83 @@ jobs:
           name: web-dist
           path: prebuilt/web
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.5'
+          cache: false
+
+      - name: Restore Go build and module caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ matrix.goarch }}-${{ hashFiles('backend/go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ matrix.goarch }}-
+
+      - name: Embed web dist
+        run: cp -r prebuilt/web/. backend/internal/web/public/
+
+      - name: Build static binary (${{ matrix.goarch }})
+        working-directory: backend
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          GOTOOLCHAIN: local
+        run: |
+          mkdir -p ../prebuilt/haven
+          go build -trimpath -ldflags "-s -w" -o ../prebuilt/haven/haven ./cmd/haven
+
+      - name: Verify binary
+        run: |
+          test -f prebuilt/haven/haven
+          chmod +x prebuilt/haven/haven
+          file prebuilt/haven/haven
+          ls -lh prebuilt/haven/haven
+
+      - name: Upload server binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: haven-${{ matrix.goarch }}
+          path: prebuilt/haven/haven
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: [test, prepare-server]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+          - platform: linux/arm64
+            arch: arm64
+    # 只做 COPY，不再在 buildx 里执行 RUN，因此 arm64 镜像也可以直接在 ubuntu-latest 上组装
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download server binary
+        uses: actions/download-artifact@v4
+        with:
+          name: haven-${{ matrix.arch }}
+          path: prebuilt/haven
+
       - name: Verify build artifacts
         run: |
-          test -f prebuilt/web/index.html
-          du -sh prebuilt/web
+          test -f prebuilt/haven/haven
+          chmod +x prebuilt/haven/haven
+          file prebuilt/haven/haven
+          ls -lh prebuilt/haven/haven
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -151,12 +219,10 @@ jobs:
           file: ./Dockerfile
           target: runtime-dist
           build-contexts: |
-            webdist=./prebuilt/web
+            havendist=./prebuilt/haven
           platforms: ${{ matrix.platform }}
           provenance: false
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=haven-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=haven-${{ matrix.arch }}
 
       - name: Export digest
         run: |
