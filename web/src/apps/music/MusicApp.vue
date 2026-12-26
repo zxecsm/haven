@@ -2232,6 +2232,7 @@ async function selectView(next: string): Promise<void> {
   searchText.value = '';
   sortKey.value = 'recent';
   clearTrackSelection();
+  if (next === 'all') void loadCounts();
   if (next.startsWith('playlist:')) {
     const id = next.slice('playlist:'.length);
     currentPlaylistMeta.value = null;
@@ -3207,6 +3208,10 @@ function applyRemovedTrackTotals(removed: MusicTrack[]): void {
   const ownRemoved = removed.filter((track) => track.ownerId === userId).length;
   mineTotal.value = Math.max(0, mineTotal.value - ownRemoved);
   allTotal.value = Math.max(0, allTotal.value - removed.length);
+  videoTotal.value = Math.max(
+    0,
+    videoTotal.value - removed.filter((track) => track.hasVideo).length,
+  );
   favoriteTotal.value = Math.max(
     0,
     favoriteTotal.value - removed.filter((track) => track.favorite).length,
@@ -3338,6 +3343,7 @@ function insertRestoredTrack(track: MusicTrack): void {
     isSuperadmin.value || restored.visibility === 'public' || restored.ownerId === userId;
   if (restored.ownerId === userId) mineTotal.value += 1;
   if (visible) allTotal.value += 1;
+  if (visible && restored.hasVideo) videoTotal.value += 1;
   if (visible && restored.favorite) favoriteTotal.value += 1;
 
   insertLibraryTrack(restored);
@@ -3470,6 +3476,14 @@ function onEditSaved(track: MusicTrack): void {
 function onEditPatched(track: MusicTrack): void {
   markSelfWrite();
   applyTrack(track);
+  void loadCounts();
+  // 「全部音乐 · MV」只展示带 MV 的歌曲，上传 / 删除会改变列表成员，按服务端分页重载
+  if (mvMode.value) {
+    libraryNextCursor.value = null;
+    void loadServerTracks({ reset: true }).catch((error) =>
+      message.error((error as Error).message),
+    );
+  }
 }
 
 function deleteTrack(track: MusicTrack): void {
