@@ -1026,7 +1026,7 @@ function downloadJson(filename: string, value: unknown): void {
 function exportConfig(scope: 'hosts' | 'quick'): void {
   const download = async (): Promise<void> => {
     try {
-      const data = await sshApi.exportConfig(scope);
+      const data = await sshApi.exportConfig(scope, scope === 'hosts');
       downloadJson(`haven-ssh-${scope}-${new Date().toISOString().slice(0, 10)}.json`, data);
       message.success(scope === 'hosts' ? '主机配置已导出' : '快捷命令配置已导出');
     } catch (error) {

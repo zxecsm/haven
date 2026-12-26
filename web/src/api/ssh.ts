@@ -27,8 +27,14 @@ export const sshApi = {
     return get<SshTree>('/ssh/tree');
   },
 
-  exportConfig(scope: 'hosts' | 'quick' | 'all' = 'all'): Promise<SshExportConfig> {
-    return get<SshExportConfig>('/ssh/export', { scope });
+  exportConfig(
+    scope: 'hosts' | 'quick' | 'all' = 'all',
+    includeSecrets = false,
+  ): Promise<SshExportConfig> {
+    return get<SshExportConfig>('/ssh/export', {
+      scope,
+      includeSecrets: includeSecrets ? 'true' : 'false',
+    });
   },
 
   importConfig(input: SshExportConfig): Promise<SshImportResult> {

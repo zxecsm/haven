@@ -919,7 +919,7 @@ GET /api/notes/stats
 | 方法   | 路径                     | 说明                                   |
 | ------ | ------------------------ | -------------------------------------- |
 | GET    | `/tree`                  | 分组 + 主机树                          |
-| GET    | `/export`                | 导出配置（`scope=hosts                 | quick | all`） |
+| GET    | `/export`                | 导出配置（`scope=hosts                 | quick | all`，`includeSecrets=true` 时包含密码、私钥等凭据） |
 | POST   | `/import`                | 导入配置（请求体为 `SshExportConfig`） |
 | POST   | `/hosts`                 | 新建主机                               |
 | GET    | `/hosts/:id`             | 主机详情（含解密后的密码 / 私钥等凭据，`no-store`） |
