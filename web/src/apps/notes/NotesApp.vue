@@ -575,7 +575,7 @@ function onSideClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
   if (
     target?.closest(
-      '.tree-node, .tree-auto-load, .tree-loading-row, .result, .n-scrollbar-rail, .n-scrollbar-thumb',
+      '.tree-node, .tree-auto-load, .tree-loading-row, .result-row, .result, .n-scrollbar-rail, .n-scrollbar-thumb',
     )
   ) {
     return;
@@ -1489,12 +1489,14 @@ function removeNotesFromTree(ids: string[]): void {
   treeLoaded.value = loaded;
   treeMore.value = more;
 
-  const hadSearchHits = searchResults.value.some((item) => affected.has(item.id));
-  searchResults.value = searchResults.value.filter((item) => !affected.has(item.id));
+  const removedSearchHits = search.removeWhere((item) => affected.has(item.id));
   // 删除会改变服务端游标偏移，重新拉当前搜索结果，避免后续翻页跳过条目
-  if (hadSearchHits) void search.reload();
+  if (removedSearchHits > 0) void search.reload();
   if (batchSelected.value.some((id) => affected.has(id))) {
     batchSelected.value = batchSelected.value.filter((id) => !affected.has(id));
+    if (batchAnchor.value && affected.has(batchAnchor.value)) {
+      batchAnchor.value = batchSelected.value[batchSelected.value.length - 1] ?? null;
+    }
   }
   if (treeTarget.value.kind === 'folder' && affected.has(treeTarget.value.id)) {
     treeTarget.value = { kind: 'root' };
@@ -1943,6 +1945,7 @@ useEventListener(document, 'visibilitychange', () => {
 /* ============================== 搜索 ============================== */
 
 function clearSearch(): void {
+  clearBatchSelection();
   searchQuery.value = '';
   submittedQuery.value = '';
   search.reset();
@@ -1965,6 +1968,7 @@ async function runSearch(): Promise<void> {
   }
 
   // 提交时定格查询词，后续输入框变化不影响本次结果分页和高亮
+  clearBatchSelection();
   submittedQuery.value = query;
   searchActive.value = true;
   const ok = await search.reload();
@@ -1973,6 +1977,14 @@ async function runSearch(): Promise<void> {
 
 async function loadMoreSearch(): Promise<void> {
   await search.loadMore();
+}
+
+function onSearchResultClick(id: string, event: MouseEvent): void {
+  if (selecting.value) {
+    toggleBatchSelect(id, event.shiftKey);
+    return;
+  }
+  void openNote(id);
 }
 
 /* ============================== 树操作 ============================== */
@@ -2144,10 +2156,19 @@ function flattenNotes(nodes: TreeNode[]): NoteTreeNode[] {
   return out;
 }
 
-/** 树按需加载，全选只覆盖已加载的笔记 */
+/** 树按需加载，全选只覆盖当前视图里已加载的笔记 */
 const loadedNoteIds = computed(() => flattenNotes(treeNodes.value).map((node) => node.id));
+const searchNoteIds = computed(() => searchResults.value.map((item) => item.id));
+
+/** 当前视图用于「全选」的笔记：搜索时取已加载结果，否则取已加载树节点 */
+const selectableNoteIds = computed(() =>
+  searchActive.value ? searchNoteIds.value : loadedNoteIds.value,
+);
+const selectableNoteSet = computed(() => new Set(selectableNoteIds.value));
 const allNotesSelected = computed(
-  () => loadedNoteIds.value.length > 0 && loadedNoteIds.value.every((id) => batchSet.value.has(id)),
+  () =>
+    selectableNoteIds.value.length > 0 &&
+    selectableNoteIds.value.every((id) => batchSet.value.has(id)),
 );
 
 /** 包含自己的整棵笔记子树（用于删除确认里的数量） */
@@ -2173,9 +2194,14 @@ const visibleNoteIds = computed(() =>
     .map((row) => row.node.id),
 );
 
-/** 按当前展示顺序收集选中的笔记 ID，折叠隐藏的残留选中项追加在后面 */
+/** 当前视图中按展示顺序排列的笔记 ID：搜索结果是相关性顺序，树是可见行顺序 */
+const activeNoteIds = computed(() =>
+  searchActive.value ? searchNoteIds.value : visibleNoteIds.value,
+);
+
+/** 按当前展示顺序收集选中的笔记 ID，折叠隐藏的树节点选中项追加在后面 */
 function selectedBatchNoteIds(): string[] {
-  const ordered = visibleNoteIds.value.filter((id) => batchSet.value.has(id));
+  const ordered = activeNoteIds.value.filter((id) => batchSet.value.has(id));
   const seen = new Set(ordered);
   for (const id of batchSelected.value) {
     if (!seen.has(id)) {
@@ -2186,12 +2212,17 @@ function selectedBatchNoteIds(): string[] {
   return ordered;
 }
 
+function clearBatchSelection(): void {
+  batchSelected.value = [];
+  batchAnchor.value = null;
+}
+
 function toggleBatchSelect(id: string, shiftKey = false): void {
-  // 只有笔记能进入批量选择，合成的「未分类」分组和文件夹都不算
-  if (!treeData.value.notes.some((note) => note.id === id)) return;
+  // 只接受当前视图里可选的笔记；文件夹、根目录和未加载项都不参与
+  if (!selectableNoteSet.value.has(id)) return;
 
   if (shiftKey && batchAnchor.value) {
-    const order = visibleNoteIds.value;
+    const order = activeNoteIds.value;
     const from = order.indexOf(batchAnchor.value);
     const to = order.indexOf(id);
     if (from >= 0 && to >= 0) {
@@ -2213,17 +2244,25 @@ function toggleBatchSelect(id: string, shiftKey = false): void {
 
 function toggleAllNotes(): void {
   if (allNotesSelected.value) {
-    batchSelected.value = [];
-    batchAnchor.value = null;
+    clearBatchSelection();
     return;
   }
-  batchSelected.value = loadedNoteIds.value;
+  batchSelected.value = [...selectableNoteIds.value];
   batchAnchor.value = null;
 }
 
+// 搜索结果被删除、分类变化或外部刷新替换后，清掉已经不在结果里的选中项
+watch([searchActive, searching, searchLoadingMore, searchNoteIds], () => {
+  if (!searchActive.value || searching.value || searchLoadingMore.value) return;
+  const available = new Set(searchNoteIds.value);
+  if (batchSelected.value.some((id) => !available.has(id))) {
+    batchSelected.value = batchSelected.value.filter((id) => available.has(id));
+    if (batchAnchor.value && !available.has(batchAnchor.value)) batchAnchor.value = null;
+  }
+});
+
 function exitBatch(): void {
-  batchSelected.value = [];
-  batchAnchor.value = null;
+  clearBatchSelection();
   selecting.value = false;
 }
 
@@ -2233,13 +2272,12 @@ function toggleSelectMode(): void {
     setActiveNoteDrag(null);
     stopDragScroll();
   } else {
-    batchSelected.value = [];
-    batchAnchor.value = null;
+    clearBatchSelection();
   }
 }
 
 /** 触摸端长按笔记：仅在已进入多选且存在选中项时从锚点做区间选择 */
-function onTreeLongPress(id: string): void {
+function onNoteLongPress(id: string): void {
   if (!selecting.value || batchSelected.value.length === 0 || !batchAnchor.value) return;
   if (batchSet.value.has(id)) {
     batchAnchor.value = id;
@@ -2354,7 +2392,10 @@ async function submitBatchMove(): Promise<void> {
       if (!applyMovedNotes(movedNotes)) {
         await reloadTreePreservingScroll();
       }
-      for (const note of movedNotes) applyCurrentNoteMeta(note);
+      for (const note of movedNotes) {
+        patchSearchNote(note);
+        applyCurrentNoteMeta(note);
+      }
     }
     batchBusy.value = false;
   }
@@ -2364,17 +2405,9 @@ function batchDelete(): void {
   const ids = selectedBatchNoteIds();
   if (ids.length === 0 || batchBusy.value) return;
 
-  const affected = new Set<string>();
-  for (const id of ids) {
-    for (const item of collectSubtreeIds(id)) affected.add(item);
-  }
-
   dialog.warning({
     title: '批量删除',
-    content:
-      affected.size > ids.length
-        ? `选中的 ${ids.length} 篇笔记及其子笔记共 ${affected.size} 篇会移入回收站，可随时恢复。`
-        : `选中的 ${ids.length} 篇笔记会移入回收站，可随时恢复。`,
+    content: `选中的 ${ids.length} 篇笔记及其子笔记会移入回收站，可随时恢复。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -3219,14 +3252,29 @@ useEventListener(window, 'drop', () => {
             @load-more="loadMoreSearch"
           >
             <template #default="{ item }">
-              <button class="result" @click="openNote(item.id)">
-                <MarqueeText class="result-title" mode="hover" :speed="30">
-                  <HighlightText :text="item.title" :query="submittedQuery" />
-                </MarqueeText>
-                <span class="result-snippet">
-                  <NoteSnippet :text="item.snippet || item.excerpt" />
-                </span>
-              </button>
+              <div class="result-row">
+                <SelectionCheck
+                  v-if="batchMode"
+                  class="result-check"
+                  :checked="batchSet.has(item.id)"
+                  :label="`选择 ${item.title || '无标题笔记'}`"
+                  @pick="(event) => toggleBatchSelect(item.id, event.shiftKey)"
+                />
+                <button
+                  type="button"
+                  class="result"
+                  :class="{ 'is-selected': batchMode && batchSet.has(item.id) }"
+                  v-long-press="() => onNoteLongPress(item.id)"
+                  @click="onSearchResultClick(item.id, $event)"
+                >
+                  <MarqueeText class="result-title" mode="hover" :speed="30">
+                    <HighlightText :text="item.title" :query="submittedQuery" />
+                  </MarqueeText>
+                  <span class="result-snippet">
+                    <NoteSnippet :text="item.snippet || item.excerpt" />
+                  </span>
+                </button>
+              </div>
             </template>
 
             <template #empty>
@@ -3279,7 +3327,7 @@ useEventListener(window, 'drop', () => {
                 @delete-folder="deleteFolder"
                 @share-folder="openFolderShare"
                 @toggle-select="toggleBatchSelect"
-                @long-press="onTreeLongPress"
+                @long-press="onNoteLongPress"
                 @move-node="moveNode"
               />
               <TreeAutoLoad
@@ -3959,10 +4007,24 @@ useEventListener(window, 'drop', () => {
 }
 
 /* ------------------------------ 搜索结果 ------------------------------ */
+.result-row {
+  display: flex;
+  gap: 0.125rem;
+  align-items: flex-start;
+  width: 100%;
+}
+
+.result-check {
+  flex-shrink: 0;
+  margin-top: 0.375rem;
+}
+
 .result {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 0.1875rem;
+  min-width: 0;
   width: 100%;
   padding: 0.5rem 0.625rem;
   text-align: left;
@@ -3974,6 +4036,14 @@ useEventListener(window, 'drop', () => {
 
 .result:hover {
   background: var(--h-hover);
+}
+
+.result.is-selected {
+  background: var(--h-primary-soft);
+}
+
+.result.is-selected:hover {
+  background: var(--h-primary-soft-hover);
 }
 
 .result-title {
