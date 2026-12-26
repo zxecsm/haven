@@ -714,7 +714,7 @@ func (s *serverState) musicNormalizeUploadPlaylistID(ctx context.Context, m *mus
 	return &trimmed, nil
 }
 
-func (s *serverState) musicAttachTrackToPlaylist(ctx context.Context, m *musicDB, userID string, playlistID *string, trackID string) (bool, error) {
+func (s *serverState) musicAttachTrackToPlaylist(ctx context.Context, m *musicDB, userID string, playlistID *string, trackID string, publish bool) (bool, error) {
 	if playlistID == nil {
 		return false, nil
 	}
@@ -742,7 +742,9 @@ func (s *serverState) musicAttachTrackToPlaylist(ctx context.Context, m *musicDB
 		if err := m.musicTouchPlaylist(ctx, *playlistID, timeutil.NowMs()); err != nil {
 			return added, err
 		}
-		s.musicPublishPlaylists(userID)
+		if publish {
+			s.musicPublishPlaylists(userID)
+		}
 	}
 	return added, nil
 }
@@ -755,8 +757,13 @@ func musicTitleFromFilename(filename string) string {
 }
 
 type musicCreateFromBlobOptions struct {
-	PublishLibrary *bool
-	PlaylistID     *string
+	PublishLibrary   *bool
+	PlaylistID       *string
+	SuppressRealtime bool
+}
+
+func (o musicCreateFromBlobOptions) shouldPublishLibrary() bool {
+	return !o.SuppressRealtime && (o.PublishLibrary == nil || *o.PublishLibrary)
 }
 
 func (s *serverState) musicCreateTrackFromBlob(ctx context.Context, userID, blobHash string, blobSize int64, blobMime, filename, lyrics, visibility string, opts musicCreateFromBlobOptions) (*musicPublicTrack, error) {
@@ -795,7 +802,7 @@ func (s *serverState) musicCreateTrackFromBlob(ctx context.Context, userID, blob
 		if current == nil {
 			current = existing
 		}
-		if _, attachErr := s.musicAttachTrackToPlaylist(ctx, m, userID, playlistID, existing.ID); attachErr != nil {
+		if _, attachErr := s.musicAttachTrackToPlaylist(ctx, m, userID, playlistID, existing.ID, !opts.SuppressRealtime); attachErr != nil {
 			return nil, attachErr
 		}
 		out := musicToPublicTrack(current, true)
@@ -825,11 +832,13 @@ func (s *serverState) musicCreateTrackFromBlob(ctx context.Context, userID, blob
 		if err := m.musicUpdateTrack(ctx, trashed.ID, patch, now); err != nil {
 			return nil, err
 		}
-		if _, err := s.musicAttachTrackToPlaylist(ctx, m, userID, playlistID, trashed.ID); err != nil {
+		if _, err := s.musicAttachTrackToPlaylist(ctx, m, userID, playlistID, trashed.ID, !opts.SuppressRealtime); err != nil {
 			return nil, err
 		}
-		s.musicPublishPlaylists(userID)
-		if opts.PublishLibrary == nil || *opts.PublishLibrary {
+		if !opts.SuppressRealtime {
+			s.musicPublishPlaylists(userID)
+		}
+		if opts.shouldPublishLibrary() {
 			s.musicPublishLibrary(userID)
 		}
 		row, err := m.musicFindTrackForViewer(ctx, userID, trashed.ID)
@@ -882,10 +891,10 @@ func (s *serverState) musicCreateTrackFromBlob(ctx context.Context, userID, blob
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.musicAttachTrackToPlaylist(ctx, m, userID, playlistID, newID); err != nil {
+	if _, err := s.musicAttachTrackToPlaylist(ctx, m, userID, playlistID, newID, !opts.SuppressRealtime); err != nil {
 		return nil, err
 	}
-	if opts.PublishLibrary == nil || *opts.PublishLibrary {
+	if opts.shouldPublishLibrary() {
 		s.musicPublishLibrary(userID)
 	}
 	row, err := m.musicFindTrackForViewer(ctx, userID, newID)
@@ -901,9 +910,14 @@ func (s *serverState) musicCreateTrackFromBlob(ctx context.Context, userID, blob
 	return &out, nil
 }
 
-func (s *serverState) musicSaveUpload(ctx context.Context, userID string, buffer []byte, filename, mime, lyrics, visibility string, playlistID *string) (*musicPublicTrack, error) {
+type musicSaveUploadOptions struct {
+	PlaylistID       *string
+	SuppressRealtime bool
+}
+
+func (s *serverState) musicSaveUpload(ctx context.Context, userID string, buffer []byte, filename, mime, lyrics, visibility string, opts musicSaveUploadOptions) (*musicPublicTrack, error) {
 	m := s.musicDB()
-	if _, err := s.musicNormalizeUploadPlaylistID(ctx, m, userID, playlistID); err != nil {
+	if _, err := s.musicNormalizeUploadPlaylistID(ctx, m, userID, opts.PlaylistID); err != nil {
 		return nil, err
 	}
 	ext, err := musicExtensionFor(filename, mime)
@@ -926,8 +940,9 @@ func (s *serverState) musicSaveUpload(ctx context.Context, userID string, buffer
 		return nil, err
 	}
 	return s.musicCreateTrackFromBlob(ctx, userID, stored.Hash, stored.Size, audioMime, filename, lyrics, visibility, musicCreateFromBlobOptions{
-		PublishLibrary: musicBoolPtr(true),
-		PlaylistID:     playlistID,
+		PublishLibrary:   musicBoolPtr(true),
+		PlaylistID:       opts.PlaylistID,
+		SuppressRealtime: opts.SuppressRealtime,
 	})
 }
 

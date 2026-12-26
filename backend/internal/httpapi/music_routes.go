@@ -874,7 +874,7 @@ func (s *serverState) musicHandleUpload(c *gin.Context) {
 		}
 	}
 	user := currentUserFrom(c)
-	result, err := s.musicSaveUpload(c.Request.Context(), user.ID, form.File.Buffer, filename, mime, lyrics, visibility, playlistID)
+	result, err := s.musicSaveUpload(c.Request.Context(), user.ID, form.File.Buffer, filename, mime, lyrics, visibility, musicSaveUploadOptions{PlaylistID: playlistID})
 	if err != nil {
 		abortWithError(c, err)
 		return

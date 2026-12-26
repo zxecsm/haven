@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,6 +35,9 @@ func TestFilesImportMediaWallpaperAndKeepOriginal(t *testing.T) {
 	result := taskDone["result"].(map[string]any)
 	if result["scanned"] != float64(1) || result["imported"] != float64(1) || result["failed"] != float64(0) {
 		t.Fatalf("unexpected import result: %+v", result)
+	}
+	if pushes := e.pushesForTopic("wallpapers"); len(pushes) != 1 {
+		t.Fatalf("wallpaper import should push one library event, got %d: %+v", len(pushes), pushes)
 	}
 	if _, err := os.Stat(first); err != nil {
 		t.Fatalf("keepOriginal should keep source file: %v", err)
@@ -76,5 +80,40 @@ func TestFilesImportMediaWallpaperAndKeepOriginal(t *testing.T) {
 	})
 	if missing.code == http.StatusAccepted {
 		t.Fatalf("missing directory should fail: %d %s", missing.code, missing.body)
+	}
+}
+
+func TestFilesImportMediaMusicNotifiesLibraryOnce(t *testing.T) {
+	e := filesTestNewEnv(t)
+	srcDir := filepath.Join(e.dir, "music-import")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		name := filepath.Join(srcDir, fmt.Sprintf("track-%d.wav", i))
+		if err := os.WriteFile(name, musicTestWAV(1, uint32(i+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := e.jsonReq(http.MethodPost, "/api/files/import-media", e.adminCookie, map[string]any{
+		"path": "/music-import", "kind": "music", "recursive": true,
+		"visibility": "private", "keepOriginal": true,
+	})
+	taskDone := e.waitTask(e.adminCookie, filesTestStartTask(t, res))
+	if taskDone["status"] != "done" {
+		t.Fatalf("import media task failed: %+v", taskDone)
+	}
+	result := taskDone["result"].(map[string]any)
+	if result["scanned"] != float64(3) || result["imported"] != float64(3) || result["failed"] != float64(0) {
+		t.Fatalf("unexpected import result: %+v", result)
+	}
+	pushes := e.pushesForTopic("music")
+	if len(pushes) != 1 {
+		t.Fatalf("music import should push one library event, got %d: %+v", len(pushes), pushes)
+	}
+	data, _ := pushes[0].Data.(map[string]any)
+	if data["type"] != "library" {
+		t.Fatalf("unexpected music push data: %+v", pushes[0].Data)
 	}
 }

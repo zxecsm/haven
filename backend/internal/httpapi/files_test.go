@@ -45,6 +45,8 @@ type filesTestEnv struct {
 	memberID     string
 	adminCookie  string
 	memberCookie string
+	pushMu       sync.Mutex
+	pushes       []musicTestPush
 }
 
 type filesTestResp struct {
@@ -85,14 +87,20 @@ func filesTestNewEnv(t *testing.T) *filesTestEnv {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	e := &filesTestEnv{
+		t: t, dir: dir, paths: paths, store: store, db: database,
+		adminID: adminID, memberID: memberID,
+	}
 	state := newServerState(Deps{
 		Env: envCfg, Paths: paths, Config: store, Logger: zap.NewNop(), DB: database,
 		Library: &library.Service{DB: database, Paths: paths},
+		PushToUser: func(userID, topic string, data any) {
+			e.pushMu.Lock()
+			e.pushes = append(e.pushes, musicTestPush{UserID: userID, Topic: topic, Data: data})
+			e.pushMu.Unlock()
+		},
 	})
-	e := &filesTestEnv{
-		t: t, dir: dir, paths: paths, store: store, db: database, state: state,
-		adminID: adminID, memberID: memberID,
-	}
+	e.state = state
 	e.adminCookie = e.cookieFor(adminID)
 	e.memberCookie = e.cookieFor(memberID)
 	gin.SetMode(gin.TestMode)
@@ -118,6 +126,18 @@ func (e *filesTestEnv) cookieFor(userID string) string {
 		e.t.Fatal(err)
 	}
 	return "sid=" + sess.Token
+}
+
+func (e *filesTestEnv) pushesForTopic(topic string) []musicTestPush {
+	e.pushMu.Lock()
+	defer e.pushMu.Unlock()
+	out := make([]musicTestPush, 0, len(e.pushes))
+	for _, push := range e.pushes {
+		if push.Topic == topic {
+			out = append(out, push)
+		}
+	}
+	return out
 }
 
 func (e *filesTestEnv) do(method, path, cookie string, body any, raw []byte, headers map[string]string) *filesTestResp {

@@ -193,6 +193,19 @@ func (s *serverState) fileMediaImportRun(tctx *taskRunContext, userID string, in
 		})
 	}
 	imported, duplicates, skipped, failed, moved := 0, 0, 0, 0, 0
+	defer func() {
+		if imported == 0 && duplicates == 0 {
+			return
+		}
+		if input.Kind == "music" {
+			s.musicPublishLibrary(userID)
+			if input.PlaylistID != nil {
+				s.musicPublishPlaylists(userID)
+			}
+			return
+		}
+		s.notifyWallpaperLibrary(userID)
+	}()
 	errorsList := make([]string, 0)
 	cfg := s.config.Get()
 	sizeLimit := cfg.Uploads.Wallpaper
@@ -241,7 +254,7 @@ func (s *serverState) fileMediaImportRun(tctx *taskRunContext, userID string, in
 					}
 					return
 				}
-				track, importErr := s.musicSaveUpload(ctx, userID, buffer, candidate.Name, fileMimeOf(candidate.Name), "", input.Visibility, nil)
+				track, importErr := s.musicSaveUpload(ctx, userID, buffer, candidate.Name, fileMimeOf(candidate.Name), "", input.Visibility, musicSaveUploadOptions{SuppressRealtime: true})
 				if importErr != nil {
 					failed++
 					if len(errorsList) < errorLimit {
@@ -309,16 +322,6 @@ func (s *serverState) fileMediaImportRun(tctx *taskRunContext, userID string, in
 		}
 		if tctx != nil {
 			tctx.Add(taskProgressAdd{Items: 1, Files: 1, Bytes: candidate.Size, Detail: &rel})
-		}
-	}
-	if imported > 0 || duplicates > 0 {
-		if input.Kind == "music" {
-			s.musicPublishLibrary(userID)
-			if input.PlaylistID != nil {
-				s.musicPublishPlaylists(userID)
-			}
-		} else {
-			s.notifyWallpaperLibrary(userID)
 		}
 	}
 	return map[string]any{
