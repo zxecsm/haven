@@ -239,9 +239,6 @@ onBeforeUnmount(clearPoll);
           <div class="info wide">
             <span>数据目录</span><b>{{ info.dataDir }}</b>
           </div>
-          <div class="info wide">
-            <span>静态目录</span><b>{{ info.publicDir }}</b>
-          </div>
           <div class="info">
             <span>启动时间</span><b>{{ formatDate(info.startedAt) }}</b>
           </div>

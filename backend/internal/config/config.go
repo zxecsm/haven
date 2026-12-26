@@ -26,7 +26,6 @@ type Env struct {
 	Host          string
 	Port          int
 	DataDir       string
-	PublicDir     string
 	CookieSecure  string // auto | always | never
 	TrustProxy    string
 	LogLevel      string
@@ -126,13 +125,6 @@ func LoadEnv() Env {
 		dataDir = abs
 	}
 
-	publicDir := strings.TrimSpace(os.Getenv("HAVEN_PUBLIC_DIR"))
-	if publicDir != "" {
-		if abs, err := filepath.Abs(publicDir); err == nil {
-			publicDir = abs
-		}
-	}
-
 	trustProxy := strings.TrimSpace(os.Getenv("TRUST_PROXY"))
 	if trustProxy == "" {
 		trustProxy = "off"
@@ -149,7 +141,6 @@ func LoadEnv() Env {
 		Host:          host,
 		Port:          port,
 		DataDir:       dataDir,
-		PublicDir:     publicDir,
 		CookieSecure:  parseCookieSecure(os.Getenv("COOKIE_SECURE")),
 		TrustProxy:    trustProxy,
 		LogLevel:      parseLogLevel(os.Getenv("LOG_LEVEL"), isProd),
@@ -199,8 +190,6 @@ type Paths struct {
 	DBDir           string
 	DBFile          string
 	ConfigFile      string
-	SecretsDir      string
-	MasterKeyFile   string
 	UploadsDir      string
 	TmpDir          string
 	LibraryDir      string
@@ -224,8 +213,6 @@ func NewPaths(dataDir string) Paths {
 		DBDir:           filepath.Join(hidden, "db"),
 		DBFile:          filepath.Join(hidden, "db", "haven.db"),
 		ConfigFile:      filepath.Join(hidden, "config.json"),
-		SecretsDir:      filepath.Join(hidden, "secrets"),
-		MasterKeyFile:   filepath.Join(hidden, "secrets", "master.key"),
 		UploadsDir:      filepath.Join(hidden, "uploads"),
 		TmpDir:          filepath.Join(hidden, "tmp"),
 		LibraryDir:      filepath.Join(hidden, "library"),
@@ -250,7 +237,6 @@ func (p Paths) Ensure() error {
 		{p.DataDir, 0o750},
 		{p.HiddenDir, 0o700},
 		{p.DBDir, 0o700},
-		{p.SecretsDir, 0o700},
 		{p.UploadsDir, 0o700},
 		{p.TmpDir, 0o700},
 		{p.LibraryDir, 0o700},
@@ -283,29 +269,6 @@ func (p Paths) BlobPath(hash string) string {
 // UserFilesRoot 返回普通用户的文件根目录（members 私有的 .haven/users/<id>）。
 func (p Paths) UserFilesRoot(userID string) string {
 	return filepath.Join(p.UsersDir, userID)
-}
-
-// EnsureMasterKey 读取或生成 .haven/secrets/master.key（32 字节随机数，0600）。
-func EnsureMasterKey(paths Paths) ([]byte, error) {
-	if data, err := os.ReadFile(paths.MasterKeyFile); err == nil && len(data) >= 32 {
-		return data, nil
-	}
-	if err := os.MkdirAll(paths.SecretsDir, 0o700); err != nil {
-		return nil, err
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	tmp := paths.MasterKeyFile + ".tmp"
-	if err := os.WriteFile(tmp, key, 0o600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, paths.MasterKeyFile); err != nil {
-		_ = os.Remove(tmp)
-		return nil, err
-	}
-	return key, nil
 }
 
 const (

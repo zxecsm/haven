@@ -193,7 +193,6 @@ export const useRealtimeStore = defineStore('realtime', () => {
         JSON.stringify({
           t: 'sub',
           topics: [
-            'app',
             'notify',
             'chat',
             'auth',
@@ -240,10 +239,6 @@ export const useRealtimeStore = defineStore('realtime', () => {
           ts: message.ts ?? Date.now(),
           data: message.data,
         };
-        if (message.topic === 'app') {
-          const data = message.data as { buildId?: unknown } | null | undefined;
-          checkServerBuild(data?.buildId);
-        }
       }
       if (message.t === 'bye') {
         byeRequested = true;

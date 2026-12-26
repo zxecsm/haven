@@ -220,7 +220,7 @@ func serve() int {
 		Paths:         paths,
 		Config:        store,
 		Logger:        logger,
-		Web:           web.Handler(web.Options{PublicDir: env.PublicDir, Config: store}),
+		Web:           web.Handler(web.Options{Config: store}),
 		BackgroundCtx: ctx,
 		DB:            database,
 		Library:       lib,

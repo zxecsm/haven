@@ -11872,7 +11872,7 @@ components:
         errors24h: { type: integer }
     AdminRuntimeInfo:
       type: object
-      required: [version, goVersion, env, host, port, publicDir, pid, uptime, startedAt, restartEnabled]
+      required: [version, goVersion, env, host, port, pid, uptime, startedAt, restartEnabled]
       properties:
         version: { type: string }
         goVersion: { type: string }
@@ -11880,7 +11880,6 @@ components:
         host: { type: string }
         port: { type: integer }
         dataDir: { type: string }
-        publicDir: { type: string }
         pid: { type: integer }
         uptime: { type: integer }
         startedAt: { type: integer }

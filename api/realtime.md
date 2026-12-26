@@ -47,7 +47,7 @@
 ### 1.4 历史与重放
 
 - 每个主题最多保留最近 **500** 条历史上限；同一进程内所有主题共享全局 `seq`。
-- 只有**广播型**事件（`publish` / `targets == nil` 的事件，目前主要是 `app` 主题）进入历史；面向单个用户/连接的事件（`pushToUser`、`pushToUsers`、`publishToUserExcept*`）不写入历史，因此无法断线重放。
+- 只有**广播型**事件（`publish` / `targets == nil` 的事件）进入历史；面向单个用户/连接的事件（`pushToUser`、`pushToUsers`、`publishToUserExcept*`）不写入历史，因此无法断线重放。
 - `sub` 带数字 `seq` 时，对本次消息中的每个主题依次重放 `seq` 之后的历史：
   - 重放总预算为 **200** 条事件（跨本次订阅的所有主题共享）。
   - 如果 `seq < 主题第一条历史 seq - 1` 或 `seq > 主题最后一条历史 seq`，该主题发送 `resync`（`topics` 只含该主题）。
@@ -70,15 +70,14 @@
 
 ### 1.6 主题与事件负载
 
-已知主题（后端实际会推送；前端默认订阅以下 17 个）：
+已知主题（后端实际会推送；前端默认订阅以下 16 个）：
 
-`app`、`notify`、`chat`、`auth`、`user`、`music`、`wallpapers`、`images`、`clipboard`、`files`、`tasks`、`notes`、`reminders`、`bookmarks`、`shares`、`ssh`、`search`。
+`notify`、`chat`、`auth`、`user`、`music`、`wallpapers`、`images`、`clipboard`、`files`、`tasks`、`notes`、`reminders`、`bookmarks`、`shares`、`ssh`、`search`。
 
 > 主题名本身不做白名单限制（除长度 <=128 外），但只有上述主题有业务事件。
 
 事件 `data` 负载说明（均为对象；未列出的字段以接口响应模型为准）：
 
-- `app`：`{"buildId":"..."}`。`WatchWebBuild` 检测到前端构建产物变化时广播，且进入历史可重放。
 - `notify`：`{"notification": Notification}`，结构同 `GET /api/notifications` 的 `Notification`；任务失败通知也走此结构。
 - `chat`：聊天/好友/群组实时事件，按 `kind` 区分（无 `kind` 时为新消息事件）：
   - 新消息：`{"conversationId":"...","message": ChatMessage}`（`message.mine` 按接收者计算）。
@@ -125,7 +124,7 @@
 - `music`：`{"type":"library"}`、`{"type":"playlists","userId":"..."}`、`{"type":"favorite","ids":[...],"favorite":bool}`、`{"type":"playback","state": MusicPlaybackState}`、`{"type":"devices","devices":[...]}`、`{"type":"remote","targetDeviceId":"...","from":{"id","name"},"command":{...}}`（`command` 为 `MusicRemoteCommand`，含 `playTrack` 时的 `queue`/`queueTracks`）。
 - `images` / `wallpapers`：`{"type":"library"}`（相应资源库变化，客户端重新拉取）。
 - `ssh`：`{"type":"hosts"}` 或 `{"type":"quick"}`（SSH 主机树 / 快捷命令变化）。
-- `app` / 其它未列主题：可能是任意 JSON 对象，按 `buildId` 或对应业务约定处理。
+- 其它未列主题：可能是任意 JSON 对象，按对应业务约定处理。
 
 ---
 

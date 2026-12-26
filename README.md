@@ -91,7 +91,6 @@ services:
 | `COOKIE_SECURE`        | `auto`                     | `auto` 按请求协议判断；HTTPS 可设为 `always`/`true`，HTTP 设为 `never`/`false`     |
 | `TRUST_PROXY`          | `off`                      | 反向代理下解析真实客户端 IP，详见下方说明                                          |
 | `HAVEN_DATA_DIR`       | `app_data`（Docker 为 `/data`） | 数据目录（数据库、配置、文件库、上传等，统一在 `.haven/` 下）                 |
-| `HAVEN_PUBLIC_DIR`     | 内嵌前端                   | 外部前端构建产物目录（覆盖内嵌资源，便于热替换）                                   |
 | `HAVEN_ALLOW_RESTART`  | 关闭（Docker Compose 示例开启） | 允许管理员在页面触发服务重启，由 Docker / systemd 自动拉起                    |
 | `HAVEN_ADMIN_PASSWORD` | 随机生成                   | 首次启动创建管理员时使用的密码，不填则随机生成并打印到控制台                       |
 | `LOG_LEVEL`            | 生产 `info` / 开发 `debug` | 日志级别：`debug` / `info` / `warn` / `error`                                      |

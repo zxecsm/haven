@@ -248,7 +248,7 @@ func (s *serverState) realtimeBuildID() *string {
 	if s == nil {
 		return nil
 	}
-	build := web.CurrentWebBuild(s.env.PublicDir)
+	build := web.CurrentWebBuild()
 	if build == nil {
 		return nil
 	}

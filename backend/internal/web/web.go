@@ -9,12 +9,9 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/zxecsm/haven/backend/internal/config"
 )
@@ -22,34 +19,13 @@ import (
 //go:embed all:public
 var embedded embed.FS
 
-// Options 控制静态资源来源与动态配置。
+// Options 控制静态资源动态配置。
 type Options struct {
-	// PublicDir 非空时从磁盘目录读取（本地开发/外部目录），否则使用内嵌产物。
-	PublicDir string
 	// Config 提供 customHead / customBody 热更新；为零值时不做自定义注入。
 	Config *config.Store
 }
 
 var hashedAssetRe = regexp.MustCompile(`(?i)/assets/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$`)
-
-func indexExists(publicDir string) bool {
-	if publicDir == "" {
-		info, err := fs.Stat(embeddedPublicFS(), "index.html")
-		return err == nil && !info.IsDir()
-	}
-	info, err := os.Stat(filepath.Join(publicDir, "index.html"))
-	return err == nil && info.Mode().IsRegular()
-}
-
-func staticRoot(publicDir string) fs.FS {
-	if publicDir != "" {
-		if info, err := os.Stat(publicDir); err == nil && info.IsDir() {
-			return os.DirFS(publicDir)
-		}
-		return nil
-	}
-	return embeddedPublicFS()
-}
 
 func renderIndex(html string, build *WebBuild, store *config.Store) string {
 	html = strings.Replace(html, "</head>", `<meta name="haven-build" content="`+build.ID+`">`+"\n</head>", 1)
@@ -70,16 +46,7 @@ func renderIndex(html string, build *WebBuild, store *config.Store) string {
 	return html
 }
 
-func sendIndex(w http.ResponseWriter, r *http.Request, opts Options) {
-	build := CurrentWebBuild(opts.PublicDir)
-	if build == nil {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write([]byte("前端构建不存在，请检查 HAVEN_PUBLIC_DIR"))
-		}
-		return
-	}
+func sendIndex(w http.ResponseWriter, r *http.Request, build *WebBuild, opts Options) {
 	html := renderIndex(build.HTML, build, opts.Config)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -137,17 +104,18 @@ func serveStatic(w http.ResponseWriter, r *http.Request, root fs.FS, rel string)
 		w.WriteHeader(http.StatusNotModified)
 		return true
 	}
-	modTime := info.ModTime()
-	if info.ModTime().IsZero() {
-		modTime = time.Time{}
-	}
-	http.ServeContent(w, r, rel, modTime, bytes.NewReader(data))
+	http.ServeContent(w, r, rel, info.ModTime(), bytes.NewReader(data))
 	return true
 }
 
 // Handler 返回静态资源处理器；不存在前端产物时仅提供根路径提示。
 func Handler(opts Options) http.Handler {
-	if !indexExists(opts.PublicDir) {
+	return handler(embeddedPublicFS(), opts)
+}
+
+func handler(root fs.FS, opts Options) http.Handler {
+	build := loadBuild(root)
+	if build == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/" {
 				hintResponse(w, r)
@@ -156,7 +124,6 @@ func Handler(opts Options) http.Handler {
 			http.NotFound(w, r)
 		})
 	}
-	root := staticRoot(opts.PublicDir)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.NotFound(w, r)
@@ -168,15 +135,15 @@ func Handler(opts Options) http.Handler {
 			return
 		}
 		if clean == "/index.html" {
-			sendIndex(w, r, opts)
+			sendIndex(w, r, build, opts)
 			return
 		}
 		rel := strings.TrimPrefix(clean, "/")
-		if rel != "" && root != nil {
+		if rel != "" {
 			if serveStatic(w, r, root, rel) {
 				return
 			}
 		}
-		sendIndex(w, r, opts)
+		sendIndex(w, r, build, opts)
 	})
 }

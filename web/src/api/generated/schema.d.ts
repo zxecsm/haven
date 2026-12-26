@@ -7839,7 +7839,6 @@ export interface components {
             host: string;
             port: number;
             dataDir?: string;
-            publicDir: string;
             pid: number;
             uptime: number;
             startedAt: number;

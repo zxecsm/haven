@@ -98,7 +98,6 @@ type adminRuntimeInfo struct {
 	Host           string  `json:"host"`
 	Port           int     `json:"port"`
 	DataDir        *string `json:"dataDir,omitempty"`
-	PublicDir      string  `json:"publicDir"`
 	PID            int     `json:"pid"`
 	Uptime         int64   `json:"uptime"`
 	StartedAt      int64   `json:"startedAt"`
@@ -129,7 +128,6 @@ func (s *serverState) handleAdminRuntime(c *gin.Context) {
 		Env:            s.resolvedEnv(),
 		Host:           s.env.Host,
 		Port:           s.env.Port,
-		PublicDir:      s.env.PublicDir,
 		PID:            os.Getpid(),
 		Uptime:         uptime,
 		StartedAt:      now - uptime*1000,

@@ -13,7 +13,6 @@ import (
 	"github.com/zxecsm/haven/backend/internal/db"
 	"github.com/zxecsm/haven/backend/internal/httpapi/openapi"
 	"github.com/zxecsm/haven/backend/internal/library"
-	"github.com/zxecsm/haven/backend/internal/web"
 )
 
 // Deps 是构建 HTTP 引擎所需依赖。
@@ -227,12 +226,8 @@ func New(deps Deps) *gin.Engine {
 		}()
 	}
 	if deps.BackgroundCtx != nil {
-		stopBuildWatch := web.WatchWebBuild(state.env.PublicDir, func(build web.WebBuild) {
-			state.publish("app", map[string]any{"buildId": build.ID})
-		}, 10*time.Second)
 		go func() {
 			<-deps.BackgroundCtx.Done()
-			stopBuildWatch()
 			state.shutdownRealtime("shutdown")
 		}()
 	}

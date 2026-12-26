@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -40,19 +38,18 @@ type rtHubTestEnv struct {
 	paths  config.Paths
 	store  *config.Store
 	db     *db.DB
-	public string
 
 	presenceCh chan rtHubPresence
 }
 
-func rtHubNewEnv(t *testing.T, publicDir string) *rtHubTestEnv {
+func rtHubNewEnv(t *testing.T) *rtHubTestEnv {
 	t.Helper()
 	dir := t.TempDir()
 	paths := config.NewPaths(dir)
 	if err := paths.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	envCfg := config.Env{LogLevel: "silent", CookieSecure: "auto", TrustProxy: "off", PublicDir: publicDir}
+	envCfg := config.Env{LogLevel: "silent", CookieSecure: "auto", TrustProxy: "off"}
 	store, err := config.NewStore(paths, envCfg)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +67,6 @@ func rtHubNewEnv(t *testing.T, publicDir string) *rtHubTestEnv {
 		paths:      paths,
 		store:      store,
 		db:         database,
-		public:     publicDir,
 		presenceCh: make(chan rtHubPresence, 128),
 	}
 	state := newServerState(Deps{
@@ -419,16 +415,8 @@ func rtHubHavenConnID(t *testing.T, msg map[string]any) string {
 }
 
 func TestRealtimeHubHandshakeAuthOriginAndBuildID(t *testing.T) {
-	publicDir := t.TempDir()
-	indexHTML := "<!doctype html><html><head></head><body>rt</body></html>"
-	if err := os.WriteFile(filepath.Join(publicDir, "index.html"), []byte(indexHTML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	build := web.CurrentWebBuild(publicDir)
-	if build == nil {
-		t.Fatal("expected build")
-	}
-	env := rtHubNewEnv(t, publicDir)
+	build := web.CurrentWebBuild()
+	env := rtHubNewEnv(t)
 	user, _, cookie := rtHubNewUserWithSession(t, env, "rt_hs_user")
 
 	_, resp, err := rtHubDialResponse(env, "", "")
@@ -460,9 +448,16 @@ func TestRealtimeHubHandshakeAuthOriginAndBuildID(t *testing.T) {
 	if topics, ok := haven["topics"].([]any); !ok || len(topics) != 0 {
 		t.Fatalf("expected empty topics, got %v", haven["topics"])
 	}
-	buildID, ok := haven["buildId"].(string)
-	if !ok || buildID != build.ID {
-		t.Fatalf("buildId = %v, want %q", haven["buildId"], build.ID)
+	buildVal, buildPresent := haven["buildId"]
+	if !buildPresent {
+		t.Fatalf("missing buildId field: %v", haven)
+	}
+	if build == nil {
+		if buildVal != nil {
+			t.Fatalf("buildId = %v, want null", buildVal)
+		}
+	} else if buildID, ok := buildVal.(string); !ok || buildID != build.ID {
+		t.Fatalf("buildId = %v, want %q", buildVal, build.ID)
 	}
 	if !env.state.isUserConnection(user.ID, connID) {
 		t.Fatal("isUserConnection should be true for open connection")
@@ -479,19 +474,8 @@ func TestRealtimeHubHandshakeAuthOriginAndBuildID(t *testing.T) {
 	}
 }
 
-func TestRealtimeHubBuildIDNull(t *testing.T) {
-	env := rtHubNewEnv(t, t.TempDir())
-	_, _, cookie := rtHubNewUserWithSession(t, env, "rt_null_build")
-	sock := rtHubDial(t, env, cookie, "")
-	haven := sock.next(2 * time.Second)
-	value, present := haven["buildId"]
-	if !present || value != nil {
-		t.Fatalf("buildId should be present null, got present=%v value=%v", present, value)
-	}
-}
-
 func TestRealtimeHubSubPingUnsubAndLimits(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	_, _, cookie := rtHubNewUserWithSession(t, env, "rt_sub_user")
 	sock := rtHubDial(t, env, cookie, "")
 	initial := sock.nextType("haven", 2*time.Second)
@@ -580,7 +564,7 @@ func TestRealtimeHubSubPingUnsubAndLimits(t *testing.T) {
 }
 
 func TestRealtimeHubBroadcastDirectedAndHistory(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	userA, _, cookieA1 := rtHubNewUserWithSession(t, env, "rt_bc_a")
 	sessA2, cookieA2 := rtHubNewSession(t, env, userA.ID)
 	userB, _, cookieB := rtHubNewUserWithSession(t, env, "rt_bc_b")
@@ -678,7 +662,7 @@ func TestRealtimeHubBroadcastDirectedAndHistory(t *testing.T) {
 }
 
 func TestRealtimeHubReplayResyncAndBudget(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	_, _, cookie := rtHubNewUserWithSession(t, env, "rt_replay_user")
 
 	for i := 0; i < 10; i++ {
@@ -756,7 +740,7 @@ func TestRealtimeHubReplayResyncAndBudget(t *testing.T) {
 }
 
 func TestRealtimeHubPresenceDeviceAndMusic(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	userA, _, cookieA1 := rtHubNewUserWithSession(t, env, "rt_presence_a")
 	_, cookieA2 := rtHubNewSession(t, env, userA.ID)
 
@@ -875,7 +859,7 @@ func TestRealtimeHubPresenceDeviceAndMusic(t *testing.T) {
 }
 
 func TestRealtimeHubMaxConnectionsEviction(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	user, _, cookie := rtHubNewUserWithSession(t, env, "rt_evict_user")
 	users := make([]*rtHubWS, 0, realtimeMaxConnectionsPerUser)
 	connIDs := make([]string, 0, realtimeMaxConnectionsPerUser)
@@ -925,7 +909,7 @@ func TestRealtimeHubHeartbeatSessionExpiry(t *testing.T) {
 	realtimeHeartbeatInterval = 25 * time.Millisecond
 	t.Cleanup(func() { realtimeHeartbeatInterval = oldInterval })
 
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	user1, sess1, cookie1 := rtHubNewUserWithSession(t, env, "rt_hb_user1")
 	user2, _, cookie2 := rtHubNewUserWithSession(t, env, "rt_hb_user2")
 
@@ -967,7 +951,7 @@ func TestRealtimeHubHeartbeatSessionExpiry(t *testing.T) {
 }
 
 func TestRealtimeHubCloseHelpersAndShutdown(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	userA, sessA1, cookieA1 := rtHubNewUserWithSession(t, env, "rt_close_a")
 	sessA2, cookieA2 := rtHubNewSession(t, env, userA.ID)
 
@@ -1049,7 +1033,7 @@ func TestRealtimeHubCloseHelpersAndShutdown(t *testing.T) {
 }
 
 func TestRealtimeHubClipboardConnectionExclusion(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	user, _, cookie1 := rtHubNewUserWithSession(t, env, "rt_clip_user")
 	_, cookie2 := rtHubNewSession(t, env, user.ID)
 	sock1 := rtHubDial(t, env, cookie1, "")
@@ -1145,7 +1129,7 @@ func rtHubDialRaw(t *testing.T, env *rtHubTestEnv, cookie string) (*websocket.Co
 }
 
 func TestRealtimeHubSlowConsumerAndCleanup(t *testing.T) {
-	env := rtHubNewEnv(t, "")
+	env := rtHubNewEnv(t)
 	slowUser, _, slowCookie := rtHubNewUserWithSession(t, env, "rt_slow_user")
 	fastUser, _, fastCookie := rtHubNewUserWithSession(t, env, "rt_fast_user")
 	slowConn, slowID := rtHubDialRaw(t, env, slowCookie)

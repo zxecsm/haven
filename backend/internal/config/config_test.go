@@ -17,11 +17,11 @@ func TestPathsConvergeUnderHiddenDir(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	dirs := []string{
-		p.HiddenDir, p.DBDir, p.SecretsDir, p.UploadsDir, p.TmpDir,
+		p.HiddenDir, p.DBDir, p.UploadsDir, p.TmpDir,
 		p.LibraryDir, p.BlobsDir, p.UsersDir, p.TrashDir,
 		p.TrashLibraryDir, p.TrashFilesDir, p.CacheDir, p.ThumbnailsDir, p.LogsDir,
 	}
-	files := []string{p.DBFile, p.ConfigFile, p.MasterKeyFile}
+	files := []string{p.DBFile, p.ConfigFile}
 	for _, path := range append(dirs, files...) {
 		rel, err := filepath.Rel(p.HiddenDir, path)
 		if err != nil || rel == ".." || len(rel) >= 3 && rel[:3] == ".."+string(filepath.Separator) {
@@ -173,21 +173,6 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(paths.ConfigFile); err != nil || string(raw) != `{broken` {
 		t.Fatalf("corrupt config should be kept untouched, got %q err=%v", string(raw), err)
-	}
-}
-
-func TestMasterKeyPersisted(t *testing.T) {
-	paths := NewPaths(t.TempDir())
-	if err := paths.Ensure(); err != nil {
-		t.Fatal(err)
-	}
-	k1, err := EnsureMasterKey(paths)
-	if err != nil || len(k1) != 32 {
-		t.Fatalf("ensure key: %v len=%d", err, len(k1))
-	}
-	k2, err := EnsureMasterKey(paths)
-	if err != nil || string(k1) != string(k2) {
-		t.Fatalf("master key not stable: %v", err)
 	}
 }
 
