@@ -3,7 +3,10 @@
 # 国内网络可加：--build-arg NPM_REGISTRY=https://registry.npmmirror.com --build-arg GOPROXY=https://goproxy.cn,direct
 
 ARG NODE_IMAGE=node:24-slim
+# Go 版本固定到补丁版本，并与 backend/go.mod 的 go 指令保持一致（CI 会校验）。
+# 升级时两处同步修改；CI 的 setup-go 通过 go-version-file 自动读取 go.mod。
 ARG GO_IMAGE=golang:1.26.5-bookworm
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:latest
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ARG GOPROXY=https://proxy.golang.org,direct
 
@@ -29,6 +32,13 @@ ENV CGO_ENABLED=0 \
     GOTOOLCHAIN=local
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
+# GOTOOLCHAIN=local 只保证不会自动下载工具链；这里再校验一次实际版本与 go.mod 一致
+RUN want="go$(sed -n 's/^go //p' go.mod | head -n1 | tr -d '\r')" && \
+    got="$(go env GOVERSION)" && \
+    if [ "$got" != "$want" ]; then \
+      echo "Go 版本不匹配：镜像为 $got，go.mod 要求 $want，请同步 Dockerfile 的 GO_IMAGE" >&2; \
+      exit 1; \
+    fi
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,id=gomod,target=/go/pkg/mod \
     go mod download
@@ -45,7 +55,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # ---------- runtime base ----------
 # distroless static 自带 CA 证书与时区；Go 二进制另有内嵌 tzdata。
 # 以 root 运行，便于容器内直接管理挂载目录的全部文件（文件管理器超级管理员根目录即 /data）。
-FROM gcr.io/distroless/static-debian12:latest AS runtime-base
+FROM ${RUNTIME_IMAGE} AS runtime-base
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=5555 \

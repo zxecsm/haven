@@ -182,7 +182,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven ./cmd/haven
 
 `seed-demo` 会在当前数据目录里生成一套覆盖主要功能的测试数据（守卫标记 `.haven/demo-seed.json`）：演示管理员/好友/陌生人、`test-data` 文件目录、笔记/书签/图床/壁纸/音乐（MV/歌单/Subsonic）/聊天与群聊/通知/SSH/分享/搜索/任务/会话/日志等。重复执行使用 `--force` 清理上次演示数据后重建。测试用户密码为 `demo-pass-1234`，带密码分享密码为 `share-pass-1234`。
 
-容器镜像使用多阶段构建：Node 仅用于构建 `web/dist`，Go 阶段 `CGO_ENABLED=0 -trimpath -ldflags "-s -w"` 静态编译并内嵌前端，运行阶段为 `gcr.io/distroless/static-debian12`（以 root 运行，便于管理挂载目录中的全部文件），健康检查使用二进制内置 `haven healthcheck`。
+容器镜像使用多阶段构建：Node 仅用于构建 `web/dist`，Go 阶段 `CGO_ENABLED=0 -trimpath -ldflags "-s -w"` 静态编译并内嵌前端，运行阶段为 `gcr.io/distroless/static-debian12`（以 root 运行，便于管理挂载目录中的全部文件），健康检查使用二进制内置 `haven healthcheck`。基础镜像可通过 `--build-arg NODE_IMAGE=... / GO_IMAGE=... / RUNTIME_IMAGE=...` 覆盖，升级 Go 版本时同步修改 `backend/go.mod` 的 `go` 指令与 `Dockerfile` 的 `GO_IMAGE`（CI 会自动校验两者一致）。
 
 ## Nginx 反向代理
 
