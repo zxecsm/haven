@@ -65,6 +65,34 @@ type notificationNotifyEvent struct {
 	Notification notificationPublic `json:"notification"`
 }
 
+const (
+	notificationSyncRead   = "notify-read"
+	notificationSyncRemove = "notify-remove"
+	notificationSyncClear  = "notify-clear"
+)
+
+// notificationSyncEvent 用于多端同步通知状态变化（已读、删除、清空），
+// 与 notificationNotifyEvent 共用 notify 主题，通过 kind 字段区分。
+// ids 为空且 kind 为 notify-read 表示全部未读被标记为已读。
+type notificationSyncEvent struct {
+	Kind   string   `json:"kind"`
+	IDs    []string `json:"ids,omitempty"`
+	Unread *int     `json:"unread,omitempty"`
+}
+
+func (s *serverState) pushNotificationSync(ctx context.Context, userID, kind string, ids []string) {
+	if s == nil || userID == "" {
+		return
+	}
+	var unread *int
+	if s.notifDBReady() {
+		if count, err := s.notifUnread(ctx, userID); err == nil {
+			unread = &count
+		}
+	}
+	s.pushToUser(userID, "notify", notificationSyncEvent{Kind: kind, IDs: ids, Unread: unread})
+}
+
 type notificationListResult struct {
 	Items      []notificationPublic `json:"items"`
 	Unread     int                  `json:"unread"`
@@ -571,30 +599,46 @@ func (s *serverState) notifMarkAll(ctx context.Context, userID string) (int64, e
 	return res.RowsAffected()
 }
 
-func (s *serverState) notifMarkKind(ctx context.Context, userID, kind string) (int64, error) {
-	if !s.notifDBReady() {
-		return 0, nil
+func notifCollectIDs(rows *sql.Rows) ([]string, error) {
+	ids := make([]string, 0)
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
 	}
-	res, err := s.db.SQL.ExecContext(ctx,
-		"UPDATE notification SET read_at = ? WHERE user_id = ? AND kind = ? AND read_at IS NULL",
-		timeutil.NowMs(), userID, kind)
-	if err != nil {
-		return 0, err
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return res.RowsAffected()
+	return ids, nil
 }
 
-func (s *serverState) notifMarkRef(ctx context.Context, userID, kind, refID string) (int64, error) {
+func (s *serverState) notifMarkKind(ctx context.Context, userID, kind string) ([]string, error) {
 	if !s.notifDBReady() {
-		return 0, nil
+		return nil, nil
 	}
-	res, err := s.db.SQL.ExecContext(ctx,
-		"UPDATE notification SET read_at = ? WHERE user_id = ? AND kind = ? AND ref_id = ? AND read_at IS NULL",
+	rows, err := s.db.SQL.QueryContext(ctx,
+		"UPDATE notification SET read_at = ? WHERE user_id = ? AND kind = ? AND read_at IS NULL RETURNING id",
+		timeutil.NowMs(), userID, kind)
+	if err != nil {
+		return nil, err
+	}
+	return notifCollectIDs(rows)
+}
+
+func (s *serverState) notifMarkRef(ctx context.Context, userID, kind, refID string) ([]string, error) {
+	if !s.notifDBReady() {
+		return nil, nil
+	}
+	rows, err := s.db.SQL.QueryContext(ctx,
+		"UPDATE notification SET read_at = ? WHERE user_id = ? AND kind = ? AND ref_id = ? AND read_at IS NULL RETURNING id",
 		timeutil.NowMs(), userID, kind, refID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return res.RowsAffected()
+	return notifCollectIDs(rows)
 }
 
 func (s *serverState) notifRemove(ctx context.Context, userID, notifID string) (int64, error) {

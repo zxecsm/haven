@@ -21,6 +21,7 @@ import {
   type ReminderScope,
 } from '@/api/reminders';
 import { useClock } from '@/composables/useClock';
+import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useRemindersIntentStore } from '@/stores/remindersIntent';
 import { useSettingsStore } from '@/stores/settings';
@@ -57,7 +58,13 @@ interface RemindersRealtimeEvent {
   doneAt?: number | null;
   pinned?: boolean;
   removed?: number;
-  counts?: { pending: number; done: number; pendingDue: number; pendingPlain: number };
+  counts?: {
+    pending: number;
+    done: number;
+    pendingDue: number;
+    pendingPlain: number;
+    pendingSoon?: number;
+  };
 }
 
 /** 单次拉取的条数（服务端单页上限 100）；滚动到底时继续按游标加载下一页 */
@@ -76,6 +83,7 @@ const message = useMessage();
 const dialog = useSafeDialog();
 const now = useClock();
 provide('reminderNow', now);
+const auth = useAuthStore();
 const realtime = useRealtimeStore();
 const intentStore = useRemindersIntentStore();
 
@@ -158,8 +166,16 @@ const batchActions = computed(() => {
   ];
 });
 
-/** 用户选过的视图；null 表示还没选过，按数据自动选一个 */
+/** 用户选过的视图；null 表示还没选过，首次加载摘要时按数据自动选一个 */
 const pendingGroup = useStorage<PendingGroup | null>('haven:reminders:group', null);
+const autoGroup = ref<PendingGroup>('due');
+let autoGroupResolved = false;
+
+function resolveAutoGroup(): void {
+  if (pendingGroup.value || autoGroupResolved) return;
+  autoGroupResolved = true;
+  autoGroup.value = dueCount.value > 0 || plainCount.value === 0 ? 'due' : 'plain';
+}
 
 /** 有截止时间（含提醒时间）的待办归入「有期限」 */
 function hasDue(item: Reminder): boolean {
@@ -174,11 +190,8 @@ function effectiveAt(item: Reminder): number | null {
 const dueCount = computed(() => counts.pendingDue);
 const plainCount = computed(() => counts.pendingPlain);
 
-/** 没选过视图时优先展示有内容的那个，避免一进来就是空列表 */
-const activeGroup = computed<PendingGroup>(() => {
-  if (pendingGroup.value) return pendingGroup.value;
-  return dueCount.value > 0 || plainCount.value === 0 ? 'due' : 'plain';
-});
+/** 没选过视图时只自动决定一次，避免勾掉最后一条待办时界面突然跳组 */
+const activeGroup = computed<PendingGroup>(() => pendingGroup.value ?? autoGroup.value);
 
 const activeKey = computed<ListKey>(() =>
   activeTab.value === 'done' ? 'done' : activeGroup.value,
@@ -323,6 +336,8 @@ function syncEditingFromRemote(reminder: Reminder): void {
     editTitle.value = reminder.title;
     editNote.value = reminder.note;
     editDue.value = effectiveAt(reminder);
+    // 用户没改过内容，远端刷新后的表单应视为干净，避免关窗时误弹未保存提示
+    editGuard.markClean();
   } else {
     message.info('该待办已在其他设备更新，保存会覆盖远端修改');
   }
@@ -469,16 +484,35 @@ function handleRemindersEvent(event: RemindersRealtimeEvent): void {
   }
 }
 
-async function resyncReminders(): Promise<void> {
-  await loadSummary();
-  const key = activeKey.value;
-  if (lists[key].loaded) await loadList(key, true);
-  for (const other of LIST_KEYS) {
-    if (other !== key) lists[other].stale = true;
+async function resyncEditingAfterReload(): Promise<void> {
+  const item = editing.value;
+  if (!editOpen.value || !item) return;
+  const key = listKeyOf(item);
+  const index = await findInList(key, item.id);
+  if (!editOpen.value || editing.value?.id !== item.id) return;
+  if (index >= 0) {
+    const fresh = lists[key].items[index];
+    if (fresh) syncEditingFromRemote(fresh);
+    return;
   }
+  if (lists[key].hasMore) return; // 超出扫描上限，不能确定已删除
+  editOpen.value = false;
+  editing.value = null;
+  message.info('正在编辑的待办已不存在');
 }
 
-let remindersHadOpened = realtime.status === 'open';
+async function resyncReminders(): Promise<void> {
+  await loadSummary();
+  const keys = new Set<ListKey>([activeKey.value]);
+  if (editOpen.value && editing.value) keys.add(listKeyOf(editing.value));
+  for (const key of keys) {
+    await loadList(key, true);
+  }
+  for (const other of LIST_KEYS) {
+    if (!keys.has(other)) lists[other].stale = true;
+  }
+  await resyncEditingAfterReload();
+}
 
 watch(
   () => realtime.lastEvent,
@@ -494,8 +528,8 @@ watch(
   () => realtime.status,
   (status) => {
     if (status !== 'open') return;
-    if (remindersHadOpened) void resyncReminders();
-    remindersHadOpened = true;
+    // 每次（含首次）建立连接后都重新同步一次，补齐首轮拉取与订阅之间可能漏掉的事件
+    void resyncReminders();
   },
 );
 
@@ -506,6 +540,7 @@ async function loadSummary(): Promise<void> {
     counts.done = result.done;
     counts.pendingDue = result.pendingDue ?? 0;
     counts.pendingPlain = result.pendingPlain ?? 0;
+    resolveAutoGroup();
   } catch (error) {
     message.error((error as Error).message);
   }
@@ -708,6 +743,8 @@ const allRemindersSelected = computed(() => {
   );
 });
 
+const overBulkLimit = computed(() => activeList.value.selected.length > auth.bulkLimit);
+
 function toggleSelectAll(): void {
   const state = activeList.value;
   if (state.items.length === 0) return;
@@ -740,6 +777,10 @@ async function performBatch(action: ReminderBatchAction): Promise<void> {
   const state = activeList.value;
   const ids = [...state.selected];
   if (ids.length === 0 || batchBusy.value) return;
+  if (ids.length > auth.bulkLimit) {
+    message.warning(`单次最多操作 ${auth.bulkLimit} 项`);
+    return;
+  }
 
   batchBusy.value = action;
 
@@ -1191,7 +1232,7 @@ onBeforeUnmount(() => {
         :type="action.danger ? 'error' : 'default'"
         :ghost="action.danger"
         :loading="batchBusy === action.key"
-        :disabled="batchBusy !== ''"
+        :disabled="batchBusy !== '' || overBulkLimit"
         @click="runBatch(action.key)"
       >
         {{ action.label }}

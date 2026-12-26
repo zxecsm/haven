@@ -599,6 +599,9 @@ func (s *serverState) handleNotifReadOne(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	if updated > 0 {
+		s.pushNotificationSync(c.Request.Context(), user.ID, notificationSyncRead, []string{notifID})
+	}
 	c.JSON(http.StatusOK, notificationUpdatedResponse{Updated: updated})
 }
 
@@ -612,6 +615,9 @@ func (s *serverState) handleNotifReadAll(c *gin.Context) {
 	if err != nil {
 		abortWithError(c, err)
 		return
+	}
+	if updated > 0 {
+		s.pushNotificationSync(c.Request.Context(), user.ID, notificationSyncRead, nil)
 	}
 	c.JSON(http.StatusOK, notificationUpdatedResponse{Updated: updated})
 }
@@ -648,12 +654,15 @@ func (s *serverState) handleNotifReadKind(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	updated, err := s.notifMarkKind(c.Request.Context(), user.ID, kind)
+	ids, err := s.notifMarkKind(c.Request.Context(), user.ID, kind)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, notificationUpdatedResponse{Updated: updated})
+	if len(ids) > 0 {
+		s.pushNotificationSync(c.Request.Context(), user.ID, notificationSyncRead, ids)
+	}
+	c.JSON(http.StatusOK, notificationUpdatedResponse{Updated: int64(len(ids))})
 }
 
 func (s *serverState) handleNotifReadRef(c *gin.Context) {
@@ -687,12 +696,15 @@ func (s *serverState) handleNotifReadRef(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	updated, err := s.notifMarkRef(c.Request.Context(), user.ID, kind, refID)
+	ids, err := s.notifMarkRef(c.Request.Context(), user.ID, kind, refID)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, notificationUpdatedResponse{Updated: updated})
+	if len(ids) > 0 {
+		s.pushNotificationSync(c.Request.Context(), user.ID, notificationSyncRead, ids)
+	}
+	c.JSON(http.StatusOK, notificationUpdatedResponse{Updated: int64(len(ids))})
 }
 
 func (s *serverState) handleNotifDeleteOne(c *gin.Context) {
@@ -706,9 +718,13 @@ func (s *serverState) handleNotifDeleteOne(c *gin.Context) {
 		abortWithError(c, fieldError("", "ID 格式不正确"))
 		return
 	}
-	if _, err := s.notifRemove(c.Request.Context(), user.ID, notifID); err != nil {
+	removed, err := s.notifRemove(c.Request.Context(), user.ID, notifID)
+	if err != nil {
 		abortWithError(c, err)
 		return
+	}
+	if removed > 0 {
+		s.pushNotificationSync(c.Request.Context(), user.ID, notificationSyncRemove, []string{notifID})
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -719,9 +735,13 @@ func (s *serverState) handleNotifClear(c *gin.Context) {
 		abortWithError(c, apperr.Unauthorized(""))
 		return
 	}
-	if _, err := s.notifClear(c.Request.Context(), user.ID); err != nil {
+	removed, err := s.notifClear(c.Request.Context(), user.ID)
+	if err != nil {
 		abortWithError(c, err)
 		return
+	}
+	if removed > 0 {
+		s.pushNotificationSync(c.Request.Context(), user.ID, notificationSyncClear, nil)
 	}
 	c.Status(http.StatusNoContent)
 }

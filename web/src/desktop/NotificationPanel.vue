@@ -94,12 +94,32 @@ const notifListHeight = computed(() => {
   );
 });
 
+type NotifyEventData = {
+  notification?: AppNotification;
+  kind?: string;
+  ids?: string[];
+  unread?: number;
+} | null;
+
 watch(
   () => realtime.lastEvent,
   (event) => {
     if (!event || event.topic !== 'notify') return;
-    const notification = (event.data as { notification?: AppNotification } | null)?.notification;
-    if (notification) notifications.receive(notification);
+    const data = event.data as NotifyEventData;
+    if (!data) return;
+    if (data.kind === 'notify-read') {
+      notifications.applyReadSync(data.ids, data.unread);
+      return;
+    }
+    if (data.kind === 'notify-remove') {
+      notifications.applyRemoveSync(data.ids, data.unread);
+      return;
+    }
+    if (data.kind === 'notify-clear') {
+      notifications.applyClearSync();
+      return;
+    }
+    if (data.notification) notifications.receive(data.notification);
   },
 );
 
@@ -304,6 +324,7 @@ function viewingChatNotification(notification: AppNotification): boolean {
 }
 
 async function handleIncoming(notification: AppNotification): Promise<void> {
+  if (notification.readAt !== null) return;
   if (notification.payload?.silent === true) return;
   // 正在最前面查看该会话：已经看过消息，不再响铃或弹浏览器通知
   if (viewingChatNotification(notification)) return;

@@ -778,6 +778,9 @@ GET /api/notes/stats
 - 转发地址默认拦截内网 / 回环 / 元数据地址；只有超级管理员可以填写内网地址
 - 按类型已读：`{ kind }`
 - 按引用已读：`{ kind, refId }`
+- 已读 / 删除 / 清空后会通过 WebSocket `notify` 主题向该用户其它在线连接同步通知状态：
+  `{ kind: "notify-read", ids?: string[], unread?: number }`（`ids` 缺省表示全部已读）、
+  `{ kind: "notify-remove", ids: string[], unread?: number }`、`{ kind: "notify-clear", unread?: number }`
 
 ### 12.1 外部收信 `/api/s/:token`
 
@@ -820,10 +823,13 @@ GET /api/notes/stats
 | POST   | `/:id/toggle` | 切换完成状态      |
 | DELETE | `/:id`        | 删除待办          |
 
-- 列表：`scope=pending|done`、`limit`、`cursor`
+- 列表：`scope=pending|done`、`group=due|plain`（仅 `scope=pending`）、`limit`、`cursor`、`page`（与 `cursor` 互斥，用于直接跳页）
 - 摘要：`{ pending, done, pendingDue, pendingPlain, pendingSoon }`；`pendingSoon` 为已到期或剩余不到 2 天的未完成待办
 - 新建 / 更新：`{ title, note?, dueAt?, remindAt?, pinned? }`
 - 生效时间统一为 `dueAt ?? remindAt`：同时存在时以 `dueAt` 为准，排序、分页、提醒与通知去重都使用该时间
+- `remindAt` 为兼容字段：当前前端只读写 `dueAt`，编辑保存时会清空 `remindAt`
+- 到期通知在生效时间到达后由服务端调度器生成（重启或停机后也会补发逾期未通知项）；只会在生效时间变化时重置通知状态，完成 / 恢复为未完成本身不会重复提醒
+- 待办完成、改期或删除时，会同步清理其关联的未读到期通知（完成 / 改期标为已读，删除时移除）并通过 `notify` 主题同步到其它设备
 - 批量：`{ action: "complete" | "uncomplete" | "pin" | "unpin" | "delete", ids }`
 - 返回 `{ affected }`
 
@@ -1229,7 +1235,7 @@ X-API-Key: <token>
 | ------------ | ------------------------------------------------------------------------------------------- |
 | `notes`      | `note-created`、`note-updated`、`note-deleted`、`note-moved`、`notes-reordered`、`folder-*` |
 | `chat`       | 新消息、撤回、清空、已读、好友申请 / 变更、群资料 / 成员 / 禁言 / 解散变更、抖一抖、在线状态 |
-| `notify`     | 新通知、未读数变化                                                                          |
+| `notify`     | 新通知、已读 / 删除 / 清空多端同步、未读数变化                                              |
 | `auth`       | 免密登录请求 / 审批结果、新设备登录提醒（仅在线连接）                                       |
 | `user`       | 资料、头像、账号设置变更                                                                    |
 | `files`      | 文件 / 任务相关变更                                                                         |

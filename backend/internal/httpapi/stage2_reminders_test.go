@@ -431,7 +431,7 @@ func TestStage2RemindersBatchAndBulkLimit(t *testing.T) {
 		t.Fatalf("done items=%+v", doneList)
 	}
 
-	// uncomplete 应清空 notified_at，并在事件中携带 doneAt: null
+	// uncomplete 不改变生效时间，应保留 notified_at，并在事件中携带 doneAt: null
 	if _, err := env.db.SQL.Exec("UPDATE reminder SET notified_at = 12345 WHERE id = ?", ids[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -442,8 +442,8 @@ func TestStage2RemindersBatchAndBulkLimit(t *testing.T) {
 	if uncompleted.Code != http.StatusOK || cr2Num(t, uncompleted.mapBody(t)["affected"]) != 2 {
 		t.Fatalf("batch uncomplete=%d %s", uncompleted.Code, uncompleted.Body)
 	}
-	if notified := cr2ReminderNotifiedAt(t, env, ids[0]); notified.Valid {
-		t.Fatalf("uncomplete should reset notified_at: %+v", notified)
+	if notified := cr2ReminderNotifiedAt(t, env, ids[0]); !notified.Valid || notified.Int64 != 12345 {
+		t.Fatalf("uncomplete should keep notified_at: %+v", notified)
 	}
 	uncompletePush := cr2LastRemindersPush(t, env)
 	if uncompletePush["action"] != "uncomplete" {
@@ -603,9 +603,10 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	noNoteID := cr2CreatedID(t, noNote)
 
 	// 保证 noNote 也在 now 之前到期（now 捕获于创建之前，设置 dueAt=now-200 已经到期）
+	// 逾期超过 24 小时的待办也会补发一次到期通知，不再静默丢弃
 	sent := env.state.processDueReminders(now)
-	if sent != 3 {
-		t.Fatalf("first process sent=%d want 3", sent)
+	if sent != 4 {
+		t.Fatalf("first process sent=%d want 4", sent)
 	}
 	if again := env.state.processDueReminders(now); again != 0 {
 		t.Fatalf("second process sent=%d want 0", again)
@@ -664,8 +665,8 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	if err := env.db.SQL.QueryRow("SELECT COUNT(*) FROM notification WHERE ref_id = ?", staleID).Scan(&staleNoticeCount); err != nil {
 		t.Fatal(err)
 	}
-	if staleNoticeCount != 0 {
-		t.Fatalf("stale reminder should not create notification: %d", staleNoticeCount)
+	if staleNoticeCount != 1 {
+		t.Fatalf("stale reminder should still create one notification: %d", staleNoticeCount)
 	}
 	var dueFutureCount int
 	if err := env.db.SQL.QueryRow("SELECT COUNT(*) FROM notification WHERE ref_id = ?", cr2CreatedID(t, dueFutureRemindPast)).Scan(&dueFutureCount); err != nil {
@@ -676,13 +677,22 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	}
 
 	notifyPushes := env.pushesFor("notify")
-	if len(notifyPushes) != 3 {
-		t.Fatalf("notify pushes=%d want 3", len(notifyPushes))
+	if len(notifyPushes) != 4 {
+		t.Fatalf("notify pushes=%d want 4", len(notifyPushes))
 	}
-	notifyMap := cr2ToMap(t, notifyPushes[0].Data)
-	notification, ok := notifyMap["notification"].(map[string]any)
-	if !ok || notification["kind"] != "reminder" || notification["refId"] != dueID {
-		t.Fatalf("notify push=%+v", notifyMap)
+	foundDuePush := false
+	for _, push := range notifyPushes {
+		notifyMap := cr2ToMap(t, push.Data)
+		notification, ok := notifyMap["notification"].(map[string]any)
+		if !ok || notification["kind"] != "reminder" {
+			t.Fatalf("notify push=%+v", notifyMap)
+		}
+		if notification["refId"] == dueID {
+			foundDuePush = true
+		}
+	}
+	if !foundDuePush {
+		t.Fatalf("missing notify push for due reminder %s", dueID)
 	}
 
 	// 编辑：仅生效时间不变时保留 notified_at
@@ -715,18 +725,17 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 		t.Fatalf("due reminder should have 2 notifications, got %d", dueNoticeCount)
 	}
 
-	// 恢复未完成会重置 notified_at（单条 toggle 与批量 uncomplete）
+	// 恢复未完成不改变生效时间，保留 notified_at，避免每次恢复都重复通知（单条 toggle 与批量 uncomplete）
 	env.do(http.MethodPost, "/api/reminders/"+dueID+"/toggle", nil)
 	restored := env.do(http.MethodPost, "/api/reminders/"+dueID+"/toggle", nil)
 	if restored.Code != http.StatusOK {
 		t.Fatalf("restore status=%d", restored.Code)
 	}
-	if n := cr2ReminderNotifiedAt(t, env, dueID); n.Valid {
-		t.Fatalf("toggle restore should reset notified_at: %+v", n)
-	}
-	env.state.processDueReminders(now)
 	if n := cr2ReminderNotifiedAt(t, env, dueID); !n.Valid {
-		t.Fatalf("re-notify should set notified_at: %+v", n)
+		t.Fatalf("toggle restore should keep notified_at: %+v", n)
+	}
+	if sentAgain := env.state.processDueReminders(now); sentAgain != 0 {
+		t.Fatalf("restore should not re-notify, sent=%d", sentAgain)
 	}
 	env.do(http.MethodPost, "/api/reminders/"+dueID+"/toggle", nil)
 	batchRestore := env.do(http.MethodPost, "/api/reminders/batch", map[string]any{
@@ -736,8 +745,11 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	if batchRestore.Code != http.StatusOK {
 		t.Fatalf("batch restore status=%d body=%s", batchRestore.Code, batchRestore.Body)
 	}
-	if n := cr2ReminderNotifiedAt(t, env, dueID); n.Valid {
-		t.Fatalf("batch uncomplete should reset notified_at: %+v", n)
+	if n := cr2ReminderNotifiedAt(t, env, dueID); !n.Valid {
+		t.Fatalf("batch uncomplete should keep notified_at: %+v", n)
+	}
+	if sentAgain := env.state.processDueReminders(now); sentAgain != 0 {
+		t.Fatalf("batch restore should not re-notify, sent=%d", sentAgain)
 	}
 	if del := env.do(http.MethodDelete, "/api/reminders/"+dueID, nil); del.Code != http.StatusNoContent {
 		t.Fatalf("delete due reminder status=%d", del.Code)
@@ -797,4 +809,127 @@ func TestStage2ReminderSchedulerIntervalAndNilSafety(t *testing.T) {
 	}
 	stop()
 	stop()
+}
+
+func TestStage2ReminderClaimRejectsStaleSnapshot(t *testing.T) {
+	env := cr2NewEnv(t, nil)
+	now := time.Now().UnixMilli()
+	created := cr2CreateReminder(t, env, map[string]any{"title": "改期竞态", "dueAt": now - 1000})
+	reminderID := cr2CreatedID(t, created)
+
+	rows, err := reminderListDue(context.Background(), env.db.SQL, now, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != reminderID {
+		t.Fatalf("due rows=%+v", rows)
+	}
+	effectiveAt, ok := reminderEffectiveMs(rows[0])
+	if !ok {
+		t.Fatal("missing effective time")
+	}
+
+	// 生效时间已变化时抢占必须失败，且不能写入 notified_at
+	claimed, err := reminderClaimNotification(context.Background(), env.db.SQL, reminderID, effectiveAt+1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != nil {
+		t.Fatalf("stale snapshot should not be claimed: %+v", claimed)
+	}
+	if n := cr2ReminderNotifiedAt(t, env, reminderID); n.Valid {
+		t.Fatalf("rejected claim should not set notified_at: %+v", n)
+	}
+
+	// 生效时间一致时正常抢占并返回最新行
+	claimed, err = reminderClaimNotification(context.Background(), env.db.SQL, reminderID, effectiveAt, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == nil || claimed.ID != reminderID {
+		t.Fatalf("matching snapshot claim=%+v", claimed)
+	}
+	if n := cr2ReminderNotifiedAt(t, env, reminderID); !n.Valid || n.Int64 != now {
+		t.Fatalf("claim should set notified_at=%d got %+v", now, n)
+	}
+}
+
+func TestStage2ReminderNotificationCleanupAndSync(t *testing.T) {
+	env := cr2NewEnv(t, nil)
+	now := time.Now().UnixMilli()
+	created := cr2CreateReminder(t, env, map[string]any{"title": "通知清理", "dueAt": now - 1000})
+	reminderID := cr2CreatedID(t, created)
+	if sent := env.state.processDueReminders(now); sent != 1 {
+		t.Fatalf("process sent=%d", sent)
+	}
+	var notifID string
+	if err := env.db.SQL.QueryRow("SELECT id FROM notification WHERE ref_id = ?", reminderID).Scan(&notifID); err != nil {
+		t.Fatal(err)
+	}
+
+	lastNotifySync := func() map[string]any {
+		t.Helper()
+		pushes := env.pushesFor("notify")
+		for i := len(pushes) - 1; i >= 0; i-- {
+			m := cr2ToMap(t, pushes[i].Data)
+			if kind, _ := m["kind"].(string); strings.HasPrefix(kind, "notify-") {
+				return m
+			}
+		}
+		t.Fatal("expected notify sync push")
+		return nil
+	}
+
+	// 完成待办：未读到期通知应标为已读并推送 notify-read
+	if res := env.do(http.MethodPost, "/api/reminders/"+reminderID+"/toggle", nil); res.Code != http.StatusOK {
+		t.Fatalf("complete status=%d body=%s", res.Code, res.Body)
+	}
+	var readAt sql.NullInt64
+	if err := env.db.SQL.QueryRow("SELECT read_at FROM notification WHERE id = ?", notifID).Scan(&readAt); err != nil {
+		t.Fatal(err)
+	}
+	if !readAt.Valid {
+		t.Fatalf("completed reminder notification should be read")
+	}
+	if sync := lastNotifySync(); sync["kind"] != "notify-read" || cr2Num(t, sync["unread"]) != 0 {
+		t.Fatalf("complete sync=%+v", sync)
+	}
+
+	// 恢复待办并改期：清理新产生的未读通知
+	if res := env.do(http.MethodPost, "/api/reminders/"+reminderID+"/toggle", nil); res.Code != http.StatusOK {
+		t.Fatalf("restore status=%d", res.Code)
+	}
+	if err := env.db.SQL.QueryRow("SELECT id FROM notification WHERE ref_id = ?", reminderID).Scan(&notifID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.SQL.Exec("UPDATE notification SET read_at = NULL WHERE id = ?", notifID); err != nil {
+		t.Fatal(err)
+	}
+	if res := env.do(http.MethodPatch, "/api/reminders/"+reminderID, map[string]any{"dueAt": now + 3_600_000}); res.Code != http.StatusOK {
+		t.Fatalf("reschedule status=%d body=%s", res.Code, res.Body)
+	}
+	if err := env.db.SQL.QueryRow("SELECT read_at FROM notification WHERE id = ?", notifID).Scan(&readAt); err != nil {
+		t.Fatal(err)
+	}
+	if !readAt.Valid {
+		t.Fatalf("rescheduled reminder old notification should be read")
+	}
+	if sync := lastNotifySync(); sync["kind"] != "notify-read" {
+		t.Fatalf("reschedule sync=%+v", sync)
+	}
+
+	// 删除待办：关联通知整体删除并推送 notify-remove
+	if res := env.do(http.MethodDelete, "/api/reminders/"+reminderID, nil); res.Code != http.StatusNoContent {
+		t.Fatalf("delete status=%d body=%s", res.Code, res.Body)
+	}
+	var remaining int
+	if err := env.db.SQL.QueryRow("SELECT COUNT(*) FROM notification WHERE id = ?", notifID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("deleted reminder notifications remaining=%d", remaining)
+	}
+	if sync := lastNotifySync(); sync["kind"] != "notify-remove" {
+		t.Fatalf("delete sync=%+v", sync)
+	}
 }

@@ -1250,3 +1250,104 @@ func TestNotifyStage5PresenceNotifications(t *testing.T) {
 	env.state.stopPresenceNotifications()
 	_ = aliceCookie
 }
+
+func TestNotifyStage5SyncPushes(t *testing.T) {
+	env := newNotifTestEnv(t, notifTestEnvOptions{})
+	admin, adminCookie := env.newUser("notif_sync_admin", "管理员", "admin", true)
+
+	push := func(kind, title string) {
+		t.Helper()
+		env.state.notificationPush(notificationPushInput{UserID: admin.ID, Kind: kind, Title: title})
+	}
+	lastSync := func() map[string]any {
+		t.Helper()
+		pushes := env.pushesFor(admin.ID, "notify")
+		for i := len(pushes) - 1; i >= 0; i-- {
+			if kind, _ := pushes[i]["kind"].(string); strings.HasPrefix(kind, "notify-") {
+				return pushes[i]
+			}
+		}
+		t.Fatalf("expected notify sync push, got=%+v", pushes)
+		return nil
+	}
+
+	push("friend", "好友申请")
+	push("chat", "聊天消息")
+	list := env.listNotifications(t, adminCookie)
+	items := notifTestItems(t, list)
+	if len(items) != 2 {
+		t.Fatalf("items=%d", len(items))
+	}
+	var friendID, chatID string
+	for _, item := range items {
+		if item["kind"] == "friend" {
+			friendID = item["id"].(string)
+		} else if item["kind"] == "chat" {
+			chatID = item["id"].(string)
+		}
+	}
+
+	if res := env.doJSON(http.MethodPost, "/api/notifications/"+friendID+"/read", adminCookie, nil); res.Code != http.StatusOK {
+		t.Fatalf("read one status=%d", res.Code)
+	}
+	sync := lastSync()
+	if sync["kind"] != "notify-read" || notifNum(t, sync["unread"]) != 1 {
+		t.Fatalf("read one sync=%+v", sync)
+	}
+	ids, _ := sync["ids"].([]any)
+	if len(ids) != 1 || ids[0] != friendID {
+		t.Fatalf("read one sync ids=%+v", sync)
+	}
+
+	if res := env.doJSON(http.MethodPost, "/api/notifications/read-all", adminCookie, nil); res.Code != http.StatusOK {
+		t.Fatalf("read all status=%d", res.Code)
+	}
+	sync = lastSync()
+	if sync["kind"] != "notify-read" || notifNum(t, sync["unread"]) != 0 || sync["ids"] != nil {
+		t.Fatalf("read all sync=%+v", sync)
+	}
+
+	push("chat", "再来一条")
+	if res := env.doJSON(http.MethodPost, "/api/notifications/read-kind", adminCookie, map[string]any{"kind": "chat"}); res.Code != http.StatusOK {
+		t.Fatalf("read kind status=%d", res.Code)
+	}
+	sync = lastSync()
+	if sync["kind"] != "notify-read" || notifNum(t, sync["unread"]) != 0 {
+		t.Fatalf("read kind sync=%+v", sync)
+	}
+	if ids, _ := sync["ids"].([]any); len(ids) == 0 {
+		t.Fatalf("read kind sync ids missing: %+v", sync)
+	}
+
+	push("chat", "删除测试")
+	list = env.listNotifications(t, adminCookie)
+	var newestID string
+	for _, item := range notifTestItems(t, list) {
+		if item["readAt"] == nil {
+			newestID = item["id"].(string)
+			break
+		}
+	}
+	if newestID == "" {
+		t.Fatal("missing unread notification for delete test")
+	}
+	if res := env.doJSON(http.MethodDelete, "/api/notifications/"+newestID, adminCookie, nil); res.Code != http.StatusNoContent {
+		t.Fatalf("delete one status=%d", res.Code)
+	}
+	sync = lastSync()
+	if sync["kind"] != "notify-remove" {
+		t.Fatalf("delete sync=%+v", sync)
+	}
+	if ids, _ := sync["ids"].([]any); len(ids) != 1 || ids[0] != newestID {
+		t.Fatalf("delete sync ids=%+v", sync)
+	}
+
+	if res := env.doJSON(http.MethodDelete, "/api/notifications", adminCookie, nil); res.Code != http.StatusNoContent {
+		t.Fatalf("clear status=%d", res.Code)
+	}
+	sync = lastSync()
+	if sync["kind"] != "notify-clear" || notifNum(t, sync["unread"]) != 0 {
+		t.Fatalf("clear sync=%+v", sync)
+	}
+	_ = chatID
+}

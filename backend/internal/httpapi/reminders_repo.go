@@ -112,9 +112,9 @@ type reminderRowPatch struct {
 	Pinned        *bool
 }
 
-func reminderUpdateRow(ctx context.Context, q reminderQueryer, id string, patch reminderRowPatch, now int64) (*reminderRow, error) {
+func reminderUpdateRow(ctx context.Context, q reminderQueryer, userID, id string, patch reminderRowPatch, now int64) (*reminderRow, error) {
 	sets := make([]string, 0, 8)
-	values := make([]any, 0, 9)
+	values := make([]any, 0, 10)
 	if patch.Title != nil {
 		sets = append(sets, "title = ?")
 		values = append(values, *patch.Title)
@@ -149,14 +149,14 @@ func reminderUpdateRow(ctx context.Context, q reminderQueryer, id string, patch 
 	}
 	sets = append(sets, "updated_at = ?")
 	values = append(values, now)
-	values = append(values, id)
+	values = append(values, id, userID)
 
 	row, err := reminderScanRow(q.QueryRowContext(ctx,
-		"UPDATE reminder SET "+strings.Join(sets, ", ")+" WHERE id = ? RETURNING "+reminderColumns,
+		"UPDATE reminder SET "+strings.Join(sets, ", ")+" WHERE id = ? AND user_id = ? RETURNING "+reminderColumns,
 		values...,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errors.New("更新提醒失败")
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -352,7 +352,7 @@ func reminderUncompleteMany(ctx context.Context, q reminderQueryer, userID strin
 		if len(chunk) == 0 {
 			continue
 		}
-		query := "UPDATE reminder SET done_at = NULL, notified_at = NULL, updated_at = ? WHERE user_id = ? AND done_at IS NOT NULL AND id IN (" +
+		query := "UPDATE reminder SET done_at = NULL, updated_at = ? WHERE user_id = ? AND done_at IS NOT NULL AND id IN (" +
 			reminderPlaceholders(len(chunk)) + ") RETURNING " + reminderColumns
 		args := make([]any, 0, 2+len(chunk))
 		args = append(args, now, userID)
@@ -444,34 +444,24 @@ func reminderListDue(ctx context.Context, q reminderQueryer, now int64, limit in
 	)
 }
 
-func reminderMarkStaleNotified(ctx context.Context, q reminderQueryer, cutoff, now int64) (int64, error) {
-	res, err := q.ExecContext(ctx, `
+// reminderClaimNotification 原子抢占待办通知，并要求生效时间仍与调度器读取到的快照一致，
+// 避免用户并发改期后仍用旧快照推送并永久占掉新时间的通知机会。
+// 返回抢占后的最新行；未抢到（已完成/已通知/时间已变）时返回 nil。
+func reminderClaimNotification(ctx context.Context, q reminderQueryer, id string, effectiveAt, now int64) (*reminderRow, error) {
+	row, err := reminderScanRow(q.QueryRowContext(ctx, `
 		UPDATE reminder SET notified_at = ?
-		WHERE done_at IS NULL AND notified_at IS NULL
-		  AND COALESCE(due_at, remind_at) IS NOT NULL
-		  AND COALESCE(due_at, remind_at) <= ?`,
-		now, cutoff,
-	)
-	if err != nil {
-		return 0, err
+		WHERE id = ? AND notified_at IS NULL AND done_at IS NULL
+		  AND COALESCE(due_at, remind_at) = ?
+		RETURNING `+reminderColumns,
+		now, id, effectiveAt,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	return res.RowsAffected()
-}
-
-func reminderClaimNotification(ctx context.Context, q reminderQueryer, id string, now int64) (bool, error) {
-	res, err := q.ExecContext(ctx, `
-		UPDATE reminder SET notified_at = ?
-		WHERE id = ? AND notified_at IS NULL AND done_at IS NULL`,
-		now, id,
-	)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	changes, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return changes > 0, nil
+	return row, nil
 }
 
 func reminderReleaseNotification(ctx context.Context, q reminderQueryer, id string, claimedAt int64) error {

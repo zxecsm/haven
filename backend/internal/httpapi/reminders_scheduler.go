@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -18,164 +16,16 @@ const (
 	reminderSchedulerFirstMs = time.Second
 	reminderSchedulerBatch   = 100
 	reminderSchedulerBatches = 20
-	reminderSchedulerStaleMs = int64(24 * 60 * 60 * 1000)
 )
 
-const reminderNotificationColumns = "id, user_id, kind, title, body, app, payload, dedupe_key, ref_type, ref_id, read_at, created_at, updated_at"
-
-type reminderNotificationPayload struct {
-	ReminderID string `json:"reminderId"`
-	DueAt      *int64 `json:"dueAt"`
-	RemindAt   *int64 `json:"remindAt"`
-}
-
-type reminderNotificationRow struct {
-	ID        string
-	UserID    string
-	Kind      string
-	Title     string
-	Body      string
-	App       string
-	Payload   string
-	DedupeKey string
-	RefType   string
-	RefID     string
-	ReadAt    *int64
-	CreatedAt int64
-	UpdatedAt int64
-}
-
-type reminderNotificationPublic struct {
-	ID        string         `json:"id"`
-	Kind      string         `json:"kind"`
-	Title     string         `json:"title"`
-	Body      string         `json:"body"`
-	App       string         `json:"app"`
-	Payload   map[string]any `json:"payload"`
-	RefType   string         `json:"refType"`
-	RefID     string         `json:"refId"`
-	ReadAt    *int64         `json:"readAt"`
-	CreatedAt int64          `json:"createdAt"`
-	UpdatedAt int64          `json:"updatedAt"`
-}
-
-type reminderNotifyEvent struct {
-	Notification reminderNotificationPublic `json:"notification"`
-}
-
-func reminderScanNotificationRow(row reminderScanner) (*reminderNotificationRow, error) {
-	var n reminderNotificationRow
-	var readAt sql.NullInt64
-	err := row.Scan(
-		&n.ID, &n.UserID, &n.Kind, &n.Title, &n.Body, &n.App, &n.Payload,
-		&n.DedupeKey, &n.RefType, &n.RefID, &readAt, &n.CreatedAt, &n.UpdatedAt,
-	)
-	if err != nil {
-		return nil, err
+func reminderEffectiveMs(rem *reminderRow) (int64, bool) {
+	if rem.DueAt != nil {
+		return *rem.DueAt, true
 	}
-	n.ReadAt = reminderNullIntPtr(readAt)
-	return &n, nil
-}
-
-func reminderFindUnreadNotificationID(ctx context.Context, q reminderQueryer, userID, dedupeKey string) (string, error) {
-	if dedupeKey == "" {
-		return "", nil
+	if rem.RemindAt != nil {
+		return *rem.RemindAt, true
 	}
-	var notificationID string
-	err := q.QueryRowContext(ctx, `
-		SELECT id FROM notification
-		WHERE user_id = ? AND dedupe_key = ? AND read_at IS NULL
-		ORDER BY updated_at DESC
-		LIMIT 1`, userID, dedupeKey,
-	).Scan(&notificationID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return notificationID, nil
-}
-
-func reminderInsertNotification(ctx context.Context, q reminderQueryer, input struct {
-	ID        string
-	UserID    string
-	Kind      string
-	Title     string
-	Body      string
-	App       string
-	Payload   string
-	DedupeKey string
-	RefType   string
-	RefID     string
-	Now       int64
-}) (*reminderNotificationRow, error) {
-	row, err := reminderScanNotificationRow(q.QueryRowContext(ctx, `
-		INSERT INTO notification
-			(id, user_id, kind, title, body, app, payload, dedupe_key, ref_type, ref_id, read_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-		RETURNING `+reminderNotificationColumns,
-		input.ID, input.UserID, input.Kind, input.Title, input.Body, input.App,
-		input.Payload, input.DedupeKey, input.RefType, input.RefID, input.Now, input.Now,
-	))
-	if err != nil {
-		return nil, err
-	}
-	return row, nil
-}
-
-func reminderUpdateUnreadNotification(ctx context.Context, q reminderQueryer, notificationID, kind, title, body, app, payload, refType, refID string, now int64) (*reminderNotificationRow, error) {
-	row, err := reminderScanNotificationRow(q.QueryRowContext(ctx, `
-		UPDATE notification
-		SET kind = ?, title = ?, body = ?, app = ?, payload = ?,
-		    ref_type = ?, ref_id = ?, updated_at = ?
-		WHERE id = ? AND read_at IS NULL
-		RETURNING `+reminderNotificationColumns,
-		kind, title, body, app, payload, refType, refID, now, notificationID,
-	))
-	if err != nil {
-		return nil, err
-	}
-	return row, nil
-}
-
-func reminderTrimNotifications(ctx context.Context, q reminderQueryer, userID string, keep int) error {
-	if keep <= 0 {
-		return nil
-	}
-	var total int64
-	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM notification WHERE user_id = ?", userID).Scan(&total); err != nil {
-		return err
-	}
-	excess := total - int64(keep)
-	if excess <= 0 {
-		return nil
-	}
-	res, err := q.ExecContext(ctx, `
-		DELETE FROM notification
-		WHERE id IN (
-			SELECT id FROM notification
-			WHERE user_id = ? AND read_at IS NOT NULL
-			ORDER BY updated_at ASC, id ASC
-			LIMIT ?
-		)`, userID, excess)
-	if err != nil {
-		return err
-	}
-	removed, _ := res.RowsAffected()
-	excess -= removed
-	if excess <= 0 {
-		return nil
-	}
-	_, err = q.ExecContext(ctx, `
-		DELETE FROM notification
-		WHERE id IN (
-			SELECT id FROM notification
-			WHERE user_id = ? AND read_at IS NULL
-			ORDER BY updated_at ASC, id ASC
-			LIMIT ?
-		)`, userID, excess)
-	return err
+	return 0, false
 }
 
 func reminderDueBody(note string) string {
@@ -183,22 +33,6 @@ func reminderDueBody(note string) string {
 		return "待办已到期"
 	}
 	return note
-}
-
-func reminderNotificationPayloadMap(rem *reminderRow) map[string]any {
-	var due any
-	if rem.DueAt != nil {
-		due = *rem.DueAt
-	}
-	var remind any
-	if rem.RemindAt != nil {
-		remind = *rem.RemindAt
-	}
-	return map[string]any{
-		"reminderId": rem.ID,
-		"dueAt":      due,
-		"remindAt":   remind,
-	}
 }
 
 func (s *serverState) pushReminderNotification(ctx context.Context, rem *reminderRow, target int64) error {
@@ -237,9 +71,6 @@ func (s *serverState) processDueRemindersAt(ctx context.Context, now int64) (int
 		return 0, nil
 	}
 	q := s.db.SQL
-	if _, err := reminderMarkStaleNotified(ctx, q, now-reminderSchedulerStaleMs, now); err != nil {
-		return 0, err
-	}
 	sent := 0
 	for batchIdx := 0; batchIdx < reminderSchedulerBatches; batchIdx++ {
 		rows, err := reminderListDue(ctx, q, now, reminderSchedulerBatch)
@@ -250,26 +81,29 @@ func (s *serverState) processDueRemindersAt(ctx context.Context, now int64) (int
 			break
 		}
 		for _, row := range rows {
-			claimed, err := reminderClaimNotification(ctx, q, row.ID, now)
+			effectiveAt, ok := reminderEffectiveMs(row)
+			if !ok {
+				continue
+			}
+			claimed, err := reminderClaimNotification(ctx, q, row.ID, effectiveAt, now)
 			if err != nil {
 				return sent, err
 			}
-			if !claimed {
+			if claimed == nil {
+				// 期间被完成、已通知或改期，交由下一轮重新判断
 				continue
 			}
-			target := now
-			if row.DueAt != nil {
-				target = *row.DueAt
-			} else if row.RemindAt != nil {
-				target = *row.RemindAt
-			}
-			if now-target > reminderSchedulerStaleMs {
+			target, ok := reminderEffectiveMs(claimed)
+			if !ok || target > now {
+				// 理论上不会发生（claim 已校验生效时间一致且列表只取已到期行），
+				// 保守回滚占用，避免新时间被误标为已通知。
+				_ = reminderReleaseNotification(ctx, q, claimed.ID, now)
 				continue
 			}
-			if err := s.pushReminderNotification(ctx, row, target); err != nil {
-				_ = reminderReleaseNotification(ctx, q, row.ID, now)
+			if err := s.pushReminderNotification(ctx, claimed, target); err != nil {
+				_ = reminderReleaseNotification(ctx, q, claimed.ID, now)
 				if s.logger != nil {
-					s.logger.Error("待办通知发送失败", zap.String("reminderId", row.ID), zap.Error(err))
+					s.logger.Error("待办通知发送失败", zap.String("reminderId", claimed.ID), zap.Error(err))
 				}
 				continue
 			}

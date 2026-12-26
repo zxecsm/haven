@@ -36,8 +36,11 @@ export const useNotificationStore = defineStore('notifications', () => {
   const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const toastDeadlines = new Map<string, number>();
   const pausedToasts = new Map<string, number>();
+  /** 每次收到服务端通知状态同步事件递增，避免与本地乐观更新重复扣减 */
+  let syncVersion = 0;
 
   function reset(): void {
+    syncVersion += 1;
     items.value = [];
     toasts.value = [];
     open.value = false;
@@ -223,7 +226,7 @@ export const useNotificationStore = defineStore('notifications', () => {
       // 已存在的未读通知被“正在查看”等逻辑直接记为已读，同步扣减未读数
       unreadTotal.value = Math.max(0, unreadTotal.value - 1);
     }
-    lastIncoming.value = notification;
+    if (notification.readAt === null) lastIncoming.value = notification;
 
     const silent = notification.payload?.silent === true;
     if (silent) {
@@ -232,10 +235,56 @@ export const useNotificationStore = defineStore('notifications', () => {
         .filter((item) => item.id === notification.id)
         .forEach((item) => dismissToast(item.id));
     }
-    if (!silent && !viewingChat) {
+    if (!silent && !viewingChat && notification.readAt === null) {
       notifyPageIcon();
-      if (!open.value && notification.readAt === null) showToast(notification);
+      if (!open.value) showToast(notification);
     }
+  }
+
+  /** 其它设备标记已读（ids 为空表示全部已读） */
+  function applyReadSync(ids: string[] | undefined, unread: number | undefined): void {
+    syncVersion += 1;
+    const now = Date.now();
+    if (ids && ids.length > 0) {
+      const target = new Set(ids);
+      let changed = 0;
+      for (const item of items.value) {
+        if (target.has(item.id) && item.readAt === null) {
+          item.readAt = now;
+          changed += 1;
+        }
+      }
+      for (const id of target) dismissToast(id);
+      if (typeof unread === 'number') unreadTotal.value = Math.max(0, unread);
+      else unreadTotal.value = Math.max(0, unreadTotal.value - changed);
+    } else {
+      for (const item of items.value) {
+        if (item.readAt === null) item.readAt = now;
+      }
+      [...toasts.value].forEach((item) => dismissToast(item.id));
+      unreadTotal.value = typeof unread === 'number' ? Math.max(0, unread) : 0;
+    }
+  }
+
+  /** 其它设备删除通知 */
+  function applyRemoveSync(ids: string[] | undefined, unread: number | undefined): void {
+    syncVersion += 1;
+    if (ids && ids.length > 0) {
+      const target = new Set(ids);
+      items.value = items.value.filter((item) => !target.has(item.id));
+      for (const id of target) dismissToast(id);
+    }
+    if (typeof unread === 'number') unreadTotal.value = Math.max(0, unread);
+  }
+
+  /** 其它设备清空通知 */
+  function applyClearSync(): void {
+    syncVersion += 1;
+    items.value = [];
+    unreadTotal.value = 0;
+    hasMore.value = false;
+    nextCursor.value = null;
+    [...toasts.value].forEach((item) => dismissToast(item.id));
   }
 
   function openPanel(): void {
@@ -254,6 +303,7 @@ export const useNotificationStore = defineStore('notifications', () => {
     const item = items.value.find((entry) => entry.id === id);
     if (!item || item.readAt !== null) return;
 
+    const version = syncVersion;
     const previous = item.readAt;
     item.readAt = Date.now();
     unreadTotal.value = Math.max(0, unreadTotal.value - 1);
@@ -261,12 +311,14 @@ export const useNotificationStore = defineStore('notifications', () => {
     try {
       await notificationsApi.read(id);
     } catch {
+      if (syncVersion !== version) return;
       item.readAt = previous;
       unreadTotal.value += 1;
     }
   }
 
   async function markAll(): Promise<void> {
+    const version = syncVersion;
     const previous = items.value.map((item) => item.readAt);
     const previousUnread = unreadTotal.value;
     const now = Date.now();
@@ -278,6 +330,7 @@ export const useNotificationStore = defineStore('notifications', () => {
     try {
       await notificationsApi.readAll();
     } catch {
+      if (syncVersion !== version) return;
       items.value.forEach((item, index) => {
         item.readAt = previous[index] ?? null;
       });
@@ -289,6 +342,7 @@ export const useNotificationStore = defineStore('notifications', () => {
     const affected = items.value.filter((item) => item.kind === kind && item.readAt === null);
     if (affected.length === 0) return;
 
+    const version = syncVersion;
     const now = Date.now();
     affected.forEach((item) => {
       item.readAt = now;
@@ -299,11 +353,15 @@ export const useNotificationStore = defineStore('notifications', () => {
     }
     try {
       const result = await notificationsApi.readKind(kind);
-      unreadTotal.value = Math.max(
-        0,
-        unreadTotal.value - Math.max(0, result.updated - affected.length),
-      );
+      // 同步事件已带上权威未读数时不再重复扣减
+      if (syncVersion === version) {
+        unreadTotal.value = Math.max(
+          0,
+          unreadTotal.value - Math.max(0, result.updated - affected.length),
+        );
+      }
     } catch {
+      if (syncVersion !== version) return;
       affected.forEach((item) => {
         item.readAt = null;
       });
@@ -316,6 +374,7 @@ export const useNotificationStore = defineStore('notifications', () => {
       (item) => item.kind === kind && item.refId === refId && item.readAt === null,
     );
 
+    const version = syncVersion;
     const now = Date.now();
     affected.forEach((item) => {
       item.readAt = now;
@@ -327,11 +386,14 @@ export const useNotificationStore = defineStore('notifications', () => {
     try {
       const result = await notificationsApi.readRef(kind, refId);
       // 未加载到本地的同类通知也可能被服务端一并标已读，按最新结果校准
-      unreadTotal.value = Math.max(
-        0,
-        unreadTotal.value - Math.max(0, result.updated - affected.length),
-      );
+      if (syncVersion === version) {
+        unreadTotal.value = Math.max(
+          0,
+          unreadTotal.value - Math.max(0, result.updated - affected.length),
+        );
+      }
     } catch {
+      if (syncVersion !== version) return;
       affected.forEach((item) => {
         item.readAt = null;
       });
@@ -382,6 +444,9 @@ export const useNotificationStore = defineStore('notifications', () => {
     loadMore,
     reset,
     receive,
+    applyReadSync,
+    applyRemoveSync,
+    applyClearSync,
     showLocalToast,
     openPanel,
     closePanel,
