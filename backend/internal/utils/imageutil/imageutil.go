@@ -2,6 +2,7 @@
 package imageutil
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"strings"
 
 	_ "golang.org/x/image/bmp"
@@ -235,6 +237,70 @@ func jpegOrientation(buf []byte) int {
 		pos += 2 + segLen
 	}
 	return 0
+}
+
+// jpegOrientationFromReader 以流式方式扫描 JPEG 头部 APP1 段读取 Exif Orientation。
+// 只读取标记段头部，不会把整张图片读入内存；读取完成后由调用方重新 Seek。
+func jpegOrientationFromReader(r io.ReadSeeker) int {
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return 0
+	}
+	br := bufio.NewReaderSize(r, 8192)
+	var soi [2]byte
+	if _, err := io.ReadFull(br, soi[:]); err != nil || soi[0] != 0xff || soi[1] != 0xd8 {
+		return 0
+	}
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return 0
+		}
+		if b != 0xff {
+			return 0
+		}
+		marker, err := br.ReadByte()
+		if err != nil {
+			return 0
+		}
+		for marker == 0xff {
+			marker, err = br.ReadByte()
+			if err != nil {
+				return 0
+			}
+		}
+		if marker == 0xd8 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) {
+			continue
+		}
+		if marker == 0xda || marker == 0xd9 {
+			return 0
+		}
+		var lenBuf [2]byte
+		if _, err := io.ReadFull(br, lenBuf[:]); err != nil {
+			return 0
+		}
+		segLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if segLen < 2 {
+			return 0
+		}
+		payloadLen := segLen - 2
+		if marker == 0xe1 && payloadLen >= 6 {
+			payload := make([]byte, payloadLen)
+			if _, err := io.ReadFull(br, payload); err != nil {
+				return 0
+			}
+			if string(payload[:6]) == "Exif\x00\x00" {
+				if orientation := parseExifOrientation(payload[6:]); orientation != 0 {
+					return orientation
+				}
+			}
+			continue
+		}
+		if payloadLen > 0 {
+			if _, err := br.Discard(payloadLen); err != nil {
+				return 0
+			}
+		}
+	}
 }
 
 func parseExifOrientation(tiff []byte) int {

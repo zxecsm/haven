@@ -1,18 +1,15 @@
 package imageutil
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
-
-	xdraw "golang.org/x/image/draw"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 )
@@ -138,51 +135,82 @@ func EnsureThumbnail(task ThumbnailTask) error {
 	return err
 }
 
+const thumbSniffBytes = 4096
+
+// decodeThumbnailSource 流式读取源文件完成嗅探、尺寸校验、方向解析和整图解码，
+// 避免把压缩文件整体读入内存，也避免先于尺寸校验解码。
+func decodeThumbnailSource(source, oversize string, wantAlpha bool) (image.Image, int, bool, error) {
+	f, err := os.Open(source)
+	if err != nil {
+		return nil, 0, false, errors.New("read source")
+	}
+	defer f.Close()
+
+	head := make([]byte, thumbSniffBytes)
+	n, err := io.ReadFull(f, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, 0, false, errors.New("read source")
+	}
+	sniffed := Sniff(head[:n])
+	if sniffed == nil {
+		return nil, 0, false, errors.New("unrecognized")
+	}
+	format, ok := FormatFromSniff(sniffed)
+	if !ok || format.Ext == "avif" || format.Ext == "ico" || format.Ext == "svg" {
+		return nil, 0, false, errors.New("unsupported")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, false, errors.New("read source")
+	}
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, 0, false, errors.New("decode config")
+	}
+	w, h := cfg.Width, cfg.Height
+	if w*h > MaxInputPixels || w > MaxEdge || h > MaxEdge {
+		return nil, 0, false, apperr.BadRequest(oversize)
+	}
+	if max(w, h) > 0 && max(w, h)/min(w, h) > MaxAspectRatio {
+		return nil, 0, false, apperr.BadRequest(oversize)
+	}
+	orientation := 0
+	if format.Ext == "jpg" {
+		orientation = jpegOrientationFromReader(f)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, false, errors.New("read source")
+	}
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return nil, 0, false, errors.New("decode")
+	}
+	transparent := false
+	if wantAlpha && format.Ext != "jpg" {
+		transparent = imageHasAlpha(img)
+	}
+	return img, orientation, transparent, nil
+}
+
+func encodePNGBestSpeed(f *os.File, img image.Image) error {
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	return enc.Encode(f, img)
+}
+
 func runThumbnail(task ThumbnailTask) error {
 	sem <- struct{}{}
 	defer func() { <-sem }()
 	if _, err := os.Stat(task.Target); err == nil {
 		return nil
 	}
-	data, err := os.ReadFile(task.Source)
-	if err != nil {
-		return errors.New("read source")
-	}
 	oversize := task.OversizeMessage
 	if oversize == "" {
 		oversize = task.FailMessage
 	}
-	sniffed := Sniff(data)
-	if sniffed == nil {
-		return errors.New("unrecognized")
-	}
-	format, ok := FormatFromSniff(sniffed)
-	if !ok || format.Ext == "avif" || format.Ext == "ico" || format.Ext == "svg" {
-		return errors.New("unsupported")
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return errors.New("decode config")
-	}
-	w, h := cfg.Width, cfg.Height
-	if w*h > MaxInputPixels || w > MaxEdge || h > MaxEdge {
-		return apperr.BadRequest(oversize)
-	}
-	if max(w, h) > 0 && max(w, h)/min(w, h) > MaxAspectRatio {
-		return apperr.BadRequest(oversize)
-	}
-	orientation := 0
-	if format.Ext == "jpg" {
-		orientation = jpegOrientation(data)
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, orientation, _, err := decodeThumbnailSource(task.Source, oversize, false)
 	if err != nil {
-		return errors.New("decode")
+		return err
 	}
-	if orientation >= 2 && orientation <= 8 {
-		img = applyOrientation(img, orientation)
-	}
-	thumb := resizeThumb(img, task.Size, task.Fit)
+	thumb := resizeThumb(img, task.Size, task.Fit, orientation)
 
 	if err := os.MkdirAll(filepath.Dir(task.Target), 0o700); err != nil {
 		return err
@@ -192,7 +220,7 @@ func runThumbnail(task ThumbnailTask) error {
 	if err != nil {
 		return err
 	}
-	encErr := png.Encode(f, thumb)
+	encErr := encodePNGBestSpeed(f, thumb)
 	closeErr := f.Close()
 	if encErr != nil || closeErr != nil {
 		_ = os.Remove(temp)
@@ -205,17 +233,15 @@ func runThumbnail(task ThumbnailTask) error {
 	return nil
 }
 
-func resizeThumb(src image.Image, size int, fit string) image.Image {
+func resizeThumb(src image.Image, size int, fit string, orientation int) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
-	var crop image.Image = src
-	cropW, cropH := w, h
+	srcRect := b
 	if fit == "cover" {
 		side := min(w, h)
 		offX := (w - side) / 2
 		offY := (h - side) / 2
-		crop = cropSub(src, b.Min.X+offX, b.Min.Y+offY, side, side)
-		cropW, cropH = side, side
+		srcRect = image.Rect(b.Min.X+offX, b.Min.Y+offY, b.Min.X+offX+side, b.Min.Y+offY+side)
 	}
 	dstW, dstH := size, size
 	if fit == "inside" {
@@ -228,40 +254,13 @@ func resizeThumb(src image.Image, size int, fit string) image.Image {
 			dstH = size
 			dstW = max(1, w*size/h)
 		}
-	} else if cropW != cropH {
-		dstW, dstH = size, size
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), crop, image.Rect(0, 0, cropW, cropH), xdraw.Over, nil)
-	return dst
-}
-
-type subImage struct {
-	src  image.Image
-	rect image.Rectangle
-}
-
-func cropSub(src image.Image, x, y, w, h int) image.Image {
-	return &subImage{src: src, rect: image.Rect(x, y, x+w, y+h)}
-}
-
-func (s *subImage) ColorModel() color.Model { return s.src.ColorModel() }
-func (s *subImage) Bounds() image.Rectangle { return s.rect }
-func (s *subImage) At(x, y int) color.Color { return s.src.At(x, y) }
-func (s *subImage) Opaque() bool {
-	if o, ok := s.src.(interface{ Opaque() bool }); ok {
-		if !o.Opaque() {
-			return false
-		}
+	thumb := scaleDown(src, srcRect, dstW, dstH)
+	// 方向变换放在缩放之后：缩略图尺寸很小，避免再复制一份全尺寸原图。
+	if orientation >= 2 && orientation <= 8 {
+		thumb = applyOrientation(thumb, orientation)
 	}
-	for yy := s.rect.Min.Y; yy < s.rect.Max.Y; yy++ {
-		for xx := s.rect.Min.X; xx < s.rect.Max.X; xx++ {
-			if _, _, _, a := s.src.At(xx, yy).RGBA(); a != 0xffff {
-				return false
-			}
-		}
-	}
-	return true
+	return thumb
 }
 
 func applyOrientation(src image.Image, orientation int) image.Image {

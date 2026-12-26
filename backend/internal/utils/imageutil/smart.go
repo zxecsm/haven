@@ -1,12 +1,10 @@
 package imageutil
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,46 +125,15 @@ func runSmartThumbnail(task ThumbnailTask, base string) (string, error) {
 	if path, ok := existingSmartThumbnail(base); ok {
 		return path, nil
 	}
-	data, err := os.ReadFile(task.Source)
-	if err != nil {
-		return "", errors.New("read source")
-	}
 	oversize := task.OversizeMessage
 	if oversize == "" {
 		oversize = task.FailMessage
 	}
-	sniffed := Sniff(data)
-	if sniffed == nil {
-		return "", errors.New("unrecognized")
-	}
-	format, ok := FormatFromSniff(sniffed)
-	if !ok || format.Ext == "avif" || format.Ext == "ico" || format.Ext == "svg" {
-		return "", errors.New("unsupported")
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return "", errors.New("decode config")
-	}
-	w, h := cfg.Width, cfg.Height
-	if w*h > MaxInputPixels || w > MaxEdge || h > MaxEdge {
-		return "", apperr.BadRequest(oversize)
-	}
-	if max(w, h) > 0 && max(w, h)/min(w, h) > MaxAspectRatio {
-		return "", apperr.BadRequest(oversize)
-	}
-	orientation := 0
-	if format.Ext == "jpg" {
-		orientation = jpegOrientation(data)
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, orientation, transparent, err := decodeThumbnailSource(task.Source, oversize, true)
 	if err != nil {
-		return "", errors.New("decode")
+		return "", err
 	}
-	transparent := imageHasAlpha(img)
-	if orientation >= 2 && orientation <= 8 {
-		img = applyOrientation(img, orientation)
-	}
-	thumb := resizeThumb(img, task.Size, task.Fit)
+	thumb := resizeThumb(img, task.Size, task.Fit, orientation)
 
 	ext := ".jpg"
 	if transparent {
@@ -183,7 +150,7 @@ func runSmartThumbnail(task ThumbnailTask, base string) (string, error) {
 	}
 	var encErr error
 	if transparent {
-		encErr = png.Encode(f, thumb)
+		encErr = encodePNGBestSpeed(f, thumb)
 	} else {
 		quality := task.Quality
 		if quality <= 0 {
