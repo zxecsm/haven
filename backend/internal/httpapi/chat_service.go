@@ -267,27 +267,24 @@ func (s *serverState) chatToPublicReply(row *chatMessageRow, viewerID string, ca
 	}
 	replyID := row.ReplyToID.String
 	target := cache.cachedMessage(replyID)
-	if target == nil {
-		return &chatReplyPublic{
-			ID: replyID, FromID: "", FromName: "", FromAvatar: "",
-			Type: chatTypeSystem, Preview: "消息已撤回", Recalled: true, Available: false, CreatedAt: 0,
-		}
-	}
-	if target.ConversationID != row.ConversationID {
+	unavailable := func() *chatReplyPublic {
 		return &chatReplyPublic{
 			ID: replyID, FromID: "", FromName: "", FromAvatar: "",
 			Type: chatTypeSystem, Preview: "消息不可见", Recalled: false, Available: false, CreatedAt: 0,
 		}
+	}
+	if target == nil || target.ConversationID != row.ConversationID {
+		return unavailable()
 	}
 	joinedRowid := cache.cachedJoinedRowid(viewerID, row.ConversationID)
 	if joinedRowid > 0 && target.Rowid <= joinedRowid {
-		return &chatReplyPublic{
-			ID: replyID, FromID: "", FromName: "", FromAvatar: "",
-			Type: chatTypeSystem, Preview: "消息不可见", Recalled: false, Available: false, CreatedAt: 0,
-		}
+		return unavailable()
+	}
+	if !chatVisibleAfterWatermark(target, cache.cachedWatermark(viewerID, row.ConversationID)) {
+		return unavailable()
 	}
 	recalled := target.Type == chatTypeSystem
-	available := chatVisibleAfterWatermark(target, cache.cachedWatermark(viewerID, row.ConversationID))
+	available := true
 	sender := cache.cachedUser(chatStringOrEmpty(target.FromID))
 	fromName := "系统"
 	fromAvatar := ""
@@ -462,18 +459,28 @@ func (s *serverState) chatToPublicConversation(row *chatConversationListRow, vie
 			CreatedAt: msg.CreatedAt, Mine: !isSystem && mFromID == viewerID,
 		}
 	} else if row.LastMessageKind != "" {
-		fromUser := cache.cachedUser(row.LastMessageFrom)
-		fromName := ""
-		if row.LastMessageFrom != "" {
-			fromName = s.chatDisplayNameForUser(cache, viewerID, row.LastMessageFrom, &chatConversationRow{ID: row.ConversationID, Type: row.ConversationType}, "")
-		}
-		lastMessage = &chatMessagePublic{
-			ID: "thread:" + row.LastMessageKind, ConversationID: row.ConversationID,
-			FromID: row.LastMessageFrom, FromName: conditionalString(fromUser != nil, fromName, ""),
-			FromAvatar: conditionalString(fromUser != nil, chatUserAvatarURL(fromUser), ""),
-			Type:       chatTypeText, Content: row.LastMessagePreview,
-			FileURL: "", ThumbURL: "", Size: 0, Name: "", Duration: 0, ReplyTo: nil,
-			CreatedAt: row.LastMessageAt, Mine: row.LastMessageFrom == viewerID,
+		if row.LastMessageKind == "cleared" {
+			lastMessage = &chatMessagePublic{
+				ID: "thread:cleared", ConversationID: row.ConversationID,
+				FromID: "", FromName: "", FromAvatar: "",
+				Type: chatTypeSystem, Content: row.LastMessagePreview,
+				FileURL: "", ThumbURL: "", Size: 0, Name: "", Duration: 0, ReplyTo: nil,
+				CreatedAt: row.LastMessageAt, Mine: false,
+			}
+		} else {
+			fromUser := cache.cachedUser(row.LastMessageFrom)
+			fromName := ""
+			if row.LastMessageFrom != "" {
+				fromName = s.chatDisplayNameForUser(cache, viewerID, row.LastMessageFrom, &chatConversationRow{ID: row.ConversationID, Type: row.ConversationType}, "")
+			}
+			lastMessage = &chatMessagePublic{
+				ID: "thread:" + row.LastMessageKind, ConversationID: row.ConversationID,
+				FromID: row.LastMessageFrom, FromName: conditionalString(fromUser != nil, fromName, ""),
+				FromAvatar: conditionalString(fromUser != nil, chatUserAvatarURL(fromUser), ""),
+				Type:       chatTypeText, Content: row.LastMessagePreview,
+				FileURL: "", ThumbURL: "", Size: 0, Name: "", Duration: 0, ReplyTo: nil,
+				CreatedAt: row.LastMessageAt, Mine: row.LastMessageFrom == viewerID,
+			}
 		}
 	}
 	avatar := ""
@@ -936,18 +943,21 @@ func (s *serverState) chatSend(ctx context.Context, userID string, input chatSen
 	if err := s.chatAssertCanChatDirect(ctx, repo, conv, userID); err != nil {
 		return nil, err
 	}
+	idempotentResult := func(existing *chatMessageRow) (*chatMessagePublic, error) {
+		if chatStringOrEmpty(existing.FromID) == userID &&
+			existing.ConversationID == input.ConversationID &&
+			(member.JoinedRowid <= 0 || existing.Rowid > member.JoinedRowid) {
+			return s.chatToPublicMessage(existing, userID, newChatDisplayCache(s, ctx), conv), nil
+		}
+		return nil, apperr.Conflict("消息 ID 冲突")
+	}
 	if input.ID != "" {
 		existing, err := repo.findMessage(ctx, input.ID)
 		if err != nil {
 			return nil, err
 		}
 		if existing != nil {
-			if chatStringOrEmpty(existing.FromID) == userID &&
-				existing.ConversationID == input.ConversationID &&
-				(member.JoinedRowid <= 0 || existing.Rowid > member.JoinedRowid) {
-				return s.chatToPublicMessage(existing, userID, newChatDisplayCache(s, ctx), conv), nil
-			}
-			return nil, apperr.Conflict("消息 ID 冲突")
+			return idempotentResult(existing)
 		}
 	}
 	replyTarget, err := s.chatResolveReplyTarget(ctx, repo, userID, input.ConversationID, member.JoinedRowid, input.ReplyToID)
@@ -1048,6 +1058,15 @@ func (s *serverState) chatSend(ctx context.Context, userID string, input chatSen
 		}
 		return txRepo.updateConversation(ctx, input.ConversationID, chatConversationPatch{Now: now})
 	}); err != nil {
+		if input.ID != "" && chatIsUniqueConstraintError(err) {
+			existing, findErr := repo.findMessage(ctx, input.ID)
+			if findErr != nil {
+				return nil, findErr
+			}
+			if existing != nil {
+				return idempotentResult(existing)
+			}
+		}
 		return nil, err
 	}
 	cache := newChatDisplayCache(s, ctx)
@@ -1061,6 +1080,15 @@ func (s *serverState) chatSend(ctx context.Context, userID string, input chatSen
 	}
 	s.chatPublishMessageToConversation(ctx, input.ConversationID, inserted, cache, conv)
 	return s.chatToPublicMessage(inserted, userID, cache, conv), nil
+}
+
+func chatIsUniqueConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToUpper(err.Error())
+	return strings.Contains(msg, "UNIQUE CONSTRAINT FAILED") || strings.Contains(msg, "CONSTRAINT_UNIQUE") ||
+		strings.Contains(msg, "CONSTRAINT FAILED: UNIQUE")
 }
 
 func chatUploadLimits(uploads config.UploadsConfig) map[string]int64 {
@@ -1230,9 +1258,13 @@ func (s *serverState) chatRecall(ctx context.Context, userID, convID string, ids
 		for i := range updatedRows {
 			messages = append(messages, chatMessagePublicToMap(s.chatToPublicMessage(&updatedRows[i], memberID, cache, conv)))
 		}
+		var unread int64
+		if thread, err := repo.findThread(ctx, memberID, convID); err == nil && thread != nil {
+			unread = thread.Unread
+		}
 		s.pushToUser(memberID, "chat", map[string]any{
 			"kind": "messages-recalled", "conversationId": convID,
-			"ids": recalledIDs, "messages": messages,
+			"ids": recalledIDs, "messages": messages, "unread": unread,
 		})
 	}
 	if err := s.chatDropUnusedAttachments(ctx, attachments); err != nil {
@@ -1282,18 +1314,20 @@ func (s *serverState) chatClear(ctx context.Context, userID, convID string) (*ch
 		if err := txRepo.ensureThread(ctx, userID, convID, peerID, now); err != nil {
 			return err
 		}
-		if err := txRepo.clearThread(ctx, userID, convID, clearedAt, clearedID, preview, now); err != nil {
-			return err
-		}
-		return txRepo.deleteDraft(ctx, userID, convID)
+		return txRepo.clearThread(ctx, userID, convID, clearedAt, clearedID, preview, now)
 	}); err != nil {
 		return nil, err
 	}
-	s.pushToUser(userID, "chat", map[string]any{"kind": "conversation-cleared", "conversationId": convID})
-	if _, _, _, err := s.chatSweepClearedMessages(ctx, convID); err != nil {
-		s.logger.Warn("回收已清空聊天消息失败")
-	}
-	return &chatClearResponse{Cleared: true, ClearedAt: clearedAt}, nil
+	s.pushToUser(userID, "chat", map[string]any{
+		"kind": "conversation-cleared", "conversationId": convID,
+		"clearedAt": clearedAt, "clearedId": clearedID,
+	})
+	go func() {
+		if _, _, _, err := s.chatSweepClearedMessages(context.Background(), convID); err != nil && s.logger != nil {
+			s.logger.Warn("回收已清空聊天消息失败")
+		}
+	}()
+	return &chatClearResponse{Cleared: true, ClearedAt: clearedAt, ClearedID: clearedID}, nil
 }
 
 func (s *serverState) chatForward(ctx context.Context, userID, convID string, ids []string, toConvID string) (*chatForwardResponse, error) {

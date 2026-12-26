@@ -86,9 +86,11 @@ export const chatApi = {
     return post<ChatRecallResult>(`/chat/conversations/${conversationId}/messages/recall`, { ids });
   },
 
-  /** 清空当前用户自己的会话视图 */
-  clear(conversationId: string): Promise<{ cleared: boolean; clearedAt: number }> {
-    return post<{ cleared: boolean; clearedAt: number }>(
+  /** 清空当前用户自己的会话视图，返回清空水位便于处理并发新消息 */
+  clear(
+    conversationId: string,
+  ): Promise<{ cleared: boolean; clearedAt: number; clearedId: string }> {
+    return post<{ cleared: boolean; clearedAt: number; clearedId: string }>(
       `/chat/conversations/${conversationId}/messages/clear`,
       {},
     );

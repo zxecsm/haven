@@ -7262,7 +7262,7 @@ export interface components {
             lastMessage: components["schemas"]["ChatMessage"] | null;
             memberCount: number;
             /** @enum {string} */
-            role: "owner" | "admin" | "member";
+            role: "owner" | "member";
             announcement: string;
             ownerId: string;
             createdAt: number;
@@ -7276,7 +7276,7 @@ export interface components {
             avatar: string;
             online: boolean;
             /** @enum {string} */
-            role: "owner" | "admin" | "member";
+            role: "owner" | "member";
             joinedAt: number;
         };
         ChatMemberUser: {
@@ -7347,6 +7347,7 @@ export interface components {
         ChatClearResponse: {
             cleared: boolean;
             clearedAt: number;
+            clearedId: string;
         };
         ChatDraft: {
             content: string;
@@ -7372,6 +7373,8 @@ export interface components {
             conversation: components["schemas"]["ChatConversation"] | null;
         };
         ChatSendRequest: {
+            /** @description 客户端生成的 ULID，用于发送幂等 */
+            id?: string;
             /** @enum {string} */
             type: "text" | "image" | "file" | "voice";
             text?: string;

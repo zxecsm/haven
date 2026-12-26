@@ -16,7 +16,6 @@ const (
 	chatTypeSystem = "system"
 
 	chatRoleOwner  = "owner"
-	chatRoleAdmin  = "admin"
 	chatRoleMember = "member"
 
 	chatConvDirect = "direct"
@@ -377,8 +376,9 @@ type chatForwardResponse struct {
 }
 
 type chatClearResponse struct {
-	Cleared   bool  `json:"cleared"`
-	ClearedAt int64 `json:"clearedAt"`
+	Cleared   bool   `json:"cleared"`
+	ClearedAt int64  `json:"clearedAt"`
+	ClearedID string `json:"clearedId"`
 }
 
 type chatDraftResponse struct {

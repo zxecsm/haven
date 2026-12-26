@@ -322,6 +322,14 @@ func parseChatSendInput(c *gin.Context) (chatSendInput, error) {
 		return chatSendInput{}, err
 	}
 	out := chatSendInput{Type: msgType}
+	if rawID, present, err := chatBodyOptionalStringRaw(obj, "id", 0); err != nil {
+		return out, err
+	} else if present && rawID != "" {
+		if !id.IsUlid(rawID) {
+			return out, fieldError("id", "ID 格式不正确")
+		}
+		out.ID = rawID
+	}
 	if text, present, err := chatBodyOptionalStringRaw(obj, "text", 4000); err != nil {
 		return out, err
 	} else if present {

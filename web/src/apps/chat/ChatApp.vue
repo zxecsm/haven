@@ -89,6 +89,64 @@ import { BASE_FONT_SIZE } from '@/utils/rem';
 import FriendsDialog from './FriendsDialog.vue';
 import RemarkDialog from './RemarkDialog.vue';
 
+const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** 生成与服务端兼容的 26 位 ULID，用于文本消息发送幂等 */
+function generateUlid(): string {
+  let time = Date.now();
+  const timeChars: string[] = [];
+  for (let i = 0; i < 10; i += 1) {
+    timeChars.push(ULID_ALPHABET[time % 32] as string);
+    time = Math.floor(time / 32);
+  }
+  timeChars.reverse();
+
+  const bytes = new Uint8Array(10);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let randomChars = '';
+  let acc = 0;
+  let accBits = 0;
+  for (const byte of bytes) {
+    acc = (acc << 8) | byte;
+    accBits += 8;
+    while (accBits >= 5) {
+      accBits -= 5;
+      randomChars += ULID_ALPHABET[(acc >>> accBits) & 31] as string;
+      acc &= (1 << accBits) - 1;
+    }
+  }
+  return timeChars.join('') + randomChars;
+}
+
+/** 返回严格大于给定 ULID 的最小同长度 ULID，用于构造包含目标消息的上界 */
+function ulidSuccessor(id: string): string | null {
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) return null;
+  const chars = [...id];
+  for (let i = chars.length - 1; i >= 0; i -= 1) {
+    const index = ULID_ALPHABET.indexOf(chars[i] as string);
+    if (index < 0) return null;
+    if (index < ULID_ALPHABET.length - 1) {
+      chars[i] = ULID_ALPHABET[index + 1] as string;
+      return chars.join('');
+    }
+    chars[i] = ULID_ALPHABET[0] as string;
+  }
+  return null;
+}
+
+function isMessageAfterWatermark(
+  msg: Pick<ChatMessage, 'createdAt' | 'id'>,
+  clearedAt: number,
+  clearedId: string,
+): boolean {
+  return (
+    msg.createdAt > clearedAt || (msg.createdAt === clearedAt && msg.id > clearedId)
+  );
+}
+
 const message = useMessage();
 const dialog = useSafeDialog();
 const auth = useAuthStore();
@@ -292,7 +350,7 @@ const searchResults = shallowRef<ChatMessage[]>([]);
 const searchLoading = ref(false);
 const searchLoadingMore = ref(false);
 const searchHasMore = ref(false);
-const searchCursor = ref<number | null>(null);
+const searchCursor = ref<{ createdAt: number; id: string } | null>(null);
 
 /* 多选撤回 / 转发 */
 const selectionMode = ref(false);
@@ -1273,9 +1331,6 @@ function openContactAvatar(contact: ChatContact): void {
 /* ---------------------------- 群聊状态 ---------------------------- */
 
 const isGroupOwner = computed(() => isGroupChat.value && peer.value?.role === 'owner');
-const isGroupAdmin = computed(
-  () => isGroupChat.value && (peer.value?.role === 'owner' || peer.value?.role === 'admin'),
-);
 
 const groupCreateOpen = ref(false);
 const groupCreateName = ref('');
@@ -1847,7 +1902,7 @@ async function submitAddMembers(): Promise<void> {
 }
 
 function canEditGroupNickname(member: ChatMember): boolean {
-  return member.userId === me.value || isGroupAdmin.value;
+  return member.userId === me.value || isGroupOwner.value;
 }
 
 function openGroupNickname(member: ChatMember): void {
@@ -2144,22 +2199,20 @@ function saveRemark(remark: string): void {
   }
 }
 
-/** 本地构造清空后的会话预览，和服务端列表里的占位消息保持一致 */
+/** 本地构造清空后的会话预览，和服务端列表里的占位消息保持一致（脱敏发送者） */
 function threadPreviewMessage(
   conversationId: string,
   kind: 'cleared',
   content: string,
-  fromId: string,
   createdAt: number,
-  base?: ChatMessage | null,
 ): ChatMessage {
   return {
     id: `thread:${kind}`,
     conversationId,
-    fromId,
-    fromName: base?.mine ? (auth.user?.displayName ?? '') : (base?.fromName ?? ''),
-    fromAvatar: base?.mine ? (auth.user?.avatar ?? '') : (base?.fromAvatar ?? ''),
-    type: 'text',
+    fromId: '',
+    fromName: '',
+    fromAvatar: '',
+    type: 'system',
     content,
     fileUrl: '',
     thumbUrl: '',
@@ -2168,7 +2221,7 @@ function threadPreviewMessage(
     duration: 0,
     replyTo: null,
     createdAt,
-    mine: fromId === me.value,
+    mine: false,
   };
 }
 
@@ -2439,8 +2492,8 @@ async function restoreMessageAnchor(anchor: MessageAnchor): Promise<void> {
 
 async function loadOlder(): Promise<void> {
   if (!peer.value || messages.value.length === 0 || loadingOlder.value) return;
-  const before = messages.value[0]?.createdAt;
-  if (!before) return;
+  const first = messages.value[0];
+  if (!first) return;
 
   loadingOlder.value = true;
   // 先等两帧让虚拟列表把视口同步到当前 scrollTop，再记录锚点
@@ -2449,13 +2502,18 @@ async function loadOlder(): Promise<void> {
   const anchor = captureMessageAnchor();
 
   try {
-    const older = await chatApi.messages(peer.value.id, { before, limit: 50 });
+    const older = await chatApi.messages(peer.value.id, {
+      before: first.createdAt,
+      beforeId: first.id,
+      limit: 50,
+    });
     if (older.length === 0) {
       hasMore.value = false;
       return;
     }
 
-    const next = [...older, ...messages.value];
+    const known = new Set(messages.value.map((msg) => msg.id));
+    const next = [...older.filter((msg) => !known.has(msg.id)), ...messages.value];
     if (next.length > WINDOW_SIZE) {
       messages.value = next.slice(0, WINDOW_SIZE);
       hasNewer.value = true;
@@ -2482,13 +2540,17 @@ let suppressAutoLoad = false;
 async function loadNewer(): Promise<void> {
   const target = peer.value;
   if (!target || loadingNewer.value || !hasNewer.value) return;
-  const after = messages.value.at(-1)?.createdAt;
-  if (!after) return;
+  const last = messages.value.at(-1);
+  if (!last) return;
 
   loadingNewer.value = true;
   newerCooldown = true;
   try {
-    const newer = await chatApi.messages(target.id, { after, limit: 50 });
+    const newer = await chatApi.messages(target.id, {
+      after: last.createdAt,
+      afterId: last.id,
+      limit: 50,
+    });
     if (peer.value?.id !== target.id) return;
 
     if (newer.length === 0) {
@@ -2496,7 +2558,8 @@ async function loadNewer(): Promise<void> {
       return;
     }
 
-    messages.value = [...messages.value, ...newer];
+    const known = new Set(messages.value.map((msg) => msg.id));
+    messages.value = [...messages.value, ...newer.filter((msg) => !known.has(msg.id))];
     hasNewer.value = newer.length >= 50;
 
     // 追加在下方不会影响当前视野；窗口满了从顶部裁掉并做锚定
@@ -2781,7 +2844,8 @@ async function runSearch(): Promise<void> {
     const page = [...results].reverse();
     searchResults.value = page;
     searchHasMore.value = results.length === 100;
-    searchCursor.value = page[page.length - 1]?.createdAt ?? null;
+    const last = page[page.length - 1];
+    searchCursor.value = last ? { createdAt: last.createdAt, id: last.id } : null;
     searchMode.value = true;
     selectionMode.value = false;
     selectedIds.value = [];
@@ -2814,7 +2878,8 @@ async function loadMoreSearch(): Promise<void> {
       q: keyword || undefined,
       from,
       to,
-      before: searchCursor.value,
+      before: searchCursor.value.createdAt,
+      beforeId: searchCursor.value.id,
       limit: 100,
     });
     if (peer.value?.id !== target.id) return;
@@ -2824,7 +2889,7 @@ async function loadMoreSearch(): Promise<void> {
     searchResults.value = [...searchResults.value, ...older.filter((item) => !known.has(item.id))];
     searchHasMore.value = results.length === 100;
     const last = older[older.length - 1];
-    if (last) searchCursor.value = last.createdAt;
+    if (last) searchCursor.value = { createdAt: last.createdAt, id: last.id };
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -2861,14 +2926,29 @@ async function jumpToMessage(target: { id: string; createdAt: number }): Promise
   suppressAutoLoad = true;
 
   try {
-    // 目标前后各取 25 条，这样目标能滚到视口中间，也能看到上下文
+    // 目标前后各取 25 条，这样目标能滚到视口中间，也能看到上下文。
+    // older 用目标元组的上界（严格小于 successor）来把目标消息本身包含进来。
+    const beforeSuccessor = ulidSuccessor(target.id);
     const [older, newer] = await Promise.all([
-      chatApi.messages(current.id, { before: target.createdAt + 1, limit: 25 }),
-      chatApi.messages(current.id, { after: target.createdAt, limit: 25 }),
+      beforeSuccessor
+        ? chatApi.messages(current.id, {
+            before: target.createdAt,
+            beforeId: beforeSuccessor,
+            limit: 25,
+          })
+        : chatApi.messages(current.id, { before: target.createdAt + 1, limit: 25 }),
+      chatApi.messages(current.id, {
+        after: target.createdAt,
+        afterId: target.id,
+        limit: 25,
+      }),
     ]);
     if (peer.value?.id !== current.id) return;
 
-    messages.value = [...older, ...newer].slice(-WINDOW_SIZE);
+    const known = new Set<string>();
+    messages.value = [...older, ...newer]
+      .filter((msg) => (known.has(msg.id) ? false : (known.add(msg.id), true)))
+      .slice(-WINDOW_SIZE);
     hasMore.value = older.length >= 25;
     hasNewer.value = newer.length >= 25;
     stickToBottom.value = false;
@@ -3041,10 +3121,11 @@ function recallSelected(): void {
       try {
         const batch = own.map((msg) => msg.id);
         const result = await chatApi.recall(target.id, batch);
-        recalled += result.recalled.length;
+        const recalledIds = result.recalled ?? [];
+        recalled += recalledIds.length;
         if (result.messages?.length) updatedMessages.push(...result.messages);
-        succeeded.push(...batch);
-        message.success(`已撤回 ${recalled} 条消息`);
+        succeeded.push(...recalledIds);
+        if (recalled > 0) message.success(`已撤回 ${recalled} 条消息`);
       } catch (error) {
         message.error((error as Error).message);
       } finally {
@@ -3074,19 +3155,8 @@ function clearConversation(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await chatApi.clear(target.id);
-        messages.value = [];
-        replyTarget.value = null;
-        searchResults.value = [];
-        hasMore.value = false;
-        hasNewer.value = false;
-        stickToBottom.value = true;
-        newMessageCount.value = 0;
-        searchMode.value = false;
-        selectionMode.value = false;
-        selectedIds.value = [];
-        applyClearPreview(target.id, true);
-        void refreshTotalUnread();
+        const result = await chatApi.clear(target.id);
+        applyClearedState(target.id, result.clearedAt, result.clearedId ?? '');
         message.success('聊天记录已清空');
       } catch (error) {
         message.error((error as Error).message);
@@ -3212,9 +3282,13 @@ function patchContact(id: string, patch: Partial<ChatContact>): boolean {
   return found;
 }
 
-/** 撤回 / 更新消息：保留原 ID 和顺序，原地替换消息内容 */
-function applyMessageUpdates(conversationId: string, updates: ChatMessage[]): void {
-  if (updates.length === 0) return;
+/** 撤回 / 更新消息：保留原 ID 和顺序，原地替换消息内容，并同步联系人预览与未读数 */
+function applyMessageUpdates(
+  conversationId: string,
+  updates: ChatMessage[],
+  unread?: number,
+): void {
+  if (updates.length === 0 && unread === undefined) return;
   const byId = new Map(updates.map((msg) => [msg.id, msg]));
   const currentReply = replyTarget.value;
   if (currentReply && peer.value?.id === conversationId) {
@@ -3225,38 +3299,87 @@ function applyMessageUpdates(conversationId: string, updates: ChatMessage[]): vo
     }
   }
   if (peer.value?.id === conversationId) {
-    messages.value = messages.value.map((msg) => byId.get(msg.id) ?? msg);
-    searchResults.value = searchResults.value.map((msg) => byId.get(msg.id) ?? msg);
-    selectedIds.value = selectedIds.value.filter((id) => !byId.has(id));
+    if (updates.length > 0) {
+      messages.value = messages.value.map((msg) => byId.get(msg.id) ?? msg);
+      searchResults.value = searchResults.value.map((msg) => byId.get(msg.id) ?? msg);
+      selectedIds.value = selectedIds.value.filter((id) => !byId.has(id));
+    }
   }
   const contact =
     contacts.value.find((item) => item.id === conversationId) ??
     (peer.value?.id === conversationId ? peer.value : null);
   const last = contact?.lastMessage;
+  const patch: Partial<ChatContact> = {};
   if (last) {
     const updated = byId.get(last.id);
-    if (updated) patchContact(conversationId, { lastMessage: updated });
+    if (updated) patch.lastMessage = updated;
   }
+  if (typeof unread === 'number') patch.unread = unread;
+  if (Object.keys(patch).length > 0) patchContact(conversationId, patch);
 }
 
 /** 清空会话后本地更新预览；selfAction 为 true 时强制覆盖，处理推送先到的情况 */
-function applyClearPreview(conversationId: string, selfAction = false): void {
+function applyClearPreview(
+  conversationId: string,
+  selfAction = false,
+  clearedAt = 0,
+  clearedId = '',
+): void {
   const contact =
     peer.value?.id === conversationId
       ? peer.value
       : contacts.value.find((item) => item.id === conversationId);
   const last = contact?.lastMessage;
   if (!selfAction && last?.id === 'thread:cleared') return;
+  // 清空期间并发到达的新消息仍然可见，不要用清空占位覆盖它的预览
+  if (
+    last &&
+    last.id !== 'thread:cleared' &&
+    clearedAt > 0 &&
+    isMessageAfterWatermark(last, clearedAt, clearedId)
+  ) {
+    return;
+  }
+  // 重复清空时保留原有清空提示时间，和服务端会话预览一致
+  const previewAt =
+    last?.id === 'thread:cleared'
+      ? last.createdAt
+      : clearedAt || last?.createdAt || Date.now();
   patchContact(conversationId, {
-    lastMessage: threadPreviewMessage(
-      conversationId,
-      'cleared',
-      '聊天记录已清空',
-      me.value,
-      last?.createdAt ?? Date.now(),
-      last,
-    ),
+    lastMessage: threadPreviewMessage(conversationId, 'cleared', '聊天记录已清空', previewAt),
   });
+}
+
+/** 应用清空水位：丢弃清空前/水位内的消息，保留并发产生的新消息 */
+function applyClearedState(conversationId: string, clearedAt: number, clearedId: string): void {
+  if (peer.value?.id === conversationId) {
+    const keep = (msg: ChatMessage) => isMessageAfterWatermark(msg, clearedAt, clearedId);
+    const kept = messages.value.filter(keep);
+    messages.value = kept;
+    searchResults.value = searchResults.value.filter(keep);
+    if (kept.length === 0) {
+      replyTarget.value = null;
+      hasMore.value = false;
+      hasNewer.value = false;
+      stickToBottom.value = true;
+      newMessageCount.value = 0;
+      searchMode.value = false;
+      selectionMode.value = false;
+      selectedIds.value = [];
+    } else {
+      hasMore.value = false;
+      hasNewer.value = false;
+      if (replyTarget.value && !kept.some((msg) => msg.id === replyTarget.value?.id)) {
+        replyTarget.value = null;
+      }
+      const keptIds = new Set(kept.map((msg) => msg.id));
+      selectedIds.value = selectedIds.value.filter((id) => keptIds.has(id));
+      if (selectedIds.value.length === 0) selectionMode.value = false;
+      if (stickToBottom.value) scrollToBottom();
+    }
+  }
+  applyClearPreview(conversationId, true, clearedAt, clearedId);
+  void refreshTotalUnread();
 }
 
 /** 新会话不在已加载范围内时按 id 补一条，而不是整表重拉 */
@@ -3532,6 +3655,9 @@ watch(
       };
       ids?: string[];
       messages?: ChatMessage[];
+      unread?: number;
+      clearedAt?: number;
+      clearedId?: string;
     };
 
     if (data.kind === 'user-profile' && data.user) {
@@ -3650,17 +3776,23 @@ watch(
 
     if (data.kind === 'messages-recalled') {
       const updates = data.messages ?? [];
+      const updatedUnread = typeof data.unread === 'number' ? data.unread : undefined;
       if (updates.length > 0) {
         if (data.conversationId) {
-          applyMessageUpdates(data.conversationId, updates);
+          applyMessageUpdates(data.conversationId, updates, updatedUnread);
         } else {
           const byId = new Map(updates.map((msg) => [msg.id, msg]));
           messages.value = messages.value.map((msg) => byId.get(msg.id) ?? msg);
           searchResults.value = searchResults.value.map((msg) => byId.get(msg.id) ?? msg);
         }
+      } else if (data.conversationId && updatedUnread !== undefined) {
+        patchContact(data.conversationId, { unread: updatedUnread });
       }
       if (!data.conversationId || data.conversationId === peer.value?.id) {
-        const updated = new Set(updates.map((msg) => msg.id));
+        const updated = new Set([
+          ...(data.ids ?? []),
+          ...updates.map((msg) => msg.id),
+        ]);
         selectedIds.value = selectedIds.value.filter((id) => !updated.has(id));
       }
       void refreshTotalUnread();
@@ -3669,20 +3801,15 @@ watch(
 
     if (data.kind === 'conversation-cleared') {
       const id = data.conversationId;
-      if (id && peer.value?.id === id) {
-        messages.value = [];
-        replyTarget.value = null;
-        hasMore.value = false;
-        hasNewer.value = false;
-        stickToBottom.value = true;
-        newMessageCount.value = 0;
-        searchMode.value = false;
-        searchResults.value = [];
-        selectionMode.value = false;
-        selectedIds.value = [];
+      if (id) {
+        if (typeof data.clearedAt === 'number' && typeof data.clearedId === 'string') {
+          applyClearedState(id, data.clearedAt, data.clearedId);
+        } else {
+          if (peer.value?.id === id) void reloadLatest();
+          applyClearPreview(id, true);
+          void refreshTotalUnread();
+        }
       }
-      if (id) applyClearPreview(id, true);
-      void refreshTotalUnread();
       return;
     }
 
@@ -3778,6 +3905,7 @@ async function sendText(): Promise<void> {
   sending.value = true;
   try {
     const sent = await chatApi.send({
+      id: generateUlid(),
       conversationId: target.id,
       type: 'text',
       text,
@@ -4205,18 +4333,16 @@ function unreadTotal(): number {
   return totalUnread.value;
 }
 
-let hiddenAt = 0;
 let disconnected = false;
 
 function onVisibilityChange(): void {
-  if (document.visibilityState === 'hidden') {
-    hiddenAt = Date.now();
+  if (document.visibilityState === 'hidden') return;
+  if (selectMode.value) {
+    markReadIfViewing();
     return;
   }
-  if (Date.now() - hiddenAt < 10_000) return;
-  if (selectMode.value) return;
-  // 回到页面只同步计数；消息由实时连接推送，不打乱好友列表和滚动位置
-  void Promise.all([loadRequestCount(), refreshTotalUnread()]);
+  // 回到页面同步计数并标记当前会话已读；消息由实时连接推送，不打乱好友列表和滚动位置
+  void Promise.all([loadRequestCount(), refreshTotalUnread()]).then(() => markReadIfViewing());
 }
 
 watch(
@@ -4229,7 +4355,11 @@ watch(
     if (status === 'open' && disconnected) {
       disconnected = false;
       // 断线期间可能漏掉消息：增量合并第一页，保留已加载分页和滚动位置
-      void Promise.all([refreshContactsInPlace(), loadRequestCount(), refreshTotalUnread()]);
+      void (async () => {
+        await Promise.allSettled([refreshContactsInPlace(), loadRequestCount(), refreshTotalUnread()]);
+        if (peer.value) await reloadLatest();
+        markReadIfViewing();
+      })();
     }
   },
 );
@@ -4244,9 +4374,6 @@ watch(
   { immediate: true },
 );
 
-useEventListener(document, 'visibilitychange', () => {
-  if (document.visibilityState === 'visible') markReadIfViewing();
-});
 useEventListener(window, 'focus', markReadIfViewing);
 
 onMounted(async () => {
@@ -5299,7 +5426,7 @@ onBeforeUnmount(() => {
         />
 
         <label class="field-label">
-          邀请成员
+          邀请成员（仅限好友）
           <span v-if="groupCreateMaxMembers" class="field-hint">
             已选 {{ groupCreateSelected.length }} 人 · 含群主最多 {{ groupCreateMaxMembers }} 人
           </span>
@@ -5379,8 +5506,8 @@ onBeforeUnmount(() => {
                   groupCreateLoading
                     ? '搜索中…'
                     : groupCreateKeyword.trim()
-                      ? '没有找到用户'
-                      : '暂无可邀请的用户'
+                      ? '没有找到好友'
+                      : '暂无可邀请的好友'
                 }}
               </p>
             </template>
@@ -5549,7 +5676,6 @@ onBeforeUnmount(() => {
               <span class="member-username">@{{ member.username }}</span>
             </div>
             <span v-if="member.role === 'owner'" class="role-badge">群主</span>
-            <span v-else-if="member.role === 'admin'" class="role-badge">管理员</span>
             <NButton
               v-if="canEditGroupNickname(member)"
               size="tiny"
@@ -5590,7 +5716,7 @@ onBeforeUnmount(() => {
       close-on-esc
     >
       <p class="picker-hint">
-        设置你在本群里的显示名称，留空则使用昵称；群主和管理员可以修改其他成员的群昵称。
+        设置你在本群里的显示名称，留空则使用昵称；群主可以修改其他成员的群昵称。
       </p>
       <NInput
         v-model:value="groupNicknameValue"
@@ -5612,7 +5738,7 @@ onBeforeUnmount(() => {
 
     <FormDialog v-model:show="addMemberOpen" title="邀请成员" width="sm" mask-closable close-on-esc>
       <p class="forward-tip">
-        选择要邀请的用户（无需是好友），已选 {{ addMemberSelected.length }} 人
+        选择要邀请的好友加入群聊，已选 {{ addMemberSelected.length }} 人
         <template v-if="addMemberMaxMembers || groupDetail?.maxMembers">
           · 群成员上限 {{ addMemberMaxMembers || groupDetail?.maxMembers }} 人
         </template>
@@ -5692,8 +5818,8 @@ onBeforeUnmount(() => {
                 addMemberLoading
                   ? '搜索中…'
                   : addMemberKeyword.trim()
-                    ? '没有找到用户'
-                    : '没有可邀请的用户'
+                    ? '没有找到好友'
+                    : '没有可邀请的好友'
               }}
             </p>
           </template>

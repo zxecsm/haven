@@ -266,6 +266,13 @@ func (s *serverState) chatGroupCreate(ctx context.Context, userID string, input 
 		if user == nil || user.Status != "active" {
 			return nil, apperr.BadRequest("部分成员不存在或已被禁用")
 		}
+		friend, err := repo.isFriend(ctx, userID, memberID)
+		if err != nil {
+			return nil, err
+		}
+		if !friend {
+			return nil, apperr.BadRequest("只能邀请好友加入群聊")
+		}
 	}
 	now := timeutil.NowMs()
 	conv := &chatConversationRow{
@@ -367,8 +374,8 @@ func (s *serverState) chatGroupAddMembers(ctx context.Context, userID, convID st
 	if err != nil {
 		return nil, err
 	}
-	if member.Role != chatRoleOwner && member.Role != chatRoleAdmin {
-		return nil, apperr.Forbidden("只有群主或管理员可以邀请成员")
+	if member.Role != chatRoleOwner {
+		return nil, apperr.Forbidden("只有群主可以邀请成员")
 	}
 	now := timeutil.NowMs()
 	uniqueIDs := make([]string, 0, len(userIDs))
@@ -409,6 +416,13 @@ func (s *serverState) chatGroupAddMembers(ctx context.Context, userID, convID st
 		}
 		if user == nil || user.Status != "active" {
 			return nil, apperr.BadRequest("部分用户不存在或已被禁用")
+		}
+		friend, err := repo.isFriend(ctx, userID, uid)
+		if err != nil {
+			return nil, err
+		}
+		if !friend {
+			return nil, apperr.BadRequest("只能邀请好友加入群聊")
 		}
 		name := user.DisplayName
 		if name == "" {
@@ -615,13 +629,17 @@ func (s *serverState) chatGroupDissolve(ctx context.Context, userID, convID stri
 	if conv.Avatar != "" {
 		attachments = append(attachments, conv.Avatar)
 	}
-	if _, err := repo.deleteConversation(ctx, convID); err != nil {
+	if err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		return chatTxRepo(tx).deleteConversationData(ctx, convID)
+	}); err != nil {
 		return nil, err
 	}
 	s.pushToUsers(activeIDs, "chat", map[string]any{"kind": "group-removed", "conversationId": convID})
-	if err := s.chatDropUnusedAttachments(ctx, attachments); err != nil {
-		s.logger.Warn("清理群聊附件引用失败")
-	}
+	go func() {
+		if err := s.chatDropUnusedAttachments(context.Background(), attachments); err != nil && s.logger != nil {
+			s.logger.Warn("清理群聊附件引用失败")
+		}
+	}()
 	return map[string]any{"dissolved": true}, nil
 }
 
@@ -650,8 +668,8 @@ func (s *serverState) chatGroupSetMemberNickname(ctx context.Context, userID, co
 	if target == nil {
 		return nil, apperr.NotFound("该成员不在群里")
 	}
-	if targetUserID != userID && member.Role != chatRoleOwner && member.Role != chatRoleAdmin {
-		return nil, apperr.Forbidden("只有群主或管理员可以修改其他成员的群昵称")
+	if targetUserID != userID && member.Role != chatRoleOwner {
+		return nil, apperr.Forbidden("只有群主可以修改其他成员的群昵称")
 	}
 	nickname := noteTrimSpace(rawNickname)
 	if jsLength(nickname) > 32 {

@@ -682,9 +682,18 @@ func TestChatMessagesRecallClearForwardReplySearch(t *testing.T) {
 	if len(chatTestList(t, remaining, "items")) != 0 {
 		t.Fatalf("expected all messages swept: %s", remaining.body)
 	}
+	// 清空后的 sweep 在后台异步执行，稍等回收完成
 	var rowCount int
-	if err := e.db.SQL.QueryRow("SELECT COUNT(*) FROM chat_message WHERE conversation_id = ?", convAlice).Scan(&rowCount); err != nil || rowCount != 0 {
-		t.Fatalf("message row count=%d err=%v", rowCount, err)
+	var sweepErr error
+	for attempt := 0; attempt < 100; attempt++ {
+		sweepErr = e.db.SQL.QueryRow("SELECT COUNT(*) FROM chat_message WHERE conversation_id = ?", convAlice).Scan(&rowCount)
+		if sweepErr == nil && rowCount == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sweepErr != nil || rowCount != 0 {
+		t.Fatalf("message row count=%d err=%v", rowCount, sweepErr)
 	}
 
 	// 批量上限校验
@@ -708,6 +717,7 @@ func TestChatAttachmentSecurityAndCleanup(t *testing.T) {
 	outsider, outsiderCookie := e.createUser("outsider_a", "外人")
 	_ = outsider
 	e.addFriendship(e.admin.ID, alice.ID)
+	e.addFriendship(e.admin.ID, bob.ID)
 	group := e.expect(e.req(http.MethodPost, "/api/chat/groups", e.adminCookie, map[string]any{
 		"name": "附件群", "memberIds": []string{alice.ID},
 	}), http.StatusCreated)
@@ -1120,6 +1130,9 @@ func TestChatGroupsCRUDNicknamesLimitsHistory(t *testing.T) {
 	bob, bobCookie := e.createUser("gr_bob", "鲍勃")
 	carol, _ := e.createUser("gr_carol", "卡罗尔")
 	e.addFriendship(e.admin.ID, alice.ID)
+	e.addFriendship(e.admin.ID, bob.ID)
+	e.addFriendship(e.admin.ID, carol.ID)
+	e.addFriendship(alice.ID, carol.ID)
 
 	// 动态配置
 	if _, err := e.store.Update(func(cfg *config.FileConfig) error {
@@ -1165,7 +1178,7 @@ func TestChatGroupsCRUDNicknamesLimitsHistory(t *testing.T) {
 	memberInvite := e.req(http.MethodPost, "/api/chat/groups/"+groupID+"/members", aliceCookie, map[string]any{
 		"userIds": []string{carol.ID},
 	})
-	e.expectProblem(memberInvite, http.StatusForbidden, "FORBIDDEN", "只有群主或管理员可以邀请成员")
+	e.expectProblem(memberInvite, http.StatusForbidden, "FORBIDDEN", "只有群主可以邀请成员")
 	// 群满后邀请失败（群主邀请）
 	overflow := e.req(http.MethodPost, "/api/chat/groups/"+groupID+"/members", e.adminCookie, map[string]any{
 		"userIds": []string{carol.ID},
@@ -1202,23 +1215,13 @@ func TestChatGroupsCRUDNicknamesLimitsHistory(t *testing.T) {
 		t.Fatalf("nickname self=%s", mine.body)
 	}
 	bobEditAlice := e.req(http.MethodPatch, "/api/chat/groups/"+groupID+"/members/"+alice.ID, bobCookie, map[string]any{"nickname": "乱改"})
-	e.expectProblem(bobEditAlice, http.StatusForbidden, "FORBIDDEN", "只有群主或管理员可以修改其他成员的群昵称")
+	e.expectProblem(bobEditAlice, http.StatusForbidden, "FORBIDDEN", "只有群主可以修改其他成员的群昵称")
 	ownerEditBob := e.expect(e.req(http.MethodPatch, "/api/chat/groups/"+groupID+"/members/"+bob.ID, e.adminCookie, map[string]any{"nickname": "小博"}), http.StatusOK)
 	if chatTestMap(t, ownerEditBob)["nickname"] != "小博" {
 		t.Fatalf("owner edit=%s", ownerEditBob.body)
 	}
 	tooLong := e.req(http.MethodPatch, "/api/chat/groups/"+groupID+"/members/me", aliceCookie, map[string]any{"nickname": strings.Repeat("a", 33)})
 	e.expectProblem(tooLong, http.StatusBadRequest, "VALIDATION_FAILED", "")
-
-	// 管理员角色可改他人昵称
-	if _, err := e.db.SQL.Exec("UPDATE chat_member SET role = 'admin' WHERE conversation_id = ? AND user_id = ?", groupID, bob.ID); err != nil {
-		t.Fatal(err)
-	}
-	adminEdit := e.expect(e.req(http.MethodPatch, "/api/chat/groups/"+groupID+"/members/"+alice.ID, bobCookie, map[string]any{"nickname": "小爱同学"}), http.StatusOK)
-	if chatTestMap(t, adminEdit)["nickname"] != "小爱同学" {
-		t.Fatalf("admin edit=%s", adminEdit.body)
-	}
-	e.expect(e.req(http.MethodPatch, "/api/chat/groups/"+groupID+"/members/me", aliceCookie, map[string]any{"nickname": "小爱"}), http.StatusOK)
 
 	// 好友备注优先于群昵称：admin 给 alice 备注 老板
 	e.expect(e.req(http.MethodPatch, "/api/chat/friends/"+alice.ID, e.adminCookie, map[string]any{"remark": "老板"}), http.StatusOK)
@@ -1311,6 +1314,7 @@ func TestChatConversationPreviewRecallClearAndGroupUsersCursor(t *testing.T) {
 	alice, _ := e.createUser("pv_alice", "爱丽丝")
 	bob, _ := e.createUser("pv_bob", "鲍勃")
 	e.addFriendship(e.admin.ID, alice.ID)
+	e.addFriendship(e.admin.ID, bob.ID)
 	convID := e.ensureDirect(e.admin.ID, alice.ID)
 	// 预先占位其他会话，使目标会话不在最前也可验证位置不变
 	e.ensureDirect(e.admin.ID, bob.ID)

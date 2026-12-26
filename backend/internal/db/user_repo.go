@@ -254,8 +254,9 @@ func (r *UserRepo) CountNonFriends(ctx context.Context, userID, query string) (i
 
 func groupCandidateFilter(userID string, conversationID *string, query string) (string, []any) {
 	keyword := strings.TrimSpace(query)
-	values := []any{userID}
-	sqlText := `u.status = 'active' AND u.id <> ?`
+	values := []any{userID, userID}
+	sqlText := `u.status = 'active' AND u.id <> ?
+		AND EXISTS (SELECT 1 FROM friendship f WHERE f.user_id = ? AND f.friend_id = u.id)`
 	if conversationID != nil && *conversationID != "" {
 		sqlText += ` AND NOT EXISTS (
 			SELECT 1 FROM chat_member cm

@@ -270,6 +270,22 @@ func (r *chatRepo) deleteConversation(ctx context.Context, convID string) (int64
 	return res.RowsAffected()
 }
 
+// deleteConversationData 在事务内删除群会话及其全部关联数据。
+func (r *chatRepo) deleteConversationData(ctx context.Context, convID string) error {
+	for _, stmt := range []string{
+		"DELETE FROM chat_draft WHERE conversation_id = ?",
+		"DELETE FROM chat_thread WHERE conversation_id = ?",
+		"DELETE FROM chat_member WHERE conversation_id = ?",
+		"DELETE FROM chat_message WHERE conversation_id = ?",
+		"DELETE FROM chat_conversation WHERE id = ?",
+	} {
+		if _, err := r.q.ExecContext(ctx, stmt, convID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *chatRepo) countOwnedGroups(ctx context.Context, userID string) (int64, error) {
 	var total int64
 	err := r.q.QueryRowContext(ctx,
@@ -410,7 +426,7 @@ func (r *chatRepo) listMembers(ctx context.Context, convID string) ([]chatMember
 		 FROM chat_member cm
 		 JOIN user u ON u.id = cm.user_id
 		 WHERE cm.conversation_id = ? AND cm.left_at IS NULL
-		 ORDER BY CASE cm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,
+		 ORDER BY CASE cm.role WHEN 'owner' THEN 0 ELSE 1 END,
 		          cm.joined_at ASC`, convID)
 	if err != nil {
 		return nil, err
@@ -569,6 +585,9 @@ func (r *chatRepo) listFullyClearedMessages(ctx context.Context, convID string, 
 		 FROM chat_message m
 		 WHERE m.conversation_id = ?
 		   AND NOT EXISTS (
+		     SELECT 1 FROM chat_message r WHERE r.reply_to_id = m.id
+		   )
+		   AND NOT EXISTS (
 		     SELECT 1 FROM chat_member cm
 		     WHERE cm.conversation_id = m.conversation_id
 		       AND cm.left_at IS NULL
@@ -635,7 +654,10 @@ func (r *chatRepo) latestVisibleMessage(ctx context.Context, userID, convID stri
 		 FROM chat_message m
 		 JOIN chat_member cm ON cm.conversation_id = m.conversation_id
 		   AND cm.user_id = ? AND cm.left_at IS NULL
+		 LEFT JOIN chat_thread t ON t.user_id = cm.user_id AND t.conversation_id = m.conversation_id
 		 WHERE m.conversation_id = ? AND m.rowid > cm.joined_rowid
+		   AND (t.cleared_at IS NULL OR m.created_at > t.cleared_at
+		        OR (m.created_at = t.cleared_at AND m.id > COALESCE(t.cleared_id, '')))
 		 ORDER BY m.created_at DESC, m.id DESC LIMIT 1`, userID, convID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -769,9 +791,12 @@ func (r *chatRepo) userCanAccessContent(ctx context.Context, userID, content str
 	err := r.q.QueryRowContext(ctx,
 		`SELECT 1 FROM chat_message m
 		 JOIN chat_member cm ON cm.conversation_id = m.conversation_id
+		 LEFT JOIN chat_thread t ON t.user_id = cm.user_id AND t.conversation_id = m.conversation_id
 		 WHERE m.content = ? AND m.type NOT IN ('text', 'system')
 		   AND cm.user_id = ? AND cm.left_at IS NULL
 		   AND m.rowid > cm.joined_rowid
+		   AND (t.cleared_at IS NULL OR m.created_at > t.cleared_at
+		        OR (m.created_at = t.cleared_at AND m.id > COALESCE(t.cleared_id, '')))
 		 LIMIT 1`, content, userID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -786,6 +811,7 @@ func (r *chatRepo) userCanAccessAvatar(ctx context.Context, userID, content stri
 		 JOIN chat_member cm ON cm.conversation_id = c.id
 		 WHERE c.avatar = ? AND cm.user_id = ? AND cm.left_at IS NULL
 		 LIMIT 1`, content, userID).Scan(&one)
+	// 群头像属于会话资料，不因个人清空聊天记录而失效。
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -975,8 +1001,10 @@ func (r *chatRepo) recomputeThread(ctx context.Context, userID, convID string, n
 		 WHERE conversation_id = ? AND rowid > ?
 		   AND type <> 'system'
 		   AND from_id IS NOT NULL AND from_id <> ?
+		   AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
 		   AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))`,
-		convID, minRowid, userID, readAt, readAt, readAt, readID).Scan(&unread); err != nil {
+		convID, minRowid, userID, readAt, readAt, readAt, readID,
+		clearedAt, clearedAt, clearedAt, clearedID).Scan(&unread); err != nil {
 		return err
 	}
 	_, err = r.q.ExecContext(ctx,
@@ -1516,8 +1544,9 @@ func (r *chatRepo) listNonFriendsAfter(ctx context.Context, userID, keyword, use
 }
 
 func (r *chatRepo) listGroupCandidatesAfter(ctx context.Context, userID string, convID *string, keyword, username, curID string, limit int) ([]*db.UserRow, error) {
-	args := []any{userID}
-	filter := `u.status = 'active' AND u.id <> ?`
+	args := []any{userID, userID}
+	filter := `u.status = 'active' AND u.id <> ?
+		AND EXISTS (SELECT 1 FROM friendship f WHERE f.user_id = ? AND f.friend_id = u.id)`
 	if convID != nil && *convID != "" {
 		filter += ` AND NOT EXISTS (
 			SELECT 1 FROM chat_member cm

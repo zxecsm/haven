@@ -10969,7 +10969,7 @@ components:
           allOf:
             - $ref: '#/components/schemas/ChatMessage'
         memberCount: { type: integer }
-        role: { type: string, enum: [owner, admin, member] }
+        role: { type: string, enum: [owner, member] }
         announcement: { type: string }
         ownerId: { type: string }
         createdAt: { type: integer }
@@ -10984,7 +10984,7 @@ components:
         nickname: { type: string }
         avatar: { type: string }
         online: { type: boolean }
-        role: { type: string, enum: [owner, admin, member] }
+        role: { type: string, enum: [owner, member] }
         joinedAt: { type: integer }
     ChatMemberUser:
       type: object
@@ -11099,10 +11099,11 @@ components:
           items: { $ref: '#/components/schemas/ChatMessage' }
     ChatClearResponse:
       type: object
-      required: [cleared, clearedAt]
+      required: [cleared, clearedAt, clearedId]
       properties:
         cleared: { type: boolean }
         clearedAt: { type: integer }
+        clearedId: { type: string }
     ChatDraft:
       type: object
       required: [content, updatedAt]
@@ -11154,6 +11155,7 @@ components:
       type: object
       required: [type]
       properties:
+        id: { type: string, maxLength: 26, description: 客户端生成的 ULID，用于发送幂等 }
         type: { type: string, enum: [text, image, file, voice] }
         text: { type: string, maxLength: 4000 }
         key: { type: string, maxLength: 100 }
