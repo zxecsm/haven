@@ -1507,7 +1507,7 @@ func TestSharesPublicNotebookLimiterAndValidation(t *testing.T) {
 	}
 }
 
-func TestSharesDirectoryHiddenSubpathsBlocked(t *testing.T) {
+func TestSharesDirectoryHiddenSubpathsAccessible(t *testing.T) {
 	e := shareTestNewEnv(t, nil)
 	e.createDir(e.adminCookie, "/", "hidden-share")
 	e.createFile(e.adminCookie, "/hidden-share", "visible.txt", "visible")
@@ -1521,30 +1521,26 @@ func TestSharesDirectoryHiddenSubpathsBlocked(t *testing.T) {
 		t.Fatalf("expected dir share: %+v", share)
 	}
 	token := shareTestStr(share, "token")
-	root := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+token, "", nil), http.StatusOK)
-	entries := shareTestArr(root, "entries")
-	if len(entries) != 1 || shareTestStr(entries[0].(map[string]any), "name") != "visible.txt" {
-		t.Fatalf("root entries=%+v", entries)
+
+	// 用户选择分享整个目录时，隐藏文件/目录同样属于分享内容，可正常浏览和下载
+	hiddenDir := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"?path=.git", "", nil), http.StatusOK)
+	if len(shareTestArr(hiddenDir, "entries")) != 1 {
+		t.Fatalf("hidden dir entries=%+v", hiddenDir)
 	}
-	for _, p := range []string{".git", ".secret"} {
-		res := e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"?path="+p, "", nil)
-		if res.code != http.StatusNotFound {
-			t.Fatalf("view hidden path %q = %d %s", p, res.code, res.body)
+	for _, tc := range []struct{ path, content string }{
+		{".secret", "top-secret"},
+		{".env", "DB_PASSWORD=1"},
+		{".git/config", "[core]"},
+		{"visible.txt", "visible"},
+	} {
+		res := e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"/download?path="+tc.path, "", nil)
+		if res.code != http.StatusOK || string(res.body) != tc.content {
+			t.Fatalf("download %q = %d %s", tc.path, res.code, res.body)
 		}
 	}
-	for _, p := range []string{".secret", ".env", ".git/config"} {
-		res := e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"/download?path="+p, "", nil)
-		if res.code != http.StatusNotFound {
-			t.Fatalf("download hidden path %q = %d %s", p, res.code, res.body)
-		}
-	}
-	visible := e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"/download?path=visible.txt", "", nil)
-	if visible.code != http.StatusOK || string(visible.body) != "visible" {
-		t.Fatalf("visible download=%d %s", visible.code, visible.body)
-	}
-	hiddenSave := e.jsonReq(http.MethodPost, "/api/public/shares/"+token+"/save", e.aliceCookie, map[string]any{"entryPath": ".secret"})
-	if hiddenSave.code != http.StatusNotFound {
-		t.Fatalf("hidden entry save=%d %s", hiddenSave.code, hiddenSave.body)
+	saved := e.expect(e.jsonReq(http.MethodPost, "/api/public/shares/"+token+"/save", e.aliceCookie, map[string]any{"entryPath": ".secret"}), http.StatusOK)
+	if shareTestStr(saved, "kind") != "file" {
+		t.Fatalf("hidden entry save=%+v", saved)
 	}
 
 	saveRes := e.expect(e.jsonReq(http.MethodPost, "/api/public/shares/"+token+"/save", e.aliceCookie, nil), http.StatusOK)
@@ -1564,12 +1560,9 @@ func TestSharesDirectoryHiddenSubpathsBlocked(t *testing.T) {
 	if status != "done" {
 		t.Fatalf("dir save status=%q", status)
 	}
-	if _, err := e.state.fileResolveExisting(context.Background(), e.aliceID, "/hidden-share/visible.txt"); err != nil {
-		t.Fatalf("visible saved file missing: %v", err)
-	}
-	for _, p := range []string{"/hidden-share/.secret", "/hidden-share/.env", "/hidden-share/.git/config"} {
-		if _, err := e.state.fileResolveExisting(context.Background(), e.aliceID, p); err == nil {
-			t.Fatalf("hidden path %q should not be copied when saving shared dir", p)
+	for _, p := range []string{"/hidden-share/visible.txt", "/hidden-share/.secret", "/hidden-share/.env", "/hidden-share/.git/config"} {
+		if _, err := e.state.fileResolveExisting(context.Background(), e.aliceID, p); err != nil {
+			t.Fatalf("saved path %q missing: %v", p, err)
 		}
 	}
 }

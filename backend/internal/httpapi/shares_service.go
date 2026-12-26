@@ -542,17 +542,6 @@ func shareIsSameOrInside(pathValue, changed string) bool {
 	return p == c || (c != "/" && strings.HasPrefix(p, c+"/"))
 }
 
-// shareAssertNoHiddenSubpath 禁止公开分享目录通过直连路径访问隐藏子项，
-// 与目录列表默认隐藏点号文件/目录的规则保持一致。
-func shareAssertNoHiddenSubpath(rel string) error {
-	for _, seg := range strings.Split(rel, "/") {
-		if strings.HasPrefix(seg, ".") {
-			return apperr.NotFound("分享路径不存在")
-		}
-	}
-	return nil
-}
-
 // shareRevokeFileSharesForPaths 可供文件改名/移动/删除/覆盖路径时接入的撤销辅助。
 func (s *serverState) shareRevokeFileSharesForPaths(ctx context.Context, userID string, paths []string) (int, error) {
 	changed := make([]string, 0, len(paths))
@@ -778,9 +767,6 @@ func (s *serverState) sharePublicDirListing(ctx context.Context, row *shareRow, 
 			return nil, err
 		}
 		currentRel = strings.TrimPrefix(normalized, "/")
-		if err := shareAssertNoHiddenSubpath(currentRel); err != nil {
-			return nil, err
-		}
 	}
 	target := row.TargetID
 	if currentRel != "" {
@@ -1422,9 +1408,6 @@ func (s *serverState) sharePublicDownload(ctx context.Context, row *shareRow, re
 			base = ""
 		}
 		trimmed := strings.TrimLeft(*relPath, "/")
-		if err := shareAssertNoHiddenSubpath(trimmed); err != nil {
-			return nil, err
-		}
 		normalized, err := fileNormalizeRelRead(base + "/" + trimmed)
 		if err != nil {
 			return nil, err
@@ -1923,9 +1906,6 @@ func (s *serverState) shareCopyDirectoryTree(ctx context.Context, destUserID str
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return err
 		}
-		if strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
 		childAbs := filepath.Join(sourceAbs, entry.Name())
 		info, err := os.Lstat(childAbs)
 		if err != nil {
@@ -2031,9 +2011,6 @@ func (s *serverState) shareSaveFile(ctx context.Context, row *shareRow, userID, 
 	if entryPath != nil && *entryPath != "" {
 		normalizedEntry, err := fileNormalizeRelRead(*entryPath)
 		if err != nil {
-			return nil, err
-		}
-		if err := shareAssertNoHiddenSubpath(strings.TrimPrefix(normalizedEntry, "/")); err != nil {
 			return nil, err
 		}
 		base := row.TargetID
