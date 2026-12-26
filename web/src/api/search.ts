@@ -25,8 +25,12 @@ export const searchApi = {
     return patch<SearchEngine>(`/search/engines/${id}`, { ...input });
   },
 
-  deleteEngine(id: string): Promise<void> {
-    return del(`/search/engines/${id}`);
+  deleteEngine(id: string, expectedUpdatedAt?: number): Promise<void> {
+    const query =
+      expectedUpdatedAt && expectedUpdatedAt > 0
+        ? `?expectedUpdatedAt=${encodeURIComponent(String(expectedUpdatedAt))}`
+        : '';
+    return del(`/search/engines/${id}${query}`);
   },
 
   setCurrentEngine(engineId: string): Promise<{ engineId: string }> {

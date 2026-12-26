@@ -59,6 +59,12 @@ const engineSelectRef = ref<HTMLElement>();
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
+let enginesLoadSeq = 0;
+let historyLoadSeq = 0;
+let recentLoadSeq = 0;
+let historyEpoch = 0;
+let recentEpoch = 0;
+let pendingCurrentEngineId = '';
 
 const currentEngine = computed(
   () => engines.value.find((item) => item.id === currentEngineId.value) ?? engines.value[0] ?? null,
@@ -90,8 +96,25 @@ useEventListener(document, 'click', (event) => {
   if (!engineSelectRef.value?.contains(event.target as Node)) engineMenuOpen.value = false;
 });
 
+/** 窗口回到前台时补拉一次全量，弥补慢消费丢弃事件或后台期间错过的事件 */
+let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleResync(): void {
+  if (resyncTimer) return;
+  resyncTimer = setTimeout(() => {
+    resyncTimer = null;
+    void reloadSearchData();
+    void loadRecentBookmarks();
+    refreshBookmarkMatches();
+  }, 400);
+}
+
 useEventListener(window, 'focus', () => {
-  void loadRecentBookmarks();
+  scheduleResync();
+});
+
+useEventListener(document, 'visibilitychange', () => {
+  if (document.visibilityState === 'visible') scheduleResync();
 });
 
 function clearLegacyStorage(): void {
@@ -107,25 +130,38 @@ function clearLegacyStorage(): void {
 }
 
 async function loadEngines(): Promise<void> {
+  const seq = ++enginesLoadSeq;
   try {
     const result = await searchApi.engines();
+    if (seq !== enginesLoadSeq) return;
     engines.value = result.items;
-    currentEngineId.value = result.currentEngineId ?? result.items[0]?.id ?? '';
+    let current = result.currentEngineId ?? result.items[0]?.id ?? '';
+    if (pendingCurrentEngineId) {
+      if (result.items.some((item) => item.id === pendingCurrentEngineId)) {
+        current = pendingCurrentEngineId;
+      }
+      pendingCurrentEngineId = '';
+    }
+    currentEngineId.value = current;
     if (result.limits) {
       engineLimit.value = Math.max(1, Math.trunc(result.limits.engines));
       historyLimit.value = Math.max(1, Math.trunc(result.limits.history));
     }
+    reconcileManagerWithLoadedEngines();
   } catch (error) {
-    message.error((error as Error).message);
+    if (seq === enginesLoadSeq) message.error((error as Error).message);
   }
 }
 
 async function loadHistory(): Promise<void> {
+  const seq = ++historyLoadSeq;
   try {
     const limit = historyLimit.value > 0 ? historyLimit.value : undefined;
-    history.value = (await searchApi.history(limit)).items;
+    const result = await searchApi.history(limit);
+    if (seq !== historyLoadSeq) return;
+    history.value = result.items;
   } catch {
-    history.value = [];
+    if (seq === historyLoadSeq) history.value = [];
   }
 }
 
@@ -135,10 +171,13 @@ async function reloadSearchData(): Promise<void> {
 }
 
 async function loadRecentBookmarks(): Promise<void> {
+  const seq = ++recentLoadSeq;
   try {
-    recentBookmarks.value = (await searchApi.bookmarkHistory(RECENT_BOOKMARKS)).items;
+    const result = await searchApi.bookmarkHistory(RECENT_BOOKMARKS);
+    if (seq !== recentLoadSeq) return;
+    recentBookmarks.value = result.items;
   } catch {
-    recentBookmarks.value = [];
+    if (seq === recentLoadSeq) recentBookmarks.value = [];
   }
 }
 
@@ -173,6 +212,8 @@ interface SearchRealtimeEvent {
 function applyEngines(items: SearchEngine[], currentId: string | null | undefined): void {
   engines.value = items;
   currentEngineId.value = currentId ?? items[0]?.id ?? '';
+  pendingCurrentEngineId = '';
+  reconcileManagerWithRealtimeEngines();
 }
 
 function capHistory(list: SearchHistoryEntry[]): SearchHistoryEntry[] {
@@ -196,23 +237,41 @@ function applyRecentBookmark(item: BookmarkHistoryEntry): void {
 function handleSearchEvent(event: SearchRealtimeEvent): void {
   switch (event.kind) {
     case 'engines':
-      if (Array.isArray(event.items)) applyEngines(event.items, event.currentEngineId);
+      if (Array.isArray(event.items)) {
+        enginesLoadSeq += 1;
+        applyEngines(event.items, event.currentEngineId);
+      }
       break;
     case 'current-engine':
-      if (event.engineId && engines.value.some((item) => item.id === event.engineId)) {
-        currentEngineId.value = event.engineId;
+      if (event.engineId) {
+        if (engines.value.some((item) => item.id === event.engineId)) {
+          enginesLoadSeq += 1;
+          currentEngineId.value = event.engineId;
+        } else if (engines.value.length === 0) {
+          pendingCurrentEngineId = event.engineId;
+        }
       }
       break;
     case 'history':
-      if (event.item && 'query' in event.item) applyHistoryEntry(event.item);
+      if (event.item && 'query' in event.item) {
+        historyLoadSeq += 1;
+        applyHistoryEntry(event.item);
+      }
       break;
     case 'history-cleared':
+      historyLoadSeq += 1;
+      historyEpoch += 1;
       history.value = [];
       break;
     case 'bookmark-history':
-      if (event.item && 'bookmarkId' in event.item) applyRecentBookmark(event.item);
+      if (event.item && 'bookmarkId' in event.item) {
+        recentLoadSeq += 1;
+        applyRecentBookmark(event.item);
+      }
       break;
     case 'bookmark-history-cleared':
+      recentLoadSeq += 1;
+      recentEpoch += 1;
       recentBookmarks.value = [];
       break;
   }
@@ -237,6 +296,7 @@ watch(
 let bookmarkRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleBookmarkRefresh(): void {
+  recentLoadSeq += 1;
   if (bookmarkRefreshTimer) return;
   bookmarkRefreshTimer = setTimeout(() => {
     bookmarkRefreshTimer = null;
@@ -248,6 +308,8 @@ function scheduleBookmarkRefresh(): void {
 onBeforeUnmount(() => {
   if (bookmarkRefreshTimer) clearTimeout(bookmarkRefreshTimer);
   if (searchTimer) clearTimeout(searchTimer);
+  if (resyncTimer) clearTimeout(resyncTimer);
+  if (iconFetchTask) iconFetchTask = null;
 });
 
 watch(
@@ -315,6 +377,9 @@ watch(query, () => {
     return;
   }
 
+  // 新关键词一变化就丢弃旧结果，防抖/请求期间不再展示不匹配的旧条目
+  bookmarkMatches.value = [];
+  bookmarkSearching.value = true;
   searchTimer = setTimeout(() => {
     searchTimer = null;
     void runBookmarkSearch(needle, seq);
@@ -323,9 +388,9 @@ watch(query, () => {
 
 function searchUrl(target: SearchEngine, value: string): string {
   const encoded = encodeURIComponent(value);
-  if (target.url.includes('{query}')) return target.url.replaceAll('{query}', encoded);
-  if (target.url.includes('%s')) return target.url.replaceAll('%s', encoded);
-  return `${target.url}${encoded}`;
+  const hasPlaceholder = target.url.includes('{query}') || target.url.includes('%s');
+  if (!hasPlaceholder) return `${target.url}${encoded}`;
+  return target.url.replaceAll('{query}', encoded).replaceAll('%s', encoded);
 }
 
 function engineName(id: string | null): string {
@@ -343,6 +408,13 @@ function selectEngine(id: string): void {
   });
 }
 
+let localEntrySeq = 0;
+
+function nextLocalEntryId(): string {
+  localEntrySeq += 1;
+  return `local-${Date.now()}-${localEntrySeq}`;
+}
+
 function rememberHistory(entry: SearchHistoryEntry): void {
   history.value = capHistory([
     entry,
@@ -350,18 +422,36 @@ function rememberHistory(entry: SearchHistoryEntry): void {
   ]);
 }
 
+/** 乐观写入历史；请求失败时只回滚仍属于本次请求的本地条目，避免影响其他端同步到的新数据 */
+function applyOptimisticHistory(entry: SearchHistoryEntry, request: Promise<void>): void {
+  const previous = history.value.find((item) => item.query === entry.query);
+  const epoch = historyEpoch;
+  rememberHistory(entry);
+  void request.catch(() => {
+    if (epoch !== historyEpoch) return;
+    const index = history.value.findIndex((item) => item.id === entry.id);
+    if (index < 0) return;
+    const next = history.value.slice();
+    if (previous) {
+      next[index] = previous;
+    } else {
+      next.splice(index, 1);
+    }
+    history.value = next;
+  });
+}
+
 /** 直接打开网址（和浏览器地址栏一致：新标签页打开）并写入历史 */
 function openAddress(url: string): void {
-  rememberHistory({
-    id: `local-${Date.now()}`,
+  const entry: SearchHistoryEntry = {
+    id: nextLocalEntryId(),
     query: url,
     engineId: null,
     engineName: '',
     kind: 'url',
     time: Date.now(),
-  });
-
-  void searchApi.recordVisit(url).catch(() => undefined);
+  };
+  applyOptimisticHistory(entry, searchApi.recordVisit(url));
   window.open(url, '_blank', 'noopener');
 }
 
@@ -399,16 +489,15 @@ function submit(
 
   // 历史记录最长 200 字，先与服务端保持一致的截断，避免乐观条目和服务器记录对不上
   const historyQuery = text.slice(0, 200);
-  rememberHistory({
-    id: `local-${Date.now()}`,
+  const entry: SearchHistoryEntry = {
+    id: nextLocalEntryId(),
     query: historyQuery,
     engineId: target.id,
     engineName: target.name,
     kind: 'search',
     time: Date.now(),
-  });
-
-  void searchApi.recordHistory(historyQuery, target.id).catch(() => undefined);
+  };
+  applyOptimisticHistory(entry, searchApi.recordHistory(historyQuery, target.id));
   window.open(searchUrl(target, text), '_blank', 'noopener');
 }
 
@@ -429,29 +518,46 @@ function fillFromHistory(item: SearchHistoryEntry): void {
   });
 }
 
-function openBookmark(bookmark: Bookmark): void {
+function rememberRecentBookmark(entry: BookmarkHistoryEntry): void {
   recentBookmarks.value = [
-    {
-      bookmarkId: bookmark.id,
-      title: bookmark.title,
-      url: bookmark.url,
-      icon: bookmark.icon,
-      openedAt: Date.now(),
-    },
-    ...recentBookmarks.value.filter((item) => item.bookmarkId !== bookmark.id),
+    entry,
+    ...recentBookmarks.value.filter((item) => item.bookmarkId !== entry.bookmarkId),
   ].slice(0, RECENT_BOOKMARKS);
+}
 
-  void searchApi.recordBookmarkOpen(bookmark.id).catch(() => undefined);
+function applyOptimisticRecent(entry: BookmarkHistoryEntry, request: Promise<void>): void {
+  const previous = recentBookmarks.value.find((item) => item.bookmarkId === entry.bookmarkId);
+  const epoch = recentEpoch;
+  rememberRecentBookmark(entry);
+  void request.catch(() => {
+    if (epoch !== recentEpoch) return;
+    const index = recentBookmarks.value.indexOf(entry);
+    if (index < 0) return;
+    const next = recentBookmarks.value.slice();
+    if (previous) {
+      next[index] = previous;
+    } else {
+      next.splice(index, 1);
+    }
+    recentBookmarks.value = next;
+  });
+}
+
+function openBookmark(bookmark: Bookmark): void {
+  const entry: BookmarkHistoryEntry = {
+    bookmarkId: bookmark.id,
+    title: bookmark.title,
+    url: bookmark.url,
+    icon: bookmark.icon,
+    openedAt: Date.now(),
+  };
+  applyOptimisticRecent(entry, searchApi.recordBookmarkOpen(bookmark.id));
   window.open(bookmark.url, '_blank', 'noopener');
 }
 
 function openRecentBookmark(item: BookmarkHistoryEntry): void {
-  recentBookmarks.value = [
-    { ...item, openedAt: Date.now() },
-    ...recentBookmarks.value.filter((entry) => entry.bookmarkId !== item.bookmarkId),
-  ].slice(0, RECENT_BOOKMARKS);
-
-  void searchApi.recordBookmarkOpen(item.bookmarkId).catch(() => undefined);
+  const entry: BookmarkHistoryEntry = { ...item, openedAt: Date.now() };
+  applyOptimisticRecent(entry, searchApi.recordBookmarkOpen(item.bookmarkId));
   window.open(item.url, '_blank', 'noopener');
 }
 
@@ -465,6 +571,8 @@ function clearHistory(): void {
     onPositiveClick: async () => {
       try {
         await searchApi.clearHistory();
+        historyLoadSeq += 1;
+        historyEpoch += 1;
         history.value = [];
         message.success('搜索记录已清空');
       } catch (error) {
@@ -484,6 +592,8 @@ function clearRecentBookmarks(): void {
     onPositiveClick: async () => {
       try {
         await searchApi.clearBookmarkHistory();
+        recentLoadSeq += 1;
+        recentEpoch += 1;
         recentBookmarks.value = [];
         message.success('最近打开记录已清空');
       } catch (error) {
@@ -525,12 +635,81 @@ const enginesImporting = ref(false);
 const iconRemoved = ref(false);
 const originalIcon = ref('');
 const draftPreview = ref('');
+const IMPORT_FILE_MAX_BYTES = 2 * 1024 * 1024;
+const IMPORT_ICON_MAX_CHARS = 720 * 1024;
 let iconFetchSeq = 0;
+let iconFetchTask: { url: string; promise: Promise<void> } | null = null;
+let originalEngine: SearchEngine | null = null;
 
 /** 让仍在途的旧图标抓取请求失效，避免回写到当前表单 */
 function invalidateIconFetch(): void {
   iconFetchSeq += 1;
   iconFetching.value = false;
+  iconFetchTask = null;
+}
+
+function sameEngineValues(
+  a: SearchEngine,
+  b: { name: string; letter: string; color: string; url: string; icon: string },
+): boolean {
+  return (
+    a.name === b.name &&
+    a.letter === b.letter &&
+    a.color === b.color &&
+    a.url === b.url &&
+    a.icon === b.icon
+  );
+}
+
+function reconcileManagerWithRealtimeEngines(): void {
+  if (!formOpen.value || !editingEngineId.value || savingEngine.value) return;
+  const currentId = editingEngineId.value;
+  const incoming = engines.value.find((item) => item.id === currentId);
+  if (!incoming) {
+    message.warning('正在编辑的搜索引擎已在其他设备删除，表单已关闭');
+    cancelForm();
+    return;
+  }
+  if (!originalEngine || sameEngineValues(incoming, originalEngine)) return;
+  const draftValues = {
+    name: draft.value.name.trim(),
+    letter: draft.value.letter.trim(),
+    color: draft.value.color || '#0aa1e0',
+    url: draft.value.url.trim(),
+    icon: draft.value.icon,
+  };
+  if (sameEngineValues(incoming, draftValues)) {
+    originalEngine = { ...incoming };
+    return;
+  }
+  message.warning('该搜索引擎已在其他设备修改，请重新编辑');
+  cancelForm();
+}
+
+function reconcileManagerWithLoadedEngines(): void {
+  if (!formOpen.value || !editingEngineId.value || savingEngine.value) return;
+  const currentId = editingEngineId.value;
+  if (!engines.value.some((item) => item.id === currentId)) {
+    message.warning('正在编辑的搜索引擎已被删除，表单已关闭');
+    cancelForm();
+    return;
+  }
+  const incoming = engines.value.find((item) => item.id === currentId);
+  if (incoming && originalEngine && !sameEngineValues(incoming, originalEngine)) {
+    const draftValues = {
+      name: draft.value.name.trim(),
+      letter: draft.value.letter.trim(),
+      color: draft.value.color || '#0aa1e0',
+      url: draft.value.url.trim(),
+      icon: draft.value.icon,
+    };
+    if (!sameEngineValues(incoming, draftValues)) {
+      message.warning('该搜索引擎已在其他设备修改，请重新编辑');
+      cancelForm();
+    } else {
+      originalEngine = { ...incoming };
+    }
+  }
 }
 
 interface EngineExportItem {
@@ -674,12 +853,13 @@ function sanitizeImportedEngine(raw: unknown): EngineExportItem | null {
   const name = typeof item.name === 'string' ? item.name.trim().slice(0, 40) : '';
   const url = typeof item.url === 'string' ? item.url.trim().slice(0, 2048) : '';
   if (!name || !validSearchUrl(url)) return null;
+  const rawIcon = typeof item.icon === 'string' ? item.icon : '';
   return {
     name,
     letter: typeof item.letter === 'string' ? item.letter.trim().slice(0, 3) : '',
     color: colorOrFallback(item.color),
     url,
-    icon: typeof item.icon === 'string' ? item.icon : '',
+    icon: rawIcon.length <= IMPORT_ICON_MAX_CHARS ? rawIcon : '',
   };
 }
 
@@ -706,6 +886,10 @@ async function onEngineImportChange(event: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  if (file.size > IMPORT_FILE_MAX_BYTES) {
+    message.error('配置文件不能超过 2MB');
+    return;
+  }
 
   let data: EngineExportFile;
   try {
@@ -812,6 +996,7 @@ async function onEngineImportChange(event: Event): Promise<void> {
 function startAdd(): void {
   invalidateIconFetch();
   editingEngineId.value = null;
+  originalEngine = null;
   originalUrl.value = '';
   originalIcon.value = '';
   iconUploaded.value = false;
@@ -825,6 +1010,7 @@ function startAdd(): void {
 function startEdit(item: SearchEngine): void {
   invalidateIconFetch();
   editingEngineId.value = item.id;
+  originalEngine = { ...item };
   originalUrl.value = item.url;
   originalIcon.value = item.icon;
   iconUploaded.value = false;
@@ -844,6 +1030,7 @@ function startEdit(item: SearchEngine): void {
 function cancelForm(): void {
   formOpen.value = false;
   editingEngineId.value = null;
+  originalEngine = null;
   managerGuard.markClean();
 }
 
@@ -880,29 +1067,46 @@ async function fetchEngineIcon(notify = false): Promise<void> {
   const urlChanged = url !== originalUrl.value;
   if (draft.value.icon && !urlChanged) return;
 
+  // 同一网址已有抓取请求在途时直接复用，避免 blur + 保存重复请求消耗限流额度
+  if (iconFetchTask && iconFetchTask.url === url) {
+    await iconFetchTask.promise;
+    if (notify) {
+      if (draft.value.icon) message.success('已自动获取图标');
+      else message.warning('没有自动获取到图标，可以手动上传');
+    }
+    return;
+  }
+
   const seq = ++iconFetchSeq;
   iconFetching.value = true;
-  try {
-    const result = await searchApi.fetchIcon(url);
-    if (seq !== iconFetchSeq || draft.value.url.trim() !== url) return;
-    if (result.file) {
-      draft.value.icon = result.file;
-      draftPreview.value = result.preview;
-      if (notify) message.success('已自动获取图标');
-    } else if (urlChanged) {
-      draft.value.icon = '';
-      draftPreview.value = '';
+  const task = (async () => {
+    try {
+      const result = await searchApi.fetchIcon(url);
+      if (seq !== iconFetchSeq || draft.value.url.trim() !== url) return;
+      if (result.file) {
+        draft.value.icon = result.file;
+        draftPreview.value = result.preview;
+        if (notify) message.success('已自动获取图标');
+      } else if (urlChanged) {
+        draft.value.icon = '';
+        draftPreview.value = '';
+      }
+    } catch {
+      if (seq === iconFetchSeq && draft.value.url.trim() === url && urlChanged) {
+        // 网址已经变了但新图标没抓到，不能继续沿用旧站点的图标
+        draft.value.icon = '';
+        draftPreview.value = '';
+      }
+      if (notify) message.warning('没有自动获取到图标，可以手动上传');
+    } finally {
+      if (seq === iconFetchSeq) {
+        iconFetching.value = false;
+        if (iconFetchTask?.url === url) iconFetchTask = null;
+      }
     }
-  } catch {
-    if (seq === iconFetchSeq && draft.value.url.trim() === url && urlChanged) {
-      // 网址已经变了但新图标没抓到，不能继续沿用旧站点的图标
-      draft.value.icon = '';
-      draftPreview.value = '';
-    }
-    if (notify) message.warning('没有自动获取到图标，可以手动上传');
-  } finally {
-    if (seq === iconFetchSeq) iconFetching.value = false;
-  }
+  })();
+  iconFetchTask = { url, promise: task };
+  await task;
 }
 
 function removeDraftIcon(): void {
@@ -940,16 +1144,39 @@ async function saveEngine(): Promise<void> {
       url,
       icon: draft.value.icon,
     };
+    const editingId = editingEngineId.value;
+    const persist = (body: typeof payload) =>
+      editingId
+        ? searchApi.updateEngine(editingId, {
+            ...body,
+            expectedUpdatedAt: originalEngine?.updatedAt,
+          })
+        : searchApi.createEngine(body);
 
-    if (editingEngineId.value) {
-      await searchApi.updateEngine(editingEngineId.value, payload);
-    } else {
-      await searchApi.createEngine(payload);
+    try {
+      await persist(payload);
+    } catch (error) {
+      // 表单停留过久时临时预览引用可能已被维护任务清理，用本地 data URL 重新上传后重试一次
+      if (
+        (error as Error).message.includes('图标不存在或无权使用') &&
+        payload.icon &&
+        draftPreview.value.startsWith('data:image/')
+      ) {
+        const iconFile = dataUrlToFile(draftPreview.value, 'engine-icon');
+        if (!iconFile) throw error;
+        const uploadedIcon = await searchApi.uploadIcon(iconFile);
+        draft.value.icon = uploadedIcon;
+        iconUploaded.value = true;
+        await persist({ ...payload, icon: uploadedIcon });
+      } else {
+        throw error;
+      }
     }
-    await loadEngines();
     formOpen.value = false;
     editingEngineId.value = null;
+    originalEngine = null;
     managerGuard.markClean();
+    await loadEngines();
     message.success('搜索引擎已保存');
   } catch (error) {
     message.error((error as Error).message);
@@ -970,7 +1197,7 @@ function deleteEngine(item: SearchEngine): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await searchApi.deleteEngine(item.id);
+        await searchApi.deleteEngine(item.id, item.updatedAt);
         await loadEngines();
         if (editingEngineId.value === item.id) cancelForm();
         message.success('已删除');
@@ -1121,7 +1348,12 @@ function openManager(): void {
                 <IconArrowUpRight class="row-external" />
               </button>
               <CatEmpty
-                v-if="bookmarkMatches.length === 0 && !bookmarkSearching && !bookmarkSearchError"
+                v-if="
+                  resultMode === 'bookmarks' &&
+                  bookmarkMatches.length === 0 &&
+                  !bookmarkSearching &&
+                  !bookmarkSearchError
+                "
                 size="xs"
                 text="没有匹配的书签"
                 hint="换个关键词，猫再翻翻书签"
@@ -1183,7 +1415,7 @@ function openManager(): void {
                 </button>
               </div>
               <CatEmpty
-                v-if="historyMatches.length === 0"
+                v-if="resultMode === 'history' && historyMatches.length === 0"
                 size="xs"
                 text="没有匹配的搜索历史"
                 hint="搜索过的内容会记在这里"
@@ -1193,7 +1425,7 @@ function openManager(): void {
         </div>
 
         <CatEmpty
-          v-if="!hasResults && !bookmarkSearching"
+          v-if="resultMode === 'split' && !hasResults && !bookmarkSearching && !bookmarkSearchError"
           size="sm"
           :text="
             urlTarget

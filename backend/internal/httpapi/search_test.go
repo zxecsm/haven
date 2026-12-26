@@ -617,6 +617,10 @@ func TestSearchIconsUploadServeFetchAndSSRF(t *testing.T) {
 		t.Fatalf("missing icon should 404: %d %s", res.code, res.body)
 	}
 
+	if e.state.lib.HasBookmarkIconPreview(context.Background(), e.adminID, file) {
+		t.Fatal("search engine attach should release bookmark icon preview claim")
+	}
+
 	// 成员不能盗用管理员上传的图标
 	stolen := e.jsonReq(http.MethodPost, "/api/search/engines", e.memberCookie, map[string]any{
 		"name": "盗图", "url": "https://steal.example/?q={query}", "icon": file,
@@ -918,14 +922,217 @@ func TestSearchHistory(t *testing.T) {
 		t.Fatalf("unexpected retained history: %v", kept)
 	}
 
-	// 没有引擎/偏好时记录搜索历史返回 204 但不会写入
+	// 没有引擎/偏好时记录搜索历史会自动初始化默认 Bing 并写入
 	empty := e.jsonReq(http.MethodPost, "/api/search/history", e.memberCookie, map[string]any{"query": "无引擎"})
 	if empty.code != http.StatusNoContent {
 		t.Fatalf("member history without engines=%d %s", empty.code, empty.body)
 	}
 	memberList := searchTestDecode(t, e.jsonReq(http.MethodGet, "/api/search/history", e.memberCookie, nil))
-	if len(memberList["items"].([]any)) != 0 {
-		t.Fatalf("history without engine should not record: %v", memberList)
+	memberItems := memberList["items"].([]any)
+	if len(memberItems) != 1 {
+		t.Fatalf("history without engine should auto-seed engine and record: %v", memberList)
+	}
+	if memberItems[0].(map[string]any)["query"] != "无引擎" ||
+		memberItems[0].(map[string]any)["engineName"] != "Bing" {
+		t.Fatalf("unexpected member history: %v", memberList)
+	}
+	memberEngines := searchTestDecode(t, e.jsonReq(http.MethodGet, "/api/search/engines", e.memberCookie, nil))
+	if len(memberEngines["items"].([]any)) != 1 {
+		t.Fatalf("expected single default engine: %v", memberEngines)
+	}
+}
+
+func TestSearchEngineExpectedUpdatedAtConflict(t *testing.T) {
+	e := searchTestNewEnv(t, nil)
+	if res := e.jsonReq(http.MethodGet, "/api/search/engines", e.adminCookie, nil); res.code != http.StatusOK {
+		t.Fatalf("seed default engine=%d %s", res.code, res.body)
+	}
+	created := searchTestCreateEngine(t, e, map[string]any{
+		"name": "版本引擎", "url": "https://version.example/?q={query}",
+	})
+	idValue := searchTestStr(created["id"])
+	updatedAt := searchTestNum(created["updatedAt"])
+	if updatedAt <= 0 {
+		t.Fatalf("created engine should include updatedAt: %v", created)
+	}
+
+	stale := e.jsonReq(http.MethodPatch, "/api/search/engines/"+idValue, e.adminCookie, map[string]any{
+		"name": "并发覆盖", "expectedUpdatedAt": 1,
+	})
+	if stale.code != http.StatusConflict || searchTestProblem(t, stale).Code != "SEARCH_ENGINE_CONFLICT" {
+		t.Fatalf("stale patch should conflict: %d %s", stale.code, stale.body)
+	}
+	updated := e.jsonReq(http.MethodPatch, "/api/search/engines/"+idValue, e.adminCookie, map[string]any{
+		"name": "版本引擎 2", "expectedUpdatedAt": updatedAt,
+	})
+	if updated.code != http.StatusOK {
+		t.Fatalf("matching patch=%d %s", updated.code, updated.body)
+	}
+	latestUpdatedAt := searchTestNum(searchTestDecode(t, updated)["updatedAt"])
+
+	staleDelete := e.jsonReq(http.MethodDelete, "/api/search/engines/"+idValue+"?expectedUpdatedAt=1", e.adminCookie, nil)
+	if staleDelete.code != http.StatusConflict {
+		t.Fatalf("stale delete should conflict: %d %s", staleDelete.code, staleDelete.body)
+	}
+	if res := e.jsonReq(http.MethodDelete,
+		"/api/search/engines/"+idValue+"?expectedUpdatedAt="+strconv.FormatInt(latestUpdatedAt, 10),
+		e.adminCookie, nil); res.code != http.StatusNoContent {
+		t.Fatalf("matching delete=%d %s", res.code, res.body)
+	}
+}
+
+func TestSearchConcurrentInvariantsAndEventOrdering(t *testing.T) {
+	e := searchTestNewEnv(t, func(cfg *config.FileConfig) error {
+		cfg.Limits.Search.Engines = 2
+		cfg.Limits.Search.History = 100
+		return nil
+	})
+	ctx := context.Background()
+
+	// 并发首次读取只应初始化一个默认 Bing
+	const readers = 8
+	start := make(chan struct{})
+	errCh := make(chan error, readers)
+	var wg sync.WaitGroup
+	for i := 0; i < readers; i += 1 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := e.state.searchEngines(ctx, e.memberID); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent engines read failed: %v", err)
+	}
+	rows, err := searchListEngineRows(ctx, e.db.SQL, e.memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Name != searchDefaultEngineName {
+		t.Fatalf("concurrent initial read should create exactly one default engine: %+v", rows)
+	}
+
+	// 并发创建不能突破上限
+	createStart := make(chan struct{})
+	createErrs := make(chan error, 2)
+	for index := 0; index < 2; index += 1 {
+		index := index
+		go func() {
+			<-createStart
+			_, err := e.state.searchCreateEngine(ctx, e.memberID, searchEngineInput{
+				Name: "并发引擎 " + strconv.Itoa(index),
+				URL:  "https://concurrent.example/?q={query}",
+			})
+			createErrs <- err
+		}()
+	}
+	close(createStart)
+	successCount := 0
+	for index := 0; index < 2; index += 1 {
+		if err := <-createErrs; err == nil {
+			successCount += 1
+		}
+	}
+	rows, err = searchListEngineRows(ctx, e.db.SQL, e.memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successCount != 1 || len(rows) != 2 {
+		t.Fatalf("concurrent create should respect limit: successes=%d rows=%d", successCount, len(rows))
+	}
+
+	// 并发删除不同引擎不能把最后一个删掉
+	delStart := make(chan struct{})
+	delErrs := make(chan error, 2)
+	for _, row := range rows {
+		row := row
+		go func() {
+			<-delStart
+			delErrs <- e.state.searchDeleteEngine(ctx, e.memberID, row.ID, 0)
+		}()
+	}
+	close(delStart)
+	delSuccess := 0
+	for index := 0; index < 2; index += 1 {
+		if err := <-delErrs; err == nil {
+			delSuccess += 1
+		}
+	}
+	rows, err = searchListEngineRows(ctx, e.db.SQL, e.memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delSuccess != 1 || len(rows) != 1 {
+		t.Fatalf("concurrent delete should keep at least one engine: successes=%d rows=%d", delSuccess, len(rows))
+	}
+
+	// 并发记录/清空历史时，按推送顺序回放得到的状态应与最终数据库状态一致
+	if err := e.state.searchClearHistory(ctx, e.memberID); err != nil {
+		t.Fatal(err)
+	}
+	base := len(e.pushesFor("search", e.memberID))
+	var opWG sync.WaitGroup
+	opErrs := make(chan error, 12)
+	for index := 0; index < 8; index += 1 {
+		index := index
+		opWG.Add(1)
+		go func() {
+			defer opWG.Done()
+			_, err := e.state.searchRecordHistory(ctx, e.memberID, searchHistoryInput{
+				Query: "并发历史 " + strconv.Itoa(index),
+				Kind:  "search",
+			})
+			if err != nil {
+				opErrs <- err
+			}
+		}()
+	}
+	for index := 0; index < 4; index += 1 {
+		opWG.Add(1)
+		go func() {
+			defer opWG.Done()
+			if err := e.state.searchClearHistory(ctx, e.memberID); err != nil {
+				opErrs <- err
+			}
+		}()
+	}
+	opWG.Wait()
+	close(opErrs)
+	for err := range opErrs {
+		t.Fatalf("concurrent history op failed: %v", err)
+	}
+
+	replayed := make(map[string]struct{})
+	for _, push := range e.pushesFor("search", e.memberID)[base:] {
+		payload := searchTestToMap(t, push.Data)
+		switch payload["kind"] {
+		case "history":
+			item, ok := payload["item"].(map[string]any)
+			if !ok {
+				continue
+			}
+			replayed[searchTestStr(item["query"])] = struct{}{}
+		case "history-cleared":
+			replayed = make(map[string]struct{})
+		}
+	}
+	finalItems, err := e.state.searchHistory(ctx, e.memberID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replayed) != len(finalItems) {
+		t.Fatalf("replayed event state=%v final db=%v", replayed, finalItems)
+	}
+	for _, item := range finalItems {
+		if _, ok := replayed[item.Query]; !ok {
+			t.Fatalf("final db item %q missing from replayed events: %v", item.Query, replayed)
+		}
 	}
 }
 

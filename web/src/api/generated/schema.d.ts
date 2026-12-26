@@ -7120,6 +7120,7 @@ export interface components {
             url: string;
             icon: string;
             sortOrder: number;
+            updatedAt: number;
         };
         SearchEngineInput: {
             name: string;
@@ -7134,6 +7135,7 @@ export interface components {
             color?: string;
             url?: string;
             icon?: string;
+            expectedUpdatedAt?: number;
         };
         SearchEngineLimits: {
             engines: number;
@@ -10815,7 +10817,9 @@ export interface operations {
     };
     listBookmarkHistory: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10833,6 +10837,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };
@@ -10860,6 +10865,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
         };
     };
     clearBookmarkHistory: {
@@ -15819,7 +15825,9 @@ export interface operations {
     };
     deleteSearchEngine: {
         parameters: {
-            query?: never;
+            query?: {
+                expectedUpdatedAt?: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -15838,6 +15846,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     updateSearchEngine: {
@@ -15867,6 +15876,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     setCurrentSearchEngine: {
@@ -15946,6 +15956,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
         };
     };

@@ -60,7 +60,7 @@ func (s *serverState) handleBmkHistoryList(c *gin.Context) {
 	rows, err := s.db.SQL.QueryContext(c.Request.Context(),
 		`SELECT b.id, b.title, b.url, b.icon, h.opened_at
 		 FROM bookmark_history h
-		 JOIN bookmark b ON b.id = h.bookmark_id
+		 JOIN bookmark b ON b.id = h.bookmark_id AND b.user_id = h.user_id
 		 WHERE h.user_id = ? AND b.deleted_at IS NULL
 		 ORDER BY h.opened_at DESC, h.bookmark_id DESC
 		 LIMIT ?`, user.ID, limit)
@@ -102,6 +102,8 @@ func (s *serverState) handleBmkHistoryRecord(c *gin.Context) {
 	}
 	user := currentUserFrom(c)
 	ctx := c.Request.Context()
+	unlock := s.lockSearchUser(user.ID)
+	defer unlock()
 	bookmark, err := bmkBookmarkFindOwned(ctx, s.db.SQL, user.ID, bookmarkID)
 	if err != nil {
 		abortWithError(c, err)
@@ -153,6 +155,8 @@ func (s *serverState) handleBmkHistoryRecord(c *gin.Context) {
 func (s *serverState) handleBmkHistoryClear(c *gin.Context) {
 	user := currentUserFrom(c)
 	ctx := c.Request.Context()
+	unlock := s.lockSearchUser(user.ID)
+	defer unlock()
 	if _, err := s.db.SQL.ExecContext(ctx, "DELETE FROM bookmark_history WHERE user_id = ?", user.ID); err != nil {
 		abortWithError(c, err)
 		return

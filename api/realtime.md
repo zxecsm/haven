@@ -42,7 +42,7 @@
 | 事件 | `{"t":"event","topic":"chat","seq":42,"ts":1700000000000,"data":{...}}` | `seq` 是当前进程内跨所有主题单调递增的全局序号；`ts` 为事件时间。 |
 | 心跳响应 | `{"t":"pong","id":"abc"}` | 仅响应客户端 `ping`；`id` 保留原类型（字符串/数字），缺失时省略。 |
 | 重同步 | `{"t":"resync","topics":["chat"]}` | 请求的 `seq` 已超出该主题历史可重放范围时发送（见 1.4）。 |
-| 主动关闭 | `{"t":"bye","reason":"shutdown"}` | 服务端会在优雅关闭前发送（随后发送 WebSocket Close 帧）；因慢消费被强制断开时可能不发送。 |
+| 主动关闭 | `{"t":"bye","reason":"shutdown"}` | 服务端会在优雅关闭前发送（随后发送 WebSocket Close 帧）。 |
 
 ### 1.4 历史与重放
 
@@ -58,14 +58,14 @@
 
 - 服务端心跳周期 **30 秒**：发送 WebSocket 控制帧 `Ping`，并检查上一条 `Pong` 是否到达；未到达则直接断开（不发送 `bye`）。心跳同时校验登录会话有效期与用户 active 状态，以及 `min(session.expiresAt, session.createdAt + maxLifetimeDays)`。
 - 前端应用层建议每 25 秒发送 `{"t":"ping","id":...}`，10 秒内未收到任何服务端消息视为链路假死并重连。
-- 服务端写超时 **10 秒**；发送队列容量 **256** 条；单连接待发送缓冲上限 **1 MiB**。队列满或缓冲超限视为慢消费者，直接强制断开（可能不发送 `bye`）。
+- 服务端写超时 **10 秒**；发送队列容量 **256** 条；单连接待发送缓冲上限 **1 MiB**。队列满或缓冲超限时丢弃当前事件并保留连接（客户端应在重连、窗口重新获得焦点/回到前台时补拉全量；定向推送事件无法通过 `seq` 重放）。
 - 优雅关闭流程：先发送 `bye` 帧，再发送 Close 帧；若 250ms 内未完成则强制关闭。停机时等待排空最多 500ms，然后强制关闭剩余连接。
 - 关闭码：
   - `1000`：客户端正常关闭。
   - `1001`（Going Away）：服务端停机 / hub 已关闭时关闭连接（`bye.reason = "shutdown"` 或关闭原因）。
   - `1008`（Policy Violation）：超过每用户 10 个连接，淘汰最旧连接（`bye.reason = "too many connections"`）。
   - `4001`：会话失效/过期/被吊销、账号变更/停用、2FA 重置、改密等（`bye.reason` 为具体原因，如 `session expired`、`session revoked`）。
-  - 普通断线/网络错误/慢消费者强制断开时由底层关闭，对端可能看到 `1006` 等异常关闭码。
+  - 普通断线/网络错误/队列满丢弃事件不会关闭连接；底层断开时对端可能看到 `1006` 等异常关闭码。
 - Close reason 会截断到最多 123 字节（UTF-8 边界安全）。
 
 ### 1.6 主题与事件负载
@@ -120,7 +120,7 @@
 - `reminders`：`{"kind":"reminder-created|reminder-updated","reminder": Reminder,"counts": ReminderCounts}`、`{"kind":"reminder-deleted","ids":[...],"counts":...}`、`{"kind":"reminder-cleared","removed":n,"counts":...}`、`{"kind":"reminder-bulk","action":"complete|uncomplete|pin|unpin|delete","ids":[...],"doneAt"?,"pinned"?,"counts":...}`。所有事件都附带最新 `counts`。
 - `bookmarks`：`{"kind":"bookmark-created|bookmark-updated","bookmark": Bookmark}`、`{"kind":"bookmark-trashed|bookmark-restored|bookmark-purged","ids":[...]}`、`{"kind":"bookmark-moved","ids":[...],"groupId":...}`、`{"kind":"bookmark-reordered","ids"?:[...],"bookmark"?:Bookmark,"groupId":...}`、`{"kind":"bookmark-icon","id":"...","icon":"..."}`、`{"kind":"group-created|group-updated","group": BookmarkGroup,...}`、`{"kind":"group-removed","ids":[...]}`、`{"kind":"group-reordered","ids":[...],"parentId":...}`、`{"kind":"bookmarks-imported","groups":n,"bookmarks":n,"skipped":n}`。
 - `shares`：`{"type":"shares"}`（分享列表变化，客户端重新拉取）。
-- `search`：`{"kind":"engines","items":[SearchEngine...],"currentEngineId":...}`、`{"kind":"history","item": SearchHistoryEntry}`、`{"kind":"current-engine","engineId":"..."}`、`{"kind":"history-cleared"}`、`{"kind":"bookmark-history","item": BookmarkHistoryEntry}`、`{"kind":"bookmark-history-cleared"}`。
+- `search`：`{"kind":"engines","items":[SearchEngine...],"currentEngineId":...}`、`{"kind":"history","item": SearchHistoryEntry}`、`{"kind":"current-engine","engineId":"..."}`、`{"kind":"history-cleared"}`、`{"kind":"bookmark-history","item": BookmarkHistoryEntry}`、`{"kind":"bookmark-history-cleared"}`。同一用户的搜索事件按变更顺序串行推送；定向推送不进入历史，断线或丢弃后由客户端全量补拉。
 - `music`：`{"type":"library"}`、`{"type":"playlists","userId":"..."}`、`{"type":"favorite","ids":[...],"favorite":bool}`、`{"type":"playback","state": MusicPlaybackState}`、`{"type":"devices","devices":[...]}`、`{"type":"remote","targetDeviceId":"...","from":{"id","name"},"command":{...}}`（`command` 为 `MusicRemoteCommand`，含 `playTrack` 时的 `queue`/`queueTracks`）。
 - `images` / `wallpapers`：`{"type":"library"}`（相应资源库变化，客户端重新拉取）。
 - `ssh`：`{"type":"hosts"}` 或 `{"type":"quick"}`（SSH 主机树 / 快捷命令变化）。

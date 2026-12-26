@@ -2099,6 +2099,8 @@ paths:
       summary: 最近打开的书签历史
       security:
         - cookieAuth: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
       responses:
         '200':
           description: 书签历史
@@ -2109,6 +2111,7 @@ paths:
                 required: [items]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/BookmarkHistoryEntry' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
     post:
       tags: [Search]
@@ -2127,6 +2130,7 @@ paths:
       responses:
         '204': { description: 已记录 }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '401': { $ref: '#/components/responses/Unauthorized' }
     delete:
       tags: [Search]
@@ -6054,6 +6058,7 @@ paths:
                 $ref: '#/components/schemas/SearchEngine'
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '401': { $ref: '#/components/responses/Unauthorized' }
     delete:
       tags: [Search]
@@ -6063,11 +6068,13 @@ paths:
         - cookieAuth: []
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: expectedUpdatedAt, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '204':
           description: 已删除
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/search/current-engine:
     put:
@@ -6135,6 +6142,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SearchIconFetchResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/search/icons/{file}:
@@ -10726,7 +10734,7 @@ components:
         nextCursor: { type: string, nullable: true }
     SearchEngine:
       type: object
-      required: [id, name, letter, color, url, icon, sortOrder]
+      required: [id, name, letter, color, url, icon, sortOrder, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
@@ -10735,6 +10743,7 @@ components:
         url: { type: string }
         icon: { type: string }
         sortOrder: { type: integer }
+        updatedAt: { type: integer }
     SearchEngineInput:
       type: object
       required: [name, url]
@@ -10752,6 +10761,7 @@ components:
         color: { type: string }
         url: { type: string }
         icon: { type: string }
+        expectedUpdatedAt: { type: integer, minimum: 0 }
     SearchEngineLimits:
       type: object
       required: [engines, history]

@@ -55,6 +55,7 @@ type serverState struct {
 	loginLimiter  *memoryRateLimiter
 	statusLimiter *memoryRateLimiter
 	realtime      *realtimeHub
+	searchLocks   keyedMutex
 }
 
 func newServerState(deps Deps) *serverState {

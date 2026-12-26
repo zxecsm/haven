@@ -3,16 +3,60 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/library"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 )
+
+// keyedMutex 按用户串行化搜索模块的变更、快照与事件推送，
+// 保证同一用户的数据库提交顺序与实时事件顺序一致。
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*keyedMutexEntry
+}
+
+type keyedMutexEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (m *keyedMutex) lock(key string) func() {
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = make(map[string]*keyedMutexEntry)
+	}
+	entry := m.locks[key]
+	if entry == nil {
+		entry = &keyedMutexEntry{}
+		m.locks[key] = entry
+	}
+	entry.refs++
+	m.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		m.mu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(m.locks, key)
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (s *serverState) lockSearchUser(userID string) func() {
+	return s.searchLocks.lock("search:" + userID)
+}
 
 const (
 	searchDefaultEngineName   = "Bing"
@@ -45,6 +89,7 @@ type searchPublicEngine struct {
 	URL       string `json:"url"`
 	Icon      string `json:"icon"`
 	SortOrder int64  `json:"sortOrder"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 type searchPublicHistory struct {
@@ -81,6 +126,7 @@ func searchToPublicEngine(row searchEngineRow) searchPublicEngine {
 		URL:       row.URL,
 		Icon:      row.Icon,
 		SortOrder: row.SortOrder,
+		UpdatedAt: row.UpdatedAt,
 	}
 }
 
@@ -369,8 +415,25 @@ func (s *serverState) searchNormalizeIcon(ctx context.Context, userID, icon stri
 	return icon, nil
 }
 
-func (s *serverState) searchEnginesView(ctx context.Context, userID string) (*searchEnginesView, error) {
-	count, err := searchCountEngineRows(ctx, s.db.SQL, userID)
+// searchEngines 读取搜索引擎视图；首次访问时初始化默认 Bing 并写入偏好。
+// 全部在用户互斥锁内完成，避免并发 GET 重复创建默认引擎或事件乱序。
+func (s *serverState) searchEngines(ctx context.Context, userID string) (*searchEnginesResponse, error) {
+	unlock := s.lockSearchUser(userID)
+	defer unlock()
+	view, err := s.searchEnginesViewOn(ctx, s.db.SQL, userID)
+	if err != nil {
+		return nil, err
+	}
+	limits := s.searchLimits()
+	return &searchEnginesResponse{
+		Items:           view.Items,
+		CurrentEngineID: view.CurrentEngineID,
+		Limits:          searchEngineLimits{Engines: limits.Engines, History: limits.History},
+	}, nil
+}
+
+func (s *serverState) searchEnginesViewOn(ctx context.Context, q bmkSQL, userID string) (*searchEnginesView, error) {
+	count, err := searchCountEngineRows(ctx, q, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -388,15 +451,15 @@ func (s *serverState) searchEnginesView(ctx context.Context, userID string) (*se
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
-		if err := searchInsertEngineRow(ctx, s.db.SQL, row); err != nil {
+		if err := searchInsertEngineRow(ctx, q, row); err != nil {
 			return nil, err
 		}
 		rowID := row.ID
-		if err := searchSetPreference(ctx, s.db.SQL, userID, &rowID); err != nil {
+		if err := searchSetPreference(ctx, q, userID, &rowID); err != nil {
 			return nil, err
 		}
 	}
-	rows, err := searchListEngineRows(ctx, s.db.SQL, userID)
+	rows, err := searchListEngineRows(ctx, q, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +467,7 @@ func (s *serverState) searchEnginesView(ctx context.Context, userID string) (*se
 	for _, row := range rows {
 		items = append(items, searchToPublicEngine(row))
 	}
-	current, err := searchGetPreference(ctx, s.db.SQL, userID)
+	current, err := searchGetPreference(ctx, q, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +487,7 @@ func (s *serverState) searchEnginesView(ctx context.Context, userID string) (*se
 	} else if len(items) > 0 {
 		value := items[0].ID
 		currentPtr = &value
-		if err := searchSetPreference(ctx, s.db.SQL, userID, &value); err != nil {
+		if err := searchSetPreference(ctx, q, userID, &value); err != nil {
 			return nil, err
 		}
 	}
@@ -450,27 +513,12 @@ func (s *serverState) searchEmitHistory(userID string, item *searchPublicHistory
 	})
 }
 
-func (s *serverState) searchEngines(ctx context.Context, userID string) (*searchEnginesResponse, error) {
-	view, err := s.searchEnginesView(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	limits := s.searchLimits()
-	return &searchEnginesResponse{
-		Items:           view.Items,
-		CurrentEngineID: view.CurrentEngineID,
-		Limits:          searchEngineLimits{Engines: limits.Engines, History: limits.History},
-	}, nil
-}
-
 func (s *serverState) searchCreateEngine(ctx context.Context, userID string, input searchEngineInput) (*searchPublicEngine, error) {
+	unlock := s.lockSearchUser(userID)
+	defer unlock()
 	limits := s.searchLimits()
-	count, err := searchCountEngineRows(ctx, s.db.SQL, userID)
-	if err != nil {
-		return nil, err
-	}
-	if count >= limits.Engines {
-		return nil, apperr.BadRequest(fmt.Sprintf("最多只能保存 %d 个搜索引擎", limits.Engines))
+	if limits.Engines < 1 {
+		limits.Engines = 1
 	}
 	name := bmkSliceJS(strings.TrimSpace(input.Name), 40)
 	if name == "" {
@@ -495,42 +543,60 @@ func (s *serverState) searchCreateEngine(ctx context.Context, userID string, inp
 	if input.Color != nil {
 		color = searchNormalizeColor(*input.Color)
 	}
-	maxOrder, err := searchMaxEngineSortOrder(ctx, s.db.SQL, userID)
-	if err != nil {
-		return nil, err
-	}
-	now := timeutil.NowMs()
-	row := searchEngineRow{
-		ID:        id.New(),
-		UserID:    userID,
-		Name:      name,
-		Letter:    searchNormalizeLetter(name, letterInput),
-		Color:     color,
-		URL:       urlValue,
-		Icon:      icon,
-		SortOrder: maxOrder + 1024,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if err := searchInsertEngineRow(ctx, s.db.SQL, row); err != nil {
-		return nil, err
-	}
-	if icon != "" {
-		if err := s.lib.SetRef(ctx, searchEngineIconOwnerType, row.ID, userID, icon); err != nil {
-			return nil, err
+
+	var row searchEngineRow
+	var view *searchEnginesView
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		count, err := searchCountEngineRows(ctx, tx, userID)
+		if err != nil {
+			return err
 		}
-	}
-	pref, err := searchGetPreference(ctx, s.db.SQL, userID)
-	if err != nil {
-		return nil, err
-	}
-	if pref == "" {
-		rowID := row.ID
-		if err := searchSetPreference(ctx, s.db.SQL, userID, &rowID); err != nil {
-			return nil, err
+		if count >= limits.Engines {
+			return apperr.BadRequest(fmt.Sprintf("最多只能保存 %d 个搜索引擎", limits.Engines))
 		}
-	}
-	view, err := s.searchEnginesView(ctx, userID)
+		maxOrder, err := searchMaxEngineSortOrder(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		now := timeutil.NowMs()
+		row = searchEngineRow{
+			ID:        id.New(),
+			UserID:    userID,
+			Name:      name,
+			Letter:    searchNormalizeLetter(name, letterInput),
+			Color:     color,
+			URL:       urlValue,
+			Icon:      icon,
+			SortOrder: maxOrder + 1024,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := searchInsertEngineRow(ctx, tx, row); err != nil {
+			return err
+		}
+		if icon != "" {
+			if err := s.lib.SetRefTx(ctx, tx, searchEngineIconOwnerType, row.ID, userID, icon); err != nil {
+				return err
+			}
+			// 图标已正式挂到引擎，释放临时预览引用。
+			if err := s.lib.RemoveRefTx(ctx, tx, library.BookmarkIconPreviewOwner,
+				library.BookmarkIconPreviewID(userID, icon)); err != nil {
+				return err
+			}
+		}
+		pref, err := searchGetPreference(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if pref == "" {
+			rowID := row.ID
+			if err := searchSetPreference(ctx, tx, userID, &rowID); err != nil {
+				return err
+			}
+		}
+		view, err = s.searchEnginesViewOn(ctx, tx, userID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -539,70 +605,96 @@ func (s *serverState) searchCreateEngine(ctx context.Context, userID string, inp
 	return &out, nil
 }
 
-func (s *serverState) searchUpdateEngine(ctx context.Context, userID, engineID string, input searchEngineUpdateInput) (*searchPublicEngine, error) {
-	existing, err := searchFindEngineOwned(ctx, s.db.SQL, userID, engineID)
-	if err != nil {
-		return nil, err
-	}
-	if existing == nil {
-		return nil, apperr.NotFound("搜索引擎不存在")
-	}
-	name := existing.Name
-	if input.Name != nil {
-		name = bmkSliceJS(strings.TrimSpace(*input.Name), 40)
-		if name == "" {
-			return nil, apperr.BadRequest("请输入名称")
-		}
-	}
-	urlValue := existing.URL
+func (s *serverState) searchUpdateEngine(ctx context.Context, userID, engineID string, input searchEngineUpdateInput, expectedUpdatedAt int64) (*searchPublicEngine, error) {
+	unlock := s.lockSearchUser(userID)
+	defer unlock()
+
+	var normalizedURL string
 	if input.URL != nil {
-		urlValue, err = searchNormalizeURL(*input.URL)
+		urlValue, err := searchNormalizeURL(*input.URL)
 		if err != nil {
 			return nil, err
 		}
+		normalizedURL = urlValue
 	}
-	icon := existing.Icon
+	var normalizedIcon string
 	if input.Icon != nil {
-		icon, err = s.searchNormalizeIcon(ctx, userID, *input.Icon)
+		icon, err := s.searchNormalizeIcon(ctx, userID, *input.Icon)
 		if err != nil {
 			return nil, err
 		}
+		normalizedIcon = icon
 	}
-	letter := existing.Letter
-	if input.Letter != nil || input.Name != nil {
-		letterInput := existing.Letter
-		if input.Letter != nil {
-			letterInput = *input.Letter
+
+	var updated searchEngineRow
+	var view *searchEnginesView
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := searchFindEngineOwned(ctx, tx, userID, engineID)
+		if err != nil {
+			return err
 		}
-		letter = searchNormalizeLetter(name, letterInput)
-	}
-	color := existing.Color
-	if input.Color != nil {
-		color = searchNormalizeColor(*input.Color)
-	}
-	updated := *existing
-	updated.Name = name
-	updated.Letter = letter
-	updated.Color = color
-	updated.URL = urlValue
-	updated.Icon = icon
-	updated.UpdatedAt = timeutil.NowMs()
-	if err := searchUpdateEngineRow(ctx, s.db.SQL, updated); err != nil {
-		return nil, err
-	}
-	if input.Icon != nil && icon != existing.Icon {
-		if existing.Icon != "" {
-			if err := s.lib.RemoveRef(ctx, searchEngineIconOwnerType, engineID); err != nil {
-				return nil, err
+		if existing == nil {
+			return apperr.NotFound("搜索引擎不存在")
+		}
+		if expectedUpdatedAt > 0 && existing.UpdatedAt != expectedUpdatedAt {
+			return apperr.New("SEARCH_ENGINE_CONFLICT", "搜索引擎已被其他设备修改，请刷新后重试", http.StatusConflict, "")
+		}
+		name := existing.Name
+		if input.Name != nil {
+			name = bmkSliceJS(strings.TrimSpace(*input.Name), 40)
+			if name == "" {
+				return apperr.BadRequest("请输入名称")
 			}
 		}
-		if icon != "" {
-			if err := s.lib.SetRef(ctx, searchEngineIconOwnerType, engineID, userID, icon); err != nil {
-				return nil, err
+		urlValue := existing.URL
+		if input.URL != nil {
+			urlValue = normalizedURL
+		}
+		icon := existing.Icon
+		if input.Icon != nil {
+			icon = normalizedIcon
+		}
+		letter := existing.Letter
+		if input.Letter != nil || input.Name != nil {
+			letterInput := existing.Letter
+			if input.Letter != nil {
+				letterInput = *input.Letter
+			}
+			letter = searchNormalizeLetter(name, letterInput)
+		}
+		color := existing.Color
+		if input.Color != nil {
+			color = searchNormalizeColor(*input.Color)
+		}
+		updated = *existing
+		updated.Name = name
+		updated.Letter = letter
+		updated.Color = color
+		updated.URL = urlValue
+		updated.Icon = icon
+		updated.UpdatedAt = timeutil.NowMs()
+		if err := searchUpdateEngineRow(ctx, tx, updated); err != nil {
+			return err
+		}
+		if icon != existing.Icon {
+			if existing.Icon != "" {
+				if err := s.lib.RemoveRefTx(ctx, tx, searchEngineIconOwnerType, engineID); err != nil {
+					return err
+				}
+			}
+			if icon != "" {
+				if err := s.lib.SetRefTx(ctx, tx, searchEngineIconOwnerType, engineID, userID, icon); err != nil {
+					return err
+				}
+				if err := s.lib.RemoveRefTx(ctx, tx, library.BookmarkIconPreviewOwner,
+					library.BookmarkIconPreviewID(userID, icon)); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	view, err := s.searchEnginesView(ctx, userID)
+		view, err = s.searchEnginesViewOn(ctx, tx, userID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -611,48 +703,57 @@ func (s *serverState) searchUpdateEngine(ctx context.Context, userID, engineID s
 	return &out, nil
 }
 
-func (s *serverState) searchDeleteEngine(ctx context.Context, userID, engineID string) error {
-	count, err := searchCountEngineRows(ctx, s.db.SQL, userID)
-	if err != nil {
-		return err
-	}
-	if count <= 1 {
-		return apperr.BadRequest("至少保留一个搜索引擎")
-	}
-	existing, err := searchFindEngineOwned(ctx, s.db.SQL, userID, engineID)
-	if err != nil {
-		return err
-	}
-	if existing == nil {
-		return apperr.NotFound("搜索引擎不存在")
-	}
-	if err := searchRemoveEngineRow(ctx, s.db.SQL, userID, engineID); err != nil {
-		return err
-	}
-	if existing.Icon != "" {
-		if err := s.lib.RemoveRef(ctx, searchEngineIconOwnerType, engineID); err != nil {
+func (s *serverState) searchDeleteEngine(ctx context.Context, userID, engineID string, expectedUpdatedAt int64) error {
+	unlock := s.lockSearchUser(userID)
+	defer unlock()
+	var view *searchEnginesView
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		count, err := searchCountEngineRows(ctx, tx, userID)
+		if err != nil {
 			return err
 		}
-	}
-	remaining, err := searchListEngineRows(ctx, s.db.SQL, userID)
-	if err != nil {
-		return err
-	}
-	current, err := searchGetPreference(ctx, s.db.SQL, userID)
-	if err != nil {
-		return err
-	}
-	if current == "" || current == engineID {
-		var next *string
-		if len(remaining) > 0 {
-			value := remaining[0].ID
-			next = &value
+		if count <= 1 {
+			return apperr.BadRequest("至少保留一个搜索引擎")
 		}
-		if err := searchSetPreference(ctx, s.db.SQL, userID, next); err != nil {
+		existing, err := searchFindEngineOwned(ctx, tx, userID, engineID)
+		if err != nil {
 			return err
 		}
-	}
-	view, err := s.searchEnginesView(ctx, userID)
+		if existing == nil {
+			return apperr.NotFound("搜索引擎不存在")
+		}
+		if expectedUpdatedAt > 0 && existing.UpdatedAt != expectedUpdatedAt {
+			return apperr.New("SEARCH_ENGINE_CONFLICT", "搜索引擎已被其他设备修改，请刷新后重试", http.StatusConflict, "")
+		}
+		if err := searchRemoveEngineRow(ctx, tx, userID, engineID); err != nil {
+			return err
+		}
+		if existing.Icon != "" {
+			if err := s.lib.RemoveRefTx(ctx, tx, searchEngineIconOwnerType, engineID); err != nil {
+				return err
+			}
+		}
+		remaining, err := searchListEngineRows(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		current, err := searchGetPreference(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if current == "" || current == engineID {
+			var next *string
+			if len(remaining) > 0 {
+				value := remaining[0].ID
+				next = &value
+			}
+			if err := searchSetPreference(ctx, tx, userID, next); err != nil {
+				return err
+			}
+		}
+		view, err = s.searchEnginesViewOn(ctx, tx, userID)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -661,14 +762,19 @@ func (s *serverState) searchDeleteEngine(ctx context.Context, userID, engineID s
 }
 
 func (s *serverState) searchSetCurrentEngine(ctx context.Context, userID, engineID string) error {
-	existing, err := searchFindEngineOwned(ctx, s.db.SQL, userID, engineID)
+	unlock := s.lockSearchUser(userID)
+	defer unlock()
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := searchFindEngineOwned(ctx, tx, userID, engineID)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return apperr.NotFound("搜索引擎不存在")
+		}
+		return searchSetPreference(ctx, tx, userID, &engineID)
+	})
 	if err != nil {
-		return err
-	}
-	if existing == nil {
-		return apperr.NotFound("搜索引擎不存在")
-	}
-	if err := searchSetPreference(ctx, s.db.SQL, userID, &engineID); err != nil {
 		return err
 	}
 	s.pushToUser(userID, "search", map[string]any{
@@ -689,20 +795,13 @@ func (s *serverState) searchHistory(ctx context.Context, userID string, limit in
 	return searchListHistoryRows(ctx, s.db.SQL, userID, limit)
 }
 
-func (s *serverState) searchUpsertHistory(ctx context.Context, userID, query string, engineID *string, engineName, kind string, now int64, retention int) (*searchPublicHistory, error) {
-	var item *searchPublicHistory
-	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		item, txErr = searchUpsertHistoryTx(ctx, tx, userID, query, engineID, engineName, kind, now, retention)
-		return txErr
-	})
-	if err != nil {
-		return nil, err
-	}
-	return item, nil
-}
+// ErrSearchEngineUnavailable 表示记录搜索历史时找不到可用的搜索引擎。
+var ErrSearchEngineUnavailable = errors.New("没有可用的搜索引擎")
 
 func (s *serverState) searchRecordHistory(ctx context.Context, userID string, input searchHistoryInput) (*searchPublicHistory, error) {
+	unlock := s.lockSearchUser(userID)
+	defer unlock()
+
 	kind := "search"
 	if input.Kind == "url" {
 		kind = "url"
@@ -713,7 +812,12 @@ func (s *serverState) searchRecordHistory(ctx context.Context, userID string, in
 		if err != nil {
 			return nil, err
 		}
-		item, err := s.searchUpsertHistory(ctx, userID, parsed.String(), nil, "", kind, timeutil.NowMs(), retention)
+		var item *searchPublicHistory
+		err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+			var txErr error
+			item, txErr = searchUpsertHistoryTx(ctx, tx, userID, parsed.String(), nil, "", kind, timeutil.NowMs(), retention)
+			return txErr
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -724,39 +828,72 @@ func (s *serverState) searchRecordHistory(ctx context.Context, userID string, in
 	if query == "" {
 		return nil, apperr.BadRequest("请输入关键词")
 	}
-	var engine *searchEngineRow
-	var err error
-	if input.EngineID != nil && *input.EngineID != "" {
-		engine, err = searchFindEngineOwned(ctx, s.db.SQL, userID, *input.EngineID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if engine == nil {
-		current, err := searchGetPreference(ctx, s.db.SQL, userID)
-		if err != nil {
-			return nil, err
-		}
-		if current != "" {
-			engine, err = searchFindEngineOwned(ctx, s.db.SQL, userID, current)
+
+	var item *searchPublicHistory
+	var seededView *searchEnginesView
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var engine *searchEngineRow
+		var err error
+		if input.EngineID != nil && *input.EngineID != "" {
+			engine, err = searchFindEngineOwned(ctx, tx, userID, *input.EngineID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
-	}
-	if engine == nil {
-		return nil, nil
-	}
-	engineID := engine.ID
-	item, err := s.searchUpsertHistory(ctx, userID, query, &engineID, engine.Name, kind, timeutil.NowMs(), retention)
+		if engine == nil {
+			current, err := searchGetPreference(ctx, tx, userID)
+			if err != nil {
+				return err
+			}
+			if current != "" {
+				engine, err = searchFindEngineOwned(ctx, tx, userID, current)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if engine == nil {
+			view, err := s.searchEnginesViewOn(ctx, tx, userID)
+			if err != nil {
+				return err
+			}
+			seededView = view
+			if view.CurrentEngineID != nil {
+				engine, err = searchFindEngineOwned(ctx, tx, userID, *view.CurrentEngineID)
+				if err != nil {
+					return err
+				}
+			}
+			if engine == nil && len(view.Items) > 0 {
+				engine, err = searchFindEngineOwned(ctx, tx, userID, view.Items[0].ID)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if engine == nil {
+			return ErrSearchEngineUnavailable
+		}
+		engineID := engine.ID
+		item, err = searchUpsertHistoryTx(ctx, tx, userID, query, &engineID, engine.Name, kind, timeutil.NowMs(), retention)
+		return err
+	})
 	if err != nil {
+		if errors.Is(err, ErrSearchEngineUnavailable) {
+			return nil, apperr.BadRequest("请先在搜索引擎管理里添加一个引擎")
+		}
 		return nil, err
+	}
+	if seededView != nil {
+		s.searchEmitEngines(userID, seededView)
 	}
 	s.searchEmitHistory(userID, item)
 	return item, nil
 }
 
 func (s *serverState) searchClearHistory(ctx context.Context, userID string) error {
+	unlock := s.lockSearchUser(userID)
+	defer unlock()
 	if _, err := s.db.SQL.ExecContext(ctx, "DELETE FROM search_history WHERE user_id = ?", userID); err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -106,16 +107,21 @@ func (s *Service) StoreBuffer(ctx context.Context, buf []byte, mime string) (*St
 	}, nil
 }
 
-// SetRef 建立或更新业务对象对 blob 的引用。
-func (s *Service) SetRef(ctx context.Context, ownerType, ownerID, userID, blobHash string) error {
-	blob, err := s.blobByHash(ctx, blobHash)
+type refQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func setRefOn(ctx context.Context, q refQueryer, ownerType, ownerID, userID, blobHash string) error {
+	var one int
+	err := q.QueryRowContext(ctx, "SELECT 1 FROM library_blob WHERE hash = ?", blobHash).Scan(&one)
+	if err == sql.ErrNoRows {
+		return apperr.BadRequest("文件库内容不存在")
+	}
 	if err != nil {
 		return err
 	}
-	if blob == nil {
-		return apperr.BadRequest("文件库内容不存在")
-	}
-	_, err = s.DB.SQL.ExecContext(ctx,
+	_, err = q.ExecContext(ctx,
 		`INSERT INTO library_ref (owner_type, owner_id, user_id, blob_hash, created_at)
 		 VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT(owner_type, owner_id)
@@ -124,11 +130,30 @@ func (s *Service) SetRef(ctx context.Context, ownerType, ownerID, userID, blobHa
 	return err
 }
 
-// RemoveRef 删除业务对象引用。
-func (s *Service) RemoveRef(ctx context.Context, ownerType, ownerID string) error {
-	_, err := s.DB.SQL.ExecContext(ctx,
+func removeRefOn(ctx context.Context, q refQueryer, ownerType, ownerID string) error {
+	_, err := q.ExecContext(ctx,
 		"DELETE FROM library_ref WHERE owner_type = ? AND owner_id = ?", ownerType, ownerID)
 	return err
+}
+
+// SetRef 建立或更新业务对象对 blob 的引用。
+func (s *Service) SetRef(ctx context.Context, ownerType, ownerID, userID, blobHash string) error {
+	return setRefOn(ctx, s.DB.SQL, ownerType, ownerID, userID, blobHash)
+}
+
+// SetRefTx 在调用方事务内建立或更新业务对象对 blob 的引用。
+func (s *Service) SetRefTx(ctx context.Context, tx *sql.Tx, ownerType, ownerID, userID, blobHash string) error {
+	return setRefOn(ctx, tx, ownerType, ownerID, userID, blobHash)
+}
+
+// RemoveRef 删除业务对象引用。
+func (s *Service) RemoveRef(ctx context.Context, ownerType, ownerID string) error {
+	return removeRefOn(ctx, s.DB.SQL, ownerType, ownerID)
+}
+
+// RemoveRefTx 在调用方事务内删除业务对象引用。
+func (s *Service) RemoveRefTx(ctx context.Context, tx *sql.Tx, ownerType, ownerID string) error {
+	return removeRefOn(ctx, tx, ownerType, ownerID)
 }
 
 // RefHash 返回业务对象引用的 blob 哈希，不存在返回空串。

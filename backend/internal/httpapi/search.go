@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -22,11 +25,12 @@ type searchEngineInput struct {
 }
 
 type searchEngineUpdateInput struct {
-	Name   *string
-	Letter *string
-	Color  *string
-	URL    *string
-	Icon   *string
+	Name              *string
+	Letter            *string
+	Color             *string
+	URL               *string
+	Icon              *string
+	ExpectedUpdatedAt int64
 }
 
 type searchHistoryInput struct {
@@ -189,7 +193,25 @@ func searchParseEngineUpdateInput(c *gin.Context) (searchEngineUpdateInput, erro
 		input.Icon = &icon
 	}
 
-	if !hasAny {
+	if value, present := obj["expectedUpdatedAt"]; present && value != nil {
+		switch number := value.(type) {
+		case json.Number:
+			parsed, err := strconv.ParseInt(number.String(), 10, 64)
+			if err != nil || parsed < 0 {
+				return input, fieldError("expectedUpdatedAt", "版本号格式不正确")
+			}
+			input.ExpectedUpdatedAt = parsed
+		case float64:
+			if number < 0 || number != math.Trunc(number) || number > math.MaxInt64 {
+				return input, fieldError("expectedUpdatedAt", "版本号格式不正确")
+			}
+			input.ExpectedUpdatedAt = int64(number)
+		default:
+			return input, fieldError("expectedUpdatedAt", "版本号格式不正确")
+		}
+	}
+
+	if !hasAny && input.ExpectedUpdatedAt == 0 {
 		return input, fieldError("", "至少提供一个字段")
 	}
 	return input, nil
@@ -293,7 +315,7 @@ func (s *serverState) handleSearchUpdateEngine(c *gin.Context) {
 		return
 	}
 	user := currentUserFrom(c)
-	engine, err := s.searchUpdateEngine(c.Request.Context(), user.ID, engineID, input)
+	engine, err := s.searchUpdateEngine(c.Request.Context(), user.ID, engineID, input, input.ExpectedUpdatedAt)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -307,8 +329,19 @@ func (s *serverState) handleSearchDeleteEngine(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	expectedUpdatedAt := int64(0)
+	if c.Request != nil {
+		if raw := c.Query("expectedUpdatedAt"); raw != "" {
+			value, convErr := bmkCoerceIntQuery("expectedUpdatedAt", raw, 0, 0)
+			if convErr != nil {
+				abortWithError(c, convErr)
+				return
+			}
+			expectedUpdatedAt = int64(value)
+		}
+	}
 	user := currentUserFrom(c)
-	if err := s.searchDeleteEngine(c.Request.Context(), user.ID, engineID); err != nil {
+	if err := s.searchDeleteEngine(c.Request.Context(), user.ID, engineID, expectedUpdatedAt); err != nil {
 		abortWithError(c, err)
 		return
 	}
@@ -442,8 +475,13 @@ func (s *serverState) handleSearchHistoryRecord(c *gin.Context) {
 		return
 	}
 	user := currentUserFrom(c)
-	if _, err := s.searchRecordHistory(c.Request.Context(), user.ID, input); err != nil {
+	item, err := s.searchRecordHistory(c.Request.Context(), user.ID, input)
+	if err != nil {
 		abortWithError(c, err)
+		return
+	}
+	if item == nil {
+		abortWithError(c, apperr.BadRequest("请先在搜索引擎管理里添加一个引擎"))
 		return
 	}
 	c.Status(http.StatusNoContent)
