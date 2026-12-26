@@ -5,7 +5,7 @@
 ARG NODE_IMAGE=node:24-slim
 # Go 版本固定到补丁版本，并与 backend/go.mod 的 go 指令保持一致（CI 会校验）。
 # 升级时两处同步修改；CI 的 setup-go 通过 go-version-file 自动读取 go.mod。
-ARG GO_IMAGE=golang:1.26.5-bookworm
+ARG GO_IMAGE=golang:1.27.5-bookworm
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:latest
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ARG GOPROXY=https://proxy.golang.org,direct

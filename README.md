@@ -113,7 +113,7 @@ Nginx 需设置 `X-Forwarded-For $proxy_add_x_forwarded_for`；Caddy 会自动�
 
 ## 本地开发
 
-需要 Go 1.26+ 与 Node.js 24+。所有工程命令统一收在 `scripts/tasks.mjs`，Windows（PowerShell / cmd）与 Linux / macOS 用法一致，无需安装 `make`：
+需要 Go 1.27+ 与 Node.js 24+。所有工程命令统一收在 `scripts/tasks.mjs`，Windows（PowerShell / cmd）与 Linux / macOS 用法一致，无需安装 `make`：
 
 ```bash
 # 首次：安装前端依赖
