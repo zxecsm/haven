@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -90,14 +91,18 @@ func (s *Service) CleanupOrphanRefs(ctx context.Context, hooks *CleanupHooks) (O
 
 func (s *Service) cleanupOrphanRefs(ctx context.Context, hooks *CleanupHooks) (OrphanRefCleanupResult, error) {
 	result := OrphanRefCleanupResult{}
-	graceCutoff := timeutil.NowMs() - libraryGraceMs
+	now := timeutil.NowMs()
 	for _, rule := range OrphanRefRules {
 		if err := hooks.checkAbort(ctx); err != nil {
 			return result, err
 		}
+		grace := rule.GraceMs
+		if grace <= 0 {
+			grace = libraryGraceMs
+		}
 		hooks.setDetail("检查 " + rule.Type + " 引用")
 		res, err := s.DB.SQL.ExecContext(ctx,
-			"DELETE FROM library_ref WHERE "+rule.Where+" AND created_at < ?", graceCutoff)
+			"DELETE FROM library_ref WHERE "+rule.Where+" AND created_at < ?", now-grace)
 		if err != nil {
 			return result, err
 		}
@@ -193,9 +198,56 @@ func (s *Service) SweepLibrary(ctx context.Context, hooks *CleanupHooks) (Librar
 	return s.sweepLibraryUnlocked(ctx, hooks)
 }
 
-func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks) (LibrarySweepResult, error) {
-	result := LibrarySweepResult{}
+// reconcileQuarantineLocked 把仍存在于 library_blob 但磁盘文件缺失的隔离文件恢复回文件库，
+// 用于修复“移动到隔离区后进程崩溃/删行失败”的窗口。
+func (s *Service) reconcileQuarantineLocked(ctx context.Context) {
+	root := s.Paths.TrashLibraryDir
+	if root == "" {
+		return
+	}
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		hash := entry.Name()
+		if !IsBlobHash(hash) {
+			return nil
+		}
+		var one int
+		err := s.DB.SQL.QueryRowContext(context.Background(),
+			"SELECT 1 FROM library_blob WHERE hash = ?", hash).Scan(&one)
+		if err != nil {
+			return nil
+		}
+		target, pathErr := s.BlobPath(hash)
+		if pathErr != nil || blobFileExists(target) {
+			return nil
+		}
+		_ = os.MkdirAll(filepath.Dir(target), 0o700)
+		_ = movePath(path, target)
+		return nil
+	})
+}
+
+// ReconcileLibraryTrash 供后台维护调用：恢复误留在隔离区但仍有 blob 行的文件。
+func (s *Service) ReconcileLibraryTrash(ctx context.Context) {
+	libraryMaintenanceMu.Lock()
+	defer libraryMaintenanceMu.Unlock()
+	s.reconcileQuarantineLocked(ctx)
+}
+
+func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks) (result LibrarySweepResult, err error) {
+	result = LibrarySweepResult{}
 	trashDir := ""
+	defer func() {
+		result.TrashDir = trashDir
+	}()
 	runDir := func() string {
 		if trashDir == "" {
 			trashDir = filepath.Join(s.Paths.TrashLibraryDir, id.New())
@@ -203,6 +255,7 @@ func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks)
 		return trashDir
 	}
 	graceCutoff := timeutil.NowMs() - libraryGraceMs
+	s.reconcileQuarantineLocked(ctx)
 
 	orphanRefs, err := s.cleanupOrphanRefs(ctx, hooks)
 	if err != nil {
@@ -263,22 +316,36 @@ func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks)
 			return result, err
 		}
 		if !s.moveToQuarantine(source, relativePath, runDir()) {
+			// 物理文件缺失时无法移入隔离区，若仍无引用则直接清理僵尸 blob 行。
+			if _, statErr := os.Stat(source); errors.Is(statErr, os.ErrNotExist) {
+				if removeErr := s.removeBlobRow(ctx, blob.hash); removeErr == nil {
+					s.RemoveBlobThumbnails(blob.hash)
+					result.RemovedBlobs++
+					hooks.add(1, 0, 0, "已清理缺失文件的记录 "+prefixShort(blob.hash))
+				}
+			}
 			continue
+		}
+		quarantinePath := filepath.Join(runDir(), relativePath)
+		rollback := func() {
+			_ = movePath(quarantinePath, source)
 		}
 		inUse, err = s.BlobInUse(ctx, blob.hash)
 		if err != nil {
+			rollback()
 			return result, err
 		}
 		refs, err = s.refCount(ctx, blob.hash)
 		if err != nil {
+			rollback()
 			return result, err
 		}
 		if inUse || refs > 0 {
-			_ = movePath(filepath.Join(runDir(), relativePath), source)
+			rollback()
 			continue
 		}
 		if err := s.removeBlobRow(ctx, blob.hash); err != nil {
-			_ = movePath(filepath.Join(runDir(), relativePath), source)
+			rollback()
 			if isForeignKeyErr(err) {
 				continue
 			}

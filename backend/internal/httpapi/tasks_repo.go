@@ -225,6 +225,7 @@ func taskRepoTrim(database *db.DB, userID string, keep int) error {
 	}
 	_, err := database.SQL.ExecContext(context.Background(), `DELETE FROM task
        WHERE user_id = ?
+         AND status IN ('done', 'error', 'cancelled', 'interrupted')
          AND id NOT IN (
            SELECT id FROM task WHERE user_id = ? ORDER BY created_at DESC LIMIT ?
          )`, userID, userID, keep)

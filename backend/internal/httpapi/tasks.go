@@ -359,23 +359,6 @@ func (m *taskManager) writeRowLocked(t *taskRecord) taskDBWrite {
 	}
 }
 
-func (m *taskManager) persistLocked(t *taskRecord) {
-	if t.ephemeral {
-		return
-	}
-	if m.state == nil || m.state.db == nil {
-		return
-	}
-	if err := taskRepoUpdate(m.state.db, m.writeRowLocked(t)); err != nil {
-		m.state.taskLogWarn("任务状态写入失败", zap.String("taskId", t.id), zap.Error(err))
-	}
-}
-
-func (m *taskManager) flushPersistLocked(t *taskRecord) {
-	taskStopTimer(&t.persistTimer)
-	m.persistLocked(t)
-}
-
 func (m *taskManager) touchLocked(t *taskRecord) {
 	if t.status != taskStatusRunning {
 		return
@@ -407,8 +390,9 @@ func (m *taskManager) touchLocked(t *taskRecord) {
 				return
 			}
 			cur.persistTimer = nil
-			m.persistLocked(cur)
+			write := m.writeRowLocked(cur)
 			m.mu.Unlock()
+			m.persistWrite(write)
 		})
 		t.persistTimer = timer
 	}
@@ -466,7 +450,6 @@ func (m *taskManager) startLocked(t *taskRecord) bool {
 	}
 	active[t.id] = struct{}{}
 	m.flushEmitLocked(t)
-	m.flushPersistLocked(t)
 	return true
 }
 
@@ -559,7 +542,7 @@ func (m *taskManager) armRetentionLocked(t *taskRecord, wait time.Duration) {
 	t.retentionTimer = timer
 }
 
-func (m *taskManager) finalizeLocked(t *taskRecord) []string {
+func (m *taskManager) finalizeLocked(t *taskRecord) ([]string, taskDBWrite) {
 	if active := m.running[t.userID]; active != nil {
 		delete(active, t.id)
 	}
@@ -570,7 +553,8 @@ func (m *taskManager) finalizeLocked(t *taskRecord) []string {
 	t.detail = ""
 
 	m.flushEmitLocked(t)
-	m.flushPersistLocked(t)
+	taskStopTimer(&t.persistTimer)
+	write := m.writeRowLocked(t)
 	if t.cancel != nil {
 		t.cancel()
 		t.cancel = nil
@@ -582,7 +566,16 @@ func (m *taskManager) finalizeLocked(t *taskRecord) []string {
 		wait = m.ephemeralRetention
 	}
 	m.armRetentionLocked(t, wait)
-	return launch
+	return launch, write
+}
+
+func (m *taskManager) persistWrite(w taskDBWrite) {
+	if m.state == nil || m.state.db == nil {
+		return
+	}
+	if err := taskRepoUpdate(m.state.db, w); err != nil {
+		m.state.taskLogWarn("任务状态写入失败", zap.String("taskId", w.ID), zap.Error(err))
+	}
 }
 
 func (m *taskManager) executeTask(taskID string) {
@@ -626,6 +619,7 @@ func (m *taskManager) executeTask(taskID string) {
 		return
 	}
 	aborted := (ctx != nil && ctx.Err() != nil) || t.cancelRequested
+	notifyFailure := false
 	if aborted {
 		t.status = taskStatusCancelled
 	} else if runErr != nil {
@@ -645,20 +639,27 @@ func (m *taskManager) executeTask(taskID string) {
 				raw = strings.ReplaceAll(raw, dataDir, "[data]")
 			}
 			t.errMsg = truncateString(raw, 1000)
-			m.notifyFailureLocked(t)
+			notifyFailure = true
 		}
 	} else {
-		t.result = result
-		t.hasResult = result != nil
 		t.status = taskStatusDone
 	}
+	// 取消/失败时如果执行器返回了部分结果（如清理报告），一并保留方便前端展示。
+	if result != nil && (t.status == taskStatusDone || t.status == taskStatusCancelled || t.status == taskStatusError) {
+		t.result = result
+		t.hasResult = true
+	}
 
-	launch := m.finalizeLocked(t)
+	launch, write := m.finalizeLocked(t)
 	m.mu.Unlock()
+	m.persistWrite(write)
+	if notifyFailure {
+		m.notifyFailureTask(t)
+	}
 	m.launch(launch)
 }
 
-func (m *taskManager) notifyFailureLocked(t *taskRecord) {
+func (m *taskManager) notifyFailureTask(t *taskRecord) {
 	if !id.IsUlid(t.userID) {
 		return
 	}
@@ -670,10 +671,10 @@ func (m *taskManager) notifyFailureLocked(t *taskRecord) {
 	}
 }
 
-func (m *taskManager) cancelTaskLocked(userID, taskID string) *taskView {
+func (m *taskManager) cancelTaskLocked(userID, taskID string) (*taskView, *taskDBWrite) {
 	t := m.tasks[taskID]
 	if t == nil || t.userID != userID {
-		return nil
+		return nil, nil
 	}
 
 	switch t.status {
@@ -699,10 +700,11 @@ func (m *taskManager) cancelTaskLocked(userID, taskID string) *taskView {
 		t.cancelRequested = true
 		t.finishedAt = taskI64Ptr(taskNowMs())
 		m.flushEmitLocked(t)
-		m.flushPersistLocked(t)
+		taskStopTimer(&t.persistTimer)
+		write := m.writeRowLocked(t)
 		m.armRetentionLocked(t, m.memoryRetention)
 		view := taskToView(t)
-		return &view
+		return &view, &write
 	case taskStatusRunning:
 		t.detail = "正在取消…"
 		t.cancelRequested = true
@@ -711,10 +713,10 @@ func (m *taskManager) cancelTaskLocked(userID, taskID string) *taskView {
 		}
 		m.flushEmitLocked(t)
 		view := taskToView(t)
-		return &view
+		return &view, nil
 	default:
 		view := taskToView(t)
-		return &view
+		return &view, nil
 	}
 }
 
@@ -726,8 +728,6 @@ func (s *serverState) taskStart(userID string, opts taskStartOptions, runner fun
 	}
 	ephemeral := opts.Ephemeral
 	lightweight := ephemeral && (opts.Type == "search" || opts.Type == "search-scan" || opts.Type == "size")
-
-	m.mu.Lock()
 	t := &taskRecord{
 		id:          id.New(),
 		userID:      userID,
@@ -740,18 +740,18 @@ func (s *serverState) taskStart(userID string, opts taskStartOptions, runner fun
 		createdAt:   taskNowMs(),
 		runner:      runner,
 	}
-	m.tasks[t.id] = t
-	if !ephemeral {
-		if s.db != nil {
-			write := m.writeRowLocked(t)
-			if err := taskRepoInsert(s.db, write); err != nil {
-				s.taskLogWarn("任务记录写入失败", zap.String("taskId", t.id), zap.Error(err))
-			} else if err := taskRepoTrim(s.db, userID, s.taskHistoryLimit()); err != nil {
-				s.taskLogWarn("任务记录写入失败", zap.String("taskId", t.id), zap.Error(err))
-			}
+	// 先在不持锁的状态下写入任务历史，避免数据库 I/O 阻塞所有任务列表/进度更新。
+	if !ephemeral && s.db != nil && m.state != nil {
+		write := m.writeRowLocked(t)
+		if err := taskRepoInsert(s.db, write); err != nil {
+			s.taskLogWarn("任务记录写入失败", zap.String("taskId", t.id), zap.Error(err))
+		} else if err := taskRepoTrim(s.db, userID, s.taskHistoryLimit()); err != nil {
+			s.taskLogWarn("任务记录写入失败", zap.String("taskId", t.id), zap.Error(err))
 		}
 	}
 
+	m.mu.Lock()
+	m.tasks[t.id] = t
 	m.queues[userID] = append(m.queues[userID], t.id)
 	launch := m.scheduleLocked(userID)
 	m.flushEmitLocked(t)
@@ -768,7 +768,6 @@ func (s *serverState) listTasks(userID string) []taskView {
 		return []taskView{}
 	}
 	limit := s.taskHistoryLimit()
-	m.mu.Lock()
 	merged := make(map[string]taskView)
 	if s.db != nil {
 		rows, err := taskRepoList(s.db, userID, limit)
@@ -780,6 +779,7 @@ func (s *serverState) listTasks(userID string) []taskView {
 			}
 		}
 	}
+	m.mu.Lock()
 	for _, t := range m.tasks {
 		if t.userID == userID {
 			merged[t.id] = taskToView(t)
@@ -839,8 +839,11 @@ func (s *serverState) cancelTask(userID, taskID string) *taskView {
 		return nil
 	}
 	m.mu.Lock()
-	view := m.cancelTaskLocked(userID, taskID)
+	view, write := m.cancelTaskLocked(userID, taskID)
 	m.mu.Unlock()
+	if write != nil {
+		m.persistWrite(*write)
+	}
 	return view
 }
 
@@ -977,10 +980,16 @@ func (s *serverState) cancelUserTasksAndWait(userID string, timeoutMs int) bool 
 				ids = append(ids, t.id)
 			}
 		}
+		var writes []taskDBWrite
 		for _, taskID := range ids {
-			m.cancelTaskLocked(userID, taskID)
+			if _, write := m.cancelTaskLocked(userID, taskID); write != nil {
+				writes = append(writes, *write)
+			}
 		}
 		m.mu.Unlock()
+		for _, write := range writes {
+			m.persistWrite(write)
+		}
 	}
 	return s.waitForUserTasks(userID, timeoutMs)
 }
@@ -999,10 +1008,16 @@ func (s *serverState) shutdownTasks(timeoutMs int) bool {
 			pending = append(pending, pendingTask{userID: t.userID, id: t.id})
 		}
 	}
+	var writes []taskDBWrite
 	for _, p := range pending {
-		m.cancelTaskLocked(p.userID, p.id)
+		if _, write := m.cancelTaskLocked(p.userID, p.id); write != nil {
+			writes = append(writes, *write)
+		}
 	}
 	m.mu.Unlock()
+	for _, write := range writes {
+		m.persistWrite(write)
+	}
 	return taskWaitUntil(func() bool { return !m.hasAnyPending() }, timeoutMs)
 }
 

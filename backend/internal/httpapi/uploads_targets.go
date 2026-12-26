@@ -689,20 +689,29 @@ func (s *serverState) uploadAttachMusicVideo(ctx context.Context, userID string,
 		return nil, err
 	}
 	now := timeutil.NowMs()
-	previousPath, previousSize := row.VideoPath, row.VideoSize
+	previousPath := row.VideoPath
+	restoreRef := func() {
+		if previousPath != "" {
+			_ = lib.SetRef(context.Background(), "music_video", row.ID, userID, previousPath)
+		} else {
+			_ = lib.RemoveRef(context.Background(), "music_video", row.ID)
+		}
+	}
+	if err := lib.SetRef(ctx, "music_video", row.ID, userID, stored.Hash); err != nil {
+		return nil, err
+	}
 	if _, err := s.db.SQL.ExecContext(ctx,
 		"UPDATE music_track SET video_path = ?, video_size = ?, updated_at = ? WHERE id = ?",
 		stored.Hash, stored.Size, now, row.ID); err != nil {
-		return nil, err
-	}
-	if err := lib.SetRef(ctx, "music_video", row.ID, userID, stored.Hash); err != nil {
-		_, _ = s.db.SQL.ExecContext(context.Background(),
-			"UPDATE music_track SET video_path = ?, video_size = ?, updated_at = ? WHERE id = ?",
-			previousPath, previousSize, row.UpdatedAt, row.ID)
+		restoreRef()
 		return nil, err
 	}
 	updated, err := s.uploadMusicFindTrack(ctx, row.ID)
 	if err != nil {
+		_, _ = s.db.SQL.ExecContext(context.Background(),
+			"UPDATE music_track SET video_path = ?, video_size = ?, updated_at = ? WHERE id = ?",
+			previousPath, row.VideoSize, row.UpdatedAt, row.ID)
+		restoreRef()
 		return nil, err
 	}
 	return s.uploadMusicPublicTrack(ctx, updated, userID), nil

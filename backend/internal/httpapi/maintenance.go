@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/zxecsm/haven/backend/internal/library"
 )
 
 // startBackgroundMaintenance 启动阶段 3 的后台维护任务（仅生产启动时传入 BackgroundCtx 才会运行）。
@@ -15,6 +17,16 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 			s.logger.Info("已清理过期上传分片", zap.Int("files", removed))
 		}
 		s.cleanupQuarantineForActiveUsers(ctx)
+		library.StartChallengeJanitor(ctx)
+
+		// 启动时对账：隔离区里仍有 blob 行的文件恢复回文件库
+		if s.lib != nil && s.db != nil {
+			s.lib.ReconcileLibraryTrash(ctx)
+			// 清理超过 7 天的文件库隔离区目录
+			if _, err := s.lib.PruneLibraryTrash(int64((7 * 24 * time.Hour) / time.Millisecond)); err != nil && s.logger != nil {
+				s.logger.Warn("清理文件库隔离区失败", zap.Error(err))
+			}
+		}
 
 		// 每小时清理文件库失效引用（只删 library_ref，不删除 blob）
 		if s.lib != nil && s.db != nil {
@@ -54,6 +66,10 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 					_, _ = s.cleanupExpiredFriendRequests(ctx)
 					_, _ = s.cleanupClearedChatMessages(ctx)
 					s.cleanupQuarantineForActiveUsers(ctx)
+					if s.lib != nil {
+						s.lib.ReconcileLibraryTrash(ctx)
+						_, _ = s.lib.PruneLibraryTrash(int64((7 * 24 * time.Hour) / time.Millisecond))
+					}
 					// 文件库物理清理保留给超级管理员手动触发（POST /api/library/cleanup），
 					// 避免自动删除仍可用于秒传恢复的 blob。
 				}

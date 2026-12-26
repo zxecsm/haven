@@ -262,6 +262,7 @@ func placeExclusiveAtomic(temp, target string) error {
 			_ = os.Remove(temp)
 			return fs.ErrExist
 		}
+		_ = os.Remove(temp)
 		return err
 	}
 	return nil
@@ -273,6 +274,7 @@ func writeBufferExclusiveAtomic(target string, data []byte) error {
 	}
 	temp := target + ".tmp-" + randomHex(8)
 	if err := os.WriteFile(temp, data, 0o600); err != nil {
+		_ = os.Remove(temp)
 		return err
 	}
 	return placeExclusiveAtomic(temp, target)
@@ -384,7 +386,25 @@ func (s *Service) StoreTemp(ctx context.Context, tempPath, mime string) (*Stored
 }
 
 // StoreTempWithHash 使用上传会话已算好的哈希把临时文件入库。
+// 入库前会重新校验实际内容哈希与简单哈希，避免错误的哈希状态污染内容寻址存储。
 func (s *Service) StoreTempWithHash(ctx context.Context, tempPath, mime, hash, quickHash string) (*StoredBlob, error) {
+	if !IsBlobHash(hash) || !IsBlobHash(quickHash) {
+		return nil, apperr.BadRequest("文件哈希格式不正确")
+	}
+	actualHash, err := FullHashFile(tempPath)
+	if err != nil {
+		return nil, err
+	}
+	if actualHash != hash {
+		return nil, apperr.BadRequest("文件完整哈希不一致，请重新上传")
+	}
+	actualQuick, err := QuickHashFile(tempPath)
+	if err != nil {
+		return nil, err
+	}
+	if actualQuick != quickHash {
+		return nil, apperr.BadRequest("文件简单哈希不一致，请重新上传")
+	}
 	return s.storePathWithHashes(ctx, tempPath, mime, hash, quickHash, true)
 }
 
@@ -417,6 +437,7 @@ func (s *Service) storePathWithHashes(ctx context.Context, sourcePath, mime, has
 				return nil, err
 			}
 			if err := placeExclusiveAtomic(temp, target); err != nil && !errors.Is(err, fs.ErrExist) {
+				_ = os.Remove(temp)
 				return nil, err
 			}
 			if err := s.ensureBlobRow(ctx, hash, quickHash, size, mime); err != nil {

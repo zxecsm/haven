@@ -18,6 +18,8 @@ import (
 const (
 	// BookmarkIconPreviewOwner 是书签图标预览临时引用的 owner_type。
 	BookmarkIconPreviewOwner = "bookmark_icon_preview"
+	// InstantPinOwner 是秒传消费到业务落库/后台复制完成之间的临时保护引用。
+	InstantPinOwner = "instant_pin"
 )
 
 // Service 是内容寻址 blob 与引用表的实现。

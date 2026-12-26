@@ -767,6 +767,12 @@ func (o musicCreateFromBlobOptions) shouldPublishLibrary() bool {
 }
 
 func (s *serverState) musicCreateTrackFromBlob(ctx context.Context, userID, blobHash string, blobSize int64, blobMime, filename, lyrics, visibility string, opts musicCreateFromBlobOptions) (*musicPublicTrack, error) {
+	if blobSize <= 0 {
+		return nil, apperr.BadRequest("文件为空")
+	}
+	if blobSize > s.uploadConfig().Uploads.Music {
+		return nil, apperr.BadRequest("音频大小超过系统限制")
+	}
 	m := s.musicDB()
 	playlistID, err := s.musicNormalizeUploadPlaylistID(ctx, m, userID, opts.PlaylistID)
 	if err != nil {

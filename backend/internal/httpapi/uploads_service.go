@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/config"
@@ -162,6 +163,29 @@ func (s *serverState) uploadReadMeta(userID, uploadID string) (*uploadMeta, erro
 	return &meta, nil
 }
 
+func uploadSwapFile(tempAbs, targetAbs string) error {
+	backup := targetAbs + ".bak-" + id.New()
+	hadTarget := false
+	if _, err := os.Lstat(targetAbs); err == nil {
+		if err := os.Rename(targetAbs, backup); err != nil {
+			return err
+		}
+		hadTarget = true
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(tempAbs, targetAbs); err != nil {
+		if hadTarget {
+			_ = os.Rename(backup, targetAbs)
+		}
+		return err
+	}
+	if hadTarget {
+		_ = os.Remove(backup)
+	}
+	return nil
+}
+
 func (s *serverState) uploadWriteMeta(userID, uploadID string, meta *uploadMeta) error {
 	metaPath, err := s.uploadMetaPath(userID, uploadID)
 	if err != nil {
@@ -171,7 +195,23 @@ func (s *serverState) uploadWriteMeta(userID, uploadID string, meta *uploadMeta)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(metaPath, data, 0o600)
+	temp := metaPath + ".tmp-" + id.New()
+	if err := os.WriteFile(temp, data, 0o600); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	if err := uploadSwapFile(temp, metaPath); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	return nil
+}
+
+func (s *serverState) uploadTouchMeta(userID, uploadID string) {
+	if metaPath, err := s.uploadMetaPath(userID, uploadID); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(metaPath, now, now)
+	}
 }
 
 func uploadFormatBytes(value int64) string {
@@ -519,20 +559,24 @@ func uploadMoveIntoPlace(tempAbs, targetAbs string, overwrite bool, tc *taskRunC
 		if _, statErr := os.Stat(targetAbs); statErr == nil {
 			return fs.ErrExist
 		}
+		if uploadSameDevice(tempAbs, targetAbs) {
+			if err := os.Rename(tempAbs, targetAbs); err == nil {
+				return nil
+			}
+			if _, statErr := os.Stat(targetAbs); statErr == nil {
+				return fs.ErrExist
+			}
+		}
 		if err := uploadCopyFileStream(tempAbs, targetAbs, true, tc); err != nil {
 			return err
 		}
 		_ = os.Remove(tempAbs)
 		return nil
 	}
+	// 覆盖时先在目标同目录备份旧文件，再原子替换；任何一步失败都恢复旧文件。
 	if uploadSameDevice(tempAbs, targetAbs) {
-		if err := os.Rename(tempAbs, targetAbs); err == nil {
+		if err := uploadSwapFile(tempAbs, targetAbs); err == nil {
 			return nil
-		}
-		if removeErr := os.Remove(targetAbs); removeErr == nil {
-			if err := os.Rename(tempAbs, targetAbs); err == nil {
-				return nil
-			}
 		}
 	}
 	// 临时文件必须放在目标目录，跨挂载点时才能通过同目录 rename 原子落位。
@@ -541,17 +585,11 @@ func uploadMoveIntoPlace(tempAbs, targetAbs string, overwrite bool, tc *taskRunC
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, targetAbs); err != nil {
-		if removeErr := os.Remove(targetAbs); removeErr == nil {
-			if retryErr := os.Rename(tmp, targetAbs); retryErr == nil {
-				_ = os.Remove(tempAbs)
-				return nil
-			}
-		}
+	_ = os.Chmod(tmp, mode)
+	if err := uploadSwapFile(tmp, targetAbs); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	_ = os.Chmod(targetAbs, mode)
 	_ = os.Remove(tempAbs)
 	return nil
 }
@@ -765,11 +803,20 @@ func (s *serverState) uploadFinishFile(ctx context.Context, userID string, meta 
 		s.fileRevokeShares(ctx, userID, target.rel)
 	}
 	entry, err := s.uploadBuildEntry(ctx, userID, target.rel, target.abs, name, false)
-	if err != nil {
-		return nil, err
-	}
-	if entry == nil {
-		return nil, errors.New("保存上传文件失败")
+	if err != nil || entry == nil {
+		// 文件已经落位，描述信息失败不应让上传会话卡在“已移动但无法重试”的状态。
+		if info, statErr := os.Stat(target.abs); statErr == nil {
+			entry = &uploadFileEntry{
+				Name: name, Path: target.rel, Kind: "file", Size: info.Size(),
+				Mtime: info.ModTime().UnixMilli(), Birthtime: info.ModTime().UnixMilli(),
+				Ctime: info.ModTime().UnixMilli(), Ext: uploadExtensionOf(name),
+			}
+		} else {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("保存上传文件失败")
+		}
 	}
 	s.fileMarkChanged(userID, target.rel)
 	return entry, nil
@@ -1094,6 +1141,7 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 		hashSession.offset = current + written
 		_ = s.uploadSaveHashState(userID, uploadID, hashSession)
 	}
+	s.uploadTouchMeta(userID, uploadID)
 	return current + written, nil
 }
 
@@ -1143,13 +1191,17 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 		return &uploadCompleteOutcome{result: result}, nil
 	}
 
+	// 持有 uploadActiveTasksMu 直到任务登记完成：runner 的 defer 删除也会等这把锁，
+	// 避免任务在登记前结束导致已结束的指针永久残留在 map 中。
 	uploadActiveTasksMu.Lock()
 	if existing := uploadActiveTasks[key]; existing != nil {
-		uploadActiveTasksMu.Unlock()
-		return &uploadCompleteOutcome{task: existing}, nil
+		if s.uploadActiveTaskRunning(existing) {
+			uploadActiveTasksMu.Unlock()
+			return &uploadCompleteOutcome{task: existing}, nil
+		}
+		// 排队中被取消或已结束的旧任务不再可用，清除后重新发起。
+		delete(uploadActiveTasks, key)
 	}
-	uploadActiveTasksMu.Unlock()
-
 	task := s.taskStart(
 		userID,
 		taskStartOptions{App: "files", Type: "upload-complete", Title: "上传落盘：" + meta.Name},
@@ -1159,20 +1211,22 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 			defer taskUnlock()
 			defer func() {
 				uploadActiveTasksMu.Lock()
-				delete(uploadActiveTasks, lockKey)
+				if cur := uploadActiveTasks[lockKey]; cur != nil && cur.ID == tcTaskID(tc) {
+					delete(uploadActiveTasks, lockKey)
+				}
 				uploadActiveTasksMu.Unlock()
 			}()
 			return s.uploadCompleteLocked(tc, userID, uploadID, tc)
 		},
 	)
 	if task == nil {
+		uploadActiveTasksMu.Unlock()
 		result, err := s.uploadCompleteLocked(ctx, userID, uploadID, nil)
 		if err != nil {
 			return nil, err
 		}
 		return &uploadCompleteOutcome{result: result}, nil
 	}
-	uploadActiveTasksMu.Lock()
 	uploadActiveTasks[key] = task
 	uploadActiveTasksMu.Unlock()
 	if task.ID != "" {
@@ -1182,10 +1236,47 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 	return &uploadCompleteOutcome{task: task}, nil
 }
 
+func tcTaskID(tc *taskRunContext) string {
+	if tc == nil || tc.manager == nil || tc.taskID == "" {
+		return ""
+	}
+	return tc.taskID
+}
+
+func (s *serverState) uploadActiveTaskRunning(view *taskView) bool {
+	if view == nil || view.ID == "" {
+		return false
+	}
+	m := s.taskManager()
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.tasks[view.ID]
+	if rec == nil {
+		return false
+	}
+	return rec.status == taskStatusQueued || rec.status == taskStatusRunning
+}
+
 var (
 	uploadActiveTasksMu sync.Mutex
 	uploadActiveTasks   = map[string]*taskView{}
 )
+
+func (s *serverState) uploadDiscardSession(userID, uploadID string) {
+	if partPath, err := s.uploadPartPath(userID, uploadID); err == nil {
+		_ = os.Remove(partPath)
+	}
+	if metaPath, err := s.uploadMetaPath(userID, uploadID); err == nil {
+		_ = os.Remove(metaPath)
+	}
+	if hashPath, err := s.uploadHashStatePath(userID, uploadID); err == nil {
+		_ = os.Remove(hashPath)
+	}
+	uploadHashCacheDelete(userID + ":" + uploadID)
+}
 
 func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID string, tc *taskRunContext) (any, error) {
 	if replay := s.uploadChatReplay(ctx, userID, uploadID); replay != nil {
@@ -1255,6 +1346,12 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 		if meta.ConversationID != "" {
 			message, err := s.uploadChatSend(ctx, userID, uploadID, meta, attachment)
 			if err != nil {
+				// 落库后发送失败（如已不在会话/回复目标失效）：释放悬空引用并结束会话，
+				// 避免 .part 已被消费导致重试永远卡在偏移不一致。
+				if key, _ := attachment["key"].(string); key != "" {
+					_ = s.lib.RemoveRef(ctx, "chat", chatUploadOwnerID(userID, key))
+				}
+				s.uploadDiscardSession(userID, uploadID)
 				return nil, err
 			}
 			combined := make(map[string]any, len(attachment)+1)
@@ -1268,13 +1365,7 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 		}
 	}
 
-	if metaPath, pathErr := s.uploadMetaPath(userID, uploadID); pathErr == nil {
-		_ = os.Remove(metaPath)
-	}
-	if hashPath, pathErr := s.uploadHashStatePath(userID, uploadID); pathErr == nil {
-		_ = os.Remove(hashPath)
-	}
-	uploadHashCacheDelete(userID + ":" + uploadID)
+	s.uploadDiscardSession(userID, uploadID)
 	return result, nil
 }
 
@@ -1286,16 +1377,7 @@ func (s *serverState) uploadAbort(ctx context.Context, userID, uploadID string) 
 	if _, err := s.uploadReadMeta(userID, uploadID); err != nil {
 		return err
 	}
-	if partPath, err := s.uploadPartPath(userID, uploadID); err == nil {
-		_ = os.Remove(partPath)
-	}
-	if metaPath, err := s.uploadMetaPath(userID, uploadID); err == nil {
-		_ = os.Remove(metaPath)
-	}
-	if hashPath, err := s.uploadHashStatePath(userID, uploadID); err == nil {
-		_ = os.Remove(hashPath)
-	}
-	uploadHashCacheDelete(userID + ":" + uploadID)
+	s.uploadDiscardSession(userID, uploadID)
 	return nil
 }
 
@@ -1310,28 +1392,66 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 	}
 	now := timeutil.NowMs()
 	removed := 0
+	// 按上传会话分组，用组内最新 mtime 判断是否过期，避免只删掉 json/hash 却留下 part。
+	sessions := map[string][]string{}
+	sessionLatest := map[string]int64{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".json") &&
-			!strings.HasSuffix(name, ".hash") && !strings.HasSuffix(name, ".tmp") {
-			continue
-		}
-		file := filepath.Join(dir, name)
-		info, err := os.Lstat(file)
-		if err != nil || now-info.ModTime().UnixMilli() < uploadStaleMs {
-			continue
-		}
-		if err := os.RemoveAll(file); err != nil {
-			continue
-		}
-		dot := strings.LastIndex(name, ".")
-		if dot > 0 {
-			base := name[:dot]
-			if id.IsUlid(base) {
-				uploadHashCacheDelete(userID + ":" + base)
+		base := ""
+		isSessionFile := false
+		for _, suffix := range []string{".part", ".json", ".hash"} {
+			if strings.HasSuffix(name, suffix) {
+				base = strings.TrimSuffix(name, suffix)
+				isSessionFile = id.IsUlid(base)
+				break
 			}
 		}
-		removed++
+		file := filepath.Join(dir, name)
+		info, statErr := os.Lstat(file)
+		if statErr != nil {
+			continue
+		}
+		if isSessionFile {
+			sessions[base] = append(sessions[base], name)
+			if ts := info.ModTime().UnixMilli(); ts > sessionLatest[base] {
+				sessionLatest[base] = ts
+			}
+			continue
+		}
+		// 其它临时文件（如 file-copy-*.tmp / file-up-*.tmp / 原子写临时文件）单独按 mtime 清理。
+		if strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".bak-") {
+			if now-info.ModTime().UnixMilli() < uploadStaleMs {
+				continue
+			}
+			if os.RemoveAll(file) == nil {
+				removed++
+			}
+		}
+	}
+	for base, names := range sessions {
+		if now-sessionLatest[base] < uploadStaleMs {
+			continue
+		}
+		key := uploadLockKey(s.paths.UploadsDir, userID, base)
+		unlock := uploadAcquireLock(key)
+		stillStale := true
+		for _, name := range names {
+			if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil {
+				if now-info.ModTime().UnixMilli() < uploadStaleMs {
+					stillStale = false
+					break
+				}
+			}
+		}
+		if stillStale {
+			for _, name := range names {
+				if os.RemoveAll(filepath.Join(dir, name)) == nil {
+					removed++
+				}
+			}
+			uploadHashCacheDelete(userID + ":" + base)
+		}
+		unlock()
 	}
 	return removed
 }

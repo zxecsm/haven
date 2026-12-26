@@ -37,8 +37,9 @@ const BlobInUseSQL = `
 const BlobInUseParams = 11
 
 type orphanRefRule struct {
-	Type  string
-	Where string
+	Type    string
+	Where   string
+	GraceMs int64
 }
 
 // OrphanRefRules 按旧 blobRefs.ts 的顺序保存各 owner_type 的失效引用清理条件。
@@ -49,12 +50,17 @@ var OrphanRefRules = []orphanRefRule{
     AND NOT EXISTS (
       SELECT 1 FROM chat_message m
       JOIN chat_member cm ON cm.conversation_id = m.conversation_id AND cm.left_at IS NULL
-      WHERE m.type NOT IN ('text', 'system') AND m.content = library_ref.blob_hash
+      WHERE m.type NOT IN ('text', 'system')
+        AND m.content = library_ref.blob_hash
+        AND instr(library_ref.owner_id, ':') > 1
+        AND m.from_id = substr(library_ref.owner_id, 1, instr(library_ref.owner_id, ':') - 1)
     )
     AND NOT EXISTS (
       SELECT 1 FROM chat_conversation c
       JOIN chat_member cm ON cm.conversation_id = c.id AND cm.left_at IS NULL
       WHERE c.avatar <> '' AND c.avatar = library_ref.blob_hash
+        AND instr(library_ref.owner_id, ':') > 1
+        AND cm.user_id = substr(library_ref.owner_id, 1, instr(library_ref.owner_id, ':') - 1)
     )`,
 	},
 	{
@@ -114,9 +120,16 @@ var OrphanRefRules = []orphanRefRule{
     )`,
 	},
 	{
-		// 预览引用只用于保存前展示，宽限期后统一清理
-		Type:  "bookmark_icon_preview",
-		Where: `owner_type = 'bookmark_icon_preview'`,
+		// 预览引用只用于保存前展示，宽限期后统一清理（放宽到 24 小时，避免长开编辑页失效）
+		Type:    "bookmark_icon_preview",
+		Where:   `owner_type = 'bookmark_icon_preview'`,
+		GraceMs: 24 * 60 * 60 * 1000,
+	},
+	{
+		// 秒传消费后的临时保护引用；正常结束后立即删除，异常崩溃时按宽限期兜底清理
+		Type:    "instant_pin",
+		Where:   `owner_type = 'instant_pin'`,
+		GraceMs: 24 * 60 * 60 * 1000,
 	},
 	{
 		Type: "search_engine_icon",

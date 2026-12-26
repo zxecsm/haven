@@ -7,12 +7,17 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 )
 
-const challengeTTLMs int64 = 10 * 60 * 1000
+const (
+	challengeTTLMs = 10 * 60 * 1000
+	// maxPendingChallenges 限制内存中未消费挑战数量，防止大量 probe 撑爆内存。
+	maxPendingChallenges = 4096
+)
 
 type challengeState struct {
 	ID        string
@@ -36,6 +41,46 @@ func cleanupChallengesLocked(now int64) {
 			delete(challenges, id)
 		}
 	}
+	for len(challenges) >= maxPendingChallenges {
+		oldestID := ""
+		oldestAt := int64(0)
+		for id, challenge := range challenges {
+			if oldestID == "" || challenge.CreatedAt < oldestAt {
+				oldestID = id
+				oldestAt = challenge.CreatedAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(challenges, oldestID)
+	}
+}
+
+// CleanupExpiredChallenges 主动清理过期/超量的挑战记录，供后台定时调用。
+func CleanupExpiredChallenges() {
+	challengeMu.Lock()
+	cleanupChallengesLocked(timeutil.NowMs())
+	challengeMu.Unlock()
+}
+
+// StartChallengeJanitor 启动挑战清理协程直到 ctx 结束。
+func StartChallengeJanitor(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				CleanupExpiredChallenges()
+			}
+		}
+	}()
 }
 
 // ProbeChallenge 是探测命中后返回给客户端的块挑战。
@@ -135,6 +180,7 @@ func (s *Service) Probe(ctx context.Context, userID string, size int64, quickHas
 		CreatedAt: timeutil.NowMs(),
 	}
 	challengeMu.Lock()
+	cleanupChallengesLocked(timeutil.NowMs())
 	challenges[id] = challenge
 	challengeMu.Unlock()
 
@@ -223,26 +269,43 @@ func (s *Service) VerifyChallenge(ctx context.Context, userID, challengeID strin
 
 // ConsumeChallenge 消费已通过的挑战并返回 blob 信息；哈希不匹配返回 nil, nil。
 func (s *Service) ConsumeChallenge(ctx context.Context, userID, challengeID, fullHash string) (*BlobInfo, error) {
+	blob, _, err := s.consumeChallenge(ctx, userID, challengeID, fullHash, false)
+	return blob, err
+}
+
+// ConsumeChallengePinned 消费挑战并立即建立临时保护引用，直到调用方显式移除。
+func (s *Service) ConsumeChallengePinned(ctx context.Context, userID, challengeID, fullHash string) (*BlobInfo, string, error) {
+	return s.consumeChallenge(ctx, userID, challengeID, fullHash, true)
+}
+
+func (s *Service) consumeChallenge(ctx context.Context, userID, challengeID, fullHash string, pin bool) (*BlobInfo, string, error) {
 	challengeMu.Lock()
 	cleanupChallengesLocked(timeutil.NowMs())
 	challenge := challenges[challengeID]
 	if challenge == nil || challenge.UserID != userID || !challenge.Passed {
 		challengeMu.Unlock()
-		return nil, apperr.BadRequest("挑战尚未通过或已过期")
+		return nil, "", apperr.BadRequest("挑战尚未通过或已过期")
 	}
 	delete(challenges, challengeID)
 	blobHash := challenge.BlobHash
 	challengeMu.Unlock()
 
 	if !IsBlobHash(fullHash) || fullHash != blobHash {
-		return nil, nil
+		return nil, "", nil
 	}
 	blob, err := s.blobByHash(ctx, fullHash)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if blob == nil {
-		return nil, nil
+		return nil, "", nil
 	}
-	return &BlobInfo{Hash: blob.Hash, Size: blob.Size, Mime: blob.Mime}, nil
+	pinID := ""
+	if pin {
+		pinID = "instant:" + challengeID
+		if err := s.SetRef(ctx, InstantPinOwner, pinID, userID, blob.Hash); err != nil {
+			return nil, "", err
+		}
+	}
+	return &BlobInfo{Hash: blob.Hash, Size: blob.Size, Mime: blob.Mime}, pinID, nil
 }
