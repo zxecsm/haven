@@ -15391,6 +15391,7 @@ export interface operations {
         parameters: {
             query?: {
                 path?: string;
+                showHidden?: string;
                 page?: string;
                 pageSize?: string;
                 limit?: string;

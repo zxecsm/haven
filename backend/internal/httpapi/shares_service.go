@@ -759,7 +759,7 @@ func shareEntryView(entry fileEntry, prefix string) map[string]any {
 	}
 }
 
-func (s *serverState) sharePublicDirListing(ctx context.Context, row *shareRow, relPath *string, page, pageSize int, cursorRaw string) (map[string]any, error) {
+func (s *serverState) sharePublicDirListing(ctx context.Context, row *shareRow, relPath *string, page, pageSize int, cursorRaw string, showHidden bool) (map[string]any, error) {
 	currentRel := ""
 	if relPath != nil {
 		normalized, err := fileNormalizeRelRead(*relPath)
@@ -792,7 +792,7 @@ func (s *serverState) sharePublicDirListing(ctx context.Context, row *shareRow, 
 		return nil, err
 	}
 	listing, err := s.fileList(ctx, row.UserID, target, fileListOptions{
-		Page: page, PageSize: pageSize, Cursor: cursorRaw,
+		Page: page, PageSize: pageSize, Cursor: cursorRaw, ShowHidden: showHidden,
 	})
 	if err != nil {
 		return nil, err
@@ -817,7 +817,7 @@ func (s *serverState) sharePublicDirListing(ctx context.Context, row *shareRow, 
 	}, nil
 }
 
-func (s *serverState) sharePublicView(ctx context.Context, token, plainPassword string, relPath *string, unlocked bool, page, pageSize int, cursorRaw, viewerID string) (map[string]any, error) {
+func (s *serverState) sharePublicView(ctx context.Context, token, plainPassword string, relPath *string, unlocked bool, page, pageSize int, cursorRaw string, showHidden bool, viewerID string) (map[string]any, error) {
 	row, err := s.shareResolve(ctx, token)
 	if err != nil {
 		return nil, err
@@ -844,7 +844,7 @@ func (s *serverState) sharePublicView(ctx context.Context, token, plainPassword 
 		return payload, nil
 	}
 	if row.Kind == shareKindDir {
-		listing, err := s.sharePublicDirListing(ctx, row, relPath, page, pageSize, cursorRaw)
+		listing, err := s.sharePublicDirListing(ctx, row, relPath, page, pageSize, cursorRaw, showHidden)
 		if err != nil {
 			return nil, err
 		}

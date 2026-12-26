@@ -234,6 +234,12 @@ func (s *serverState) handlePublicShareView(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	maxBool := 1.0
+	showHiddenInt, err := shareQueryIntField(obj, "showHidden", 0, 0, &maxBool)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
 	ctx := c.Request.Context()
 	row, err := s.shareResolve(ctx, token)
 	if err != nil {
@@ -242,7 +248,7 @@ func (s *serverState) handlePublicShareView(c *gin.Context) {
 	}
 	unlocked := s.shareIsUnlocked(c, token, row.PasswordHash)
 	plainPassword := sharePasswordHeader(c)
-	payload, err := s.sharePublicView(ctx, token, plainPassword, relPath, unlocked, page, pageSize, cursorRaw, shareViewerID(c))
+	payload, err := s.sharePublicView(ctx, token, plainPassword, relPath, unlocked, page, pageSize, cursorRaw, showHiddenInt == 1, shareViewerID(c))
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -280,7 +286,7 @@ func (s *serverState) handlePublicShareUnlock(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	payload, err := s.sharePublicView(ctx, token, plainPassword, nil, false, 1, 100, "", shareViewerID(c))
+	payload, err := s.sharePublicView(ctx, token, plainPassword, nil, false, 1, 100, "", false, shareViewerID(c))
 	if err != nil {
 		abortWithError(c, err)
 		return

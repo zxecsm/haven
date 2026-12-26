@@ -5708,6 +5708,7 @@ paths:
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
         - { name: path, in: query, schema: { type: string } }
+        - { name: showHidden, in: query, schema: { type: string } }
         - { name: page, in: query, schema: { type: string } }
         - { name: pageSize, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: string } }

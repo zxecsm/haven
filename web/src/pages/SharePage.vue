@@ -3,6 +3,8 @@ import IconArrowLeft from '~icons/lucide/arrow-left';
 import IconBookmark from '~icons/lucide/bookmark';
 import IconBookmarkPlus from '~icons/lucide/bookmark-plus';
 import IconDownload from '~icons/lucide/download';
+import IconEye from '~icons/lucide/eye';
+import IconEyeOff from '~icons/lucide/eye-off';
 import IconFile from '~icons/lucide/file';
 import IconFolder from '~icons/lucide/folder';
 import IconHeart from '~icons/lucide/heart';
@@ -11,7 +13,7 @@ import IconLock from '~icons/lucide/lock';
 import IconNotebookPen from '~icons/lucide/notebook-pen';
 import IconPanelLeft from '~icons/lucide/panel-left';
 import IconSave from '~icons/lucide/save';
-import { useElementSize } from '@vueuse/core';
+import { useElementSize, useStorage } from '@vueuse/core';
 import { NVirtualList, useMessage } from 'naive-ui';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -129,6 +131,8 @@ const currentPath = ref('');
 const filePageSize = ref(100);
 const fileNextCursor = ref<string | null>(null);
 const fileLoadingMore = ref(false);
+const showHidden = useStorage('haven:share:hidden', false);
+let fileLoadSeq = 0;
 
 const owner = computed(() => info.value?.owner ?? null);
 const ownerName = computed(() => owner.value?.displayName || owner.value?.username || '');
@@ -525,11 +529,21 @@ function applyMeta(): void {
   robots.content = 'noindex,nofollow';
 }
 
-async function load(path = currentPath.value): Promise<void> {
-  loading.value = true;
+async function load(path = currentPath.value, silent = false): Promise<void> {
+  const seq = ++fileLoadSeq;
+  if (!silent) loading.value = true;
   error.value = '';
   try {
-    info.value = await publicShareApi.info(token.value, path || undefined, 1, filePageSize.value);
+    const next = await publicShareApi.info(
+      token.value,
+      path || undefined,
+      1,
+      filePageSize.value,
+      undefined,
+      showHidden.value,
+    );
+    if (seq !== fileLoadSeq) return;
+    info.value = next;
     currentPath.value = fileShare.value?.path ?? '';
     fileNextCursor.value = fileShare.value?.nextCursor ?? null;
     document.title = `${info.value.share.title} · Haven 分享`;
@@ -541,14 +555,25 @@ async function load(path = currentPath.value): Promise<void> {
       await loadBookmarkPage(true);
     }
   } catch (err) {
+    if (seq !== fileLoadSeq) return;
     if (err instanceof ApiError && err.code === 'SHARE_PASSWORD') {
       needPassword.value = true;
+    } else if (silent) {
+      message.error((err as Error).message);
     } else {
       error.value = (err as Error).message;
     }
   } finally {
-    loading.value = false;
+    if (!silent && seq === fileLoadSeq) loading.value = false;
   }
+}
+
+function toggleShowHidden(): void {
+  showHidden.value = !showHidden.value;
+  scrollPageTop();
+  fileNextCursor.value = null;
+  fileLoadingMore.value = false;
+  void load(currentPath.value, true);
 }
 
 async function loadMoreFiles(): Promise<void> {
@@ -564,6 +589,7 @@ async function loadMoreFiles(): Promise<void> {
       1,
       filePageSize.value,
       cursor,
+      showHidden.value,
     );
     if (next.share.kind !== 'file' && next.share.kind !== 'dir') return;
     const nextFile = next as PublicFileShare;
@@ -597,6 +623,10 @@ async function unlock(): Promise<void> {
     needPassword.value = false;
     password.value = '';
     document.title = `${info.value.share.title} · Haven 分享`;
+    if (fileShare.value && info.value.share.kind === 'dir' && showHidden.value) {
+      await load('');
+      return;
+    }
     if (notebookShare.value) await loadNotebookRoot();
     else if (bookmarkShare.value) {
       bookmarkTotal.value = bookmarkShare.value.total;
@@ -859,6 +889,19 @@ onMounted(() => {
               </p>
             </div>
             <div class="h-share-actions">
+              <button
+                v-if="!isFileShare"
+                class="save-btn"
+                :class="{ on: showHidden }"
+                :title="showHidden ? '隐藏以点开头的文件' : '显示隐藏文件'"
+                :aria-label="showHidden ? '隐藏以点开头的文件' : '显示隐藏文件'"
+                :aria-pressed="showHidden"
+                @click="toggleShowHidden"
+              >
+                <IconEyeOff v-if="showHidden" />
+                <IconEye v-else />
+                {{ showHidden ? '不显示隐藏文件' : '显示隐藏文件' }}
+              </button>
               <button
                 v-if="!isOwnShare"
                 class="save-btn"

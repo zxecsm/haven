@@ -1522,6 +1522,21 @@ func TestSharesDirectoryHiddenSubpathsAccessible(t *testing.T) {
 	}
 	token := shareTestStr(share, "token")
 
+	defaultRoot := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+token, "", nil), http.StatusOK)
+	if len(shareTestArr(defaultRoot, "entries")) != 1 {
+		t.Fatalf("default root should hide dotfiles: %+v", defaultRoot)
+	}
+	shownRoot := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"?showHidden=1", "", nil), http.StatusOK)
+	shownNames := map[string]bool{}
+	for _, item := range shareTestArr(shownRoot, "entries") {
+		shownNames[shareTestStr(item.(map[string]any), "name")] = true
+	}
+	for _, name := range []string{".secret", ".env", ".git", "visible.txt"} {
+		if !shownNames[name] {
+			t.Fatalf("showHidden root missing %q: %+v", name, shownRoot)
+		}
+	}
+
 	// 用户选择分享整个目录时，隐藏文件/目录同样属于分享内容，可正常浏览和下载
 	hiddenDir := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"?path=.git", "", nil), http.StatusOK)
 	if len(shareTestArr(hiddenDir, "entries")) != 1 {

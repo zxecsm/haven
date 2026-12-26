@@ -415,7 +415,7 @@ GET /api/notes/stats
 
 | 方法 | 路径                             | 说明                                                     |
 | ---- | -------------------------------- | -------------------------------------------------------- |
-| GET  | `/:token`                        | 分享详情 / 目录列表（可带 `?path=`、`page`、`pageSize`） |
+| GET  | `/:token`                        | 分享详情 / 目录列表（可带 `?path=`、`showHidden=1`、`page`、`pageSize`） |
 | POST | `/:token/unlock`                 | 用密码解锁，成功后写入 `haven_share_<token>` Cookie      |
 | GET  | `/:token/bookmarks`              | 公开书签分组的分页书签（`page`、`pageSize`）             |
 | POST | `/:token/save`                   | 登录后把分享保存到自己的空间                             |

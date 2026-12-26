@@ -64,12 +64,14 @@ export const publicShareApi = {
     page?: number,
     pageSize?: number,
     cursor?: string,
+    showHidden?: boolean,
   ): Promise<PublicShareInfo> {
     return get<PublicShareInfo>(`/public/shares/${token}`, {
       path: relPath || undefined,
       page,
       pageSize,
       cursor,
+      showHidden: showHidden ? 1 : undefined,
     });
   },
 
