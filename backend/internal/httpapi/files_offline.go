@@ -8,13 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
-	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 var (
@@ -133,7 +131,10 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 			total = maxBytes
 		}
 	}
-	temp := filepath.Join(filepath.Dir(target.Abs), ".file-offline-"+id.New()+".tmp")
+	temp, err := s.fileNewTempPath(userID, "offline")
+	if err != nil {
+		return nil, err
+	}
 	out, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
@@ -196,7 +197,7 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 		return nil, err
 	}
 	success = true
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, target.Rel)
 	tctx.Set(taskProgressUpdate{
 		FilesDone: taskI64Ptr(1), FilesTotal: taskI64Ptr(1),
 		BytesDone: taskI64Ptr(received), Detail: taskStrPtr("下载完成"),

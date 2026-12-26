@@ -4,6 +4,7 @@ import { ref } from 'vue';
 import { clientBuildId } from '@/utils/appBuild';
 
 export type RealtimeStatus = 'idle' | 'connecting' | 'open' | 'closed';
+export type RealtimeListener = (event: RealtimeEvent) => void;
 
 export interface RealtimeEvent {
   topic: string;
@@ -30,9 +31,33 @@ export const useRealtimeStore = defineStore('realtime', () => {
   const status = ref<RealtimeStatus>('idle');
   const connId = ref('');
   const lastEvent = ref<RealtimeEvent | null>(null);
+  /** 重连成功后递增，供页面在可能漏收事件时做一次全量兜底刷新 */
+  const resyncSeq = ref(0);
   /** 服务端托管的前端构建比本页面新，提示用户刷新 */
   const updateAvailable = ref(false);
   const updateBuildId = ref('');
+
+  const listeners = new Set<RealtimeListener>();
+  let hasOpenedOnce = false;
+
+  /** 逐条订阅实时事件，避免多条事件在同一渲染周期被 lastEvent 覆盖 */
+  function subscribe(listener: RealtimeListener): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function dispatchEvent(event: RealtimeEvent): void {
+    lastEvent.value = event;
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener(event);
+      } catch {
+        // 单个订阅者异常不影响其他订阅者
+      }
+    }
+  }
 
   let socket: WebSocket | null = null;
   let retry = 0;
@@ -189,6 +214,8 @@ export const useRealtimeStore = defineStore('realtime', () => {
       if (generationAtConnect !== generation) return;
       status.value = 'open';
       retry = 0;
+      if (hasOpenedOnce) resyncSeq.value += 1;
+      hasOpenedOnce = true;
       ws.send(
         JSON.stringify({
           t: 'sub',
@@ -233,12 +260,12 @@ export const useRealtimeStore = defineStore('realtime', () => {
         checkServerBuild(message.buildId);
       }
       if (message.t === 'event' && message.topic && typeof message.seq === 'number') {
-        lastEvent.value = {
+        dispatchEvent({
           topic: message.topic,
           seq: message.seq,
           ts: message.ts ?? Date.now(),
           data: message.data,
-        };
+        });
       }
       if (message.t === 'bye') {
         byeRequested = true;
@@ -303,8 +330,10 @@ export const useRealtimeStore = defineStore('realtime', () => {
     status,
     connId,
     lastEvent,
+    resyncSeq,
     updateAvailable,
     updateBuildId,
+    subscribe,
     connect,
     disconnect,
     send,

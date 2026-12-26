@@ -126,8 +126,7 @@ func fileReleaseStaged(targets []*fileStagedEntry) {
 
 const fileTempArtifactGraceMs int64 = 10 * 60 * 1000
 
-// fileIsInternalTempName 仅用于内部临时目录（.haven/uploads/<userId>）中的文件，
-// 用户文件目录中不会生成也不会被扫描这类临时文件。
+// fileIsInternalTempName 仅用于内部临时目录（.haven/uploads/<userId>）中的文件。
 func fileIsInternalTempName(name string) bool {
 	if !strings.HasSuffix(name, ".tmp") {
 		return false
@@ -140,9 +139,26 @@ func fileIsInternalTempName(name string) bool {
 		strings.HasPrefix(name, "file-copy-")
 }
 
+// fileIsHiddenArtifactName 识别临时落在用户目录中的内部产物（原子写入临时文件、
+// 覆盖备份、跨盘上传中间文件等），列表/树/补全/搜索均应隐藏，并由维护任务清理。
+func fileIsHiddenArtifactName(name string) bool {
+	if strings.HasPrefix(name, ".haven-ow-") {
+		return true
+	}
+	if !strings.HasSuffix(name, ".tmp") {
+		return false
+	}
+	return strings.HasPrefix(name, ".haven-write-") ||
+		strings.HasPrefix(name, ".file-zip-") ||
+		strings.HasPrefix(name, ".file-offline-") ||
+		strings.HasPrefix(name, ".file-up-") ||
+		strings.HasPrefix(name, ".file-copy-")
+}
+
 func (s *serverState) fileReconcileTrashUser(ctx context.Context, userID string) {
-	fileTrashReconcileMu.Lock()
-	defer fileTrashReconcileMu.Unlock()
+	trashLock := fileTrashUserLock(userID)
+	trashLock.Lock()
+	defer trashLock.Unlock()
 	root, err := s.fileTrashRoot(userID)
 	if err != nil {
 		return
@@ -212,6 +228,68 @@ func (s *serverState) fileCleanupTempArtifacts(ctx context.Context, userID strin
 		}
 		if err := os.RemoveAll(full); err == nil {
 			removed++
+		}
+	}
+	removed += s.fileCleanupUserArtifacts(ctx, userID)
+	return removed
+}
+
+// fileCleanupUserArtifacts 有预算地遍历用户文件根，清理超过宽限期的遗留临时产物。
+func (s *serverState) fileCleanupUserArtifacts(ctx context.Context, userID string) int {
+	root, err := s.fileUserRoot(ctx, userID)
+	if err != nil {
+		return 0
+	}
+	cutoff := time.Now().UnixMilli() - fileTempArtifactGraceMs
+	const maxVisited = 200000
+	const timeBudget = 5 * time.Second
+	deadline := time.Now().Add(timeBudget)
+	visited := 0
+	removed := 0
+	stack := []string{root}
+	for len(stack) > 0 {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		if visited > maxVisited || time.Now().After(deadline) {
+			break
+		}
+		dir := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			continue
+		}
+		for _, entry := range entries {
+			visited++
+			if visited > maxVisited {
+				break
+			}
+			name := entry.Name()
+			if dir == root && strings.EqualFold(name, fileHiddenDirName) {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			if entry.IsDir() {
+				if fileDirEntryIsSymlink(entry) {
+					continue
+				}
+				stack = append(stack, full)
+				continue
+			}
+			if !fileIsHiddenArtifactName(name) {
+				continue
+			}
+			info, statErr := os.Lstat(full)
+			if statErr != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if info.ModTime().UnixMilli() >= cutoff {
+				continue
+			}
+			if os.Remove(full) == nil {
+				removed++
+			}
 		}
 	}
 	return removed

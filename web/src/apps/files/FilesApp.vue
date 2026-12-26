@@ -15,6 +15,7 @@ import { filesApi, type FileConflict } from '@/api/files';
 import CatEmpty from '@/components/CatEmpty.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useAuthStore } from '@/stores/auth';
+import { useRealtimeStore } from '@/stores/realtime';
 import { useTaskStore } from '@/stores/tasks';
 import { useWindowStore } from '@/stores/window';
 import type { FileEntry } from '@/types/api';
@@ -90,6 +91,29 @@ const favoritesToken = ref(0);
 const historyToken = ref(0);
 const clipboard = ref<{ mode: 'copy' | 'cut'; paths: string[] } | null>(null);
 const scrollRestoreToken = ref(0);
+
+const realtime = useRealtimeStore();
+let treeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleTreeRefresh(): void {
+  if (treeRefreshTimer) clearTimeout(treeRefreshTimer);
+  treeRefreshTimer = setTimeout(() => {
+    treeRefreshTimer = null;
+    treeRefresh.value += 1;
+  }, 250);
+}
+const unsubscribeFilesTree = realtime.subscribe((event) => {
+  if (event.topic !== 'files') return;
+  const data = (event.data ?? {}) as { type?: string };
+  if (data.type === 'files-changed' || data.type === 'file-ready') {
+    scheduleTreeRefresh();
+  }
+});
+watch(
+  () => realtime.resyncSeq,
+  () => {
+    scheduleTreeRefresh();
+  },
+);
 
 const root = ref<HTMLElement>();
 const tabsRef = ref<HTMLElement>();
@@ -1000,6 +1024,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (treeRefreshTimer) clearTimeout(treeRefreshTimer);
+  unsubscribeFilesTree();
   cancelDraftTimer();
   sendDraftKeepalive();
   for (const tab of tabs.value) dropTabSearchSession(tab.id);

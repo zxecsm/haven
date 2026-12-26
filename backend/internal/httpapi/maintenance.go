@@ -66,7 +66,17 @@ func (s *serverState) fileRevokeShares(ctx context.Context, userID string, paths
 	if len(paths) == 0 {
 		return
 	}
-	_, _ = s.shareRevokeFileSharesForPaths(ctx, userID, paths)
+	revokeCtx := context.Background()
+	if ctx != nil {
+		revokeCtx = context.WithoutCancel(ctx)
+	}
+	if _, err := s.shareRevokeFileSharesForPaths(revokeCtx, userID, paths); err != nil && s.logger != nil {
+		s.logger.Warn("撤销文件分享失败",
+			zap.String("userId", userID),
+			zap.Strings("paths", paths),
+			zap.Error(err),
+		)
+	}
 }
 
 func (s *serverState) cleanupQuarantineForActiveUsers(ctx context.Context) {

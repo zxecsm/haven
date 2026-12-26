@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
-	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 const (
@@ -196,7 +195,10 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 		return nil, apperr.Conflict("同名文件已存在：" + name)
 	}
 
-	temp := filepath.Join(filepath.Dir(target.Abs), ".file-zip-"+id.New()+".tmp")
+	temp, err := s.fileNewTempPath(userID, "zip")
+	if err != nil {
+		return nil, err
+	}
 	output, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
@@ -250,7 +252,7 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 		return nil, err
 	}
 	success = true
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, target.Rel)
 	tctx.Set(taskProgressUpdate{
 		FilesDone: taskI64Ptr(1), FilesTotal: taskI64Ptr(1),
 		Detail: taskStrPtr("压缩完成"),
@@ -459,7 +461,7 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 		FilesDone: taskI64Ptr(int64(len(files))), FilesTotal: taskI64Ptr(int64(len(files))),
 		Detail: taskStrPtr("解压完成"),
 	})
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, target.Rel)
 	created = false
 	return map[string]any{"path": target.Rel}, nil
 }

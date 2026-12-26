@@ -444,7 +444,15 @@ func (s *serverState) fileCachedTextKind(abs string, size, mtime int64, textMaxB
 	value := fileIsProbablyTextFile(abs, size, textMaxBytes)
 	fileTextCacheMu.Lock()
 	if len(fileTextCache) >= fileTextCacheMax {
-		fileTextCache = map[string]bool{}
+		// 分批淘汰，避免达到上限时整表清空导致缓存雪崩。
+		evict := fileTextCacheMax / 4
+		for k := range fileTextCache {
+			delete(fileTextCache, k)
+			evict--
+			if evict <= 0 {
+				break
+			}
+		}
 	}
 	fileTextCache[key] = value
 	fileTextCacheMu.Unlock()
@@ -589,6 +597,20 @@ func (s *serverState) fileEnsureTrashRoot(userID string) (string, error) {
 	return root, nil
 }
 
+// fileWalkBaseFor 解析一次用户根目录上下文，供批量操作中的多个路径解析复用。
+func (s *serverState) fileWalkBaseFor(ctx context.Context, userID string) (*fileWalkBase, error) {
+	root, err := s.fileUserRoot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	rootReal := root
+	if r, err := fileResolveRealPath(root, 0); err == nil {
+		rootReal = r
+	}
+	return &fileWalkBase{root: root, rootReal: rootReal, allowConfigDir: allowConfigDir}, nil
+}
+
 func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fileWalkOptions) (*fileResolved, error) {
 	var root, rootReal string
 	var allowConfigDir bool
@@ -598,15 +620,13 @@ func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fil
 		allowConfigDir = opts.base.allowConfigDir
 	} else {
 		var err error
-		root, err = s.fileUserRoot(ctx, userID)
+		base, err := s.fileWalkBaseFor(ctx, userID)
 		if err != nil {
 			return nil, err
 		}
-		allowConfigDir = s.fileAllowConfigDir(ctx, userID)
-		rootReal = root
-		if r, err := fileResolveRealPath(root, 0); err == nil {
-			rootReal = r
-		}
+		root = base.root
+		rootReal = base.rootReal
+		allowConfigDir = base.allowConfigDir
 	}
 	normalized, err := fileNormalizeRelReadWith(rel, allowConfigDir)
 	if err != nil {
@@ -759,6 +779,14 @@ func (s *serverState) fileResolveNewTarget(ctx context.Context, userID, rel stri
 
 func (s *serverState) fileResolveNewTargetRead(ctx context.Context, userID, rel string) (*fileResolved, error) {
 	return s.fileWalk(ctx, userID, rel, fileWalkOptions{finalMustExist: false, allowExternalFinal: true})
+}
+
+func (s *serverState) fileResolveExistingWithBase(ctx context.Context, userID, rel string, base *fileWalkBase) (*fileResolved, error) {
+	return s.fileWalk(ctx, userID, rel, fileWalkOptions{finalMustExist: true, base: base})
+}
+
+func (s *serverState) fileResolveNewTargetReadWithBase(ctx context.Context, userID, rel string, base *fileWalkBase) (*fileResolved, error) {
+	return s.fileWalk(ctx, userID, rel, fileWalkOptions{finalMustExist: false, allowExternalFinal: true, base: base})
 }
 
 func (s *serverState) fileDescribeEntry(ctx context.Context, userID, rel string) (*fileResolved, error) {

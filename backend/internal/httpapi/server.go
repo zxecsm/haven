@@ -55,6 +55,7 @@ type serverState struct {
 	loginLimiter  *memoryRateLimiter
 	statusLimiter *memoryRateLimiter
 	realtime      *realtimeHub
+	fileEvents    *fileChangeNotifier
 	searchLocks   keyedMutex
 }
 
@@ -90,6 +91,9 @@ func newServerState(deps Deps) *serverState {
 		trust:  newTrustResolver(trustValue),
 	}
 	state.realtime = newRealtimeHub(state)
+	state.fileEvents = newFileChangeNotifier(func(userID string, data any) {
+		state.pushToUser(userID, "files", data)
+	}, getFilesRevision)
 	state.session = &sessionService{state: state}
 	state.loginGuard = newLoginGuard()
 	state.passwordless = newPasswordlessService(state)

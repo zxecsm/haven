@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,10 +32,12 @@ func getFilesRevision(userID string) int64 {
 	return fileRevisionMap[userID]
 }
 
-func bumpFilesRevision(userID string) {
+func bumpFilesRevision(userID string) int64 {
 	fileRevisionMu.Lock()
-	fileRevisionMap[userID] = fileRevisionMap[userID] + 1
+	next := fileRevisionMap[userID] + 1
+	fileRevisionMap[userID] = next
 	fileRevisionMu.Unlock()
+	return next
 }
 
 /* --------------------------------- 搜索快照 --------------------------------- */
@@ -65,6 +68,16 @@ type fileSearchSnapshot struct {
 	ExpiresAt      int64
 	Rows           []fileSearchSnapshotRow
 	Truncated      bool
+	queryCache     *fileSearchQueryCache
+}
+
+// fileSearchQueryCache 缓存同一快照下最近一次过滤/排序结果，
+// 翻页时不再重复全量过滤与 Lstat。
+type fileSearchQueryCache struct {
+	mu    sync.Mutex
+	key   string
+	rows  []fileSearchSnapshotRow
+	total int
 }
 
 type fileSearchSnapshotInfo struct {
@@ -427,6 +440,9 @@ func (s *serverState) fileBuildSearchSnapshot(userID, root string, deep bool, re
 				dirRows := make([]fileSearchSnapshotRow, 0, len(entries))
 				for _, entry := range entries {
 					name := entry.Name()
+					if fileIsHiddenArtifactName(name) {
+						continue
+					}
 					if dir.rel == "/" && fileIsReservedNameFor(name, allowConfigDir) {
 						continue
 					}
@@ -506,6 +522,7 @@ func (s *serverState) fileBuildSearchSnapshot(userID, root string, deep bool, re
 		ExpiresAt:      now + s.fileSnapshotTTLMs(),
 		Rows:           rows,
 		Truncated:      truncated,
+		queryCache:     &fileSearchQueryCache{},
 	}, nil
 }
 
@@ -705,31 +722,15 @@ func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snaps
 	if needle == "" {
 		return nil, apperr.BadRequest("搜索关键词不能为空")
 	}
-	filtered := make([]fileSearchSnapshotRow, 0)
-	for _, row := range snapshot.Rows {
-		if !opts.ShowHidden && strings.HasPrefix(row.Name, ".") {
-			continue
-		}
-		lower := row.LowerName
-		if lower == "" {
-			lower = strings.ToLower(row.Name)
-		}
-		if strings.Contains(lower, needle) {
-			filtered = append(filtered, row)
-		}
+	sortKey := opts.Sort
+	if sortKey == "" {
+		sortKey = "name"
 	}
 	dir := opts.Dir
 	if dir == "" {
 		dir = "asc"
 	}
-	if !(opts.Sort == "name" && dir == "asc") {
-		if opts.Sort != "name" {
-			s.fileFillSearchRowMeta(snapshot, filtered)
-		}
-		slices.SortStableFunc(filtered, func(a, b fileSearchSnapshotRow) int {
-			return fileCompareSnapshotRows(a, b, opts.Sort, dir)
-		})
-	}
+	filtered, total := s.searchSnapshotRows(snapshot, needle, sortKey, dir, opts.ShowHidden)
 	offset := opts.Offset
 	if offset < 0 {
 		offset = 0
@@ -742,12 +743,12 @@ func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snaps
 		limit = fileSearchMaxPageSize
 	}
 	start := offset
-	if start > len(filtered) {
-		start = len(filtered)
+	if start > total {
+		start = total
 	}
 	end := start + limit
-	if end > len(filtered) {
-		end = len(filtered)
+	if end > total {
+		end = total
 	}
 	pageRows := filtered[start:end]
 	items := make([]fileEntry, 0, len(pageRows))
@@ -768,10 +769,48 @@ func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snaps
 	}
 	return &fileSearchPageResult{
 		Items:    items,
-		Total:    len(filtered),
+		Total:    total,
 		Offset:   offset,
 		Limit:    limit,
-		HasMore:  offset+len(pageRows) < len(filtered),
+		HasMore:  offset+len(pageRows) < total,
 		Snapshot: fileSnapshotInfo(snapshot),
 	}, nil
+}
+
+func (s *serverState) searchSnapshotRows(snapshot *fileSearchSnapshot, needle, sortKey, dir string, showHidden bool) ([]fileSearchSnapshotRow, int) {
+	if snapshot.queryCache == nil {
+		snapshot.queryCache = &fileSearchQueryCache{}
+	}
+	cache := snapshot.queryCache
+	cacheKey := needle + "\x00" + sortKey + "\x00" + dir + "\x00" + strconv.FormatBool(showHidden)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.key == cacheKey && cache.rows != nil {
+		return cache.rows, cache.total
+	}
+	filtered := make([]fileSearchSnapshotRow, 0)
+	for _, row := range snapshot.Rows {
+		if !showHidden && strings.HasPrefix(row.Name, ".") {
+			continue
+		}
+		lower := row.LowerName
+		if lower == "" {
+			lower = strings.ToLower(row.Name)
+		}
+		if strings.Contains(lower, needle) {
+			filtered = append(filtered, row)
+		}
+	}
+	if !(sortKey == "name" && dir == "asc") {
+		if sortKey != "name" {
+			s.fileFillSearchRowMeta(snapshot, filtered)
+		}
+		slices.SortStableFunc(filtered, func(a, b fileSearchSnapshotRow) int {
+			return fileCompareSnapshotRows(a, b, sortKey, dir)
+		})
+	}
+	cache.key = cacheKey
+	cache.rows = filtered
+	cache.total = len(filtered)
+	return cache.rows, cache.total
 }

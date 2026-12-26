@@ -771,6 +771,7 @@ func (s *serverState) uploadFinishFile(ctx context.Context, userID string, meta 
 	if entry == nil {
 		return nil, errors.New("保存上传文件失败")
 	}
+	s.fileMarkChanged(userID, target.rel)
 	return entry, nil
 }
 

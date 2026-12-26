@@ -337,7 +337,7 @@ func (s *serverState) fileMediaImportRemoveOriginal(ctx context.Context, userID 
 	}
 	s.fileRevokeShares(ctx, userID, candidate.Rel)
 	fileRemoveExtrasForPath(ctx, s, userID, candidate.Rel)
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, candidate.Rel)
 	return nil
 }
 

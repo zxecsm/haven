@@ -544,6 +544,14 @@ func fileRevisionPaths(ctx context.Context, s *serverState, userID string) ([]st
 	return out, rows.Err()
 }
 
+func fileRevisionDeleteById(ctx context.Context, s *serverState, userID, idValue string) error {
+	if err := fileRequireDB(s); err != nil {
+		return err
+	}
+	_, err := s.db.SQL.ExecContext(ctx, `DELETE FROM file_revision WHERE user_id = ? AND id = ?`, userID, idValue)
+	return err
+}
+
 func fileRevisionRemoveByPath(ctx context.Context, s *serverState, userID, path string) (int64, error) {
 	if err := fileRequireDB(s); err != nil {
 		return 0, err

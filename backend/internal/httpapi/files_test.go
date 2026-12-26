@@ -1430,3 +1430,95 @@ func TestFilesStage3OfflineServeThumbAndUpload(t *testing.T) {
 }
 
 func (r *filesTestResp) body2String() string { return string(r.body) }
+
+func TestFilesArtifactsHiddenCleanedAndChangeEvent(t *testing.T) {
+	e := filesTestNewEnv(t)
+	e.createDir(e.adminCookie, "/", "work")
+	old := time.Now().Add(-time.Hour)
+	artifacts := []string{
+		".haven-write-x.tmp",
+		".haven-ow-y",
+		".file-zip-z.tmp",
+		".file-offline-a.tmp",
+		".file-up-b.tmp",
+		".file-copy-c.tmp",
+	}
+	for _, name := range artifacts {
+		p := filepath.Join(e.dir, "work", name)
+		if err := os.WriteFile(p, []byte("artifact"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	list := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/list", map[string]string{"path": "/work", "showHidden": "1"}), e.adminCookie, nil)
+	if list.code != http.StatusOK {
+		t.Fatalf("list /work failed: %d %s", list.code, list.body)
+	}
+	for _, item := range list.decode(t)["entries"].([]any) {
+		name, _ := item.(map[string]any)["name"].(string)
+		if fileIsHiddenArtifactName(name) {
+			t.Fatalf("artifact %q leaked into listing", name)
+		}
+	}
+
+	fresh := e.createFile(e.adminCookie, "/work", "fresh.txt", "hi")
+	if fresh["path"] != "/work/fresh.txt" {
+		t.Fatalf("unexpected fresh path: %+v", fresh)
+	}
+	var changed map[string]any
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && changed == nil {
+		e.pushMu.Lock()
+		for _, push := range e.pushes {
+			if push.Topic != "files" {
+				continue
+			}
+			data, ok := push.Data.(map[string]any)
+			if !ok || data["type"] != "files-changed" {
+				continue
+			}
+			paths, _ := data["paths"].([]string)
+			for _, p := range paths {
+				if p == "/work/fresh.txt" {
+					changed = data
+					break
+				}
+			}
+			if changed != nil {
+				break
+			}
+		}
+		e.pushMu.Unlock()
+		if changed == nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if changed == nil {
+		t.Fatal("missing files-changed push for created file")
+	}
+	dirs, _ := changed["dirs"].([]string)
+	foundDir := false
+	for _, d := range dirs {
+		if d == "/work" {
+			foundDir = true
+		}
+	}
+	if !foundDir {
+		t.Fatalf("files-changed dirs missing /work: %+v", changed)
+	}
+
+	if removed := e.state.fileCleanupUserArtifacts(context.Background(), e.adminID); removed != len(artifacts) {
+		t.Fatalf("cleanup removed=%d want %d", removed, len(artifacts))
+	}
+	for _, name := range artifacts {
+		if _, err := os.Lstat(filepath.Join(e.dir, "work", name)); !os.IsNotExist(err) {
+			t.Fatalf("artifact %q not cleaned: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "work", "fresh.txt")); err != nil {
+		t.Fatalf("cleanup removed normal file: %v", err)
+	}
+}

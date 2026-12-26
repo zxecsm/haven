@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -288,7 +287,7 @@ func (s *serverState) libraryInstantAfterFileWrite(ctx context.Context, userID, 
 	if overwritten {
 		s.fileRevokeShares(ctx, userID, targetRel)
 	}
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, targetRel)
 }
 
 func (s *serverState) libraryInstantFileBackgroundCopy(userID, source, targetAbs, targetRel, destRel, name string, overwrite bool) {
@@ -344,7 +343,10 @@ func (s *serverState) libraryInstantCopyBlob(ctx context.Context, userID, source
 			mode = info.Mode().Perm()
 		}
 	}
-	temp := filepath.Join(filepath.Dir(targetAbs), ".file-copy-"+id.New()+".tmp")
+	temp, err := s.fileNewTempPath(userID, "copy")
+	if err != nil {
+		return err
+	}
 	in, err := os.Open(sourceAbs)
 	if err != nil {
 		return err
@@ -369,19 +371,15 @@ func (s *serverState) libraryInstantCopyBlob(ctx context.Context, userID, source
 			if err := os.Rename(temp, targetAbs); err == nil {
 				return nil
 			}
-			return uploadCopyFileStream(temp, targetAbs, false, nil)
+			if err := uploadCopyFileStream(temp, targetAbs, false, nil); err != nil {
+				return err
+			}
+			_ = os.Chmod(targetAbs, mode)
+			return nil
 		})
 	}
-	if err := os.Link(temp, targetAbs); err == nil {
-		return nil
-	} else if errors.Is(err, os.ErrExist) {
-		return os.ErrExist
-	}
-	if _, statErr := os.Lstat(targetAbs); statErr == nil {
-		return os.ErrExist
-	}
-	if err := os.Rename(temp, targetAbs); err != nil {
-		if _, statErr := os.Lstat(targetAbs); statErr == nil {
+	if err := fileMoveFileExclusive(temp, targetAbs, nil); err != nil {
+		if fileIsExistsErr(err) {
 			return os.ErrExist
 		}
 		return err

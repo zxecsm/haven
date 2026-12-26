@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -526,8 +527,30 @@ func (s *serverState) shareCleanupRevokedShares(ctx context.Context) (int64, err
 	return prunedRevoked + prunedExpired, nil
 }
 
+// sharePathFold 在大小写不敏感文件系统上按忽略大小写的方式比较路径，
+// 避免不同大小写引用同一路径时漏撤销分享。
+func sharePathFold(value string) string {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(value)
+	}
+	return value
+}
+
 func shareIsSameOrInside(pathValue, changed string) bool {
-	return pathValue == changed || (changed != "/" && strings.HasPrefix(pathValue, changed+"/"))
+	p := sharePathFold(pathValue)
+	c := sharePathFold(changed)
+	return p == c || (c != "/" && strings.HasPrefix(p, c+"/"))
+}
+
+// shareAssertNoHiddenSubpath 禁止公开分享目录通过直连路径访问隐藏子项，
+// 与目录列表默认隐藏点号文件/目录的规则保持一致。
+func shareAssertNoHiddenSubpath(rel string) error {
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return apperr.NotFound("分享路径不存在")
+		}
+	}
+	return nil
 }
 
 // shareRevokeFileSharesForPaths 可供文件改名/移动/删除/覆盖路径时接入的撤销辅助。
@@ -755,6 +778,9 @@ func (s *serverState) sharePublicDirListing(ctx context.Context, row *shareRow, 
 			return nil, err
 		}
 		currentRel = strings.TrimPrefix(normalized, "/")
+		if err := shareAssertNoHiddenSubpath(currentRel); err != nil {
+			return nil, err
+		}
 	}
 	target := row.TargetID
 	if currentRel != "" {
@@ -1396,6 +1422,9 @@ func (s *serverState) sharePublicDownload(ctx context.Context, row *shareRow, re
 			base = ""
 		}
 		trimmed := strings.TrimLeft(*relPath, "/")
+		if err := shareAssertNoHiddenSubpath(trimmed); err != nil {
+			return nil, err
+		}
 		normalized, err := fileNormalizeRelRead(base + "/" + trimmed)
 		if err != nil {
 			return nil, err
@@ -1878,7 +1907,7 @@ func (s *serverState) shareCopyFileToDest(ctx context.Context, destUserID, destR
 		}
 		return "", "", err
 	}
-	bumpFilesRevision(destUserID)
+	s.fileMarkChanged(destUserID, target.Rel)
 	return target.Rel, name, nil
 }
 
@@ -1893,6 +1922,9 @@ func (s *serverState) shareCopyDirectoryTree(ctx context.Context, destUserID str
 	for _, entry := range entries {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return err
+		}
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
 		}
 		childAbs := filepath.Join(sourceAbs, entry.Name())
 		info, err := os.Lstat(childAbs)
@@ -1969,7 +2001,7 @@ func (s *serverState) shareSaveFilesPath(ctx context.Context, destUserID, source
 	if err := s.shareCopyDirectoryTree(ctx, destUserID, source.Real, root.Path, true, tctx); err != nil {
 		return nil, err
 	}
-	bumpFilesRevision(destUserID)
+	s.fileMarkChanged(destUserID, root.Path)
 	return map[string]any{"kind": "dir", "path": root.Path, "name": root.Name}, nil
 }
 
@@ -1999,6 +2031,9 @@ func (s *serverState) shareSaveFile(ctx context.Context, row *shareRow, userID, 
 	if entryPath != nil && *entryPath != "" {
 		normalizedEntry, err := fileNormalizeRelRead(*entryPath)
 		if err != nil {
+			return nil, err
+		}
+		if err := shareAssertNoHiddenSubpath(strings.TrimPrefix(normalizedEntry, "/")); err != nil {
 			return nil, err
 		}
 		base := row.TargetID

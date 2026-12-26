@@ -61,7 +61,7 @@ import { isTouchPointer } from '@/composables/useTouchDrag';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import Select from '@/components/ui/Select.vue';
 import { useAuthStore } from '@/stores/auth';
-import { useRealtimeStore } from '@/stores/realtime';
+import { useRealtimeStore, type RealtimeEvent } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type {
@@ -538,10 +538,16 @@ async function handleFinishedTask(task: TaskView): Promise<void> {
   }
 
   if (task.type === 'copy' || task.type === 'move') {
+    const move = task.type === 'move' ? pendingMoveFor(task.id) : undefined;
+    if (task.type === 'move' && !move && !mutation) {
+      // 来自其他终端的移动任务没有本端来源/目标上下文，直接按服务端状态刷新当前目录
+      void reloadPreserving(true);
+      emit('refresh-tree');
+      return;
+    }
     const detail = task.hasResult ? await tasks.loadDetail(task.id) : null;
     const result = detail?.result as { copied?: string[]; moved?: string[] } | undefined;
     const targets = (task.type === 'copy' ? result?.copied : result?.moved) ?? [];
-    const move = task.type === 'move' ? pendingMoveFor(task.id) : undefined;
     const movedFrom = move?.paths ?? mutation?.paths ?? [];
     const targetDir = move?.to ?? mutation?.to;
     if (task.type === 'move') removeEntriesLocally(movedFrom);
@@ -584,8 +590,6 @@ watch(
       // 大小任务的结果要按路径回填：完成推送若先于接口响应到达，这里还不知道路径，
       // 先跳过，等 loadDirSize 登记映射后再处理，否则会永远停在“计算中”
       if (task.type === 'size' && !sizeTaskPaths.has(task.id)) continue;
-      // 移动任务同样可能在接口响应前就完成，先等提交时登记来源 / 目标
-      if (task.type === 'move' && !pendingMoveFor(task.id)) continue;
       handledTasks.add(task.id);
       void handleFinishedTask(task);
     }
@@ -1677,6 +1681,7 @@ function onPaste(event: ClipboardEvent): void {
 onMounted(() => {
   window.addEventListener('keydown', onKeyboard);
   window.addEventListener('paste', onPaste);
+  document.addEventListener('visibilitychange', onVisibilityForSync);
   void loadFavoritePaths();
   if (query.value) {
     // 搜索结果已经随会话恢复，等虚拟列表挂载后再还原搜索滚动位置
@@ -1887,29 +1892,74 @@ function scheduleUploadRefresh(entry?: FileEntry): void {
 
 const realtime = useRealtimeStore();
 
-/** 秒传大文件的后台复制完成/失败后刷新目录 */
-watch(
-  () => realtime.lastEvent,
-  (event) => {
-    if (!event || event.topic !== 'files') return;
-    const data = event.data as {
-      type?: string;
-      path?: string;
-      name?: string;
-      message?: string;
-    };
+interface FilesRealtimeData {
+  type?: string;
+  path?: string;
+  name?: string;
+  message?: string;
+  paths?: string[];
+  dirs?: string[];
+  full?: boolean;
+  truncated?: boolean;
+}
 
-    if (data.type === 'file-ready') {
-      emit('refresh-tree');
-      if (data.path === props.path) {
-        void reloadPreserving(true);
-        message.success(`文件已就绪：${data.name ?? ''}`);
-      }
-    } else if (data.type === 'file-copy-failed') {
-      message.error(`${data.name ?? '文件'} 后台复制失败：${data.message ?? ''}`);
+let filesRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function currentDirAffected(data: FilesRealtimeData): boolean {
+  if (data.full || data.truncated) return true;
+  const current = props.path;
+  const dirs = data.dirs ?? [];
+  if (dirs.includes(current)) return true;
+  const paths = data.paths ?? [];
+  return paths.some((path) => path === current || current.startsWith(`${path}/`));
+}
+
+function scheduleRemoteFileRefresh(): void {
+  if (filesRefreshTimer) clearTimeout(filesRefreshTimer);
+  filesRefreshTimer = setTimeout(() => {
+    filesRefreshTimer = null;
+    if (query.value.trim()) {
+      void forceSearch();
+    } else {
+      void reloadPreserving(true);
     }
+  }, 250);
+}
+
+function onRealtimeEvent(event: RealtimeEvent): void {
+  if (event.topic !== 'files') return;
+  const data = (event.data ?? {}) as FilesRealtimeData;
+
+  if (data.type === 'files-changed') {
+    if (currentDirAffected(data)) {
+      scheduleRemoteFileRefresh();
+    }
+    return;
+  }
+
+  if (data.type === 'file-ready') {
+    if (data.path === props.path) {
+      scheduleRemoteFileRefresh();
+      message.success(`文件已就绪：${data.name ?? ''}`);
+    }
+  } else if (data.type === 'file-copy-failed') {
+    message.error(`${data.name ?? '文件'} 后台复制失败：${data.message ?? ''}`);
+  }
+}
+
+const unsubscribeRealtime = realtime.subscribe(onRealtimeEvent);
+
+// 断线重连后可能漏收 files 事件，补一次当前目录刷新
+watch(
+  () => realtime.resyncSeq,
+  () => {
+    scheduleRemoteFileRefresh();
   },
 );
+
+function onVisibilityForSync(): void {
+  if (document.visibilityState === 'visible') scheduleRemoteFileRefresh();
+}
 
 async function uploadPending(inputItems: PendingUpload[]): Promise<void> {
   if (inputItems.length === 0) return;
@@ -2780,9 +2830,12 @@ onBeforeUnmount(() => {
   }
   if (completionTimer) clearTimeout(completionTimer);
   if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
+  if (filesRefreshTimer) clearTimeout(filesRefreshTimer);
+  unsubscribeRealtime();
   // 正在等待的搜索任务保留在标签会话里；切回来时 resumePendingSearch 会重新接上
   window.removeEventListener('keydown', onKeyboard);
   window.removeEventListener('paste', onPaste);
+  document.removeEventListener('visibilitychange', onVisibilityForSync);
 });
 </script>
 

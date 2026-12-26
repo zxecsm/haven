@@ -1506,3 +1506,70 @@ func TestSharesPublicNotebookLimiterAndValidation(t *testing.T) {
 		t.Fatalf("wrong3=%d %s headers=%v", wrong3.code, wrong3.body, wrong3.header)
 	}
 }
+
+func TestSharesDirectoryHiddenSubpathsBlocked(t *testing.T) {
+	e := shareTestNewEnv(t, nil)
+	e.createDir(e.adminCookie, "/", "hidden-share")
+	e.createFile(e.adminCookie, "/hidden-share", "visible.txt", "visible")
+	e.createFile(e.adminCookie, "/hidden-share", ".secret", "top-secret")
+	e.createFile(e.adminCookie, "/hidden-share", ".env", "DB_PASSWORD=1")
+	e.createDir(e.adminCookie, "/hidden-share", ".git")
+	e.createFile(e.adminCookie, "/hidden-share/.git", "config", "[core]")
+
+	share := e.createShare(e.adminCookie, map[string]any{"kind": "file", "target": "/hidden-share"})
+	if shareTestStr(share, "kind") != "dir" {
+		t.Fatalf("expected dir share: %+v", share)
+	}
+	token := shareTestStr(share, "token")
+	root := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+token, "", nil), http.StatusOK)
+	entries := shareTestArr(root, "entries")
+	if len(entries) != 1 || shareTestStr(entries[0].(map[string]any), "name") != "visible.txt" {
+		t.Fatalf("root entries=%+v", entries)
+	}
+	for _, p := range []string{".git", ".secret"} {
+		res := e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"?path="+p, "", nil)
+		if res.code != http.StatusNotFound {
+			t.Fatalf("view hidden path %q = %d %s", p, res.code, res.body)
+		}
+	}
+	for _, p := range []string{".secret", ".env", ".git/config"} {
+		res := e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"/download?path="+p, "", nil)
+		if res.code != http.StatusNotFound {
+			t.Fatalf("download hidden path %q = %d %s", p, res.code, res.body)
+		}
+	}
+	visible := e.jsonReq(http.MethodGet, "/api/public/shares/"+token+"/download?path=visible.txt", "", nil)
+	if visible.code != http.StatusOK || string(visible.body) != "visible" {
+		t.Fatalf("visible download=%d %s", visible.code, visible.body)
+	}
+	hiddenSave := e.jsonReq(http.MethodPost, "/api/public/shares/"+token+"/save", e.aliceCookie, map[string]any{"entryPath": ".secret"})
+	if hiddenSave.code != http.StatusNotFound {
+		t.Fatalf("hidden entry save=%d %s", hiddenSave.code, hiddenSave.body)
+	}
+
+	saveRes := e.expect(e.jsonReq(http.MethodPost, "/api/public/shares/"+token+"/save", e.aliceCookie, nil), http.StatusOK)
+	taskID := shareTestStr(shareTestMap(saveRes, "task"), "id")
+	if taskID == "" {
+		t.Fatalf("missing dir save task: %+v", saveRes)
+	}
+	status := ""
+	for i := 0; i < 300; i++ {
+		taskRes := e.expect(e.jsonReq(http.MethodGet, "/api/tasks/"+taskID, e.aliceCookie, nil), http.StatusOK)
+		status = shareTestStr(taskRes, "status")
+		if status == "done" || status == "error" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status != "done" {
+		t.Fatalf("dir save status=%q", status)
+	}
+	if _, err := e.state.fileResolveExisting(context.Background(), e.aliceID, "/hidden-share/visible.txt"); err != nil {
+		t.Fatalf("visible saved file missing: %v", err)
+	}
+	for _, p := range []string{"/hidden-share/.secret", "/hidden-share/.env", "/hidden-share/.git/config"} {
+		if _, err := e.state.fileResolveExisting(context.Background(), e.aliceID, p); err == nil {
+			t.Fatalf("hidden path %q should not be copied when saving shared dir", p)
+		}
+	}
+}

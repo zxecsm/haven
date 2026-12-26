@@ -109,7 +109,12 @@ func (s *serverState) shareUnlockSecret() string {
 }
 
 func (s *serverState) shareUnlockValue(token, passwordHash string) string {
-	mac := hmac.New(sha256.New, []byte(s.shareUnlockSecret()))
+	secret := s.shareUnlockSecret()
+	if secret == "" {
+		// 未配置密钥时拒绝签发/校验解锁 cookie，避免退化为空密钥 HMAC。
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(token + ":" + passwordHash))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
@@ -126,6 +131,9 @@ func (s *serverState) shareIsUnlocked(c *gin.Context, token, passwordHash string
 		return false
 	}
 	expected := s.shareUnlockValue(token, passwordHash)
+	if expected == "" {
+		return false
+	}
 	left := []byte(cookie.Value)
 	right := []byte(expected)
 	return len(left) == len(right) && subtle.ConstantTimeCompare(left, right) == 1
@@ -150,10 +158,14 @@ func (s *serverState) shareSetUnlockCookie(c *gin.Context, token, passwordHash s
 	if passwordHash == "" {
 		return
 	}
+	value := s.shareUnlockValue(token, passwordHash)
+	if value == "" {
+		return
+	}
 	secure := requestProtocol(c) == "https"
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     shareUnlockCookieName(token),
-		Value:    s.shareUnlockValue(token, passwordHash),
+		Value:    value,
 		Path:     "/api/public/shares/" + token,
 		MaxAge:   12 * 3600,
 		HttpOnly: true,

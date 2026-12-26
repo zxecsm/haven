@@ -193,6 +193,9 @@ func fileDirentSortEntry(entry os.DirEntry) fileEntry {
 }
 
 func fileVisibleName(parentRel, name, q string, showHidden, allowConfigDir bool) bool {
+	if fileIsHiddenArtifactName(name) {
+		return false
+	}
 	if parentRel == "/" && fileIsReservedNameFor(name, allowConfigDir) {
 		return false
 	}
@@ -214,12 +217,13 @@ func fileSafeChildRel(parentRel, name string, allowConfigDir bool) *string {
 }
 
 type fileListCandidate struct {
-	name  string
-	kind  string
-	key   fileLocaleSortKey
-	size  int64
-	ctime int64
-	mtime int64
+	name     string
+	kind     string
+	key      fileLocaleSortKey
+	size     int64
+	ctime    int64
+	mtime    int64
+	resolved *fileResolved
 }
 
 func fileSortMeta(resolved *fileResolved) (kind string, size, mtime, ctime int64) {
@@ -326,6 +330,9 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 	dirs := 0
 	for _, dirent := range dirents {
 		name := dirent.Name()
+		if fileIsHiddenArtifactName(name) {
+			continue
+		}
 		if parent.Rel == "/" && fileIsReservedNameFor(name, allowConfigDir) {
 			continue
 		}
@@ -439,12 +446,13 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 			}
 			kind, size, mtime, ctime := fileSortMeta(resolved)
 			items = append(items, fileListCandidate{
-				name:  candidate.name,
-				kind:  kind,
-				key:   fileMakeLocaleSortKey(candidate.name),
-				size:  size,
-				mtime: mtime,
-				ctime: ctime,
+				name:     candidate.name,
+				kind:     kind,
+				key:      fileMakeLocaleSortKey(candidate.name),
+				size:     size,
+				mtime:    mtime,
+				ctime:    ctime,
+				resolved: resolved,
 			})
 		}
 		slices.SortStableFunc(items, func(a, b fileListCandidate) int {
@@ -490,9 +498,12 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 		}
 		if start < len(items) {
 			for _, item := range items[start:end] {
-				resolved, err := s.fileDescribeChild(ctx, userID, parent, item.name)
-				if err != nil || resolved == nil {
-					continue
+				resolved := item.resolved
+				if resolved == nil {
+					resolved, err = s.fileDescribeChild(ctx, userID, parent, item.name)
+					if err != nil || resolved == nil {
+						continue
+					}
 				}
 				entry := s.fileToEntry(resolved, item.name, true)
 				if entry != nil {
@@ -575,6 +586,9 @@ func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeF
 	allowConfigDir := parent.AllowConfigDir
 	children := make([]fileTreeEntry, 0)
 	for _, dirent := range dirents {
+		if fileIsHiddenArtifactName(dirent.Name()) {
+			continue
+		}
 		isSymlink := fileDirentIsSymlink(dirent)
 		if !includeFiles && !dirent.IsDir() && !isSymlink {
 			continue
@@ -712,6 +726,9 @@ func (s *serverState) fileComplete(ctx context.Context, userID, input string) ([
 	}
 	matched := make([]completeCandidate, 0)
 	for _, dirent := range dirents {
+		if fileIsHiddenArtifactName(dirent.Name()) {
+			continue
+		}
 		if parent.Rel == "/" && fileIsReservedNameFor(dirent.Name(), allowConfigDir) {
 			continue
 		}
@@ -844,19 +861,24 @@ func (s *serverState) fileWriteText(ctx context.Context, userID, rel, content st
 		return nil, err
 	}
 	previous := string(previousBytes)
+	revisionID := ""
 	if previous != content {
+		revisionID = id.New()
 		if err := fileRevisionInsert(ctx, s, fileRevisionRow{
-			ID: id.New(), UserID: userID, Path: resolved.Rel, Name: name,
+			ID: revisionID, UserID: userID, Path: resolved.Rel, Name: name,
 			Content: previous, Size: int64(len(previous)), CreatedAt: time.Now().UnixMilli(),
 		}); err != nil {
 			return nil, err
 		}
 	}
 	if err := s.fileAtomicWrite(userID, resolved.Real, content); err != nil {
+		if revisionID != "" {
+			_ = fileRevisionDeleteById(context.WithoutCancel(ctx), s, userID, revisionID)
+		}
 		return nil, err
 	}
 	_, _ = fileDraftRemove(ctx, s, userID, resolved.Rel)
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, resolved.Rel)
 	after, err := os.Stat(resolved.Real)
 	if err != nil {
 		return nil, err
@@ -904,7 +926,7 @@ func (s *serverState) fileCreateDir(ctx context.Context, userID, parentRel, name
 		}
 		return nil, err
 	}
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, target.Rel)
 	created, err := s.fileDescribeEntry(ctx, userID, target.Rel)
 	if err != nil {
 		return nil, err
@@ -935,13 +957,23 @@ func (s *serverState) fileCreateFile(ctx context.Context, userID, parentRel, nam
 	if _, err := os.Lstat(target.Abs); err == nil {
 		return nil, apperr.Conflict("同名文件已存在")
 	}
-	if err := os.WriteFile(target.Abs, []byte(content), 0o644); err != nil {
+	f, err := os.OpenFile(target.Abs, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
 		if fileIsExistsErr(err) {
 			return nil, apperr.Conflict("同名文件已存在")
 		}
 		return nil, err
 	}
-	bumpFilesRevision(userID)
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(target.Abs)
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(target.Abs)
+		return nil, err
+	}
+	s.fileMarkChanged(userID, target.Rel)
 	created, err := s.fileDescribeEntry(ctx, userID, target.Rel)
 	if err != nil {
 		return nil, err
@@ -1017,7 +1049,7 @@ func (s *serverState) fileRename(ctx context.Context, userID, rel, newName strin
 		}
 	}
 	s.fileRevokeShares(ctx, userID, source.Rel)
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, source.Rel, target.Rel)
 	renamed, err := s.fileDescribeEntry(ctx, userID, target.Rel)
 	if err != nil {
 		return nil, err
@@ -1054,14 +1086,14 @@ func fileIsRealDirectory(resolved *fileResolved) bool {
 	return resolved != nil && fileInfoIsRealDir(resolved.Stat)
 }
 
-func (s *serverState) fileTransferTarget(ctx context.Context, userID string, dest, source *fileResolved, desiredName, conflict string) (*fileTransferTargetInfo, error) {
+func (s *serverState) fileTransferTarget(ctx context.Context, userID string, dest, source *fileResolved, desiredName, conflict string, base *fileWalkBase) (*fileTransferTargetInfo, error) {
 	name := desiredName
 	allowConfigDir := dest.AllowConfigDir
 	rel, err := fileJoinRelReadWith(dest.Rel, name, allowConfigDir)
 	if err != nil {
 		return nil, err
 	}
-	target, err := s.fileResolveNewTargetRead(ctx, userID, rel)
+	target, err := s.fileResolveNewTargetReadWithBase(ctx, userID, rel, base)
 	if err != nil {
 		return nil, err
 	}
@@ -1078,7 +1110,7 @@ func (s *serverState) fileTransferTarget(ctx context.Context, userID string, des
 		if err != nil {
 			return nil, err
 		}
-		target, err = s.fileResolveNewTargetRead(ctx, userID, rel)
+		target, err = s.fileResolveNewTargetReadWithBase(ctx, userID, rel, base)
 		if err != nil {
 			return nil, err
 		}
@@ -1098,6 +1130,7 @@ func (s *serverState) fileMove(ctx context.Context, userID string, rels []string
 	if err != nil {
 		return nil, err
 	}
+	base := &fileWalkBase{root: dest.Root, rootReal: dest.RootReal, allowConfigDir: dest.AllowConfigDir}
 	moved := make([]string, 0, len(rels))
 	for _, rel := range rels {
 		if err := tctx.ThrowIfAborted(); err != nil {
@@ -1106,7 +1139,7 @@ func (s *serverState) fileMove(ctx context.Context, userID string, rels []string
 		if rel == "/" {
 			return moved, apperr.Forbidden("不能移动根目录")
 		}
-		source, err := s.fileDescribeEntry(ctx, userID, rel)
+		source, err := s.fileDescribeEntryWithBase(ctx, userID, rel, base)
 		if err != nil {
 			return moved, err
 		}
@@ -1126,7 +1159,7 @@ func (s *serverState) fileMove(ctx context.Context, userID string, rels []string
 				return moved, apperr.BadRequest("不能把目录移动到自身内部")
 			}
 		}
-		target, err := s.fileTransferTarget(ctx, userID, dest, source, name, conflict)
+		target, err := s.fileTransferTarget(ctx, userID, dest, source, name, conflict, base)
 		if err != nil {
 			return moved, err
 		}
@@ -1158,7 +1191,7 @@ func (s *serverState) fileMove(ctx context.Context, userID string, rels []string
 		}
 		s.fileRevokeShares(ctx, userID, source.Rel)
 		moved = append(moved, target.Rel)
-		bumpFilesRevision(userID)
+		s.fileMarkChanged(userID, source.Rel, target.Rel)
 		tctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("已移动 " + target.Name)})
 	}
 	return moved, nil
@@ -1169,6 +1202,7 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 	if err != nil {
 		return nil, err
 	}
+	base := &fileWalkBase{root: dest.Root, rootReal: dest.RootReal, allowConfigDir: dest.AllowConfigDir}
 	copied := make([]string, 0, len(rels))
 	for _, rel := range rels {
 		if err := tctx.ThrowIfAborted(); err != nil {
@@ -1177,7 +1211,7 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 		if rel == "/" {
 			return copied, apperr.Forbidden("不能复制根目录")
 		}
-		source, err := s.fileDescribeEntry(ctx, userID, rel)
+		source, err := s.fileDescribeEntryWithBase(ctx, userID, rel, base)
 		if err != nil {
 			return copied, err
 		}
@@ -1197,7 +1231,7 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 				return copied, apperr.BadRequest("不能把目录复制到自身内部")
 			}
 		}
-		target, err := s.fileTransferTarget(ctx, userID, dest, source, name, conflict)
+		target, err := s.fileTransferTarget(ctx, userID, dest, source, name, conflict, base)
 		if err != nil {
 			return copied, err
 		}
@@ -1226,13 +1260,19 @@ func (s *serverState) fileCopy(ctx context.Context, userID string, rels []string
 			s.fileRevokeShares(ctx, userID, target.Rel)
 		}
 		copied = append(copied, target.Rel)
-		bumpFilesRevision(userID)
+		s.fileMarkChanged(userID, target.Rel)
 		tctx.Add(taskProgressAdd{Items: 1})
 	}
 	return copied, nil
 }
 
-var fileTrashReconcileMu sync.Mutex
+// 回收站路径分配与落盘按用户串行，避免不同用户之间相互阻塞。
+var fileTrashUserLocks sync.Map
+
+func fileTrashUserLock(userID string) *sync.Mutex {
+	mu, _ := fileTrashUserLocks.LoadOrStore(userID, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
 
 func fileIndexedName(name string, index int) string {
 	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
@@ -1269,6 +1309,10 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 	if err != nil {
 		return nil, err
 	}
+	base, err := s.fileWalkBaseFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, 0, len(rels))
 	tctx.Set(taskProgressUpdate{
 		ItemsTotal: taskI64Ptr(int64(len(rels))),
@@ -1281,7 +1325,7 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 		if rel == "/" {
 			return ids, apperr.Forbidden("不能删除根目录")
 		}
-		source, err := s.fileDescribeEntry(ctx, userID, rel)
+		source, err := s.fileDescribeEntryWithBase(ctx, userID, rel, base)
 		if err != nil {
 			return ids, err
 		}
@@ -1303,10 +1347,11 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 		if kind == "file" && linkInfo != nil {
 			size = linkInfo.Size()
 		}
-		fileTrashReconcileMu.Lock()
+		trashLock := fileTrashUserLock(userID)
+		trashLock.Lock()
 		trashPath, pathErr := s.fileUniqueTrashPath(ctx, userID, root, name)
 		if pathErr != nil {
-			fileTrashReconcileMu.Unlock()
+			trashLock.Unlock()
 			return ids, pathErr
 		}
 		// 先写回收站记录再移动文件：崩溃/失败时不会出现“文件在回收站但无记录”，
@@ -1315,19 +1360,19 @@ func (s *serverState) fileTrash(ctx context.Context, userID string, rels []strin
 			ID: idValue, UserID: userID, OriginalPath: source.Rel, TrashPath: trashPath,
 			Name: name, Kind: kind, Size: size, DeletedAt: time.Now().UnixMilli(),
 		}); err != nil {
-			fileTrashReconcileMu.Unlock()
+			trashLock.Unlock()
 			return ids, err
 		}
 		trashAbs := filepath.Join(root, trashPath)
 		if err := fileMovePath(source.Abs, trashAbs, nil); err != nil {
 			_ = fileTrashDeleteById(ctx, s, userID, idValue)
-			fileTrashReconcileMu.Unlock()
+			trashLock.Unlock()
 			return ids, err
 		}
-		fileTrashReconcileMu.Unlock()
+		trashLock.Unlock()
 		s.fileRevokeShares(ctx, userID, source.Rel)
 		ids = append(ids, idValue)
-		bumpFilesRevision(userID)
+		s.fileMarkChanged(userID, source.Rel)
 		files := int64(0)
 		if kind == "file" {
 			files = 1
@@ -1350,6 +1395,10 @@ func (s *serverState) fileRemove(ctx context.Context, userID string, rels []stri
 		rel            string
 		allowConfigDir bool
 	}
+	base, err := s.fileWalkBaseFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	sources := make([]sourceItem, 0, len(rels))
 	for _, rel := range rels {
 		if err := tctx.ThrowIfAborted(); err != nil {
@@ -1358,7 +1407,7 @@ func (s *serverState) fileRemove(ctx context.Context, userID string, rels []stri
 		if rel == "/" {
 			return nil, apperr.Forbidden("不能删除根目录")
 		}
-		source, err := s.fileDescribeEntry(ctx, userID, rel)
+		source, err := s.fileDescribeEntryWithBase(ctx, userID, rel, base)
 		if err != nil {
 			return nil, err
 		}
@@ -1379,10 +1428,12 @@ func (s *serverState) fileRemove(ctx context.Context, userID string, rels []stri
 		targets = append(targets, fileStageForDelete(s, userID, source.abs, fileBaseNameWith(source.rel, source.allowConfigDir)))
 		fileRemoveExtrasForPath(ctx, s, userID, source.rel)
 	}
+	removedPaths := make([]string, 0, len(sources))
 	for _, source := range sources {
 		s.fileRevokeShares(ctx, userID, source.rel)
+		removedPaths = append(removedPaths, source.rel)
 	}
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, removedPaths...)
 	result, err := fileDisposeEntries(targets, tctx)
 	if err != nil {
 		return nil, err
@@ -1477,44 +1528,85 @@ func (s *serverState) fileListTrash(ctx context.Context, userID string, page, pa
 }
 
 func (s *serverState) fileEnsureDirChain(ctx context.Context, userID, relDir string) error {
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	base, err := s.fileWalkBaseFor(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return s.fileEnsureDirChainWithBase(ctx, userID, relDir, base)
+}
+
+// fileEnsureDirChainWithBase 自顶向下逐段检查并创建目录，避免每一级都从根重新解析。
+func (s *serverState) fileEnsureDirChainWithBase(ctx context.Context, userID, relDir string, base *fileWalkBase) error {
+	if base == nil {
+		resolved, err := s.fileWalkBaseFor(ctx, userID)
+		if err != nil {
+			return err
+		}
+		base = resolved
+	}
+	allowConfigDir := base.allowConfigDir
 	normalized, err := fileNormalizeRelReadWith(relDir, allowConfigDir)
 	if err != nil {
 		return err
 	}
-	current := "/"
+	currentRel := "/"
+	currentAbs := base.root
 	for _, seg := range strings.Split(normalized, "/") {
 		if seg == "" {
 			continue
 		}
-		current, err = fileJoinRelReadWith(current, seg, allowConfigDir)
+		currentRel, err = fileJoinRelReadWith(currentRel, seg, allowConfigDir)
 		if err != nil {
 			return err
 		}
-		resolved, err := s.fileResolveNewTargetRead(ctx, userID, current)
-		if err != nil {
-			return err
-		}
-		if resolved.Stat != nil {
-			if resolved.TargetStat == nil || !resolved.TargetStat.IsDir() {
+		currentAbs = filepath.Join(currentAbs, seg)
+		info, lerr := os.Lstat(currentAbs)
+		if lerr != nil {
+			if !errors.Is(lerr, fs.ErrNotExist) {
+				return lerr
+			}
+			if err := os.Mkdir(currentAbs, 0o755); err != nil && !fileIsExistsErr(err) {
+				return err
+			}
+			real, rerr := fileResolveRealPath(currentAbs, 0)
+			if rerr != nil {
 				return apperr.BadRequest("路径中包含非目录")
+			}
+			if !fileIsWithinRoot(base.rootReal, real) {
+				return apperr.Forbidden("符号链接指向可访问目录之外")
+			}
+			if err := fileCheckRealAccess(base.rootReal, real, allowConfigDir); err != nil {
+				return err
 			}
 			continue
 		}
-		if resolved.External {
-			return apperr.Forbidden("符号链接指向可访问目录之外或已失效")
+		real, rerr := fileResolveRealPath(currentAbs, 0)
+		if rerr != nil {
+			return apperr.BadRequest("路径中包含非目录")
 		}
-		if err := os.Mkdir(resolved.Abs, 0o755); err != nil {
-			if fileIsExistsErr(err) {
-				continue
-			}
+		if !fileIsWithinRoot(base.rootReal, real) {
+			return apperr.Forbidden("符号链接指向可访问目录之外")
+		}
+		if err := fileCheckRealAccess(base.rootReal, real, allowConfigDir); err != nil {
 			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			targetInfo, serr := os.Stat(currentAbs)
+			if serr != nil || !targetInfo.IsDir() {
+				return apperr.BadRequest("路径中包含非目录")
+			}
+		} else if !info.IsDir() {
+			return apperr.BadRequest("路径中包含非目录")
 		}
 	}
 	return nil
 }
 
 func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict string) (string, error) {
+	return s.fileRestoreWithBase(ctx, userID, idValue, conflict, nil)
+}
+
+func (s *serverState) fileRestoreWithBase(ctx context.Context, userID, idValue, conflict string, base *fileWalkBase) (string, error) {
 	row, err := fileTrashFindOwned(ctx, s, userID, idValue)
 	if err != nil {
 		return "", err
@@ -1532,15 +1624,22 @@ func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict
 		_ = fileTrashDeleteById(ctx, s, userID, idValue)
 		return "", apperr.NotFound("回收站文件已丢失")
 	}
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	if base == nil {
+		resolvedBase, berr := s.fileWalkBaseFor(ctx, userID)
+		if berr != nil {
+			return "", berr
+		}
+		base = resolvedBase
+	}
+	allowConfigDir := base.allowConfigDir
 	parentRelPath, err := fileParentRelWith(row.OriginalPath, allowConfigDir)
 	if err != nil {
 		return "", err
 	}
-	if err := s.fileEnsureDirChain(ctx, userID, parentRelPath); err != nil {
+	if err := s.fileEnsureDirChainWithBase(ctx, userID, parentRelPath, base); err != nil {
 		return "", err
 	}
-	target, err := s.fileResolveNewTargetRead(ctx, userID, row.OriginalPath)
+	target, err := s.fileResolveNewTargetReadWithBase(ctx, userID, row.OriginalPath, base)
 	if err != nil {
 		return "", err
 	}
@@ -1556,7 +1655,7 @@ func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict
 			if err != nil {
 				return "", err
 			}
-			target, err = s.fileResolveNewTargetRead(ctx, userID, targetRel)
+			target, err = s.fileResolveNewTargetReadWithBase(ctx, userID, targetRel, base)
 			if err != nil {
 				return "", err
 			}
@@ -1591,7 +1690,7 @@ func (s *serverState) fileRestore(ctx context.Context, userID, idValue, conflict
 		s.fileRevokeShares(ctx, userID, target.Rel)
 	}
 	_ = fileTrashDeleteById(ctx, s, userID, idValue)
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID, target.Rel)
 	return target.Rel, nil
 }
 
@@ -1628,7 +1727,7 @@ func (s *serverState) filePurge(ctx context.Context, userID, idValue string, tct
 		return err
 	}
 	fileRemoveExtrasForPath(ctx, s, userID, row.OriginalPath)
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID)
 	return nil
 }
 
@@ -1652,19 +1751,23 @@ func (s *serverState) fileRestoreMany(ctx context.Context, userID string, ids []
 		ItemsTotal: taskI64Ptr(int64(len(ids))),
 		Detail:     taskStrPtr("正在恢复"),
 	})
+	base, err := s.fileWalkBaseFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	restored := make([]string, 0, len(ids))
 	failed := make([]map[string]string, 0)
 	for _, idValue := range ids {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return nil, err
 		}
-		path, err := s.fileRestore(ctx, userID, idValue, conflict)
+		path, err := s.fileRestoreWithBase(ctx, userID, idValue, conflict, base)
 		if err != nil {
 			failed = append(failed, map[string]string{"id": idValue, "error": s.fileRedactPathError(err)})
 			continue
 		}
 		restored = append(restored, path)
-		tctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("恢复 " + fileBaseNameWith(path, s.fileAllowConfigDir(ctx, userID)))})
+		tctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("恢复 " + fileBaseNameWith(path, base.allowConfigDir))})
 	}
 	return map[string]any{"restored": restored, "failed": failed}, nil
 }
@@ -1725,7 +1828,7 @@ func (s *serverState) filePurgeMany(ctx context.Context, userID string, ids []st
 		purged = append(purged, it.id)
 	}
 	if len(purged) > 0 {
-		bumpFilesRevision(userID)
+		s.fileMarkChanged(userID)
 	}
 	return map[string]any{"purged": purged, "failed": failed}, nil
 }
@@ -1744,7 +1847,7 @@ func (s *serverState) fileEmptyTrash(ctx context.Context, userID string, tctx *t
 		fileRemoveExtrasForPath(ctx, s, userID, row.OriginalPath)
 	}
 	_ = fileTrashDeleteAllByUser(ctx, s, userID)
-	bumpFilesRevision(userID)
+	s.fileMarkChanged(userID)
 	targets := make([]*fileStagedEntry, 0, len(entries))
 	defer fileReleaseStaged(targets)
 	for _, entry := range entries {
@@ -1869,11 +1972,15 @@ func (s *serverState) fileSetMode(ctx context.Context, userID string, rels []str
 		}
 		return nil
 	}
+	base, err := s.fileWalkBaseFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	for _, rel := range rels {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return nil, err
 		}
-		resolved, err := s.fileResolveExisting(ctx, userID, rel)
+		resolved, err := s.fileResolveExistingWithBase(ctx, userID, rel, base)
 		if err != nil {
 			return nil, err
 		}
@@ -1882,7 +1989,7 @@ func (s *serverState) fileSetMode(ctx context.Context, userID string, rels []str
 		}
 	}
 	if count > 0 {
-		bumpFilesRevision(userID)
+		s.fileMarkChanged(userID, rels...)
 	}
 	return map[string]any{"count": count}, nil
 }
@@ -1938,11 +2045,15 @@ func (s *serverState) fileSetOwner(ctx context.Context, userID string, rels []st
 		}
 		return nil
 	}
+	base, err := s.fileWalkBaseFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	for _, rel := range rels {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return nil, err
 		}
-		resolved, err := s.fileResolveExisting(ctx, userID, rel)
+		resolved, err := s.fileResolveExistingWithBase(ctx, userID, rel, base)
 		if err != nil {
 			return nil, err
 		}
@@ -1951,7 +2062,7 @@ func (s *serverState) fileSetOwner(ctx context.Context, userID string, rels []st
 		}
 	}
 	if count > 0 {
-		bumpFilesRevision(userID)
+		s.fileMarkChanged(userID, rels...)
 	}
 	return map[string]any{"count": count}, nil
 }

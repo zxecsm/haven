@@ -215,7 +215,7 @@ func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail strin
 }
 
 // fileTempDir 返回用户专属的内部临时目录（位于 .haven/uploads 下），
-// 用户文件目录中不再产生临时文件或覆盖备份。
+// 用于压缩、离线下载、秒传复制等中间产物，避免污染用户可见目录。
 func (s *serverState) fileTempDir(userID string) (string, error) {
 	dir, err := s.uploadUserDir(userID)
 	if err != nil {
