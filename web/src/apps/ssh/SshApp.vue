@@ -1774,6 +1774,13 @@ function connectTerminal(session: Session): void {
         term.write(`\r\n\x1b[31m${errorMessage}\x1b[0m\r\n`);
       }
     } else if (payload.t === 'close') {
+      // SSH 传输层断开（对端重启、网络抖动等）可以重新建立会话；
+      // 不能和 shell 退出 / 登录失效一样按终态处理，否则必须手动重连。
+      if (payload.reason === 'ssh closed') {
+        tab.status = 'reconnecting';
+        term.write('\r\n\x1b[90mSSH 连接已断开，正在重连…\x1b[0m\r\n');
+        return;
+      }
       session.fatal = true;
       const reasonText = closeReasonText(payload.reason);
       if (reasonText) {

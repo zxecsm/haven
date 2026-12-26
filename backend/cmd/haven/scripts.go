@@ -133,9 +133,13 @@ func runSeedDemo(args []string) int {
 		return 1
 	}
 	marker := filepath.Join(paths.HiddenDir, "demo-seed.json")
-	if _, err := os.Stat(marker); err == nil && !force {
+	markerExists := false
+	if _, err := os.Stat(marker); err == nil {
+		markerExists = true
+	}
+	if markerExists && !force {
 		fmt.Printf("测试数据已存在：%s\n", marker)
-		fmt.Println("如需重新生成，使用：haven seed-demo --force")
+		fmt.Println("如需重新生成，请执行：npm run seed:demo -- --force（直接运行二进制时为：haven seed-demo --force）")
 		return 0
 	}
 	admin, err := pickSeedAdmin(ctx, database)
@@ -143,7 +147,16 @@ func runSeedDemo(args []string) int {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}
-	if _, err := os.Stat(marker); err == nil && force {
+	needsCleanup := markerExists && force
+	if !markerExists {
+		residue, err := hasDemoResidue(ctx, database)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "检查旧测试数据失败: %v\n", err)
+			return 1
+		}
+		needsCleanup = residue
+	}
+	if needsCleanup {
 		fmt.Print("开始清理旧的测试数据…\n\n")
 		if err := cleanupDemoData(ctx, database, paths, store, admin.ID); err != nil {
 			fmt.Fprintf(os.Stderr, "清理旧测试数据失败: %v\n", err)
@@ -177,6 +190,18 @@ func pickSeedAdmin(ctx context.Context, database *db.DB) (*db.UserRow, error) {
 		return active[0], nil
 	}
 	return nil, fmt.Errorf("没有可用的管理员账号，请先启动一次服务创建初始管理员")
+}
+
+func hasDemoResidue(ctx context.Context, database *db.DB) (bool, error) {
+	var exists int
+	err := database.SQL.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM user
+		WHERE username LIKE 'demo_admin_%' OR username LIKE 'demo_friend_%' OR username LIKE 'demo_stranger_%'
+	)`).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
 }
 
 func demoUserExists(ctx context.Context, database *db.DB, username string) (*db.UserRow, error) {
@@ -566,13 +591,22 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 			userID, convID, peerArg, lastMsgID, at, preview, fromID, unread, now, at)
 		return err
 	}
+	selfKey := adminID + ":" + adminID
 	selfConvID := id.New()
 	if err := database.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO chat_conversation (id, type, name, avatar, announcement, owner_id, direct_key, member_count, created_at, updated_at)
-			VALUES (?, 'direct', '', '', '', NULL, ?, 1, ?, ?)`, selfConvID, adminID+":"+adminID, now-30*day, now); err != nil {
+		var existingID string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM chat_conversation WHERE direct_key = ? AND type = 'direct'`, selfKey).Scan(&existingID)
+		if err == nil {
+			selfConvID = existingID
+		} else if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO chat_conversation (id, type, name, avatar, announcement, owner_id, direct_key, member_count, created_at, updated_at)
+				VALUES (?, 'direct', '', '', '', NULL, ?, 1, ?, ?)`, selfConvID, selfKey, now-30*day, now); err != nil {
+				return err
+			}
+		} else {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO chat_member (conversation_id, user_id, role, muted, nickname, joined_at, joined_rowid)
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO chat_member (conversation_id, user_id, role, muted, nickname, joined_at, joined_rowid)
 			VALUES (?, ?, 'member', 0, '', ?, 0)`, selfConvID, adminID, now-30*day); err != nil {
 			return err
 		}

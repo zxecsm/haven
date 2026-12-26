@@ -6,7 +6,7 @@ import IconGlobe from '~icons/lucide/globe';
 import IconImage from '~icons/lucide/image';
 import IconLock from '~icons/lucide/lock';
 import IconMoreHorizontal from '~icons/lucide/more-horizontal';
-import IconRefresh from '~icons/lucide/refresh-cw';
+import IconShuffle from '~icons/lucide/shuffle';
 import IconStar from '~icons/lucide/star';
 import IconTrash2 from '~icons/lucide/trash-2';
 import IconUpload from '~icons/lucide/upload';
@@ -1463,7 +1463,7 @@ function onCoverLoad(id: string): void {
           :disabled="randomBusy"
           @click="random"
         >
-          <template #icon><IconRefresh /></template>
+          <template #icon><IconShuffle /></template>
         </NButton>
         <NButton
           size="small"

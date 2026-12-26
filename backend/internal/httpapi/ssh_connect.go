@@ -218,11 +218,47 @@ func sshAuthMethods(cfg *sshConnectConfig) ([]ssh.AuthMethod, error) {
 	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 }
 
+const (
+	sshKeepaliveInterval    = 15 * time.Second
+	sshKeepaliveTimeout     = 10 * time.Second
+	sshKeepaliveMaxFailures = 3
+)
+
+// sshKeepaliveOnce 发送一次 keepalive 并等待回复。
+// keepalive@openssh.com 是 OpenSSH 的私有请求，OpenSSH/Dropbear 等
+// 服务端通常会以 REQUEST_FAILURE 拒绝；只要收到任何回复（err == nil），
+// 就说明 SSH 传输层仍然存活，不能把 ok == false 当作断线。
+func sshKeepaliveOnce(client *ssh.Client, timeout time.Duration) bool {
+	replied := make(chan error, 1)
+	go func() {
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		replied <- err
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-replied:
+		return err == nil
+	case <-timer.C:
+		return false
+	}
+}
+
 func sshStartKeepalive(client *ssh.Client) func() {
+	return sshStartKeepaliveWithOptions(client, sshKeepaliveInterval, sshKeepaliveTimeout, sshKeepaliveMaxFailures)
+}
+
+func sshStartKeepaliveWithOptions(client *ssh.Client, interval, timeout time.Duration, maxFailures int) func() {
+	if interval <= 0 || maxFailures <= 0 {
+		return func() {}
+	}
+	if timeout <= 0 || timeout >= interval {
+		timeout = interval
+	}
 	done := make(chan struct{})
 	var once sync.Once
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		failures := 0
 		for {
@@ -230,16 +266,15 @@ func sshStartKeepalive(client *ssh.Client) func() {
 			case <-done:
 				return
 			case <-ticker.C:
-				ok, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-				if err != nil || !ok {
-					failures++
-					if failures >= 3 {
-						_ = client.Close()
-						return
-					}
+				if sshKeepaliveOnce(client, timeout) {
+					failures = 0
 					continue
 				}
-				failures = 0
+				failures++
+				if failures >= maxFailures {
+					_ = client.Close()
+					return
+				}
 			}
 		}
 	}()
