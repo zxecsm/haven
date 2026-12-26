@@ -5,13 +5,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
+	"github.com/zxecsm/haven/backend/internal/utils/sortkey"
 )
 
 /* --------------------------------- 文件修订号 --------------------------------- */
@@ -43,18 +47,24 @@ type fileSearchSnapshotRow struct {
 	Mtime     int64
 	Ctime     int64
 	IsSymlink bool
+	LowerName string
+	PinyinKey string
 }
 
 type fileSearchSnapshot struct {
-	ID        string
-	UserID    string
-	Root      string
-	Deep      bool
-	Revision  int64
-	BuiltAt   int64
-	ExpiresAt int64
-	Rows      []fileSearchSnapshotRow
-	Truncated bool
+	ID             string
+	UserID         string
+	Root           string
+	RootDir        string
+	RootReal       string
+	AllowConfigDir bool
+	DirMods        map[string]int64
+	Deep           bool
+	Revision       int64
+	BuiltAt        int64
+	ExpiresAt      int64
+	Rows           []fileSearchSnapshotRow
+	Truncated      bool
 }
 
 type fileSearchSnapshotInfo struct {
@@ -90,7 +100,6 @@ type fileSearchOptions struct {
 
 const (
 	fileSearchMaxPageSize   = 500
-	fileSearchDirBatch      = 8
 	fileSearchGlobalMaxRows = 1000000
 )
 
@@ -116,12 +125,18 @@ func (s *serverState) fileSnapshotTTLMs() int64 {
 	return int64(sec) * 1000
 }
 
-func fileSnapshotKey(userID, root string, deep bool, revision int64) string {
+// 快照缓存键不包含修订号：修订号变化时先校验已扫描目录的 mtime，
+// 文件树没有实际结构变化就直接复用快照，避免一次无关写入就全盘重扫。
+func fileSnapshotKey(userID, root string, deep bool) string {
 	d := 0
 	if deep {
 		d = 1
 	}
-	return fmt.Sprintf("%s\x00%s\x00%d\x00%d", userID, root, d, revision)
+	return fmt.Sprintf("%s\x00%s\x00%d", userID, root, d)
+}
+
+func fileSnapshotInflightKey(userID, root string, deep bool, revision int64) string {
+	return fmt.Sprintf("%s\x00%d", fileSnapshotKey(userID, root, deep), revision)
 }
 
 func fileSnapshotInfo(snapshot *fileSearchSnapshot) fileSearchSnapshotInfo {
@@ -136,7 +151,7 @@ func fileSnapshotInfo(snapshot *fileSearchSnapshot) fileSearchSnapshotInfo {
 
 func fileRemoveSnapshotLocked(snapshot *fileSearchSnapshot) {
 	delete(fileSnapshots, snapshot.ID)
-	key := fileSnapshotKey(snapshot.UserID, snapshot.Root, snapshot.Deep, snapshot.Revision)
+	key := fileSnapshotKey(snapshot.UserID, snapshot.Root, snapshot.Deep)
 	if fileSnapshotByKey[key] == snapshot.ID {
 		delete(fileSnapshotByKey, key)
 	}
@@ -189,7 +204,7 @@ func (s *serverState) filePruneSnapshotsLocked(incomingRows int) {
 func (s *serverState) fileStoreSnapshot(snapshot *fileSearchSnapshot) {
 	fileSnapshotMu.Lock()
 	defer fileSnapshotMu.Unlock()
-	key := fileSnapshotKey(snapshot.UserID, snapshot.Root, snapshot.Deep, snapshot.Revision)
+	key := fileSnapshotKey(snapshot.UserID, snapshot.Root, snapshot.Deep)
 	if oldID := fileSnapshotByKey[key]; oldID != "" && oldID != snapshot.ID {
 		if old := fileSnapshots[oldID]; old != nil {
 			fileRemoveSnapshotLocked(old)
@@ -201,24 +216,125 @@ func (s *serverState) fileStoreSnapshot(snapshot *fileSearchSnapshot) {
 	s.filePruneSnapshotsLocked(0)
 }
 
+func fileAbsFromRel(rootDir, rel string) string {
+	if rel == "" || rel == "/" {
+		return rootDir
+	}
+	return filepath.Join(rootDir, filepath.FromSlash(strings.TrimPrefix(rel, "/")))
+}
+
+func fileSearchWorkers(n int) int {
+	if n < 1 {
+		return 1
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 4 {
+		workers = 4
+	}
+	if workers > 16 {
+		workers = 16
+	}
+	if workers > n {
+		workers = n
+	}
+	return workers
+}
+
+func (s *serverState) fileSnapshotDirsUnchanged(snapshot *fileSearchSnapshot) bool {
+	if len(snapshot.DirMods) == 0 {
+		return true
+	}
+	type dirCheck struct {
+		rel   string
+		mtime int64
+	}
+	checks := make([]dirCheck, 0, len(snapshot.DirMods))
+	for rel, mtime := range snapshot.DirMods {
+		checks = append(checks, dirCheck{rel: rel, mtime: mtime})
+	}
+	unchanged := func(check dirCheck) bool {
+		info, err := os.Stat(fileAbsFromRel(snapshot.RootDir, check.rel))
+		return err == nil && info.IsDir() && info.ModTime().UnixMilli() == check.mtime
+	}
+	workers := fileSearchWorkers(len(checks))
+	if workers <= 1 {
+		for _, check := range checks {
+			if !unchanged(check) {
+				return false
+			}
+		}
+		return true
+	}
+	var failed atomic.Bool
+	chunk := (len(checks) + workers - 1) / workers
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		start := w * chunk
+		if start >= len(checks) {
+			break
+		}
+		end := start + chunk
+		if end > len(checks) {
+			end = len(checks)
+		}
+		wg.Add(1)
+		go func(from, to int) {
+			defer wg.Done()
+			for i := from; i < to; i++ {
+				if failed.Load() || !unchanged(checks[i]) {
+					failed.Store(true)
+					return
+				}
+			}
+		}(start, end)
+	}
+	wg.Wait()
+	return !failed.Load()
+}
+
 func (s *serverState) fileFindSnapshot(userID, root string, deep bool, revision int64) *fileSearchSnapshot {
 	fileSnapshotMu.Lock()
-	defer fileSnapshotMu.Unlock()
-	key := fileSnapshotKey(userID, root, deep, revision)
+	key := fileSnapshotKey(userID, root, deep)
 	idValue := fileSnapshotByKey[key]
 	if idValue == "" {
+		fileSnapshotMu.Unlock()
 		return nil
 	}
 	snapshot := fileSnapshots[idValue]
 	if snapshot == nil {
 		delete(fileSnapshotByKey, key)
+		fileSnapshotMu.Unlock()
 		return nil
 	}
 	if snapshot.ExpiresAt <= time.Now().UnixMilli() {
 		fileRemoveSnapshotLocked(snapshot)
+		fileSnapshotMu.Unlock()
 		return nil
 	}
-	return snapshot
+	if snapshot.Revision == revision {
+		copied := *snapshot
+		fileSnapshotMu.Unlock()
+		return &copied
+	}
+	fileSnapshotMu.Unlock()
+
+	if !s.fileSnapshotDirsUnchanged(snapshot) {
+		fileSnapshotMu.Lock()
+		if fileSnapshots[snapshot.ID] == snapshot {
+			fileRemoveSnapshotLocked(snapshot)
+		}
+		fileSnapshotMu.Unlock()
+		return nil
+	}
+
+	fileSnapshotMu.Lock()
+	defer fileSnapshotMu.Unlock()
+	if fileSnapshots[snapshot.ID] != snapshot {
+		return nil
+	}
+	snapshot.Revision = revision
+	copied := *snapshot
+	return &copied
 }
 
 func (s *serverState) fileGetSnapshot(userID, snapshotID string) (*fileSearchSnapshot, error) {
@@ -253,82 +369,116 @@ func (s *serverState) fileBuildSearchSnapshot(userID, root string, deep bool, re
 	maxDepth := limits.SearchDepth
 
 	rows := make([]fileSearchSnapshotRow, 0)
+	dirMods := map[string]int64{}
 	truncated := false
 	type frontierItem struct {
 		abs   string
 		rel   string
 		depth int
 	}
+	type dirScanResult struct {
+		dir     frontierItem
+		rows    []fileSearchSnapshotRow
+		count   int
+		modTime int64
+		hasMod  bool
+	}
 	frontier := []frontierItem{{abs: start.Abs, rel: start.Rel, depth: 0}}
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 4 {
+		workers = 4
+	}
+	if workers > 16 {
+		workers = 16
+	}
+	workerAborted := func() bool {
+		return ctx != nil && ctx.Context != nil && ctx.Context.Err() != nil
+	}
 	for len(frontier) > 0 && !truncated {
 		if err := ctx.ThrowIfAborted(); err != nil {
 			return nil, err
 		}
-		take := fileSearchDirBatch
+		take := workers
 		if take > len(frontier) {
 			take = len(frontier)
 		}
 		batch := frontier[:take]
 		frontier = frontier[take:]
-		for _, dir := range batch {
-			if err := ctx.ThrowIfAborted(); err != nil {
-				return nil, err
+		results := make([]dirScanResult, len(batch))
+		var wg sync.WaitGroup
+		for i := range batch {
+			wg.Add(1)
+			go func(index int) {
+				defer wg.Done()
+				dir := batch[index]
+				results[index].dir = dir
+				if workerAborted() {
+					return
+				}
+				if info, statErr := os.Stat(dir.abs); statErr == nil && info != nil {
+					results[index].modTime = info.ModTime().UnixMilli()
+					results[index].hasMod = true
+				}
+				entries, readErr := os.ReadDir(dir.abs)
+				if readErr != nil {
+					return
+				}
+				results[index].count = len(entries)
+				dirRows := make([]fileSearchSnapshotRow, 0, len(entries))
+				for _, entry := range entries {
+					name := entry.Name()
+					if dir.rel == "/" && fileIsReservedNameFor(name, allowConfigDir) {
+						continue
+					}
+					childRel, relErr := fileChildRel(dir.rel, name, allowConfigDir)
+					if relErr != nil {
+						continue
+					}
+					isSymlink := fileDirentIsSymlink(entry)
+					isDir := fileDirentIsDir(entry)
+					kind := "file"
+					if isDir {
+						kind = "dir"
+					}
+					dirRows = append(dirRows, fileSearchSnapshotRow{
+						Name:      name,
+						Path:      childRel,
+						Kind:      kind,
+						IsSymlink: isSymlink,
+						LowerName: strings.ToLower(name),
+						PinyinKey: sortkey.Pinyin(name),
+					})
+				}
+				results[index].rows = dirRows
+			}(i)
+		}
+		wg.Wait()
+		if err := ctx.ThrowIfAborted(); err != nil {
+			return nil, err
+		}
+		for _, result := range results {
+			if result.hasMod {
+				dirMods[result.dir.rel] = result.modTime
 			}
-			entries, _ := os.ReadDir(dir.abs)
-			for _, entry := range entries {
-				if err := ctx.ThrowIfAborted(); err != nil {
-					return nil, err
-				}
-				if dir.rel == "/" && fileIsReservedNameFor(entry.Name(), allowConfigDir) {
-					continue
-				}
-				childRel, err := fileJoinRelReadWith(dir.rel, entry.Name(), allowConfigDir)
-				if err != nil {
-					continue
-				}
-				abs := filepath.Join(dir.abs, entry.Name())
-				info, err := os.Lstat(abs)
-				if err != nil || info == nil {
-					continue
-				}
-				isSymlink := fileInfoIsSymlink(info)
-				isDir := fileInfoIsRealDir(info)
-				kind := "file"
-				if isDir {
-					kind = "dir"
-				}
-				var size int64
-				if !isDir {
-					size = info.Size()
-				}
-				mtime := info.ModTime().UnixMilli()
-				ctime := fileStatCtime(info)
-				if ctime == 0 {
-					ctime = mtime
-				}
+			for _, row := range result.rows {
 				if len(rows) >= maxEntries {
 					truncated = true
 					break
 				}
-				rows = append(rows, fileSearchSnapshotRow{
-					Name:      entry.Name(),
-					Path:      childRel,
-					Kind:      kind,
-					Size:      size,
-					Mtime:     mtime,
-					Ctime:     ctime,
-					IsSymlink: isSymlink,
-				})
-				recurse := isDir && deep && (maxDepth <= 0 || dir.depth < maxDepth)
-				if recurse {
-					frontier = append(frontier, frontierItem{abs: abs, rel: childRel, depth: dir.depth + 1})
+				rows = append(rows, row)
+				if row.Kind == "dir" && deep && (maxDepth <= 0 || result.dir.depth < maxDepth) {
+					frontier = append(frontier, frontierItem{
+						abs:   filepath.Join(result.dir.abs, row.Name),
+						rel:   row.Path,
+						depth: result.dir.depth + 1,
+					})
 				}
 			}
 			label := start.Rel
 			if label == "/" {
 				label = "根目录"
 			}
-			ctx.Add(taskProgressAdd{Files: int64(len(entries)), Detail: taskStrPtr("正在扫描 " + label)})
+			ctx.Add(taskProgressAdd{Files: int64(result.count), Detail: taskStrPtr("正在扫描 " + label)})
 			if truncated {
 				break
 			}
@@ -339,19 +489,23 @@ func (s *serverState) fileBuildSearchSnapshot(userID, root string, deep bool, re
 		if a.Kind != b.Kind {
 			return a.Kind == "dir"
 		}
-		return fileCompareLocale(a.Name, b.Name) < 0
+		return fileCompareSearchKeys(a, b) < 0
 	})
 	now := time.Now().UnixMilli()
 	return &fileSearchSnapshot{
-		ID:        id.New(),
-		UserID:    userID,
-		Root:      start.Rel,
-		Deep:      deep,
-		Revision:  revision,
-		BuiltAt:   now,
-		ExpiresAt: now + s.fileSnapshotTTLMs(),
-		Rows:      rows,
-		Truncated: truncated,
+		ID:             id.New(),
+		UserID:         userID,
+		Root:           start.Rel,
+		RootDir:        start.Root,
+		RootReal:       start.RootReal,
+		AllowConfigDir: allowConfigDir,
+		DirMods:        dirMods,
+		Deep:           deep,
+		Revision:       revision,
+		BuiltAt:        now,
+		ExpiresAt:      now + s.fileSnapshotTTLMs(),
+		Rows:           rows,
+		Truncated:      truncated,
 	}, nil
 }
 
@@ -372,7 +526,7 @@ func (s *serverState) fileStartSearchScan(ctx context.Context, userID, path stri
 	if label == "/" {
 		label = "根目录"
 	}
-	inflightKey := fileSnapshotKey(userID, root, deep, revision)
+	inflightKey := fileSnapshotInflightKey(userID, root, deep, revision)
 	if force {
 		inflightKey += "\x00force"
 	}
@@ -420,6 +574,13 @@ func (s *serverState) fileStartSearchScan(ctx context.Context, userID, path stri
 	return &fileSearchScanResult{Task: task}, nil
 }
 
+func fileCompareSearchKeys(a, b fileSearchSnapshotRow) int {
+	return fileCompareLocaleSortKeys(
+		fileLocaleSortKey{pinyin: a.PinyinKey, lower: a.LowerName, raw: a.Name},
+		fileLocaleSortKey{pinyin: b.PinyinKey, lower: b.LowerName, raw: b.Name},
+	)
+}
+
 func fileCompareSnapshotRows(a, b fileSearchSnapshotRow, sortKey, dir string) int {
 	sign := 1
 	if dir == "desc" {
@@ -434,7 +595,7 @@ func fileCompareSnapshotRows(a, b fileSearchSnapshotRow, sortKey, dir string) in
 	result := 0
 	switch sortKey {
 	case "name":
-		result = fileCompareLocale(a.Name, b.Name)
+		result = fileCompareSearchKeys(a, b)
 	case "size":
 		if a.Size < b.Size {
 			result = -1
@@ -455,9 +616,84 @@ func fileCompareSnapshotRows(a, b fileSearchSnapshotRow, sortKey, dir string) in
 		}
 	}
 	if result == 0 {
-		result = fileCompareLocale(a.Name, b.Name)
+		result = fileCompareSearchKeys(a, b)
 	}
 	return result * sign
+}
+
+// fileFillSearchRowMeta 仅对需要按大小/时间排序的匹配项补读元数据，
+// 扫描快照时不再对每个目录项执行 Lstat。
+func (s *serverState) fileFillSearchRowMeta(snapshot *fileSearchSnapshot, rows []fileSearchSnapshotRow) {
+	if len(rows) == 0 {
+		return
+	}
+	fill := func(row *fileSearchSnapshotRow) {
+		abs := fileAbsFromRel(snapshot.RootDir, row.Path)
+		info, err := os.Lstat(abs)
+		if err != nil || info == nil {
+			return
+		}
+		if fileInfoIsRealDir(info) {
+			row.Size = 0
+		} else {
+			row.Size = info.Size()
+		}
+		row.Mtime = info.ModTime().UnixMilli()
+		ctime := fileStatCtime(info)
+		if ctime == 0 {
+			ctime = row.Mtime
+		}
+		row.Ctime = ctime
+	}
+	workers := fileSearchWorkers(len(rows))
+	if workers <= 1 {
+		for i := range rows {
+			fill(&rows[i])
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	chunk := (len(rows) + workers - 1) / workers
+	for w := 0; w < workers; w++ {
+		start := w * chunk
+		if start >= len(rows) {
+			break
+		}
+		end := start + chunk
+		if end > len(rows) {
+			end = len(rows)
+		}
+		wg.Add(1)
+		go func(from, to int) {
+			defer wg.Done()
+			for i := from; i < to; i++ {
+				fill(&rows[i])
+			}
+		}(start, end)
+	}
+	wg.Wait()
+}
+
+func (s *serverState) fileDescribeSearchRow(ctx context.Context, userID string, snapshot *fileSearchSnapshot, base *fileWalkBase, row fileSearchSnapshotRow) (*fileResolved, error) {
+	abs := fileAbsFromRel(snapshot.RootDir, row.Path)
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if row.IsSymlink || fileInfoIsSymlink(info) {
+		return s.fileDescribeEntryWithBase(ctx, userID, row.Path, base)
+	}
+	return &fileResolved{
+		Root:           snapshot.RootDir,
+		RootReal:       snapshot.RootReal,
+		Abs:            abs,
+		Real:           abs,
+		Rel:            row.Path,
+		AllowConfigDir: snapshot.AllowConfigDir,
+		Stat:           info,
+		TargetStat:     info,
+		External:       false,
+	}, nil
 }
 
 func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snapshotID string, opts fileSearchOptions) (*fileSearchPageResult, error) {
@@ -474,15 +710,24 @@ func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snaps
 		if !opts.ShowHidden && strings.HasPrefix(row.Name, ".") {
 			continue
 		}
-		if strings.Contains(strings.ToLower(row.Name), needle) {
+		lower := row.LowerName
+		if lower == "" {
+			lower = strings.ToLower(row.Name)
+		}
+		if strings.Contains(lower, needle) {
 			filtered = append(filtered, row)
 		}
 	}
-	sorted := filtered
-	if !(opts.Sort == "name" && (opts.Dir == "" || opts.Dir == "asc")) {
-		sorted = append([]fileSearchSnapshotRow(nil), filtered...)
-		sort.SliceStable(sorted, func(i, j int) bool {
-			return fileCompareSnapshotRows(sorted[i], sorted[j], opts.Sort, opts.Dir) < 0
+	dir := opts.Dir
+	if dir == "" {
+		dir = "asc"
+	}
+	if !(opts.Sort == "name" && dir == "asc") {
+		if opts.Sort != "name" {
+			s.fileFillSearchRowMeta(snapshot, filtered)
+		}
+		slices.SortStableFunc(filtered, func(a, b fileSearchSnapshotRow) int {
+			return fileCompareSnapshotRows(a, b, opts.Sort, dir)
 		})
 	}
 	offset := opts.Offset
@@ -497,17 +742,22 @@ func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snaps
 		limit = fileSearchMaxPageSize
 	}
 	start := offset
-	if start > len(sorted) {
-		start = len(sorted)
+	if start > len(filtered) {
+		start = len(filtered)
 	}
 	end := start + limit
-	if end > len(sorted) {
-		end = len(sorted)
+	if end > len(filtered) {
+		end = len(filtered)
 	}
-	pageRows := sorted[start:end]
+	pageRows := filtered[start:end]
 	items := make([]fileEntry, 0, len(pageRows))
+	base := &fileWalkBase{
+		root:           snapshot.RootDir,
+		rootReal:       snapshot.RootReal,
+		allowConfigDir: snapshot.AllowConfigDir,
+	}
 	for _, row := range pageRows {
-		resolved, err := s.fileDescribeEntry(ctx, userID, row.Path)
+		resolved, err := s.fileDescribeSearchRow(ctx, userID, snapshot, base, row)
 		if err != nil || resolved == nil {
 			continue
 		}
@@ -518,10 +768,10 @@ func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snaps
 	}
 	return &fileSearchPageResult{
 		Items:    items,
-		Total:    len(sorted),
+		Total:    len(filtered),
 		Offset:   offset,
 		Limit:    limit,
-		HasMore:  offset+len(pageRows) < len(sorted),
+		HasMore:  offset+len(pageRows) < len(filtered),
 		Snapshot: fileSnapshotInfo(snapshot),
 	}, nil
 }

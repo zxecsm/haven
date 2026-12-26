@@ -35,23 +35,11 @@ func fileDirEntryIsSymlink(entry os.DirEntry) bool {
 	return t&os.ModeIrregular != 0
 }
 
-func fileStatNlink(path string, info os.FileInfo) uint32 {
-	if info == nil || !info.Mode().IsRegular() {
-		return 1
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return 1
-	}
-	defer f.Close()
-	var data syscall.ByHandleFileInformation
-	if err := syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &data); err != nil {
-		return 1
-	}
-	if data.NumberOfLinks == 0 {
-		return 1
-	}
-	return data.NumberOfLinks
+func fileStatNlink(_ string, info os.FileInfo) uint32 {
+	// Windows 下打开每个文件查询硬链接数开销很高（还会触发杀毒扫描），
+	// 列表/详情统一按 1 处理；Unix 直接读取 stat 中的 nlink。
+	_ = info
+	return 1
 }
 
 func fileStatBirthtime(info os.FileInfo) int64 {

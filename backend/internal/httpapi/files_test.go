@@ -782,6 +782,71 @@ func TestFilesStage3ListTreeSearchAndTasks(t *testing.T) {
 	}
 }
 
+func TestFilesStage3SearchSnapshotSortAndInvalidate(t *testing.T) {
+	e := filesTestNewEnv(t)
+	e.createDir(e.adminCookie, "/", "search-sort")
+	e.createFile(e.adminCookie, "/search-sort", "a-hit.txt", "1")
+	e.createFile(e.adminCookie, "/search-sort", "b-hit.txt", "2222")
+
+	scanSnapshot := func() string {
+		t.Helper()
+		scan := e.jsonReq(http.MethodPost, "/api/files/search/scan", e.adminCookie, map[string]any{"path": "/search-sort", "deep": true})
+		if scan.code == http.StatusAccepted {
+			done := e.waitTask(e.adminCookie, filesTestStartTask(t, scan))
+			if done["status"] != "done" {
+				t.Fatalf("search scan task failed: %+v", done)
+			}
+			snapshotID, _ := done["result"].(map[string]any)["snapshotId"].(string)
+			if snapshotID == "" {
+				t.Fatalf("missing snapshot id: %+v", done)
+			}
+			return snapshotID
+		}
+		if scan.code != http.StatusOK {
+			t.Fatalf("scan unexpected: %d %s", scan.code, scan.body)
+		}
+		snapshotID, _ := scan.decode(t)["snapshot"].(map[string]any)["id"].(string)
+		if snapshotID == "" {
+			t.Fatalf("missing snapshot id: %s", scan.body)
+		}
+		return snapshotID
+	}
+
+	snapshotID := scanSnapshot()
+	page := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/search/page", map[string]string{
+		"snapshotId": snapshotID, "q": "hit", "sort": "size", "dir": "desc",
+	}), e.adminCookie, nil)
+	if page.code != http.StatusOK {
+		t.Fatalf("search page failed: %d %s", page.code, page.body)
+	}
+	body := page.decode(t)
+	items := body["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("search sort items unexpected: %s", page.body)
+	}
+	first := items[0].(map[string]any)
+	second := items[1].(map[string]any)
+	if first["name"] != "b-hit.txt" || second["name"] != "a-hit.txt" {
+		t.Fatalf("search size sort unexpected: %s", page.body)
+	}
+	if int(first["size"].(float64)) != 4 || int(second["size"].(float64)) != 1 {
+		t.Fatalf("search size metadata unexpected: %s", page.body)
+	}
+
+	// 目录结构变化后，再次扫描应使旧快照失效并看到新文件
+	e.createFile(e.adminCookie, "/search-sort", "c-hit.txt", "333")
+	newSnapshotID := scanSnapshot()
+	if newSnapshotID == snapshotID {
+		t.Fatalf("snapshot should be rebuilt after directory change")
+	}
+	next := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/search/page", map[string]string{
+		"snapshotId": newSnapshotID, "q": "hit", "sort": "name", "dir": "asc",
+	}), e.adminCookie, nil).decode(t)
+	if int(next["total"].(float64)) != 3 {
+		t.Fatalf("rebuilt search snapshot unexpected: %s", next)
+	}
+}
+
 type filesTestCancelCtx struct {
 	context.Context
 	mu    sync.Mutex

@@ -184,6 +184,27 @@ func fileJoinRelRead(parentRel, name string) (string, error) {
 	return fileJoinRelReadWith(parentRel, name, false)
 }
 
+// fileChildRel 在已知父目录已通过路径校验时直接拼接并校验子项名称，
+// 避免对每个目录项重复拆分、规范化整条父路径。
+func fileChildRel(parentRel, name string, allowConfigDir bool) (string, error) {
+	if err := fileAssertReadableName(name); err != nil {
+		return "", err
+	}
+	if parentRel == "/" {
+		if strings.EqualFold(name, fileHiddenDirName) && !allowConfigDir {
+			return "", fileConfigDirDisabledError()
+		}
+		if jsLength(name)+1 > 1024 {
+			return "", apperr.BadRequest("路径过长")
+		}
+		return "/" + name, nil
+	}
+	if jsLength(parentRel)+1+jsLength(name) > 1024 {
+		return "", apperr.BadRequest("路径过长")
+	}
+	return parentRel + "/" + name, nil
+}
+
 func fileJoinRelReadWith(parentRel, name string, allowConfigDir bool) (string, error) {
 	if err := fileAssertReadableName(name); err != nil {
 		return "", err
@@ -278,28 +299,62 @@ func fileMimeOf(name string) string {
 	return "application/octet-stream"
 }
 
-func fileCompareLocale(a, b string) int {
-	ka, kb := sortkey.Pinyin(a), sortkey.Pinyin(b)
-	if ka < kb {
+type fileLocaleSortKey struct {
+	pinyin string
+	lower  string
+	raw    string
+}
+
+func fileMakeLocaleSortKey(name string) fileLocaleSortKey {
+	return fileLocaleSortKey{
+		pinyin: sortkey.Pinyin(name),
+		lower:  strings.ToLower(name),
+		raw:    name,
+	}
+}
+
+func fileCompareLocaleSortKeys(a, b fileLocaleSortKey) int {
+	if a.pinyin < b.pinyin {
 		return -1
 	}
-	if ka > kb {
+	if a.pinyin > b.pinyin {
 		return 1
 	}
-	la, lb := strings.ToLower(a), strings.ToLower(b)
-	if la < lb {
+	if a.lower < b.lower {
 		return -1
 	}
-	if la > lb {
+	if a.lower > b.lower {
 		return 1
 	}
-	if a < b {
+	if a.raw < b.raw {
 		return -1
 	}
-	if a > b {
+	if a.raw > b.raw {
 		return 1
 	}
 	return 0
+}
+
+func fileCompareLocale(a, b string) int {
+	return fileCompareLocaleSortKeys(fileMakeLocaleSortKey(a), fileMakeLocaleSortKey(b))
+}
+
+// fileKnownBinaryExts 中的后缀无需打开文件内容即可判定为二进制文件，
+// 列表页对这类文件直接跳过 4KB 内容探测，避免大目录逐文件 open/read。
+var fileKnownBinaryExts = map[string]bool{
+	"png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true, "avif": true,
+	"bmp": true, "ico": true, "tif": true, "tiff": true, "psd": true, "heic": true,
+	"mp3": true, "wav": true, "ogg": true, "flac": true, "m4a": true, "aac": true, "ape": true, "wma": true,
+	"mp4": true, "webm": true, "mkv": true, "mov": true, "avi": true, "flv": true, "wmv": true, "m4v": true,
+	"pdf": true, "doc": true, "docx": true, "xls": true, "xlsx": true, "ppt": true, "pptx": true,
+	"zip": true, "rar": true, "7z": true, "tar": true, "gz": true, "bz2": true, "xz": true, "tgz": true,
+	"exe": true, "dll": true, "so": true, "dylib": true, "bin": true, "o": true, "a": true, "lib": true,
+	"class": true, "jar": true, "wasm": true, "ttf": true, "otf": true, "woff": true, "woff2": true,
+	"iso": true, "dmg": true, "img": true, "db": true, "sqlite": true, "sqlite3": true,
+}
+
+func fileIsKnownBinaryName(name string) bool {
+	return fileKnownBinaryExts[fileExtensionOf(name)]
 }
 
 /* --------------------------------- 文本判定 --------------------------------- */
@@ -421,10 +476,17 @@ func strconvI64(v int64) string {
 
 /* --------------------------------- 路径解析 --------------------------------- */
 
+type fileWalkBase struct {
+	root           string
+	rootReal       string
+	allowConfigDir bool
+}
+
 type fileWalkOptions struct {
 	finalMustExist     bool
 	finalMustBeDir     bool
 	allowExternalFinal bool
+	base               *fileWalkBase
 }
 
 type fileResolved struct {
@@ -528,14 +590,23 @@ func (s *serverState) fileEnsureTrashRoot(userID string) (string, error) {
 }
 
 func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fileWalkOptions) (*fileResolved, error) {
-	root, err := s.fileUserRoot(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
-	rootReal := root
-	if r, err := fileResolveRealPath(root, 0); err == nil {
-		rootReal = r
+	var root, rootReal string
+	var allowConfigDir bool
+	if opts.base != nil {
+		root = opts.base.root
+		rootReal = opts.base.rootReal
+		allowConfigDir = opts.base.allowConfigDir
+	} else {
+		var err error
+		root, err = s.fileUserRoot(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		allowConfigDir = s.fileAllowConfigDir(ctx, userID)
+		rootReal = root
+		if r, err := fileResolveRealPath(root, 0); err == nil {
+			rootReal = r
+		}
 	}
 	normalized, err := fileNormalizeRelReadWith(rel, allowConfigDir)
 	if err != nil {
@@ -694,13 +765,22 @@ func (s *serverState) fileDescribeEntry(ctx context.Context, userID, rel string)
 	return s.fileWalk(ctx, userID, rel, fileWalkOptions{finalMustExist: true, allowExternalFinal: true})
 }
 
+// fileDescribeEntryWithBase 使用已解析好的根路径上下文描述条目，避免每条结果重复查库与解析根路径。
+func (s *serverState) fileDescribeEntryWithBase(ctx context.Context, userID, rel string, base *fileWalkBase) (*fileResolved, error) {
+	return s.fileWalk(ctx, userID, rel, fileWalkOptions{
+		finalMustExist:     true,
+		allowExternalFinal: true,
+		base:               base,
+	})
+}
+
 func (s *serverState) fileDescribeChild(ctx context.Context, userID string, parent *fileResolved, name string) (*fileResolved, error) {
 	abs := filepath.Join(parent.Abs, name)
 	info, err := os.Lstat(abs)
 	if err != nil {
 		return nil, nil
 	}
-	rel, err := fileJoinRelReadWith(parent.Rel, name, parent.AllowConfigDir)
+	rel, err := fileChildRel(parent.Rel, name, parent.AllowConfigDir)
 	if err != nil {
 		return nil, err
 	}
@@ -717,7 +797,15 @@ func (s *serverState) fileDescribeChild(ctx context.Context, userID string, pare
 			External:       false,
 		}, nil
 	}
-	return s.fileWalk(ctx, userID, rel, fileWalkOptions{finalMustExist: true, allowExternalFinal: true})
+	return s.fileWalk(ctx, userID, rel, fileWalkOptions{
+		finalMustExist:     true,
+		allowExternalFinal: true,
+		base: &fileWalkBase{
+			root:           parent.Root,
+			rootReal:       parent.RootReal,
+			allowConfigDir: parent.AllowConfigDir,
+		},
+	})
 }
 
 /* --------------------------------- 条目序列化 --------------------------------- */
@@ -731,6 +819,7 @@ type fileTreeEntry struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Kind string `json:"kind"`
+	key  fileLocaleSortKey
 }
 
 type fileTreePage struct {
@@ -829,7 +918,11 @@ func (s *serverState) fileToEntry(resolved *fileResolved, name string, follow bo
 		mime = "inode/directory"
 		ext = ""
 	} else if kind == "file" && follow && !external && target != nil {
-		isText = s.fileCachedTextKind(resolved.Real, size, mtime, s.fileTextMaxBytes())
+		if size == 0 {
+			isText = true
+		} else if !fileIsKnownBinaryName(displayName) {
+			isText = s.fileCachedTextKind(resolved.Real, size, mtime, s.fileTextMaxBytes())
+		}
 	}
 	mode := info.Mode().Perm() & 0o777
 	nlink := uint32(1)

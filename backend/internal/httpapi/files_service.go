@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -212,6 +213,79 @@ func fileSafeChildRel(parentRel, name string, allowConfigDir bool) *string {
 	return &rel
 }
 
+type fileListCandidate struct {
+	name  string
+	kind  string
+	key   fileLocaleSortKey
+	size  int64
+	ctime int64
+	mtime int64
+}
+
+func fileSortMeta(resolved *fileResolved) (kind string, size, mtime, ctime int64) {
+	info := resolved.Stat
+	if info == nil {
+		return "file", 0, 0, 0
+	}
+	target := resolved.TargetStat
+	kind = "file"
+	if !resolved.External && target != nil && target.IsDir() {
+		kind = "dir"
+	}
+	if kind == "file" {
+		if target != nil {
+			size = target.Size()
+		}
+	}
+	effective := target
+	if resolved.External || effective == nil {
+		effective = info
+	}
+	mtime = effective.ModTime().UnixMilli()
+	ctime = fileStatCtime(info)
+	return kind, size, mtime, ctime
+}
+
+func fileCompareListCandidates(a, b fileListCandidate, sortKey, dir string) int {
+	sign := 1
+	if dir == "desc" {
+		sign = -1
+	}
+	if a.kind != b.kind {
+		if a.kind == "dir" {
+			return -1 * sign
+		}
+		return 1 * sign
+	}
+	result := 0
+	switch sortKey {
+	case "name":
+		result = fileCompareLocaleSortKeys(a.key, b.key)
+	case "size":
+		if a.size < b.size {
+			result = -1
+		} else if a.size > b.size {
+			result = 1
+		}
+	case "ctime":
+		if a.ctime < b.ctime {
+			result = -1
+		} else if a.ctime > b.ctime {
+			result = 1
+		}
+	default:
+		if a.mtime < b.mtime {
+			result = -1
+		} else if a.mtime > b.mtime {
+			result = 1
+		}
+	}
+	if result == 0 {
+		result = fileCompareLocaleSortKeys(a.key, b.key)
+	}
+	return result * sign
+}
+
 func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fileListOptions) (*fileListResult, error) {
 	pageSize := opts.PageSize
 	if pageSize < 1 {
@@ -234,12 +308,12 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 	}
 	q := strings.ToLower(strings.TrimSpace(opts.Q))
 	showHidden := opts.ShowHidden
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
 
 	parent, err := s.fileResolveExistingDir(ctx, userID, rel)
 	if err != nil {
 		return nil, err
 	}
+	allowConfigDir := parent.AllowConfigDir
 	dirents, err := os.ReadDir(parent.Abs)
 	if err != nil {
 		return nil, err
@@ -248,29 +322,30 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 	if parent.Stat != nil {
 		rev = strconv.FormatInt(parent.Stat.ModTime().UnixMilli(), 10)
 	}
-	baseVisible := make([]os.DirEntry, 0, len(dirents))
-	for _, dirent := range dirents {
-		if fileVisibleName(parent.Rel, dirent.Name(), "", true, allowConfigDir) {
-			baseVisible = append(baseVisible, dirent)
-		}
-	}
-	visible := make([]os.DirEntry, 0, len(baseVisible))
-	for _, dirent := range baseVisible {
-		if !showHidden && strings.HasPrefix(dirent.Name(), ".") {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(dirent.Name()), q) {
-			continue
-		}
-		visible = append(visible, dirent)
-	}
+	candidates := make([]fileListCandidate, 0, len(dirents))
 	dirs := 0
-	for _, dirent := range visible {
+	for _, dirent := range dirents {
+		name := dirent.Name()
+		if parent.Rel == "/" && fileIsReservedNameFor(name, allowConfigDir) {
+			continue
+		}
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(name), q) {
+			continue
+		}
+		if _, err := fileChildRel(parent.Rel, name, allowConfigDir); err != nil {
+			continue
+		}
+		kind := "file"
 		if fileDirentIsDir(dirent) {
+			kind = "dir"
 			dirs++
 		}
+		candidates = append(candidates, fileListCandidate{name: name, kind: kind})
 	}
-	counts := fileListCounts{Dirs: dirs, Files: len(visible) - dirs}
+	counts := fileListCounts{Dirs: dirs, Files: len(candidates) - dirs}
 
 	showHiddenFlag := 0
 	if showHidden {
@@ -285,38 +360,33 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 		}
 	}
 
-	total := len(visible)
+	total := len(candidates)
 	page := requestedPage
 	entries := make([]fileEntry, 0)
 	var nextCursor *string
 
 	if sortKey == "name" {
-		ordered := append([]os.DirEntry(nil), visible...)
-		// 稳定插入排序，保持与旧 localeCompare('zh-CN') 一致的顺序
-		for i := 1; i < len(ordered); i++ {
-			for j := i; j > 0; j-- {
-				a := fileDirentSortEntry(ordered[j])
-				b := fileDirentSortEntry(ordered[j-1])
-				if fileCompareEntries(a, b, "name", dir) < 0 {
-					ordered[j], ordered[j-1] = ordered[j-1], ordered[j]
-				} else {
-					break
-				}
-			}
+		for i := range candidates {
+			candidates[i].key = fileMakeLocaleSortKey(candidates[i].name)
 		}
-		total = len(ordered)
+		slices.SortStableFunc(candidates, func(a, b fileListCandidate) int {
+			return fileCompareListCandidates(a, b, "name", dir)
+		})
+		total = len(candidates)
 		start := 0
 		if cursorEntry != nil {
+			cursorItem := fileListCandidate{
+				name: cursorEntry.Name, kind: cursorEntry.Kind, key: fileMakeLocaleSortKey(cursorEntry.Name),
+			}
 			found := -1
-			for i, dirent := range ordered {
-				candidate := fileDirentSortEntry(dirent)
-				if fileCompareEntries(candidate, fileEntry{Kind: cursorEntry.Kind, Name: cursorEntry.Name, Size: cursorEntry.Size, Ctime: cursorEntry.Ctime, Mtime: cursorEntry.Mtime}, "name", dir) > 0 {
+			for i, candidate := range candidates {
+				if fileCompareListCandidates(candidate, cursorItem, "name", dir) > 0 {
 					found = i
 					break
 				}
 			}
 			if found < 0 {
-				start = len(ordered)
+				start = len(candidates)
 			} else {
 				start = found
 			}
@@ -332,80 +402,74 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 			start = (page - 1) * pageSize
 		}
 		end := start + pageSize + 1
-		if end > len(ordered) {
-			end = len(ordered)
+		if end > len(candidates) {
+			end = len(candidates)
 		}
-		if start > len(ordered) {
-			start = len(ordered)
+		if start > len(candidates) {
+			start = len(candidates)
 		}
-		pageDirents := ordered[start:end]
-		for _, dirent := range pageDirents {
-			item, err := s.fileDescribeChild(ctx, userID, parent, dirent.Name())
+		pageCandidates := candidates[start:end]
+		var lastCandidate *fileListCandidate
+		for i := range pageCandidates {
+			candidate := &pageCandidates[i]
+			item, err := s.fileDescribeChild(ctx, userID, parent, candidate.name)
 			if err != nil || item == nil {
 				continue
 			}
-			entry := s.fileToEntry(item, dirent.Name(), true)
-			if entry != nil {
-				entries = append(entries, *entry)
+			entry := s.fileToEntry(item, candidate.name, true)
+			if entry == nil {
+				continue
+			}
+			entries = append(entries, *entry)
+			lastCandidate = candidate
+			if len(entries) >= pageSize {
+				break
 			}
 		}
-		if len(entries) > pageSize {
-			entries = entries[:pageSize]
-		}
-		if len(entries) > 0 && start+len(entries) < len(ordered) {
-			last := entries[len(entries)-1]
-			var lastDirent os.DirEntry
-			for _, dirent := range ordered {
-				if dirent.Name() == last.Name {
-					lastDirent = dirent
-					break
-				}
-			}
-			if lastDirent != nil {
-				cursorEntryValue := fileDirentSortEntry(lastDirent)
-				cursorValue := fileEncodeCursor(cursorScope, cursorEntryValue)
-				nextCursor = &cursorValue
-			}
+		if len(entries) > 0 && start+len(entries) < len(candidates) && lastCandidate != nil {
+			cursorValue := fileEncodeCursor(cursorScope, fileEntry{Kind: lastCandidate.kind, Name: lastCandidate.name})
+			nextCursor = &cursorValue
 		}
 	} else {
-		// 按大小/时间排序需要完整元数据；每次实时读取，避免上传等其他写入路径未 bump 修订号导致陈旧缓存
-		allEntries := make([]fileEntry, 0, len(baseVisible))
-		for _, dirent := range baseVisible {
-			item, err := s.fileDescribeChild(ctx, userID, parent, dirent.Name())
-			if err != nil || item == nil {
+		items := make([]fileListCandidate, 0, len(candidates))
+		for _, candidate := range candidates {
+			resolved, err := s.fileDescribeChild(ctx, userID, parent, candidate.name)
+			if err != nil || resolved == nil {
 				continue
 			}
-			entry := s.fileToEntry(item, dirent.Name(), true)
-			if entry != nil {
-				allEntries = append(allEntries, *entry)
-			}
+			kind, size, mtime, ctime := fileSortMeta(resolved)
+			items = append(items, fileListCandidate{
+				name:  candidate.name,
+				kind:  kind,
+				key:   fileMakeLocaleSortKey(candidate.name),
+				size:  size,
+				mtime: mtime,
+				ctime: ctime,
+			})
 		}
-		filtered := make([]fileEntry, 0, len(allEntries))
-		for _, entry := range allEntries {
-			if !showHidden && strings.HasPrefix(entry.Name, ".") {
-				continue
-			}
-			if q != "" && !strings.Contains(strings.ToLower(entry.Name), q) {
-				continue
-			}
-			filtered = append(filtered, entry)
-		}
-		sortEntriesBy(filtered, func(a, b fileEntry) bool {
-			return fileCompareEntries(a, b, sortKey, dir) < 0
+		slices.SortStableFunc(items, func(a, b fileListCandidate) int {
+			return fileCompareListCandidates(a, b, sortKey, dir)
 		})
-		total = len(filtered)
+		total = len(items)
 		start := 0
 		if cursorEntry != nil {
-			cursorAsEntry := fileEntry{Kind: cursorEntry.Kind, Name: cursorEntry.Name, Size: cursorEntry.Size, Ctime: cursorEntry.Ctime, Mtime: cursorEntry.Mtime}
+			cursorItem := fileListCandidate{
+				name:  cursorEntry.Name,
+				kind:  cursorEntry.Kind,
+				key:   fileMakeLocaleSortKey(cursorEntry.Name),
+				size:  cursorEntry.Size,
+				ctime: cursorEntry.Ctime,
+				mtime: cursorEntry.Mtime,
+			}
 			found := -1
-			for i, entry := range filtered {
-				if fileCompareEntries(entry, cursorAsEntry, sortKey, dir) > 0 {
+			for i, item := range items {
+				if fileCompareListCandidates(item, cursorItem, sortKey, dir) > 0 {
 					found = i
 					break
 				}
 			}
 			if found < 0 {
-				start = len(filtered)
+				start = len(items)
 			} else {
 				start = found
 			}
@@ -421,13 +485,22 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 			start = (page - 1) * pageSize
 		}
 		end := start + pageSize
-		if end > len(filtered) {
-			end = len(filtered)
+		if end > len(items) {
+			end = len(items)
 		}
-		if start < len(filtered) {
-			entries = filtered[start:end]
+		if start < len(items) {
+			for _, item := range items[start:end] {
+				resolved, err := s.fileDescribeChild(ctx, userID, parent, item.name)
+				if err != nil || resolved == nil {
+					continue
+				}
+				entry := s.fileToEntry(resolved, item.name, true)
+				if entry != nil {
+					entries = append(entries, *entry)
+				}
+			}
 		}
-		if len(entries) > 0 && start+len(entries) < len(filtered) {
+		if len(entries) > 0 && start+len(entries) < len(items) {
 			last := entries[len(entries)-1]
 			cursorValue := fileEncodeCursor(cursorScope, last)
 			nextCursor = &cursorValue
@@ -445,23 +518,6 @@ func (s *serverState) fileList(ctx context.Context, userID, rel string, opts fil
 	}, nil
 }
 
-// 简单的稳定排序包装（避免引入泛型排序的额外约束）
-func sortDirEntries(items []os.DirEntry, less func(a, b os.DirEntry) bool) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && less(items[j], items[j-1]); j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
-	}
-}
-
-func sortEntriesBy(items []fileEntry, less func(a, b fileEntry) bool) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && less(items[j], items[j-1]); j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
-	}
-}
-
 func (s *serverState) fileExistingNames(ctx context.Context, userID, rel string, names []string) ([]string, error) {
 	parent, err := s.fileResolveExistingDir(ctx, userID, rel)
 	if err != nil {
@@ -471,7 +527,7 @@ func (s *serverState) fileExistingNames(ctx context.Context, userID, rel string,
 	if err != nil {
 		return nil, err
 	}
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	allowConfigDir := parent.AllowConfigDir
 	existing := map[string]bool{}
 	for _, dirent := range dirents {
 		if parent.Rel == "/" && fileIsReservedNameFor(dirent.Name(), allowConfigDir) {
@@ -504,7 +560,7 @@ func fileCompareTreeEntries(a, b fileTreeEntry) int {
 	if ra != rb {
 		return ra - rb
 	}
-	return fileCompareLocale(a.Name, b.Name)
+	return fileCompareLocaleSortKeys(a.key, b.key)
 }
 
 func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeFiles bool, limit *int, rawCursor string) (any, error) {
@@ -516,7 +572,7 @@ func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeF
 	if err != nil {
 		return nil, err
 	}
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
+	allowConfigDir := parent.AllowConfigDir
 	children := make([]fileTreeEntry, 0)
 	for _, dirent := range dirents {
 		isSymlink := fileDirentIsSymlink(dirent)
@@ -526,18 +582,17 @@ func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeF
 		if parent.Rel == "/" && fileIsReservedNameFor(dirent.Name(), allowConfigDir) {
 			continue
 		}
-		childRelPtr := fileSafeChildRel(parent.Rel, dirent.Name(), allowConfigDir)
-		if childRelPtr == nil {
+		childRel, err := fileChildRel(parent.Rel, dirent.Name(), allowConfigDir)
+		if err != nil {
 			continue
 		}
-		childRel := *childRelPtr
 		if fileDirentIsDir(dirent) && !isSymlink {
-			children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "dir"})
+			children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "dir", key: fileMakeLocaleSortKey(dirent.Name())})
 			continue
 		}
 		if !isSymlink {
 			if includeFiles {
-				children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "file"})
+				children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "file", key: fileMakeLocaleSortKey(dirent.Name())})
 			}
 			continue
 		}
@@ -546,9 +601,9 @@ func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeF
 			continue
 		}
 		if target.TargetStat.IsDir() {
-			children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "dir"})
+			children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "dir", key: fileMakeLocaleSortKey(dirent.Name())})
 		} else if includeFiles {
-			children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "file"})
+			children = append(children, fileTreeEntry{Name: dirent.Name(), Path: childRel, Kind: "file", key: fileMakeLocaleSortKey(dirent.Name())})
 		}
 	}
 	sortTreeEntries(children)
@@ -584,7 +639,7 @@ func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeF
 		if rankValue == 0 {
 			cursorKind = "dir"
 		}
-		cursorEntry := fileTreeEntry{Name: name, Kind: cursorKind}
+		cursorEntry := fileTreeEntry{Name: name, Kind: cursorKind, key: fileMakeLocaleSortKey(name)}
 		start = len(children)
 		for i, entry := range children {
 			if fileCompareTreeEntries(entry, cursorEntry) > 0 {
@@ -615,11 +670,9 @@ func (s *serverState) fileTree(ctx context.Context, userID, rel string, includeF
 }
 
 func sortTreeEntries(items []fileTreeEntry) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && fileCompareTreeEntries(items[j], items[j-1]) < 0; j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
-	}
+	slices.SortStableFunc(items, func(a, b fileTreeEntry) int {
+		return fileCompareTreeEntries(a, b)
+	})
 }
 
 type fileCompleteItem struct {
@@ -650,9 +703,14 @@ func (s *serverState) fileComplete(ctx context.Context, userID, input string) ([
 	if err != nil {
 		return nil, err
 	}
+	allowConfigDir := parent.AllowConfigDir
 	dirents, _ := os.ReadDir(parent.Abs)
-	allowConfigDir := s.fileAllowConfigDir(ctx, userID)
-	matched := make([]os.DirEntry, 0)
+	type completeCandidate struct {
+		dirent os.DirEntry
+		key    fileLocaleSortKey
+		first  bool
+	}
+	matched := make([]completeCandidate, 0)
 	for _, dirent := range dirents {
 		if parent.Rel == "/" && fileIsReservedNameFor(dirent.Name(), allowConfigDir) {
 			continue
@@ -660,26 +718,36 @@ func (s *serverState) fileComplete(ctx context.Context, userID, input string) ([
 		if prefix != "" && !strings.HasPrefix(strings.ToLower(dirent.Name()), prefix) {
 			continue
 		}
-		if fileSafeChildRel(parent.Rel, dirent.Name(), allowConfigDir) == nil {
+		if _, err := fileChildRel(parent.Rel, dirent.Name(), allowConfigDir); err != nil {
 			continue
 		}
-		matched = append(matched, dirent)
+		matched = append(matched, completeCandidate{
+			dirent: dirent,
+			key:    fileMakeLocaleSortKey(dirent.Name()),
+			first:  fileDirentIsDir(dirent) || fileDirentIsSymlink(dirent),
+		})
 	}
-	sortDirEntries(matched, func(a, b os.DirEntry) bool {
-		aFirst := fileDirentIsDir(a) || fileDirentIsSymlink(a)
-		bFirst := fileDirentIsDir(b) || fileDirentIsSymlink(b)
-		if aFirst != bFirst {
-			return aFirst
+	slices.SortStableFunc(matched, func(a, b completeCandidate) int {
+		if a.first != b.first {
+			if a.first {
+				return -1
+			}
+			return 1
 		}
-		return fileCompareLocale(a.Name(), b.Name()) < 0
+		return fileCompareLocaleSortKeys(a.key, b.key)
 	})
 	if len(matched) > 200 {
 		matched = matched[:200]
 	}
-	items := make([]fileCompleteItem, 0, len(matched))
-	for _, dirent := range matched {
-		childRelPtr := fileSafeChildRel(parent.Rel, dirent.Name(), allowConfigDir)
-		if childRelPtr == nil {
+	type completeItem struct {
+		item fileCompleteItem
+		key  fileLocaleSortKey
+	}
+	items := make([]completeItem, 0, len(matched))
+	for _, candidate := range matched {
+		dirent := candidate.dirent
+		childRel, err := fileChildRel(parent.Rel, dirent.Name(), allowConfigDir)
+		if err != nil {
 			continue
 		}
 		resolved, err := s.fileDescribeChild(ctx, userID, parent, dirent.Name())
@@ -690,28 +758,29 @@ func (s *serverState) fileComplete(ctx context.Context, userID, input string) ([
 		if !resolved.External && resolved.TargetStat.IsDir() {
 			kind = "dir"
 		}
-		items = append(items, fileCompleteItem{Name: dirent.Name(), Path: *childRelPtr, Kind: kind})
+		items = append(items, completeItem{
+			item: fileCompleteItem{Name: dirent.Name(), Path: childRel, Kind: kind},
+			key:  candidate.key,
+		})
 	}
 	// 再次排序（链接目录判定可能不同），目录优先
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0; j-- {
-			a, b := items[j], items[j-1]
-			less := false
-			if a.Kind != b.Kind {
-				less = a.Kind == "dir"
-			} else {
-				less = fileCompareLocale(a.Name, b.Name) < 0
+	slices.SortStableFunc(items, func(a, b completeItem) int {
+		if a.item.Kind != b.item.Kind {
+			if a.item.Kind == "dir" {
+				return -1
 			}
-			if !less {
-				break
-			}
-			items[j], items[j-1] = items[j-1], items[j]
+			return 1
 		}
-	}
+		return fileCompareLocaleSortKeys(a.key, b.key)
+	})
 	if len(items) > 50 {
 		items = items[:50]
 	}
-	return items, nil
+	result := make([]fileCompleteItem, 0, len(items))
+	for _, item := range items {
+		result = append(result, item.item)
+	}
+	return result, nil
 }
 
 func (s *serverState) fileStatEntry(ctx context.Context, userID, rel string) (*fileEntry, error) {
