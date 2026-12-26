@@ -1237,6 +1237,31 @@ func shareNotebookSubtreeSet(ctx context.Context, q shareQuerier, userID, rootID
 	return ids, nil
 }
 
+// shareNotebookNoteInSubtree 校验笔记自身及其全部祖先笔记都属于分享分类子树，
+// 防御历史上父子分类不一致的脏数据被公开分享暴露。
+func shareNotebookNoteInSubtree(ctx context.Context, q shareQuerier, userID string, note *noteRow, subtree map[string]bool) (bool, error) {
+	seen := make(map[string]bool)
+	current := note
+	for current != nil && !seen[current.ID] {
+		seen[current.ID] = true
+		if current.NotebookID == nil || !subtree[*current.NotebookID] {
+			return false, nil
+		}
+		if current.ParentNoteID == nil {
+			return true, nil
+		}
+		parent, err := noteFindByID(ctx, q, userID, *current.ParentNoteID)
+		if err != nil {
+			return false, err
+		}
+		if parent == nil {
+			return false, nil
+		}
+		current = parent
+	}
+	return false, nil
+}
+
 func (s *serverState) sharePublicNotebookChildren(ctx context.Context, token string, parentID *string, cursorRaw, plainPassword string, unlocked bool) (*noteTreeChildrenResponse, error) {
 	row, err := s.shareResolve(ctx, token)
 	if err != nil {
@@ -1283,7 +1308,11 @@ func (s *serverState) sharePublicNotebookChildren(ctx context.Context, token str
 			if err != nil {
 				return nil, err
 			}
-			if !subtree[*note.NotebookID] {
+			inSubtree, err := shareNotebookNoteInSubtree(ctx, s.db.SQL, row.UserID, note, subtree)
+			if err != nil {
+				return nil, err
+			}
+			if !inSubtree {
 				return nil, apperr.NotFound("笔记不存在")
 			}
 			target = *parentID
@@ -1324,7 +1353,11 @@ func (s *serverState) sharePublicNotebookNote(ctx context.Context, token, noteID
 	if err != nil {
 		return nil, err
 	}
-	if !subtree[*note.NotebookID] {
+	inSubtree, err := shareNotebookNoteInSubtree(ctx, s.db.SQL, row.UserID, note, subtree)
+	if err != nil {
+		return nil, err
+	}
+	if !inSubtree {
 		return nil, apperr.NotFound("笔记不存在")
 	}
 	return map[string]any{

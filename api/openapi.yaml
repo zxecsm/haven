@@ -1099,7 +1099,6 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
     delete:
       tags: [Notes]
       operationId: deleteNote
@@ -9274,7 +9273,6 @@ components:
       properties:
         title: { type: string }
         content: { type: string }
-        baseUpdatedAt: { type: integer }
         notebookId: { type: string, nullable: true }
         parentNoteId: { type: string, nullable: true }
         tags: { type: array, items: { type: string } }
@@ -9395,12 +9393,11 @@ components:
     NoteDraft:
       type: object
       nullable: true
-      required: [title, content, tags, baseUpdatedAt, updatedAt]
+      required: [title, content, tags, updatedAt]
       properties:
         title: { type: string }
         content: { type: string }
         tags: { type: array, items: { type: string } }
-        baseUpdatedAt: { type: integer, nullable: true }
         updatedAt: { type: integer }
     NoteDraftInput:
       type: object
@@ -9408,7 +9405,6 @@ components:
         title: { type: string }
         content: { type: string }
         tags: { type: array, items: { type: string } }
-        baseUpdatedAt: { type: integer, nullable: true }
     NoteTrashItem:
       type: object
       required: [kind, id, title, excerpt, deletedAt, childCount]

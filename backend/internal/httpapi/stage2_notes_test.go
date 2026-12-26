@@ -297,9 +297,9 @@ func TestStage2NotesCoreFTSAndBody(t *testing.T) {
 		t.Fatalf("tag filter empty")
 	}
 
-	// update title + FTS sync + revision + draft cleared
+	// update title + FTS sync + revision
 	draftPut := e.expect(e.do(http.MethodPut, "/api/notes/"+noteID+"/draft", admin, map[string]any{
-		"title": "草稿标题", "content": "草稿正文", "tags": []string{"含 空格"}, "baseUpdatedAt": created["updatedAt"],
+		"title": "草稿标题", "content": "草稿正文", "tags": []string{"含 空格"},
 	}), http.StatusOK)
 	if stage2Num(draftPut.mapData(t), "savedAt") <= 0 {
 		t.Fatalf("missing savedAt")
@@ -308,9 +308,6 @@ func TestStage2NotesCoreFTSAndBody(t *testing.T) {
 	draft := draftGet.mapData(t)
 	if tags := stage2Arr(draft, "tags"); len(tags) != 1 || tags[0] != "含 空格" {
 		t.Fatalf("draft tags=%v", draft["tags"])
-	}
-	if stage2Num(draft, "baseUpdatedAt") != stage2Num(created, "updatedAt") {
-		t.Fatalf("baseUpdatedAt mismatch")
 	}
 
 	updated := e.expect(e.do(http.MethodPatch, "/api/notes/"+noteID, admin, map[string]any{
@@ -328,8 +325,13 @@ func TestStage2NotesCoreFTSAndBody(t *testing.T) {
 		t.Fatalf("new fts miss: %s", newSearch.body)
 	}
 	draftAfter := e.expect(e.do(http.MethodGet, "/api/notes/"+noteID+"/draft", admin, nil), http.StatusOK)
-	if string(bytes.TrimSpace(draftAfter.body)) != "null" {
-		t.Fatalf("draft should be cleared: %s", draftAfter.body)
+	if string(bytes.TrimSpace(draftAfter.body)) == "null" {
+		t.Fatalf("draft should be preserved after note update: %s", draftAfter.body)
+	}
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+noteID+"/draft", admin, nil), http.StatusNoContent)
+	draftCleared := e.expect(e.do(http.MethodGet, "/api/notes/"+noteID+"/draft", admin, nil), http.StatusOK)
+	if string(bytes.TrimSpace(draftCleared.body)) != "null" {
+		t.Fatalf("draft should be cleared explicitly: %s", draftCleared.body)
 	}
 	revs := e.expect(e.do(http.MethodGet, "/api/notes/"+noteID+"/revisions", admin, nil), http.StatusOK).mapData(t)
 	revItems := stage2Arr(revs, "items")
@@ -346,14 +348,20 @@ func TestStage2NotesCoreFTSAndBody(t *testing.T) {
 		t.Fatalf("clear revisions: %v", clearRevs)
 	}
 
-	// optimistic lock conflict
+	// direct overwrite: outdated baseUpdatedAt is ignored and previous content is kept in revisions
 	base := stage2Num(updated, "updatedAt")
-	conflict := e.do(http.MethodPatch, "/api/notes/"+noteID, admin, map[string]any{
+	overwritten := e.expect(e.do(http.MethodPatch, "/api/notes/"+noteID, admin, map[string]any{
 		"content": "stale", "baseUpdatedAt": base - 1,
-	})
-	if conflict.code != http.StatusConflict || stage2Code(conflict.problemData(t)) != "NOTE_CONFLICT" {
-		t.Fatalf("expected conflict: %d %s", conflict.code, conflict.body)
+	}), http.StatusOK).mapData(t)
+	if stage2Str(overwritten, "content") != "stale" {
+		t.Fatalf("direct overwrite failed: %v", overwritten)
 	}
+	revsAfterOverwrite := e.expect(e.do(http.MethodGet, "/api/notes/"+noteID+"/revisions", admin, nil), http.StatusOK).mapData(t)
+	overwriteItems := stage2Arr(revsAfterOverwrite, "items")
+	if len(overwriteItems) != 1 || !strings.Contains(stage2Str(overwritten, "content"), "stale") {
+		t.Fatalf("overwrite revision count=%d", len(overwriteItems))
+	}
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+noteID+"/revisions", admin, nil), http.StatusOK)
 
 	// pagination cursor
 	for i := 0; i < 3; i++ {
@@ -1055,5 +1063,61 @@ func TestStage2NotebooksDeleteRestorePurgeAndLimits(t *testing.T) {
 	directDenied := e.do(http.MethodPost, "/api/notes", admin, map[string]any{"title": "直接上限二"})
 	if directDenied.code != 400 || !strings.Contains(stage2Detail(directDenied.problemData(t)), "该位置下笔记数量已达上限（1 篇）") {
 		t.Fatalf("direct limit: %d %s", directDenied.code, directDenied.body)
+	}
+}
+
+func TestStage2NotesPositionInvariantDraftPartialAndRestoreGuard(t *testing.T) {
+	e := stage2NewNotesEnv(t)
+	admin := e.adminCookie
+
+	folderA := e.createNotebook(admin, "位置分类 A", nil)
+	folderB := e.createNotebook(admin, "位置分类 B", nil)
+	folderAID, folderBID := stage2Str(folderA, "id"), stage2Str(folderB, "id")
+	parent := e.createNote(admin, map[string]any{"title": "位置父笔记", "content": "p", "notebookId": folderAID})
+	parentID := stage2Str(parent, "id")
+	child := e.createNote(admin, map[string]any{"title": "位置子笔记", "content": "c", "parentNoteId": parentID})
+	childID := stage2Str(child, "id")
+
+	// 只传 notebookId 定位时不能保留旧父笔记，避免父子分类不一致
+	moved := e.expect(e.do(http.MethodPatch, "/api/notes/"+childID+"/position", admin, map[string]any{
+		"notebookId": folderBID,
+	}), http.StatusOK).mapData(t)
+	if stage2Str(moved, "notebookId") != folderBID || moved["parentNoteId"] != nil {
+		t.Fatalf("position invariant failed: %v", moved)
+	}
+
+	// 草稿部分更新保留未提交字段
+	e.expect(e.do(http.MethodPut, "/api/notes/"+childID+"/draft", admin, map[string]any{
+		"title": "草稿标题", "content": "草稿正文", "tags": []string{"标签A"},
+	}), http.StatusOK)
+	e.expect(e.do(http.MethodPut, "/api/notes/"+childID+"/draft", admin, map[string]any{
+		"content": "只更新正文",
+	}), http.StatusOK)
+	draft := e.expect(e.do(http.MethodGet, "/api/notes/"+childID+"/draft", admin, nil), http.StatusOK).mapData(t)
+	if stage2Str(draft, "title") != "草稿标题" || stage2Str(draft, "content") != "只更新正文" {
+		t.Fatalf("draft partial update=%v", draft)
+	}
+	if tags := stage2Arr(draft, "tags"); len(tags) != 1 || tags[0] != "标签A" {
+		t.Fatalf("draft partial tags=%v", tags)
+	}
+
+	// 父笔记仍在回收站时拒绝单独恢复子笔记；恢复父笔记时整棵子树一起恢复
+	parent2 := e.createNote(admin, map[string]any{"title": "回收站父笔记", "content": "p2"})
+	parent2ID := stage2Str(parent2, "id")
+	child2 := e.createNote(admin, map[string]any{"title": "回收站子笔记", "content": "c2", "parentNoteId": parent2ID})
+	child2ID := stage2Str(child2, "id")
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+child2ID, admin, nil), http.StatusNoContent)
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+parent2ID, admin, nil), http.StatusNoContent)
+	blocked := e.do(http.MethodPost, "/api/notes/trash/restore", admin, map[string]any{"id": child2ID})
+	if blocked.code != http.StatusBadRequest || !strings.Contains(stage2Detail(blocked.problemData(t)), "父笔记仍在回收站") {
+		t.Fatalf("orphan restore should fail: %d %s", blocked.code, blocked.body)
+	}
+	restored := e.expect(e.do(http.MethodPost, "/api/notes/trash/restore", admin, map[string]any{"id": parent2ID}), http.StatusOK).mapData(t)
+	if stage2Num(restored, "restored") != 2 {
+		t.Fatalf("parent restore count=%v", restored)
+	}
+	childAfter := e.expect(e.do(http.MethodGet, "/api/notes/"+child2ID, admin, nil), http.StatusOK).mapData(t)
+	if stage2Str(childAfter, "parentNoteId") != parent2ID {
+		t.Fatalf("child not restored under parent: %v", childAfter)
 	}
 }

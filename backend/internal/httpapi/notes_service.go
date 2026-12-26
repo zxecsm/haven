@@ -531,61 +531,65 @@ func (s *serverState) noteCreate(ctx context.Context, userID string, input *note
 }
 
 func (s *serverState) noteUpdate(ctx context.Context, userID, noteID string, input *noteUpdateInput) (*noteDetail, error) {
-	existing, err := noteFindByID(ctx, s.db.SQL, userID, noteID)
-	if err != nil {
-		return nil, err
-	}
-	if existing == nil {
-		return nil, apperr.NotFound("笔记不存在")
-	}
-	if (input.Title != nil || input.Content != nil) && input.BaseUpdatedAt != nil && existing.UpdatedAt != *input.BaseUpdatedAt {
-		return nil, apperr.New("NOTE_CONFLICT", "笔记已在其他设备更新", 409, "请选择加载最新内容或覆盖保存")
-	}
-
-	nextNotebookID := existing.NotebookID
-	if input.NotebookID.Present {
-		nextNotebookID = input.NotebookID.Value
-	}
-	nextParentNoteID := existing.ParentNoteID
-	if input.ParentNoteID.Present {
-		nextParentNoteID = input.ParentNoteID.Value
-	}
-	if input.ParentNoteID.Present && input.ParentNoteID.Value != nil {
-		parent, err := s.assertNoteParent(ctx, s.db.SQL, userID, &noteID, *input.ParentNoteID.Value)
+	var (
+		updated     *noteRow
+		updatedTags []string
+		changed     []string
+	)
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := noteFindByID(ctx, tx, userID, noteID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		nextNotebookID = parent.NotebookID
-		nextParentNoteID = noteStrPtr(parent.ID)
-	} else if !input.ParentNoteID.Present && input.NotebookID.Present &&
-		!notePtrStringEqual(nextNotebookID, existing.NotebookID) && existing.ParentNoteID != nil {
-		nextParentNoteID = nil
-	}
-	if err := s.assertNoteNotebook(ctx, s.db.SQL, userID, nextNotebookID); err != nil {
-		return nil, err
-	}
-	notebookChanged := !notePtrStringEqual(nextNotebookID, existing.NotebookID)
-	parentChanged := !notePtrStringEqual(nextParentNoteID, existing.ParentNoteID)
-	if notebookChanged || parentChanged {
-		if err := s.assertCanMoveNote(ctx, s.db.SQL, userID, noteID, nextNotebookID, nextParentNoteID); err != nil {
-			return nil, err
+		if existing == nil {
+			return apperr.NotFound("笔记不存在")
 		}
-	}
 
-	var tags []string
-	hasTags := input.TagsPresent
-	if hasTags {
-		tags = noteNormalizeTags(input.Tags)
-	}
-	now := timeutil.NowMs()
-	if now <= existing.UpdatedAt {
-		now = existing.UpdatedAt + 1
-	}
-	contentChanged := input.Content != nil && *input.Content != existing.Content
-	titleChanged := input.Title != nil && *input.Title != existing.Title
+		nextNotebookID := existing.NotebookID
+		if input.NotebookID.Present {
+			nextNotebookID = input.NotebookID.Value
+		}
+		nextParentNoteID := existing.ParentNoteID
+		if input.ParentNoteID.Present {
+			nextParentNoteID = input.ParentNoteID.Value
+		}
+		if input.ParentNoteID.Present && input.ParentNoteID.Value != nil {
+			parent, err := s.assertNoteParent(ctx, tx, userID, &noteID, *input.ParentNoteID.Value)
+			if err != nil {
+				return err
+			}
+			nextNotebookID = parent.NotebookID
+			nextParentNoteID = noteStrPtr(parent.ID)
+		} else if !input.ParentNoteID.Present && input.NotebookID.Present &&
+			!notePtrStringEqual(nextNotebookID, existing.NotebookID) && existing.ParentNoteID != nil {
+			nextParentNoteID = nil
+		}
+		if err := s.assertNoteNotebook(ctx, tx, userID, nextNotebookID); err != nil {
+			return err
+		}
+		notebookChanged := !notePtrStringEqual(nextNotebookID, existing.NotebookID)
+		parentChanged := !notePtrStringEqual(nextParentNoteID, existing.ParentNoteID)
+		if notebookChanged || parentChanged {
+			if err := s.assertCanMoveNote(ctx, tx, userID, noteID, nextNotebookID, nextParentNoteID); err != nil {
+				return err
+			}
+		}
 
-	var updated *noteRow
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var tags []string
+		hasTags := input.TagsPresent
+		tagsText := ""
+		if hasTags {
+			tags = noteNormalizeTags(input.Tags)
+			tagsText = strings.Join(tags, " ")
+		}
+		now := timeutil.NowMs()
+		if now <= existing.UpdatedAt {
+			now = existing.UpdatedAt + 1
+		}
+		contentChanged := input.Content != nil && *input.Content != existing.Content
+		titleChanged := input.Title != nil && *input.Title != existing.Title
+		tagsChanged := hasTags && tagsText != existing.TagsText
+
 		if contentChanged || titleChanged {
 			if err := noteRevisionInsert(ctx, tx, id.New(), userID, existing.ID, existing.Title, existing.Content, int64(len(existing.Content)), now); err != nil {
 				return err
@@ -609,7 +613,6 @@ func (s *serverState) noteUpdate(ctx context.Context, userID, noteID string, inp
 			patch.ParentNoteID = nextParentNoteID
 		}
 		if hasTags {
-			tagsText := strings.Join(tags, " ")
 			patch.TagsText = &tagsText
 		}
 		row, err := noteUpdate(ctx, tx, noteID, userID, patch)
@@ -624,40 +627,38 @@ func (s *serverState) noteUpdate(ctx context.Context, userID, noteID string, inp
 				return err
 			}
 		}
-		if hasTags {
+		if tagsChanged {
 			if _, err := noteSyncTags(ctx, tx, noteID, userID, tags); err != nil {
 				return err
 			}
 		}
-		if _, err := noteDraftRemove(ctx, tx, userID, noteID); err != nil {
-			return err
+		if hasTags {
+			updatedTags = tags
+		} else {
+			tagMap, err := noteTagsByNoteIDs(ctx, tx, []string{noteID})
+			if err != nil {
+				return err
+			}
+			updatedTags = notesTagsOrEmpty(tagMap, noteID)
+		}
+		changed = make([]string, 0, 4)
+		if titleChanged {
+			changed = append(changed, "title")
+		}
+		if contentChanged {
+			changed = append(changed, "content")
+		}
+		if notebookChanged || parentChanged {
+			changed = append(changed, "tree")
+		}
+		if tagsChanged {
+			changed = append(changed, "tags")
 		}
 		updated = row
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	updatedTags := tags
-	if !hasTags {
-		tagMap, err := noteTagsByNoteIDs(ctx, s.db.SQL, []string{noteID})
-		if err != nil {
-			return nil, err
-		}
-		updatedTags = notesTagsOrEmpty(tagMap, noteID)
-	}
-	changed := make([]string, 0, 4)
-	if input.Title != nil {
-		changed = append(changed, "title")
-	}
-	if input.Content != nil {
-		changed = append(changed, "content")
-	}
-	if input.NotebookID.Present || input.ParentNoteID.Present {
-		changed = append(changed, "tree")
-	}
-	if input.TagsPresent {
-		changed = append(changed, "tags")
 	}
 	summary := notesToSummary(updated, updatedTags, nil, nil)
 	s.pushToUser(userID, "notes", notesUpdatedEvent{Kind: "note-updated", Note: summary, Changed: changed})
@@ -708,23 +709,33 @@ func (s *serverState) notePosition(ctx context.Context, userID, noteID string, i
 		}
 		parentNoteID = noteStrPtr(parent.ID)
 		notebookID = parent.NotebookID
-	} else if input.ParentNoteID.Present && input.ParentNoteID.Value == nil {
-		parentNoteID = nil
-		if input.NotebookID.Present {
-			notebookID = input.NotebookID.Value
+	} else if input.NotebookID.Present {
+		notebookID = input.NotebookID.Value
+		if input.ParentNoteID.Present {
+			parentNoteID = nil
+		} else if notePtrStringEqual(notebookID, existing.NotebookID) {
+			parentNoteID = existing.ParentNoteID
 		} else {
-			notebookID = existing.NotebookID
+			parentNoteID = nil
+			if existing.ParentNoteID != nil {
+				parent, err := noteFindByID(ctx, s.db.SQL, userID, *existing.ParentNoteID)
+				if err != nil {
+					return nil, err
+				}
+				if parent != nil && notePtrStringEqual(parent.NotebookID, notebookID) {
+					parentNoteID = noteStrPtr(parent.ID)
+				}
+			}
 		}
-	} else if anchor != nil && !input.NotebookID.Present {
+	} else if input.ParentNoteID.Present {
+		parentNoteID = nil
+		notebookID = existing.NotebookID
+	} else if anchor != nil {
 		parentNoteID = anchor.ParentNoteID
 		notebookID = anchor.NotebookID
 	} else {
 		parentNoteID = existing.ParentNoteID
-		if input.NotebookID.Present {
-			notebookID = input.NotebookID.Value
-		} else {
-			notebookID = existing.NotebookID
-		}
+		notebookID = existing.NotebookID
 	}
 
 	if err := s.assertNoteNotebook(ctx, s.db.SQL, userID, notebookID); err != nil {
@@ -868,7 +879,7 @@ func (s *serverState) noteDraft(ctx context.Context, userID, noteID string) (*no
 	}
 	return &noteDraftResponse{
 		Title: row.Title, Content: row.Content, Tags: noteDecodeDraftTags(row.TagsText),
-		BaseUpdatedAt: row.BaseUpdatedAt, UpdatedAt: row.UpdatedAt,
+		UpdatedAt: row.UpdatedAt,
 	}, nil
 }
 
@@ -880,8 +891,29 @@ func (s *serverState) noteSaveDraft(ctx context.Context, userID, noteID string, 
 	if note == nil {
 		return 0, apperr.NotFound("笔记不存在")
 	}
+	existing, err := noteDraftFind(ctx, s.db.SQL, userID, noteID)
+	if err != nil {
+		return 0, err
+	}
+	title := ""
+	content := ""
+	tagsText := noteEncodeDraftTags(nil)
+	if existing != nil {
+		title = existing.Title
+		content = existing.Content
+		tagsText = existing.TagsText
+	}
+	if input.TitlePresent {
+		title = truncateString(input.Title, 200)
+	}
+	if input.ContentPresent {
+		content = input.Content
+	}
+	if input.TagsPresent {
+		tagsText = noteEncodeDraftTags(input.Tags)
+	}
 	now := timeutil.NowMs()
-	if err := noteDraftSave(ctx, s.db.SQL, userID, noteID, truncateString(input.Title, 200), input.Content, noteEncodeDraftTags(input.Tags), input.BaseUpdatedAt, now); err != nil {
+	if err := noteDraftSave(ctx, s.db.SQL, userID, noteID, title, content, tagsText, now); err != nil {
 		return 0, err
 	}
 	return now, nil
@@ -1020,28 +1052,6 @@ func (s *serverState) noteImportMarkdown(ctx context.Context, userID string, fil
 // Remove / batch / trash
 // ---------------------------------------------------------------------------
 
-func (s *serverState) revokeSharesForTarget(ctx context.Context, userID, kind, targetID string) error {
-	removed, err := noteShareRevokeByTarget(ctx, s.db.SQL, userID, kind, targetID, timeutil.NowMs())
-	if err != nil {
-		return err
-	}
-	if removed > 0 {
-		s.pushToUser(userID, "shares", sharesChangedEvent{Type: "shares"})
-	}
-	return nil
-}
-
-func (s *serverState) revokeSharesForTargets(ctx context.Context, userID, kind string, targetIDs []string) error {
-	removed, err := noteShareRevokeByTargets(ctx, s.db.SQL, userID, kind, targetIDs, timeutil.NowMs())
-	if err != nil {
-		return err
-	}
-	if removed > 0 {
-		s.pushToUser(userID, "shares", sharesChangedEvent{Type: "shares"})
-	}
-	return nil
-}
-
 func (s *serverState) noteRemove(ctx context.Context, userID, noteID string) error {
 	existing, err := noteFindByID(ctx, s.db.SQL, userID, noteID)
 	if err != nil {
@@ -1055,6 +1065,7 @@ func (s *serverState) noteRemove(ctx context.Context, userID, noteID string) err
 	if err != nil {
 		return err
 	}
+	var sharesRevoked int64
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := noteSoftDelete(ctx, tx, noteID, userID, now); err != nil {
 			return err
@@ -1062,17 +1073,20 @@ func (s *serverState) noteRemove(ctx context.Context, userID, noteID string) err
 		if _, err := noteDraftRemoveByNotes(ctx, tx, userID, subtreeIDs); err != nil {
 			return err
 		}
+		removed, err := noteShareRevokeByTargets(ctx, tx, userID, "note", subtreeIDs, now)
+		if err != nil {
+			return err
+		}
+		sharesRevoked = removed
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	for _, subID := range subtreeIDs {
-		if err := s.revokeSharesForTarget(ctx, userID, "note", subID); err != nil {
-			return err
-		}
+	if sharesRevoked > 0 {
+		s.pushToUser(userID, "shares", sharesChangedEvent{Type: "shares"})
 	}
-	s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-deleted", IDs: []string{noteID}})
+	s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-deleted", IDs: subtreeIDs})
 	return nil
 }
 
@@ -1097,6 +1111,7 @@ func (s *serverState) noteRemoveMany(ctx context.Context, userID string, ids []s
 	if err != nil {
 		return nil, err
 	}
+	var sharesRevoked int64
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		if len(removedIDs) > 0 {
 			if err := noteSoftDeleteMany(ctx, tx, userID, removedIDs, now); err != nil {
@@ -1106,16 +1121,21 @@ func (s *serverState) noteRemoveMany(ctx context.Context, userID string, ids []s
 		if _, err := noteDraftRemoveByNotes(ctx, tx, userID, affectedIDs); err != nil {
 			return err
 		}
+		removed, err := noteShareRevokeByTargets(ctx, tx, userID, "note", affectedIDs, now)
+		if err != nil {
+			return err
+		}
+		sharesRevoked = removed
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.revokeSharesForTargets(ctx, userID, "note", affectedIDs); err != nil {
-		return nil, err
+	if sharesRevoked > 0 {
+		s.pushToUser(userID, "shares", sharesChangedEvent{Type: "shares"})
 	}
 	if len(removedIDs) > 0 {
-		s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-deleted", IDs: removedIDs})
+		s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-deleted", IDs: affectedIDs})
 	}
 	return &noteRemoveManyResponse{Removed: len(removedIDs)}, nil
 }
@@ -1296,8 +1316,13 @@ func (s *serverState) noteRestore(ctx context.Context, userID, noteID string) (i
 	}
 	now := timeutil.NowMs()
 	var restored int64
+	var eventIDs []string
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := s.assertCanRestoreNote(ctx, tx, userID, noteID, row); err != nil {
+			return err
+		}
+		ids, err := noteSubtreeIDs(ctx, tx, userID, noteID)
+		if err != nil {
 			return err
 		}
 		value, err := noteRestoreSubtree(ctx, tx, noteID, userID, now)
@@ -1305,12 +1330,16 @@ func (s *serverState) noteRestore(ctx context.Context, userID, noteID string) (i
 			return err
 		}
 		restored = value
+		eventIDs = ids
 		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-restored", IDs: []string{noteID}})
+	if len(eventIDs) == 0 {
+		eventIDs = []string{noteID}
+	}
+	s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-restored", IDs: noteUniqueStrings(eventIDs)})
 	return restored, nil
 }
 
@@ -1341,6 +1370,10 @@ func (s *serverState) noteRestoreMany(ctx context.Context, userID string, ids []
 				}
 				return err
 			}
+			subtreeIDs, err := noteSubtreeIDs(ctx, tx, userID, noteID)
+			if err != nil {
+				return err
+			}
 			if _, err := noteRestoreSubtree(ctx, tx, noteID, userID, timeutil.NowMs()); err != nil {
 				if noteIsAppErrorStatus(err, 400) {
 					skipped++
@@ -1349,7 +1382,7 @@ func (s *serverState) noteRestoreMany(ctx context.Context, userID string, ids []
 				return err
 			}
 			restored++
-			restoredIDs = append(restoredIDs, noteID)
+			restoredIDs = append(restoredIDs, subtreeIDs...)
 		}
 		return nil
 	})
@@ -1357,7 +1390,7 @@ func (s *serverState) noteRestoreMany(ctx context.Context, userID string, ids []
 		return nil, err
 	}
 	if len(restoredIDs) > 0 {
-		s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-restored", IDs: restoredIDs})
+		s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-restored", IDs: noteUniqueStrings(restoredIDs)})
 	}
 	return &noteRestoreManyResponse{Restored: restored, Skipped: skipped}, nil
 }
@@ -1370,21 +1403,50 @@ func (s *serverState) notePurge(ctx context.Context, userID, noteID string) erro
 	if row == nil || row.Status != "trashed" {
 		return apperr.NotFound("回收站笔记不存在")
 	}
+	var eventIDs []string
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		_, err := notePurge(ctx, tx, noteID, userID)
-		return err
+		ids, err := noteSubtreeIDs(ctx, tx, userID, noteID)
+		if err != nil {
+			return err
+		}
+		if _, err := notePurge(ctx, tx, noteID, userID); err != nil {
+			return err
+		}
+		eventIDs = ids
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-purged", IDs: []string{noteID}})
+	if len(eventIDs) == 0 {
+		eventIDs = []string{noteID}
+	}
+	s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-purged", IDs: noteUniqueStrings(eventIDs)})
 	return nil
 }
 
 func (s *serverState) notePurgeMany(ctx context.Context, userID string, ids []string) (*notePurgeManyResponse, error) {
 	ordered := noteUniqueStrings(ids)
 	var purgedIDs []string
+	var eventIDs []string
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		rows, err := noteFindAnyByIDs(ctx, tx, userID, ordered)
+		if err != nil {
+			return err
+		}
+		trashedRoots := make([]string, 0, len(rows))
+		for i := range rows {
+			if rows[i].Status == "trashed" {
+				trashedRoots = append(trashedRoots, rows[i].ID)
+			}
+		}
+		if len(trashedRoots) > 0 {
+			affected, err := noteSubtreeIDsMany(ctx, tx, userID, trashedRoots)
+			if err != nil {
+				return err
+			}
+			eventIDs = affected
+		}
 		value, err := notePurgeMany(ctx, tx, userID, ordered)
 		if err != nil {
 			return err
@@ -1396,7 +1458,10 @@ func (s *serverState) notePurgeMany(ctx context.Context, userID string, ids []st
 		return nil, err
 	}
 	if len(purgedIDs) > 0 {
-		s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-purged", IDs: purgedIDs})
+		if len(eventIDs) == 0 {
+			eventIDs = purgedIDs
+		}
+		s.pushToUser(userID, "notes", notesIDsEvent{Kind: "note-purged", IDs: noteUniqueStrings(eventIDs)})
 	}
 	return &notePurgeManyResponse{Purged: len(purgedIDs), Skipped: len(ordered) - len(purgedIDs)}, nil
 }

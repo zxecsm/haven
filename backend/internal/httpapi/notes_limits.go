@@ -197,6 +197,13 @@ func (s *serverState) assertCanRestoreNote(ctx context.Context, q noteQuerier, u
 	}
 	var targetNotebookID, targetParentNoteID *string
 	if row.ParentNoteID != nil {
+		parentAny, err := noteFindAnyByID(ctx, q, userID, *row.ParentNoteID)
+		if err != nil {
+			return err
+		}
+		if parentAny != nil && parentAny.Status == "trashed" {
+			return apperr.BadRequest("父笔记仍在回收站，请先恢复父笔记")
+		}
 		parent, err := noteFindByID(ctx, q, userID, *row.ParentNoteID)
 		if err != nil {
 			return err
@@ -251,6 +258,13 @@ func (s *serverState) assertCanRestoreFolder(ctx context.Context, q noteQuerier,
 	}
 	depth := 1
 	if row.ParentID != nil {
+		parentAny, err := notebookFindAnyOwned(ctx, q, userID, *row.ParentID)
+		if err != nil {
+			return err
+		}
+		if parentAny != nil && parentAny.DeletedAt != nil {
+			return apperr.BadRequest("父分类仍在回收站，请先恢复父分类")
+		}
 		parent, err := notebookFindOwned(ctx, q, userID, *row.ParentID)
 		if err != nil {
 			return err

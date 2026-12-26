@@ -47,13 +47,12 @@ type noteTreeRow struct {
 }
 
 type noteDraftRow struct {
-	UserID        string
-	NoteID        string
-	Title         string
-	Content       string
-	TagsText      string
-	BaseUpdatedAt *int64
-	UpdatedAt     int64
+	UserID    string
+	NoteID    string
+	Title     string
+	Content   string
+	TagsText  string
+	UpdatedAt int64
 }
 
 type noteRevisionRow struct {
@@ -109,13 +108,12 @@ type noteCreateInput struct {
 }
 
 type noteUpdateInput struct {
-	Title         *string
-	Content       *string
-	BaseUpdatedAt *int64
-	NotebookID    triString
-	ParentNoteID  triString
-	TagsPresent   bool
-	Tags          []string
+	Title        *string
+	Content      *string
+	NotebookID   triString
+	ParentNoteID triString
+	TagsPresent  bool
+	Tags         []string
 }
 
 type notePositionInput struct {
@@ -126,10 +124,12 @@ type notePositionInput struct {
 }
 
 type noteDraftInput struct {
-	Title         string
-	Content       string
-	Tags          []string
-	BaseUpdatedAt *int64
+	Title          string
+	TitlePresent   bool
+	Content        string
+	ContentPresent bool
+	Tags           []string
+	TagsPresent    bool
 }
 
 type noteImportFile struct {
@@ -270,11 +270,10 @@ type noteStatsResponse struct {
 }
 
 type noteDraftResponse struct {
-	Title         string   `json:"title"`
-	Content       string   `json:"content"`
-	Tags          []string `json:"tags"`
-	BaseUpdatedAt *int64   `json:"baseUpdatedAt"`
-	UpdatedAt     int64    `json:"updatedAt"`
+	Title     string   `json:"title"`
+	Content   string   `json:"content"`
+	Tags      []string `json:"tags"`
+	UpdatedAt int64    `json:"updatedAt"`
 }
 
 type noteDraftSavedResponse struct {

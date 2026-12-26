@@ -550,16 +550,6 @@ func parseNoteUpdateInput(c *gin.Context) (*noteUpdateInput, error) {
 		out.Content = &content
 	}
 
-	if v, present := obj["baseUpdatedAt"]; present {
-		hasAny = true
-		min := 0.0
-		value, err := noteParseCoercedNumber("baseUpdatedAt", v, true, &min, false, nil)
-		if err != nil {
-			return nil, err
-		}
-		out.BaseUpdatedAt = noteInt64Ptr(value)
-	}
-
 	notebookID, err := noteNullishUlid(obj, "notebookId")
 	if err != nil {
 		return nil, err
@@ -623,7 +613,7 @@ func parseNoteDraftInput(c *gin.Context) (*noteDraftInput, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &noteDraftInput{}
+	out := &noteDraftInput{Tags: []string{}}
 
 	title, present, err := zString(obj, "title", false)
 	if err != nil {
@@ -635,6 +625,7 @@ func parseNoteDraftInput(c *gin.Context) (*noteDraftInput, error) {
 			return nil, err
 		}
 		out.Title = title
+		out.TitlePresent = true
 	}
 
 	content, present, err := zString(obj, "content", false)
@@ -646,6 +637,7 @@ func parseNoteDraftInput(c *gin.Context) (*noteDraftInput, error) {
 			return nil, err
 		}
 		out.Content = content
+		out.ContentPresent = true
 	}
 
 	if v, present := obj["tags"]; present {
@@ -654,21 +646,7 @@ func parseNoteDraftInput(c *gin.Context) (*noteDraftInput, error) {
 			return nil, err
 		}
 		out.Tags = tags
-	} else {
-		out.Tags = []string{}
-	}
-
-	if v, present := obj["baseUpdatedAt"]; present {
-		if v == nil {
-			out.BaseUpdatedAt = nil
-		} else {
-			min := 0.0
-			value, err := noteParseStrictInt("baseUpdatedAt", v, &min, true, nil)
-			if err != nil {
-				return nil, err
-			}
-			out.BaseUpdatedAt = noteInt64Ptr(value)
-		}
+		out.TagsPresent = true
 	}
 	return out, nil
 }

@@ -579,6 +579,10 @@ func (s *serverState) handleNotebookRestoreBatch(c *gin.Context) {
 				}
 				return err
 			}
+			subtreeIDs, err := notebookSubtreeIDs(ctx, tx, user.ID, folderID)
+			if err != nil {
+				return err
+			}
 			if _, err := notebookRestoreSubtree(ctx, tx, folderID, user.ID, timeutil.NowMs()); err != nil {
 				if noteIsAppErrorStatus(err, 400) {
 					skipped++
@@ -587,7 +591,7 @@ func (s *serverState) handleNotebookRestoreBatch(c *gin.Context) {
 				return err
 			}
 			restored++
-			restoredIDs = append(restoredIDs, folderID)
+			restoredIDs = append(restoredIDs, subtreeIDs...)
 		}
 		return nil
 	})
@@ -596,7 +600,7 @@ func (s *serverState) handleNotebookRestoreBatch(c *gin.Context) {
 		return
 	}
 	if len(restoredIDs) > 0 {
-		s.pushToUser(user.ID, "notes", notesIDsEvent{Kind: "folder-restored", IDs: restoredIDs})
+		s.pushToUser(user.ID, "notes", notesIDsEvent{Kind: "folder-restored", IDs: noteUniqueStrings(restoredIDs)})
 	}
 	c.JSON(http.StatusOK, notebookRestoreManyResponse{Restored: restored, Skipped: skipped})
 }
@@ -627,8 +631,12 @@ func (s *serverState) handleNotebookPurge(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	if len(result.PurgedIDs) > 0 {
-		s.pushToUser(user.ID, "notes", notesIDsEvent{Kind: "folder-purged", IDs: result.PurgedIDs})
+	eventIDs := result.AllDeletedIDs
+	if len(eventIDs) == 0 {
+		eventIDs = result.PurgedIDs
+	}
+	if len(eventIDs) > 0 {
+		s.pushToUser(user.ID, "notes", notesIDsEvent{Kind: "folder-purged", IDs: eventIDs})
 	}
 	c.JSON(http.StatusOK, notebookPurgeResponse{Folders: result.Folders, Notes: result.Notes})
 }
@@ -660,17 +668,29 @@ func (s *serverState) handleNotebookDelete(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	if _, err := notebookSoftDeleteSubtree(ctx, s.db.SQL, folderID, user.ID, timeutil.NowMs()); err != nil {
+	var sharesRevoked int64
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		now := timeutil.NowMs()
+		if _, err := notebookSoftDeleteSubtree(ctx, tx, folderID, user.ID, now); err != nil {
+			return err
+		}
+		removedNotebooks, err := noteShareRevokeByTargets(ctx, tx, user.ID, "notebook", subtreeIDs, now)
+		if err != nil {
+			return err
+		}
+		removedNotes, err := noteShareRevokeByTargets(ctx, tx, user.ID, "note", noteIDs, now)
+		if err != nil {
+			return err
+		}
+		sharesRevoked = removedNotebooks + removedNotes
+		return nil
+	})
+	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	if err := s.revokeSharesForTargets(ctx, user.ID, "notebook", subtreeIDs); err != nil {
-		abortWithError(c, err)
-		return
-	}
-	if err := s.revokeSharesForTargets(ctx, user.ID, "note", noteIDs); err != nil {
-		abortWithError(c, err)
-		return
+	if sharesRevoked > 0 {
+		s.pushToUser(user.ID, "shares", sharesChangedEvent{Type: "shares"})
 	}
 	s.pushToUser(user.ID, "notes", notebookDeletedEvent{Kind: "folder-deleted", IDs: subtreeIDs, RootID: folderID})
 	c.Status(http.StatusNoContent)

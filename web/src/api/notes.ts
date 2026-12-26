@@ -97,7 +97,7 @@ export const notesApi = {
     });
   },
 
-  update(id: string, input: Partial<NoteInput> & { baseUpdatedAt?: number }): Promise<NoteDetail> {
+  update(id: string, input: Partial<NoteInput>): Promise<NoteDetail> {
     return httpPatch<NoteDetail>(`/notes/${id}`, input as Record<string, unknown>);
   },
 
@@ -164,8 +164,8 @@ export const notesApi = {
   },
 
   /** 恢复/彻底删除已删除的分类（整棵分类） */
-  restoreFolders(ids: string[]): Promise<{ restored: number }> {
-    return post<{ restored: number }>('/notebooks/restore-batch', { ids });
+  restoreFolders(ids: string[]): Promise<{ restored: number; skipped: number }> {
+    return post<{ restored: number; skipped: number }>('/notebooks/restore-batch', { ids });
   },
 
   purgeFolders(ids: string[]): Promise<{ folders: number; notes: number }> {
@@ -226,21 +226,19 @@ export const notesApi = {
     title: string;
     content: string;
     tags: string[];
-    baseUpdatedAt: number | null;
     updatedAt: number;
   } | null> {
     return get<{
       title: string;
       content: string;
       tags: string[];
-      baseUpdatedAt: number | null;
       updatedAt: number;
     } | null>(`/notes/${noteId}/draft`, undefined, { silent: true });
   },
 
   saveDraft(
     noteId: string,
-    input: { title: string; content: string; tags: string[]; baseUpdatedAt?: number | null },
+    input: { title: string; content: string; tags: string[] },
     options: { keepalive?: boolean; signal?: AbortSignal } = {},
   ): Promise<{ savedAt: number }> {
     return rawClient<{ savedAt: number }>(

@@ -14,7 +14,7 @@ import IconShare2 from '~icons/lucide/share-2';
 import IconTrash2 from '~icons/lucide/trash-2';
 import IconUpload from '~icons/lucide/upload';
 import IconX from '~icons/lucide/x';
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { notesApi, type NoteTrashItem } from '@/api/notes';
 import { ApiError } from '@/api/http';
@@ -128,15 +128,14 @@ const folderShareTitle = computed(
 
 const title = ref('');
 const content = ref('');
-/** 当前笔记已保存到服务器的标题/正文基线，用于判断是否真的有未保存修改 */
+/** 当前笔记已保存到服务器的标题/正文/标签基线，用于判断是否真的有未保存修改 */
 const savedTitle = ref('');
 const savedContent = ref('');
+const savedTags = ref<string[]>([]);
 
 const dirty = ref(false);
 const saving = ref(false);
 const savedAt = ref<number | null>(null);
-/** 编辑器内容所基于的服务器版本，用于乐观锁 */
-const baseUpdatedAt = ref<number | null>(null);
 const draftSaving = ref(false);
 const draftSavedAt = ref<number | null>(null);
 const creating = ref(false);
@@ -173,7 +172,6 @@ const editorSession = ref(0);
 const imagePreviewOpen = ref(false);
 const imagePreviewImages = ref<ViewerImage[]>([]);
 const imagePreviewStart = ref(0);
-const remoteNote = ref<NoteDetail | null>(null);
 
 const batchSelected = ref<string[]>([]);
 /** 显式多选模式：只有进入后才显示复选框 */
@@ -678,9 +676,9 @@ async function openNote(id: string): Promise<void> {
     content.value = initialContent;
     savedTitle.value = note.title;
     savedContent.value = initialContent;
+    savedTags.value = [...note.tags];
     dirty.value = false;
     savedAt.value = note.updatedAt;
-    baseUpdatedAt.value = note.updatedAt;
     lastNoteId.value = note.id;
 
     // 笔记在分页范围之外时补进当前树；已在树里则更新元信息
@@ -707,7 +705,6 @@ async function openNote(id: string): Promise<void> {
 function resetEditorState(): void {
   cancelDraftTimer();
   draftSavedAt.value = null;
-  remoteNote.value = null;
   editVersion += 1;
 }
 
@@ -757,10 +754,19 @@ function normalizedTitle(): string {
   return title.value.trim() || '无标题笔记';
 }
 
+function sameTags(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.every((tag, index) => tag === right[index]);
+}
+
 /** 标题按保存时的实际值比较，避免只有首尾空白时误判为未保存 */
 function isNoteModified(): boolean {
   return (
-    normalizedTitle() !== savedTitle.value || normalizeText(content.value) !== savedContent.value
+    normalizedTitle() !== savedTitle.value ||
+    normalizeText(content.value) !== savedContent.value ||
+    !sameTags(current.value?.tags ?? [], savedTags.value)
   );
 }
 
@@ -824,7 +830,6 @@ async function runDraftSave(): Promise<boolean> {
         title: normalizedTitle(),
         content: normalizeText(content.value),
         tags: note.tags,
-        baseUpdatedAt: baseUpdatedAt.value ?? null,
       };
       draftSaving.value = true;
       const controller = new AbortController();
@@ -879,13 +884,11 @@ function draftPayload(note: NoteDetail): {
   title: string;
   content: string;
   tags: string[];
-  baseUpdatedAt: number | null;
 } {
   return {
     title: normalizedTitle(),
     content: normalizeText(content.value),
     tags: note.tags,
-    baseUpdatedAt: baseUpdatedAt.value ?? null,
   };
 }
 
@@ -936,7 +939,7 @@ function flushPendingRemoteUpdates(): void {
   for (const item of pending) void onRemoteNoteUpdated(item.note, item.changed);
 }
 
-async function save(force = false): Promise<boolean> {
+async function save(): Promise<boolean> {
   const note = current.value;
   if (!note) return false;
   if (saving.value) return false;
@@ -963,14 +966,13 @@ async function save(force = false): Promise<boolean> {
       title: payload.title,
       content: payload.content,
       tags: payload.tags,
-      ...(force || payload.baseUpdatedAt == null ? {} : { baseUpdatedAt: payload.baseUpdatedAt }),
     });
     const editedSinceSave = (noteEditVersions.get(note.id) ?? version) !== version;
 
     if (current.value?.id === note.id) {
-      baseUpdatedAt.value = updated.updatedAt;
       savedTitle.value = updated.title;
       savedContent.value = normalizeText(updated.content);
+      savedTags.value = [...updated.tags];
       if (!editedSinceSave) {
         current.value = { ...current.value, ...updated };
         dirty.value = false;
@@ -978,7 +980,6 @@ async function save(force = false): Promise<boolean> {
         savedAt.value = updated.updatedAt;
         await notesApi.removeDraft(note.id).catch(() => undefined);
         applyTreeNote(updated);
-        remoteNote.value = null;
         message.success('已保存');
       } else {
         // 保存期间继续编辑：只合并元信息，保留本地更新的标题/正文，并按新基线重新判断脏状态
@@ -987,6 +988,7 @@ async function save(force = false): Promise<boolean> {
           ...updated,
           title: title.value,
           content: content.value,
+          tags: payload.tags,
         };
         savedAt.value = updated.updatedAt;
         applyTreeNote(updated);
@@ -1011,13 +1013,7 @@ async function save(force = false): Promise<boolean> {
     return true;
   } catch (error) {
     if (current.value?.id === note.id) {
-      if (error instanceof ApiError && error.code === 'NOTE_CONFLICT') {
-        const latest = await notesApi.get(note.id).catch(() => null);
-        if (current.value?.id === note.id && latest) promptConflict(latest);
-        else if (current.value?.id === note.id) message.error((error as Error).message);
-      } else {
-        message.error((error as Error).message);
-      }
+      message.error((error as Error).message);
       if (dirty.value) scheduleDraft();
     }
     return false;
@@ -1037,68 +1033,12 @@ function applyRemoteNote(detail: NoteDetail): void {
   content.value = normalizedContent;
   savedTitle.value = detail.title;
   savedContent.value = normalizedContent;
+  savedTags.value = [...detail.tags];
   dirty.value = false;
   draftSavedAt.value = null;
   savedAt.value = detail.updatedAt;
-  baseUpdatedAt.value = detail.updatedAt;
-  remoteNote.value = null;
   editorSession.value += 1;
   applyTreeNote(detail);
-  // 应用远端内容后若期间又产生了新编辑，清理队列会跳过删除，保留草稿
-  removeDraftWhenClean(detail.id);
-}
-
-function promptConflict(latest: NoteDetail): void {
-  const noteId = latest.id;
-  let instance: ReturnType<typeof dialog.warning> | null = null;
-  instance = dialog.warning({
-    title: '笔记已在其他设备更新',
-    content: () =>
-      h('div', { style: 'display:flex;flex-direction:column;gap:0.75rem' }, [
-        h(
-          'p',
-          { style: 'margin:0' },
-          '服务器上的这篇笔记已经被修改。要加载最新内容，还是用当前内容覆盖保存？',
-        ),
-        h(
-          NButton,
-          {
-            size: 'small',
-            onClick: () => {
-              instance?.destroy();
-              if (current.value?.id === noteId) void saveCopy();
-            },
-          },
-          { default: () => '另存为副本' },
-        ),
-      ]),
-    positiveText: '加载最新',
-    negativeText: '保留我的',
-    onPositiveClick: () => {
-      if (current.value?.id === noteId) applyRemoteNote(latest);
-    },
-    onNegativeClick: () => {
-      if (current.value?.id === noteId) void save(true);
-    },
-  });
-}
-
-async function saveCopy(): Promise<void> {
-  const note = current.value;
-  if (!note) return;
-  try {
-    const created = await notesApi.create({
-      title: `${title.value.trim() || note.title || '无标题笔记'}（副本）`,
-      content: content.value,
-      notebookId: note.notebookId,
-      parentNoteId: note.parentNoteId ?? null,
-      tags: note.tags,
-    });
-    message.success('已另存为副本');
-    if (current.value?.id === note.id) await openNote(created.id);
-  } catch (error) {
-    message.error((error as Error).message);
-  }
 }
 
 async function flushSave(): Promise<boolean> {
@@ -1128,7 +1068,9 @@ async function checkNoteDraft(note: NoteDetail): Promise<void> {
   if (!draft) return;
 
   const same =
-    draft.title === note.title && normalizeText(draft.content) === normalizeText(note.content);
+    draft.title === note.title &&
+    normalizeText(draft.content) === normalizeText(note.content) &&
+    sameTags(draft.tags, note.tags);
   if (same) {
     void notesApi.removeDraft(note.id).catch(() => undefined);
     return;
@@ -1148,17 +1090,12 @@ async function checkNoteDraft(note: NoteDetail): Promise<void> {
       noteEditVersions.set(note.id, editVersion);
       title.value = draft.title;
       content.value = normalizeText(draft.content);
+      current.value = { ...current.value, tags: [...draft.tags] };
       await nextTick();
       const modified = isNoteModified();
       dirty.value = modified;
-      remoteNote.value = null;
-      // 用草稿保存时的基准版本；若期间服务端又有更新，手动保存时会正常触发冲突提示
-      baseUpdatedAt.value = draft.baseUpdatedAt ?? note.updatedAt;
       draftSavedAt.value = modified ? draft.updatedAt : null;
       if (!modified) removeDraftWhenClean(note.id);
-      if (draft.tags.length > 0) {
-        current.value = { ...current.value, tags: draft.tags };
-      }
       const node = treeData.value.notes.find((item) => item.id === note.id);
       if (node) node.title = modified ? draft.title || '无标题笔记' : note.title;
       message.info('草稿已恢复，记得手动保存');
@@ -1423,11 +1360,18 @@ function applyMovedNotes(notes: NoteSummary[]): boolean {
 /** 用服务端摘要刷新当前笔记的元信息，编辑器里的未保存内容不受影响 */
 function applyCurrentNoteMeta(note: NoteSummary): void {
   if (!current.value || current.value.id !== note.id) return;
-  current.value = { ...current.value, ...note };
-  // 脏数据保存前不能悄悄推进基准版本，否则会覆盖期间其他设备的正文更新
+  const localTitle = current.value.title;
+  const localContent = current.value.content;
+  current.value = {
+    ...current.value,
+    ...note,
+    ...(dirty.value ? { title: localTitle, content: localContent } : {}),
+  };
   if (!dirty.value && !saving.value) {
+    savedTitle.value = note.title;
+    savedContent.value = normalizeText(current.value.content);
+    savedTags.value = [...note.tags];
     savedAt.value = note.updatedAt;
-    baseUpdatedAt.value = note.updatedAt;
   }
 }
 
@@ -1464,11 +1408,10 @@ function closeCurrentNote(): void {
   content.value = '';
   savedTitle.value = '';
   savedContent.value = '';
+  savedTags.value = [];
   dirty.value = false;
   savedAt.value = null;
-  baseUpdatedAt.value = null;
   draftSavedAt.value = null;
-  remoteNote.value = null;
 }
 
 function removeNotesFromTree(ids: string[]): void {
@@ -1605,30 +1548,13 @@ function onFoldersRemoved(ids: string[]): void {
   }
 }
 
-function promptRemoteUpdate(latest: NoteDetail): void {
-  const noteId = latest.id;
-  dialog.warning({
-    title: '笔记已在其他设备更新',
-    content: '这篇笔记在你编辑期间被其他设备修改。加载最新内容会放弃当前未保存的修改。',
-    positiveText: '加载最新',
-    negativeText: '保留我的',
-    onPositiveClick: () => {
-      if (current.value?.id === noteId) applyRemoteNote(latest);
-    },
-    onNegativeClick: () => {
-      // 保留本地内容，但不悄悄推进 baseUpdatedAt；下次保存仍由冲突确认后再覆盖
-      if (current.value?.id !== noteId) return;
-    },
-  });
-}
-
 let remoteUpdateSeq = 0;
 
 async function onRemoteNoteUpdated(note: NoteSummary, changed: string[]): Promise<void> {
   const isCurrent = current.value?.id === note.id;
   const contentChanged = changed.includes('content') || changed.includes('title');
 
-  // 本机正在保存：先暂存事件，保存结束（含冲突处理）后再应用，避免丢更新
+  // 本机正在保存：先暂存事件，保存结束后再应用，避免丢更新
   if (isCurrent && saving.value) {
     pendingRemoteUpdates.push({ note, changed });
     return;
@@ -1647,47 +1573,48 @@ async function onRemoteNoteUpdated(note: NoteSummary, changed: string[]): Promis
 
   if (!isCurrent || !current.value) return;
 
-  // 合并元信息（置顶、标签、更新时间、所在分类）
+  const previousUpdatedAt = current.value.updatedAt;
+  const wasDirty = dirty.value;
+  // 合并元信息（标签、所在分类）；正文有变化时保留旧版本号，拉到详情并应用后再更新
   current.value = {
     ...current.value,
     ...note,
-    updatedAt: Math.max(current.value.updatedAt, note.updatedAt),
+    updatedAt: contentChanged ? previousUpdatedAt : Math.max(previousUpdatedAt, note.updatedAt),
+    ...(wasDirty ? { title: current.value.title, content: current.value.content } : {}),
   };
 
   if (!contentChanged) {
-    if (note.updatedAt > (baseUpdatedAt.value ?? 0)) {
-      baseUpdatedAt.value = note.updatedAt;
-      if (!dirty.value) savedAt.value = note.updatedAt;
+    if (!wasDirty) {
+      savedTitle.value = note.title;
+      savedContent.value = normalizeText(content.value);
+      savedTags.value = [...note.tags];
+      savedAt.value = note.updatedAt;
     }
     return;
   }
-  if (note.updatedAt <= (baseUpdatedAt.value ?? 0)) return;
+  // 本地有未保存编辑时以本地为准，保存时直接覆盖服务器内容（旧内容进入历史版本）
+  if (dirty.value || saving.value) return;
+  if (note.updatedAt <= previousUpdatedAt) return;
 
   const seq = ++remoteUpdateSeq;
   const targetId = note.id;
   const detail = await notesApi.get(note.id).catch(() => null);
   if (!detail || seq !== remoteUpdateSeq || current.value?.id !== targetId) return;
-  if (detail.updatedAt <= (baseUpdatedAt.value ?? 0)) return;
-  if (!dirty.value && !saving.value) {
-    // 正文没有实际变化（例如只改了标签）时不重置编辑器，避免光标跳动
-    if (
-      normalizeText(detail.content) === normalizeText(content.value) &&
-      detail.title === title.value
-    ) {
-      current.value = detail;
-      savedTitle.value = detail.title;
-      savedContent.value = normalizeText(detail.content);
-      savedAt.value = detail.updatedAt;
-      baseUpdatedAt.value = detail.updatedAt;
-      return;
-    }
-    applyRemoteNote(detail);
+  if (dirty.value || saving.value || detail.updatedAt <= previousUpdatedAt) return;
+  // 正文没有实际变化时只更新元信息，避免重置编辑器导致光标跳动
+  if (
+    normalizeText(detail.content) === normalizeText(content.value) &&
+    detail.title === title.value &&
+    sameTags(detail.tags, current.value.tags)
+  ) {
+    current.value = detail;
+    savedTitle.value = detail.title;
+    savedContent.value = normalizeText(detail.content);
+    savedTags.value = [...detail.tags];
+    savedAt.value = detail.updatedAt;
     return;
   }
-
-  if (remoteNote.value?.updatedAt === detail.updatedAt) return;
-  remoteNote.value = detail;
-  promptRemoteUpdate(detail);
+  applyRemoteNote(detail);
 }
 
 /** 批量移动事件的载荷不带每篇笔记的新版本，补一次当前笔记的元信息 */
@@ -1699,18 +1626,24 @@ async function syncCurrentMeta(): Promise<void> {
 
   const unchanged =
     normalizeText(detail.content) === normalizeText(current.value.content) &&
-    detail.title === current.value.title;
+    detail.title === current.value.title &&
+    sameTags(detail.tags, current.value.tags);
   current.value = {
     ...current.value,
     ...detail,
-    ...(unchanged ? {} : { title: current.value.title, content: current.value.content }),
+    ...(unchanged
+      ? {}
+      : {
+          title: current.value.title,
+          content: current.value.content,
+          tags: current.value.tags,
+        }),
   };
-  // 只有服务端正文/标题确实没变（比如只是移动分类）才推进基准版本
   if (unchanged && !saving.value) {
     savedTitle.value = detail.title;
     savedContent.value = normalizeText(detail.content);
+    savedTags.value = [...detail.tags];
     savedAt.value = detail.updatedAt;
-    baseUpdatedAt.value = detail.updatedAt;
   }
 }
 
@@ -1845,18 +1778,20 @@ function handleNotesEvent(event: NotesRealtimeEvent): void {
   }
 }
 
-/** 断线重连后补齐当前笔记和可见的树分支 */
+/** 断线重连后补齐当前笔记、可见树、搜索和回收站 */
 async function resyncAfterReconnect(): Promise<void> {
   scheduleNotesRefresh();
   invalidateMoveFolders();
+  if (trashOpen.value) void reloadTrashPreservingScroll();
+  if (searchActive.value) void search.reload();
 
   const note = current.value;
   if (!note || dirty.value || saving.value) return;
 
   const latest = await notesApi.get(note.id).catch(() => null);
   if (!latest) return;
-  if (current.value?.id !== note.id || dirty.value) return;
-  if (latest.updatedAt > (baseUpdatedAt.value ?? 0)) {
+  if (current.value?.id !== note.id || dirty.value || saving.value) return;
+  if (latest.updatedAt > note.updatedAt) {
     applyRemoteNote(latest);
     message.info('已同步断线期间的更新');
   }
@@ -1931,14 +1866,15 @@ onBeforeUnmount(() => {
   // 作废仍在途的打开请求
   openNoteSeq += 1;
   openingNoteId.value = '';
-  // 关窗/卸载时用 keepalive 兜底写草稿，避免请求被直接取消
-  sendDraftKeepalive();
+  // SPA 内卸载时继续走串行草稿保存，避免和刚在途的请求乱序
+  if (dirty.value) void saveDraftOnly();
 });
 
 useEventListener(window, 'pagehide', sendDraftKeepalive);
 useEventListener(document, 'visibilitychange', () => {
   if (document.visibilityState === 'hidden' && dirty.value) {
-    sendDraftKeepalive();
+    cancelDraftTimer();
+    void saveDraftOnly();
   }
 });
 
@@ -2079,15 +2015,16 @@ function deleteFolder(id: string): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
+        const affectsCurrent = Boolean(
+          current.value?.notebookId && subtree.has(current.value.notebookId),
+        );
+        // 当前笔记在待删分类里时先保存未提交内容，保证恢复分类后看到的是最新内容
+        if (affectsCurrent && !(await flushSave())) return;
         await notesApi.removeNotebook(id);
         if (treeTarget.value.kind === 'folder' && subtree.has(treeTarget.value.id)) {
           treeTarget.value = { kind: 'root' };
         }
-        if (current.value?.notebookId && subtree.has(current.value.notebookId)) {
-          current.value = null;
-          if (treeTarget.value.kind === 'note') treeTarget.value = { kind: 'root' };
-          lastNoteId.value = null;
-        }
+        if (affectsCurrent) closeCurrentNote();
         onFoldersRemoved([...subtree]);
         message.success('分类已移入回收站');
       } catch (error) {
@@ -2726,16 +2663,21 @@ async function restoreTrashSelected(): Promise<void> {
   const noteIds = items.filter((item) => item.kind === 'note').map((item) => item.id);
   const folderIds = items.filter((item) => item.kind === 'folder').map((item) => item.id);
   const restoredIds: string[] = [];
+  let skippedCount = 0;
 
   trashBusy.value = true;
   try {
     let restored = 0;
     if (noteIds.length > 0) {
-      restored += (await notesApi.restoreMany(noteIds)).restored;
+      const result = await notesApi.restoreMany(noteIds);
+      restored += result.restored;
+      skippedCount += result.skipped;
       restoredIds.push(...noteIds);
     }
     if (folderIds.length > 0) {
-      restored += (await notesApi.restoreFolders(folderIds)).restored;
+      const result = await notesApi.restoreFolders(folderIds);
+      restored += result.restored;
+      skippedCount += result.skipped ?? 0;
       restoredIds.push(...folderIds);
     }
     message.success(`已恢复 ${restored} 项`);
@@ -2743,8 +2685,11 @@ async function restoreTrashSelected(): Promise<void> {
     message.error((error as Error).message);
   } finally {
     trashBusy.value = false;
-    // 恢复接口只返回数量，没有笔记/分类数据可落位；回收站本地移除已成功的项，树等实时事件兜底
-    if (restoredIds.length > 0) removeTrashItemsLocally(restoredIds);
+    if (skippedCount > 0) {
+      void reloadTrashPreservingScroll();
+    } else if (restoredIds.length > 0) {
+      removeTrashItemsLocally(restoredIds);
+    }
   }
 }
 
@@ -2762,11 +2707,13 @@ function purgeTrashSelected(): void {
       const noteIds = items.filter((item) => item.kind === 'note').map((item) => item.id);
       const folderIds = items.filter((item) => item.kind === 'folder').map((item) => item.id);
       const removedIds: string[] = [];
+      let skippedCount = 0;
 
       trashBusy.value = true;
       try {
         if (noteIds.length > 0) {
-          await notesApi.purgeMany(noteIds);
+          const result = await notesApi.purgeMany(noteIds);
+          skippedCount += result.skipped;
           removedIds.push(...noteIds);
         }
         if (folderIds.length > 0) {
@@ -2778,8 +2725,11 @@ function purgeTrashSelected(): void {
         message.error((error as Error).message);
       } finally {
         trashBusy.value = false;
-        // 已彻底删除的条目本地移除，不重新拉取回收站列表
-        if (removedIds.length > 0) removeTrashItemsLocally(removedIds);
+        if (skippedCount > 0) {
+          void reloadTrashPreservingScroll();
+        } else if (removedIds.length > 0) {
+          removeTrashItemsLocally(removedIds);
+        }
       }
     },
   });
@@ -3070,17 +3020,25 @@ function restoreRevision(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       if (current.value?.id !== note.id) return;
-      title.value = detail.title;
-      content.value = normalizeText(detail.content);
-      await nextTick();
-      markEdited();
-      if (dirty.value) {
-        const ok = await save();
-        if (!ok) return;
+      try {
+        // 先保存到服务端，成功后再切换编辑器内容，避免失败时把本地内容冲掉
+        const updated = await notesApi.update(note.id, {
+          title: detail.title,
+          content: normalizeText(detail.content),
+          tags: note.tags,
+        });
+        if (current.value?.id === note.id) {
+          applyRemoteNote(updated);
+          await notesApi.removeDraft(note.id).catch(() => undefined);
+        } else {
+          applyTreeNote(updated);
+        }
+        revisionDetail.value = null;
+        historyOpen.value = false;
+        message.success('已恢复历史版本');
+      } catch (error) {
+        message.error((error as Error).message);
       }
-      revisionDetail.value = null;
-      historyOpen.value = false;
-      message.success('已恢复历史版本');
     },
   });
 }
@@ -3124,9 +3082,8 @@ function confirmDeleteNote(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        // 先等在途草稿落完再删，避免删除后草稿请求又把草稿写回来
-        cancelDraftTimer();
-        if (draftInFlight) await draftInFlight.catch(() => false);
+        // 删除前保存未提交修改，保证回收站恢复后仍是最新内容
+        if (!(await flushSave())) return;
         await notesApi.remove(noteId);
         if (current.value?.id === noteId) closeCurrentNote();
         removeNotesFromTree([noteId]);

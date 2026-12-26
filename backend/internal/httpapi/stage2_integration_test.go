@@ -106,22 +106,27 @@ func TestStage2FullServerIntegration(t *testing.T) {
 		t.Fatalf("short search=%+v", shortBody)
 	}
 
-	// 乐观锁冲突
+	// 直接覆盖保存，旧 baseUpdatedAt 不再触发冲突
 	patch := ts.do(http.MethodPatch, "/api/notes/"+noteID, requestOptions{
 		cookie: cookie,
-		body:   map[string]any{"content": "v2", "baseUpdatedAt": note["updatedAt"]},
+		body:   map[string]any{"content": "v2"},
 	})
 	if patch.code != 200 {
 		t.Fatalf("patch note=%d %s", patch.code, patch.body)
 	}
 	var patched map[string]any
 	patch.json(t, &patched)
-	stale := ts.do(http.MethodPatch, "/api/notes/"+noteID, requestOptions{
+	overwrite := ts.do(http.MethodPatch, "/api/notes/"+noteID, requestOptions{
 		cookie: cookie,
-		body:   map[string]any{"content": "v3-stale", "baseUpdatedAt": note["updatedAt"]},
+		body:   map[string]any{"content": "v3-overwrite", "baseUpdatedAt": note["updatedAt"]},
 	})
-	if stale.code != 409 || stale.problem(t).Code != "NOTE_CONFLICT" {
-		t.Fatalf("stale patch=%d %s", stale.code, stale.body)
+	if overwrite.code != 200 {
+		t.Fatalf("overwrite patch=%d %s", overwrite.code, overwrite.body)
+	}
+	var overwritten map[string]any
+	overwrite.json(t, &overwritten)
+	if overwritten["content"] != "v3-overwrite" {
+		t.Fatalf("overwrite content=%v", overwritten["content"])
 	}
 
 	// 树/统计

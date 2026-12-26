@@ -6092,7 +6092,6 @@ export interface components {
         NoteUpdateRequest: {
             title?: string;
             content?: string;
-            baseUpdatedAt?: number;
             notebookId?: string | null;
             parentNoteId?: string | null;
             tags?: string[];
@@ -6175,14 +6174,12 @@ export interface components {
             title: string;
             content: string;
             tags: string[];
-            baseUpdatedAt: number | null;
             updatedAt: number;
         } | null;
         NoteDraftInput: {
             title?: string;
             content?: string;
             tags?: string[];
-            baseUpdatedAt?: number | null;
         };
         NoteTrashItem: {
             /** @enum {string} */
@@ -9541,7 +9538,6 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
         };
     };
     positionNote: {

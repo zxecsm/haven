@@ -463,7 +463,26 @@ func notebookRestoreSubtree(ctx context.Context, q noteQuerier, id, userID strin
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	changes, _ := res.RowsAffected()
+	if changes > 0 {
+		if _, err := q.ExecContext(ctx,
+			`WITH RECURSIVE sub(id) AS (
+			   SELECT id FROM notebook WHERE id = ? AND user_id = ?
+			   UNION ALL
+			   SELECT n.id FROM notebook n JOIN sub ON n.parent_id = sub.id
+			 )
+			 UPDATE notebook SET parent_id = NULL
+			 WHERE id IN (SELECT id FROM sub) AND user_id = ?
+			   AND parent_id IS NOT NULL
+			   AND NOT EXISTS (
+			     SELECT 1 FROM notebook p
+			     WHERE p.id = notebook.parent_id AND p.user_id = notebook.user_id AND p.deleted_at IS NULL
+			   )`,
+			id, userID, userID); err != nil {
+			return 0, err
+		}
+	}
+	return changes, nil
 }
 
 func notebookPurgeAllTrashed(ctx context.Context, q noteQuerier, userID string) (folders, notes int64, err error) {
@@ -489,14 +508,15 @@ func notebookPurgeAllTrashed(ctx context.Context, q noteQuerier, userID string) 
 }
 
 type notebookPurgeResult struct {
-	Folders   int64
-	Notes     int64
-	PurgedIDs []string
+	Folders       int64
+	Notes         int64
+	PurgedIDs     []string
+	AllDeletedIDs []string
 }
 
 func notebookPurgeSubtrees(ctx context.Context, q noteQuerier, userID string, ids []string) (*notebookPurgeResult, error) {
 	unique := noteUniqueStrings(ids)
-	result := &notebookPurgeResult{PurgedIDs: make([]string, 0)}
+	result := &notebookPurgeResult{PurgedIDs: make([]string, 0), AllDeletedIDs: make([]string, 0)}
 	for _, chunk := range batch.Chunk(unique, batch.InternalBatchSize) {
 		placeholders := notePlaceholders(len(chunk))
 		args := make([]any, 0, len(chunk)+3)
@@ -545,6 +565,7 @@ func notebookPurgeSubtrees(ctx context.Context, q noteQuerier, userID string, id
 		}
 		rows.Close()
 		result.Folders += int64(len(deleted))
+		result.AllDeletedIDs = append(result.AllDeletedIDs, deleted...)
 		chunkSet := make(map[string]bool, len(chunk))
 		for _, v := range chunk {
 			chunkSet[v] = true
@@ -1118,6 +1139,26 @@ func noteRestoreSubtree(ctx context.Context, q noteQuerier, id, userID string, n
 			id, userID, userID); err != nil {
 			return 0, err
 		}
+		if _, err := q.ExecContext(ctx,
+			`WITH RECURSIVE sub(id) AS (
+			   SELECT id FROM note WHERE id = ? AND user_id = ?
+			   UNION ALL
+			   SELECT n.id FROM note n JOIN sub ON n.parent_note_id = sub.id
+			 )
+			 UPDATE note SET parent_note_id = NULL
+			 WHERE id IN (SELECT id FROM sub) AND user_id = ?
+			   AND parent_note_id IS NOT NULL
+			   AND NOT EXISTS (
+			     SELECT 1 FROM note p
+			     WHERE p.id = note.parent_note_id AND p.user_id = note.user_id
+			       AND p.status != 'trashed'
+			       AND (p.notebook_id IS NULL OR EXISTS (
+			         SELECT 1 FROM notebook b WHERE b.id = p.notebook_id AND b.deleted_at IS NULL
+			       ))
+			   )`,
+			id, userID, userID); err != nil {
+			return 0, err
+		}
 	}
 	return changes, nil
 }
@@ -1594,11 +1635,10 @@ func noteTagsByNoteIDs(ctx context.Context, q noteQuerier, noteIDs []string) (ma
 
 func noteDraftFind(ctx context.Context, q noteQuerier, userID, noteID string) (*noteDraftRow, error) {
 	var row noteDraftRow
-	var baseUpdatedAt sql.NullInt64
 	err := q.QueryRowContext(ctx,
-		`SELECT user_id, note_id, title, content, tags_text, base_updated_at, updated_at
+		`SELECT user_id, note_id, title, content, tags_text, updated_at
 		 FROM note_draft WHERE user_id = ? AND note_id = ?`, userID, noteID).Scan(
-		&row.UserID, &row.NoteID, &row.Title, &row.Content, &row.TagsText, &baseUpdatedAt, &row.UpdatedAt,
+		&row.UserID, &row.NoteID, &row.Title, &row.Content, &row.TagsText, &row.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1606,30 +1646,21 @@ func noteDraftFind(ctx context.Context, q noteQuerier, userID, noteID string) (*
 	if err != nil {
 		return nil, err
 	}
-	row.BaseUpdatedAt = noteNullInt64Ptr(baseUpdatedAt)
 	return &row, nil
 }
 
-func noteDraftSave(ctx context.Context, q noteQuerier, userID, noteID, title, content, tagsText string, baseUpdatedAt *int64, now int64) error {
+func noteDraftSave(ctx context.Context, q noteQuerier, userID, noteID, title, content, tagsText string, now int64) error {
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO note_draft (user_id, note_id, title, content, tags_text, base_updated_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO note_draft (user_id, note_id, title, content, tags_text, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (user_id, note_id)
 		 DO UPDATE SET
 		   title = excluded.title,
 		   content = excluded.content,
 		   tags_text = excluded.tags_text,
-		   base_updated_at = excluded.base_updated_at,
 		   updated_at = excluded.updated_at`,
-		userID, noteID, title, content, tagsText, noteNullableArgInt64(baseUpdatedAt), now)
+		userID, noteID, title, content, tagsText, now)
 	return err
-}
-
-func noteNullableArgInt64(p *int64) any {
-	if p == nil {
-		return nil
-	}
-	return *p
 }
 
 func noteDraftRemoveByNotes(ctx context.Context, q noteQuerier, userID string, noteIDs []string) (int64, error) {
