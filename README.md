@@ -134,7 +134,7 @@ npm run dev:all
 - 只想本机访问时设置 `HOST=127.0.0.1`（默认 `::` 会监听所有网卡，Windows 防火墙会首次询问一次网络权限；开发模式二进制固定编译到系统临时目录 `haven-dev/haven-dev(.exe)`，允许一次后后续自动重启不再弹窗）
 - 数据目录与日志级别也可用 `HAVEN_DATA_DIR`、`LOG_LEVEL` 覆盖（`dev` 默认 `./app_data` 与 `debug`）
 - 在 PowerShell 里覆盖环境变量：`$env:PORT = "5555"; npm run dev`；cmd 里：`set PORT=5555 && npm run dev`
-- 后端启动时会读取当前目录下可选的 `.env` 文件（已存在的进程环境变量优先），也支持 `HAVEN_ENV_FILE` 指定路径
+- 后端启动时会读取当前目录下可选的 `.env` 文件（已存在的进程环境变量优先），也支持 `HAVEN_ENV_FILE` 指定路径；模板见 [`.env.example`](.env.example)
 - `npm run web` / `npm run dev:web` 启动前端开发服务器，`npm run build:web` 仅构建前端
 
 ## 构建与测试
