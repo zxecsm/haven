@@ -110,24 +110,31 @@ export const useWallpaperStore = defineStore('wallpaper', () => {
     loaded.value = { ...loaded.value, [userId]: true };
   }
 
-  async function load(userId: string): Promise<void> {
+  async function load(userId: string, force = false): Promise<void> {
     if (!userId) return;
     const pending = loading.get(userId);
-    if (pending) return pending;
+    if (pending) {
+      if (!force) return pending;
+      // 强制刷新时等旧请求结束再发新请求，避免返回重连前已经过期的结果
+      try {
+        await pending;
+      } catch {
+        // 忽略旧请求失败
+      }
+    }
 
     const request = (async () => {
       try {
         applySlots(userId, await wallpapersApi.slots());
       } catch {
-        // 网络失败时继续使用本地缓存，避免桌面空白
-        loaded.value = { ...loaded.value, [userId]: true };
+        // 网络失败时继续使用本地缓存，避免桌面空白；不标记已加载，等重连后重试
       }
     })();
     loading.set(userId, request);
     try {
       await request;
     } finally {
-      loading.delete(userId);
+      if (loading.get(userId) === request) loading.delete(userId);
     }
   }
 

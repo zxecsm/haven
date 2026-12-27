@@ -210,6 +210,13 @@ watch(
   { immediate: true },
 );
 
+// 连接建立或断线重连后补拉一次槽位：槽位变更走定向推送，断线期间不会回放。
+watch([() => realtime.status, () => realtime.resyncSeq], async () => {
+  if (realtime.status !== 'open') return;
+  const id = auth.user?.id;
+  if (id) await wallpaper.load(id, true);
+});
+
 watch(
   () => auth.user?.id,
   (id) => {

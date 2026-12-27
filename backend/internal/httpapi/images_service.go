@@ -806,7 +806,7 @@ func (s *serverState) mediaImageAssertCanCreate(ctx context.Context, userID stri
 		return err
 	}
 	if existing+int64(count) > int64(cfg.Limits.Images.Count) {
-		return apperr.BadRequest(fmt.Sprintf("图片数量已达上限（%d 张），请先删除旧图片", cfg.Limits.Images.Count))
+		return apperr.BadRequest(fmt.Sprintf("图片数量已达上限（%d 张），回收站中的图片也占用配额，请清空回收站或彻底删除旧图片", cfg.Limits.Images.Count))
 	}
 	return nil
 }
@@ -828,21 +828,28 @@ func (s *serverState) mediaImageRemoveMany(ctx context.Context, userID string, i
 		return 0, err
 	}
 	now := timeutil.NowMs()
+	removed := 0
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		// 只处理当前仍属于本人且活跃的图片；多端并发下已进回收站/已清空/非本人的条目跳过，
+		// 避免一条失效记录导致整批删除失败。
 		found, err := mediaImageFindOwnedMany(ctx, tx, userID, unique)
 		if err != nil {
 			return err
 		}
-		if len(found) != len(unique) {
-			return apperr.NotFound("图片不存在")
+		if len(found) == 0 {
+			return nil
 		}
-		_, err = mediaImageSoftDeleteMany(ctx, tx, userID, unique, now)
-		return err
+		changes, err := mediaImageSoftDeleteMany(ctx, tx, userID, found, now)
+		if err != nil {
+			return err
+		}
+		removed = int(changes)
+		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	return len(unique), nil
+	return removed, nil
 }
 
 func (s *serverState) mediaImageTrashList(ctx context.Context, userID string, page, pageSize int, rawCursor string) (*mediaImagePage, error) {

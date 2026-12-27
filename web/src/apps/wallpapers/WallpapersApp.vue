@@ -774,6 +774,7 @@ async function load(): Promise<void> {
   }
   const seq = ++loadSeq;
   loading.value = true;
+  loadingMore.value = false;
   listError.value = '';
   try {
     const result = await listPage(null);
@@ -822,6 +823,7 @@ async function reloadLoaded(): Promise<void> {
   const anchor = gridRef.value?.capturePosition() ?? null;
   const seq = ++loadSeq;
   loading.value = true;
+  loadingMore.value = false;
   listError.value = '';
   try {
     const collected: Wallpaper[] = [];
@@ -842,6 +844,7 @@ async function reloadLoaded(): Promise<void> {
     items.value = collected;
     total.value = latestTotal;
     nextCursor.value = latestCursor;
+    pruneSelection();
     if (anchor) {
       await nextTick();
       await gridRef.value?.restorePosition(anchor);
@@ -861,8 +864,17 @@ function removeLocal(ids: string[]): void {
   const before = items.value.length;
   items.value = items.value.filter((item) => !removed.has(item.id));
   total.value = Math.max(0, total.value - (before - items.value.length));
-  selectedIds.value = new Set([...selectedIds.value].filter((id) => !removed.has(id)));
-  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
+  pruneSelection();
+}
+
+/** 列表被刷新/替换后，把选中集合与锚点收敛到仍然存在的条目上 */
+function pruneSelection(): void {
+  const known = new Set(items.value.map((item) => item.id));
+  if (selectedIds.value.size > 0) {
+    const next = new Set([...selectedIds.value].filter((id) => known.has(id)));
+    if (next.size !== selectedIds.value.size) selectedIds.value = next;
+  }
+  if (selectionAnchor.value && !known.has(selectionAnchor.value)) selectionAnchor.value = null;
 }
 
 function mapTrashItem(item: Wallpaper): TrashItem {
@@ -885,6 +897,7 @@ function trashPage(
 async function loadTrash(): Promise<void> {
   const seq = ++trashLoadSeq;
   trashLoading.value = true;
+  trashLoadingMore.value = false;
   try {
     const result = await trashPage(null);
     if (seq !== trashLoadSeq) return;
@@ -1045,19 +1058,30 @@ watch(historyEntries, (entries) => {
   if (next.size !== historySelected.value.size) historySelected.value = next;
   if (historyAnchor.value && !keys.has(historyAnchor.value)) historyAnchor.value = null;
 });
+function scheduleLibraryReload(): void {
+  // 批量导入可能连续触发多次 library，合并成一次列表刷新
+  if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
+  libraryReloadTimer = setTimeout(() => {
+    libraryReloadTimer = null;
+    void reloadLoaded();
+    void loadCounts();
+    if (trashOpen.value) void loadTrash();
+  }, 400);
+}
 watch(
   () => realtime.lastEvent,
   (event) => {
     if (event?.topic !== 'wallpapers' || (event.data as { type?: string })?.type !== 'library') {
       return;
     }
-    // 批量导入可能连续触发多次 library，合并成一次列表刷新
-    if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
-    libraryReloadTimer = setTimeout(() => {
-      libraryReloadTimer = null;
-      void reloadLoaded();
-      void loadCounts();
-    }, 400);
+    scheduleLibraryReload();
+  },
+);
+// 断线重连后定向推送不会回放，主动补拉列表与回收站状态
+watch(
+  () => realtime.resyncSeq,
+  () => {
+    scheduleLibraryReload();
   },
 );
 onBeforeUnmount(() => {
@@ -1151,7 +1175,7 @@ async function upload(
       const parts: string[] = [];
       if (uploaded > 0) parts.push(`新增 ${uploaded} 张`);
       if (restored > 0) parts.push(`从回收站恢复 ${restored} 张`);
-      if (duplicates > 0) parts.push(`${duplicates} 张已存在，已跳过`);
+      if (duplicates > 0) parts.push(`${duplicates} 张已存在，已跳过（不修改原图信息）`);
       message.success(parts.join('，'));
     }
     if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
@@ -1297,6 +1321,7 @@ async function batchVisibility(value: string | number): Promise<void> {
         skipped > 0 ? `，跳过 ${skipped} 张` : ''
       }`,
     );
+    if (skipped > 0) void reloadLoaded();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -1317,6 +1342,7 @@ async function batchFavorite(favorite: boolean): Promise<void> {
 
   batchFavoriteBusy.value = true;
   const succeeded: string[] = [];
+  let failed = false;
   try {
     const result = await wallpapersApi.batchFavorite(ids, favorite);
     succeeded.push(...ids);
@@ -1330,6 +1356,7 @@ async function batchFavorite(favorite: boolean): Promise<void> {
         : `已取消收藏 ${updated} 张`,
     );
   } catch (error) {
+    failed = true;
     message.error((error as Error).message);
   } finally {
     if (succeeded.length > 0) {
@@ -1338,6 +1365,10 @@ async function batchFavorite(favorite: boolean): Promise<void> {
         affected.has(item.id) ? { ...item, favorite } : item,
       );
       if (scope.value === 'favorites' && !favorite) removeLocal(succeeded);
+    } else if (failed) {
+      // 请求失败时以服务端结果为准，避免本地状态与真实状态漂移
+      void reloadLoaded();
+      void loadCounts();
     }
     batchFavoriteBusy.value = false;
   }
@@ -1363,6 +1394,11 @@ function batchDelete(): void {
         succeeded.push(...ids);
         const removed = result.removed;
         message.success(`已删除 ${removed} 张壁纸`);
+        if (removed < ids.length) {
+          // 部分条目已在其他端失效，按服务端最新列表校正
+          void reloadLoaded();
+          void loadCounts();
+        }
       } catch (error) {
         message.error((error as Error).message);
       } finally {
@@ -1406,7 +1442,7 @@ async function saveEdit(): Promise<void> {
       visibility: editVisibility.value,
     });
     closeWallpaperNow();
-    if (userId.value) await wallpaperStore.load(userId.value);
+    if (userId.value) await wallpaperStore.load(userId.value, true);
     if (updated.type !== type.value) {
       removeLocal([item.id]);
     } else {
@@ -1512,7 +1548,7 @@ function onCoverLoad(id: string): void {
 
     <div v-if="scope === 'history'" ref="contentRef" class="content history-view">
       <div class="history-head">
-        <span>最近切换的壁纸，最多保留 100 条</span>
+        <span>最近切换的壁纸，最多保留 100 条（仅保存在当前设备）</span>
         <NButton
           v-if="historyEntries.length > 0 && userId"
           size="tiny"

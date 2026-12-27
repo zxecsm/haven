@@ -531,13 +531,22 @@ func (s *serverState) handleWallpaperUpload(c *gin.Context) {
 		return
 	}
 	var typeArg *string
-	if rawType := form.Fields["type"]; rawType == "desktop" || rawType == "mobile" {
-		value := rawType
+	if rawType := form.Fields["type"]; rawType != "" {
+		value, err := mediaValidateWallpaperType(rawType)
+		if err != nil {
+			abortWithError(c, err)
+			return
+		}
 		typeArg = &value
 	}
 	visibility := "private"
-	if rawVisibility := form.Fields["visibility"]; rawVisibility == "public" || rawVisibility == "private" {
-		visibility = rawVisibility
+	if rawVisibility := form.Fields["visibility"]; rawVisibility != "" {
+		value, err := mediaValidateWallpaperVisibility(rawVisibility)
+		if err != nil {
+			abortWithError(c, err)
+			return
+		}
+		visibility = value
 	}
 	title := form.Fields["title"]
 	if title == "" {

@@ -653,15 +653,15 @@ func (s *serverState) mediaWallpaperRequireOwned(ctx context.Context, userID, id
 	return row, nil
 }
 
-func (s *serverState) mediaWallpaperRequireVisible(ctx context.Context, userID, idValue string) (*mediaWallpaperRow, error) {
-	row, err := mediaWallpaperFindForViewer(ctx, s.db.SQL, userID, idValue)
+func (s *serverState) mediaWallpaperRequireVisibleQ(ctx context.Context, q mediaDB, userID, idValue string) (*mediaWallpaperRow, error) {
+	row, err := mediaWallpaperFindForViewer(ctx, q, userID, idValue)
 	if err != nil {
 		return nil, err
 	}
 	if row == nil {
 		return nil, apperr.NotFound("壁纸不存在")
 	}
-	ok, err := mediaWallpaperCanView(ctx, s.db.SQL, row, userID)
+	ok, err := mediaWallpaperCanView(ctx, q, row, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -669,6 +669,10 @@ func (s *serverState) mediaWallpaperRequireVisible(ctx context.Context, userID, 
 		return nil, apperr.NotFound("壁纸不存在")
 	}
 	return row, nil
+}
+
+func (s *serverState) mediaWallpaperRequireVisible(ctx context.Context, userID, idValue string) (*mediaWallpaperRow, error) {
+	return s.mediaWallpaperRequireVisibleQ(ctx, s.db.SQL, userID, idValue)
 }
 
 func mediaValidateWallpaperType(value string) (string, error) {
@@ -695,7 +699,7 @@ func (s *serverState) mediaWallpaperAssertCanCreate(ctx context.Context, q media
 		return err
 	}
 	if existing+int64(count) > int64(cfg.Limits.Wallpapers.Count) {
-		return apperr.BadRequest(fmt.Sprintf("壁纸数量已达上限（%d 张），请先删除旧壁纸", cfg.Limits.Wallpapers.Count))
+		return apperr.BadRequest(fmt.Sprintf("壁纸数量已达上限（%d 张），回收站中的壁纸也占用配额，请清空回收站或彻底删除旧壁纸", cfg.Limits.Wallpapers.Count))
 	}
 	return nil
 }
@@ -776,12 +780,15 @@ func (s *serverState) mediaWallpaperList(ctx context.Context, userID, scope, wal
 	return &mediaWallpaperPage{Items: items, Total: total, Page: page, PageSize: size, NextCursor: next}, nil
 }
 
-func mediaWallpaperClearSlot(ctx context.Context, q mediaDB, userID, typ string) error {
+// mediaWallpaperClearSlot 只在槽位仍指向预期壁纸时清空，避免读路径自愈与
+// 并发的设置槽位请求交错时误清掉刚写入的新壁纸。
+func mediaWallpaperClearSlot(ctx context.Context, q mediaDB, userID, typ, expectedID string) error {
 	column := "desktop_wallpaper_id"
 	if typ == "mobile" {
 		column = "mobile_wallpaper_id"
 	}
-	_, err := q.ExecContext(ctx, "UPDATE user SET "+column+" = NULL WHERE id = ?", userID)
+	_, err := q.ExecContext(ctx,
+		"UPDATE user SET "+column+" = NULL WHERE id = ? AND "+column+" = ?", userID, expectedID)
 	return err
 }
 
@@ -818,7 +825,7 @@ func (s *serverState) mediaWallpaperSlotsFor(ctx context.Context, q mediaDB, use
 			return nil, err
 		}
 		if row == nil {
-			if err := mediaWallpaperClearSlot(ctx, q, userID, typ); err != nil {
+			if err := mediaWallpaperClearSlot(ctx, q, userID, typ, raw.String); err != nil {
 				return nil, err
 			}
 			return nil, nil
@@ -828,7 +835,7 @@ func (s *serverState) mediaWallpaperSlotsFor(ctx context.Context, q mediaDB, use
 			return nil, err
 		}
 		if !ok || row.Type != typ {
-			if err := mediaWallpaperClearSlot(ctx, q, userID, typ); err != nil {
+			if err := mediaWallpaperClearSlot(ctx, q, userID, typ, raw.String); err != nil {
 				return nil, err
 			}
 			return nil, nil
@@ -1054,73 +1061,84 @@ func (s *serverState) mediaWallpaperSave(ctx context.Context, userID string, buf
 	return &mediaWallpaperSaveResult{mediaWallpaperPublic: mediaWallpaperToPublic(full), Duplicate: false, Restored: false}, nil
 }
 
-func (s *serverState) mediaWallpaperCopyToOwn(ctx context.Context, userID string, source *mediaWallpaperRow) (*mediaWallpaperCopyToOwnResult, error) {
-	existing, err := mediaWallpaperFindByOwnerAndPath(ctx, s.db.SQL, userID, source.Path)
+func (s *serverState) mediaWallpaperCopyToOwnTx(ctx context.Context, tx *sql.Tx, userID string, source *mediaWallpaperRow) (*mediaWallpaperCopyToOwnResult, error) {
+	existing, err := mediaWallpaperFindByOwnerAndPath(ctx, tx, userID, source.Path)
 	if err != nil {
 		return nil, err
 	}
 	if existing != nil {
-		full, err := s.mediaWallpaperFullFallback(ctx, s.db.SQL, userID, existing)
+		// 已有同内容副本时，把类型对齐到本次复制的来源，避免“复制并应用”落到错误的槽位。
+		if existing.Type != source.Type {
+			now := timeutil.NowMs()
+			typ := source.Type
+			if err := mediaWallpaperRepoUpdate(ctx, tx, existing.ID, mediaWallpaperPatch{Type: &typ}, now); err != nil {
+				return nil, err
+			}
+			existing.Type = typ
+			existing.UpdatedAt = now
+		}
+		full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, existing)
 		if err != nil {
 			return nil, err
 		}
 		return &mediaWallpaperCopyToOwnResult{Row: full, Duplicate: true, Restored: false}, nil
 	}
-	trashed, err := mediaWallpaperFindAnyByOwnerAndPath(ctx, s.db.SQL, userID, source.Path)
+	trashed, err := mediaWallpaperFindAnyByOwnerAndPath(ctx, tx, userID, source.Path)
 	if err != nil {
 		return nil, err
 	}
 	if trashed != nil {
 		now := timeutil.NowMs()
-		if err := mediaWallpaperRestoreSingle(ctx, s.db.SQL, userID, trashed.ID, now); err != nil {
+		if err := mediaWallpaperRestoreSingle(ctx, tx, userID, trashed.ID, now); err != nil {
 			return nil, err
 		}
 		title := source.Title
 		typ := source.Type
 		visibility := "private"
 		patch := mediaWallpaperPatch{Title: &title, Type: &typ, Visibility: &visibility}
-		if err := mediaWallpaperRepoUpdate(ctx, s.db.SQL, trashed.ID, patch, now); err != nil {
+		if err := mediaWallpaperRepoUpdate(ctx, tx, trashed.ID, patch, now); err != nil {
 			return nil, err
 		}
-		full, err := s.mediaWallpaperFullFallback(ctx, s.db.SQL, userID, trashed)
+		full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, trashed)
 		if err != nil {
 			return nil, err
 		}
 		return &mediaWallpaperCopyToOwnResult{Row: full, Duplicate: false, Restored: true}, nil
 	}
-	if err := s.mediaWallpaperAssertCanCreate(ctx, s.db.SQL, userID, 1); err != nil {
+	if err := s.mediaWallpaperAssertCanCreate(ctx, tx, userID, 1); err != nil {
 		return nil, err
 	}
 	newID := id.New()
-	if err := s.lib.SetRef(ctx, "wallpaper", newID, userID, source.Path); err != nil {
+	if err := s.lib.SetRefTx(ctx, tx, "wallpaper", newID, userID, source.Path); err != nil {
 		return nil, err
 	}
 	now := timeutil.NowMs()
-	if err := s.mediaWallpaperAssertCanCreate(ctx, s.db.SQL, userID, 1); err != nil {
-		_ = s.lib.RemoveRef(ctx, "wallpaper", newID)
-		return nil, err
-	}
 	row := mediaWallpaperRow{
 		ID: newID, UserID: userID, Title: source.Title, Path: source.Path, Type: source.Type,
 		Width: source.Width, Height: source.Height, Size: source.Size,
 		Visibility: "private", CreatedAt: now, UpdatedAt: now,
 	}
-	if err := mediaWallpaperCreate(ctx, s.db.SQL, row); err != nil {
-		_ = s.lib.RemoveRef(ctx, "wallpaper", newID)
-		raced, findErr := mediaWallpaperFindByOwnerAndPath(ctx, s.db.SQL, userID, source.Path)
-		if findErr == nil && raced != nil {
-			full, fullErr := s.mediaWallpaperFullFallback(ctx, s.db.SQL, userID, raced)
-			if fullErr == nil && full != nil {
-				return &mediaWallpaperCopyToOwnResult{Row: full, Duplicate: true, Restored: false}, nil
-			}
-		}
+	if err := mediaWallpaperCreate(ctx, tx, row); err != nil {
 		return nil, err
 	}
-	full, err := s.mediaWallpaperFullFallback(ctx, s.db.SQL, userID, &row)
+	full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, &row)
 	if err != nil {
 		return nil, err
 	}
 	return &mediaWallpaperCopyToOwnResult{Row: full, Duplicate: false, Restored: false}, nil
+}
+
+func (s *serverState) mediaWallpaperCopyToOwn(ctx context.Context, userID string, source *mediaWallpaperRow) (*mediaWallpaperCopyToOwnResult, error) {
+	var res *mediaWallpaperCopyToOwnResult
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		res, err = s.mediaWallpaperCopyToOwnTx(ctx, tx, userID, source)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func (s *serverState) mediaWallpaperUpdate(ctx context.Context, userID, idValue string, input mediaWallpaperPatch) (*mediaWallpaperPublic, error) {
@@ -1251,37 +1269,65 @@ func (s *serverState) mediaWallpaperThumbnail(ctx context.Context, userID, idVal
 	})
 }
 
-func (s *serverState) mediaWallpaperFavorite(ctx context.Context, userID, idValue string, favorite bool) (*mediaWallpaperFavoriteResult, error) {
-	row, err := s.mediaWallpaperRequireVisible(ctx, userID, idValue)
+func (s *serverState) mediaWallpaperFavoriteTx(ctx context.Context, tx *sql.Tx, userID, idValue string, favorite bool) (*mediaWallpaperFavoriteResult, bool, error) {
+	if !favorite {
+		// 取消收藏不应依赖对方壁纸仍然可见：对方设为私密后用户也要能清掉自己的收藏记录。
+		row, err := mediaWallpaperFindAnyById(ctx, tx, idValue)
+		if err != nil {
+			return nil, false, err
+		}
+		if row == nil {
+			return nil, false, apperr.NotFound("壁纸不存在")
+		}
+		if _, err := tx.ExecContext(ctx,
+			"DELETE FROM wallpaper_favorite WHERE user_id = ? AND wallpaper_id = ?", userID, idValue); err != nil {
+			return nil, false, err
+		}
+		full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, row)
+		if err != nil {
+			return nil, false, err
+		}
+		return &mediaWallpaperFavoriteResult{Wallpaper: mediaWallpaperToPublic(full), Copied: false}, false, nil
+	}
+	row, err := s.mediaWallpaperRequireVisibleQ(ctx, tx, userID, idValue)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	copied := false
-	if favorite && row.UserID != userID {
-		res, err := s.mediaWallpaperCopyToOwn(ctx, userID, row)
+	if row.UserID != userID {
+		res, err := s.mediaWallpaperCopyToOwnTx(ctx, tx, userID, row)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		copied = !res.Duplicate
 	}
-	now := timeutil.NowMs()
-	if favorite {
-		_, err = s.db.SQL.ExecContext(ctx,
-			`INSERT INTO wallpaper_favorite (user_id, wallpaper_id, created_at)
-			 VALUES (?, ?, ?) ON CONFLICT (user_id, wallpaper_id) DO NOTHING`,
-			userID, idValue, now)
-	} else {
-		_, err = s.db.SQL.ExecContext(ctx,
-			"DELETE FROM wallpaper_favorite WHERE user_id = ? AND wallpaper_id = ?", userID, idValue)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO wallpaper_favorite (user_id, wallpaper_id, created_at)
+		 VALUES (?, ?, ?) ON CONFLICT (user_id, wallpaper_id) DO NOTHING`,
+		userID, idValue, timeutil.NowMs()); err != nil {
+		return nil, false, err
 	}
+	full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, row)
+	if err != nil {
+		return nil, false, err
+	}
+	return &mediaWallpaperFavoriteResult{Wallpaper: mediaWallpaperToPublic(full), Copied: copied}, copied, nil
+}
+
+func (s *serverState) mediaWallpaperFavorite(ctx context.Context, userID, idValue string, favorite bool) (*mediaWallpaperFavoriteResult, error) {
+	var result *mediaWallpaperFavoriteResult
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		res, _, err := s.mediaWallpaperFavoriteTx(ctx, tx, userID, idValue, favorite)
+		if err != nil {
+			return err
+		}
+		result = res
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	full, err := s.mediaWallpaperFullFallback(ctx, s.db.SQL, userID, row)
-	if err != nil {
-		return nil, err
-	}
-	return &mediaWallpaperFavoriteResult{Wallpaper: mediaWallpaperToPublic(full), Copied: copied}, nil
+	return result, nil
 }
 
 func (s *serverState) mediaWallpaperCopy(ctx context.Context, userID, idValue string) (*mediaWallpaperCopyResult, error) {
@@ -1304,47 +1350,21 @@ func (s *serverState) mediaWallpaperFavoriteMany(ctx context.Context, userID str
 	if err := s.mediaAssertBulkSize(len(unique), "张壁纸"); err != nil {
 		return nil, err
 	}
-	rows := make([]*mediaWallpaperRow, 0, len(unique))
-	for _, idValue := range unique {
-		row, err := s.mediaWallpaperRequireVisible(ctx, userID, idValue)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, row)
-	}
-	if favorite {
-		seen := make(map[string]bool)
-		needed := 0
-		for _, row := range rows {
-			if row.UserID == userID || seen[row.Path] {
-				continue
-			}
-			seen[row.Path] = true
-			active, err := mediaWallpaperFindByOwnerAndPath(ctx, s.db.SQL, userID, row.Path)
-			if err != nil {
-				return nil, err
-			}
-			anyRow, err := mediaWallpaperFindAnyByOwnerAndPath(ctx, s.db.SQL, userID, row.Path)
-			if err != nil {
-				return nil, err
-			}
-			if active == nil && anyRow == nil {
-				needed++
-			}
-		}
-		if err := s.mediaWallpaperAssertCanCreate(ctx, s.db.SQL, userID, needed); err != nil {
-			return nil, err
-		}
-	}
 	copied := 0
-	for _, idValue := range unique {
-		result, err := s.mediaWallpaperFavorite(ctx, userID, idValue, favorite)
-		if err != nil {
-			return nil, err
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, idValue := range unique {
+			_, didCopy, err := s.mediaWallpaperFavoriteTx(ctx, tx, userID, idValue, favorite)
+			if err != nil {
+				return err
+			}
+			if didCopy {
+				copied++
+			}
 		}
-		if result.Copied {
-			copied++
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &mediaWallpaperFavoriteManyResult{Updated: len(unique), Copied: copied}, nil
 }
@@ -1356,6 +1376,7 @@ func (s *serverState) mediaWallpaperRemoveMany(ctx context.Context, userID strin
 	}
 	now := timeutil.NowMs()
 	var ownerIDs []string
+	removed := 0
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		rows, err := mediaWallpaperFindAnyByIds(ctx, tx, unique)
 		if err != nil {
@@ -1369,11 +1390,10 @@ func (s *serverState) mediaWallpaperRemoveMany(ctx context.Context, userID strin
 		ownerSeen := make(map[string]bool)
 		for _, idValue := range unique {
 			row := byID[idValue]
-			if row == nil {
-				return apperr.NotFound("壁纸不存在")
-			}
-			if row.UserID != userID {
-				return apperr.Forbidden("只能删除自己的壁纸")
+			// 多端并发下部分条目可能已被删除或彻底清空：跳过失效/非本人/已在回收站的条目，
+			// 其余正常删除，避免一条失效导致整批失败。
+			if row == nil || row.UserID != userID || row.DeletedAt.Valid {
+				continue
 			}
 			if !ownerSeen[row.UserID] {
 				ownerSeen[row.UserID] = true
@@ -1382,16 +1402,18 @@ func (s *serverState) mediaWallpaperRemoveMany(ctx context.Context, userID strin
 			idsByOwner[row.UserID] = append(idsByOwner[row.UserID], idValue)
 		}
 		for _, owner := range ownerIDs {
-			if _, err := mediaWallpaperUpdateManySoftDelete(ctx, tx, owner, idsByOwner[owner], now); err != nil {
+			changed, err := mediaWallpaperUpdateManySoftDelete(ctx, tx, owner, idsByOwner[owner], now)
+			if err != nil {
 				return err
 			}
+			removed += int(changed)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &mediaWallpaperRemoveManyResult{Removed: len(unique), OwnerIDs: ownerIDs}, nil
+	return &mediaWallpaperRemoveManyResult{Removed: removed, OwnerIDs: ownerIDs}, nil
 }
 
 func (s *serverState) mediaWallpaperTrashList(ctx context.Context, userID string, page, pageSize int, rawCursor string) (*mediaWallpaperPage, error) {

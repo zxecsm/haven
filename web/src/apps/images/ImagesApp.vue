@@ -291,6 +291,7 @@ async function loadCounts(): Promise<void> {
 async function load(): Promise<void> {
   const seq = ++loadSeq;
   loading.value = true;
+  loadingMore.value = false;
   listError.value = '';
   try {
     const result = await listPage(null);
@@ -338,6 +339,7 @@ async function reloadLoaded(): Promise<void> {
   const anchor = gridRef.value?.capturePosition() ?? null;
   const seq = ++loadSeq;
   loading.value = true;
+  loadingMore.value = false;
   listError.value = '';
   try {
     const collected: HostedImage[] = [];
@@ -358,6 +360,7 @@ async function reloadLoaded(): Promise<void> {
     items.value = collected;
     total.value = latestTotal;
     nextCursor.value = latestCursor;
+    pruneSelection();
     if (anchor) {
       await nextTick();
       await gridRef.value?.restorePosition(anchor);
@@ -378,6 +381,7 @@ function scheduleRealtimeReload(): void {
     libraryReloadTimer = null;
     void reloadLoaded();
     void loadCounts();
+    if (trashOpen.value) void loadTrash();
   }, 300);
 }
 
@@ -400,6 +404,7 @@ function trashPage(cursor: string | null): Promise<Awaited<ReturnType<typeof ima
 async function loadTrash(): Promise<void> {
   const seq = ++trashLoadSeq;
   trashLoading.value = true;
+  trashLoadingMore.value = false;
   try {
     const result = await trashPage(null);
     if (seq !== trashLoadSeq) return;
@@ -546,6 +551,13 @@ watch(
     if (event?.topic !== 'images') return;
     if ((event.data as { type?: string })?.type !== 'library') return;
     // 多次变更合并成一次刷新，服务端数据为准，避免本地局部更新与真实状态漂移
+    scheduleRealtimeReload();
+  },
+);
+// 断线重连后定向推送不会回放，主动补拉列表与回收站状态
+watch(
+  () => realtime.resyncSeq,
+  () => {
     scheduleRealtimeReload();
   },
 );
@@ -696,6 +708,11 @@ function batchDelete(): void {
         succeeded.push(...ids);
         const removed = result.removed;
         message.success(`已删除 ${removed} 张图片`);
+        if (removed < ids.length) {
+          // 部分条目已在其他端失效，按服务端最新列表校正
+          void reloadLoaded();
+          void loadCounts();
+        }
       } catch (error) {
         message.error((error as Error).message);
       } finally {
@@ -713,8 +730,17 @@ function removeLocal(ids: string[]): void {
   const removedCount = before - items.value.length;
   total.value = Math.max(0, total.value - removedCount);
   if (removedCount > 0) trashCount.value += removedCount;
-  selectedIds.value = new Set([...selectedIds.value].filter((id) => !removed.has(id)));
-  if (selectionAnchor.value && removed.has(selectionAnchor.value)) selectionAnchor.value = null;
+  pruneSelection();
+}
+
+/** 列表被刷新/替换后，把选中集合与锚点收敛到仍然存在的条目上 */
+function pruneSelection(): void {
+  const known = new Set(items.value.map((item) => item.id));
+  if (selectedIds.value.size > 0) {
+    const next = new Set([...selectedIds.value].filter((id) => known.has(id)));
+    if (next.size !== selectedIds.value.size) selectedIds.value = next;
+  }
+  if (selectionAnchor.value && !known.has(selectionAnchor.value)) selectionAnchor.value = null;
 }
 
 function sizeText(item: HostedImage): string {
