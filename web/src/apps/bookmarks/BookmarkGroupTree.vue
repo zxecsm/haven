@@ -6,7 +6,6 @@ import { computed, nextTick, ref } from 'vue';
 
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
-import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { useSettingsStore } from '@/stores/settings';
 import type { BookmarkGroup } from '@/types/api';
@@ -49,7 +48,6 @@ const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const treeScrollContainer = useVirtualScrollContainer(listRef);
 const treeRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
 const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
-const treeBackToTopClearance = useBackToTopClearance();
 let treeScrollTop = 0;
 /** 用户滚动序号：异步刷新回来时如果用户已经滚动过，就不再强行还原 */
 let treeScrollSeq = 0;
@@ -222,7 +220,7 @@ defineExpose({ capturePosition, restorePosition });
         :item-size="treeRowSize"
         key-field="key"
         ignore-item-resize
-        :padding-bottom="8 + treeBottomInset + treeBackToTopClearance"
+        :padding-bottom="8 + treeBottomInset"
         @scroll="onTreeScroll"
       >
         <template #default="{ item: row }">

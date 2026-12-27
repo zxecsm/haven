@@ -8,7 +8,6 @@ import {
   type VirtualListAnchor,
   type VirtualListHandle,
 } from '@/composables/useVirtualListController';
-import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { getRootFontSize } from '@/utils/rem';
 import BackToTop from './BackToTop.vue';
@@ -82,7 +81,6 @@ const rootRef = ref<HTMLElement | null>(null);
 const { height: rootHeight } = useElementSize(rootRef);
 const listRef = ref<VirtualListHandle | null>(null);
 const scrollContainer = useVirtualScrollContainer(listRef);
-const backToTopClearance = useBackToTopClearance();
 const renderKey = ref(0);
 
 /**
@@ -374,7 +372,7 @@ defineExpose({
       :key-field="keyField"
       :ignore-item-resize="!itemResizable"
       :padding-top="toScrollInsetPx(paddingTop)"
-      :padding-bottom="toScrollInsetPx(paddingBottom) + (backToTop ? backToTopClearance : 0)"
+      :padding-bottom="toScrollInsetPx(paddingBottom)"
       @scroll="onScroll"
     >
       <template #default="{ item, index }">

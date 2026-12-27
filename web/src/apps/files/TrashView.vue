@@ -9,7 +9,6 @@ import { filesApi } from '@/api/files';
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
-import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
@@ -59,7 +58,6 @@ const trashScrollContainer = useVirtualScrollContainer(trashListRef);
 /** 虚拟列表行高：和原来的 32px 行高一致，按界面缩放取整 */
 const trashRowSize = computed(() => Math.round(2 * BASE_FONT_SIZE * settings.scale));
 const trashBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
-const trashBackToTopClearance = useBackToTopClearance();
 const propsItem = ref<TrashItem | null>(null);
 const propsOpen = ref(false);
 
@@ -456,7 +454,7 @@ onMounted(load);
           :item-size="trashRowSize"
           key-field="id"
           ignore-item-resize
-          :padding-bottom="4 + trashBottomInset + trashBackToTopClearance"
+          :padding-bottom="4 + trashBottomInset"
           @scroll="onListScroll"
         >
           <template #default="{ item }">

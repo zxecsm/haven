@@ -345,6 +345,18 @@ svg {
   padding-left: var(--h-vl-padding-left, var(--h-vl-padding-x, 0px));
 }
 
+/*
+ * 回到顶部按钮显示期间，给虚拟列表内容底部追加「按钮直径 2rem + 底部偏移 + 间距 0.5rem」的留白，
+ * 避免遮住最后一行的操作区；按钮隐藏后恢复，不撑高自适应高度的列表。
+ * 原 padding-bottom 由 BackToTop.vue 从 .v-vl-items 内联样式读出后写入 --h-back-to-top-base-pb。
+ */
+.v-vl[data-h-back-to-top-active] > .v-vl-items {
+  padding-bottom: calc(
+    var(--h-back-to-top-base-pb, 0px) + 2rem + var(--h-back-to-top-offset-bottom, 0.75rem) +
+      0.5rem
+  ) !important;
+}
+
 /* Firefox：和最初全局设置一样使用最细的滚动条 */
 @supports (-moz-appearance: none) {
   * {

@@ -2,10 +2,6 @@
 import IconArrowUp from '~icons/lucide/arrow-up';
 import { onBeforeUnmount, ref, watch } from 'vue';
 
-import {
-  BACK_TO_TOP_DEFAULT_OFFSET_BOTTOM_REM,
-  BACK_TO_TOP_DEFAULT_THRESHOLD,
-} from '@/composables/useBackToTopClearance';
 import { animateScrollTop, easeOutCubic } from '@/utils/scrollAnimation';
 
 const props = withDefaults(
@@ -20,15 +16,20 @@ const props = withDefaults(
   }>(),
   {
     container: null,
-    threshold: BACK_TO_TOP_DEFAULT_THRESHOLD,
+    threshold: 480,
     label: '回到顶部',
     offsetRight: '0.75rem',
-    offsetBottom: `${BACK_TO_TOP_DEFAULT_OFFSET_BOTTOM_REM}rem`,
+    offsetBottom: '0.75rem',
   },
 );
 
+/** 按钮显示期间给滚动容器打的标记，tokens.css 据此给虚拟列表末尾追加留白 */
+const ACTIVE_ATTR = 'data-h-back-to-top-active';
+
 const visible = ref(false);
 let bound: HTMLElement | null = null;
+let clearanceEl: HTMLElement | null = null;
+let clearanceItems: HTMLElement | null = null;
 let cancelAnimation: (() => void) | null = null;
 let cleanupAnimation: (() => void) | null = null;
 
@@ -39,14 +40,50 @@ function stopAnimation(): void {
   cleanupAnimation = null;
 }
 
+/**
+ * 只在按钮真正显示时给内容追加底部留白（原 padding 通过 CSS 变量保留），
+ * 按钮隐藏后立即恢复，避免撑高自适应高度的列表或给短列表留下空白。
+ */
+function syncClearance(): void {
+  const el = props.container;
+  if (!visible.value || !el) {
+    if (clearanceEl) {
+      clearanceEl.removeAttribute(ACTIVE_ATTR);
+      clearanceEl.style.removeProperty('--h-back-to-top-base-pb');
+      clearanceEl.style.removeProperty('--h-back-to-top-offset-bottom');
+    }
+    clearanceEl = null;
+    clearanceItems = null;
+    return;
+  }
+
+  if (clearanceEl !== el) {
+    if (clearanceEl) {
+      clearanceEl.removeAttribute(ACTIVE_ATTR);
+      clearanceEl.style.removeProperty('--h-back-to-top-base-pb');
+      clearanceEl.style.removeProperty('--h-back-to-top-offset-bottom');
+    }
+    clearanceEl = el;
+    clearanceItems = el.querySelector<HTMLElement>(':scope > .v-vl-items');
+    el.setAttribute(ACTIVE_ATTR, '');
+  }
+  if (clearanceEl) {
+    const base = clearanceItems?.style.paddingBottom || '0px';
+    clearanceEl.style.setProperty('--h-back-to-top-base-pb', base);
+    clearanceEl.style.setProperty('--h-back-to-top-offset-bottom', props.offsetBottom);
+  }
+}
+
 function updateVisibility(): void {
   const el = props.container;
   if (!el) {
     visible.value = false;
+    syncClearance();
     return;
   }
   const scrollable = el.scrollHeight - el.clientHeight > props.threshold;
   visible.value = scrollable && el.scrollTop > props.threshold;
+  syncClearance();
 }
 
 function bindContainer(el: HTMLElement | null): void {
@@ -108,9 +145,20 @@ watch(
   () => updateVisibility(),
 );
 
+watch(
+  () => props.offsetBottom,
+  () => {
+    if (clearanceEl && visible.value) {
+      clearanceEl.style.setProperty('--h-back-to-top-offset-bottom', props.offsetBottom);
+    }
+  },
+);
+
 onBeforeUnmount(() => {
   stopAnimation();
   if (bound) bound.removeEventListener('scroll', updateVisibility);
+  visible.value = false;
+  syncClearance();
   bound = null;
 });
 </script>
@@ -138,7 +186,6 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 与 useBackToTopClearance.ts 中的 BACK_TO_TOP_SIZE_REM 保持一致 */
   width: 2rem;
   height: 2rem;
   padding: 0;

@@ -49,7 +49,6 @@ import Select from '@/components/ui/Select.vue';
 import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
-import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { usePendingSet } from '@/composables/usePendingSet';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
@@ -501,8 +500,6 @@ const playlistRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settin
 /** 列表底部留白移入滚动内容内部，滚动条贴面板底部 */
 const contentBottomInset = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
 const sidebarBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
-const contentBackToTopClearance = useBackToTopClearance();
-const playlistBackToTopClearance = useBackToTopClearance(0.5);
 /** 与 .public-playlist 行高保持一致，按缩放取整后通过样式变量同步 */
 const publicPlaylistRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 /** 「加入歌单」弹窗按列表长度收缩，超过上限后滚动 */
@@ -4615,7 +4612,7 @@ function onFileChange(event: Event): void {
           :item-size="playlistRowSize"
           key-field="id"
           ignore-item-resize
-          :padding-bottom="4 + sidebarBottomInset + playlistBackToTopClearance"
+          :padding-bottom="4 + sidebarBottomInset"
           @scroll="onPlaylistListScroll"
         >
           <template #default="{ item: playlist }">
@@ -4785,7 +4782,7 @@ function onFileChange(event: Event): void {
             :item-size="publicPlaylistRowSize"
             key-field="id"
             ignore-item-resize
-            :padding-bottom="4 + contentBottomInset + contentBackToTopClearance"
+            :padding-bottom="4 + contentBottomInset"
             @scroll="onPublicPlaylistScroll"
           >
             <template #default="{ item: playlist }">
@@ -4868,7 +4865,7 @@ function onFileChange(event: Event): void {
             :item-size="publicPlaylistRowSize"
             key-field="id"
             ignore-item-resize
-            :padding-bottom="4 + contentBottomInset + contentBackToTopClearance"
+            :padding-bottom="4 + contentBottomInset"
             @scroll="onFavoritePlaylistScroll"
           >
             <template #default="{ item: playlist }">
@@ -5123,7 +5120,7 @@ function onFileChange(event: Event): void {
               :item-size="mvRowSize"
               item-resizable
               key-field="key"
-              :padding-bottom="8 + contentBottomInset + contentBackToTopClearance"
+              :padding-bottom="8 + contentBottomInset"
               @scroll="onMvListScroll"
             >
               <template #default="{ item: row }">
@@ -5190,7 +5187,7 @@ function onFileChange(event: Event): void {
               :item-size="trackRowSize"
               key-field="id"
               ignore-item-resize
-              :padding-bottom="8 + contentBottomInset + contentBackToTopClearance"
+              :padding-bottom="8 + contentBottomInset"
               @scroll="onTrackListScroll"
             >
               <template #default="{ item: track }">

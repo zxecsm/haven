@@ -20,7 +20,6 @@ import { searchApi } from '@/api/search';
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import FolderSelect from '@/components/FolderSelect.vue';
-import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import HighlightText from '@/components/HighlightText.vue';
@@ -161,7 +160,6 @@ const gridGap = computed(() => Math.round(GRID_GAP_REM * BASE_FONT_SIZE * settin
 /** 列表上下留白移入滚动内容内部，滚动条贴面板上下边缘 */
 const contentListInsetTop = computed(() => Math.round(0.625 * BASE_FONT_SIZE * settings.scale));
 const contentListInsetBottom = computed(() => Math.round(1 * BASE_FONT_SIZE * settings.scale));
-const contentBackToTopClearance = useBackToTopClearance();
 const contentRowSize = computed(
   () => Math.round(CARD_MIN_HEIGHT_REM * BASE_FONT_SIZE * settings.scale) + gridGap.value,
 );
@@ -2230,7 +2228,7 @@ async function exportBookmarksFile(): Promise<void> {
             item-resizable
             key-field="key"
             :padding-top="contentListInsetTop"
-            :padding-bottom="8 + contentListInsetBottom + contentBackToTopClearance"
+            :padding-bottom="8 + contentListInsetBottom"
             @scroll="onContentScroll"
             @dragover="onGridDragOver"
             @drop.prevent="onGridDrop"

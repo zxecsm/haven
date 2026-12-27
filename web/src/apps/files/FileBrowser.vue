@@ -47,7 +47,6 @@ import type { UploadConflict } from '@/api/uploads';
 import BackToTop from '@/components/BackToTop.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
-import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
@@ -210,7 +209,6 @@ const viewMode = useStorage<'list' | 'grid'>('haven:files:view', 'list');
 /** 列表视图虚拟列表行高：与原来的 2.25rem 行高一致，按界面缩放取整 */
 const listRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
 const contentTopInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
-const listBackToTopClearance = useBackToTopClearance();
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const listContainer = useVirtualScrollContainer(listRef);
 const gridRef = ref<{
@@ -3342,7 +3340,7 @@ onBeforeUnmount(() => {
             :item-size="listRowSize"
             key-field="path"
             ignore-item-resize
-            :padding-bottom="4 + listBackToTopClearance"
+            :padding-bottom="4"
             @scroll="onListScroll"
           >
             <template #default="{ item: entry }">
