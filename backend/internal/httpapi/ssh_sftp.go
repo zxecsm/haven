@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -78,6 +79,8 @@ type sftpSession struct {
 	closed      bool
 	idleTimer   *time.Timer
 	expiryTimer *time.Timer
+	lastUsedAt  int64
+	activeOps   int
 }
 
 func newSFTPManager(s *serverState) *sftpManager {
@@ -138,18 +141,58 @@ func (m *sftpManager) touch(sess *sftpSession) {
 		m.mu.Unlock()
 		return
 	}
+	sess.lastUsedAt = timeutil.NowMs()
 	if sess.idleTimer != nil {
 		sess.idleTimer.Stop()
 	}
 	sess.idleTimer = time.AfterFunc(sshSFTPIdleTimeout*time.Millisecond, func() {
-		m.mu.Lock()
-		closed := sess.closed
-		m.mu.Unlock()
-		if !closed {
-			m.closeSession(sess.id)
-		}
+		m.idleExpired(sess)
 	})
 	m.mu.Unlock()
+}
+
+// idleExpired 在空闲到期时回收会话；仍有传输在进行则重新计时，避免大文件传输被误杀。
+func (m *sftpManager) idleExpired(sess *sftpSession) {
+	m.mu.Lock()
+	if sess.closed {
+		m.mu.Unlock()
+		return
+	}
+	if sess.activeOps > 0 {
+		if sess.idleTimer != nil {
+			sess.idleTimer.Stop()
+		}
+		sess.idleTimer = time.AfterFunc(sshSFTPIdleTimeout*time.Millisecond, func() {
+			m.idleExpired(sess)
+		})
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+	m.closeSession(sess.id)
+}
+
+func (m *sftpManager) beginActivity(sess *sftpSession) {
+	if sess == nil {
+		return
+	}
+	m.mu.Lock()
+	if !sess.closed {
+		sess.activeOps++
+	}
+	m.mu.Unlock()
+}
+
+func (m *sftpManager) endActivity(sess *sftpSession) {
+	if sess == nil {
+		return
+	}
+	m.mu.Lock()
+	if sess.activeOps > 0 {
+		sess.activeOps--
+	}
+	m.mu.Unlock()
+	m.touch(sess)
 }
 
 func (m *sftpManager) scheduleExpiry(sess *sftpSession) {
@@ -208,6 +251,29 @@ func (m *sftpManager) get(ctx context.Context, userID, idValue string) (*sftpSes
 }
 
 func (m *sftpManager) createSession(ctx context.Context, userID, hostID, loginSessionID string) (string, error) {
+	m.mu.Lock()
+	var evict *sftpSession
+	if m.userCount[userID] >= sshSFTPMaxSessionsUser {
+		// 页面异常关闭/网络中断可能遗留旧会话，淘汰空闲超过一段时间的会话，
+		// 避免同一用户在多端场景下被旧会话长期锁死；仍在活跃使用的会话不抢占。
+		now := timeutil.NowMs()
+		const staleGraceMs = 60_000
+		for _, item := range m.sessions {
+			if item.userID != userID {
+				continue
+			}
+			if now-item.lastUsedAt < staleGraceMs {
+				continue
+			}
+			if evict == nil || item.lastUsedAt < evict.lastUsedAt {
+				evict = item
+			}
+		}
+	}
+	m.mu.Unlock()
+	if evict != nil {
+		m.cleanup(evict)
+	}
 	m.mu.Lock()
 	if m.userCount[userID] >= sshSFTPMaxSessionsUser {
 		m.mu.Unlock()
@@ -351,6 +417,23 @@ func (m *sftpManager) closeLoginSession(sessionID string) {
 	}
 }
 
+func (m *sftpManager) closeHost(userID, hostID string) {
+	if hostID == "" {
+		return
+	}
+	m.mu.Lock()
+	list := make([]*sftpSession, 0)
+	for _, sess := range m.sessions {
+		if sess.userID == userID && sess.hostID == hostID {
+			list = append(list, sess)
+		}
+	}
+	m.mu.Unlock()
+	for _, sess := range list {
+		m.cleanup(sess)
+	}
+}
+
 func (m *sftpManager) closeOtherSessions(userID, keepSessionID string) {
 	m.mu.Lock()
 	list := make([]*sftpSession, 0)
@@ -394,7 +477,7 @@ func sshSFTPJoinPath(base, name string) string {
 func sshSFTPSanitizeName(name string) (string, error) {
 	value := noteTrimSpace(name)
 	if value == "" || value == "." || value == ".." ||
-		strings.ContainsAny(value, "/\\\x00") || jsLength(value) > 255 {
+		strings.ContainsAny(value, "/\\\x00") || jsLength(value) > 255 || len(value) > 255 {
 		return "", apperr.BadRequest("名称不合法")
 	}
 	return value, nil
@@ -408,12 +491,18 @@ func sshSFTPIsProbablyText(buffer []byte) bool {
 	if len(sample) > 8192 {
 		sample = sample[:8192]
 	}
+	control := 0
 	for _, b := range sample {
 		if b == 0 {
 			return false
 		}
+		// 允许常见文本控制符（制表、换行、回车、换页、退格、ESC、BEL）
+		if b < 0x20 && b != '\t' && b != '\n' && b != '\r' && b != '\f' && b != '\b' && b != 0x1b && b != 0x07 {
+			control++
+		}
 	}
-	return true
+	// 大量不可见控制字符通常意味着二进制文件
+	return control*20 <= len(sample)
 }
 
 func sshSFTPPermissionText(mode os.FileMode) string {
@@ -516,8 +605,109 @@ func sshSFTPWriteFile(sftpClient *sftp.Client, target string, data []byte) error
 	return file.Close()
 }
 
+func sshSFTPTempPath(target string) string {
+	normalized := sshSFTPNormalizePath(target)
+	dir := path.Dir(normalized)
+	return path.Join(dir, ".haven-"+id.New()+".tmp")
+}
+
+// sshSFTPRenameOverwrite 优先使用 POSIX rename 覆盖目标；服务端不支持时退回普通 rename。
+func sshSFTPRenameOverwrite(sftpClient *sftp.Client, from, to string) error {
+	from = sshSFTPNormalizePath(from)
+	to = sshSFTPNormalizePath(to)
+	if err := sftpClient.PosixRename(from, to); err == nil {
+		return nil
+	}
+	return sftpClient.Rename(from, to)
+}
+
+// sshSFTPWriteFileAtomic 先写同目录临时文件再原子替换，失败时保留原文件并清理临时文件。
+func sshSFTPWriteFileAtomic(sftpClient *sftp.Client, target string, data []byte) error {
+	normalized := sshSFTPNormalizePath(target)
+	var oldMode os.FileMode
+	var hasMode bool
+	if info, err := sftpClient.Stat(normalized); err == nil {
+		if info.IsDir() {
+			return apperr.BadRequest("目录不能作为文件保存")
+		}
+		oldMode = info.Mode().Perm()
+		hasMode = true
+	}
+	tmp := sshSFTPTempPath(normalized)
+	if err := sshSFTPWriteFile(sftpClient, tmp, data); err != nil {
+		_ = sftpClient.Remove(tmp)
+		return err
+	}
+	if err := sshSFTPRenameOverwrite(sftpClient, tmp, normalized); err != nil {
+		_ = sftpClient.Remove(tmp)
+		return err
+	}
+	if hasMode {
+		_ = sftpClient.Chmod(normalized, oldMode)
+	}
+	return nil
+}
+
 func sshSFTPRename(sftpClient *sftp.Client, from, to string) error {
-	return sftpClient.Rename(sshSFTPNormalizePath(from), sshSFTPNormalizePath(to))
+	return sshSFTPRenameOverwrite(sftpClient, from, to)
+}
+
+// sshSFTPCopyPath 递归复制文件或目录（保留权限位，符号链接按链接复制）。
+func sshSFTPCopyPath(sftpClient *sftp.Client, from, to string) error {
+	from = sshSFTPNormalizePath(from)
+	to = sshSFTPNormalizePath(to)
+	info, err := sftpClient.Lstat(from)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode()
+	if mode&os.ModeSymlink != 0 {
+		target, err := sftpClient.ReadLink(from)
+		if err != nil {
+			return err
+		}
+		return sftpClient.Symlink(target, to)
+	}
+	if info.IsDir() {
+		if err := sftpClient.MkdirAll(to); err != nil {
+			return err
+		}
+		if err := sftpClient.Chmod(to, mode.Perm()); err != nil {
+			return err
+		}
+		entries, err := sftpClient.ReadDir(from)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			if err := sshSFTPCopyPath(sftpClient, sshSFTPJoinPath(from, name), sshSFTPJoinPath(to, name)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	src, err := sftpClient.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := sftpClient.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	_ = sftpClient.Chmod(to, mode.Perm())
+	return nil
 }
 
 func sshSFTPRemovePath(sftpClient *sftp.Client, target string) error {
@@ -659,18 +849,79 @@ func sshSFTPListDir(sftpClient *sftp.Client, target string) ([]sshRemoteItem, er
 			HardLink: false,
 		})
 	}
-	links := 0
+	linkIndexes := make([]int, 0)
 	for i := range items {
-		if items[i].FileType != "symlink" {
-			continue
+		if items[i].FileType == "symlink" {
+			linkIndexes = append(linkIndexes, i)
+			if len(linkIndexes) >= 200 {
+				break
+			}
 		}
-		if links >= 200 {
-			break
+	}
+	if len(linkIndexes) > 0 {
+		// 符号链接解析是逐条 RTT，并发处理以降低高延迟链路下的列表耗时。
+		const maxConcurrent = 8
+		sem := make(chan struct{}, maxConcurrent)
+		var wg sync.WaitGroup
+		for _, index := range linkIndexes {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(i int) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				sshSFTPResolveSymlink(sftpClient, target, &items[i])
+			}(index)
 		}
-		links++
-		sshSFTPResolveSymlink(sftpClient, target, &items[i])
+		wg.Wait()
 	}
 	return items, nil
+}
+
+/* -------------------------- UTF-8 增量解码（终端用） ------------------------- */
+
+// sshSFTPWriteZipPath 将远程文件或目录写入 zip 流。
+func sshSFTPWriteZipPath(zw *zip.Writer, sftpClient *sftp.Client, remotePath, entryName string) error {
+	info, err := sftpClient.Lstat(remotePath)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		// 跳过符号链接，避免递归压缩时形成循环或越界读取
+		return nil
+	}
+	if info.IsDir() {
+		entries, err := sftpClient.ReadDir(remotePath)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			if err := sshSFTPWriteZipPath(zw, sftpClient, sshSFTPJoinPath(remotePath, name), strings.TrimSuffix(entryName, "/")+"/"+name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	header, err := zip.FileInfoHeader(info)
+	if err != nil {
+		return err
+	}
+	header.Name = entryName
+	header.Method = zip.Deflate
+	writer, err := zw.CreateHeader(header)
+	if err != nil {
+		return err
+	}
+	file, err := sftpClient.Open(remotePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(writer, file)
+	return err
 }
 
 /* -------------------------- UTF-8 增量解码（终端用） ------------------------- */

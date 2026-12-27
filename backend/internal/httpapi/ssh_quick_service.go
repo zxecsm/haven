@@ -111,7 +111,7 @@ func (s *serverState) sshQuickUpdateGroup(ctx context.Context, userID, idValue, 
 	if err != nil {
 		return nil, err
 	}
-	return sshQuickGroupUpdate(ctx, q, idValue, &title, nil, timeutil.NowMs())
+	return sshQuickGroupUpdate(ctx, q, userID, idValue, &title, nil, timeutil.NowMs())
 }
 
 func (s *serverState) sshQuickRemoveGroup(ctx context.Context, userID, idValue string) error {
@@ -174,7 +174,7 @@ func (s *serverState) sshQuickReorderGroups(ctx context.Context, userID, fromID,
 	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		for index, item := range ordered {
 			so := int64(index)
-			if _, err := sshQuickGroupUpdate(ctx, tx, item.ID, nil, &so, now); err != nil {
+			if _, err := sshQuickGroupUpdate(ctx, tx, userID, item.ID, nil, &so, now); err != nil {
 				return err
 			}
 		}
@@ -276,7 +276,7 @@ func (s *serverState) sshQuickPositionGroups(ctx context.Context, userID string,
 		for sortOrder, item := range ordered {
 			if item.SortOrder != int64(sortOrder) {
 				so := int64(sortOrder)
-				if _, err := sshQuickGroupUpdate(ctx, tx, item.ID, nil, &so, now); err != nil {
+				if _, err := sshQuickGroupUpdate(ctx, tx, userID, item.ID, nil, &so, now); err != nil {
 					return err
 				}
 			}
@@ -286,6 +286,27 @@ func (s *serverState) sshQuickPositionGroups(ctx context.Context, userID string,
 }
 
 /* --------------------------------- 快捷命令 -------------------------------- */
+
+func (s *serverState) sshQuickAssertGroupCapacity(ctx context.Context, q sshSQL, userID, groupID, excludeID string, add int) error {
+	if add <= 0 {
+		return nil
+	}
+	all, err := sshQuickCommandListByUser(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	count := 0
+	for _, item := range all {
+		if item.GroupID == groupID && item.ID != excludeID {
+			count++
+		}
+	}
+	limit := s.sshLimits().QuickCommandsPerGroup
+	if count+add > limit {
+		return apperr.BadRequest(fmt.Sprintf("每个分组最多 %d 条快捷命令", limit))
+	}
+	return nil
+}
 
 func (s *serverState) sshQuickCreateCommand(ctx context.Context, userID, groupID, titleRaw, commandRaw string, enter bool) (*sshQuickCommandRow, error) {
 	q := s.db.SQL
@@ -353,6 +374,11 @@ func (s *serverState) sshQuickUpdateCommand(ctx context.Context, userID, idValue
 		if group == nil {
 			return nil, apperr.BadRequest("快捷命令分组不存在")
 		}
+		if group.ID != existing.GroupID {
+			if err := s.sshQuickAssertGroupCapacity(ctx, q, userID, group.ID, idValue, 1); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if patch.Title != nil {
 		title, err := sshCleanQuickTitle(*patch.Title)
@@ -368,7 +394,7 @@ func (s *serverState) sshQuickUpdateCommand(ctx context.Context, userID, idValue
 		}
 		patch.Command = &command
 	}
-	return sshQuickCommandUpdate(ctx, q, idValue, patch, timeutil.NowMs())
+	return sshQuickCommandUpdate(ctx, q, userID, idValue, patch, timeutil.NowMs())
 }
 
 func (s *serverState) sshQuickRemoveCommand(ctx context.Context, userID, idValue string) error {
@@ -444,7 +470,7 @@ func (s *serverState) sshQuickReorderCommands(ctx context.Context, userID, group
 	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		for index, item := range ordered {
 			so := int64(index)
-			if _, err := sshQuickCommandUpdate(ctx, tx, item.ID, sshQuickCommandPatch{SortOrder: &so}, now); err != nil {
+			if _, err := sshQuickCommandUpdate(ctx, tx, userID, item.ID, sshQuickCommandPatch{SortOrder: &so}, now); err != nil {
 				return err
 			}
 		}
@@ -471,11 +497,14 @@ func (s *serverState) sshQuickMoveCommand(ctx context.Context, userID, idValue, 
 	if command.GroupID == group.ID {
 		return command, nil
 	}
+	if err := s.sshQuickAssertGroupCapacity(ctx, q, userID, group.ID, idValue, 1); err != nil {
+		return nil, err
+	}
 	sortOrder, err := sshQuickCommandNextSortOrder(ctx, q, group.ID)
 	if err != nil {
 		return nil, err
 	}
-	return sshQuickCommandUpdate(ctx, q, idValue, sshQuickCommandPatch{GroupID: &group.ID, SortOrder: &sortOrder}, timeutil.NowMs())
+	return sshQuickCommandUpdate(ctx, q, userID, idValue, sshQuickCommandPatch{GroupID: &group.ID, SortOrder: &sortOrder}, timeutil.NowMs())
 }
 
 func (s *serverState) sshQuickRemoveCommands(ctx context.Context, userID string, ids []string) (int, error) {
@@ -520,6 +549,7 @@ func (s *serverState) sshQuickMoveCommands(ctx context.Context, userID string, i
 		if group == nil {
 			return apperr.BadRequest("快捷命令分组不存在")
 		}
+		add := 0
 		for _, idValue := range unique {
 			row, err := sshQuickCommandFindOwned(ctx, tx, userID, idValue)
 			if err != nil {
@@ -528,13 +558,19 @@ func (s *serverState) sshQuickMoveCommands(ctx context.Context, userID string, i
 			if row == nil {
 				return apperr.NotFound("快捷命令不存在")
 			}
+			if row.GroupID != group.ID {
+				add++
+			}
+		}
+		if err := s.sshQuickAssertGroupCapacity(ctx, tx, userID, group.ID, "", add); err != nil {
+			return err
 		}
 		for _, idValue := range unique {
 			sortOrder, err := sshQuickCommandNextSortOrder(ctx, tx, group.ID)
 			if err != nil {
 				return err
 			}
-			if _, err := sshQuickCommandUpdate(ctx, tx, idValue, sshQuickCommandPatch{GroupID: &group.ID, SortOrder: &sortOrder}, now); err != nil {
+			if _, err := sshQuickCommandUpdate(ctx, tx, userID, idValue, sshQuickCommandPatch{GroupID: &group.ID, SortOrder: &sortOrder}, now); err != nil {
 				return err
 			}
 		}
@@ -624,7 +660,7 @@ func (s *serverState) sshQuickPositionCommands(ctx context.Context, userID, grou
 		for sortOrder, item := range ordered {
 			if item.SortOrder != int64(sortOrder) {
 				so := int64(sortOrder)
-				if _, err := sshQuickCommandUpdate(ctx, tx, item.ID, sshQuickCommandPatch{SortOrder: &so}, now); err != nil {
+				if _, err := sshQuickCommandUpdate(ctx, tx, userID, item.ID, sshQuickCommandPatch{SortOrder: &so}, now); err != nil {
 					return err
 				}
 			}

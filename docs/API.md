@@ -932,8 +932,9 @@ GET /api/notes/stats
 | POST   | `/import`                | 导入配置（请求体为 `SshExportConfig`） |
 | POST   | `/hosts`                 | 新建主机                               |
 | GET    | `/hosts/:id`             | 主机详情（含解密后的密码 / 私钥等凭据，`no-store`） |
-| PATCH  | `/hosts/:id`             | 更新主机                               |
-| DELETE | `/hosts/:id`             | 删除主机                               |
+| PATCH  | `/hosts/:id`             | 更新主机（可传 `expectedUpdatedAt` 做并发冲突校验） |
+| DELETE | `/hosts/:id`             | 删除主机（同时断开该主机的终端/SFTP 会话） |
+| POST   | `/hosts/:id/known-host/reset` | 重置该主机的信任指纹              |
 | POST   | `/hosts/batch/delete`    | 批量删除主机                           |
 | POST   | `/hosts/batch/position`  | 批量移动主机                           |
 | POST   | `/hosts/:id/test`        | 测试已有主机                           |
@@ -993,12 +994,16 @@ GET /api/notes/stats
 | GET    | `/sftp/list`         | 列目录（`sessionId`、`path`）                                   |
 | POST   | `/sftp/mkdir`        | 新建目录 `{ sessionId, path, name }`                            |
 | POST   | `/sftp/create`       | 新建文件 `{ sessionId, path, name }`                            |
-| GET    | `/sftp/read`         | 读取文本（`sessionId`、`path`）                                 |
-| POST   | `/sftp/write`        | 写入文本 `{ sessionId, path, content }`                         |
+| GET    | `/sftp/read`         | 读取文本（`sessionId`、`path`），返回 `mtime`                   |
+| POST   | `/sftp/write`        | 原子写入文本 `{ sessionId, path, content, expectedMtime? }`     |
 | POST   | `/sftp/rename`       | 重命名 `{ sessionId, path, name }`                              |
+| POST   | `/sftp/move`         | 移动到目录 `{ sessionId, path, targetDir }`                     |
+| POST   | `/sftp/copy`         | 复制到目录 `{ sessionId, path, targetDir }`                     |
+| POST   | `/sftp/chmod`        | 修改权限 `{ sessionId, path, mode }`                            |
 | POST   | `/sftp/delete`       | 批量删除 `{ sessionId, paths }`                                 |
 | GET    | `/sftp/download`     | 下载（`sessionId`、`path`）                                     |
-| POST   | `/sftp/upload`       | 上传（`sessionId`、`path`、`name` 查询参数 + multipart `file`） |
+| GET    | `/sftp/download-zip` | 将文件或目录压缩为 ZIP 下载（`sessionId`、`path`）              |
+| POST   | `/sftp/upload`       | 上传（`sessionId`、`path`、`name` 查询参数 + multipart `file`，先写临时文件再原子替换） |
 
 ---
 
@@ -1255,7 +1260,7 @@ X-API-Key: <token>
 | `music`      | 曲目、歌单、播放状态、设备列表                                                              |
 | `images`     | 图床库变更                                                                                  |
 | `reminders`  | 待办变更                                                                                    |
-| `ssh`        | 主机、分组、快捷命令变更                                                                    |
+| `ssh`        | 主机、分组、快捷命令、命令历史变更                                                          |
 | `clipboard`  | 剪贴板内容同步                                                                              |
 
 ---

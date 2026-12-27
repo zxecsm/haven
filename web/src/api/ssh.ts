@@ -57,6 +57,10 @@ export const sshApi = {
     return del(`/ssh/hosts/${id}`);
   },
 
+  resetHostKey(id: string): Promise<{ ok: boolean }> {
+    return post<{ ok: boolean }>(`/ssh/hosts/${id}/known-host/reset`);
+  },
+
   removeHosts(ids: string[]): Promise<{ removed: number }> {
     return post<{ removed: number }>('/ssh/hosts/batch/delete', { ids });
   },
@@ -152,10 +156,7 @@ export const sshApi = {
     return post<SshQuickCommand>('/ssh/quick/commands', input);
   },
 
-  updateQuickCommand(
-    id: string,
-    input: SshQuickCommandPatchInput,
-  ): Promise<SshQuickCommand> {
+  updateQuickCommand(id: string, input: SshQuickCommandPatchInput): Promise<SshQuickCommand> {
     return httpPatch<SshQuickCommand>(`/ssh/quick/commands/${id}`, input);
   },
 
@@ -215,6 +216,20 @@ export const sshApi = {
     return del(`/ssh/sftp/sessions/${id}`, undefined, { silent: true });
   },
 
+  /** 页面关闭/刷新时通过 keepalive 请求尽快释放 SFTP 会话 */
+  closeSftpSessionOnUnload(id: string): void {
+    if (!id) return;
+    try {
+      void fetch(`/api/ssh/sftp/sessions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        keepalive: true,
+      });
+    } catch {
+      // 忽略
+    }
+  },
+
   sftpList(sessionId: string, path: string): Promise<{ path: string; items: SshRemoteItem[] }> {
     return get('/ssh/sftp/list', { sessionId, path });
   },
@@ -230,16 +245,35 @@ export const sshApi = {
   sftpRead(
     sessionId: string,
     path: string,
-  ): Promise<{ type: 'text'; data: string } | { type: 'other' }> {
+  ): Promise<{ type: 'text'; data: string; mtime?: number } | { type: 'other' }> {
     return get('/ssh/sftp/read', { sessionId, path });
   },
 
-  sftpWrite(sessionId: string, path: string, content: string): Promise<void> {
-    return post(`/ssh/sftp/write`, { sessionId, path, content });
+  sftpWrite(
+    sessionId: string,
+    path: string,
+    content: string,
+    expectedMtime?: number,
+  ): Promise<{ ok: boolean; mtime?: number }> {
+    const body: Record<string, unknown> = { sessionId, path, content };
+    if (expectedMtime !== undefined) body.expectedMtime = expectedMtime;
+    return post('/ssh/sftp/write', body);
   },
 
   sftpRename(sessionId: string, path: string, name: string): Promise<void> {
     return post(`/ssh/sftp/rename`, { sessionId, path, name });
+  },
+
+  sftpMove(sessionId: string, path: string, targetDir: string): Promise<void> {
+    return post(`/ssh/sftp/move`, { sessionId, path, targetDir });
+  },
+
+  sftpCopy(sessionId: string, path: string, targetDir: string): Promise<void> {
+    return post(`/ssh/sftp/copy`, { sessionId, path, targetDir });
+  },
+
+  sftpChmod(sessionId: string, path: string, mode: string): Promise<void> {
+    return post(`/ssh/sftp/chmod`, { sessionId, path, mode });
   },
 
   sftpDelete(sessionId: string, paths: string[]): Promise<void> {
@@ -264,5 +298,9 @@ export const sshApi = {
 
   sftpDownloadUrl(sessionId: string, path: string): string {
     return `/api/ssh/sftp/download?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`;
+  },
+
+  sftpDownloadZipUrl(sessionId: string, path: string): string {
+    return `/api/ssh/sftp/download-zip?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`;
   },
 };

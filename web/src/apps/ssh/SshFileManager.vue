@@ -15,7 +15,7 @@ import { useElementSize, useStorage } from '@vueuse/core';
 import { isTouchPointer } from '@/composables/useTouchDrag';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -64,6 +64,7 @@ const busy = ref(false);
 const openingPath = ref<string | null>(null);
 const fileInput = ref<HTMLInputElement>();
 let openSeq = 0;
+let openRequestSeq = 0;
 
 const sortKey = ref<'name' | 'time' | 'size'>('name');
 const sortDesc = ref(false);
@@ -102,7 +103,10 @@ const sortedItems = computed(() => {
 
 const totalCount = computed(() => filteredItems.value.length);
 const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)));
-const pagedItems = computed(() => sortedItems.value);
+const pagedItems = computed(() => {
+  const start = (page.value - 1) * pageSize.value;
+  return sortedItems.value.slice(start, start + pageSize.value);
+});
 
 const allPageSelected = computed(
   () =>
@@ -379,26 +383,42 @@ function goUp(): void {
 }
 
 async function open(): Promise<void> {
-  if (!props.hostId) return;
+  if (!props.hostId) {
+    await close(false);
+    return;
+  }
+  const requestedHostId = props.hostId;
   await close(false);
+  const seq = ++openRequestSeq;
   resetForOpen();
   loading.value = true;
   error.value = '';
   try {
-    const session = await sshApi.createSftpSession(props.hostId);
+    const session = await sshApi.createSftpSession(requestedHostId);
+    if (seq !== openRequestSeq || !props.show || props.hostId !== requestedHostId) {
+      // 请求返回前已关闭或切换了主机，立即释放刚创建的会话。
+      void sshApi.closeSftpSession(session.id).catch(() => undefined);
+      return;
+    }
     sessionId.value = session.id;
     home.value = session.home;
     path.value = session.home;
     await load(session.home, { pushHistory: true });
   } catch (err) {
-    error.value = (err as Error).message;
+    if (seq === openRequestSeq) error.value = (err as Error).message;
   } finally {
-    loading.value = false;
+    if (seq === openRequestSeq) loading.value = false;
   }
 }
 
+function closeOnPageHide(): void {
+  if (sessionId.value) sshApi.closeSftpSessionOnUnload(sessionId.value);
+}
+
 async function close(emitUpdate = true): Promise<void> {
+  openRequestSeq += 1;
   cancelOpening();
+  loading.value = false;
   if (sessionId.value) {
     const id = sessionId.value;
     sessionId.value = '';
@@ -408,10 +428,42 @@ async function close(emitUpdate = true): Promise<void> {
   selected.value = new Set();
   selectionAnchor.value = null;
   editor.show = false;
+  moveModal.show = false;
+  permModal.show = false;
+  jumpModal.show = false;
   if (emitUpdate) emit('update:show', false);
 }
 
+function hasPendingWork(): boolean {
+  return (editor.show && editorDirty.value) || busy.value;
+}
+
 function closeManager(): void {
+  if (editor.show && editorDirty.value) {
+    const extra = busy.value ? '文件管理器中还有上传任务进行中。' : '';
+    dialog.warning({
+      title: '关闭文件管理',
+      content: `编辑器中的修改尚未保存，关闭后会丢失。${extra}`,
+      positiveText: '仍然关闭',
+      negativeText: '继续编辑',
+      onPositiveClick: async () => {
+        await close();
+      },
+    });
+    return;
+  }
+  if (busy.value) {
+    dialog.warning({
+      title: '关闭文件管理',
+      content: '还有上传任务进行中，关闭文件管理会中断上传，确定关闭吗？',
+      positiveText: '仍然关闭',
+      negativeText: '取消',
+      onPositiveClick: async () => {
+        await close();
+      },
+    });
+    return;
+  }
   void close();
 }
 
@@ -441,7 +493,18 @@ function resetForOpen(): void {
   editor.name = '';
   editor.content = '';
   editor.original = '';
+  editor.mtime = undefined;
   editor.saving = false;
+  moveModal.show = false;
+  moveModal.target = null;
+  moveModal.targetDir = '/';
+  moveModal.mode = 'move';
+  moveModal.saving = false;
+  permModal.show = false;
+  permModal.target = null;
+  permModal.mode = '';
+  permModal.saving = false;
+  jumpModal.show = false;
 }
 
 watch(
@@ -455,11 +518,23 @@ watch(
 watch(
   () => props.hostId,
   () => {
-    if (props.show) void open();
+    if (!props.show) return;
+    if (props.hostId) void open();
+    else void close(false);
   },
 );
 
-onBeforeUnmount(() => void close(false));
+onMounted(() => {
+  window.addEventListener('pagehide', closeOnPageHide);
+  window.addEventListener('beforeunload', closeOnPageHide);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', closeOnPageHide);
+  window.removeEventListener('beforeunload', closeOnPageHide);
+  closeOnPageHide();
+  void close(false);
+});
 
 /* -------------------------------- 排序 -------------------------------- */
 
@@ -627,8 +702,14 @@ function menuOptions(item: SshRemoteItem): DropdownOption[] {
   const options: DropdownOption[] = [];
   if (item.type === 'file' && !item.linkBroken) {
     options.push({ label: '下载', key: 'download' });
+    options.push({ label: '下载为 ZIP', key: 'download-zip' });
+  } else if (item.type === 'dir') {
+    options.push({ label: '下载为 ZIP', key: 'download-zip' });
   }
   options.push({ label: '重命名', key: 'rename' });
+  options.push({ label: '移动到…', key: 'move' });
+  options.push({ label: '复制到…', key: 'copy' });
+  options.push({ label: '修改权限…', key: 'chmod' });
   options.push(dividerOption('divider'));
   options.push(dangerOption('删除', 'delete'));
   return options;
@@ -636,8 +717,68 @@ function menuOptions(item: SshRemoteItem): DropdownOption[] {
 
 function onMenuSelect(item: SshRemoteItem, key: string | number): void {
   if (key === 'download') download(item);
+  else if (key === 'download-zip') downloadZip(item);
   else if (key === 'rename') openRename(item);
+  else if (key === 'move') openTransferModal(item, 'move');
+  else if (key === 'copy') openTransferModal(item, 'copy');
+  else if (key === 'chmod') openPermModal(item);
   else if (key === 'delete') removeItem(item);
+}
+
+function openTransferModal(item: SshRemoteItem, mode: 'move' | 'copy'): void {
+  moveModal.mode = mode;
+  moveModal.target = item;
+  moveModal.targetDir = path.value;
+  moveModal.saving = false;
+  moveModal.show = true;
+}
+
+async function saveTransfer(): Promise<void> {
+  if (moveModal.saving || !moveModal.target) return;
+  const targetDir = moveModal.targetDir.trim() || '/';
+  const source = joinPath(path.value, moveModal.target.name);
+  moveModal.saving = true;
+  try {
+    if (moveModal.mode === 'move') {
+      await sshApi.sftpMove(sessionId.value, source, targetDir);
+      message.success('已移动');
+    } else {
+      await sshApi.sftpCopy(sessionId.value, source, targetDir);
+      message.success('已复制');
+    }
+    moveModal.show = false;
+    await load();
+  } catch (err) {
+    message.error((err as Error).message);
+  } finally {
+    moveModal.saving = false;
+  }
+}
+
+function openPermModal(item: SshRemoteItem): void {
+  permModal.target = item;
+  permModal.mode = item.mode;
+  permModal.saving = false;
+  permModal.show = true;
+}
+
+async function savePerm(): Promise<void> {
+  if (permModal.saving || !permModal.target) return;
+  const mode = permModal.mode.trim();
+  if (!/^[0-7]{3,4}$/.test(mode)) {
+    message.warning('权限格式应为 3-4 位八进制数字，例如 644 或 0755');
+    return;
+  }
+  permModal.saving = true;
+  try {
+    await sshApi.sftpChmod(sessionId.value, joinPath(path.value, permModal.target.name), mode);
+    permModal.show = false;
+    await load();
+  } catch (err) {
+    message.error((err as Error).message);
+  } finally {
+    permModal.saving = false;
+  }
 }
 
 function deleteSelected(): void {
@@ -677,8 +818,38 @@ async function onUpload(event: Event): Promise<void> {
   await uploadFiles(files);
 }
 
+function confirmUploadOverwrite(files: File[]): Promise<boolean> {
+  const existing = new Set(items.value.map((item) => item.name));
+  const conflicts = files.filter((file) => existing.has(file.name));
+  if (conflicts.length === 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const names = conflicts
+      .slice(0, 3)
+      .map((file) => file.name)
+      .join('、');
+    const suffix = conflicts.length > 3 ? ` 等 ${conflicts.length} 个` : '';
+    dialog.warning({
+      title: '覆盖同名文件',
+      content: `当前目录已存在 ${names}${suffix}，继续上传会覆盖原文件，是否继续？`,
+      positiveText: '覆盖并上传',
+      negativeText: '取消',
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+      onMaskClick: () => finish(false),
+    });
+  });
+}
+
 async function uploadFiles(files: File[]): Promise<void> {
   if (files.length === 0) return;
+  if (!(await confirmUploadOverwrite(files))) return;
 
   busy.value = true;
   try {
@@ -723,6 +894,16 @@ function download(item: SshRemoteItem): void {
   link.remove();
 }
 
+function downloadZip(item: SshRemoteItem): void {
+  const url = sshApi.sftpDownloadZipUrl(sessionId.value, joinPath(path.value, item.name));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${item.name}.zip`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 /* -------------------------------- 编辑器 -------------------------------- */
 
 const editor = reactive({
@@ -731,8 +912,45 @@ const editor = reactive({
   name: '',
   content: '',
   original: '',
+  mtime: undefined as number | undefined,
   saving: false,
 });
+
+const moveModal = reactive({
+  show: false,
+  mode: 'move' as 'move' | 'copy',
+  target: null as SshRemoteItem | null,
+  targetDir: '/',
+  saving: false,
+});
+
+const permModal = reactive({
+  show: false,
+  target: null as SshRemoteItem | null,
+  mode: '',
+  saving: false,
+});
+
+const jumpModal = reactive({
+  show: false,
+  path: '/',
+});
+
+function openJumpPath(): void {
+  jumpModal.path = path.value;
+  jumpModal.show = true;
+}
+
+function saveJumpPath(): void {
+  const target = jumpModal.path.trim();
+  if (!target) {
+    message.warning('请输入目标路径');
+    return;
+  }
+  jumpModal.show = false;
+  if (target === path.value) void load();
+  else navigate(target);
+}
 
 const editorExt = computed(() => editor.name.split('.').pop()?.toLowerCase() ?? '');
 const editorDirty = computed(() => editor.content !== editor.original);
@@ -758,6 +976,7 @@ async function openFile(item: SshRemoteItem): Promise<void> {
     editor.name = item.name;
     editor.content = result.data;
     editor.original = result.data;
+    editor.mtime = result.mtime ?? item.mtime;
     editor.show = true;
   } catch (err) {
     if (seq !== openSeq) return;
@@ -773,8 +992,14 @@ async function saveEditor(): Promise<void> {
   // 以发出请求时的内容作为已保存基线，保存期间继续输入时仍会保持未保存状态
   const writtenContent = editor.content;
   try {
-    await sshApi.sftpWrite(sessionId.value, editor.path, writtenContent);
+    const result = await sshApi.sftpWrite(
+      sessionId.value,
+      editor.path,
+      writtenContent,
+      editor.mtime,
+    );
     editor.original = writtenContent;
+    if (typeof result?.mtime === 'number') editor.mtime = result.mtime;
     message.success('已保存');
   } catch (err) {
     message.error((err as Error).message);
@@ -812,6 +1037,8 @@ async function copyPath(): Promise<void> {
     message.error('复制失败');
   }
 }
+
+defineExpose({ hasPendingWork });
 </script>
 
 <template>
@@ -901,6 +1128,16 @@ async function copyPath(): Promise<void> {
                 </button>
               </template>
             </div>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="tiny"
+              title="跳转到指定路径"
+              aria-label="跳转到指定路径"
+              @click="openJumpPath"
+            >
+              转到
+            </NButton>
           </div>
 
           <div class="fm-actions">
@@ -1148,6 +1385,35 @@ async function copyPath(): Promise<void> {
           <button type="button" class="path-text" title="复制路径" @click="copyPath">
             {{ path }}
           </button>
+          <div v-if="totalPages > 1 || totalCount > 0" class="fm-pager">
+            <NButton
+              size="tiny"
+              quaternary
+              :disabled="page <= 1"
+              title="上一页"
+              @click="changePage(page - 1)"
+            >
+              ‹
+            </NButton>
+            <span>{{ page }} / {{ totalPages }}</span>
+            <NButton
+              size="tiny"
+              quaternary
+              :disabled="page >= totalPages"
+              title="下一页"
+              @click="changePage(page + 1)"
+            >
+              ›
+            </NButton>
+            <NButton
+              size="tiny"
+              quaternary
+              title="切换每页条数"
+              @click="changePageSize(pageSize === 100 ? 50 : pageSize === 50 ? 200 : 100)"
+            >
+              {{ pageSize }}/页
+            </NButton>
+          </div>
           <span>
             {{ busy ? '上传中…' : openingPath ? '正在打开…' : `${totalCount} 项` }}
             <template v-if="query.trim() && totalCount !== items.length">
@@ -1182,6 +1448,93 @@ async function copyPath(): Promise<void> {
         </NForm>
         <template #footer>
           <FormActions :loading="nameModal.saving" @cancel="closeNameNow" @submit="saveName" />
+        </template>
+      </FormDialog>
+
+      <FormDialog
+        :show="jumpModal.show"
+        title="跳转到路径"
+        width="sm"
+        close-on-esc
+        @mask-click="jumpModal.show = false"
+        @esc="jumpModal.show = false"
+        @update:show="(value) => !value && (jumpModal.show = false)"
+      >
+        <NForm label-placement="top" size="small">
+          <FormField label="目录路径" required>
+            <NInput
+              v-model:value="jumpModal.path"
+              placeholder="/home/user"
+              @keydown.enter.prevent="saveJumpPath"
+            />
+          </FormField>
+        </NForm>
+        <template #footer>
+          <FormActions @cancel="jumpModal.show = false" @submit="saveJumpPath" />
+        </template>
+      </FormDialog>
+
+      <FormDialog
+        :show="moveModal.show"
+        :title="moveModal.mode === 'move' ? '移动到' : '复制到'"
+        width="sm"
+        close-on-esc
+        @mask-click="moveModal.show = false"
+        @esc="moveModal.show = false"
+        @update:show="(value) => !value && (moveModal.show = false)"
+      >
+        <NForm label-placement="top" size="small">
+          <FormField label="目标目录" required>
+            <NInput
+              v-model:value="moveModal.targetDir"
+              placeholder="/home/user"
+              @keydown.enter.prevent="saveTransfer"
+            />
+          </FormField>
+          <p class="transfer-hint">
+            将{{ moveModal.mode === 'move' ? '移动' : '复制' }}「{{
+              moveModal.target?.name
+            }}」到该目录。
+          </p>
+        </NForm>
+        <template #footer>
+          <FormActions
+            :loading="moveModal.saving"
+            @cancel="moveModal.show = false"
+            @submit="saveTransfer"
+          />
+        </template>
+      </FormDialog>
+
+      <FormDialog
+        :show="permModal.show"
+        title="修改权限"
+        width="sm"
+        close-on-esc
+        @mask-click="permModal.show = false"
+        @esc="permModal.show = false"
+        @update:show="(value) => !value && (permModal.show = false)"
+      >
+        <NForm label-placement="top" size="small">
+          <FormField label="权限位（八进制）" required>
+            <NInput
+              v-model:value="permModal.mode"
+              placeholder="644"
+              maxlength="4"
+              @keydown.enter.prevent="savePerm"
+            />
+          </FormField>
+          <p class="transfer-hint">
+            「{{ permModal.target?.name }}」当前权限 {{ permModal.target?.mode }}，例如
+            644、755、0755。
+          </p>
+        </NForm>
+        <template #footer>
+          <FormActions
+            :loading="permModal.saving"
+            @cancel="permModal.show = false"
+            @submit="savePerm"
+          />
         </template>
       </FormDialog>
 
@@ -1683,6 +2036,20 @@ async function copyPath(): Promise<void> {
 
 .path-text:hover {
   color: var(--h-primary);
+}
+
+.fm-pager {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.25rem;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.transfer-hint {
+  margin: 0.5rem 0 0;
+  font-size: 0.65rem;
+  color: var(--h-text-dim);
 }
 
 /* 与文件管理器窗口一致的响应式规则 */

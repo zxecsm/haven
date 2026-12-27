@@ -3,9 +3,12 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/zxecsm/haven/backend/internal/apperr"
 )
 
 func (s *serverState) sshPublishHosts(userID string) {
@@ -29,6 +32,7 @@ func (s *serverState) registerSSHRoutes(api *gin.RouterGroup) {
 	ssh.GET("/hosts/:id", s.handleSSHHostGet)
 	ssh.PATCH("/hosts/:id", s.handleSSHHostUpdate)
 	ssh.DELETE("/hosts/:id", s.handleSSHHostDelete)
+	ssh.POST("/hosts/:id/known-host/reset", s.handleSSHHostKnownHostReset)
 	ssh.POST("/hosts/:id/test", s.sshRuntime().testLimiter.Middleware(), s.handleSSHHostTest)
 	ssh.POST("/test", s.sshRuntime().testLimiter.Middleware(), s.handleSSHTestInput)
 
@@ -180,6 +184,30 @@ func (s *serverState) handleSSHHostDelete(c *gin.Context) {
 	}
 	s.sshPublishHosts(user.ID)
 	c.Status(http.StatusNoContent)
+}
+
+func (s *serverState) handleSSHHostKnownHostReset(c *gin.Context) {
+	idValue, err := sshParseIDParam(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	row, err := sshHostFindOwned(c.Request.Context(), s.db.SQL, user.ID, idValue)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if row == nil {
+		abortWithError(c, apperr.NotFound("SSH 配置不存在"))
+		return
+	}
+	hostKey := strings.ToLower(noteTrimSpace(row.Host))
+	if err := sshKnownHostRemoveHost(c.Request.Context(), s.db.SQL, user.ID, hostKey, row.Port); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 func (s *serverState) handleSSHHostsBatchDelete(c *gin.Context) {
@@ -789,5 +817,6 @@ func (s *serverState) handleSSHHistoryPost(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	s.pushToUser(user.ID, "ssh", map[string]any{"type": "history", "items": items})
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }

@@ -7717,6 +7717,24 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/hosts/{id}/known-host/reset:
+    post:
+      tags: [Ssh]
+      operationId: resetSSHHostKnownHost
+      summary: 重置已保存主机的信任指纹
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已重置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/ssh/hosts/{id}/test:
     post:
       tags: [Ssh]
@@ -8372,6 +8390,71 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+  /api/ssh/sftp/move:
+    post:
+      tags: [Ssh]
+      operationId: moveSSHSFTP
+      summary: SFTP 移动文件或目录
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPMoveRequest' }
+      responses:
+        '200':
+          description: 已移动
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/ssh/sftp/copy:
+    post:
+      tags: [Ssh]
+      operationId: copySSHSFTP
+      summary: SFTP 复制文件或目录
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPMoveRequest' }
+      responses:
+        '200':
+          description: 已复制
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/ssh/sftp/chmod:
+    post:
+      tags: [Ssh]
+      operationId: chmodSSHSFTP
+      summary: SFTP 修改权限位
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPChmodRequest' }
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/ssh/sftp/delete:
     post:
       tags: [Ssh]
@@ -8390,6 +8473,25 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OkResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/download-zip:
+    get:
+      tags: [Ssh]
+      operationId: downloadZipSSHSFTP
+      summary: SFTP 将文件或目录压缩为 ZIP 下载
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: sessionId, in: query, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: ZIP 文件内容
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11633,6 +11735,7 @@ components:
         privateKey: { type: string }
         passphrase: { type: string }
         groupId: { type: string, nullable: true }
+        expectedUpdatedAt: { type: integer }
     SshGroupInput:
       type: object
       required: [name]
@@ -11743,6 +11846,21 @@ components:
         sessionId: { type: string }
         path: { type: string, maxLength: 4096 }
         content: { type: string, maxLength: 1000000 }
+        expectedMtime: { type: integer }
+    SshSFTPMoveRequest:
+      type: object
+      required: [sessionId, path, targetDir]
+      properties:
+        sessionId: { type: string }
+        path: { type: string, maxLength: 4096 }
+        targetDir: { type: string, maxLength: 4096 }
+    SshSFTPChmodRequest:
+      type: object
+      required: [sessionId, path, mode]
+      properties:
+        sessionId: { type: string }
+        path: { type: string, maxLength: 4096 }
+        mode: { type: string, maxLength: 4 }
     SshSFTPDeleteRequest:
       type: object
       required: [sessionId, paths]
@@ -11767,6 +11885,7 @@ components:
           properties:
             type: { type: string, const: text }
             data: { type: string }
+            mtime: { type: integer }
         - type: object
           required: [type]
           properties:

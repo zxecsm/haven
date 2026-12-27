@@ -9,7 +9,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -34,10 +33,11 @@ const (
 	terminalMaxTimerDelayMs      = 2_147_483_647
 	terminalWriteTimeout         = 10 * time.Second
 
-	terminalCloseSessionInvalid = 4001
-	terminalCloseHostNotFound   = 4004
-	terminalCloseTooMany        = 4029
-	terminalCloseServerRestart  = 1012
+	terminalCloseSessionInvalid  = 4001
+	terminalCloseHostNotFound    = 4004
+	terminalCloseTooMany         = 4029
+	terminalCloseSessionReplaced = 4009
+	terminalCloseServerRestart   = 1012
 )
 
 var (
@@ -69,6 +69,7 @@ type terminalSession struct {
 
 	userID    string
 	sessionID string
+	hostID    string
 	key       string
 	cfg       *sshConnectConfig
 
@@ -109,6 +110,26 @@ func (m *terminalManager) reserveSlot(userID string) bool {
 	defer m.mu.Unlock()
 	if m.userCount[userID] >= terminalMaxSessionsPerUser {
 		return false
+	}
+	m.userCount[userID]++
+	return true
+}
+
+// reserveSlotForKey 允许同一 key 的重连在新会话就绪前短暂多占一个槽位，
+// 这样新会话建立失败时旧会话仍能保留，成功后再由旧会话释放槽位。
+func (m *terminalManager) reserveSlotForKey(userID, key string) bool {
+	if key == "" {
+		return m.reserveSlot(userID)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.userCount[userID] >= terminalMaxSessionsPerUser {
+		if _, ok := m.sessionKeys[terminalKeyOf(userID, key)]; !ok {
+			return false
+		}
+		if m.userCount[userID] > terminalMaxSessionsPerUser {
+			return false
+		}
 	}
 	m.userCount[userID]++
 	return true
@@ -217,7 +238,9 @@ func (m *terminalManager) sendData(sess *terminalSession, text string) {
 	if closed {
 		return
 	}
-	m.sendJSON(sess, map[string]any{"t": "data", "data": text})
+	if !m.sendJSON(sess, map[string]any{"t": "data", "data": text}) {
+		m.closeAbruptly(sess)
+	}
 }
 
 func (m *terminalManager) endSession(sess *terminalSession, code int, reason string) {
@@ -310,35 +333,34 @@ func (m *terminalManager) closeAbruptly(sess *terminalSession) {
 	}
 }
 
-func (m *terminalManager) replaceKeyedSession(userID, key string) {
-	if key == "" {
-		return
-	}
-	keyID := terminalKeyOf(userID, key)
-	m.mu.Lock()
-	old := m.sessionKeys[keyID]
-	delete(m.sessionKeys, keyID)
-	m.mu.Unlock()
-	if old != nil {
-		m.closeAbruptly(old)
-	}
-}
-
 func (m *terminalManager) registerSession(sess *terminalSession) {
 	keyID := ""
 	if sess.key != "" {
 		keyID = terminalKeyOf(sess.userID, sess.key)
 	}
-	var old *terminalSession
 	m.mu.Lock()
 	if keyID != "" {
-		old = m.sessionKeys[keyID]
-		m.sessionKeys[keyID] = sess
+		if _, exists := m.sessionKeys[keyID]; !exists {
+			m.sessionKeys[keyID] = sess
+		}
 	}
 	m.sessions[sess] = struct{}{}
 	m.mu.Unlock()
+}
+
+// activateKeyedSession 在新终端真正就绪后接管同 key 的旧会话，
+// 避免新连接鉴权/拨号失败时误杀仍然可用的旧会话。
+func (m *terminalManager) activateKeyedSession(sess *terminalSession) {
+	if sess.key == "" {
+		return
+	}
+	keyID := terminalKeyOf(sess.userID, sess.key)
+	m.mu.Lock()
+	old := m.sessionKeys[keyID]
+	m.sessionKeys[keyID] = sess
+	m.mu.Unlock()
 	if old != nil && old != sess {
-		m.closeAbruptly(old)
+		m.endSession(old, terminalCloseSessionReplaced, "session replaced")
 	}
 }
 
@@ -469,7 +491,7 @@ func (m *terminalManager) heartbeatTick() {
 		}
 		m.sendControlPing(sess)
 		if !m.sendJSON(sess, map[string]any{"t": "ping"}) {
-			// 连接已不可用，读循环会回收
+			m.closeAbruptly(sess)
 		}
 	}
 }
@@ -487,11 +509,7 @@ func terminalSameOrigin(r *http.Request) bool {
 	if origin == "" {
 		return true
 	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, r.Host)
+	return originHostMatches(origin, r.Host)
 }
 
 func (m *terminalManager) failUpgrade(c *gin.Context, code int, reason, message string, retryable bool) {
@@ -577,11 +595,7 @@ func (s *serverState) handleTerminalWS(c *gin.Context) {
 		key = rawKey
 	}
 
-	if key != "" {
-		mgr.replaceKeyedSession(user.ID, key)
-	}
-
-	if !mgr.reserveSlot(user.ID) {
+	if !mgr.reserveSlotForKey(user.ID, key) {
 		mgr.failUpgrade(c, terminalCloseTooMany, "too many sessions",
 			fmt.Sprintf("最多同时打开 %d 个终端", terminalMaxSessionsPerUser), true)
 		return
@@ -619,7 +633,7 @@ func (s *serverState) handleTerminalWS(c *gin.Context) {
 	conn.SetReadLimit(terminalMaxPayload)
 
 	sess := &terminalSession{
-		mgr: mgr, ws: conn, userID: user.ID, sessionID: resolved.SessionID,
+		mgr: mgr, ws: conn, userID: user.ID, sessionID: resolved.SessionID, hostID: hostID,
 		key: key, cfg: cfg, expiresAt: *deadline, lastSeenAt: timeutil.NowMs(),
 		cols: 80, rows: 24, slotHeld: true,
 	}
@@ -760,6 +774,8 @@ func (m *terminalManager) runTerminalSSH(sess *terminalSession) {
 	}
 	sess.cancel = cancel
 	cfg := sess.cfg
+	// 凭据只在建立连接时使用，会话建立后不再保留明文密码/私钥。
+	sess.cfg = nil
 	sess.mu.Unlock()
 
 	conn, err := m.state.sshDial(ctx, cfg, 9*time.Second)
@@ -833,6 +849,7 @@ func (m *terminalManager) runTerminalSSH(sess *terminalSession) {
 	if currentCols != cols || currentRows != rows {
 		_ = sshSession.WindowChange(currentRows, currentCols)
 	}
+	m.activateKeyedSession(sess)
 	m.sendJSON(sess, map[string]any{"t": "ready"})
 
 	go func() {
@@ -933,6 +950,18 @@ func (m *terminalManager) closeOtherSessionTerminals(userID, keepSessionID, reas
 	}
 }
 
+func (m *terminalManager) closeHostTerminals(userID, hostID, reason string) {
+	if hostID == "" {
+		return
+	}
+	for _, sess := range m.snapshotSessions() {
+		if sess.userID != userID || sess.hostID != hostID {
+			continue
+		}
+		m.endSession(sess, terminalCloseHostNotFound, reason)
+	}
+}
+
 func (m *terminalManager) shutdown() {
 	m.mu.Lock()
 	m.closing = true
@@ -981,6 +1010,12 @@ func (s *serverState) closeSSHOtherSessionConnections(userID, keepSessionID, rea
 	rt := s.sshRuntime()
 	rt.terminal.closeOtherSessionTerminals(userID, keepSessionID, reason)
 	rt.sftp.closeOtherSessions(userID, keepSessionID)
+}
+
+func (s *serverState) closeSSHHostConnections(userID, hostID, reason string) {
+	rt := s.sshRuntime()
+	rt.terminal.closeHostTerminals(userID, hostID, reason)
+	rt.sftp.closeHost(userID, hostID)
 }
 
 func (s *serverState) closeAllSFTPConnections() {

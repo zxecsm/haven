@@ -99,9 +99,9 @@ type sshGroupPatch struct {
 	SortOrder   *int64
 }
 
-func sshGroupUpdate(ctx context.Context, q sshSQL, idValue string, patch sshGroupPatch, now int64) (*sshGroupRow, error) {
+func sshGroupUpdate(ctx context.Context, q sshSQL, userID, idValue string, patch sshGroupPatch, now int64) (*sshGroupRow, error) {
 	sets := make([]string, 0, 4)
-	values := make([]any, 0, 5)
+	values := make([]any, 0, 6)
 	if patch.Name != nil {
 		sets = append(sets, "name = ?")
 		values = append(values, *patch.Name)
@@ -116,9 +116,9 @@ func sshGroupUpdate(ctx context.Context, q sshSQL, idValue string, patch sshGrou
 	}
 	sets = append(sets, "updated_at = ?")
 	values = append(values, now)
-	values = append(values, idValue)
+	values = append(values, idValue, userID)
 	row := q.QueryRowContext(ctx,
-		"UPDATE ssh_group SET "+strings.Join(sets, ", ")+" WHERE id = ? RETURNING "+sshGroupColumns,
+		"UPDATE ssh_group SET "+strings.Join(sets, ", ")+" WHERE id = ? AND user_id = ? RETURNING "+sshGroupColumns,
 		values...)
 	out, err := sshScanGroup(row)
 	if err != nil {
@@ -222,9 +222,9 @@ type sshHostPatch struct {
 	SortOrder  *int64
 }
 
-func sshHostUpdate(ctx context.Context, q sshSQL, idValue string, patch sshHostPatch, now int64) (*sshHostRow, error) {
+func sshHostUpdate(ctx context.Context, q sshSQL, userID, idValue string, patch sshHostPatch, now int64) (*sshHostRow, error) {
 	sets := make([]string, 0, 9)
-	values := make([]any, 0, 10)
+	values := make([]any, 0, 11)
 	if patch.GroupIDSet {
 		sets = append(sets, "group_id = ?")
 		values = append(values, sshNullStringArg(patch.GroupID))
@@ -259,9 +259,9 @@ func sshHostUpdate(ctx context.Context, q sshSQL, idValue string, patch sshHostP
 	}
 	sets = append(sets, "updated_at = ?")
 	values = append(values, now)
-	values = append(values, idValue)
+	values = append(values, idValue, userID)
 	out, err := sshScanHost(q.QueryRowContext(ctx,
-		"UPDATE ssh_host SET "+strings.Join(sets, ", ")+" WHERE id = ? RETURNING "+sshHostColumns,
+		"UPDATE ssh_host SET "+strings.Join(sets, ", ")+" WHERE id = ? AND user_id = ? RETURNING "+sshHostColumns,
 		values...))
 	if err != nil {
 		return nil, fmt.Errorf("更新 SSH 配置失败: %w", err)
@@ -304,6 +304,27 @@ func sshKnownHostRemoveHost(ctx context.Context, q sshSQL, userID, host string, 
 	_, err := q.ExecContext(ctx,
 		"DELETE FROM ssh_known_host WHERE user_id = ? AND host = ? AND port = ?", userID, host, port)
 	return err
+}
+
+func sshHostCountUsingTarget(ctx context.Context, q sshSQL, userID, hostKey string, port int, excludeID string) (int, error) {
+	var total int
+	err := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM ssh_host
+		 WHERE user_id = ? AND LOWER(TRIM(host)) = ? AND port = ? AND id <> ?`,
+		userID, strings.ToLower(strings.TrimSpace(hostKey)), port, excludeID).Scan(&total)
+	return total, err
+}
+
+// sshKnownHostRemoveIfUnused 仅当没有其他主机配置仍在使用该 host:port 时移除指纹。
+func (s *serverState) sshKnownHostRemoveIfUnused(ctx context.Context, q sshSQL, userID, hostKey string, port int) error {
+	used, err := sshHostCountUsingTarget(ctx, q, userID, hostKey, port, "")
+	if err != nil {
+		return err
+	}
+	if used > 0 {
+		return nil
+	}
+	return sshKnownHostRemoveHost(ctx, q, userID, hostKey, port)
 }
 
 /* ------------------------------ 快捷命令分组 ------------------------------- */
@@ -370,9 +391,9 @@ func sshQuickGroupCreate(ctx context.Context, q sshSQL, idValue, userID, title s
 	return out, nil
 }
 
-func sshQuickGroupUpdate(ctx context.Context, q sshSQL, idValue string, title *string, sortOrder *int64, now int64) (*sshQuickGroupRow, error) {
+func sshQuickGroupUpdate(ctx context.Context, q sshSQL, userID, idValue string, title *string, sortOrder *int64, now int64) (*sshQuickGroupRow, error) {
 	sets := make([]string, 0, 3)
-	values := make([]any, 0, 4)
+	values := make([]any, 0, 5)
 	if title != nil {
 		sets = append(sets, "title = ?")
 		values = append(values, *title)
@@ -383,9 +404,9 @@ func sshQuickGroupUpdate(ctx context.Context, q sshSQL, idValue string, title *s
 	}
 	sets = append(sets, "updated_at = ?")
 	values = append(values, now)
-	values = append(values, idValue)
+	values = append(values, idValue, userID)
 	out, err := sshScanQuickGroup(q.QueryRowContext(ctx,
-		"UPDATE ssh_quick_group SET "+strings.Join(sets, ", ")+" WHERE id = ? RETURNING "+sshQuickGroupColumns,
+		"UPDATE ssh_quick_group SET "+strings.Join(sets, ", ")+" WHERE id = ? AND user_id = ? RETURNING "+sshQuickGroupColumns,
 		values...))
 	if err != nil {
 		return nil, fmt.Errorf("更新快捷命令分组失败: %w", err)
@@ -473,9 +494,9 @@ type sshQuickCommandPatch struct {
 	SortOrder *int64
 }
 
-func sshQuickCommandUpdate(ctx context.Context, q sshSQL, idValue string, patch sshQuickCommandPatch, now int64) (*sshQuickCommandRow, error) {
+func sshQuickCommandUpdate(ctx context.Context, q sshSQL, userID, idValue string, patch sshQuickCommandPatch, now int64) (*sshQuickCommandRow, error) {
 	sets := make([]string, 0, 6)
-	values := make([]any, 0, 7)
+	values := make([]any, 0, 8)
 	if patch.GroupID != nil {
 		sets = append(sets, "group_id = ?")
 		values = append(values, *patch.GroupID)
@@ -502,9 +523,9 @@ func sshQuickCommandUpdate(ctx context.Context, q sshSQL, idValue string, patch 
 	}
 	sets = append(sets, "updated_at = ?")
 	values = append(values, now)
-	values = append(values, idValue)
+	values = append(values, idValue, userID)
 	out, err := sshScanQuickCommand(q.QueryRowContext(ctx,
-		"UPDATE ssh_quick_command SET "+strings.Join(sets, ", ")+" WHERE id = ? RETURNING "+sshQuickCommandColumns,
+		"UPDATE ssh_quick_command SET "+strings.Join(sets, ", ")+" WHERE id = ? AND user_id = ? RETURNING "+sshQuickCommandColumns,
 		values...))
 	if err != nil {
 		return nil, fmt.Errorf("更新快捷命令失败: %w", err)

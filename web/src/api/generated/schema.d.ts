@@ -5052,6 +5052,23 @@ export interface paths {
         patch: operations["updateSSHHost"];
         trace?: never;
     };
+    "/api/ssh/hosts/{id}/known-host/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 重置已保存主机的信任指纹 */
+        post: operations["resetSSHHostKnownHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ssh/hosts/{id}/test": {
         parameters: {
             query?: never;
@@ -5532,6 +5549,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ssh/sftp/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** SFTP 移动文件或目录 */
+        post: operations["moveSSHSFTP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ssh/sftp/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** SFTP 复制文件或目录 */
+        post: operations["copySSHSFTP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ssh/sftp/chmod": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** SFTP 修改权限位 */
+        post: operations["chmodSSHSFTP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ssh/sftp/delete": {
         parameters: {
             query?: never;
@@ -5543,6 +5611,23 @@ export interface paths {
         put?: never;
         /** SFTP 删除路径 */
         post: operations["deleteSSHSFTP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ssh/sftp/download-zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** SFTP 将文件或目录压缩为 ZIP 下载 */
+        get: operations["downloadZipSSHSFTP"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7672,6 +7757,7 @@ export interface components {
             privateKey?: string;
             passphrase?: string;
             groupId?: string | null;
+            expectedUpdatedAt?: number;
         };
         SshGroupInput: {
             name: string;
@@ -7740,6 +7826,17 @@ export interface components {
             sessionId: string;
             path: string;
             content: string;
+            expectedMtime?: number;
+        };
+        SshSFTPMoveRequest: {
+            sessionId: string;
+            path: string;
+            targetDir: string;
+        };
+        SshSFTPChmodRequest: {
+            sessionId: string;
+            path: string;
+            mode: string;
         };
         SshSFTPDeleteRequest: {
             sessionId: string;
@@ -7753,6 +7850,7 @@ export interface components {
             /** @constant */
             type: "text";
             data: string;
+            mtime?: number;
         } | {
             /** @constant */
             type: "other";
@@ -18040,6 +18138,31 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    resetSSHHostKnownHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     testSSHHost: {
         parameters: {
             query?: never;
@@ -18896,6 +19019,89 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    moveSSHSFTP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SshSFTPMoveRequest"];
+            };
+        };
+        responses: {
+            /** @description 已移动 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    copySSHSFTP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SshSFTPMoveRequest"];
+            };
+        };
+        responses: {
+            /** @description 已复制 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    chmodSSHSFTP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SshSFTPChmodRequest"];
+            };
+        };
+        responses: {
+            /** @description 已修改 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     deleteSSHSFTP: {
         parameters: {
             query?: never;
@@ -18916,6 +19122,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    downloadZipSSHSFTP: {
+        parameters: {
+            query: {
+                sessionId: string;
+                path: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ZIP 文件内容 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             400: components["responses"]["BadRequest"];

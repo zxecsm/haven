@@ -513,7 +513,11 @@ func (s *serverState) sshUpdateHost(ctx context.Context, userID, idValue string,
 	if err := s.sshAssertGroup(ctx, q, userID, p.GroupID.Value); err != nil {
 		return nil, err
 	}
+	if p.ExpectedUpdatedAt != nil && existing.UpdatedAt != *p.ExpectedUpdatedAt {
+		return nil, apperr.Conflict("主机已被其他设备修改，请刷新后重试")
+	}
 	secretValue := existing.Secret
+	secretChanged := false
 	if p.Password != nil || p.PrivateKey != nil || p.Passphrase != nil || p.AuthType != nil {
 		current, err := s.sshDecryptSecretValue(existing.Secret)
 		if err != nil {
@@ -529,6 +533,9 @@ func (s *serverState) sshUpdateHost(ctx context.Context, userID, idValue string,
 		if p.Passphrase != nil {
 			nextSecret.Passphrase = *p.Passphrase
 		}
+		if nextSecret.Password != current.Password || nextSecret.PrivateKey != current.PrivateKey || nextSecret.Passphrase != current.Passphrase {
+			secretChanged = true
+		}
 		secretValue, err = s.sshBuildSecret(fields.AuthType, nextSecret)
 		if err != nil {
 			return nil, err
@@ -542,9 +549,27 @@ func (s *serverState) sshUpdateHost(ctx context.Context, userID, idValue string,
 		patch.GroupIDSet = true
 		patch.GroupID = p.GroupID.Value
 	}
-	row, err := sshHostUpdate(ctx, q, idValue, patch, timeutil.NowMs())
+	row, err := sshHostUpdate(ctx, q, userID, idValue, patch, timeutil.NowMs())
 	if err != nil {
 		return nil, err
+	}
+	oldHostKey := strings.ToLower(noteTrimSpace(existing.Host))
+	hostChanged := oldHostKey != strings.ToLower(noteTrimSpace(fields.Host)) || existing.Port != fields.Port
+	connectionChanged := hostChanged || existing.Username != fields.Username ||
+		existing.AuthType != fields.AuthType || secretChanged
+	if hostChanged {
+		other, err := sshHostCountUsingTarget(ctx, q, userID, oldHostKey, existing.Port, idValue)
+		if err != nil {
+			return nil, err
+		}
+		if other == 0 {
+			if err := sshKnownHostRemoveHost(ctx, q, userID, oldHostKey, existing.Port); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if connectionChanged {
+		s.closeSSHHostConnections(userID, idValue, "host updated")
 	}
 	public := sshToPublicHost(row)
 	return &public, nil
@@ -562,9 +587,10 @@ func (s *serverState) sshRemoveHost(ctx context.Context, userID, idValue string)
 		return err
 	}
 	hostKey := strings.ToLower(noteTrimSpace(existing.Host))
-	if err := sshKnownHostRemoveHost(ctx, s.db.SQL, userID, hostKey, existing.Port); err != nil {
+	if err := s.sshKnownHostRemoveIfUnused(ctx, s.db.SQL, userID, hostKey, existing.Port); err != nil {
 		return err
 	}
+	s.closeSSHHostConnections(userID, idValue, "host deleted")
 	return nil
 }
 
@@ -593,14 +619,20 @@ func (s *serverState) sshRemoveHosts(ctx context.Context, userID string, ids []s
 		}
 		for _, row := range existing {
 			hostKey := strings.ToLower(noteTrimSpace(row.Host))
-			if err := sshKnownHostRemoveHost(ctx, tx, userID, hostKey, row.Port); err != nil {
+			if err := s.sshKnownHostRemoveIfUnused(ctx, tx, userID, hostKey, row.Port); err != nil {
 				return err
 			}
 		}
 		removed = len(unique)
 		return nil
 	})
-	return removed, err
+	if err != nil {
+		return 0, err
+	}
+	for _, idValue := range unique {
+		s.closeSSHHostConnections(userID, idValue, "host deleted")
+	}
+	return removed, nil
 }
 
 func (s *serverState) sshPositionHosts(ctx context.Context, userID string, ids []string, groupID *string, beforeID, afterID *string) error {
@@ -677,7 +709,7 @@ func (s *serverState) sshPositionHosts(ctx context.Context, userID string, ids [
 		for sortOrder, row := range merged {
 			if !sshNullStringEqual(row.GroupID, groupID) || row.SortOrder != int64(sortOrder) {
 				so := int64(sortOrder)
-				if _, err := sshHostUpdate(ctx, tx, row.ID, sshHostPatch{
+				if _, err := sshHostUpdate(ctx, tx, userID, row.ID, sshHostPatch{
 					GroupIDSet: true, GroupID: groupID, SortOrder: &so,
 				}, now); err != nil {
 					return err
@@ -737,11 +769,17 @@ func (s *serverState) sshUpdateGroup(ctx context.Context, userID, idValue string
 	if existing == nil {
 		return nil, apperr.NotFound("分组不存在")
 	}
-	if p.ParentID.Present && p.ParentID.Value != nil {
-		if err := s.sshAssertGroupParent(ctx, q, userID, idValue, *p.ParentID.Value); err != nil {
+	if p.ParentID.Present {
+		if p.ParentID.Value != nil {
+			if err := s.sshAssertGroupParent(ctx, q, userID, idValue, *p.ParentID.Value); err != nil {
+				return nil, err
+			}
+		}
+		all, err := sshGroupListByUser(ctx, q, userID)
+		if err != nil {
 			return nil, err
 		}
-		if err := s.sshAssertGroupDepth(ctx, q, userID, p.ParentID.Value); err != nil {
+		if err := s.sshAssertGroupMoveDepth(ctx, q, userID, []string{idValue}, p.ParentID.Value, all); err != nil {
 			return nil, err
 		}
 	}
@@ -754,7 +792,7 @@ func (s *serverState) sshUpdateGroup(ctx context.Context, userID, idValue string
 		namePtr = &trimmed
 	}
 	patch := sshGroupPatch{Name: namePtr, ParentIDSet: p.ParentID.Present, ParentID: p.ParentID.Value}
-	row, err := sshGroupUpdate(ctx, q, idValue, patch, timeutil.NowMs())
+	row, err := sshGroupUpdate(ctx, q, userID, idValue, patch, timeutil.NowMs())
 	if err != nil {
 		return nil, err
 	}
@@ -889,7 +927,7 @@ func (s *serverState) sshPositionGroups(ctx context.Context, userID string, ids 
 		for sortOrder, row := range merged {
 			if !sshNullStringEqual(row.ParentID, parentID) || row.SortOrder != int64(sortOrder) {
 				so := int64(sortOrder)
-				if _, err := sshGroupUpdate(ctx, tx, row.ID, sshGroupPatch{
+				if _, err := sshGroupUpdate(ctx, tx, userID, row.ID, sshGroupPatch{
 					ParentIDSet: true, ParentID: parentID, SortOrder: &so,
 				}, now); err != nil {
 					return err

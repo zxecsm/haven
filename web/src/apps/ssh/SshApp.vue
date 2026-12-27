@@ -41,7 +41,7 @@ import {
 } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 
 import { sshApi, type SshHostInput } from '@/api/ssh';
 import ListSkeleton from '@/components/ListSkeleton.vue';
@@ -59,6 +59,7 @@ import { useAuthStore } from '@/stores/auth';
 import type { SshExportConfig, SshGroup, SshHost, SshImportResult } from '@/types/api';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
+import { windowCloseGuardKey } from '@/composables/windowCloseGuard';
 
 import QuickCommandsBar from './QuickCommandsBar.vue';
 import SshFileManager from './SshFileManager.vue';
@@ -70,6 +71,7 @@ const dialog = useSafeDialog();
 const settings = useSettingsStore();
 const realtime = useRealtimeStore();
 const auth = useAuthStore();
+const registerWindowGuard = inject(windowCloseGuardKey, null);
 const sshHostLimit = computed(() => auth.runtimeLimits.sshHosts);
 const sshGroupLimit = computed(() => auth.runtimeLimits.sshGroups);
 
@@ -498,10 +500,14 @@ async function onTreeDrop(event: DragEvent): Promise<void> {
   }
 }
 
+let treeLoadSeq = 0;
+
 async function loadTree(): Promise<void> {
+  const seq = ++treeLoadSeq;
   loading.value = true;
   try {
     const result = await sshApi.tree();
+    if (seq !== treeLoadSeq) return;
     groups.value = result.groups;
     hosts.value = result.hosts;
     if (
@@ -513,9 +519,10 @@ async function loadTree(): Promise<void> {
     pruneTreeSelection();
     syncOpenTabs();
   } catch (error) {
+    if (seq !== treeLoadSeq) return;
     message.error((error as Error).message);
   } finally {
-    loading.value = false;
+    if (seq === treeLoadSeq) loading.value = false;
   }
 }
 
@@ -535,9 +542,13 @@ function syncOpenTabs(): void {
   if (removed.length > 0) closeTabsByIds(removed);
 }
 
+let historyLoadSeq = 0;
+
 async function loadHistory(): Promise<void> {
+  const seq = ++historyLoadSeq;
   try {
-    history.value = await sshApi.history();
+    const items = await sshApi.history();
+    if (seq === historyLoadSeq) history.value = items;
   } catch {
     // 历史命令失败不影响终端
   }
@@ -702,7 +713,10 @@ async function saveHost(): Promise<void> {
   savingHost.value = true;
   try {
     if (editingHost.value) {
-      await sshApi.updateHost(editingHost.value.id, hostPayload());
+      await sshApi.updateHost(editingHost.value.id, {
+        ...hostPayload(),
+        expectedUpdatedAt: editingHost.value.updatedAt,
+      });
       message.success('已保存');
     } else {
       await sshApi.createHost(hostPayload());
@@ -745,13 +759,32 @@ async function testHost(): Promise<void> {
 
 const hostMenuOptions: DropdownOption[] = [
   { label: '编辑', key: 'edit' },
+  { label: '重置信任指纹', key: 'reset-key' },
   dividerOption('divider-edit'),
   dangerOption('删除主机', 'delete'),
 ];
 
 function onHostMenuSelect(key: string, host: SshHost): void {
   if (key === 'edit') void startEditHost(host);
+  else if (key === 'reset-key') resetHostKey(host);
   else if (key === 'delete') removeHost(host);
+}
+
+function resetHostKey(host: SshHost): void {
+  dialog.warning({
+    title: '重置信任指纹',
+    content: `将清除「${host.title}」的主机密钥指纹，下次连接会重新记录新指纹。仅在确认远端主机确实重装或更换密钥后操作。`,
+    positiveText: '重置',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await sshApi.resetHostKey(host.id);
+        message.success('已重置信任指纹');
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
 }
 
 function removeHost(host: SshHost): void {
@@ -885,14 +918,16 @@ const TERMINAL_RESUME_PING_TIMEOUT_MS = 5_000;
 /** 连续重连次数上限，超过后交给用户手动重连 */
 const TERMINAL_RECONNECT_MAX = 10;
 
-/** 与 server/src/realtime/terminal.ts 的关闭码保持一致 */
+/** 与后端 /ws/terminal 关闭码保持一致 */
 const CLOSE_SESSION_INVALID = 4001;
 const CLOSE_HOST_NOT_FOUND = 4004;
+const CLOSE_SESSION_REPLACED = 4009;
 
 function closeReasonText(reason?: string): string | undefined {
   if (!reason) return undefined;
   if (
     reason === 'session expired' ||
+    reason === 'session invalid' ||
     reason === 'session revoked' ||
     reason === 'sessions revoked' ||
     reason === 'account changed' ||
@@ -905,6 +940,10 @@ function closeReasonText(reason?: string): string | undefined {
   ) {
     return '登录状态已失效，请重新登录';
   }
+  if (reason === 'logout') return '登录状态已退出，请重新登录';
+  if (reason === 'session replaced') return '终端会话已被新的连接替换';
+  if (reason === 'host deleted') return '主机已被删除';
+  if (reason === 'host updated') return '主机配置已变更，请重新连接';
   return undefined;
 }
 
@@ -973,26 +1012,31 @@ const refreshSshQuick = useDebounceFn(() => {
   void quickCommandsRef.value?.reload();
 }, 150);
 
-watch(
-  () => realtime.lastEvent,
-  (event) => {
-    if (!event || event.topic !== 'ssh') return;
-    const data = event.data as { type?: string } | null;
-    if (data?.type === 'hosts') refreshSshHosts();
-    else if (data?.type === 'quick') refreshSshQuick();
-  },
-);
+const refreshSshHistory = useDebounceFn(() => {
+  void loadHistory();
+}, 150);
 
-let sshRealtimeHadOpened = realtime.status === 'open';
+// 注：realtime 订阅在 onBeforeUnmount 中取消
+const unsubscribeSshRealtime = realtime.subscribe((event) => {
+  if (event.topic !== 'ssh') return;
+  const data = event.data as { type?: string; items?: string[] } | null;
+  if (data?.type === 'hosts') refreshSshHosts();
+  else if (data?.type === 'quick') refreshSshQuick();
+  else if (data?.type === 'history') {
+    if (Array.isArray(data.items)) {
+      historyLoadSeq += 1;
+      history.value = data.items;
+    } else refreshSshHistory();
+  }
+});
+
 watch(
   () => realtime.status,
   (status) => {
     if (status !== 'open') return;
-    if (sshRealtimeHadOpened) {
-      void loadTree();
-      void quickCommandsRef.value?.reload();
-    }
-    sshRealtimeHadOpened = true;
+    refreshSshHosts();
+    void quickCommandsRef.value?.reload();
+    refreshSshHistory();
   },
 );
 
@@ -1213,15 +1257,15 @@ watch(activeId, () => updateVisibleTabs());
 function onOverflowTabSelect(key: string | number): void {
   const value = String(key);
   if (value === 'close-left') {
-    closeTabsForAction('left', activeId.value);
+    void closeTabsForAction('left', activeId.value);
     return;
   }
   if (value === 'close-right') {
-    closeTabsForAction('right', activeId.value);
+    void closeTabsForAction('right', activeId.value);
     return;
   }
   if (value === 'close-all') {
-    closeTabsForAction('all', activeId.value);
+    void closeTabsForAction('all', activeId.value);
     return;
   }
   if (value.startsWith('tab:')) activate(value.slice(4));
@@ -1315,42 +1359,39 @@ function closeTabsByIds(ids: string[]): void {
 
 type TabCloseAction = 'current' | 'left' | 'right' | 'others' | 'all';
 
-function closeTabsForAction(action: TabCloseAction, id: string): void {
+async function closeTabsForAction(action: TabCloseAction, id: string): Promise<void> {
   const index = tabs.value.findIndex((tab) => tab.id === id);
   if (index < 0) return;
 
+  let ids: string[] = [];
+  let title = '关闭终端标签页';
+  let content = '';
   if (action === 'current') {
-    closeTabsByIds([id]);
-    return;
+    ids = [id];
+    content = `确定关闭当前标签页吗？当前终端会话会立即断开。`;
+  } else if (action === 'left') {
+    ids = tabs.value.slice(0, index).map((tab) => tab.id);
+    content = `确定关闭左侧 ${ids.length} 个终端标签页吗？这些会话会立即断开。`;
+  } else if (action === 'right') {
+    ids = tabs.value.slice(index + 1).map((tab) => tab.id);
+    content = `确定关闭右侧 ${ids.length} 个终端标签页吗？这些会话会立即断开。`;
+  } else if (action === 'others') {
+    ids = tabs.value.filter((tab) => tab.id !== id).map((tab) => tab.id);
+    content = `确定关闭其他 ${ids.length} 个终端标签页吗？这些会话会立即断开。`;
+  } else {
+    ids = tabs.value.map((tab) => tab.id);
+    title = '关闭全部标签页';
+    content = `确定关闭 ${ids.length} 个终端标签页吗？所有会话会立即断开。`;
   }
-  if (action === 'left') {
-    closeTabsByIds(tabs.value.slice(0, index).map((tab) => tab.id));
-    return;
-  }
-  if (action === 'right') {
-    closeTabsByIds(tabs.value.slice(index + 1).map((tab) => tab.id));
-    return;
-  }
-  if (action === 'others') {
-    closeTabsByIds(tabs.value.filter((tab) => tab.id !== id).map((tab) => tab.id));
-    return;
-  }
-
-  dialog.warning({
-    title: '关闭全部标签页',
-    content: `确定关闭 ${tabs.value.length} 个终端标签页吗？`,
-    positiveText: '全部关闭',
-    negativeText: '取消',
-    onPositiveClick: () => {
-      closeTabsByIds(tabs.value.map((tab) => tab.id));
-    },
-  });
+  if (ids.length === 0) return;
+  const ok = await confirmCloseTabs(ids, title, content);
+  if (ok) closeTabsByIds(ids);
 }
 
 function runTabMenuAction(action: TabCloseAction): void {
   const id = tabMenu.tabId;
   closeTabMenu();
-  closeTabsForAction(action, id);
+  void closeTabsForAction(action, id);
 }
 
 const root = ref<HTMLElement>();
@@ -1366,6 +1407,7 @@ const historyOpen = ref(false);
 const ctrlActive = ref(false);
 const altActive = ref(false);
 const fileManagerOpen = ref(false);
+const fileManagerRef = ref<InstanceType<typeof SshFileManager> | null>(null);
 const fullWidth = ref(false);
 // 移动端不提供全宽模式，窗口缩窄后自动退出，避免侧边栏被永久隐藏
 watch(compact, (value) => {
@@ -1385,6 +1427,18 @@ const logOpen = ref(false);
 const logText = ref('');
 
 let tabSeq = 0;
+
+/** 当前页面实例的随机标识：避免不同设备/标签页打开同一主机时生成相同的终端 key。 */
+function newClientInstanceId(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  const part = () => Math.random().toString(36).slice(2, 10);
+  return `${Date.now().toString(36)}-${part()}-${part()}`;
+}
+
+const clientInstanceId = newClientInstanceId();
 
 function setTermEl(id: string, el: Element | null): void {
   if (el instanceof HTMLElement) termEls.set(id, el);
@@ -1614,7 +1668,7 @@ function openHost(host: SshHost): void {
   }
 
   const tab: TerminalTab = {
-    id: `${host.id}-${++tabSeq}`,
+    id: `${host.id}-${++tabSeq}-${clientInstanceId}`,
     title: host.title,
     host,
     status: 'connecting',
@@ -1820,6 +1874,11 @@ function connectTerminal(session: Session): void {
       tab.error = 'SSH 配置不存在或已被删除';
       return;
     }
+    if (code === CLOSE_SESSION_REPLACED) {
+      tab.status = 'error';
+      tab.error = '终端会话已被新的连接替换';
+      return;
+    }
 
     // 1006 网络断开、1012 服务端重启、4029 临时超限等统一走退避重连
     scheduleReconnect(session);
@@ -1943,6 +2002,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopTerminalPing();
+  unsubscribeSshRealtime();
   document.removeEventListener('visibilitychange', resumeTerminals);
   window.removeEventListener('online', resumeTerminals);
   window.removeEventListener('pageshow', resumeTerminals);
@@ -1998,8 +2058,55 @@ function activate(id: string): void {
   }
 }
 
+function confirmCloseTabs(ids: string[], title: string, content: string): Promise<boolean> {
+  if (ids.length === 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    dialog.warning({
+      title,
+      content,
+      positiveText: '关闭',
+      negativeText: '取消',
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+      onMaskClick: () => finish(false),
+    });
+  });
+}
+
+if (registerWindowGuard) {
+  registerWindowGuard(async () => {
+    const hasTabs = tabs.value.length > 0;
+    if (!hasTabs && !fileManagerOpen.value) return true;
+    const pendingWork = fileManagerOpen.value && fileManagerRef.value?.hasPendingWork?.();
+    const parts: string[] = [];
+    if (hasTabs) parts.push(`${tabs.value.length} 个终端会话`);
+    if (fileManagerOpen.value) parts.push('文件管理器');
+    const extra = pendingWork ? ' 文件管理器中还有未保存的编辑或进行中的上传。' : '';
+    return confirmCloseTabs(
+      hasTabs ? tabs.value.map((tab) => tab.id) : ['__window__'],
+      '关闭终端窗口',
+      `确定关闭窗口吗？${parts.join('、')}会立即断开。${extra}`,
+    );
+  });
+}
+
 function closeTab(id: string): void {
-  closeTabsByIds([id]);
+  const tab = tabs.value.find((item) => item.id === id);
+  if (!tab) return;
+  void confirmCloseTabs(
+    [id],
+    '关闭终端标签页',
+    `确定关闭「${tab.title}」吗？当前终端会话会立即断开。`,
+  ).then((ok) => {
+    if (ok) closeTabsByIds([id]);
+  });
 }
 
 function closeTabByHost(hostId: string): void {
@@ -2157,8 +2264,18 @@ function handleTermInput(data: string, session: Session): void {
   }
 
   const ws = session.ws;
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ t: 'input', data: out }));
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  // 单条 WS 消息受后端 256KB 限制，大段粘贴分片发送，避免整条连接被关闭。
+  const maxChunk = 32 * 1024;
+  for (let offset = 0; offset < out.length;) {
+    let end = Math.min(out.length, offset + maxChunk);
+    if (end < out.length) {
+      const code = out.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    }
+    if (end <= offset) end = Math.min(out.length, offset + 1);
+    ws.send(JSON.stringify({ t: 'input', data: out.slice(offset, end) }));
+    offset = end;
   }
 }
 
@@ -2791,6 +2908,7 @@ watch(
     </main>
 
     <SshFileManager
+      ref="fileManagerRef"
       v-model:show="fileManagerOpen"
       :host-id="activeTab?.host.id ?? ''"
       :host-title="activeTab?.title ?? ''"

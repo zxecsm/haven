@@ -175,15 +175,16 @@ type sshSecret struct {
 /* --------------------------------- 输入模型 -------------------------------- */
 
 type sshHostPayload struct {
-	Title      *string
-	Host       *string
-	Port       *int
-	Username   *string
-	AuthType   *string
-	Password   *string
-	PrivateKey *string
-	Passphrase *string
-	GroupID    triString
+	Title             *string
+	Host              *string
+	Port              *int
+	Username          *string
+	AuthType          *string
+	Password          *string
+	PrivateKey        *string
+	Passphrase        *string
+	GroupID           triString
+	ExpectedUpdatedAt *int64
 }
 
 type sshGroupPayload struct {
@@ -489,7 +490,7 @@ func sshParseHostPayload(c *gin.Context, partial bool) (*sshHostPayload, error) 
 	out := &sshHostPayload{}
 
 	if partial {
-		recognized := []string{"title", "host", "port", "username", "authType", "password", "privateKey", "passphrase", "groupId"}
+		recognized := []string{"title", "host", "port", "username", "authType", "password", "privateKey", "passphrase", "groupId", "expectedUpdatedAt"}
 		hasAny := false
 		for _, key := range recognized {
 			if sshHasKey(obj, key) {
@@ -586,6 +587,14 @@ func sshParseHostPayload(c *gin.Context, partial bool) (*sshHostPayload, error) 
 		return nil, err
 	}
 	out.GroupID = groupID
+	expected, err := sshParseOptionalAnyIntField(obj, "expectedUpdatedAt")
+	if err != nil {
+		return nil, err
+	}
+	if expected != nil && *expected <= 0 {
+		return nil, fieldError("expectedUpdatedAt", "数值不合法")
+	}
+	out.ExpectedUpdatedAt = expected
 	return out, nil
 }
 

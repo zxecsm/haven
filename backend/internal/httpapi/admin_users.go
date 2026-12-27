@@ -265,6 +265,9 @@ func (s *serverState) adminDeleteUserAccount(ctx context.Context, target *db.Use
 	if _, err := s.db.Users.Remove(ctx, target.ID); err != nil {
 		return err
 	}
+	if _, err := s.db.SQL.ExecContext(ctx, "DELETE FROM ssh_known_host WHERE user_id = ?", target.ID); err != nil {
+		s.logger.Warn("清理已删除用户 SSH 指纹失败", zap.String("userId", target.ID), zap.Error(err))
+	}
 
 	if err := s.cleanupOrphanConversationsAfterUserDelete(ctx); err != nil {
 		return err

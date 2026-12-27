@@ -29,6 +29,9 @@ type sshConnectConfig struct {
 	PrivateKey   string
 	Passphrase   string
 	Timeout      time.Duration
+	// RememberHostKey 为 true 时首次连接会记录主机指纹（TOFU）；
+	// 未保存配置的临时测试连接只校验已有指纹，不新增记录。
+	RememberHostKey bool
 }
 
 type sshConnection struct {
@@ -57,13 +60,14 @@ func (s *serverState) sshConnectionForHostRow(userID string, row *sshHostRow) (*
 		return nil, err
 	}
 	cfg := &sshConnectConfig{
-		UserID:       userID,
-		Host:         row.Host,
-		OriginalHost: row.Host,
-		Port:         row.Port,
-		Username:     row.Username,
-		AuthType:     row.AuthType,
-		Timeout:      9 * time.Second,
+		UserID:          userID,
+		Host:            row.Host,
+		OriginalHost:    row.Host,
+		Port:            row.Port,
+		Username:        row.Username,
+		AuthType:        row.AuthType,
+		Timeout:         9 * time.Second,
+		RememberHostKey: true,
 	}
 	if row.AuthType == "password" {
 		if sec.Password == "" {
@@ -159,7 +163,7 @@ func (s *serverState) sshResolveConnectConfig(ctx context.Context, userID, hostI
 	return cfg, nil
 }
 
-func (s *serverState) sshKnownHostVerifier(userID, host string, port int) ssh.HostKeyCallback {
+func (s *serverState) sshKnownHostVerifier(userID, host string, port int, remember bool) ssh.HostKeyCallback {
 	hostKey := strings.ToLower(noteTrimSpace(host))
 	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		sum := sha256.Sum256(key.Marshal())
@@ -171,6 +175,9 @@ func (s *serverState) sshKnownHostVerifier(userID, host string, port int) ssh.Ho
 			return err
 		}
 		if known == nil {
+			if !remember {
+				return nil
+			}
 			if err := sshKnownHostCreate(ctx, s.db.SQL, userID, hostKey, port, fingerprint, timeutil.NowMs()); err != nil {
 				return err
 			}
@@ -294,7 +301,7 @@ func (s *serverState) sshDial(ctx context.Context, cfg *sshConnectConfig, timeou
 	if err != nil {
 		return nil, err
 	}
-	hostKeyCallback := s.sshKnownHostVerifier(cfg.UserID, cfg.OriginalHost, cfg.Port)
+	hostKeyCallback := s.sshKnownHostVerifier(cfg.UserID, cfg.OriginalHost, cfg.Port, cfg.RememberHostKey)
 	clientCfg := &ssh.ClientConfig{
 		User:            cfg.Username,
 		Auth:            auth,

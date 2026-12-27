@@ -273,6 +273,9 @@ func (s *serverState) deleteAccount(ctx context.Context, userID, passwordVal str
 	if _, err := s.db.Users.Remove(ctx, row.ID); err != nil {
 		return err
 	}
+	if _, err := s.db.SQL.ExecContext(ctx, "DELETE FROM ssh_known_host WHERE user_id = ?", row.ID); err != nil {
+		s.logger.Warn("清理注销用户 SSH 指纹失败", zap.String("userId", row.ID), zap.Error(err))
+	}
 	if err := s.cleanupOrphanConversationsAfterUserDelete(ctx); err != nil {
 		s.logger.Warn("清理注销用户会话失败", zap.String("userId", row.ID), zap.Error(err))
 	}

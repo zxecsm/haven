@@ -275,8 +275,8 @@ func TestTerminalWebSocket(t *testing.T) {
 		})
 		_, closeCode, _ := terminalTestReadClose(t, first, 3*time.Second)
 		_ = first.Close()
-		if closeCode == 4001 {
-			t.Fatalf("old connection should not close with 4001")
+		if closeCode != 4009 {
+			t.Fatalf("old connection should close with 4009, got %d", closeCode)
 		}
 		if err := second.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(2*time.Second)); err != nil {

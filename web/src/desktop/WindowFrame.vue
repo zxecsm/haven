@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useWindowSize } from '@vueuse/core';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 
 import IconCopy from '~icons/lucide/copy';
 import IconMinus from '~icons/lucide/minus';
@@ -22,6 +22,7 @@ import {
 } from '@/stores/window';
 import { BASE_FONT_SIZE, pxToRem, viewportRem } from '@/utils/rem';
 import { windowRequestActive } from '@/utils/requestActivity';
+import { windowCloseGuardKey, type WindowCloseGuard } from '@/composables/windowCloseGuard';
 import { appRegistry } from './registry';
 
 const props = defineProps<{ win: WindowItem }>();
@@ -34,10 +35,33 @@ const isMac = computed(() => settings.windowStyle === 'macos');
 /** 当前窗口是否有用户触发的请求（进度条只显示在这个窗口内） */
 const requesting = computed(() => windowRequestActive(props.win.id));
 
+/** 窗口内容可注册关闭/刷新前的确认逻辑（例如终端有活跃会话） */
+let closeGuard: WindowCloseGuard | null = null;
+provide(windowCloseGuardKey, (guard: WindowCloseGuard | null) => {
+  closeGuard = guard;
+});
+
+async function allowClose(): Promise<boolean> {
+  if (!closeGuard) return true;
+  try {
+    return await closeGuard();
+  } catch {
+    return true;
+  }
+}
+
 /** 重载窗口内容，保留窗口本身的位置、尺寸和 props */
 const reloadKey = ref(0);
-function reloadWindow(): void {
-  reloadKey.value += 1;
+let checkingAction = false;
+async function reloadWindow(): Promise<void> {
+  if (checkingAction) return;
+  checkingAction = true;
+  try {
+    if (!(await allowClose())) return;
+    reloadKey.value += 1;
+  } finally {
+    checkingAction = false;
+  }
 }
 
 const { width: viewportWidth, height: viewportHeight } = useWindowSize();
@@ -140,11 +164,18 @@ watch(
   },
 );
 
-function requestClose(): void {
-  if (closing.value) return;
-  clearAnimationTimer();
-  closing.value = true;
-  animationTimer = setTimeout(() => store.close(props.win.id), 190);
+async function requestClose(): Promise<void> {
+  if (closing.value || checkingAction) return;
+  checkingAction = true;
+  try {
+    if (!(await allowClose())) return;
+    if (closing.value) return;
+    clearAnimationTimer();
+    closing.value = true;
+    animationTimer = setTimeout(() => store.close(props.win.id), 190);
+  } finally {
+    checkingAction = false;
+  }
 }
 
 onBeforeUnmount(clearAnimationTimer);
