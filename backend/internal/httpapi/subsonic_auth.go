@@ -225,6 +225,6 @@ func (s *serverState) subsonicAuthenticate(c *gin.Context, params *subsonicParam
 		userId:      row.ID,
 		username:    row.Username,
 		displayName: displayName,
-		includeAll:  row.IsSuperadmin == 1 || row.Role == "superadmin",
+		includeAll:  false,
 	}, nil
 }

@@ -232,6 +232,9 @@ const fileSavingBusy = computed(
   () => savingKind.value === 'file' || savingEntryPaths.value.size > 0,
 );
 const playlistFavorited = ref(false);
+function syncPlaylistFavorite(): void {
+  playlistFavorited.value = playlistShare.value?.playlist.favorite ?? false;
+}
 /** 自己访问自己的分享时不展示任何保存 / 收藏入口；服务端标记优先，登录用户名兜底 */
 const isOwnShare = computed(() => {
   if (info.value?.viewerIsOwner) return true;
@@ -409,11 +412,15 @@ async function confirmMusicSave(): Promise<void> {
 
 async function favoritePlaylist(): Promise<void> {
   if (isOwnShare.value || !requireLogin() || !playlistShare.value) return;
+  const share = playlistShare.value;
+  const next = !playlistFavorited.value;
   savingKind.value = 'favorite';
   try {
-    const updated = await musicApi.favoritePlaylist(playlistShare.value.playlist.id, true);
+    const updated = await musicApi.favoritePlaylist(share.playlist.id, next);
     playlistFavorited.value = updated.favorite;
-    message.success('已收藏歌单');
+    share.playlist.favorite = updated.favorite;
+    share.playlist.favoriteCount = updated.favoriteCount;
+    message.success(updated.favorite ? '已收藏歌单' : '已取消收藏歌单');
   } catch (error) {
     message.error((error as Error).message);
   } finally {
@@ -544,6 +551,7 @@ async function load(path = currentPath.value, silent = false): Promise<void> {
     );
     if (seq !== fileLoadSeq) return;
     info.value = next;
+    syncPlaylistFavorite();
     currentPath.value = fileShare.value?.path ?? '';
     fileNextCursor.value = fileShare.value?.nextCursor ?? null;
     document.title = `${info.value.share.title} · Haven 分享`;
@@ -617,6 +625,7 @@ async function unlock(): Promise<void> {
   error.value = '';
   try {
     info.value = await publicShareApi.unlock(token.value, password.value);
+    syncPlaylistFavorite();
     currentPath.value = fileShare.value?.path ?? '';
     fileNextCursor.value = fileShare.value?.nextCursor ?? null;
     fileLoadingMore.value = false;
@@ -1251,7 +1260,7 @@ onMounted(() => {
                 @click="favoritePlaylist"
               >
                 <IconHeart />
-                {{ playlistFavorited ? '已收藏' : '收藏歌单' }}
+                {{ playlistFavorited ? '取消收藏' : '收藏歌单' }}
               </button>
             </div>
           </div>

@@ -215,7 +215,7 @@ func subsonicCanViewTrack(row *subsonicTrackRow, viewer subsonicViewer) bool {
 	if row == nil {
 		return false
 	}
-	return viewer.includeAll || row.UserID == viewer.id || row.Visibility == "public"
+	return row.UserID == viewer.id || row.Visibility == "public"
 }
 
 func (s *serverState) subsonicRequireTrack(viewer subsonicViewer, rawID string) (*subsonicTrackRow, error) {
@@ -803,14 +803,14 @@ func (s *serverState) subsonicRequirePlaylist(viewer subsonicViewer, rawID strin
 	if row == nil {
 		return nil, subsonicNotFoundErr("歌单不存在")
 	}
-	if row.Visibility != "public" && row.UserID != viewer.id && !viewer.includeAll {
+	if row.Visibility != "public" && row.UserID != viewer.id {
 		return nil, subsonicNotFoundErr("歌单不存在")
 	}
 	return row, nil
 }
 
 func (s *serverState) subsonicPlaylistTracksForViewer(viewer subsonicViewer, row *subsonicPlaylistRow) ([]*subsonicTrackRow, error) {
-	if row.Visibility != "public" && row.UserID != viewer.id && !viewer.includeAll {
+	if row.Visibility != "public" && row.UserID != viewer.id {
 		return nil, subsonicNotFoundErr("歌单不存在")
 	}
 	return s.subsonicListPlaylistTracks(row.ID, viewer.id)
@@ -909,12 +909,7 @@ func (s *serverState) subsonicAddPlaylistTracks(userID, playlistID string, ids [
 	if playlist == nil {
 		return apperr.NotFound("歌单不存在")
 	}
-	viewer := subsonicViewer{id: userID, includeAll: false}
-	if user, err := s.db.Users.FindByID(context.Background(), userID); err == nil && user != nil {
-		viewer.includeAll = user.IsSuperadmin == 1 || user.Role == "superadmin"
-	} else if err != nil {
-		return err
-	}
+	viewer := subsonicViewer{id: userID}
 	for _, trackID := range unique {
 		row, err := s.subsonicFindTrackForViewer(trackID)
 		if err != nil {
@@ -977,6 +972,7 @@ func (s *serverState) subsonicAddPlaylistTracks(userID, playlistID string, ids [
 	if added > 0 {
 		_, _ = s.db.SQL.ExecContext(context.Background(),
 			"UPDATE music_playlist SET updated_at = ? WHERE id = ?", timeutil.NowMs(), playlistID)
+		s.musicPublishPlaylists(userID)
 	}
 	return nil
 }
@@ -1006,6 +1002,7 @@ func (s *serverState) subsonicRemovePlaylistTracks(userID, playlistID string, tr
 	if removed > 0 {
 		_, _ = s.db.SQL.ExecContext(context.Background(),
 			"UPDATE music_playlist SET updated_at = ? WHERE id = ?", timeutil.NowMs(), playlistID)
+		s.musicPublishPlaylists(userID)
 	}
 	return nil
 }
@@ -1055,6 +1052,7 @@ func (s *serverState) subsonicCreatePlaylist(userID, name, visibility string) (*
 	if err != nil {
 		return nil, err
 	}
+	s.musicPublishPlaylists(userID)
 	return row, nil
 }
 
@@ -1091,10 +1089,13 @@ func (s *serverState) subsonicUpdatePlaylist(userID, playlistID, name string, vi
 	}
 	sets = append(sets, "updated_at = ?")
 	args = append(args, timeutil.NowMs(), playlistID, userID)
-	_, err = s.db.SQL.ExecContext(context.Background(),
+	if _, err = s.db.SQL.ExecContext(context.Background(),
 		"UPDATE music_playlist SET "+strings.Join(sets, ", ")+" WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-		args...)
-	return err
+		args...); err != nil {
+		return err
+	}
+	s.musicPublishPlaylists(userID)
+	return nil
 }
 
 func (s *serverState) subsonicRemovePlaylist(userID, playlistID string) error {
@@ -1106,21 +1107,20 @@ func (s *serverState) subsonicRemovePlaylist(userID, playlistID string) error {
 		return apperr.NotFound("歌单不存在")
 	}
 	now := timeutil.NowMs()
-	_, err = s.db.SQL.ExecContext(context.Background(),
+	if _, err = s.db.SQL.ExecContext(context.Background(),
 		`UPDATE music_playlist SET deleted_at = ?, updated_at = ?
-		 WHERE user_id = ? AND id = ? AND deleted_at IS NULL`, now, now, userID, playlistID)
-	return err
+		 WHERE user_id = ? AND id = ? AND deleted_at IS NULL`, now, now, userID, playlistID); err != nil {
+		return err
+	}
+	s.musicRevokeSharesForTarget(context.Background(), s.db.SQL, userID, "playlist", playlistID, now)
+	s.musicPublishPlaylists(userID)
+	return nil
 }
 
 /* ---------------------------------- favorites ------------------------------- */
 
 func (s *serverState) subsonicSetFavorite(userID, trackID string, favorite bool) error {
 	viewer := subsonicViewer{id: userID}
-	if user, err := s.db.Users.FindByID(context.Background(), userID); err != nil {
-		return err
-	} else if user != nil {
-		viewer.includeAll = user.IsSuperadmin == 1 || user.Role == "superadmin"
-	}
 	row, err := s.subsonicFindTrackForViewer(trackID)
 	if err != nil {
 		return err
@@ -1146,15 +1146,21 @@ func (s *serverState) subsonicSetFavorite(userID, trackID string, favorite bool)
 				return apperr.BadRequest("收藏最多 " + strconv.Itoa(limit) + " 首歌曲")
 			}
 		}
-		_, err = s.db.SQL.ExecContext(context.Background(),
+		if _, err = s.db.SQL.ExecContext(context.Background(),
 			`INSERT INTO music_favorite (user_id, track_id, created_at)
 			 VALUES (?, ?, ?) ON CONFLICT (user_id, track_id) DO NOTHING`,
-			userID, trackID, timeutil.NowMs())
+			userID, trackID, timeutil.NowMs()); err != nil {
+			return err
+		}
+		s.musicPublishFavorite(userID, []string{trackID}, true)
+		return nil
+	}
+	if _, err = s.db.SQL.ExecContext(context.Background(),
+		"DELETE FROM music_favorite WHERE user_id = ? AND track_id = ?", userID, trackID); err != nil {
 		return err
 	}
-	_, err = s.db.SQL.ExecContext(context.Background(),
-		"DELETE FROM music_favorite WHERE user_id = ? AND track_id = ?", userID, trackID)
-	return err
+	s.musicPublishFavorite(userID, []string{trackID}, false)
+	return nil
 }
 
 func (s *serverState) subsonicCollectTrackIDs(params *subsonicParams, viewer subsonicViewer) ([]string, error) {

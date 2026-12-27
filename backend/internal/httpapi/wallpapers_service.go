@@ -611,24 +611,8 @@ func (s *serverState) mediaWallpaperSlotUsers(ctx context.Context, idValue strin
 	return m[idValue], nil
 }
 
-func mediaWallpaperUserIsSuperadmin(ctx context.Context, q mediaDB, userID string) (bool, error) {
-	var role string
-	var isSuper int
-	err := q.QueryRowContext(ctx, "SELECT role, is_superadmin FROM user WHERE id = ?", userID).Scan(&role, &isSuper)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return isSuper == 1 || role == "superadmin", nil
-}
-
 func mediaWallpaperCanView(ctx context.Context, q mediaDB, row *mediaWallpaperRow, viewerID string) (bool, error) {
-	if row.UserID == viewerID || row.Visibility == "public" {
-		return true, nil
-	}
-	return mediaWallpaperUserIsSuperadmin(ctx, q, viewerID)
+	return row.UserID == viewerID || row.Visibility == "public", nil
 }
 
 func (s *serverState) mediaWallpaperFullFallback(ctx context.Context, q mediaDB, viewerID string, row *mediaWallpaperRow) (*mediaWallpaperRow, error) {
@@ -726,14 +710,8 @@ func (s *serverState) mediaWallpaperList(ctx context.Context, userID, scope, wal
 	if scope == "" {
 		scope = "mine"
 	}
-	if scope == "all" {
-		super, err := mediaWallpaperUserIsSuperadmin(ctx, s.db.SQL, userID)
-		if err != nil {
-			return nil, err
-		}
-		if !super {
-			return nil, apperr.Forbidden("只有超级管理员可以查看全部壁纸")
-		}
+	if scope != "mine" && scope != "public" && scope != "favorites" {
+		return nil, apperr.BadRequest("壁纸筛选范围不正确")
 	}
 	size := s.mediaEffectivePageSize(pageSize)
 	typeScope := wallType
@@ -1198,13 +1176,7 @@ func (s *serverState) mediaWallpaperRemove(ctx context.Context, userID, idValue 
 		return "", apperr.NotFound("壁纸不存在")
 	}
 	if row.UserID != userID {
-		super, err := mediaWallpaperUserIsSuperadmin(ctx, s.db.SQL, userID)
-		if err != nil {
-			return "", err
-		}
-		if !super {
-			return "", apperr.Forbidden("只能删除自己的壁纸")
-		}
+		return "", apperr.Forbidden("只能删除自己的壁纸")
 	}
 	if err := mediaWallpaperSoftDelete(ctx, s.db.SQL, row.UserID, idValue, timeutil.NowMs()); err != nil {
 		return "", err
@@ -1383,12 +1355,8 @@ func (s *serverState) mediaWallpaperRemoveMany(ctx context.Context, userID strin
 		return nil, err
 	}
 	now := timeutil.NowMs()
-	super, err := mediaWallpaperUserIsSuperadmin(ctx, s.db.SQL, userID)
-	if err != nil {
-		return nil, err
-	}
 	var ownerIDs []string
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		rows, err := mediaWallpaperFindAnyByIds(ctx, tx, unique)
 		if err != nil {
 			return err
@@ -1404,7 +1372,7 @@ func (s *serverState) mediaWallpaperRemoveMany(ctx context.Context, userID strin
 			if row == nil {
 				return apperr.NotFound("壁纸不存在")
 			}
-			if row.UserID != userID && !super {
+			if row.UserID != userID {
 				return apperr.Forbidden("只能删除自己的壁纸")
 			}
 			if !ownerSeen[row.UserID] {
@@ -1481,13 +1449,9 @@ func (s *serverState) mediaWallpaperRestore(ctx context.Context, userID string, 
 	if err := s.mediaAssertBulkSize(len(unique), "张壁纸"); err != nil {
 		return nil, err
 	}
-	super, err := mediaWallpaperUserIsSuperadmin(ctx, s.db.SQL, userID)
-	if err != nil {
-		return nil, err
-	}
 	var restored int64
 	var ownerIDs []string
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		rows, err := mediaWallpaperFindAnyByIds(ctx, tx, unique)
 		if err != nil {
 			return err
@@ -1500,7 +1464,7 @@ func (s *serverState) mediaWallpaperRestore(ctx context.Context, userID string, 
 		ownerSeen := make(map[string]bool)
 		for _, idValue := range unique {
 			row := byID[idValue]
-			if row == nil || (row.UserID != userID && !super) {
+			if row == nil || row.UserID != userID {
 				return apperr.NotFound("壁纸不存在")
 			}
 			if !ownerSeen[row.UserID] {
@@ -1529,14 +1493,10 @@ func (s *serverState) mediaWallpaperPurge(ctx context.Context, userID string, id
 	if err := s.mediaAssertBulkSize(len(unique), "张壁纸"); err != nil {
 		return nil, err
 	}
-	super, err := mediaWallpaperUserIsSuperadmin(ctx, s.db.SQL, userID)
-	if err != nil {
-		return nil, err
-	}
 	var removedRows []mediaWallpaperRow
 	var ownerIDs []string
 	var slotUserIDs []string
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		rows, err := mediaWallpaperFindAnyByIds(ctx, tx, unique)
 		if err != nil {
 			return err
@@ -1551,7 +1511,7 @@ func (s *serverState) mediaWallpaperPurge(ctx context.Context, userID string, id
 		ownerSeen := make(map[string]bool)
 		for _, idValue := range unique {
 			row := byID[idValue]
-			if row == nil || (row.UserID != userID && !super) {
+			if row == nil || row.UserID != userID {
 				continue
 			}
 			if !row.DeletedAt.Valid {

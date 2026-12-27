@@ -154,7 +154,14 @@ export type PublicBookmarkPage = Schemas['PublicBookmarkPage'];
 
 export interface PublicPlaylistShare extends PublicShareBase {
   share: PublicShareBase['share'] & { kind: 'playlist' };
-  playlist: { id: string; name: string; visibility: 'public' | 'private'; trackCount: number };
+  playlist: {
+    id: string;
+    name: string;
+    visibility: 'public' | 'private';
+    trackCount: number;
+    favorite: boolean;
+    favoriteCount: number;
+  };
   tracks: Array<{
     id: string;
     title: string;

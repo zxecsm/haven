@@ -764,7 +764,7 @@ func (s *serverState) musicHandleStreamGet(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	fileServeOpen(c, file.Path, file.Filename, true, file.Mime, "private, max-age=31536000, immutable", "raw")
+	fileServeOpen(c, file.Path, file.Filename, true, file.Mime, "private, no-cache", "raw")
 }
 
 func (s *serverState) musicHandleVideoGet(c *gin.Context) {
@@ -779,7 +779,7 @@ func (s *serverState) musicHandleVideoGet(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	fileServeOpen(c, file.Path, file.Filename, true, file.Mime, "private, max-age=31536000, immutable", "raw")
+	fileServeOpen(c, file.Path, file.Filename, true, file.Mime, "private, no-cache", "raw")
 }
 
 func (s *serverState) musicHandleCoverGet(c *gin.Context) {
@@ -810,7 +810,7 @@ func (s *serverState) musicHandleCoverGet(c *gin.Context) {
 					case ".webp":
 						contentType = "image/webp"
 					}
-					c.Header("Cache-Control", "private, max-age=31536000, immutable")
+					c.Header("Cache-Control", "private, no-cache")
 					c.Header("X-Content-Type-Options", "nosniff")
 					c.Header("Content-Type", contentType)
 					c.Header("ETag", fileWeakETag(info))
@@ -828,7 +828,7 @@ func (s *serverState) musicHandleCoverGet(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	fileServeOpen(c, file.Path, file.Filename, true, file.Mime, "private, max-age=31536000, immutable", "raw")
+	fileServeOpen(c, file.Path, file.Filename, true, file.Mime, "private, no-cache", "raw")
 }
 
 /* ------------------------------- 上传路由 ------------------------------- */

@@ -998,12 +998,28 @@ func TestSharesPlaylistPublicPrivateTracksAndSave(t *testing.T) {
 	e := shareTestNewEnv(t, nil)
 	publicPlaylist := e.insertMusicPlaylist(e.adminID, "可见性歌单", "public")
 	publicShare := e.createShare(e.adminCookie, map[string]any{"kind": "playlist", "target": publicPlaylist})
-	publicInfo := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+shareTestStr(publicShare, "token"), "", nil), http.StatusOK)
+	publicToken := shareTestStr(publicShare, "token")
+	publicInfo := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+publicToken, "", nil), http.StatusOK)
 	if shareTestStr(shareTestMap(publicInfo, "playlist"), "visibility") != "public" {
 		t.Fatalf("public playlist info=%+v", publicInfo)
 	}
 	if tracks, ok := publicInfo["tracks"].([]any); !ok || len(tracks) != 0 {
 		t.Fatalf("public playlist tracks=%+v", publicInfo["tracks"])
+	}
+	publicPlaylistInfo := shareTestMap(publicInfo, "playlist")
+	if publicPlaylistInfo["favorite"] != false || shareTestNum(publicPlaylistInfo, "favoriteCount") != 0 {
+		t.Fatalf("public playlist favorite initial=%+v", publicPlaylistInfo)
+	}
+	if _, err := e.db.SQL.Exec(
+		"INSERT INTO music_playlist_favorite (user_id, playlist_id, created_at) VALUES (?, ?, ?)",
+		e.aliceID, publicPlaylist, int64(1700000000000),
+	); err != nil {
+		t.Fatal(err)
+	}
+	publicInfoAlice := e.expect(e.jsonReq(http.MethodGet, "/api/public/shares/"+publicToken, e.aliceCookie, nil), http.StatusOK)
+	publicPlaylistInfo = shareTestMap(publicInfoAlice, "playlist")
+	if publicPlaylistInfo["favorite"] != true || shareTestNum(publicPlaylistInfo, "favoriteCount") != 1 {
+		t.Fatalf("public playlist favorite after=%+v", publicPlaylistInfo)
 	}
 
 	audioHash := e.storeMusicBlob([]byte("fake-audio-content"), "audio/wav")
@@ -1129,6 +1145,25 @@ func TestSharesPlaylistPublicPrivateTracksAndSave(t *testing.T) {
 	}
 	if inPlaylist != 1 {
 		t.Fatalf("target playlist items=%d", inPlaylist)
+	}
+	// 保存到已有目标歌单时，已在目标歌单里的歌曲不应重复占用容量上限
+	if _, err := e.store.Update(func(cfg *config.FileConfig) error {
+		cfg.Limits.Music.PlaylistTracks = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	savedAgain := e.expect(e.jsonReq(http.MethodPost, "/api/public/shares/"+allowToken+"/save", e.aliceCookie, map[string]any{
+		"playlistId": alicePlaylist,
+	}), http.StatusOK)
+	if shareTestStr(savedAgain, "kind") != "playlist" {
+		t.Fatalf("saved again=%+v", savedAgain)
+	}
+	if _, err := e.store.Update(func(cfg *config.FileConfig) error {
+		cfg.Limits.Music.PlaylistTracks = 2000
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// 保存整个歌单

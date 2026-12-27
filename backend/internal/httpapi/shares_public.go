@@ -182,6 +182,13 @@ func shareParseTokenParam(c *gin.Context) (string, error) {
 	return token, nil
 }
 
+func shareMediaCacheControl(row *shareRow) string {
+	if row != nil && row.PasswordHash != "" {
+		return "private, no-store"
+	}
+	return "private, no-cache"
+}
+
 func shareSetPublicJSONHeaders(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Robots-Tag", "noindex")
@@ -341,7 +348,7 @@ func (s *serverState) handlePublicShareOwnerAvatar(c *gin.Context) {
 			contentType = "application/octet-stream"
 		}
 	}
-	c.Header("Cache-Control", "private, max-age=3600")
+	c.Header("Cache-Control", shareMediaCacheControl(row))
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("X-Robots-Tag", "noindex")
 	c.Header("Content-Type", contentType)
@@ -673,7 +680,7 @@ func (s *serverState) handlePublicShareStream(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	fileServeOpen(c, abs, trackID+".audio", true, mime, "private, max-age=3600", "raw")
+	fileServeOpen(c, abs, trackID+".audio", true, mime, shareMediaCacheControl(row), "raw")
 }
 
 func (s *serverState) handlePublicShareVideo(c *gin.Context) {
@@ -698,7 +705,7 @@ func (s *serverState) handlePublicShareVideo(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	fileServeOpen(c, abs, trackID+".mp4", true, mime, "private, max-age=3600", "raw")
+	fileServeOpen(c, abs, trackID+".mp4", true, mime, shareMediaCacheControl(row), "raw")
 }
 
 func shareCoverThumbContentType(path string) string {
@@ -764,7 +771,7 @@ func (s *serverState) handlePublicShareCover(c *gin.Context) {
 		})
 		if thumbErr == nil {
 			if data, readErr := os.ReadFile(thumbPath); readErr == nil {
-				c.Header("Cache-Control", "private, max-age=86400")
+				c.Header("Cache-Control", shareMediaCacheControl(row))
 				c.Header("X-Content-Type-Options", "nosniff")
 				c.Header("Content-Type", shareCoverThumbContentType(thumbPath))
 				c.Status(http.StatusOK)
@@ -779,7 +786,7 @@ func (s *serverState) handlePublicShareCover(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	fileServeOpen(c, abs, trackID, true, mime, "private, max-age=86400", "raw")
+	fileServeOpen(c, abs, trackID, true, mime, shareMediaCacheControl(row), "raw")
 }
 
 func (s *serverState) handlePublicShareIcon(c *gin.Context) {

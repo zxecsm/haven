@@ -3907,7 +3907,7 @@ paths:
       security:
         - cookieAuth: []
       parameters:
-        - { name: scope, in: query, schema: { type: string, enum: [mine, public, favorites, all] } }
+        - { name: scope, in: query, schema: { type: string, enum: [mine, public, favorites] } }
         - { name: type, in: query, schema: { type: string, enum: [desktop, mobile] } }
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
         - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
@@ -3929,7 +3929,7 @@ paths:
       security:
         - cookieAuth: []
       parameters:
-        - { name: scope, in: query, schema: { type: string, enum: [mine, public, favorites, all] } }
+        - { name: scope, in: query, schema: { type: string, enum: [mine, public, favorites] } }
         - { name: type, in: query, schema: { type: string, enum: [desktop, mobile] } }
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
         - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }

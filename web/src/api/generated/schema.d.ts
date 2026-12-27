@@ -13140,7 +13140,7 @@ export interface operations {
     listWallpapers: {
         parameters: {
             query?: {
-                scope?: "mine" | "public" | "favorites" | "all";
+                scope?: "mine" | "public" | "favorites";
                 type?: "desktop" | "mobile";
                 page?: number;
                 pageSize?: number;
@@ -13168,7 +13168,7 @@ export interface operations {
     listWallpapersSlash: {
         parameters: {
             query?: {
-                scope?: "mine" | "public" | "favorites" | "all";
+                scope?: "mine" | "public" | "favorites";
                 type?: "desktop" | "mobile";
                 page?: number;
                 pageSize?: number;

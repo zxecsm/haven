@@ -1566,6 +1566,50 @@ func (m *musicDB) musicSavePlayback(ctx context.Context, input musicSavePlayback
 	return row, nil
 }
 
+func (m *musicDB) musicListTrackAudienceUsers(ctx context.Context, trackIDs []string) ([]string, error) {
+	unique := musicUniqueStrings(trackIDs)
+	if len(unique) == 0 {
+		return []string{}, nil
+	}
+	seen := map[string]bool{}
+	users := make([]string, 0)
+	for _, chunk := range batch.Chunk(unique, batch.InternalBatchSize) {
+		placeholders := musicPlaceholders(len(chunk))
+		args := make([]any, 0, len(chunk)*2)
+		for _, trackID := range chunk {
+			args = append(args, trackID)
+		}
+		for _, trackID := range chunk {
+			args = append(args, trackID)
+		}
+		rows, err := m.q.QueryContext(ctx,
+			"SELECT DISTINCT user_id FROM music_favorite WHERE track_id IN ("+placeholders+") "+
+				"UNION SELECT DISTINCT p.user_id FROM music_playlist p "+
+				"JOIN music_playlist_item i ON i.playlist_id = p.id "+
+				"WHERE p.deleted_at IS NULL AND i.track_id IN ("+placeholders+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var userID string
+			if err := rows.Scan(&userID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if userID != "" && !seen[userID] {
+				seen[userID] = true
+				users = append(users, userID)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return users, nil
+}
+
 func (m *musicDB) musicListPlaybackUsersByTrackIDs(ctx context.Context, trackIDs []string) ([]string, error) {
 	unique := musicUniqueStrings(trackIDs)
 	if len(unique) == 0 {

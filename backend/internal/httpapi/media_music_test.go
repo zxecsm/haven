@@ -404,7 +404,7 @@ func TestMusicUploadStreamEditAndPermissions(t *testing.T) {
 
 	full := e.rawReq(http.MethodGet, "/api/music/stream/"+trackID, e.adminCookie, nil, nil)
 	if full.code != 200 || full.header.Get("Accept-Ranges") != "bytes" ||
-		!strings.Contains(full.header.Get("Cache-Control"), "immutable") ||
+		full.header.Get("Cache-Control") != "private, no-cache" ||
 		full.header.Get("X-Content-Type-Options") != "nosniff" ||
 		!strings.Contains(full.header.Get("Content-Type"), "audio/wav") {
 		t.Fatalf("full stream=%d headers=%v", full.code, full.header)
@@ -442,7 +442,7 @@ func TestMusicUploadStreamEditAndPermissions(t *testing.T) {
 	}
 	thumbRes := e.rawReq(http.MethodGet, fmt.Sprint(edited["coverUrl"])+"&size=256", e.adminCookie, nil, nil)
 	if thumbRes.code != 200 || !strings.HasPrefix(thumbRes.header.Get("Content-Type"), "image/") ||
-		!strings.Contains(thumbRes.header.Get("Cache-Control"), "immutable") {
+		thumbRes.header.Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("thumb=%d headers=%v", thumbRes.code, thumbRes.header)
 	}
 
@@ -669,7 +669,7 @@ func TestMusicVideoUploadServeReplaceAndDelete(t *testing.T) {
 	}
 	full := e.rawReq(http.MethodGet, "/api/music/video/"+trackID, e.adminCookie, nil, nil)
 	if full.code != 200 || full.header.Get("Accept-Ranges") != "bytes" ||
-		!strings.Contains(full.header.Get("Cache-Control"), "immutable") ||
+		full.header.Get("Cache-Control") != "private, no-cache" ||
 		full.header.Get("X-Content-Type-Options") != "nosniff" ||
 		full.header.Get("Content-Type") != "video/mp4" {
 		t.Fatalf("video full=%d headers=%v", full.code, full.header)
@@ -1357,6 +1357,85 @@ func TestMusicPlaylistsCursorOrderingTrashAndCopy(t *testing.T) {
 	plEmpty := e.jsonReq(http.MethodDelete, "/api/music/playlists/trash", e.adminCookie, nil)
 	if plEmpty.code != 200 || musicTestInt(plEmpty.jsonMap(t), "purged") < 1 {
 		t.Fatalf("empty playlist trash=%d %s", plEmpty.code, plEmpty.body)
+	}
+}
+
+func TestMusicSuperadminCannotManageOtherUsersContent(t *testing.T) {
+	e := musicTestNewEnv(t)
+
+	privateTrack := e.uploadTrack(e.peerCookie, 1, 0xd101, "peer-private.wav", map[string]string{"visibility": "private"})
+	publicTrack := e.uploadTrack(e.peerCookie, 1, 0xd102, "peer-public.wav", map[string]string{"visibility": "public"})
+	privateID := fmt.Sprint(privateTrack["id"])
+	publicID := fmt.Sprint(publicTrack["id"])
+
+	if r := e.jsonReq(http.MethodGet, "/api/music/tracks/"+privateID, e.adminCookie, nil); r.code != http.StatusNotFound {
+		t.Fatalf("superadmin get other private track=%d %s", r.code, r.body)
+	}
+	if r := e.rawReq(http.MethodGet, "/api/music/stream/"+privateID, e.adminCookie, nil, nil); r.code != http.StatusNotFound {
+		t.Fatalf("superadmin stream other private track=%d %s", r.code, r.body)
+	}
+	if r := e.jsonReq(http.MethodDelete, "/api/music/tracks/"+privateID, e.adminCookie, nil); r.code != http.StatusForbidden {
+		t.Fatalf("superadmin delete other private track=%d %s", r.code, r.body)
+	}
+	if r := e.jsonReq(http.MethodDelete, "/api/music/tracks/"+publicID, e.adminCookie, nil); r.code != http.StatusForbidden {
+		t.Fatalf("superadmin delete other public track=%d %s", r.code, r.body)
+	}
+	listAll := e.jsonReq(http.MethodGet, "/api/music/tracks?scope=all&pageSize=200", e.adminCookie, nil)
+	ids := musicTestIDs(musicTestItems(t, listAll.jsonMap(t)))
+	for _, idValue := range ids {
+		if idValue == privateID {
+			t.Fatalf("superadmin all list leaked other private track: %v", ids)
+		}
+	}
+	foundPublic := false
+	for _, idValue := range ids {
+		if idValue == publicID {
+			foundPublic = true
+		}
+	}
+	if !foundPublic {
+		t.Fatalf("superadmin all list should still show public track: %v", ids)
+	}
+
+	plRes := e.jsonReq(http.MethodPost, "/api/music/playlists", e.peerCookie, map[string]any{"name": "Peer Private", "visibility": "private"})
+	if plRes.code != http.StatusCreated {
+		t.Fatalf("create peer playlist=%d %s", plRes.code, plRes.body)
+	}
+	playlistID := fmt.Sprint(plRes.jsonMap(t)["id"])
+	_ = e.jsonReq(http.MethodPost, "/api/music/playlists/"+playlistID+"/tracks", e.peerCookie, map[string]any{"trackId": privateID})
+	if r := e.jsonReq(http.MethodGet, "/api/music/playlists/"+playlistID, e.adminCookie, nil); r.code != http.StatusNotFound {
+		t.Fatalf("superadmin get other private playlist=%d %s", r.code, r.body)
+	}
+	if r := e.jsonReq(http.MethodGet, "/api/music/playlists/"+playlistID+"/tracks", e.adminCookie, nil); r.code != http.StatusNotFound {
+		t.Fatalf("superadmin list other private playlist tracks=%d %s", r.code, r.body)
+	}
+	if r := e.jsonReq(http.MethodDelete, "/api/music/playlists/"+playlistID, e.adminCookie, nil); r.code != http.StatusNotFound {
+		t.Fatalf("superadmin delete other playlist=%d %s", r.code, r.body)
+	}
+
+	// Batch visibility and trash restore/purge only affect own content.
+	vis := e.jsonReq(http.MethodPost, "/api/music/tracks/batch/visibility", e.adminCookie, map[string]any{
+		"ids": []string{privateID}, "visibility": "public",
+	})
+	if vis.code != http.StatusOK || musicTestInt(vis.jsonMap(t), "updated") != 0 || musicTestInt(vis.jsonMap(t), "skipped") != 1 {
+		t.Fatalf("superadmin batch visibility other=%d %s", vis.code, vis.body)
+	}
+	del := e.jsonReq(http.MethodDelete, "/api/music/tracks/"+privateID, e.peerCookie, nil)
+	if del.code != http.StatusNoContent {
+		t.Fatalf("peer delete own track=%d %s", del.code, del.body)
+	}
+	restore := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/restore", e.adminCookie, map[string]any{"ids": []string{privateID}})
+	if restore.code != http.StatusOK || musicTestInt(restore.jsonMap(t), "restored") != 0 {
+		t.Fatalf("superadmin restore other track=%d %s", restore.code, restore.body)
+	}
+	purge := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/purge", e.adminCookie, map[string]any{"ids": []string{privateID}})
+	if purge.code != http.StatusOK || musicTestInt(purge.jsonMap(t), "purged") != 0 {
+		t.Fatalf("superadmin purge other track=%d %s", purge.code, purge.body)
+	}
+	// Other user's track is still recoverable by its owner.
+	peerRestore := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/restore", e.peerCookie, map[string]any{"ids": []string{privateID}})
+	if peerRestore.code != http.StatusOK || musicTestInt(peerRestore.jsonMap(t), "restored") != 1 {
+		t.Fatalf("peer restore own track=%d %s", peerRestore.code, peerRestore.body)
 	}
 }
 

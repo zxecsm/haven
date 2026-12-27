@@ -93,7 +93,11 @@ function createDeviceId(): string {
   return `device-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-const deviceId = useStorage('haven:music:client', createDeviceId(), sessionStorage);
+// 每个音乐窗口实例独立生成设备标识，避免同标签页多开窗口或复制标签页时
+// 多个窗口共享同一个 deviceId 导致远程命令被重复执行。
+const deviceId = ref(createDeviceId());
+/** 界面偏好按标签页保存，刷新后仍能保留当前视图/排序等状态 */
+const tabStorageId = useStorage('haven:music:client-tab', createDeviceId(), sessionStorage);
 const deviceName = useStorage('haven:music:device', deviceLabel());
 const PLAYBACK_HEARTBEAT_MS = 5000;
 const REMOTE_TICK_MS = 500;
@@ -119,12 +123,11 @@ const deviceDisplayName = computed(() => {
   return deviceName.value.includes(suffix) ? deviceName.value : `${deviceName.value} · ${suffix}`;
 });
 
-/** 每个客户端窗口独立的 UI / 播放状态，避免多个窗口通过 localStorage 互相切换 */
+/** 每个标签页独立保存 UI 状态，刷新后不丢失；播放设备身份则按窗口实例独立 */
 function clientStorageKey(name: string): string {
-  return `haven:music:${name}:${deviceId.value}`;
+  return `haven:music:${name}:${tabStorageId.value}`;
 }
 
-const isSuperadmin = computed(() => auth.user?.role === 'superadmin');
 const userId = computed(() => auth.user?.id ?? '');
 const historyEntries = computed(() => musicHistory.recent(userId.value));
 const historyTracks = computed<MusicTrack[]>(() =>
@@ -581,7 +584,7 @@ const effectiveSort = computed<MusicTrackSort>(() => (mvMode.value ? 'created' :
 /** 是否属于自己的曲目：自己的歌在列表中无需再标注上传者 */
 const isOwnTrack = (track: MusicTrack): boolean => track.ownerId === auth.user?.id;
 const canEditTrack = (track: MusicTrack): boolean => isOwnTrack(track);
-const canDeleteTrack = (track: MusicTrack): boolean => canEditTrack(track) || isSuperadmin.value;
+const canDeleteTrack = (track: MusicTrack): boolean => canEditTrack(track);
 
 const visibleTracks = computed(() => {
   if (serverManagedView.value) {
@@ -1616,6 +1619,16 @@ async function load(): Promise<void> {
       }
     }
 
+    if (current.value) {
+      const found = [
+        ...tracks.value,
+        ...favoriteTracks.value,
+        ...playlistTracks.value,
+        ...publicPlaylistTracks.value,
+      ].find((track) => track.id === current.value?.id);
+      if (found) applyTrack(found, false);
+    }
+
     if (!current.value && lastTrackId.value) {
       const last =
         [
@@ -2136,6 +2149,7 @@ watch(
       targetDeviceId?: string;
       from?: { id: string; name: string };
       command?: MusicRemoteCommand;
+      reason?: string;
     } | null;
     if (data?.type === 'devices') {
       applyDevices(data.devices ?? []);
@@ -2199,8 +2213,10 @@ watch(
       return;
     }
     if (data?.type !== 'playback' || !data.state) return;
-    if (data.state.deviceId === deviceId.value) return;
-    applyRemotePlayback(data.state);
+    const serverState = data.reason === 'server';
+    // 自己上报的普通回声忽略；服务端因删除/改私密等主动清理播放状态时必须应用。
+    if (data.state.deviceId === deviceId.value && !serverState) return;
+    applyRemotePlayback(data.state, { server: serverState });
   },
 );
 
@@ -2309,30 +2325,21 @@ async function loadPlayback(): Promise<void> {
   }
 }
 
-function applyRemotePlayback(state: MusicPlaybackState): void {
-  // 丢弃晚到的旧状态：例如可见性恢复时 loadPlayback 的 HTTP 响应晚于 WS 推送
-  if (state.updatedAt > 0 && state.updatedAt < lastAppliedPlaybackAt) return;
-  if (state.updatedAt > 0) lastAppliedPlaybackAt = state.updatedAt;
+function applyRemotePlayback(
+  state: MusicPlaybackState,
+  options: { server?: boolean } = {},
+): void {
+  // 丢弃晚到的旧状态：例如可见性恢复时 loadPlayback 的 HTTP 响应晚于 WS 推送。
+  // 服务端主动清理播放状态（删除/改私密等）时以服务端为准，不受旧状态时间戳过滤。
+  if (!options.server && state.updatedAt > 0 && state.updatedAt < lastAppliedPlaybackAt) return;
+  if (state.updatedAt > 0 && state.updatedAt > lastAppliedPlaybackAt) {
+    lastAppliedPlaybackAt = state.updatedAt;
+  }
 
   const sameDevice = state.deviceId === deviceId.value;
   const localPlaying = Boolean(audio.value && !audio.value.paused && current.value);
-
-  // 本机已经在独立播放时，不切歌、不改进度、不暂停，只记录共享会话归属。
-  // 队列仅在仍包含当前歌曲时同步，避免当前歌曲从队列里消失。
-  if (!sameDevice && localPlaying) {
-    activeDeviceId.value = state.deviceId;
-    activeDeviceName.value = state.deviceName;
-    remotePlaying.value = state.playing;
-    remoteAnchor.value = {
-      position: playbackPositionNow(state),
-      at: remoteClockNow(),
-      playing: state.playing,
-    };
-    if (state.queue.some((track) => track.id === current.value?.id)) {
-      syncQueue(state.queue);
-    }
-    return;
-  }
+  // 其他设备接管播放时，本机必须停止出声并跟随共享状态，避免多端同时播放。
+  if (!sameDevice && localPlaying) pauseLocalForRemote();
 
   activeDeviceId.value = state.deviceId;
   activeDeviceName.value = state.deviceName;
@@ -2353,6 +2360,25 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
   syncQueue(state.queue);
 
   const sameTrack = Boolean(state.track && current.value?.id === state.track.id);
+  const applyLocalDirectly = options.server && sameDevice;
+  if (applyLocalDirectly && localPlaying && (!state.track || !sameTrack || !state.playing)) {
+    pauseLocalForRemote();
+  }
+
+  const resumeLocalPlayback = (): void => {
+    if (!applyLocalDirectly || !state.playing || !state.track) return;
+    void nextTick(() => {
+      const player = audio.value;
+      if (!player || !current.value || current.value.id !== state.track?.id) return;
+      player.playbackRate = playbackRate.value;
+      if (player.paused) {
+        void player.play().catch(() => {
+          playing.value = false;
+          schedulePushState(80);
+        });
+      }
+    });
+  };
 
   if (!state.track) {
     currentSeq += 1;
@@ -2416,6 +2442,7 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     if (!sameDevice) audio.value?.pause();
     syncMediaSessionState();
     syncMediaSessionPosition();
+    resumeLocalPlayback();
     return;
   }
 
@@ -2432,6 +2459,7 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     }
     syncMediaSessionState();
     syncMediaSessionPosition();
+    resumeLocalPlayback();
     return;
   }
 
@@ -2463,6 +2491,7 @@ function applyRemotePlayback(state: MusicPlaybackState): void {
     currentTime.value = player.currentTime;
     pendingSeek.value = null;
   });
+  resumeLocalPlayback();
 }
 
 function claimPlayback(): void {
@@ -2499,15 +2528,11 @@ async function pushPlaybackState(claim = false): Promise<void> {
       deviceName: deviceDisplayName.value,
       claim,
     });
-    activeDeviceId.value = state.deviceId;
-    activeDeviceName.value = state.deviceName;
     if (state.deviceId !== deviceId.value) {
-      remotePlaying.value = state.playing;
-      remoteAnchor.value = {
-        position: playbackPositionNow(state),
-        at: remoteClockNow(),
-        playing: state.playing,
-      };
+      applyRemotePlayback(state);
+    } else {
+      activeDeviceId.value = state.deviceId;
+      activeDeviceName.value = state.deviceName;
     }
   } catch {
     // 同步失败不影响本地播放
@@ -2553,7 +2578,7 @@ function onDocumentVisibilityChange(): void {
   }
 }
 
-async function takeOver(play = true): Promise<void> {
+async function takeOver(play = true, positionOverride?: number): Promise<void> {
   if (isRemoteControlling.value) exitRemoteControl();
   const wasActive = isActiveDevice.value;
   if (!current.value) {
@@ -2563,9 +2588,11 @@ async function takeOver(play = true): Promise<void> {
   }
 
   const position =
-    wasActive || playing.value
-      ? (audio.value?.currentTime ?? currentTime.value)
-      : remotePositionNow();
+    positionOverride !== undefined
+      ? positionOverride
+      : wasActive || playing.value
+        ? (audio.value?.currentTime ?? currentTime.value)
+        : remotePositionNow();
   activeDeviceId.value = deviceId.value;
   activeDeviceName.value = deviceDisplayName.value;
   remotePlaying.value = false;
@@ -2804,9 +2831,9 @@ function seek(value: number): void {
     return;
   }
   if (!isActiveDevice.value) {
-    activeDeviceId.value = deviceId.value;
-    activeDeviceName.value = deviceDisplayName.value;
-    remotePlaying.value = false;
+    // 跟随其他设备时拖动进度视为接管本机播放，保持原来的播放/暂停意图。
+    void takeOver(remotePlaying.value, value);
+    return;
   }
   pendingSeek.value = null;
   if (audio.value) audio.value.currentTime = value;
@@ -3293,7 +3320,6 @@ function insertLibraryTrack(track: MusicTrack): void {
   if (view.value === 'mine' && track.ownerId !== auth.user?.id) return;
   if (
     view.value === 'all' &&
-    !isSuperadmin.value &&
     track.visibility !== 'public' &&
     track.ownerId !== auth.user?.id
   ) {
@@ -3339,8 +3365,7 @@ function insertRestoredTrack(track: MusicTrack): void {
     ? track
     : { ...track, streamUrl: `/api/music/stream/${track.id}` };
   const userId = auth.user?.id;
-  const visible =
-    isSuperadmin.value || restored.visibility === 'public' || restored.ownerId === userId;
+  const visible = restored.visibility === 'public' || restored.ownerId === userId;
   if (restored.ownerId === userId) mineTotal.value += 1;
   if (visible) allTotal.value += 1;
   if (visible && restored.hasVideo) videoTotal.value += 1;
@@ -3490,9 +3515,7 @@ function deleteTrack(track: MusicTrack): void {
   if (!canDeleteTrack(track)) return;
   dialog.warning({
     title: '删除音乐',
-    content: canEditTrack(track)
-      ? `「${track.title}」会移入歌曲回收站，可在回收站中恢复。`
-      : `「${track.title}」属于 ${track.ownerName || '其他用户'}，确定以管理员身份移入回收站？`,
+    content: `「${track.title}」会移入歌曲回收站，可在回收站中恢复。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -3731,32 +3754,25 @@ async function batchPlaylistVisibility(value: string | number): Promise<void> {
   const visibility = value === 'public' ? 'public' : 'private';
   batchPlaylistBusy.value = true;
   markSelfWrite();
-  const succeeded = [...ids];
-  let updated = 0;
-  let skipped = 0;
   try {
     const result = await musicApi.batchPlaylistVisibility(ids, visibility);
-    updated = result.updated;
-    skipped = result.skipped;
+    const ownerId = auth.user?.id;
+    for (const id of ids) {
+      const existing =
+        playlists.value.find((playlist) => playlist.id === id) ??
+        favoritePlaylists.value.find((playlist) => playlist.id === id) ??
+        publicPlaylists.value.find((playlist) => playlist.id === id);
+      if (!existing || existing.ownerId !== ownerId) continue;
+      applyPlaylistUpdate({ ...existing, visibility });
+    }
     message.success(
-      `已将 ${updated} 个歌单设为${visibility === 'public' ? '公开' : '私密'}${
-        skipped > 0 ? `，跳过 ${skipped} 个` : ''
+      `已将 ${result.updated} 个歌单设为${visibility === 'public' ? '公开' : '私密'}${
+        result.skipped > 0 ? `，跳过 ${result.skipped} 个` : ''
       }`,
     );
   } catch (error) {
     message.error((error as Error).message);
   } finally {
-    if (succeeded.length > 0) {
-      const ownerId = auth.user?.id;
-      for (const id of succeeded) {
-        const existing =
-          playlists.value.find((playlist) => playlist.id === id) ??
-          favoritePlaylists.value.find((playlist) => playlist.id === id) ??
-          publicPlaylists.value.find((playlist) => playlist.id === id);
-        if (!existing || existing.ownerId !== ownerId) continue;
-        applyPlaylistUpdate({ ...existing, visibility });
-      }
-    }
     clearPlaylistSelection();
     batchPlaylistBusy.value = false;
   }
@@ -3881,6 +3897,14 @@ async function onAddMenuSelect(ids: string[], key: string | number): Promise<voi
 }
 
 function addTracksToQueue(ids: string[]): void {
+  if (isRemoteControlling.value) {
+    message.warning('远程控制时无法修改本机播放列表，请先退出远程控制');
+    return;
+  }
+  if (!isActiveDevice.value) {
+    message.warning('当前正在同步其他设备，请先在此设备播放后再修改播放列表');
+    return;
+  }
   const pool = [
     ...visibleTracks.value,
     ...favoriteTracks.value,
@@ -4008,17 +4032,13 @@ async function batchSetVisibility(value: string | number): Promise<void> {
   batchTrackBusy.value = true;
   markSelfWrite();
   const localIds = selectedTracks.value.filter(canEditTrack).map((track) => track.id);
-  const succeeded = [...ids];
-  let updated = 0;
-  let skipped = 0;
   try {
     const result = await musicApi.batchTrackVisibility(ids, visibility);
-    updated = result.updated;
-    skipped = result.skipped;
-    if (updated > 0) {
+    if (result.updated > 0) {
+      if (localIds.length > 0) applyTrackPatch(localIds, { visibility });
       message.success(
-        `已将 ${updated} 首歌曲设为${visibility === 'public' ? '公开' : '私密'}${
-          skipped > 0 ? `，跳过 ${skipped} 首非本人歌曲` : ''
+        `已将 ${result.updated} 首歌曲设为${visibility === 'public' ? '公开' : '私密'}${
+          result.skipped > 0 ? `，跳过 ${result.skipped} 首非本人歌曲` : ''
         }`,
       );
     } else {
@@ -4027,11 +4047,6 @@ async function batchSetVisibility(value: string | number): Promise<void> {
   } catch (error) {
     message.error((error as Error).message);
   } finally {
-    if (succeeded.length > 0) {
-      const succeededSet = new Set(succeeded);
-      const patchIds = localIds.filter((id) => succeededSet.has(id));
-      if (patchIds.length > 0) applyTrackPatch(patchIds, { visibility });
-    }
     clearTrackSelection();
     batchTrackBusy.value = false;
   }
@@ -4043,35 +4058,31 @@ async function batchSetFavorite(favorite: boolean): Promise<void> {
 
   batchFavoriteBusy.value = true;
   markSelfWrite();
-  const succeeded = [...ids];
-  let updated = 0;
+  const selected = [...selectedTracks.value];
   try {
     const result = await musicApi.setTracksFavorite(ids, favorite);
-    updated = result.updated;
-    message.success(favorite ? `已收藏 ${updated} 首` : `已取消收藏 ${updated} 首`);
+    applyTrackPatch(ids, { favorite });
+    const changed = new Set(ids);
+    if (!favorite && view.value === 'favorites') {
+      favoriteTracks.value = favoriteTracks.value.filter((track) => !changed.has(track.id));
+    } else if (view.value !== 'favorites' && favoritesLoaded.value) {
+      // 与单曲收藏保持一致：批量收藏后立即补齐已加载的收藏缓存
+      if (favorite) {
+        const additions = selected.filter((track) => changed.has(track.id));
+        favoriteTracks.value = [
+          ...additions,
+          ...favoriteTracks.value.filter((track) => !changed.has(track.id)),
+        ];
+      } else {
+        favoriteTracks.value = favoriteTracks.value.filter((track) => !changed.has(track.id));
+      }
+    }
+    message.success(favorite ? `已收藏 ${result.updated} 首` : `已取消收藏 ${result.updated} 首`);
+    void loadCounts();
   } catch (error) {
     message.error((error as Error).message);
   } finally {
-    if (succeeded.length > 0) {
-      applyTrackPatch(succeeded, { favorite });
-      const changed = new Set(succeeded);
-      if (!favorite && view.value === 'favorites') {
-        favoriteTracks.value = favoriteTracks.value.filter((track) => !changed.has(track.id));
-      } else if (view.value !== 'favorites' && favoritesLoaded.value) {
-        // 与单曲收藏保持一致：批量收藏后立即补齐已加载的收藏缓存
-        if (favorite) {
-          const additions = selectedTracks.value.filter((track) => changed.has(track.id));
-          favoriteTracks.value = [
-            ...additions,
-            ...favoriteTracks.value.filter((track) => !changed.has(track.id)),
-          ];
-        } else {
-          favoriteTracks.value = favoriteTracks.value.filter((track) => !changed.has(track.id));
-        }
-      }
-      clearTrackSelection();
-      void loadCounts();
-    }
+    clearTrackSelection();
     batchFavoriteBusy.value = false;
   }
 }

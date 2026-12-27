@@ -208,11 +208,57 @@ func shareMusicCountPlaylistTracks(ctx context.Context, q shareQuerier, playlist
 func shareMusicPlaylistHasTrack(ctx context.Context, q shareQuerier, playlistID, trackID string) (bool, error) {
 	var count int64
 	err := q.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM music_playlist_item i
-		 JOIN music_track t ON t.id = i.track_id
-		 WHERE i.playlist_id = ? AND i.track_id = ? AND t.deleted_at IS NULL`,
+		"SELECT COUNT(*) FROM music_playlist_item WHERE playlist_id = ? AND track_id = ?",
 		playlistID, trackID).Scan(&count)
 	return count > 0, err
+}
+
+// shareMusicCountNewTargetTracks 估算把分享歌单加入已有目标歌单时真正会新增的歌曲数，
+// 已存在（包括已保存过/回收站中的同一路径）的歌曲不重复占用歌单容量。
+func (s *serverState) shareMusicCountNewTargetTracks(ctx context.Context, q shareQuerier, userID, targetID string, tracks []*shareMusicTrackRow) (int, error) {
+	seen := make(map[string]bool)
+	additional := 0
+	for _, track := range tracks {
+		key := track.Path
+		if key == "" {
+			key = track.ID
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		reusableID := ""
+		if track.UserID == userID {
+			reusableID = track.ID
+		} else {
+			existing, err := shareMusicFindTrackByOwnerPath(ctx, q, userID, track.Path, false)
+			if err != nil {
+				return 0, err
+			}
+			if existing != nil {
+				reusableID = existing.ID
+			} else {
+				trashed, err := shareMusicFindTrackByOwnerPath(ctx, q, userID, track.Path, true)
+				if err != nil {
+					return 0, err
+				}
+				if trashed != nil {
+					reusableID = trashed.ID
+				}
+			}
+		}
+		if reusableID != "" {
+			already, err := shareMusicPlaylistHasTrack(ctx, q, targetID, reusableID)
+			if err != nil {
+				return 0, err
+			}
+			if already {
+				continue
+			}
+		}
+		additional++
+	}
+	return additional, nil
 }
 
 func shareMusicMaxPlaylistSortOrder(ctx context.Context, q shareQuerier, userID string) (int64, error) {
@@ -533,7 +579,7 @@ func (l *dbUserLookup) find(ctx context.Context, userID string) (*shareUserBrief
 	return &row, nil
 }
 
-func (s *serverState) shareMusicPublicPlaylistPayload(ctx context.Context, row *shareRow) (map[string]any, error) {
+func (s *serverState) shareMusicPublicPlaylistPayload(ctx context.Context, row *shareRow, viewerID string) (map[string]any, error) {
 	q := s.db.SQL
 	playlist, err := shareMusicFindPlaylist(ctx, q, row.UserID, row.TargetID)
 	if err != nil {
@@ -542,11 +588,11 @@ func (s *serverState) shareMusicPublicPlaylistPayload(ctx context.Context, row *
 	if playlist == nil {
 		return nil, apperr.NotFound("分享的歌单不存在")
 	}
-	viewerID := ""
+	trackViewerID := ""
 	if row.AllowPrivateTracks == 1 {
-		viewerID = row.UserID
+		trackViewerID = row.UserID
 	}
-	tracks, err := shareMusicListPlaylistTracks(ctx, q, playlist.ID, viewerID)
+	tracks, err := shareMusicListPlaylistTracks(ctx, q, playlist.ID, trackViewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -578,12 +624,23 @@ func (s *serverState) shareMusicPublicPlaylistPayload(ctx context.Context, row *
 			"videoUrl":  videoURL,
 		})
 	}
+	var favorite int
+	if viewerID != "" {
+		_ = q.QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM music_playlist_favorite WHERE playlist_id = ? AND user_id = ?)",
+			playlist.ID, viewerID).Scan(&favorite)
+	}
+	var favoriteCount int64
+	_ = q.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM music_playlist_favorite WHERE playlist_id = ?", playlist.ID).Scan(&favoriteCount)
 	return map[string]any{
 		"playlist": map[string]any{
-			"id":         playlist.ID,
-			"name":       playlist.Name,
-			"visibility": playlist.Visibility,
-			"trackCount": len(tracks),
+			"id":            playlist.ID,
+			"name":          playlist.Name,
+			"visibility":    playlist.Visibility,
+			"trackCount":    len(tracks),
+			"favorite":      favorite == 1,
+			"favoriteCount": favoriteCount,
 		},
 		"tracks": trackViews,
 	}, nil
@@ -780,7 +837,11 @@ func (s *serverState) shareMusicCopyPlaylist(ctx context.Context, userID, source
 			return nil, apperr.BadRequest(fmt.Sprintf("单个歌单最多 %d 首歌曲", playlistTracksLimit))
 		}
 	} else {
-		if err := s.shareMusicAssertCanAddPlaylistTracks(ctx, q, target.ID, len(tracks)); err != nil {
+		newTargetCount, err := s.shareMusicCountNewTargetTracks(ctx, q, userID, target.ID, tracks)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.shareMusicAssertCanAddPlaylistTracks(ctx, q, target.ID, newTargetCount); err != nil {
 			return nil, err
 		}
 	}
@@ -809,9 +870,6 @@ func (s *serverState) shareMusicCopyPlaylist(ctx context.Context, userID, source
 		targetIDs = append(targetIDs, clonedID)
 	}
 	if target != nil {
-		if err := s.shareMusicAssertCanAddPlaylistTracks(ctx, q, target.ID, len(targetIDs)); err != nil {
-			return nil, err
-		}
 		if _, err := shareMusicAddPlaylistTracks(ctx, q, target.ID, targetIDs); err != nil {
 			return nil, err
 		}

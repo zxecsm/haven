@@ -914,11 +914,8 @@ func TestSubsonicVisibilityAndOwnerRules(t *testing.T) {
 	memberPlaylistID := memberList["playlist"].(map[string]any)["id"].(string)
 	subsonicTestFailed(t, e.do(http.MethodGet, "/rest/deletePlaylist", e.auth(map[string]string{"id": memberPlaylistID}), nil), 70)
 
-	// Admin superadmin can view member's playlist.
-	viewByAdmin := subsonicTestOK(t, e.do(http.MethodGet, "/rest/getPlaylist", e.auth(map[string]string{"id": memberPlaylistID}), nil))
-	if viewByAdmin["playlist"].(map[string]any)["name"] != "Member List" {
-		t.Fatalf("admin should view member playlist: %v", viewByAdmin)
-	}
+	// Even superadmin must not view another user's private playlist.
+	subsonicTestFailed(t, e.do(http.MethodGet, "/rest/getPlaylist", e.auth(map[string]string{"id": memberPlaylistID}), nil), 70)
 }
 
 func memberAuthVal(base map[string]string, key, value string) map[string]string {

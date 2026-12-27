@@ -125,7 +125,7 @@ func (s *serverState) handleWallpaperList(c *gin.Context) {
 	}
 	scope := "mine"
 	if raw, ok := mediaQueryFirst(c, "scope"); ok {
-		value, err := mediaParseEnumStrict(raw, "scope", "mine", "public", "favorites", "all")
+		value, err := mediaParseEnumStrict(raw, "scope", "mine", "public", "favorites")
 		if err != nil {
 			abortWithError(c, err)
 			return

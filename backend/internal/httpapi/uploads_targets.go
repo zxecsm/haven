@@ -743,5 +743,7 @@ func (s *serverState) uploadAttachMusicVideoBlob(ctx context.Context, userID str
 		restoreRef()
 		return nil, err
 	}
+	s.musicPublishLibrary(row.UserID)
+	s.musicPublishTrackAudience(ctx, s.musicDB(), []string{row.ID}, row.UserID)
 	return s.uploadMusicPublicTrack(ctx, updated, userID), nil
 }

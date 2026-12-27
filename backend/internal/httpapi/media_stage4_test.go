@@ -749,14 +749,15 @@ func TestMediaStage4Wallpapers(t *testing.T) {
 	}
 	mediaTestMustStatus(t, e.do(http.MethodPost, "/api/wallpapers/batch/visibility", e.adminCookie, map[string]any{"ids": []string{wallID}, "visibility": "private"}), http.StatusOK, "batch visibility reset")
 
-	// 普通管理员与超级管理员边界
+	// 各管各的：管理员和超级管理员都不能查看/删除其他用户的壁纸
 	mediaTestMustStatus(t, e.do(http.MethodGet, "/api/wallpapers/file/"+peerWallID, e.managerCookie, nil), http.StatusNotFound, "manager private file")
-	mediaTestMustStatus(t, e.do(http.MethodGet, "/api/wallpapers?scope=all", e.managerCookie, nil), http.StatusForbidden, "manager scope all")
+	mediaTestMustStatus(t, e.do(http.MethodGet, "/api/wallpapers?scope=all", e.managerCookie, nil), http.StatusBadRequest, "manager scope all")
+	mediaTestMustStatus(t, e.do(http.MethodGet, "/api/wallpapers?scope=all", e.adminCookie, nil), http.StatusBadRequest, "superadmin scope all")
 	mediaTestMustStatus(t, e.do(http.MethodDelete, "/api/wallpapers/"+peerWallID, e.managerCookie, nil), http.StatusForbidden, "manager delete other")
-	mediaTestMustStatus(t, e.do(http.MethodGet, "/api/wallpapers/file/"+peerWallID, e.adminCookie, nil), http.StatusOK, "superadmin private file")
-	mediaTestMustStatus(t, e.do(http.MethodDelete, "/api/wallpapers/"+peerWallID, e.adminCookie, nil), http.StatusNoContent, "superadmin delete other")
-	if len(e.do(http.MethodGet, "/api/wallpapers?scope=mine", e.memberCookie, nil).mapData(t)["items"].([]any)) != 0 {
-		t.Fatal("peer mine should be empty after superadmin delete")
+	mediaTestMustStatus(t, e.do(http.MethodGet, "/api/wallpapers/file/"+peerWallID, e.adminCookie, nil), http.StatusNotFound, "superadmin private file")
+	mediaTestMustStatus(t, e.do(http.MethodDelete, "/api/wallpapers/"+peerWallID, e.adminCookie, nil), http.StatusForbidden, "superadmin delete other")
+	if len(e.do(http.MethodGet, "/api/wallpapers?scope=mine", e.memberCookie, nil).mapData(t)["items"].([]any)) != 1 {
+		t.Fatal("peer mine should remain after rejected superadmin delete")
 	}
 
 	// 拒绝非图片与不支持格式

@@ -6,7 +6,7 @@ import type { Wallpaper, WallpaperVisibility } from '@/types/api';
 type Schemas = components['schemas'];
 
 export type WallpaperType = 'desktop' | 'mobile';
-export type WallpaperScope = 'mine' | 'public' | 'favorites' | 'all';
+export type WallpaperScope = 'mine' | 'public' | 'favorites';
 
 export type WallpaperSlots = Schemas['WallpaperSlots'];
 export type WallpaperPage = Schemas['WallpaperPage'];

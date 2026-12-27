@@ -746,10 +746,7 @@ func (s *serverState) musicRestorePlaylists(ctx context.Context, userID string, 
 			if err != nil {
 				return err
 			}
-			if row == nil || !row.DeletedAt.Valid {
-				continue
-			}
-			if row.UserID != userID && !s.musicIsSuperadmin(ctx, txm, userID) {
+			if row == nil || !row.DeletedAt.Valid || row.UserID != userID {
 				continue
 			}
 			changed, err := txm.musicRestorePlaylist(ctx, row.UserID, playlistID, now)
@@ -781,16 +778,12 @@ func (s *serverState) musicPurgePlaylists(ctx context.Context, userID string, id
 	var purged int
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		txm := &musicDB{q: tx}
-		super := s.musicIsSuperadmin(ctx, txm, userID)
 		for _, playlistID := range unique {
 			row, err := txm.musicFindAnyPlaylistByID(ctx, playlistID)
 			if err != nil {
 				return err
 			}
-			if row == nil || !row.DeletedAt.Valid {
-				continue
-			}
-			if row.UserID != userID && !super {
+			if row == nil || !row.DeletedAt.Valid || row.UserID != userID {
 				continue
 			}
 			if _, err := txm.musicRemovePlaylist(ctx, row.UserID, playlistID); err != nil {
@@ -823,9 +816,6 @@ func (s *serverState) musicEmptyPlaylistTrash(ctx context.Context, userID string
 }
 
 func (s *serverState) musicPlaylistTracksForViewer(ctx context.Context, m *musicDB, playlist *musicPlaylistRow, viewerID string) ([]*musicTrackRow, error) {
-	if s.musicIsSuperadmin(ctx, m, viewerID) && playlist.UserID != viewerID {
-		return m.musicListPlaylistTracks(ctx, playlist.ID, playlist.UserID)
-	}
 	return m.musicListPlaylistTracks(ctx, playlist.ID, viewerID)
 }
 
@@ -838,7 +828,7 @@ func (s *serverState) musicPlaylist(ctx context.Context, userID, playlistID stri
 	if playlist == nil {
 		return nil, apperr.NotFound("歌单不存在")
 	}
-	if playlist.Visibility != "public" && playlist.UserID != userID && !s.musicIsSuperadmin(ctx, m, userID) {
+	if playlist.Visibility != "public" && playlist.UserID != userID {
 		return nil, apperr.NotFound("歌单不存在")
 	}
 	tracks, err := s.musicPlaylistTracksForViewer(ctx, m, playlist, userID)
@@ -1354,223 +1344,5 @@ func (s *serverState) musicCopyPlaylist(ctx context.Context, userID, playlistID 
 	}
 	s.musicPublishPlaylists(userID)
 	out := s.musicPlaylistPublic(ctx, row, int64(len(tracks)), nil, nil)
-	return &out, nil
-}
-
-// musicCopySharedPlaylist / musicSaveSharedTrack are used by the shares module when it
-// is wired; kept here as music-service operations matching the old service API.
-func (s *serverState) musicCopySharedPlaylist(ctx context.Context, userID, playlistID string, allowPrivate bool, name *string, targetPlaylistID *string) (*musicPublicPlaylist, error) {
-	m := s.musicDB()
-	source, err := m.musicFindPlaylistByID(ctx, playlistID)
-	if err != nil {
-		return nil, err
-	}
-	if source == nil {
-		return nil, apperr.NotFound("分享的歌单不存在")
-	}
-	tracks, err := s.musicSharedPlaylistTracks(ctx, m, source, allowPrivate)
-	if err != nil {
-		return nil, err
-	}
-	var target *musicPlaylistRow
-	if targetPlaylistID != nil {
-		target, err = m.musicFindPlaylist(ctx, userID, *targetPlaylistID)
-		if err != nil {
-			return nil, err
-		}
-		if target == nil {
-			return nil, apperr.NotFound("目标歌单不存在")
-		}
-	}
-	trimmed := ""
-	if name != nil {
-		trimmed = truncateString(noteTrimSpace(*name), 100)
-	}
-	if trimmed == "" {
-		trimmed = source.Name + "（分享）"
-	}
-	_, _, playlistTracksLimit, _, _, _, _, _ := s.musicConfig()
-	if target == nil {
-		if err := s.musicAssertCanCreatePlaylist(ctx, m, userID); err != nil {
-			return nil, err
-		}
-		if len(tracks) > playlistTracksLimit {
-			return nil, apperr.BadRequest(fmt.Sprintf("单个歌单最多 %d 首歌曲", playlistTracksLimit))
-		}
-	} else {
-		if err := s.musicAssertCanAddPlaylistTracks(ctx, m, target.ID, len(tracks)); err != nil {
-			return nil, err
-		}
-	}
-	newCount := s.musicCountNewTracksForUser(ctx, m, userID, tracks)
-	if err := s.musicAssertCanCreateTracks(ctx, m, userID, newCount); err != nil {
-		return nil, err
-	}
-	targetIDs := make([]string, 0, len(tracks))
-	seen := map[string]bool{}
-	libraryChanged := false
-	for _, track := range tracks {
-		clonedID, cloned, err := s.musicCloneTrackToUser(ctx, m, userID, track)
-		if err != nil {
-			return nil, err
-		}
-		if cloned {
-			libraryChanged = true
-		}
-		if !seen[clonedID] {
-			seen[clonedID] = true
-			targetIDs = append(targetIDs, clonedID)
-		}
-	}
-	if target != nil {
-		if err := s.musicAssertCanAddPlaylistTracks(ctx, m, target.ID, len(targetIDs)); err != nil {
-			return nil, err
-		}
-		if _, err := m.musicAddPlaylistTracks(ctx, target.ID, targetIDs); err != nil {
-			return nil, err
-		}
-		if libraryChanged {
-			s.musicPublishLibrary(userID)
-		}
-		s.musicPublishPlaylists(userID)
-		count, err := m.musicCountPlaylistTracks(ctx, target.ID)
-		if err != nil {
-			return nil, err
-		}
-		out := s.musicPlaylistPublic(ctx, target, count, nil, nil)
-		return &out, nil
-	}
-	maxSort, err := m.musicMaxPlaylistSortOrder(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	row, err := m.musicCreatePlaylist(ctx, id.New(), userID, trimmed, "private", maxSort+1024, timeutil.NowMs())
-	if err != nil {
-		return nil, err
-	}
-	if _, err := m.musicAddPlaylistTracks(ctx, row.ID, targetIDs); err != nil {
-		return nil, err
-	}
-	if libraryChanged {
-		s.musicPublishLibrary(userID)
-	}
-	s.musicPublishPlaylists(userID)
-	out := s.musicPlaylistPublic(ctx, row, int64(len(targetIDs)), nil, nil)
-	return &out, nil
-}
-
-func (s *serverState) musicSharedPlaylistTracks(ctx context.Context, m *musicDB, source *musicPlaylistRow, allowPrivate bool) ([]*musicTrackRow, error) {
-	if allowPrivate {
-		return m.musicListPlaylistTracks(ctx, source.ID, source.UserID)
-	}
-	return m.musicListPlaylistTracks(ctx, source.ID, "")
-}
-
-func (s *serverState) musicCountNewTracksForUser(ctx context.Context, m *musicDB, userID string, tracks []*musicTrackRow) int {
-	seenPaths := map[string]bool{}
-	additional := 0
-	for _, track := range tracks {
-		if track.UserID == userID {
-			continue
-		}
-		if seenPaths[track.Path] {
-			continue
-		}
-		seenPaths[track.Path] = true
-		existing, err := m.musicFindByOwnerAndPath(ctx, userID, track.Path)
-		if err == nil && existing != nil {
-			continue
-		}
-		anyRow, err := m.musicFindAnyByOwnerAndPath(ctx, userID, track.Path)
-		if err == nil && anyRow != nil {
-			continue
-		}
-		additional++
-	}
-	return additional
-}
-
-func (s *serverState) musicSaveSharedTrack(ctx context.Context, userID, sourcePlaylistID, trackID string, allowPrivate bool, targetPlaylistID *string) (*musicPublicTrack, error) {
-	m := s.musicDB()
-	source, err := m.musicFindPlaylistByID(ctx, sourcePlaylistID)
-	if err != nil {
-		return nil, err
-	}
-	if source == nil {
-		return nil, apperr.NotFound("分享的歌单不存在")
-	}
-	tracks, err := s.musicSharedPlaylistTracks(ctx, m, source, allowPrivate)
-	if err != nil {
-		return nil, err
-	}
-	var track *musicTrackRow
-	for _, item := range tracks {
-		if item.ID == trackID {
-			track = item
-			break
-		}
-	}
-	if track == nil {
-		return nil, apperr.NotFound("歌曲不存在")
-	}
-	var target *musicPlaylistRow
-	if targetPlaylistID != nil {
-		target, err = m.musicFindPlaylist(ctx, userID, *targetPlaylistID)
-		if err != nil {
-			return nil, err
-		}
-		if target == nil {
-			return nil, apperr.NotFound("目标歌单不存在")
-		}
-		reusable, err := m.musicFindByOwnerAndPath(ctx, userID, track.Path)
-		if err != nil {
-			return nil, err
-		}
-		if reusable == nil {
-			reusable, err = m.musicFindAnyByOwnerAndPath(ctx, userID, track.Path)
-			if err != nil {
-				return nil, err
-			}
-		}
-		alreadyInTarget := false
-		if reusable != nil {
-			order, err := m.musicPlaylistItemOrder(ctx, target.ID)
-			if err != nil {
-				return nil, err
-			}
-			for _, item := range order {
-				if item.TrackID == reusable.ID {
-					alreadyInTarget = true
-					break
-				}
-			}
-		}
-		if !alreadyInTarget {
-			if err := s.musicAssertCanAddPlaylistTracks(ctx, m, target.ID, 1); err != nil {
-				return nil, err
-			}
-		}
-	}
-	savedID, cloned, err := s.musicCloneTrackToUser(ctx, m, userID, track)
-	if err != nil {
-		return nil, err
-	}
-	if cloned {
-		s.musicPublishLibrary(userID)
-	}
-	if target != nil {
-		if _, err := m.musicAddPlaylistTrack(ctx, target.ID, savedID, nil); err != nil {
-			return nil, err
-		}
-		s.musicPublishPlaylists(userID)
-	}
-	row, err := m.musicFindTrackForViewer(ctx, userID, savedID)
-	if err != nil {
-		return nil, err
-	}
-	if row == nil {
-		return nil, apperr.NotFound("歌曲不存在")
-	}
-	out := musicToPublicTrack(row, true)
 	return &out, nil
 }

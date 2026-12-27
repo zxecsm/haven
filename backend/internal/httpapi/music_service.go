@@ -165,27 +165,11 @@ func musicToPublicTrack(row *musicTrackRow, includeLyrics bool) musicPublicTrack
 
 func musicIsoNow() int64 { return timeutil.NowMs() }
 
-func (s *serverState) musicIsSuperadmin(ctx context.Context, m *musicDB, userID string) bool {
-	if userID == "" {
-		return false
-	}
-	var super int64
-	var role string
-	err := m.q.QueryRowContext(ctx, "SELECT is_superadmin, role FROM user WHERE id = ?", userID).Scan(&super, &role)
-	if err != nil {
-		return false
-	}
-	return super == 1 || role == "superadmin"
-}
-
-func (s *serverState) musicCanViewTrack(ctx context.Context, m *musicDB, row *musicTrackRow, userID string) bool {
+func (s *serverState) musicCanViewTrack(_ context.Context, _ *musicDB, row *musicTrackRow, userID string) bool {
 	if row == nil {
 		return false
 	}
-	if row.UserID == userID || row.Visibility == "public" {
-		return true
-	}
-	return s.musicIsSuperadmin(ctx, m, userID)
+	return row.UserID == userID || row.Visibility == "public"
 }
 
 func (s *serverState) musicRequireTrack(ctx context.Context, m *musicDB, trackID string) (*musicTrackRow, error) {
@@ -296,10 +280,8 @@ func musicEncodeCursor(scope string, values []cursor.Value) (string, error) {
 
 func (s *serverState) musicList(ctx context.Context, userID, q, scope string, page, pageSize int, sortName, rawCursor string, videosOnly bool) (*musicTrackPage, error) {
 	m := s.musicDB()
-	includeAll := s.musicIsSuperadmin(ctx, m, userID)
 	scopeKey := musicTrackCursorScope(scope, sortName, q, videosOnly)
 	options := musicTrackQuery{
-		IncludeAll: includeAll,
 		VideosOnly: videosOnly,
 		Q:          q,
 		Sort:       sortName,
@@ -387,20 +369,19 @@ func (s *serverState) musicGet(ctx context.Context, userID, trackID string) (*mu
 
 func (s *serverState) musicCounts(ctx context.Context, userID string) (*musicCountsResponse, error) {
 	m := s.musicDB()
-	includeAll := s.musicIsSuperadmin(ctx, m, userID)
 	mine, err := m.musicCountTracks(ctx, userID, musicTrackQuery{OwnerID: userID, IncludeAll: true})
 	if err != nil {
 		return nil, err
 	}
-	all, err := m.musicCountTracks(ctx, userID, musicTrackQuery{IncludeAll: includeAll})
+	all, err := m.musicCountTracks(ctx, userID, musicTrackQuery{})
 	if err != nil {
 		return nil, err
 	}
-	favorites, err := m.musicCountTracks(ctx, userID, musicTrackQuery{IncludeAll: includeAll, FavoritesOnly: true})
+	favorites, err := m.musicCountTracks(ctx, userID, musicTrackQuery{FavoritesOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	videos, err := m.musicCountTracks(ctx, userID, musicTrackQuery{IncludeAll: includeAll, VideosOnly: true})
+	videos, err := m.musicCountTracks(ctx, userID, musicTrackQuery{VideosOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -598,6 +579,26 @@ func (s *serverState) musicPublishLibrary(userID string) {
 
 func (s *serverState) musicPublishFavorite(userID string, ids []string, favorite bool) {
 	s.pushToUser(userID, "music", map[string]any{"type": "favorite", "ids": ids, "favorite": favorite})
+}
+
+// musicPublishTrackAudience 通知收藏或歌单里引用了这些歌曲的其他用户刷新列表。
+func (s *serverState) musicPublishTrackAudience(ctx context.Context, m *musicDB, trackIDs []string, exclude ...string) {
+	if s == nil || m == nil || len(trackIDs) == 0 {
+		return
+	}
+	users, err := m.musicListTrackAudienceUsers(ctx, trackIDs)
+	if err != nil {
+		return
+	}
+	skip := make(map[string]bool, len(exclude))
+	for _, userID := range exclude {
+		skip[userID] = true
+	}
+	for _, userID := range users {
+		if !skip[userID] {
+			s.musicPublishLibrary(userID)
+		}
+	}
 }
 
 func (s *serverState) musicSavePublicTrack(ctx context.Context, userID, trackID string) (*musicPublicTrack, error) {
@@ -1052,6 +1053,7 @@ func (s *serverState) musicApplyTrackChanges(ctx context.Context, m *musicDB, us
 		return nil, err
 	}
 	s.musicPublishLibrary(userID)
+	s.musicPublishTrackAudience(ctx, m, []string{track.ID}, userID)
 	if changes.Visibility != nil && *changes.Visibility != track.Visibility {
 		if err := s.musicRefreshPlaybackAccessForTracks(ctx, []string{track.ID}); err != nil {
 			return nil, err
@@ -1126,7 +1128,7 @@ func (s *serverState) musicRemove(ctx context.Context, userID, trackID string, p
 	if err != nil {
 		return "", err
 	}
-	if row.UserID != userID && !s.musicIsSuperadmin(ctx, m, userID) {
+	if row.UserID != userID {
 		return "", apperr.Forbidden("只能删除自己的歌曲")
 	}
 	playbackUsers, err := s.musicRemoveTracksFromPlayback(ctx, m, []string{trackID})
@@ -1141,10 +1143,11 @@ func (s *serverState) musicRemove(ctx context.Context, userID, trackID string, p
 		if stateErr != nil {
 			return "", stateErr
 		}
-		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state})
+		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state, "reason": "server"})
 	}
 	if publish {
 		s.musicPublishLibrary(row.UserID)
+		s.musicPublishTrackAudience(ctx, m, []string{trackID}, row.UserID, userID)
 		if row.UserID != userID {
 			s.musicPublishLibrary(userID)
 		}
@@ -1233,8 +1236,8 @@ func (s *serverState) musicRestoreTracks(ctx context.Context, userID string, ids
 	if err := s.musicAssertBatchSize(len(unique)); err != nil {
 		return nil, err
 	}
+	m := s.musicDB()
 	now := timeutil.NowMs()
-	owners := map[string]bool{}
 	var restored int
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		txm := &musicDB{q: tx}
@@ -1243,21 +1246,14 @@ func (s *serverState) musicRestoreTracks(ctx context.Context, userID string, ids
 			if err != nil {
 				return err
 			}
-			if row == nil || !row.DeletedAt.Valid {
+			if row == nil || !row.DeletedAt.Valid || row.UserID != userID {
 				continue
-			}
-			if row.UserID != userID {
-				super := s.musicIsSuperadmin(ctx, txm, userID)
-				if !super {
-					continue
-				}
 			}
 			changed, err := txm.musicRestoreTrack(ctx, trackID, now)
 			if err != nil {
 				return err
 			}
 			restored += int(changed)
-			owners[row.UserID] = true
 		}
 		return nil
 	})
@@ -1265,10 +1261,8 @@ func (s *serverState) musicRestoreTracks(ctx context.Context, userID string, ids
 		return nil, err
 	}
 	if restored > 0 {
-		owners[userID] = true
-		for owner := range owners {
-			s.musicPublishLibrary(owner)
-		}
+		s.musicPublishLibrary(userID)
+		s.musicPublishTrackAudience(ctx, m, ids, userID)
 	}
 	return map[string]any{"restored": restored}, nil
 }
@@ -1283,16 +1277,12 @@ func (s *serverState) musicPurgeTracks(ctx context.Context, userID string, ids [
 	var playbackUsers []string
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		txm := &musicDB{q: tx}
-		super := s.musicIsSuperadmin(ctx, txm, userID)
 		for _, trackID := range unique {
 			row, err := txm.musicFindAnyTrack(ctx, trackID)
 			if err != nil {
 				return err
 			}
-			if row == nil || !row.DeletedAt.Valid {
-				continue
-			}
-			if row.UserID != userID && !super {
+			if row == nil || !row.DeletedAt.Valid || row.UserID != userID {
 				continue
 			}
 			rows = append(rows, row)
@@ -1332,7 +1322,7 @@ func (s *serverState) musicPurgeTracks(ctx context.Context, userID string, ids [
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state})
+		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state, "reason": "server"})
 	}
 	if len(rows) > 0 {
 		s.musicPublishLibrary(userID)
@@ -1376,7 +1366,7 @@ func (s *serverState) musicEmptyTrackTrash(ctx context.Context, userID string) (
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state})
+		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state, "reason": "server"})
 	}
 	if len(rows) > 0 {
 		s.musicPublishLibrary(userID)
@@ -1434,6 +1424,7 @@ func (s *serverState) musicSetTracksFavorite(ctx context.Context, userID string,
 }
 
 func (s *serverState) musicSetTracksVisibility(ctx context.Context, userID string, ids []string, visibility string) (map[string]any, error) {
+	m := s.musicDB()
 	unique := musicUniqueStrings(ids)
 	if err := s.musicAssertBatchSize(len(unique)); err != nil {
 		return nil, err
@@ -1465,6 +1456,7 @@ func (s *serverState) musicSetTracksVisibility(ctx context.Context, userID strin
 	}
 	if len(updatedIDs) > 0 {
 		s.musicPublishLibrary(userID)
+		s.musicPublishTrackAudience(ctx, m, updatedIDs, userID)
 		if err := s.musicRefreshPlaybackAccessForTracks(ctx, updatedIDs); err != nil {
 			return nil, err
 		}
@@ -1483,14 +1475,13 @@ func (s *serverState) musicRemoveTracks(ctx context.Context, userID string, ids 
 	var playbackUsers []string
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		txm := &musicDB{q: tx}
-		super := s.musicIsSuperadmin(ctx, txm, userID)
 		rows := make([]*musicTrackRow, 0, len(unique))
 		for _, trackID := range unique {
 			row, err := s.musicRequireTrack(ctx, txm, trackID)
 			if err != nil {
 				return err
 			}
-			if row.UserID != userID && !super {
+			if row.UserID != userID {
 				return apperr.Forbidden("只能删除自己的歌曲")
 			}
 			rows = append(rows, row)
@@ -1520,11 +1511,12 @@ func (s *serverState) musicRemoveTracks(ctx context.Context, userID string, ids 
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state})
+		s.pushToUser(playbackUser, "music", map[string]any{"type": "playback", "state": state, "reason": "server"})
 	}
 	for owner := range owners {
 		s.musicPublishLibrary(owner)
 	}
+	s.musicPublishTrackAudience(ctx, m, unique, userID)
 	return map[string]any{"removed": len(unique)}, nil
 }
 
@@ -1629,6 +1621,7 @@ func (s *serverState) musicRemoveVideo(ctx context.Context, userID, trackID stri
 		return nil, err
 	}
 	s.musicPublishLibrary(track.UserID)
+	s.musicPublishTrackAudience(ctx, m, []string{trackID}, track.UserID)
 	updated, err := m.musicFindTrackForViewer(ctx, userID, trackID)
 	if err != nil {
 		return nil, err
@@ -1763,7 +1756,7 @@ func (s *serverState) musicRefreshPlaybackAccess(ctx context.Context, m *musicDB
 		if _, err := m.musicSavePlayback(ctx, musicSavePlaybackInput{
 			UserID: userID, TrackID: nextTrackID, Queue: musicEncodeQueue(nextQueueIDs),
 			Position: row.Position, Playing: nextPlaying, Repeat: row.Repeat,
-			Shuffle: row.Shuffle == 1, DeviceID: row.DeviceID, DeviceName: row.DeviceName, Now: now,
+			Shuffle: row.Shuffle == 1, DeviceID: row.DeviceID, DeviceName: row.DeviceName, Now: row.UpdatedAt,
 		}); err != nil {
 			return err
 		}
@@ -1772,7 +1765,7 @@ func (s *serverState) musicRefreshPlaybackAccess(ctx context.Context, m *musicDB
 	if err != nil {
 		return err
 	}
-	s.pushToUser(userID, "music", map[string]any{"type": "playback", "state": state})
+	s.pushToUser(userID, "music", map[string]any{"type": "playback", "state": state, "reason": "server"})
 	return nil
 }
 
@@ -2064,6 +2057,21 @@ func (s *serverState) musicRemote(ctx context.Context, userID string, input musi
 	if !musicIsUserDeviceOnlineFn(s, userID, input.TargetDeviceID) {
 		return nil, apperr.Conflict("目标客户端不在线")
 	}
+	if input.FromDeviceID == input.TargetDeviceID {
+		return nil, apperr.BadRequest("不能远程控制当前设备")
+	}
+	fromName := ""
+	fromFound := false
+	for _, device := range s.musicDevices(userID) {
+		if device.ID == input.FromDeviceID {
+			fromName = device.Name
+			fromFound = true
+			break
+		}
+	}
+	if !fromFound {
+		return nil, apperr.Conflict("控制端不在线或设备标识无效")
+	}
 	command := map[string]any{"type": input.Command.Type}
 	switch input.Command.Type {
 	case "playTrack":
@@ -2091,7 +2099,13 @@ func (s *serverState) musicRemote(ctx context.Context, userID string, input musi
 				}
 			}
 			if !found {
+				if len(rows) >= limit {
+					rows = rows[:limit-1]
+				}
 				rows = append([]*musicTrackRow{current}, rows...)
+			}
+			if len(rows) > limit {
+				rows = rows[:limit]
 			}
 			queueIDs := make([]string, 0, len(rows))
 			queueTracks := make([]musicPublicTrack, 0, len(rows))
@@ -2125,7 +2139,7 @@ func (s *serverState) musicRemote(ctx context.Context, userID string, input musi
 	s.pushToUser(userID, "music", map[string]any{
 		"type":           "remote",
 		"targetDeviceId": input.TargetDeviceID,
-		"from":           map[string]any{"id": input.FromDeviceID, "name": input.FromDeviceName},
+		"from":           map[string]any{"id": input.FromDeviceID, "name": fromName},
 		"command":        command,
 	})
 	return map[string]any{"ok": true}, nil

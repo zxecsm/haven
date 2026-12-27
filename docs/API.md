@@ -518,7 +518,7 @@ GET /api/notes/stats
 | DELETE | `/:id`              | 删除（移入回收站）        |
 | POST   | `/upload`           | 上传壁纸（multipart）     |
 
-- 列表：`type?`、`scope=mine|public|favorites|all`、`page`、`pageSize`；`mine` / `public` / `all` 按新增时间倒序（最新在前），`favorites` 按收藏时间倒序（最新收藏在前）
+- 列表：`type?`、`scope=mine|public|favorites`、`page`、`pageSize`；`mine` / `public` 按新增时间倒序（最新在前），`favorites` 按收藏时间倒序（最新收藏在前）
 - 槽位：`PUT /slots/desktop` / `mobile`，请求体 `{ wallpaperId: string | null }`
 - 上传：`multipart/form-data`，字段 `file`、`type`、`title`、`visibility`
 - 批量：`{ ids, favorite }` / `{ ids }` / `{ ids, visibility }`

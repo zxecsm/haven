@@ -424,7 +424,6 @@ const { closeNow: closeWallpaperNow, confirmMaskClose: confirmWallpaperMask } = 
 const root = ref<HTMLElement>();
 const { width } = useElementSize(root);
 const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDTH);
-const isSuperadmin = computed(() => auth.user?.role === 'superadmin');
 const userId = computed(() => auth.user?.id ?? '');
 const appliedId = computed(() =>
   userId.value ? wallpaperStore.get(userId.value, type.value)?.id : '',
@@ -436,7 +435,6 @@ const scopeOptions = computed(() => {
     { value: 'public', label: '公开' },
     { value: 'favorites', label: '收藏' },
   ];
-  if (isSuperadmin.value) options.push({ value: 'all', label: '全部' });
   options.push({ value: 'history', label: '历史' });
   return options;
 });
@@ -455,7 +453,6 @@ const emptyText = computed(() => {
   if (scope.value === 'history') return '还没有切换记录';
   if (scope.value === 'public') return '还没有公开壁纸';
   if (scope.value === 'favorites') return '还没有收藏壁纸';
-  if (scope.value === 'all') return '暂时没有壁纸';
   return `还没有自己的${typeLabel.value}壁纸`;
 });
 
@@ -498,7 +495,7 @@ function isOwn(item: Wallpaper): boolean {
 }
 
 function canDelete(item: Wallpaper): boolean {
-  return isOwn(item) || isSuperadmin.value;
+  return isOwn(item);
 }
 
 function wallpaperMenuOptions(item: Wallpaper): DropdownOption[] {
@@ -775,8 +772,6 @@ async function load(): Promise<void> {
     loading.value = false;
     return;
   }
-  if (scope.value === 'all' && !isSuperadmin.value) scope.value = 'mine';
-
   const seq = ++loadSeq;
   loading.value = true;
   listError.value = '';
@@ -947,7 +942,7 @@ function removeTrashLocal(ids: string[]): void {
 
 /** 恢复的壁纸按原始创建时间归位，不重拉 */
 function insertRestoredWallpapers(records: Wallpaper[]): void {
-  if (scope.value !== 'mine' && scope.value !== 'all') return;
+  if (scope.value !== 'mine') return;
   const known = new Set(items.value.map((item) => item.id));
   const candidates = records.filter(
     (record) => record.type === type.value && !known.has(record.id),
@@ -1068,9 +1063,6 @@ watch(
 onBeforeUnmount(() => {
   if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
 });
-watch(isSuperadmin, (admin) => {
-  if (!admin && scope.value === 'all') scope.value = 'mine';
-});
 
 /** 上传/恢复成功后插入列表，避免滚动位置被拉回顶部 */
 function insertUploadedWallpaper(
@@ -1078,7 +1070,7 @@ function insertUploadedWallpaper(
 ): void {
   if (result.restored) trashCount.value = Math.max(0, trashCount.value - 1);
   if (result.type !== type.value) return;
-  if (scope.value !== 'mine' && scope.value !== 'all') return;
+  if (scope.value !== 'mine') return;
   if (items.value.some((item) => item.id === result.id)) return;
   // 活跃记录已存在但不在当前已加载页里时，不应重复插入或虚增总数
   if (result.duplicate && !result.restored) return;

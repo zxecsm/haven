@@ -896,7 +896,7 @@ func (s *serverState) sharePublicView(ctx context.Context, token, plainPassword 
 			payload[k] = v
 		}
 	case shareKindPlaylist:
-		playlistPayload, err := s.shareMusicPublicPlaylistPayload(ctx, row)
+		playlistPayload, err := s.shareMusicPublicPlaylistPayload(ctx, row, viewerID)
 		if err != nil {
 			return nil, err
 		}
