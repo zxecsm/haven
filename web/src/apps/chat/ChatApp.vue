@@ -4747,6 +4747,7 @@ onBeforeUnmount(() => {
             key-field="id"
             :padding-top="messagesInsetY"
             :padding-bottom="4 + messagesInsetY"
+            :back-to-top="false"
             @scroll="onMessagesScroll"
           >
             <template #empty>
