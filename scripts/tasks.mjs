@@ -440,6 +440,14 @@ function smoke() {
   run(process.execPath, ['scripts/smoke.mjs'], { cwd: ROOT });
 }
 
+function e2e() {
+  run(process.execPath, ['e2e/run.mjs', ...process.argv.slice(3)], { cwd: ROOT });
+}
+
+function e2eSsh() {
+  run(process.execPath, ['e2e/ssh-server.mjs', ...process.argv.slice(3)], { cwd: ROOT });
+}
+
 function seedDemo() {
   const bin = join(BACKEND, 'bin', `haven${EXE}`);
   if (!existsSync(bin)) fail('未找到 backend/bin/haven，请先执行 `npm run build` 或 `make build`');
@@ -483,6 +491,8 @@ const TARGETS = {
   web,
   build,
   smoke,
+  e2e,
+  'e2e-ssh': e2eSsh,
   'seed-demo': seedDemo,
   bench,
   vuln,

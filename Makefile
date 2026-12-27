@@ -20,7 +20,7 @@
 
 NODE ?= node
 
-.PHONY: gen gen-check dev dev-web dev-all test lint web build smoke seed-demo bench vuln clean
+.PHONY: gen gen-check dev dev-web dev-all test lint web build smoke e2e e2e-ssh seed-demo bench vuln clean
 
 gen:
 	$(NODE) scripts/tasks.mjs gen
@@ -51,6 +51,12 @@ build:
 
 smoke:
 	$(NODE) scripts/tasks.mjs smoke
+
+e2e:
+	$(NODE) scripts/tasks.mjs e2e
+
+e2e-ssh:
+	$(NODE) scripts/tasks.mjs e2e-ssh
 
 seed-demo:
 	$(NODE) scripts/tasks.mjs seed-demo

@@ -147,6 +147,8 @@ npm run lint         # gofmt -l / go vet ./... / 前端 typecheck
 npm run build:web    # 仅构建前端，产物在 web/dist
 npm run build        # 构建前端 → 复制到 backend/internal/web/public → 静态编译 backend/bin/haven(.exe)
 npm run smoke        # 冒烟测试（需先启动后端；首次启动设置 HAVEN_ADMIN_PASSWORD=admin-pass-123 或传入 ADMIN_PASSWORD）
+npm run e2e          # 浏览器端到端测试（需按 e2e/README.md 启动隔离的 5557/5558/2222 测试服务）
+npm run e2e:ssh      # 启动 E2E 使用的本地 fake SSH/SFTP 服务（127.0.0.1:2222）
 npm run seed:demo    # 运行已构建二进制的 seed-demo（可选 -- --force）
 npm run bench        # Go benchmark（-benchmem）
 npm run vuln         # govulncheck ./...（未安装时跳过）
@@ -154,6 +156,8 @@ npm run clean        # 清理 backend/bin 与 web/dist
 ```
 
 Linux / macOS 上也可以继续用 `make <target>`（`make dev`、`make test`、`make build` 等），Makefile 只是转发到同一份脚本，目标名与 `npm run` 一一对应（`dev:web` 对应 `make dev-web`，`dev:all` 对应 `make dev-all`，`gen:check` 对应 `make gen-check`）。
+
+浏览器端到端测试（Playwright 驱动真实前端 + 真实后端 + 本地 fake SSH/SFTP）的完整启动步骤、环境变量与模块说明见 [`e2e/README.md`](e2e/README.md)。测试使用独立数据目录与 `5557` / `5558` / `2222` 端口，不会接触 `5555` / `5556` 开发实例和仓库 `app_data`。
 
 手动执行底层命令的方式保持不变：
 
