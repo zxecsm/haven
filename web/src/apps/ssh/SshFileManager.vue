@@ -414,29 +414,37 @@ function trackTask(task: TaskView, mutation?: TaskMutation): void {
   }
   if (mutation) pendingTaskMutations.set(task.id, mutation);
   tasks.receive(task);
+  // 任务可能在后端立即完成，完成推送先于接口响应到达；此时 store 会保留已完成状态，
+  // 不会再触发 watch，需要在登记任务后主动补处理一次。
+  const current = tasks.items.find((item) => item.id === task.id) ?? task;
+  if (FINISHED_TASK_STATUSES.has(current.status)) handleFinishedTask(current);
+}
+
+function handleFinishedTask(task: TaskView): void {
+  if (!ownTaskIds.value.includes(task.id) || handledTaskIds.has(task.id)) return;
+  if (!FINISHED_TASK_STATUSES.has(task.status)) return;
+  handledTaskIds.add(task.id);
+  const mutation = pendingTaskMutations.get(task.id);
+  pendingTaskMutations.delete(task.id);
+  if (task.status === 'done') {
+    if (task.type === 'copy') message.success('复制完成');
+    else if (task.type === 'move') message.success('移动完成');
+    else if (task.type === 'mode') message.success('权限已更新');
+    else if (task.type === 'chown') message.success('所属已更新');
+    if (mutation?.cutClear && clipboard.value?.mode === 'cut') clipboard.value = null;
+  } else if (task.status === 'error') {
+    message.error(task.error || '任务失败');
+  } else if (task.status === 'cancelled') {
+    message.info('任务已取消');
+  }
+  scheduleReloadAfterTask();
 }
 
 watch(
   () => tasks.items.map((task) => `${task.id}:${task.status}`).join('|'),
   () => {
     for (const task of tasks.items) {
-      if (!ownTaskIds.value.includes(task.id) || handledTaskIds.has(task.id)) continue;
-      if (!FINISHED_TASK_STATUSES.has(task.status)) continue;
-      handledTaskIds.add(task.id);
-      const mutation = pendingTaskMutations.get(task.id);
-      pendingTaskMutations.delete(task.id);
-      if (task.status === 'done') {
-        if (task.type === 'copy') message.success('复制完成');
-        else if (task.type === 'move') message.success('移动完成');
-        else if (task.type === 'mode') message.success('权限已更新');
-        else if (task.type === 'chown') message.success('所属已更新');
-        if (mutation?.cutClear && clipboard.value?.mode === 'cut') clipboard.value = null;
-      } else if (task.status === 'error') {
-        message.error(task.error || '任务失败');
-      } else if (task.status === 'cancelled') {
-        message.info('任务已取消');
-      }
-      scheduleReloadAfterTask();
+      handleFinishedTask(task);
     }
   },
   { immediate: true },
