@@ -1220,7 +1220,7 @@ function permissionPaths(): string[] {
 async function applyMode(): Promise<void> {
   const mode = permMode.value;
   if (!/^[0-7]{3}$/.test(mode)) {
-    message.warning('权限格式不正确');
+    message.warning('权限必须是三位八进制数字，例如 644');
     return;
   }
   const paths = permissionPaths();

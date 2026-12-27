@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NCheckbox } from 'naive-ui';
+import { NCheckbox, NInput } from 'naive-ui';
 import { computed } from 'vue';
 
 const props = defineProps<{
@@ -23,10 +23,14 @@ const BITS = [
 ] as const;
 
 function normalize(value: string): number {
-  const digits = value.replace(/[^0-7]/g, '');
-  const three = digits.length > 3 ? digits.slice(-3) : digits.padStart(3, '0');
-  const parsed = Number.parseInt(three, 8);
-  return Number.isFinite(parsed) ? parsed & 0o777 : 0o644;
+  const digits = value.replace(/[^0-7]/g, '').slice(0, 3);
+  if (!digits) return 0;
+  const parsed = Number.parseInt(digits.padEnd(3, '0'), 8);
+  return Number.isFinite(parsed) ? parsed & 0o777 : 0;
+}
+
+function onInput(value: string): void {
+  emit('update:modelValue', value.replace(/[^0-7]/g, '').slice(0, 3));
 }
 
 const value = computed(() => normalize(props.modelValue));
@@ -64,10 +68,22 @@ function toggle(shift: number, bit: number, checked: boolean): void {
         </label>
       </template>
     </div>
-    <p class="perm-summary">
-      当前权限：<code>{{ octal }}</code>
-      <code>{{ symbolic }}</code>
-    </p>
+    <div class="perm-input-row">
+      <span class="perm-input-label">直接输入</span>
+      <NInput
+        class="perm-input"
+        size="small"
+        :value="modelValue"
+        maxlength="3"
+        placeholder="644"
+        @update:value="onInput"
+      />
+      <span class="perm-summary">
+        当前权限：<code>{{ octal }}</code>
+        <code>{{ symbolic }}</code>
+      </span>
+    </div>
+    <p class="perm-tip">可直接勾选，也可输入三位八进制数字（如 644 / 755）。</p>
   </div>
 </template>
 
@@ -106,9 +122,32 @@ function toggle(shift: number, bit: number, checked: boolean): void {
   cursor: pointer;
 }
 
+.perm-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+.perm-input-label {
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.perm-input {
+  width: 4.5rem;
+}
+
 .perm-summary {
   margin: 0;
   font-size: 0.6875rem;
+  color: var(--h-text-dim);
+}
+
+.perm-tip {
+  margin: 0;
+  font-size: 0.625rem;
+  line-height: 1.5;
   color: var(--h-text-dim);
 }
 
