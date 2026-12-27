@@ -450,7 +450,7 @@ export default function register(suite) {
       const fm = win.locator('.fm-panel');
       await fm.waitFor({ state: 'visible', timeout: 10000 });
       assert((await fm.locator('.fm-title').innerText()).includes('文件管理') && (await fm.locator('.fm-title').innerText()).includes(hostName), 'file manager title');
-      const rows = fm.locator('.fm-list table.list tbody tr');
+      const rows = fm.locator('.fm-list .list-row');
       const rowNames = async () => (await rows.locator('.row-name-text').allInnerTexts()).map((x) => x.trim());
       const rowByName = (name) => rows.filter({ has: page.locator('.row-name-text', { hasText: name }) }).first();
       await until(async () => (await rowNames()).includes('hello.txt') && (await rowNames()).includes('docs'), {

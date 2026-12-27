@@ -21,6 +21,7 @@ import {
   NForm,
   NInput,
   NInputNumber,
+  NVirtualList,
   useMessage,
   type DropdownOption,
 } from 'naive-ui';
@@ -29,10 +30,12 @@ import { isTouchPointer } from '@/composables/useTouchDrag';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { useFileConflict } from '@/composables/useFileConflict';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
 import type { UploadConflict } from '@/api/uploads';
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
@@ -46,13 +49,14 @@ import MarqueeText from '@/components/ui/MarqueeText.vue';
 import PermissionEditor from '@/components/ui/PermissionEditor.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import Select from '@/components/ui/Select.vue';
+import { useSettingsStore } from '@/stores/settings';
 import { useTaskStore } from '@/stores/tasks';
 import type { SshRemoteItem, TaskView } from '@/types/api';
 import { writeClipboardText } from '@/utils/clipboard';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
+import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
-import { scrollListToTop } from '@/utils/scroll';
 import { useUploadStore } from '@/uploads/queue';
 import FileConflictDialog from '../files/FileConflictDialog.vue';
 import { normalizeMovePaths } from '../files/fileMove';
@@ -71,6 +75,7 @@ const emit = defineEmits<{
 
 const message = useMessage();
 const dialog = useSafeDialog();
+const settings = useSettingsStore();
 const uploads = useUploadStore();
 const tasks = useTaskStore();
 const { conflictOpen, conflictNames, askConflict, chooseConflict, onConflictShow } =
@@ -98,8 +103,6 @@ const query = ref('');
 /** 搜索栏是否展开：默认收起，点工具栏的搜索按钮才显示 */
 const searchOpen = ref(false);
 const searchInputRef = ref<{ focus: () => void }>();
-const page = ref(1);
-const pageSize = useStorage('haven:ssh:sftpPageSize', 100);
 const showHidden = useStorage('haven:ssh:hidden', false);
 
 const selected = ref<Set<string>>(new Set());
@@ -134,48 +137,26 @@ const sortedItems = computed(() => {
 });
 
 const totalCount = computed(() => filteredItems.value.length);
-const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)));
-const pagedItems = computed(() => {
-  const start = (page.value - 1) * pageSize.value;
-  return sortedItems.value.slice(start, start + pageSize.value);
-});
-
-const allPageSelected = computed(
+/** 虚拟列表行高：与原来的 2.25rem 行高一致，按界面缩放取整 */
+const listRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
+const allSelected = computed(
   () =>
-    pagedItems.value.length > 0 && pagedItems.value.every((item) => selected.value.has(item.name)),
+    sortedItems.value.length > 0 &&
+    sortedItems.value.every((item) => selected.value.has(item.name)),
 );
 
 const selectedItems = computed(() => items.value.filter((item) => selected.value.has(item.name)));
 
-watch([query, sortKey, sortDir, pageSize, showHidden], () => {
-  page.value = 1;
-  scrollListToTop(listRef.value);
+watch([query, sortKey, sortDir, showHidden], () => {
+  selected.value = new Set();
+  selectionAnchor.value = null;
+  scrollToTop();
 });
 
 watch(path, () => {
-  page.value = 1;
   if (query.value) query.value = '';
   searchOpen.value = false;
 });
-
-watch(totalPages, (total) => {
-  if (page.value > total) page.value = total;
-});
-
-watch([page, pageSize, query, sortKey, sortDir, showHidden], () => {
-  selected.value = new Set();
-  selectionAnchor.value = null;
-});
-
-function changePage(next: number): void {
-  page.value = next;
-  scrollListToTop(listRef.value);
-}
-
-function changePageSize(next: number): void {
-  pageSize.value = next;
-  scrollListToTop(listRef.value);
-}
 
 const breadcrumbs = computed(() => {
   const parts = path.value.split('/').filter(Boolean);
@@ -190,7 +171,8 @@ const breadcrumbs = computed(() => {
 
 const HIDDEN_CRUMB = '__hidden_crumb__';
 const crumbsRef = ref<HTMLElement>();
-const listRef = ref<HTMLElement>();
+const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const listContainer = useVirtualScrollContainer(listRef);
 
 /** 目录滚动位置记忆：前进/后退以及关闭编辑器后按路径还原 */
 const scrollMemory = new Map<string, number>();
@@ -209,12 +191,18 @@ function recallScroll(target: string): number | undefined {
   return scrollMemory.get(target);
 }
 
+function scrollToTop(): void {
+  const el = listContainer.value;
+  if (el) el.scrollTop = 0;
+  else listRef.value?.scrollTo({ top: 0, debounce: false });
+}
+
 function currentScrollTop(): number {
-  return listRef.value?.scrollTop ?? 0;
+  return listContainer.value?.scrollTop ?? 0;
 }
 
 function restoreScroll(top: number): void {
-  const el = listRef.value;
+  const el = listContainer.value;
   if (!el) return;
   const max = Math.max(0, el.scrollHeight - el.clientHeight);
   el.scrollTop = Math.min(Math.max(0, top), max);
@@ -591,7 +579,6 @@ function resetForOpen(): void {
   historyIndex.value = -1;
   query.value = '';
   searchOpen.value = false;
-  page.value = 1;
   sortKey.value = 'name';
   sortDir.value = 1;
   selected.value = new Set();
@@ -797,7 +784,7 @@ function removeItem(item: SshRemoteItem): void {
 
 function toggleSelect(name: string, shiftKey = false): void {
   if (shiftKey && selectionAnchor.value) {
-    const names = pagedItems.value.map((item) => item.name);
+    const names = sortedItems.value.map((item) => item.name);
     const from = names.indexOf(selectionAnchor.value);
     const to = names.indexOf(name);
     if (from >= 0 && to >= 0) {
@@ -818,11 +805,11 @@ function toggleSelect(name: string, shiftKey = false): void {
 
 function toggleSelectAll(): void {
   selectionAnchor.value = null;
-  if (allPageSelected.value) {
+  if (allSelected.value) {
     selected.value = new Set();
     return;
   }
-  selected.value = new Set(pagedItems.value.map((item) => item.name));
+  selected.value = new Set(sortedItems.value.map((item) => item.name));
 }
 
 function onCheckboxClick(name: string, event: MouseEvent): void {
@@ -1619,7 +1606,7 @@ function onKeyboard(event: KeyboardEvent): void {
   const key = event.key.toLowerCase();
   if (ctrl && key === 'a') {
     event.preventDefault();
-    selected.value = new Set(pagedItems.value.map((item) => item.name));
+    selected.value = new Set(sortedItems.value.map((item) => item.name));
     return;
   }
   if (ctrl && key === 'c') {
@@ -1872,7 +1859,7 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
         <SelectionBar
           v-if="selected.size > 0"
           :count="selected.size"
-          :all-selected="allPageSelected"
+          :all-selected="allSelected"
           @toggle-all="toggleSelectAll"
           @clear="clearSelection"
         >
@@ -1916,44 +1903,51 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
             hint="换个关键词试试"
           />
 
-          <div v-else ref="listRef" class="fm-list">
-            <table class="list">
-              <thead>
-                <tr>
-                  <th class="check-col">
-                    <SelectionCheck
-                      :checked="allPageSelected"
-                      :indeterminate="selected.size > 0 && !allPageSelected"
-                      label="全选当前页"
-                      @pick="toggleSelectAll"
-                    />
-                  </th>
-                  <th class="name-col" @click="setSort('name')">
-                    名称
-                    <span v-if="sortKey === 'name'" class="sort">{{
-                      sortDir === 1 ? '↑' : '↓'
-                    }}</span>
-                  </th>
-                  <th class="size-col" @click="setSort('size')">
-                    大小
-                    <span v-if="sortKey === 'size'" class="sort">{{
-                      sortDir === 1 ? '↑' : '↓'
-                    }}</span>
-                  </th>
-                  <th class="perm-col">权限 / 所属</th>
-                  <th class="time-col" title="更新时间" @click="setSort('mtime')">
-                    更新时间
-                    <span v-if="sortKey === 'mtime'" class="sort">{{
-                      sortDir === 1 ? '↑' : '↓'
-                    }}</span>
-                  </th>
-                  <th class="more-col"></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="item in pagedItems"
-                  :key="item.name"
+          <div v-else class="fm-list">
+            <div class="list-head">
+              <div class="check-col">
+                <SelectionCheck
+                  :checked="allSelected"
+                  :indeterminate="selected.size > 0 && !allSelected"
+                  label="全选"
+                  @pick="toggleSelectAll"
+                />
+              </div>
+              <div class="name-col" @click="setSort('name')">
+                名称
+                <span v-if="sortKey === 'name'" class="sort">{{
+                  sortDir === 1 ? '↑' : '↓'
+                }}</span>
+              </div>
+              <div class="size-col" @click="setSort('size')">
+                大小
+                <span v-if="sortKey === 'size'" class="sort">{{
+                  sortDir === 1 ? '↑' : '↓'
+                }}</span>
+              </div>
+              <div class="perm-col">权限 / 所属</div>
+              <div class="time-col" title="更新时间" @click="setSort('mtime')">
+                更新时间
+                <span v-if="sortKey === 'mtime'" class="sort">{{
+                  sortDir === 1 ? '↑' : '↓'
+                }}</span>
+              </div>
+              <div class="more-col"></div>
+            </div>
+
+            <NVirtualList
+              ref="listRef"
+              class="list-virtual"
+              :style="{ '--fm-row-height': `${listRowSize}px` }"
+              :items="sortedItems"
+              :item-size="listRowSize"
+              key-field="name"
+              ignore-item-resize
+              :padding-bottom="4"
+            >
+              <template #default="{ item }">
+                <div
+                  class="list-row"
                   :class="{
                     selected: selected.has(item.name),
                     'is-opening': isOpening(item),
@@ -1969,14 +1963,14 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
                   @dragleave="onDirDragLeave(item, $event)"
                   @drop="onDirDrop(item, $event)"
                 >
-                  <td class="check-col">
+                  <div class="check-col">
                     <SelectionCheck
                       :checked="selected.has(item.name)"
                       :label="`选择 ${item.name}`"
                       @pick="onCheckboxClick(item.name, $event)"
                     />
-                  </td>
-                  <td class="name-col">
+                  </div>
+                  <div class="name-col">
                     <div class="name-inner">
                       <span
                         v-if="isOpening(item)"
@@ -2003,24 +1997,14 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
                             linkTypeLabel(item)
                           }}）</span
                         >
-                        <span class="row-mobile-meta">
-                          {{
-                            item.linkBroken
-                              ? '失效链接'
-                              : item.type === 'dir'
-                                ? '文件夹'
-                                : formatSize(item.size)
-                          }}
-                          · {{ relativeTime(item.mtime) }}
-                        </span>
                       </span>
                       <span v-if="item.hardLink" class="tag" title="硬链接">硬链</span>
                     </div>
-                  </td>
-                  <td class="size-col">
+                  </div>
+                  <div class="size-col">
                     {{ item.type === 'dir' || item.linkBroken ? '—' : formatSize(item.size) }}
-                  </td>
-                  <td
+                  </div>
+                  <div
                     class="perm-col"
                     :title="`${item.modeText} · UID ${item.uid} · GID ${item.gid}`"
                   >
@@ -2028,11 +2012,11 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
                       <span class="perm-mode">{{ item.mode }}</span>
                       <span class="perm-owner">{{ item.uid }}:{{ item.gid }}</span>
                     </div>
-                  </td>
-                  <td class="time-col" :title="formatFullTime(item.mtime)">
+                  </div>
+                  <div class="time-col" :title="formatFullTime(item.mtime)">
                     {{ relativeTime(item.mtime) }}
-                  </td>
-                  <td class="more-col" @click.stop>
+                  </div>
+                  <div class="more-col" @click.stop>
                     <NDropdown
                       trigger="click"
                       size="small"
@@ -2049,10 +2033,12 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
                         <template #icon><IconEllipsis /></template>
                       </NButton>
                     </NDropdown>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+                  </div>
+                </div>
+              </template>
+            </NVirtualList>
+
+            <BackToTop :container="listContainer" />
           </div>
         </div>
 
@@ -2060,35 +2046,6 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
           <button type="button" class="path-text" title="复制路径" @click="copyCurrentPath">
             {{ path }}
           </button>
-          <div v-if="totalPages > 1 || totalCount > 0" class="fm-pager">
-            <NButton
-              size="tiny"
-              quaternary
-              :disabled="page <= 1"
-              title="上一页"
-              @click="changePage(page - 1)"
-            >
-              ‹
-            </NButton>
-            <span>{{ page }} / {{ totalPages }}</span>
-            <NButton
-              size="tiny"
-              quaternary
-              :disabled="page >= totalPages"
-              title="下一页"
-              @click="changePage(page + 1)"
-            >
-              ›
-            </NButton>
-            <NButton
-              size="tiny"
-              quaternary
-              title="切换每页条数"
-              @click="changePageSize(pageSize === 100 ? 50 : pageSize === 50 ? 200 : 100)"
-            >
-              {{ pageSize }}/页
-            </NButton>
-          </div>
           <span>
             {{ busy ? '上传中…' : openingPath ? '正在打开…' : `${totalCount} 项` }}
             <template v-if="query.trim() && totalCount !== items.length">
@@ -2431,11 +2388,6 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
   min-width: 0;
 }
 
-.fm-pager {
-  flex-shrink: 0;
-  border-top: 1px solid var(--h-border);
-}
-
 .fm-list-wrap {
   position: relative;
   display: flex;
@@ -2444,66 +2396,115 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
   min-height: 0;
 }
 
+/* 列表由 NVirtualList 自己滚动，外层只负责排版 */
 .fm-list {
+  position: relative;
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-}
-
-/* 与文件管理器窗口保持同一套列表样式 */
-.list {
-  width: 100%;
-  border-collapse: collapse;
+  overflow: hidden;
   font-size: 0.75rem;
 }
 
-.list th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding: 0.4375rem 0.5rem;
-  font-weight: 500;
-  color: var(--h-text-dim);
-  text-align: left;
-  cursor: pointer;
+.list-head,
+.list-row {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) 3rem 4rem 3.5rem 2.25rem;
+  align-items: center;
+}
+
+.list-head {
+  flex: none;
+  padding-right: var(--h-scrollbar-track);
   background: var(--h-surface);
   border-bottom: 1px solid var(--h-border);
 }
 
-.list th.more-col {
-  cursor: default;
-}
-
-.list td {
-  padding: 0.375rem 0.5rem;
+.list-head > div {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0.4375rem 0.5rem;
+  overflow: hidden;
+  font-weight: 500;
   color: var(--h-text-dim);
-  vertical-align: middle;
-  border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-/* 只有文件名用正文颜色，其余次要列（大小 / 权限 / 所属 / 时间）更淡 */
-.list td.name-col {
-  color: var(--h-text);
+.list-head > div.check-col,
+.list-row > div.check-col {
+  padding: 0 0.25rem;
+  line-height: 0;
+  text-align: center;
 }
 
-.list tbody tr {
-  height: 2.25rem;
+/* 大小 / 权限 / 时间 / 操作列内容都短，收紧左右留白，和文件管理器保持一致 */
+.list-head > .size-col,
+.list-head > .perm-col,
+.list-head > .time-col,
+.list-head > .more-col,
+.list-row > .size-col,
+.list-row > .perm-col,
+.list-row > .time-col,
+.list-row > .more-col {
+  padding-right: 0.25rem;
+  padding-left: 0.25rem;
+}
+
+.list-head .name-col,
+.list-head .size-col,
+.list-head .time-col {
   cursor: pointer;
 }
 
-.list tbody tr:hover {
+.list-head .more-col {
+  cursor: default;
+}
+
+.list-virtual {
+  --h-vl-padding-x: 0px;
+  flex: 1;
+  min-height: 0;
+}
+
+.list-row {
+  box-sizing: border-box;
+  height: var(--fm-row-height, 2.25rem);
+  cursor: pointer;
+  border-bottom: 1px solid color-mix(in oklab, var(--h-border) 55%, transparent);
+}
+
+.list-row > div {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0 0.5rem;
+  overflow: hidden;
+  color: var(--h-text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 只有文件名用正文颜色，其余次要列（大小 / 权限 / 所属 / 时间）更淡 */
+.list-row > div.name-col {
+  color: var(--h-text);
+}
+
+.list-row:hover {
   background: var(--h-hover);
 }
 
-.list tbody tr.selected {
+.list-row.selected {
   background: var(--h-primary-soft);
 }
 
-.list tbody tr.is-opening {
+.list-row.is-opening {
   cursor: progress;
 }
 
-.list tbody tr.is-opening .row-name {
+.list-row.is-opening .row-name {
   color: var(--h-text-dim);
 }
 
@@ -2517,9 +2518,7 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
 }
 
 .name-col {
-  width: 100%;
   min-width: 0;
-  max-width: 0;
   padding-right: 0.75rem;
 }
 
@@ -2543,8 +2542,8 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
 .row-spinner {
   flex-shrink: 0;
   box-sizing: border-box;
-  width: 0.9375rem;
-  height: 0.9375rem;
+  width: 0.875rem;
+  height: 0.875rem;
   border: 2px solid color-mix(in oklab, var(--h-primary) 26%, transparent);
   border-top-color: var(--h-primary);
   border-radius: 50%;
@@ -2565,37 +2564,32 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
 }
 
 .row-name {
+  display: flex;
   flex: 1 1 auto;
+  align-items: center;
   min-width: 0;
   overflow: hidden;
   line-height: 1.4;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .row-name .row-name-text {
-  display: inline-flex;
-  max-width: 100%;
-  vertical-align: bottom;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .link-target {
+  flex: 0 1 auto;
+  min-width: 0;
   padding-left: 0.5rem;
+  overflow: hidden;
   color: var(--h-warning);
+  text-overflow: ellipsis;
   word-break: break-all;
 }
 
 .link-target.danger {
   color: var(--h-danger);
-}
-
-.row-mobile-meta {
-  display: none;
-  overflow: hidden;
-  font-size: 0.5625rem;
-  color: var(--h-text-dim);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .tag {
@@ -2616,12 +2610,12 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
 }
 
 .size-col {
-  width: 4rem;
+  width: 3rem;
   white-space: nowrap;
 }
 
 .perm-col {
-  width: 4.25rem;
+  width: 4rem;
   white-space: nowrap;
 }
 
@@ -2646,27 +2640,41 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
 }
 
 .time-col {
-  width: 4.25rem;
+  width: 3.5rem;
   white-space: nowrap;
 }
 
 /* 次要列字号比文件名小一档：表头 10px、内容 9px */
-.list th.size-col,
-.list th.perm-col,
-.list th.time-col {
+.list-head > .size-col,
+.list-head > .perm-col,
+.list-head > .time-col {
   font-size: 0.625rem;
 }
 
-.list td.size-col,
-.list td.perm-col,
-.list td.time-col {
+.list-row > .size-col,
+.list-row > .perm-col,
+.list-row > .time-col {
   font-size: 0.5625rem;
 }
 
 .more-col {
-  width: 2.75rem;
+  width: 2.25rem;
   text-align: right;
   cursor: default;
+}
+
+/* 行尾「更多」图标再紧凑一点，减少按钮内的空白占位 */
+.more-col :deep(.h-icon-btn) {
+  --n-width: 1.25rem !important;
+  --n-height: 1.25rem !important;
+  width: 1.25rem !important;
+  height: 1.25rem !important;
+}
+
+.more-col :deep(.h-icon-btn svg) {
+  width: 0.75rem !important;
+  height: 0.75rem !important;
+  font-size: 0.75rem !important;
 }
 
 .fm-hint {
@@ -2712,14 +2720,6 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
   color: var(--h-primary);
 }
 
-.fm-pager {
-  display: flex;
-  flex-shrink: 0;
-  gap: 0.25rem;
-  align-items: center;
-  white-space: nowrap;
-}
-
 .transfer-hint {
   margin: 0.5rem 0 0;
   font-size: 0.65rem;
@@ -2741,6 +2741,11 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
     width: 100%;
   }
 
+  .list-head,
+  .list-row {
+    grid-template-columns: 2rem minmax(0, 1fr) 3rem 3.5rem 2.25rem;
+  }
+
   .perm-col {
     display: none;
   }
@@ -2750,19 +2755,6 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
   .fm {
     padding-right: 0.5rem;
     padding-left: 0.5rem;
-  }
-
-  .size-col,
-  .time-col {
-    display: none;
-  }
-
-  .row-mobile-meta {
-    display: block;
-  }
-
-  .row-name {
-    line-height: 1.35;
   }
 }
 
@@ -2775,7 +2767,7 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
     border-radius: 0;
   }
 }
-.list tbody tr.drop-target {
+.list-row.drop-target {
   background: var(--h-primary-soft);
   outline: 1px dashed var(--h-primary);
   outline-offset: -1px;
