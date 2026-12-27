@@ -51,6 +51,18 @@ func TestAuthLoginSessionAndLogout(t *testing.T) {
 	if wp.Code != "AUTH_INVALID" || wp.Title != "登录失败" || wp.Detail != "用户名或密码错误" {
 		t.Fatalf("wrong problem=%+v", wp)
 	}
+	// 空密码与不存在的用户都在校验层统一拒绝，不泄露用户名是否存在
+	for _, name := range []string{"admin", "no-such-user"} {
+		emptyPW := ts.do(http.MethodPost, "/api/auth/login", requestOptions{
+			body: map[string]any{"username": name, "password": ""},
+		})
+		if emptyPW.code != 400 {
+			t.Fatalf("empty password (%s) status=%d body=%s", name, emptyPW.code, emptyPW.body)
+		}
+		if ep := emptyPW.problem(t); ep.Code != "VALIDATION_FAILED" || ep.Detail != "password：请输入密码" {
+			t.Fatalf("empty password (%s) problem=%+v", name, ep)
+		}
+	}
 
 	// 登录成功
 	cookie, res := ts.login("admin", testAdminPassword)
@@ -719,7 +731,7 @@ func TestPasswordPasswordlessAndSessions(t *testing.T) {
 		t.Fatalf("revoke bad id=%d %s", badID.code, badID.body)
 	}
 
-	// 关闭免密登录后拒绝请求
+	// 关闭免密登录后仍返回相同的 200 占位请求，不暴露账号是否开启免密登录，也无法被批准
 	if res := ts.do(http.MethodPatch, "/api/users/me", requestOptions{
 		body:   map[string]any{"allowRemoteLogin": false},
 		cookie: aliceCookie,
@@ -729,8 +741,51 @@ func TestPasswordPasswordlessAndSessions(t *testing.T) {
 	denied := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
 		body: map[string]any{"username": "alice"},
 	})
-	if denied.code != 403 || denied.problem(t).Detail != "该账号未开启免密登录" {
-		t.Fatalf("passwordless denied=%d %s", denied.code, denied.body)
+	if denied.code != 200 {
+		t.Fatalf("passwordless disabled=%d %s", denied.code, denied.body)
+	}
+	var deniedBody map[string]any
+	denied.json(t, &deniedBody)
+	deniedID, _ := deniedBody["requestId"].(string)
+	deniedNumber, _ := deniedBody["number"].(string)
+	if len(deniedID) != 22 || len(deniedNumber) != 2 {
+		t.Fatalf("disabled passwordless body=%+v", deniedBody)
+	}
+	if _, ok := deniedBody["expiresAt"].(float64); !ok {
+		t.Fatalf("disabled passwordless missing expiresAt: %+v", deniedBody)
+	}
+	for _, rec := range ts.hooks.snapshot().toUser {
+		recMap := asMap(t, rec.Data)
+		if recMap["requestId"] == deniedID {
+			t.Fatalf("placeholder passwordless request should not push approval")
+		}
+	}
+	deniedStatus := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
+		body: map[string]any{"username": "alice", "requestId": deniedID},
+	})
+	var deniedStatusBody map[string]any
+	deniedStatus.json(t, &deniedStatusBody)
+	if deniedStatus.code != 200 || deniedStatusBody["status"] != "pending" {
+		t.Fatalf("disabled passwordless status=%d %s", deniedStatus.code, deniedStatus.body)
+	}
+	deniedApprove := ts.do(http.MethodPost, "/api/auth/passwordless/approve", requestOptions{
+		body:   map[string]any{"requestId": deniedID, "number": deniedNumber},
+		cookie: aliceCookie,
+	})
+	if deniedApprove.code != 404 {
+		t.Fatalf("placeholder passwordless approve=%d %s", deniedApprove.code, deniedApprove.body)
+	}
+	// 不存在的账号也返回同样结构，不泄露账号是否存在
+	ghost := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
+		body: map[string]any{"username": "no-such-user"},
+	})
+	if ghost.code != 200 {
+		t.Fatalf("ghost passwordless=%d %s", ghost.code, ghost.body)
+	}
+	var ghostBody map[string]any
+	ghost.json(t, &ghostBody)
+	if len(ghostBody["requestId"].(string)) != 22 || len(ghostBody["number"].(string)) != 2 {
+		t.Fatalf("ghost passwordless body=%+v", ghostBody)
 	}
 }
 
@@ -1143,7 +1198,7 @@ func TestTrustProxyCookieSecureAndAccessLog(t *testing.T) {
 	}
 }
 
-func TestPasswordlessRequestLimitPerUser(t *testing.T) {
+func TestPasswordlessRequestEvictsOldestPending(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{
 		updateConfig: func(cfg *config.FileConfig) error {
 			cfg.AllowRegister = true
@@ -1158,6 +1213,7 @@ func TestPasswordlessRequestLimitPerUser(t *testing.T) {
 		body:   map[string]any{"allowRemoteLogin": true},
 		cookie: cookie,
 	})
+	var ids []string
 	for i := 0; i < 3; i++ {
 		res := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
 			body:       map[string]any{"username": "alice"},
@@ -1166,12 +1222,74 @@ func TestPasswordlessRequestLimitPerUser(t *testing.T) {
 		if res.code != 200 {
 			t.Fatalf("request %d=%d %s", i, res.code, res.body)
 		}
+		var body map[string]any
+		res.json(t, &body)
+		ids = append(ids, body["requestId"].(string))
 	}
-	tooMany := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
+	// 第 4 个新请求淘汰最旧的 pending，而不是 429 拒绝，避免被他人占位后无法登录
+	fourth := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
 		body:       map[string]any{"username": "alice"},
 		remoteAddr: "10.0.0.9:1234",
 	})
-	if tooMany.code != 429 || tooMany.problem(t).Detail != "等待批准的登录请求过多，请稍后再试" {
-		t.Fatalf("too many pending=%d %s", tooMany.code, tooMany.body)
+	if fourth.code != 200 {
+		t.Fatalf("fourth request=%d %s", fourth.code, fourth.body)
+	}
+	var fourthBody map[string]any
+	fourth.json(t, &fourthBody)
+	fourthID := fourthBody["requestId"].(string)
+	evicted := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
+		body: map[string]any{"username": "alice", "requestId": ids[0]},
+	})
+	if evicted.code != 404 || evicted.problem(t).Detail != "登录请求已过期，请重新发起" {
+		t.Fatalf("oldest pending should be evicted: %d %s", evicted.code, evicted.body)
+	}
+	for _, rid := range []string{ids[1], ids[2], fourthID} {
+		pending := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
+			body: map[string]any{"username": "alice", "requestId": rid},
+		})
+		if pending.code != 200 {
+			t.Fatalf("pending %s=%d %s", rid, pending.code, pending.body)
+		}
+	}
+}
+
+func TestPasswordlessRequestLimiterCountsSuccessful(t *testing.T) {
+	ts := newTestServer(t, testServerOptions{
+		updateConfig: func(cfg *config.FileConfig) error {
+			cfg.AllowRegister = true
+			cfg.RateLimits.AuthPasswordlessPerMinute = 2
+			return nil
+		},
+	})
+	reg := ts.do(http.MethodPost, "/api/auth/register", requestOptions{
+		body: map[string]any{"username": "alice", "password": "alice-pass-123"},
+	})
+	cookie := sessionCookieFrom(reg)
+	ts.do(http.MethodPatch, "/api/users/me", requestOptions{
+		body:   map[string]any{"allowRemoteLogin": true},
+		cookie: cookie,
+	})
+	for i := 0; i < 2; i++ {
+		res := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
+			body:    map[string]any{"username": "alice"},
+			headers: map[string]string{"User-Agent": "device-" + string(rune('a'+i))},
+		})
+		if res.code != 200 {
+			t.Fatalf("request %d=%d %s", i, res.code, res.body)
+		}
+	}
+	limited := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
+		body:    map[string]any{"username": "alice"},
+		headers: map[string]string{"User-Agent": "device-c"},
+	})
+	if limited.code != 429 || limited.problem(t).Detail != "免密登录请求过于频繁，请稍后再试" {
+		t.Fatalf("passwordless request limit=%d %s", limited.code, limited.body)
+	}
+	otherIP := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
+		body:       map[string]any{"username": "alice"},
+		remoteAddr: "10.0.0.7:1234",
+	})
+	if otherIP.code != 200 {
+		t.Fatalf("other ip request=%d %s", otherIP.code, otherIP.body)
 	}
 }

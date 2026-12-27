@@ -94,6 +94,14 @@ async function submit(): Promise<void> {
     message.warning('请输入密码');
     return;
   }
+  if (password.value.length > 128) {
+    message.warning('密码不能超过 128 位');
+    return;
+  }
+  if (mode.value === 'register' && password.value.length < 6) {
+    message.warning('密码至少 6 位');
+    return;
+  }
   if (mode.value === 'register' && password.value !== confirmPassword.value) {
     message.warning('两次输入的密码不一致');
     return;
@@ -159,6 +167,7 @@ function startPolling(): void {
 
       stopPolling();
       auth.setUser(result.user);
+      void auth.refreshLimits();
       rememberUsername(username.value.trim());
       realtime.connect();
       message.success('登录成功');
@@ -280,6 +289,7 @@ function switchMode(next: 'login' | 'register'): void {
             show-password-on="click"
             placeholder="密码"
             size="large"
+            :maxlength="128"
             :input-props="{ autocomplete: 'current-password' }"
             @focus="onPasswordFocus"
             @blur="onPasswordBlur"
@@ -332,8 +342,9 @@ function switchMode(next: 'login' | 'register'): void {
             v-model:value="password"
             type="password"
             show-password-on="click"
-            placeholder="至少 6 位"
+            placeholder="6-128 位"
             size="large"
+            :maxlength="128"
             :input-props="{ autocomplete: 'new-password' }"
             @focus="onPasswordFocus"
             @blur="onPasswordBlur"
@@ -350,6 +361,7 @@ function switchMode(next: 'login' | 'register'): void {
             show-password-on="click"
             placeholder="再输入一次"
             size="large"
+            :maxlength="128"
             :input-props="{ autocomplete: 'new-password' }"
             @focus="onPasswordFocus"
             @blur="onPasswordBlur"

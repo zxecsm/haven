@@ -113,7 +113,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 发起免密登录 */
+        /**
+         * 发起免密登录
+         * @description 账号不存在、被禁用或未开启免密登录时也返回相同结构的占位响应，不推送审批。按 IP 限流且所有请求均计数。
+         */
         post: operations["requestPasswordlessLogin"];
         delete?: never;
         options?: never;
@@ -5970,7 +5973,7 @@ export interface components {
         };
         LoginRequest: {
             username: string;
-            password?: string;
+            password: string;
             code?: string;
         };
         RegisterRequest: {
@@ -6801,6 +6804,16 @@ export interface components {
             updatedAt: number;
             url: string;
             thumbUrl: string;
+        };
+        PublicWallpaper: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            type: "desktop" | "mobile";
+            width: number;
+            height: number;
+            size: number;
+            url: string;
         };
         WallpaperUploadResult: components["schemas"]["Wallpaper"] & {
             duplicate?: boolean;
@@ -8353,7 +8366,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 免密登录请求已创建 */
+            /** @description 免密登录请求已创建（或返回占位请求） */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8363,7 +8376,6 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
         };
     };
@@ -10967,6 +10979,8 @@ export interface operations {
             query: {
                 url: string;
                 format?: "image" | "json";
+                /** @description 公开 API Key（也可用 Authorization: Bearer 或 X-API-Key；会进入浏览器历史与代理日志） */
+                key?: string;
             };
             header?: never;
             path?: never;
@@ -16065,6 +16079,8 @@ export interface operations {
             query?: {
                 type?: "desktop" | "mobile";
                 format?: "image" | "json";
+                /** @description 公开 API Key（也可用 Authorization: Bearer 或 X-API-Key；会进入浏览器历史与代理日志） */
+                key?: string;
             };
             header?: never;
             path?: never;
@@ -16072,13 +16088,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 随机公开壁纸 */
+            /** @description 随机公开壁纸（format=image 默认直接返回图片文件，format=json 返回元数据） */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Wallpaper"];
+                    "application/json": components["schemas"]["PublicWallpaper"];
+                    "image/png": string;
+                    "image/jpeg": string;
+                    "image/webp": string;
+                    "image/gif": string;
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -16089,7 +16109,10 @@ export interface operations {
     };
     getPublicWallpaperFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 公开 API Key（也可用 Authorization: Bearer 或 X-API-Key；会进入浏览器历史与代理日志） */
+                key?: string;
+            };
             header?: never;
             path: {
                 id: string;

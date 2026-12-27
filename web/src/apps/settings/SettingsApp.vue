@@ -426,7 +426,7 @@ const configForm = ref({
 
 const loginLimitHint = computed(
   () =>
-    `同一个 IP 在 ${configForm.value.loginWindowMinutes} 分钟内登录、注册或免密请求失败 ${configForm.value.loginMaxAttempts} 次后，会被暂停这些请求，直到这个时间段结束。只影响该 IP，不会锁死账号。`,
+    `同一个 IP 在 ${configForm.value.loginWindowMinutes} 分钟内登录或注册失败 ${configForm.value.loginMaxAttempts} 次后，会被暂停这些请求，直到这个时间段结束。只影响该 IP，不会锁死账号；免密登录请求另有按 IP 的每分钟限额。`,
 );
 
 const taskStore = useTaskStore();
@@ -2566,7 +2566,7 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="100000"
                 /></label>
                 <label class="field"
-                  ><span>免密登录查询</span
+                  ><span>免密登录请求 / 查询</span
                   ><NInputNumber
                     v-model:value="configForm.rateLimits.authPasswordlessPerMinute"
                     :min="1"
@@ -2616,7 +2616,8 @@ function showAvatar(url: string | null | undefined): boolean {
                 /></label>
               </div>
               <p class="block-tip">
-                全站 API 是兜底限流；其它接口在此基础上再单独限制。保存在下一次请求时生效。
+                全站 API 是兜底限流（公开 API 功能路由使用后台配置的独立限流，不再叠加）；其它接口在此基础上再单独限制。
+                免密登录请求按 IP 统计所有请求，状态查询只统计错误尝试。保存在下一次请求时生效。
               </p>
             </template>
 

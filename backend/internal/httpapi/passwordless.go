@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
@@ -16,16 +17,19 @@ import (
 const (
 	passwordlessTTLMs             int64 = 2 * 60 * 1000
 	passwordlessMaxPerUser              = 3
+	passwordlessMaxTotal                = 10_000
 	passwordlessRequestIDAttempts       = 10
 )
 
 type pendingLogin struct {
-	UserID      string
-	Username    string
+	UserID      string // 空字符串表示占位请求（账号不存在 / 未开启免密登录等），永远不会被批准
+	Username    string // 小写规范化后的用户名，用于状态轮询匹配
 	RequestID   string
 	MatchNumber string
 	IP          string
 	UserAgent   string
+	CreatedAt   int64
+	Seq         int64
 	ExpiresAt   int64
 	Status      string // pending | approved
 }
@@ -33,15 +37,16 @@ type pendingLogin struct {
 type passwordlessService struct {
 	state   *serverState
 	mu      sync.Mutex
-	pending map[string]*pendingLogin
+	pending map[string]*pendingLogin // key 为 requestId
+	seq     int64
 }
 
 func newPasswordlessService(state *serverState) *passwordlessService {
 	return &passwordlessService{state: state, pending: make(map[string]*pendingLogin)}
 }
 
-func passwordlessKey(userID, requestID string) string {
-	return userID + ":" + requestID
+func passwordlessUsernameKey(username string) string {
+	return strings.ToLower(strings.TrimSpace(username))
 }
 
 func (s *passwordlessService) cleanupLocked(now int64) {
@@ -52,10 +57,10 @@ func (s *passwordlessService) cleanupLocked(now int64) {
 	}
 }
 
-func (s *passwordlessService) newRequestIDLocked(userID string) (string, error) {
+func (s *passwordlessService) newRequestIDLocked() (string, error) {
 	for attempt := 0; attempt < passwordlessRequestIDAttempts; attempt++ {
 		requestID := token.NewRequestID()
-		if _, exists := s.pending[passwordlessKey(userID, requestID)]; !exists {
+		if _, exists := s.pending[requestID]; !exists {
 			return requestID, nil
 		}
 	}
@@ -110,65 +115,89 @@ func (s *passwordlessService) request(usernameVal string, meta sessionMeta) (*pa
 	if err != nil {
 		return nil, err
 	}
-	if row == nil || row.Status != "active" || row.AllowRemoteLogin != 1 {
-		return nil, apperr.Forbidden("该账号未开启免密登录")
-	}
 
 	now = timeutil.NowMs()
 	userAgent := truncateString(meta.UserAgent, 255)
+	usernameKey := passwordlessUsernameKey(usernameVal)
+	realUser := row != nil && row.Status == "active" && row.AllowRemoteLogin == 1
+	userID := ""
+	if realUser {
+		userID = row.ID
+		usernameKey = passwordlessUsernameKey(row.Username)
+	}
 
 	s.mu.Lock()
 	s.cleanupLocked(now)
-	activeForUser := 0
+	// 同一设备（IP + UA）重复发起时复用已有 pending；真实账号与占位请求表现一致。
 	for _, item := range s.pending {
-		if item.UserID != row.ID {
+		if item.Status != "pending" || item.UserID != userID || item.Username != usernameKey {
 			continue
 		}
-		if item.ExpiresAt <= now {
+		if item.IP != meta.IP || item.UserAgent != userAgent {
 			continue
 		}
-		if item.Status == "pending" && item.IP == meta.IP && item.UserAgent == userAgent {
-			result := &passwordlessRequestResult{
-				RequestID: item.RequestID,
-				Number:    item.MatchNumber,
-				ExpiresAt: item.ExpiresAt,
-			}
-			s.mu.Unlock()
-			return result, nil
+		result := &passwordlessRequestResult{
+			RequestID: item.RequestID,
+			Number:    item.MatchNumber,
+			ExpiresAt: item.ExpiresAt,
 		}
-		activeForUser++
-	}
-	if activeForUser >= passwordlessMaxPerUser {
 		s.mu.Unlock()
-		return nil, apperr.RateLimited("等待批准的登录请求过多，请稍后再试")
+		return result, nil
 	}
-	requestID, err := s.newRequestIDLocked(row.ID)
+	if realUser {
+		// 达到单用户上限时淘汰最旧的 pending，避免攻击者占满名额后阻止本人发起登录。
+		var oldest *pendingLogin
+		activeForUser := 0
+		for _, item := range s.pending {
+			if item.UserID != row.ID || item.Status != "pending" {
+				continue
+			}
+			activeForUser++
+			if oldest == nil || item.Seq < oldest.Seq {
+				oldest = item
+			}
+		}
+		if activeForUser >= passwordlessMaxPerUser && oldest != nil {
+			delete(s.pending, oldest.RequestID)
+		}
+	}
+	if len(s.pending) >= passwordlessMaxTotal {
+		s.mu.Unlock()
+		return nil, apperr.RateLimited("登录请求过多，请稍后再试")
+	}
+	requestID, err := s.newRequestIDLocked()
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
 	expiresAt := now + passwordlessTTLMs
 	number, choices := passwordlessChallenge()
-	s.pending[passwordlessKey(row.ID, requestID)] = &pendingLogin{
-		UserID:      row.ID,
-		Username:    row.Username,
+	s.seq++
+	s.pending[requestID] = &pendingLogin{
+		UserID:      userID,
+		Username:    usernameKey,
 		RequestID:   requestID,
 		MatchNumber: number,
 		IP:          meta.IP,
 		UserAgent:   userAgent,
+		CreatedAt:   now,
+		Seq:         s.seq,
 		ExpiresAt:   expiresAt,
 		Status:      "pending",
 	}
 	s.mu.Unlock()
 
-	s.state.pushToUser(row.ID, "auth", loginRequestPayload{
-		Kind:      "login-request",
-		RequestID: requestID,
-		Choices:   choices,
-		IP:        meta.IP,
-		UserAgent: userAgent,
-		ExpiresAt: expiresAt,
-	})
+	// 只有真实开启免密登录的账号才会推送审批请求，占位请求不推送。
+	if realUser {
+		s.state.pushToUser(row.ID, "auth", loginRequestPayload{
+			Kind:      "login-request",
+			RequestID: requestID,
+			Choices:   choices,
+			IP:        meta.IP,
+			UserAgent: userAgent,
+			ExpiresAt: expiresAt,
+		})
+	}
 	return &passwordlessRequestResult{RequestID: requestID, Number: number, ExpiresAt: expiresAt}, nil
 }
 
@@ -185,27 +214,35 @@ func (s *passwordlessService) status(usernameVal, requestID string) (*passwordle
 	defer s.mu.Unlock()
 	s.cleanupLocked(now)
 
-	row, err := s.state.db.Users.FindByUsername(context.Background(), usernameVal)
-	if err != nil {
-		return nil, err
-	}
-	if row == nil || row.Status != "active" || row.AllowRemoteLogin != 1 {
+	usernameKey := passwordlessUsernameKey(usernameVal)
+	item := s.pending[requestID]
+	if item == nil || item.Username != usernameKey {
 		return nil, apperr.NotFound("登录请求已过期，请重新发起")
 	}
-	key := passwordlessKey(row.ID, requestID)
-	item := s.pending[key]
-	if item == nil {
+	// 占位请求始终返回 pending，直到过期，避免通过状态接口区分账号是否存在。
+	if item.UserID == "" {
+		if item.Status == "pending" {
+			return &passwordlessStatusResult{Status: "pending"}, nil
+		}
 		return nil, apperr.NotFound("登录请求已过期，请重新发起")
 	}
 	if item.Status == "pending" {
 		return &passwordlessStatusResult{Status: "pending"}, nil
+	}
+	row, err := s.state.db.Users.FindByID(context.Background(), item.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil || row.Status != "active" || row.AllowRemoteLogin != 1 {
+		delete(s.pending, requestID)
+		return nil, apperr.NotFound("登录请求已过期，请重新发起")
 	}
 	meta := sessionMeta{IP: item.IP, UserAgent: item.UserAgent}
 	sess, err := s.state.session.create(context.Background(), row.ID, meta)
 	if err != nil {
 		return nil, err
 	}
-	delete(s.pending, key)
+	delete(s.pending, requestID)
 	s.state.notifyLogin(row.ID, sess.SessionID, "passwordless", meta)
 	return &passwordlessStatusResult{
 		Status:    "approved",
@@ -220,20 +257,22 @@ func (s *passwordlessService) approve(userID, requestID, number string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cleanupLocked(now)
-	key := passwordlessKey(userID, requestID)
-	item := s.pending[key]
+	item := s.pending[requestID]
 	if item == nil {
 		return apperr.NotFound("登录请求不存在或已过期")
 	}
+	if item.UserID == "" || item.UserID != userID {
+		return apperr.NotFound("登录请求不存在或已过期")
+	}
 	if item.ExpiresAt <= now {
-		delete(s.pending, key)
+		delete(s.pending, requestID)
 		return apperr.NotFound("登录请求已过期")
 	}
 	if item.Status != "pending" {
 		return apperr.NotFound("登录请求已处理")
 	}
 	if item.MatchNumber != number {
-		delete(s.pending, key)
+		delete(s.pending, requestID)
 		return apperr.BadRequestCode("数字不匹配，本次登录请求已作废，请重新发起登录", "PASSWORDLESS_MISMATCH")
 	}
 	item.Status = "approved"
@@ -245,7 +284,11 @@ func (s *passwordlessService) deny(userID, requestID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cleanupLocked(now)
-	delete(s.pending, passwordlessKey(userID, requestID))
+	item := s.pending[requestID]
+	if item == nil || item.UserID == "" || item.UserID != userID {
+		return
+	}
+	delete(s.pending, requestID)
 }
 
 func (s *serverState) handlePasswordlessRequest(c *gin.Context) {

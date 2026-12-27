@@ -151,14 +151,11 @@ func parseLoginInput(c *gin.Context) (*loginInput, error) {
 	if err := checkStringRange(username, "username", 1, 32, "请输入用户名", "用户名过长"); err != nil {
 		return nil, err
 	}
-	password, hasPassword, err := zString(obj, "password", false)
+	password, _, err := zString(obj, "password", true)
 	if err != nil {
 		return nil, err
 	}
-	if !hasPassword {
-		password = ""
-	}
-	if err := checkStringRange(password, "password", 0, 128, "", "密码过长"); err != nil {
+	if err := checkStringRange(password, "password", 1, 128, "请输入密码", "密码过长"); err != nil {
 		return nil, err
 	}
 	var code *string

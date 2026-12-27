@@ -90,6 +90,9 @@ type bmkSiteMetadata struct {
 	Description string `json:"description"`
 	SiteName    string `json:"siteName"`
 	Icon        string `json:"icon"`
+	// 仅在 SkipIconStore 时返回图标原始数据，不写入资源库 blob。
+	IconData []byte `json:"-"`
+	IconMime string `json:"-"`
 }
 
 type bmkListFilters struct {

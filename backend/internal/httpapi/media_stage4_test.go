@@ -1102,6 +1102,9 @@ func TestMediaStage4PublicAPIWallpapers(t *testing.T) {
 	mediaTestMustStatus(t, withKey, http.StatusOK, "public x-api-key")
 	withBearer := e.doHeaders(http.MethodGet, "/api/public/wallpapers/"+publicID+"/file", "", map[string]string{"Authorization": "Bearer " + token})
 	mediaTestMustStatus(t, withBearer, http.StatusOK, "public bearer")
+	if cc := withBearer.header.Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+		t.Fatalf("token-protected wallpaper cache=%q", cc)
+	}
 
 	// 功能开关关闭
 	if _, err := e.store.Update(func(cfg *config.FileConfig) error {

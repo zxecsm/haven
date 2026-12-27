@@ -67,13 +67,14 @@
 
 | 范围                                        | 默认限制                                     |
 | ------------------------------------------- | -------------------------------------------- |
-| `/api` 全局                                 | 600 次 / 分钟 / IP                           |
-| 登录 / 注册 / 免密请求                      | 可配置的尝试次数窗口（默认 30 次 / 30 分钟） |
-| 登录失败（按账号）                          | 递增延迟，最高约 3 秒；不锁定账号            |
-| 免密登录验证码（按账号 + IP）               | 每分钟最多 20 次错误尝试                     |
+| `/api` 全局（公开 API 功能路由除外）        | 600 次 / 分钟 / IP                           |
+| 登录 / 注册                                 | 可配置的尝试次数窗口（默认 30 次 / 30 分钟 / IP，仅失败计数） |
+| 登录失败（按账号 + 来源 IP）                | 递增延迟，最高约 3 秒；不锁定账号；未填写 2FA 验证码不计入 |
+| 免密登录请求 `POST /passwordless/request`   | 按 IP 每分钟最多 20 次（所有请求均计数）     |
+| 免密登录状态轮询（按账号 + IP）             | 每分钟最多 20 次错误尝试（成功/待批准不计）  |
 | 书签元信息抓取 `POST /bookmarks/fetch`      | 20 次 / 分钟 / 用户                          |
 | 搜索引擎图标操作（`POST /search/icons`、`/icons/fetch`） | 20 次 / 分钟 / 用户                          |
-| 公开 API                                    | 由管理后台配置，默认 60 次 / 分钟            |
+| 公开 API                                    | 由管理后台配置，默认 60 次 / 分钟，按 Key 或 IP 计算；无效 Key 也按 IP 计数，429 带 `Retry-After` |
 
 ### 1.5 分页
 
@@ -148,7 +149,7 @@
 
 请求体：
 
-- `POST /login`：`{ "username": string, "password": string, "code"?: string }`
+- `POST /login`：`{ "username": string, "password": string, "code"?: string }`（密码必填，长度 1-128；空密码统一返回参数校验错误）
 - `POST /register`：`{ "username": string, "password": string }`（用户名 2-32 位，密码 6-128 位）
 - `POST /passwordless/request`：`{ "username": string }`
 - `POST /passwordless/status`：`{ "username": string, "requestId": "<22 位随机令牌>" }`
@@ -164,7 +165,9 @@
 }
 ```
 
-`passwordless/request` 返回 `{ requestId, number, expiresAt }`，其中 `requestId` 是 22 位随机请求令牌，用于轮询和审批且不在登录页展示；`number` 显示在登录页。已登录设备通过 `auth` 主题收到 `{ kind: "login-request", requestId, choices, ip, userAgent, expiresAt }`，从 `choices` 的 3 个数字中选择后调用 `approve`。选错一次会返回 400（`code: "PASSWORDLESS_MISMATCH"`）并立即作废该请求，需要重新发起。
+`passwordless/request` 返回 `{ requestId, number, expiresAt }`，其中 `requestId` 是 22 位随机请求令牌，用于轮询和审批且不在登录页展示；`number` 显示在登录页。账号不存在、被禁用或未开启免密登录时也返回相同结构的 200 占位响应（不会推送审批，`passwordless/status` 始终返回 `pending` 直到过期），避免泄露账号状态。同一设备（IP + User-Agent）重复发起会复用已有请求；单个账号最多保留 3 个待批准请求，超限时淘汰最旧的在途请求而不是拒绝新请求。
+
+开启免密登录的账号，其已登录设备通过 `auth` 主题收到 `{ kind: "login-request", requestId, choices, ip, userAgent, expiresAt }`，从 `choices` 的 3 个数字中选择后调用 `approve`。选错一次会返回 400（`code: "PASSWORDLESS_MISMATCH"`）并立即作废该请求，需要重新发起。
 
 任一登录方式成功创建会话（密码登录、注册自动登录、免密登录 `passwordless/status` 下发会话）后，同一账号的其他在线连接会在 `auth` 主题收到新设备登录提醒：`{ kind: "login", sessionId, method: "password" | "passwordless" | "register", device: { browser, os, mobile, label }, ip, at }`。新创建的会话本身会被排除；该事件仅实时推送，不写入通知中心。
 
@@ -1146,15 +1149,18 @@ GET /api/notes/stats
 
 公开 API 需要在管理后台开启，并配置 Token 与功能开关。
 
-Token 支持两种传入方式（不接受 URL query 传 Key）：
+Token 支持以下三种传入方式（优先级：`Authorization` → `X-API-Key` → `key` query）：
 
 ```http
 Authorization: Bearer <token>
 X-API-Key: <token>
 ```
 
-- 推荐使用 Header；服务端日志和错误响应会对 Token 做脱敏。
+或者 `?key=<token>`（方便 `<img>`、CSS `background-image` 等无法自定义请求头的场景）。
+
+- 推荐使用 Header；`?key=` 会进入浏览器历史与代理访问日志，存在泄露风险，服务端访问日志和错误响应会对 `key` 做脱敏。
 - 如果开启匿名访问，则可以不传 Token。
+- 无效或缺失 Token 同样计入按 IP 的限流额度，超过后返回 `429` 并带 `Retry-After`。
 
 | 方法 | 路径                   | 说明                               |
 | ---- | ---------------------- | ---------------------------------- |
@@ -1174,18 +1180,20 @@ X-API-Key: <token>
 - `GET /favicon`：
   - `url`（必填）：网址或域名，例如 `https://example.com` 或 `example.com`，最长 2048 字符，仅接受 http / https。
   - `format=image|json`，默认 `image`。
-    - `image`：直接返回图片文件（`Cache-Control: public, max-age=604800`）。
-    - `json`：返回 `{ mime, dataUrl }`（`Cache-Control: public, max-age=3600`）。
+    - `image`：直接返回图片文件（匿名访问开启时 `Cache-Control: public, max-age=604800`，需要 Key 时为 `private, max-age=604800`）。
+    - `json`：返回 `{ mime, dataUrl }`（匿名访问开启时 `Cache-Control: public, max-age=3600`，需要 Key 时为 `private, max-age=3600`）。
 
 `/favicon` 的抓取限制：只接受 HTML 页面（`Content-Type` + 正文判断），页面最大 1MB、图标最大 512KB；
-图标必须能按文件头识别为 png / jpg / gif / webp / avif / ico / bmp / svg，否则按“没有找到网站图标”返回 404。
+图标必须能按文件头识别为 png / jpg / gif / webp / avif / ico / bmp（出于安全考虑不支持 SVG），否则按“没有找到网站图标”返回 404。
+图标缓存按主机（含非默认端口）区分；公开抓取只写图标缓存，不写入资源库 blob。
 
 公开 API 响应带 `Access-Control-Allow-Origin: *` 与 `Cross-Origin-Resource-Policy: cross-origin`，
 可以被其他站点直接以 `<img>`、`<audio>` 或 `fetch` 引用（helmet 默认的 `same-origin` 会被浏览器以
-`ERR_BLOCKED_BY_RESPONSE.NotSameOrigin` 拦掉），并按配置限流。
+`ERR_BLOCKED_BY_RESPONSE.NotSameOrigin` 拦掉），并按管理后台配置独立限流（不再叠加全局 `/api` 限流）。
+需要 Key 的图片响应标记为 `private`，避免共享缓存绕过鉴权；`/wallpapers/:id/file` 在匿名访问开启时为 `public, max-age=31536000, immutable`，需要 Key 时为 `private, max-age=31536000, immutable`。
 
 常见状态码：`401` 未提供 / Key 不正确（关闭匿名访问时）、`404` 功能未开启或没有可返回的图片、
-`429` 超过限流、`400` 参数不正确。
+`429` 超过限流（响应头 `Retry-After` 给出建议等待秒数）、`400` 参数不正确。
 
 ---
 

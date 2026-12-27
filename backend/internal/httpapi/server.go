@@ -40,23 +40,24 @@ type Deps struct {
 }
 
 type serverState struct {
-	deps          Deps
-	env           config.Env
-	paths         config.Paths
-	config        *config.Store
-	logger        *zap.Logger
-	db            *db.DB
-	lib           *library.Service
-	trust         *trustResolver
-	session       *sessionService
-	loginGuard    *loginGuard
-	passwordless  *passwordlessService
-	apiLimiter    *memoryRateLimiter
-	loginLimiter  *memoryRateLimiter
-	statusLimiter *memoryRateLimiter
-	realtime      *realtimeHub
-	fileEvents    *fileChangeNotifier
-	searchLocks   keyedMutex
+	deps                       Deps
+	env                        config.Env
+	paths                      config.Paths
+	config                     *config.Store
+	logger                     *zap.Logger
+	db                         *db.DB
+	lib                        *library.Service
+	trust                      *trustResolver
+	session                    *sessionService
+	loginGuard                 *loginGuard
+	passwordless               *passwordlessService
+	apiLimiter                 *memoryRateLimiter
+	loginLimiter               *memoryRateLimiter
+	statusLimiter              *memoryRateLimiter
+	passwordlessRequestLimiter *memoryRateLimiter
+	realtime                   *realtimeHub
+	fileEvents                 *fileChangeNotifier
+	searchLocks                keyedMutex
 }
 
 func newServerState(deps Deps) *serverState {
@@ -131,6 +132,17 @@ func newServerState(deps Deps) *serverState {
 			skipSuccessful: true,
 		}
 	}, passwordlessStatusKey, false)
+	// 免密登录请求按 IP 计数所有尝试（含成功），避免成功响应不计入限额而被用来枚举账号/批量推送。
+	state.passwordlessRequestLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		cfg := state.config.Get()
+		return rateLimitConfig{
+			limit:    cfg.RateLimits.AuthPasswordlessPerMinute,
+			windowMs: 60_000,
+			detail:   "免密登录请求过于频繁，请稍后再试",
+		}
+	}, func(c *gin.Context) string {
+		return ipKeyGenerator(requestClientIP(c))
+	}, false)
 	return state
 }
 
@@ -138,6 +150,10 @@ func apiPathLimiter(limiter *memoryRateLimiter) gin.HandlerFunc {
 	mw := limiter.Middleware()
 	return func(c *gin.Context) {
 		if c.Request == nil || !pathIsAPI(c.Request.URL.Path) {
+			return
+		}
+		// 公开 API 使用管理后台配置的独立限流器，不再叠加全局兜底限流。
+		if publicAPITokenPath(c.Request.URL.Path) {
 			return
 		}
 		mw(c)
@@ -257,7 +273,7 @@ func (s *serverState) registerAuthRoutes(api *gin.RouterGroup) {
 	auth.POST("/login", s.loginLimiter.Middleware(), s.handleLogin)
 	auth.POST("/register", s.loginLimiter.Middleware(), s.handleRegister)
 	auth.POST("/logout", s.handleLogout)
-	auth.POST("/passwordless/request", s.loginLimiter.Middleware(), s.handlePasswordlessRequest)
+	auth.POST("/passwordless/request", s.passwordlessRequestLimiter.Middleware(), s.handlePasswordlessRequest)
 	auth.POST("/passwordless/status", s.statusLimiter.Middleware(), s.handlePasswordlessStatus)
 	auth.POST("/passwordless/approve", s.session.requireAuth(), s.handlePasswordlessApprove)
 	auth.POST("/passwordless/deny", s.session.requireAuth(), s.handlePasswordlessDeny)

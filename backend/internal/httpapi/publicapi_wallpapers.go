@@ -76,5 +76,5 @@ func (s *serverState) handlePublicAPIWallpaperFile(c *gin.Context) {
 		abortWithError(c, fieldError("", "壁纸 ID 不正确"))
 		return
 	}
-	s.mediaSendPublicWallpaperFile(c, idValue, "public, max-age=31536000, immutable")
+	s.mediaSendPublicWallpaperFile(c, idValue, s.publicAPICacheScope()+", max-age=31536000, immutable")
 }

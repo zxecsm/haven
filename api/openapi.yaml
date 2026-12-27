@@ -157,6 +157,7 @@ paths:
       tags: [Auth]
       operationId: requestPasswordlessLogin
       summary: 发起免密登录
+      description: 账号不存在、被禁用或未开启免密登录时也返回相同结构的占位响应，不推送审批。按 IP 限流且所有请求均计数。
       requestBody:
         required: false
         content:
@@ -165,13 +166,12 @@ paths:
               $ref: '#/components/schemas/PasswordlessRequest'
       responses:
         '200':
-          description: 免密登录请求已创建
+          description: 免密登录请求已创建（或返回占位请求）
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PasswordlessRequestResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
-        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
   /api/auth/passwordless/status:
     post:
@@ -2207,6 +2207,7 @@ paths:
       parameters:
         - { name: url, in: query, required: true, schema: { type: string, maxLength: 2048 } }
         - { name: format, in: query, schema: { type: string, enum: [image, json], default: image } }
+        - { name: key, in: query, schema: { type: string }, description: '公开 API Key（也可用 Authorization: Bearer 或 X-API-Key；会进入浏览器历史与代理日志）' }
       responses:
         '200':
           description: 图标图片或 JSON
@@ -6230,13 +6231,18 @@ paths:
       parameters:
         - { name: type, in: query, schema: { type: string, enum: [desktop, mobile] } }
         - { name: format, in: query, schema: { type: string, enum: [image, json], default: image } }
+        - { name: key, in: query, schema: { type: string }, description: '公开 API Key（也可用 Authorization: Bearer 或 X-API-Key；会进入浏览器历史与代理日志）' }
       responses:
         '200':
-          description: 随机公开壁纸
+          description: 随机公开壁纸（format=image 默认直接返回图片文件，format=json 返回元数据）
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Wallpaper'
+                $ref: '#/components/schemas/PublicWallpaper'
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -6248,6 +6254,7 @@ paths:
       summary: 公开壁纸原文件
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: key, in: query, schema: { type: string }, description: '公开 API Key（也可用 Authorization: Bearer 或 X-API-Key；会进入浏览器历史与代理日志）' }
       responses:
         '200':
           description: 公开壁纸原文件
@@ -9031,14 +9038,19 @@ components:
           type: boolean
     LoginRequest:
       type: object
-      required: [username]
+      required: [username, password]
       properties:
         username:
           type: string
+          minLength: 1
+          maxLength: 32
         password:
           type: string
+          minLength: 1
+          maxLength: 128
         code:
           type: string
+          maxLength: 6
     RegisterRequest:
       type: object
       required: [username, password]
@@ -10291,6 +10303,17 @@ components:
         updatedAt: { type: integer }
         url: { type: string }
         thumbUrl: { type: string }
+    PublicWallpaper:
+      type: object
+      required: [id, title, type, width, height, size, url]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        type: { type: string, enum: [desktop, mobile] }
+        width: { type: integer }
+        height: { type: integer }
+        size: { type: integer }
+        url: { type: string }
     WallpaperUploadResult:
       allOf:
         - $ref: '#/components/schemas/Wallpaper'

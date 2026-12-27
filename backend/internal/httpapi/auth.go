@@ -59,42 +59,35 @@ func (s *serverState) notifyLogin(userID, sessionID, method string, meta session
 }
 
 func (s *serverState) login(ctx context.Context, usernameVal, passwordVal string, code *string, meta sessionMeta) (*loginResult, error) {
-	s.loginGuard.check(usernameVal)
+	s.loginGuard.check(usernameVal, meta.IP)
 	row, err := s.db.Users.FindByUsername(ctx, usernameVal)
 	if err != nil {
 		return nil, err
 	}
 	if row == nil {
-		burn := passwordVal
-		if burn == "" {
-			burn = "invalid-password"
-		}
-		password.BurnCheck(burn)
-		s.loginGuard.fail(usernameVal)
+		// 未知用户也执行一次完整的 Argon2 校验，避免通过响应耗时枚举用户名。
+		password.BurnCheck(passwordVal)
+		s.loginGuard.fail(usernameVal, meta.IP)
 		return nil, apperr.New("AUTH_INVALID", "登录失败", http.StatusUnauthorized, "用户名或密码错误")
 	}
-	matched := false
-	if passwordVal != "" {
-		ok, verifyErr := password.Verify(passwordVal, row.PasswordHash)
-		if verifyErr == nil {
-			matched = ok
-		}
-	}
+	// 无论密码是否为空都执行校验（空密码必然不匹配），保持与未知用户一致的耗时。
+	ok, verifyErr := password.Verify(passwordVal, row.PasswordHash)
+	matched := verifyErr == nil && ok
 	if !matched || row.Status != "active" {
-		s.loginGuard.fail(usernameVal)
+		s.loginGuard.fail(usernameVal, meta.IP)
 		return nil, apperr.New("AUTH_INVALID", "登录失败", http.StatusUnauthorized, "用户名或密码错误")
 	}
 	if row.TwoFAEnabled == 1 {
 		if code == nil || *code == "" {
-			s.loginGuard.fail(usernameVal)
+			// 仅要求输入验证码不算凭证失败，不计入账号维度的递增延迟。
 			return nil, apperr.New("AUTH_2FA_REQUIRED", "需要两步验证", http.StatusUnauthorized, "请输入两步验证码")
 		}
 		if !totp.VerifyOnce(row.ID, row.TwoFASecret, *code, "login", 1) {
-			s.loginGuard.fail(usernameVal)
+			s.loginGuard.fail(usernameVal, meta.IP)
 			return nil, apperr.New("AUTH_2FA_INVALID", "两步验证失败", http.StatusUnauthorized, "验证码不正确")
 		}
 	}
-	s.loginGuard.success(usernameVal)
+	s.loginGuard.success(usernameVal, meta.IP)
 	sess, err := s.session.create(ctx, row.ID, meta)
 	if err != nil {
 		return nil, err

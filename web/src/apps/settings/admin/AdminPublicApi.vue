@@ -244,8 +244,8 @@ onMounted(() => void load());
             </p>
             <p>
               <b>JSON 响应</b>：包含
-              <code>id</code>、<code>title</code>、<code>type</code>、<code>width</code>、<code>height</code>、<code>size</code>、<code>url</code>、<code>thumbUrl</code>
-              等壁纸字段，其中 <code>url</code> 可直接访问图片。
+              <code>id</code>、<code>title</code>、<code>type</code>、<code>width</code>、<code>height</code>、<code>size</code>、<code>url</code>
+              共 7 个字段，其中 <code>url</code> 为图片地址；关闭匿名访问时访问该地址仍需携带 Key。
             </p>
           </div>
           <div class="examples">
@@ -360,7 +360,8 @@ onMounted(() => void load());
         <p class="tip">
           公开接口响应带 <code>Access-Control-Allow-Origin: *</code> 与
           <code>Cross-Origin-Resource-Policy: cross-origin</code>，可以被其他站点直接引用。服务端日志和错误响应会对
-          Key 脱敏。
+          Key 脱敏；<code>?key=</code> 会进入浏览器历史与代理访问日志，仅建议在无法设置请求头的场景使用。
+          需要 Key 时图片响应使用 <code>private</code> 缓存，开启匿名访问后使用 <code>public</code> 缓存。
         </p>
         <p class="tip">
           状态码：<code>401</code> 未提供或 Key 不正确（关闭匿名时）；<code>404</code> 功能已关闭、没有公开壁纸或找不到图标；<code>429</code>

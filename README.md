@@ -251,7 +251,7 @@ haven.example.com {
 | `GET /rest/*`                           | Subsonic 兼容接口                                                                        |
 | `WS /ws`、`WS /ws/terminal`             | 实时事件通道 / SSH 终端                                                                  |
 
-公开 API 需要在管理后台开启并配置 Token 与功能开关，支持 `Authorization: Bearer <token>`、`X-API-Key: <token>`（不接受 URL query 传 Key）。外部收信 Token 可在「设置 → 通知 → 外部收信」开启或轮换。
+公开 API 需要在管理后台开启并配置 Token 与功能开关，支持 `Authorization: Bearer <token>`、`X-API-Key: <token>`，以及 `?key=<token>` 查询参数（便于 `<img>` 直接引用，但会进入浏览器历史和代理日志，推荐优先使用 Header）。外部收信 Token 可在「设置 → 通知 → 外部收信」开启或轮换。
 
 ## 浏览器扩展
 

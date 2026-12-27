@@ -147,6 +147,9 @@ func TestAdminConfigAndPublicAPIFavicon(t *testing.T) {
 			if p.Code != "PUBLIC_API_RATE_LIMIT" || p.Detail != "请稍后再试" {
 				t.Fatalf("public rate limit problem=%+v", p)
 			}
+			if res.header.Get("Retry-After") == "" {
+				t.Fatalf("public rate limit missing Retry-After")
+			}
 			limited = true
 			break
 		}
@@ -214,6 +217,9 @@ func TestAdminConfigAndPublicAPIFavicon(t *testing.T) {
 	if bearer.code != 200 {
 		t.Fatalf("bearer=%d %s", bearer.code, bearer.body)
 	}
+	if cc := bearer.header.Get("Cache-Control"); !strings.HasPrefix(cc, "private,") || !strings.Contains(cc, "max-age=3600") {
+		t.Fatalf("token-protected response should be private cached, got %q", cc)
+	}
 	apiKey := ts.do(http.MethodGet, "/api/public/favicon?url=cached.example&format=json", requestOptions{
 		headers: map[string]string{"X-API-Key": token},
 	})
@@ -223,6 +229,36 @@ func TestAdminConfigAndPublicAPIFavicon(t *testing.T) {
 	queryKey := ts.do(http.MethodGet, "/api/public/favicon?url=cached.example&format=json&key="+token, requestOptions{})
 	if queryKey.code != 200 {
 		t.Fatalf("query key=%d %s", queryKey.code, queryKey.body)
+	}
+
+	// 错误 Key 也计入限流（按 IP），超过后返回 429，防止暴力尝试 Key
+	if res := ts.do(http.MethodPut, "/api/admin/config", requestOptions{
+		cookie: superCookie,
+		body:   map[string]any{"publicApi": map[string]any{"rateLimitPerMinute": 2}},
+	}); res.code != 200 {
+		t.Fatalf("set rate limit for wrong key=%d %s", res.code, res.body)
+	}
+	for i := 0; i < 2; i++ {
+		bad := ts.do(http.MethodGet, "/api/public/favicon?url=cached.example", requestOptions{
+			remoteAddr: "198.51.100.20:1234",
+			headers:    map[string]string{"X-API-Key": "wrong-key"},
+		})
+		if bad.code != 401 {
+			t.Fatalf("wrong key attempt %d=%d %s", i, bad.code, bad.body)
+		}
+	}
+	badLimited := ts.do(http.MethodGet, "/api/public/favicon?url=cached.example", requestOptions{
+		remoteAddr: "198.51.100.20:1234",
+		headers:    map[string]string{"X-API-Key": "wrong-key"},
+	})
+	if badLimited.code != 429 || badLimited.header.Get("Retry-After") == "" {
+		t.Fatalf("wrong key limit=%d %s headers=%v", badLimited.code, badLimited.body, badLimited.header)
+	}
+	if res := ts.do(http.MethodPut, "/api/admin/config", requestOptions{
+		cookie: superCookie,
+		body:   map[string]any{"publicApi": map[string]any{"rateLimitPerMinute": 100}},
+	}); res.code != 200 {
+		t.Fatalf("restore rate limit=%d %s", res.code, res.body)
 	}
 
 	// 功能开关关闭时 404

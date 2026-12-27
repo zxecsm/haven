@@ -602,6 +602,8 @@ type bmkFetchMetaOptions struct {
 	IconTimeoutMs int
 	MaxIcons      int
 	AllowPrivate  bool
+	// SkipIconStore 只把图标原始数据放在 IconData/IconMime 中返回，不写入资源库 blob。
+	SkipIconStore bool
 }
 
 func (s *serverState) bmkFetchSiteMetadata(ctx context.Context, rawURL string, options bmkFetchMetaOptions) (*bmkSiteMetadata, error) {
@@ -644,6 +646,8 @@ func (s *serverState) bmkFetchSiteMetadata(ctx context.Context, rawURL string, o
 		candidates = candidates[:maxIcons]
 	}
 	icon := ""
+	var iconData []byte
+	iconMime := ""
 	for _, candidate := range candidates {
 		safe, parseErr := bmkParseHTTPURL(candidate, true, allowPrivate)
 		if parseErr != nil {
@@ -657,6 +661,15 @@ func (s *serverState) bmkFetchSiteMetadata(ctx context.Context, rawURL string, o
 		})
 		if fetchErr != nil {
 			continue
+		}
+		if options.SkipIconStore {
+			sniffed := imageutil.Sniff(buffer)
+			if sniffed == nil || sniffed.Mime == "image/svg+xml" {
+				continue
+			}
+			iconData = buffer
+			iconMime = sniffed.Mime
+			break
 		}
 		hash, saveErr := s.bmkSaveIconBuffer(ctx, buffer, contentType)
 		if saveErr != nil {
@@ -675,6 +688,8 @@ func (s *serverState) bmkFetchSiteMetadata(ctx context.Context, rawURL string, o
 		Description: bmkCleanText(meta.Description, 500),
 		SiteName:    bmkCleanText(meta.SiteName, 100),
 		Icon:        icon,
+		IconData:    iconData,
+		IconMime:    iconMime,
 	}, nil
 }
 
