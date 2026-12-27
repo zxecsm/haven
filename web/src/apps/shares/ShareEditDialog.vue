@@ -36,10 +36,22 @@ const EXPIRY_PRESETS = [
 ];
 const maxExpireDays = ref(365);
 const passwordMinLength = ref(4);
+const nowMs = ref(Date.now());
+const expired = computed(() => {
+  const expiresAt = props.share?.expiresAt;
+  return expiresAt != null && expiresAt <= nowMs.value;
+});
 const expiryOptions = computed(() => [
-  { label: '保持当前有效期', value: 'keep' },
+  ...(expired.value ? [] : [{ label: '保持当前有效期', value: 'keep' as const }]),
   ...EXPIRY_PRESETS.filter((item) => item.value === 0 || item.value <= maxExpireDays.value * 24),
 ]);
+
+function defaultExpiryHours(): number {
+  const maxHours = maxExpireDays.value * 24;
+  if (24 * 7 <= maxHours) return 24 * 7;
+  if (24 <= maxHours) return 24;
+  return 1;
+}
 
 const guard = useDirtyForm(
   () => [expiresHours.value, password.value, removePassword.value, includePrivate.value],
@@ -53,7 +65,8 @@ watch(
   (value) => {
     if (!value) return;
     busy.value = false;
-    expiresHours.value = 'keep';
+    nowMs.value = Date.now();
+    expiresHours.value = expired.value ? defaultExpiryHours() : 'keep';
     password.value = '';
     removePassword.value = false;
     includePrivate.value = props.share?.allowPrivateTracks ?? false;
@@ -70,7 +83,7 @@ watch(
           expiresHours.value > max * 24
         ) {
           const wasDirty = guard.isDirty();
-          expiresHours.value = 'keep';
+          expiresHours.value = expired.value ? defaultExpiryHours() : 'keep';
           if (!wasDirty) guard.markClean();
         }
       })
@@ -84,6 +97,10 @@ async function submit(): Promise<void> {
   if (busy.value) return;
   const share = props.share;
   if (!share) return;
+  if (expired.value && expiresHours.value === 'keep') {
+    message.error('分享已过期，请选择新的有效期或改为永久有效');
+    return;
+  }
   if (
     expiresHours.value !== 'keep' &&
     expiresHours.value !== 0 &&
@@ -121,7 +138,9 @@ async function submit(): Promise<void> {
   busy.value = true;
   try {
     const updated = await sharesApi.update(share.id, payload);
-    message.success('分享已更新');
+    message.success(
+      updated.token !== share.token ? '分享已重新生效，并生成了新链接' : '分享已更新',
+    );
     emit('saved', updated);
     closeShareEditNow();
   } catch (error) {
@@ -181,7 +200,12 @@ async function submit(): Promise<void> {
           包含歌单里的私有歌曲
         </NCheckbox>
 
-        <p class="hint">修改有效期会从当前时间重新计算；改密码后旧密码立即失效。</p>
+        <p v-if="expired" class="hint warn">
+          该分享已过期。设置新的有效期或改为永久有效后保存，会重新生效并生成新链接，旧链接不会恢复。
+        </p>
+        <p class="hint">
+          修改有效期会从当前时间重新计算；改密码后旧密码与已解锁的旧 Cookie 立即失效。
+        </p>
       </NForm>
     </template>
     <template #footer>
@@ -230,5 +254,9 @@ async function submit(): Promise<void> {
   font-size: 0.6875rem;
   line-height: 1.6;
   color: var(--h-text-dim);
+}
+
+.hint.warn {
+  color: var(--h-warning);
 }
 </style>

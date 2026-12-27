@@ -232,7 +232,7 @@ func shareInsert(ctx context.Context, q shareQuerier, row *shareRow) (*shareRow,
 	return created, nil
 }
 
-func shareUpdate(ctx context.Context, q shareQuerier, userID, idValue, passwordHash string, allowPrivateTracks bool, expiresAt *int64) (*shareRow, error) {
+func shareUpdate(ctx context.Context, q shareQuerier, userID, idValue, token, passwordHash string, allowPrivateTracks bool, expiresAt *int64) (*shareRow, error) {
 	allow := 0
 	if allowPrivateTracks {
 		allow = 1
@@ -243,10 +243,10 @@ func shareUpdate(ctx context.Context, q shareQuerier, userID, idValue, passwordH
 	}
 	row, err := shareScanRow(q.QueryRowContext(ctx,
 		`UPDATE share
-		 SET password_hash = ?, allow_private_tracks = ?, expires_at = ?
+		 SET token = ?, password_hash = ?, allow_private_tracks = ?, expires_at = ?
 		 WHERE user_id = ? AND id = ? AND revoked_at IS NULL
 		 RETURNING `+shareColumns,
-		passwordHash, allow, expiresArg, userID, idValue))
+		token, passwordHash, allow, expiresArg, userID, idValue))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -411,7 +411,7 @@ GET /api/notes/stats
 - `expiresHours` 为 `null` 表示永久有效；省略时也按永久有效处理，建议调用方显式传入。
 - 访问密码非空时至少 4 个字符。
 - `allowPrivateTracks` 只对歌单分享有意义。
-- 已过期的分享不能在原链接上修改或恢复，需要重新创建分享。
+- 已过期的分享编辑时必须同时设置新的有效期或改为永久有效，保存后会换发新的 `token`（`url` 变化），旧链接不会重新生效。
 - `GET /api/shares/limits` 返回 `maxExpireDays`、`monthlyUsed`、`monthlyLimit`、`passwordMinLength`；月度额度按当月创建数计算，取消或过期不返还。
 - 返回 `ShareItem`，包含 `token`、`url`、`hasPassword`、`expiresAt` 等。
 

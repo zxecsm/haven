@@ -556,9 +556,7 @@ func (s *serverState) shareUpdate(ctx context.Context, userID, idValue string, i
 		return nil, apperr.NotFound("分享不存在")
 	}
 	now := timeutil.NowMs()
-	if row.ExpiresAt != nil && *row.ExpiresAt <= now {
-		return nil, apperr.BadRequest("分享已过期，请重新创建分享")
-	}
+	wasExpired := row.ExpiresAt != nil && *row.ExpiresAt <= now
 	passwordHash := row.PasswordHash
 	if input.Password != nil {
 		plain := strings.TrimSpace(*input.Password)
@@ -594,7 +592,16 @@ func (s *serverState) shareUpdate(ctx context.Context, userID, idValue string, i
 			expiresAt = &value
 		}
 	}
-	updated, err := shareUpdate(ctx, q, userID, idValue, passwordHash, allowPrivate, expiresAt)
+	stillExpired := expiresAt != nil && *expiresAt <= now
+	if wasExpired && stillExpired {
+		return nil, apperr.BadRequest("分享已过期，请设置新的有效期或改为永久有效")
+	}
+	token := row.Token
+	if wasExpired && !stillExpired {
+		// 过期后重新启用时换发新 token，避免旧链接重新生效。
+		token = shareNewToken()
+	}
+	updated, err := shareUpdate(ctx, q, userID, idValue, token, passwordHash, allowPrivate, expiresAt)
 	if err != nil {
 		return nil, err
 	}

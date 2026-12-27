@@ -1410,8 +1410,19 @@ func TestSharesListPaginationFilterMonthlyQuotaEditBatchLimits(t *testing.T) {
 	if res := e.jsonReq(http.MethodGet, "/api/public/shares/"+expiredToken, "", nil); res.code != http.StatusNotFound {
 		t.Fatalf("expired share=%d %s", res.code, res.body)
 	}
-	if res := e.jsonReq(http.MethodPatch, "/api/shares/"+expiredID, e.adminCookie, map[string]any{"expiresHours": 24}); res.code != http.StatusBadRequest {
-		t.Fatalf("revive expired share=%d %s", res.code, res.body)
+	if res := e.jsonReq(http.MethodPatch, "/api/shares/"+expiredID, e.adminCookie, map[string]any{"password": "still-expired"}); res.code != http.StatusBadRequest {
+		t.Fatalf("edit expired share without new expiry=%d %s", res.code, res.body)
+	}
+	revived := e.expect(e.jsonReq(http.MethodPatch, "/api/shares/"+expiredID, e.adminCookie, map[string]any{"expiresHours": 24}), http.StatusOK)
+	revivedToken := shareTestStr(revived, "token")
+	if revivedToken == "" || revivedToken == expiredToken {
+		t.Fatalf("revived share should rotate token: old=%q new=%q", expiredToken, revivedToken)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/public/shares/"+expiredToken, "", nil); res.code != http.StatusNotFound {
+		t.Fatalf("old token after revive=%d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/public/shares/"+revivedToken, "", nil); res.code != http.StatusOK {
+		t.Fatalf("new token after revive=%d %s", res.code, res.body)
 	}
 
 	// 删除父笔记 / 分类 / 书签分组自动撤销

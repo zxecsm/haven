@@ -97,6 +97,7 @@ const rowActionOptions: DropdownOption[] = [
   dangerOption('取消分享', 'revoke'),
 ];
 const expiredRowActionOptions: DropdownOption[] = [
+  { label: '编辑并重新启用', key: 'edit' },
   dividerOption('divider-danger'),
   dangerOption('取消分享', 'revoke'),
 ];
