@@ -231,47 +231,61 @@ async function applyFinishedTask(task: TaskView): Promise<void> {
   removeIdsLocally(removedIds);
 }
 
+/** 恢复任务依赖提交时记录的条目 id；完成推送若早于接口响应，需等 id 登记后再处理 */
+function finishDoneTask(task: TaskView): void {
+  if (handledTasks.has(task.id)) return;
+  if (task.type === 'trash-restore' && !pendingTaskIds.has(task.id)) return;
+  handledTasks.add(task.id);
+  if (!task.finishedAt || task.finishedAt < mountedAt) {
+    pendingTaskIds.delete(task.id);
+    return;
+  }
+
+  message.success(
+    task.type === 'trash-empty'
+      ? '回收站已清空'
+      : task.type === 'trash-restore'
+        ? '已恢复选中的项目'
+        : '已彻底删除选中的项目',
+  );
+  // 只从本地列表移除受影响项，保留已加载分页与滚动位置
+  void applyFinishedTask(task);
+  // 清空 / 彻底删除不影响可见目录树，恢复会新增条目
+  if (task.type === 'trash-restore') emit('refresh-tree');
+}
+
+function processTask(task: TaskView): void {
+  if (!['trash-empty', 'trash-restore', 'trash-purge'].includes(task.type)) return;
+
+  // 彻底删除会先把条目改名隔离，记录此刻已经删掉：磁盘回收可能还要跑几分钟，
+  // 列表不能一直挂着这些行（恢复要等真正完成，不改本地列表）
+  if (task.status === 'running' && !startedTasks.has(task.id)) {
+    startedTasks.add(task.id);
+    if (task.type === 'trash-empty') clearAllLocally();
+    else if (task.type === 'trash-purge') removeIdsLocally(pendingTaskIds.get(task.id) ?? []);
+  }
+
+  if (task.status !== 'done') {
+    if (['error', 'cancelled', 'interrupted'].includes(task.status)) {
+      pendingTaskIds.delete(task.id);
+      // 失败 / 取消时本地已经移除的行可能还在服务端，回读一次对齐
+      if (startedTasks.has(task.id) && task.type !== 'trash-restore') void load();
+    }
+    return;
+  }
+  finishDoneTask(task);
+}
+
+/** 接口响应后补处理一次：任务可能在后端立即完成，完成推送早于响应时 store 不会再触发 watch */
+function syncReceivedTask(task: TaskView): void {
+  const current = tasks.items.find((item) => item.id === task.id) ?? task;
+  processTask(current);
+}
+
 watch(
   () => tasks.items.map((task) => `${task.id}:${task.status}`).join('|'),
   () => {
-    for (const task of tasks.items) {
-      if (!['trash-empty', 'trash-restore', 'trash-purge'].includes(task.type)) continue;
-
-      // 彻底删除会先把条目改名隔离，记录此刻已经删掉：磁盘回收可能还要跑几分钟，
-      // 列表不能一直挂着这些行（恢复要等真正完成，不改本地列表）
-      if (task.status === 'running' && !startedTasks.has(task.id)) {
-        startedTasks.add(task.id);
-        if (task.type === 'trash-empty') clearAllLocally();
-        else if (task.type === 'trash-purge') removeIdsLocally(pendingTaskIds.get(task.id) ?? []);
-      }
-
-      if (task.status !== 'done') {
-        if (['error', 'cancelled', 'interrupted'].includes(task.status)) {
-          pendingTaskIds.delete(task.id);
-          // 失败 / 取消时本地已经移除的行可能还在服务端，回读一次对齐
-          if (startedTasks.has(task.id) && task.type !== 'trash-restore') void load();
-        }
-        continue;
-      }
-      if (handledTasks.has(task.id)) continue;
-      handledTasks.add(task.id);
-      if (!task.finishedAt || task.finishedAt < mountedAt) {
-        pendingTaskIds.delete(task.id);
-        continue;
-      }
-
-      message.success(
-        task.type === 'trash-empty'
-          ? '回收站已清空'
-          : task.type === 'trash-restore'
-            ? '已恢复选中的项目'
-            : '已彻底删除选中的项目',
-      );
-      // 只从本地列表移除受影响项，保留已加载分页与滚动位置
-      void applyFinishedTask(task);
-      // 清空 / 彻底删除不影响可见目录树，恢复会新增条目
-      if (task.type === 'trash-restore') emit('refresh-tree');
-    }
+    for (const task of tasks.items) processTask(task);
   },
 );
 
@@ -312,6 +326,7 @@ function restoreSelected(): void {
         const { task } = await filesApi.restoreMany(ids, 'rename');
         pendingTaskIds.set(task.id, ids);
         tasks.receive(task);
+        syncReceivedTask(task);
         message.success('已开始恢复');
       } catch (error) {
         message.error((error as Error).message);
@@ -343,6 +358,7 @@ function purgeSelected(): void {
           removeIdsLocally(ids);
         }
         tasks.receive(task);
+        syncReceivedTask(task);
         message.success('已开始彻底删除');
       } catch (error) {
         message.error((error as Error).message);
@@ -371,6 +387,7 @@ function empty(): void {
           clearAllLocally();
         }
         tasks.receive(task);
+        syncReceivedTask(task);
       } catch (error) {
         message.error((error as Error).message);
       } finally {
