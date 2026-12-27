@@ -190,64 +190,89 @@ type bmkSafeResponse struct {
 	StatusCode  int
 }
 
+// bmkNetworkError 标记由 bmkMapNetworkError 转换出的网络层错误。
+// 它仍然包装 *apperr.Error（保留中文 detail 与 errors.As 兼容），
+// 同时让调用方可以区分“目标连不上/超时/DNS 失败”等运行时网络故障
+// 与 URL 配置、SSRF 限制等请求参数错误。
+type bmkNetworkError struct {
+	err error
+}
+
+func (e *bmkNetworkError) Error() string {
+	if e == nil || e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e *bmkNetworkError) Unwrap() error { return e.err }
+
+func bmkNetworkBadRequest(detail string) error {
+	return &bmkNetworkError{err: apperr.BadRequest(detail)}
+}
+
 func bmkMapNetworkError(err error) error {
 	if err == nil {
 		return nil
+	}
+	var networkErr *bmkNetworkError
+	if errors.As(err, &networkErr) {
+		return networkErr
 	}
 	var appErr *apperr.Error
 	if errors.As(err, &appErr) {
 		return appErr
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return apperr.BadRequest("请求超时")
+		return bmkNetworkBadRequest("请求超时")
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return apperr.BadRequest("请求超时")
+		return bmkNetworkBadRequest("请求超时")
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		if dnsErr.IsTimeout {
-			return apperr.BadRequest("域名解析失败，请稍后重试")
+			return bmkNetworkBadRequest("域名解析失败，请稍后重试")
 		}
 		if dnsErr.IsNotFound {
-			return apperr.BadRequest("无法解析目标域名")
+			return bmkNetworkBadRequest("无法解析目标域名")
 		}
-		return apperr.BadRequest("无法解析目标域名")
+		return bmkNetworkBadRequest("无法解析目标域名")
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return apperr.BadRequest("目标拒绝连接")
+		return bmkNetworkBadRequest("目标拒绝连接")
 	}
 	if errors.Is(err, syscall.ECONNRESET) {
-		return apperr.BadRequest("连接被目标重置")
+		return bmkNetworkBadRequest("连接被目标重置")
 	}
 	if errors.Is(err, syscall.ETIMEDOUT) {
-		return apperr.BadRequest("连接目标超时")
+		return bmkNetworkBadRequest("连接目标超时")
 	}
 	if errors.Is(err, syscall.EHOSTUNREACH) {
-		return apperr.BadRequest("目标主机不可达")
+		return bmkNetworkBadRequest("目标主机不可达")
 	}
 	if errors.Is(err, syscall.ENETUNREACH) {
-		return apperr.BadRequest("目标网络不可达")
+		return bmkNetworkBadRequest("目标网络不可达")
 	}
 	if errors.Is(err, syscall.EPIPE) {
-		return apperr.BadRequest("连接已断开")
+		return bmkNetworkBadRequest("连接已断开")
 	}
 	var unknownAuthority x509.UnknownAuthorityError
 	if errors.As(err, &unknownAuthority) {
-		return apperr.BadRequest("目标证书不受信任")
+		return bmkNetworkBadRequest("目标证书不受信任")
 	}
 	var hostnameErr x509.HostnameError
 	if errors.As(err, &hostnameErr) {
-		return apperr.BadRequest("目标证书与域名不匹配")
+		return bmkNetworkBadRequest("目标证书与域名不匹配")
 	}
 	var recordErr tls.RecordHeaderError
 	if errors.As(err, &recordErr) {
-		return apperr.BadRequest("目标 TLS 握手失败")
+		return bmkNetworkBadRequest("目标 TLS 握手失败")
 	}
 	var certInvalid x509.CertificateInvalidError
 	if errors.As(err, &certInvalid) {
-		return apperr.BadRequest("目标证书不受信任")
+		return bmkNetworkBadRequest("目标证书不受信任")
 	}
 	return err
 }
@@ -275,7 +300,7 @@ func bmkResolveHost(ctx context.Context, host string, allowPrivate bool) ([]net.
 		filtered = append(filtered, ip)
 	}
 	if len(filtered) == 0 {
-		return nil, apperr.BadRequest("目标地址无法解析")
+		return nil, bmkNetworkBadRequest("目标地址无法解析")
 	}
 	if !allowPrivate {
 		for _, ip := range filtered {
@@ -320,7 +345,7 @@ func bmkNewSafeClient(allowPrivate bool, timeout time.Duration) *http.Client {
 				lastErr = dialErr
 			}
 			if lastErr == nil {
-				lastErr = apperr.BadRequest("目标地址无法解析")
+				lastErr = bmkNetworkBadRequest("目标地址无法解析")
 			}
 			return nil, bmkMapNetworkError(lastErr)
 		},

@@ -895,7 +895,10 @@ func (s *serverState) sendForward(reqCtx context.Context, config forwardConfig, 
 		if reqErr != nil {
 			var appErr *apperr.Error
 			if errors.As(reqErr, &appErr) && appErr.Status == 400 {
-				return forwardResult{}, reqErr
+				var networkErr *bmkNetworkError
+				if !errors.As(reqErr, &networkErr) {
+					return forwardResult{}, reqErr
+				}
 			}
 			lastErr = reqErr
 		} else {
