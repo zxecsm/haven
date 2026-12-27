@@ -1261,7 +1261,7 @@ func (s *serverState) mediaWallpaperThumbnail(ctx context.Context, userID, idVal
 	return imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:          s.paths.BlobPath(row.Path),
 		Target:          target,
-		Size:            480,
+		Size:            thumbnailSizeWallpaper,
 		Fit:             "inside",
 		Quality:         82,
 		FailMessage:     "无法生成缩略图",

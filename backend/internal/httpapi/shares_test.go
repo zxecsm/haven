@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1070,9 +1071,16 @@ func TestSharesPlaylistPublicPrivateTracksAndSave(t *testing.T) {
 	if cover.code != http.StatusOK || cover.header.Get("Content-Type") != "image/png" {
 		t.Fatalf("cover=%d headers=%v", cover.code, cover.header)
 	}
-	coverThumb := e.jsonReq(http.MethodGet, "/api/public/shares/"+privateToken+"/cover/"+privateTrack+"?size=64", "", nil)
+	coverThumb := e.jsonReq(http.MethodGet, "/api/public/shares/"+privateToken+"/cover/"+privateTrack+"?size=320", "", nil)
 	if coverThumb.code != http.StatusOK || !strings.HasPrefix(coverThumb.header.Get("Content-Type"), "image/") {
 		t.Fatalf("cover thumb=%d headers=%v", coverThumb.code, coverThumb.header)
+	}
+	coverThumbCfg, err := png.DecodeConfig(bytes.NewReader(coverThumb.body))
+	if err != nil || coverThumbCfg.Width != 320 || coverThumbCfg.Height != 320 {
+		t.Fatalf("cover thumb dims=%+v err=%v", coverThumbCfg, err)
+	}
+	if badCoverThumb := e.jsonReq(http.MethodGet, "/api/public/shares/"+privateToken+"/cover/"+privateTrack+"?size=64", "", nil); badCoverThumb.code != http.StatusBadRequest {
+		t.Fatalf("unsupported cover thumb=%d %s", badCoverThumb.code, badCoverThumb.body)
 	}
 
 	// 歌单密码保护

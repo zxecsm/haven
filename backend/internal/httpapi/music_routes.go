@@ -789,15 +789,14 @@ func (s *serverState) musicHandleCoverGet(c *gin.Context) {
 		return
 	}
 	query := noteQueryObject(c)
-	sizeMax := 1024
-	size, hasSize, err := musicQueryInt(query, "size", 32, &sizeMax, 0, true)
+	hasSize, err := thumbnailFixedSizeQuery(query, "size", thumbnailSizeMusicCover)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
 	user := currentUserFrom(c)
 	if hasSize {
-		if path, thumbErr := s.musicCoverThumbnail(c.Request.Context(), user.ID, trackID, size); thumbErr == nil {
+		if path, thumbErr := s.musicCoverThumbnail(c.Request.Context(), user.ID, trackID); thumbErr == nil {
 			if f, openErr := os.Open(path); openErr == nil {
 				info, statErr := f.Stat()
 				if statErr == nil {

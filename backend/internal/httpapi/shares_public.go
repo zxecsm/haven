@@ -330,7 +330,7 @@ func (s *serverState) handlePublicShareOwnerAvatar(c *gin.Context) {
 	thumbPath, thumbErr := imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:      s.paths.BlobPath(hash),
 		Target:      targetBase,
-		Size:        128,
+		Size:        thumbnailSizeAvatar,
 		Fit:         "cover",
 		Quality:     85,
 		FailMessage: "无法生成头像缩略图",
@@ -733,14 +733,10 @@ func (s *serverState) handlePublicShareCover(c *gin.Context) {
 		return
 	}
 	obj := noteQueryObject(c)
-	sizeValue, hasSize := obj["size"]
-	if hasSize {
-		maxSize := 1024.0
-		minSize := 32.0
-		if _, serr := noteParseCoercedNumber("size", sizeValue, true, &minSize, true, &maxSize); serr != nil {
-			abortWithError(c, serr)
-			return
-		}
+	hasSize, err := thumbnailFixedSizeQuery(obj, "size", thumbnailSizeMusicCover)
+	if err != nil {
+		abortWithError(c, err)
+		return
 	}
 	ctx := c.Request.Context()
 	row, err := s.shareResolve(ctx, token)
@@ -759,11 +755,11 @@ func (s *serverState) handlePublicShareCover(c *gin.Context) {
 			abortWithError(c, apperr.NotFound("封面不存在"))
 			return
 		}
-		base := filepath.Join(s.paths.ThumbnailsDir, "music", track.Cover+"-320")
+		base := filepath.Join(s.paths.ThumbnailsDir, "music", fmt.Sprintf("%s-%d", track.Cover, thumbnailSizeMusicCover))
 		thumbPath, thumbErr := imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 			Source:          s.paths.BlobPath(track.Cover),
 			Target:          base,
-			Size:            320,
+			Size:            thumbnailSizeMusicCover,
 			Fit:             "cover",
 			Quality:         82,
 			FailMessage:     "无法生成封面缩略图",

@@ -1559,7 +1559,7 @@ func (s *serverState) musicCoverFile(ctx context.Context, userID, trackID string
 	}, nil
 }
 
-func (s *serverState) musicCoverThumbnail(ctx context.Context, userID, trackID string, size int) (string, error) {
+func (s *serverState) musicCoverThumbnail(ctx context.Context, userID, trackID string) (string, error) {
 	m := s.musicDB()
 	row, err := s.musicRequireTrackCoverAccess(ctx, m, userID, trackID)
 	if err != nil {
@@ -1568,11 +1568,11 @@ func (s *serverState) musicCoverThumbnail(ctx context.Context, userID, trackID s
 	if row.Cover == "" || !library.IsBlobHash(row.Cover) {
 		return "", apperr.NotFound("封面不存在")
 	}
-	target := filepath.Join(s.paths.ThumbnailsDir, "music", fmt.Sprintf("%s-%d.webp", row.Cover, size))
+	target := filepath.Join(s.paths.ThumbnailsDir, "music", fmt.Sprintf("%s-%d", row.Cover, thumbnailSizeMusicCover))
 	return imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:          s.paths.BlobPath(row.Cover),
 		Target:          target,
-		Size:            size,
+		Size:            thumbnailSizeMusicCover,
 		Fit:             "cover",
 		Quality:         82,
 		FailMessage:     "无法生成封面缩略图",

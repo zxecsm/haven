@@ -189,7 +189,7 @@ func (s *serverState) handleGetAvatar(c *gin.Context) {
 	thumbPath, thumbErr := imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:      s.paths.BlobPath(hash),
 		Target:      targetBase,
-		Size:        128,
+		Size:        thumbnailSizeAvatar,
 		Fit:         "cover",
 		Quality:     85,
 		FailMessage: "无法生成头像缩略图",

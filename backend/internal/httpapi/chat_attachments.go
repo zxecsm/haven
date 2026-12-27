@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,11 +16,11 @@ import (
 )
 
 func (s *serverState) chatThumbnailPath(ctx context.Context, key string) (string, string, error) {
-	targetBase := filepath.Join(s.paths.ThumbnailsDir, "chat", key+"-320")
+	targetBase := filepath.Join(s.paths.ThumbnailsDir, "chat", fmt.Sprintf("%s-%d", key, thumbnailSizeList))
 	thumbPath, err := imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:          s.paths.BlobPath(key),
 		Target:          targetBase,
-		Size:            320,
+		Size:            thumbnailSizeList,
 		Fit:             "inside",
 		Quality:         78,
 		FailMessage:     "无法生成缩略图",

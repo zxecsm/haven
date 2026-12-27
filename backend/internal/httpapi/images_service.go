@@ -973,11 +973,11 @@ func (s *serverState) mediaImageSourceFor(row *mediaImageRow) (string, error) {
 }
 
 func (s *serverState) mediaImageHostThumbnail(sourcePath, key string) (string, error) {
-	target := filepath.Join(s.paths.ThumbnailsDir, "image-host", key+"-320.webp")
+	target := filepath.Join(s.paths.ThumbnailsDir, "image-host", fmt.Sprintf("%s-%d.webp", key, thumbnailSizeList))
 	return imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:          sourcePath,
 		Target:          target,
-		Size:            320,
+		Size:            thumbnailSizeList,
 		Fit:             "inside",
 		Quality:         78,
 		FailMessage:     "无法生成缩略图",

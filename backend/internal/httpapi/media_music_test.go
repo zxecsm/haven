@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -440,10 +441,17 @@ func TestMusicUploadStreamEditAndPermissions(t *testing.T) {
 	if coverRes.code != 200 || !strings.Contains(coverRes.header.Get("Content-Type"), "image/png") {
 		t.Fatalf("cover=%d headers=%v", coverRes.code, coverRes.header)
 	}
-	thumbRes := e.rawReq(http.MethodGet, fmt.Sprint(edited["coverUrl"])+"&size=256", e.adminCookie, nil, nil)
+	thumbRes := e.rawReq(http.MethodGet, fmt.Sprint(edited["coverUrl"])+"&size=320", e.adminCookie, nil, nil)
 	if thumbRes.code != 200 || !strings.HasPrefix(thumbRes.header.Get("Content-Type"), "image/") ||
 		thumbRes.header.Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("thumb=%d headers=%v", thumbRes.code, thumbRes.header)
+	}
+	thumbCfg, err := png.DecodeConfig(bytes.NewReader(thumbRes.body))
+	if err != nil || thumbCfg.Width != 320 || thumbCfg.Height != 320 {
+		t.Fatalf("thumb dims=%+v err=%v", thumbCfg, err)
+	}
+	if badThumb := e.rawReq(http.MethodGet, fmt.Sprint(edited["coverUrl"])+"&size=256", e.adminCookie, nil, nil); badThumb.code != http.StatusBadRequest {
+		t.Fatalf("unsupported cover thumb=%d %s", badThumb.code, badThumb.body)
 	}
 
 	// 公开后他人可见
@@ -485,7 +493,7 @@ func TestMusicUploadStreamEditAndPermissions(t *testing.T) {
 	if len(trashItems) != 1 || trashItems[0]["id"] != trackID || trashItems[0]["streamUrl"] != "" {
 		t.Fatalf("trash=%s", trash.body)
 	}
-	if r := e.rawReq(http.MethodGet, fmt.Sprintf("/api/music/cover/%s?size=128", trackID), e.adminCookie, nil, nil); r.code != 200 {
+	if r := e.rawReq(http.MethodGet, fmt.Sprintf("/api/music/cover/%s?size=320", trackID), e.adminCookie, nil, nil); r.code != 200 {
 		t.Fatalf("trash cover=%d %s", r.code, r.body)
 	}
 	if r := e.rawReq(http.MethodGet, "/api/music/cover/"+trackID, e.peerCookie, nil, nil); r.code != http.StatusNotFound {

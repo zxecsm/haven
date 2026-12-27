@@ -183,7 +183,7 @@ func (s *serverState) handleFileThumb(c *gin.Context) {
 	thumbPath, err := imageutil.EnsureSmartThumbnail(imageutil.ThumbnailTask{
 		Source:          resolved.Real,
 		Target:          targetBase,
-		Size:            320,
+		Size:            thumbnailSizeList,
 		Fit:             "inside",
 		Quality:         78,
 		FailMessage:     "无法生成缩略图",

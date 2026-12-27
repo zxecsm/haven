@@ -14251,7 +14251,8 @@ export interface operations {
     getMusicCover: {
         parameters: {
             query?: {
-                size?: number;
+                /** @description 仅支持 320（固定缩略图尺寸） */
+                size?: 320;
             };
             header?: never;
             path: {
@@ -15730,7 +15731,8 @@ export interface operations {
     getPublicShareCover: {
         parameters: {
             query?: {
-                size?: number;
+                /** @description 仅支持 320（固定缩略图尺寸） */
+                size?: 320;
             };
             header?: never;
             path: {
