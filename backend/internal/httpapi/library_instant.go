@@ -34,7 +34,7 @@ func (s *serverState) handleLibraryInstantUpload(c *gin.Context) {
 		return
 	}
 	if !libraryChallengeIDRegexp.MatchString(challengeID) {
-		abortWithError(c, fieldError("challengeId", "挑战 ID 格式不正确"))
+		abortWithError(c, fieldError("challengeId", "校验 ID 格式不正确"))
 		return
 	}
 	fullHash, _, err := zString(obj, "fullHash", true)
@@ -43,7 +43,7 @@ func (s *serverState) handleLibraryInstantUpload(c *gin.Context) {
 		return
 	}
 	if !libraryHashPattern.MatchString(fullHash) {
-		abortWithError(c, fieldError("fullHash", "完整哈希格式不正确"))
+		abortWithError(c, fieldError("fullHash", "文件校验信息不正确"))
 		return
 	}
 	purpose, err := libInstantParseEnum(obj, "purpose", true, []string{
@@ -312,7 +312,7 @@ func (s *serverState) libraryInstantPushCopyFailed(userID, destRel, name string,
 		message = err.Error()
 	}
 	if message == "" {
-		message = "后台复制失败"
+		message = "请稍后重试"
 	}
 	s.pushToUser(userID, "files", map[string]any{
 		"type": "file-copy-failed", "path": destRel, "name": name, "message": message,
@@ -331,7 +331,7 @@ func (s *serverState) libraryInstantFileCopyRun(ctx context.Context, userID, sou
 	if tc != nil {
 		total := int64(1)
 		bytesTotal := size
-		detail := "正在复制 " + name
+		detail := "正在保存 " + name
 		tc.Set(taskProgressUpdate{FilesTotal: &total, BytesTotal: &bytesTotal, Detail: &detail})
 	}
 	if err := s.libraryInstantCopyBlob(ctx, userID, source, targetAbs, overwrite, tc); err != nil {
@@ -354,7 +354,7 @@ func (s *serverState) libraryInstantFileCopyRun(ctx context.Context, userID, sou
 
 func (s *serverState) libraryInstantStartFileCopyTask(userID, source, targetAbs, targetRel, destRel, name string, overwrite bool, size int64, pinID string) *taskView {
 	return s.taskStart(userID, taskStartOptions{
-		App: "files", Type: "copy", Title: "秒传复制：" + name,
+		App: "files", Type: "upload", Title: "上传：" + name,
 	}, func(tc *taskRunContext) (any, error) {
 		defer func() {
 			_ = s.lib.RemoveRef(context.Background(), library.InstantPinOwner, pinID)
@@ -367,7 +367,7 @@ func (s *serverState) libraryInstantStartFileCopyTask(userID, source, targetAbs,
 		if tc != nil {
 			filesDone := int64(1)
 			total := int64(1)
-			detail := "复制完成"
+			detail := "上传完成"
 			tc.Set(taskProgressUpdate{FilesDone: &filesDone, FilesTotal: &total, Detail: &detail})
 		}
 		return entry, nil
@@ -391,7 +391,7 @@ func (s *serverState) libraryInstantDescribeFile(ctx context.Context, userID, ta
 	}
 	entry := s.fileToEntry(resolved, name, true)
 	if entry == nil {
-		return nil, errors.New("复制秒传文件失败")
+		return nil, errors.New("保存文件失败")
 	}
 	return entry, nil
 }

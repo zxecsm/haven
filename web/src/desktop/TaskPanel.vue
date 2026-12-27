@@ -139,13 +139,13 @@ function summary(task: TaskView): string {
         movedBytes?: number;
       };
       const parts: string[] = [];
-      if (cleanup.removedRefs) parts.push(`${formatCount(cleanup.removedRefs)} 个引用`);
+      if (cleanup.removedRefs) parts.push(`${formatCount(cleanup.removedRefs)} 条失效记录`);
       if (cleanup.removedChatRefs)
         parts.push(`聊天附件 ${formatCount(cleanup.removedChatRefs)} 个`);
-      if (cleanup.removedBlobs) parts.push(`${formatCount(cleanup.removedBlobs)} 个无引用文件`);
-      if (cleanup.orphanFiles) parts.push(`${formatCount(cleanup.orphanFiles)} 个孤儿文件`);
+      if (cleanup.removedBlobs) parts.push(`${formatCount(cleanup.removedBlobs)} 个未使用文件`);
+      if (cleanup.orphanFiles) parts.push(`${formatCount(cleanup.orphanFiles)} 个残留文件`);
       if (cleanup.removedDirs) parts.push(`${formatCount(cleanup.removedDirs)} 个空文件夹`);
-      return `${parts.length > 0 ? parts.join(' · ') : '没有可清理的内容'} · 移入临时目录 ${formatSize(
+      return `${parts.length > 0 ? parts.join(' · ') : '没有可清理的内容'} · 待清理 ${formatSize(
         cleanup.movedBytes ?? 0,
       )}`;
     }
@@ -170,6 +170,9 @@ function summary(task: TaskView): string {
   switch (task.type) {
     case 'copy':
       return `已复制 ${formatCount(task.filesDone)} 个文件 · ${formatSize(task.bytesDone)}`;
+    case 'upload':
+    case 'upload-complete':
+      return `已上传 ${formatCount(task.filesDone)} 个文件 · ${formatSize(task.bytesDone)}`;
     case 'move':
       return `已移动 ${formatCount(task.itemsDone)} 项`;
     case 'zip':
@@ -201,7 +204,7 @@ function summary(task: TaskView): string {
         task.itemsTotal ? ` / ${formatCount(task.itemsTotal)}` : ''
       } 个文件`;
     case 'library-cleanup':
-      return `已处理 ${formatCount(task.itemsDone)} 个引用 · ${formatSize(task.bytesDone)}`;
+      return `已清理 ${formatCount(task.itemsDone)} 项 · ${formatSize(task.bytesDone)}`;
     case 'thumbnail-cleanup':
       return `已清理 ${formatCount(task.filesDone)} 个缩略图 · ${formatSize(task.bytesDone)}`;
     case 'library-trash-cleanup':

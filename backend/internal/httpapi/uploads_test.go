@@ -610,7 +610,7 @@ func TestUploadTestLargeMultiChunkConcurrentAndLimits(t *testing.T) {
 		"purpose": "file", "path": "/", "name": "limit.bin", "size": 5,
 	})
 	tooMuch := uploadTestAppend(t, e, e.adminCookie, uidLimit, 0, []byte("0123456789"))
-	uploadTestExpectProblem(t, tooMuch, http.StatusBadRequest, "BAD_REQUEST", "本次分片超过文件剩余大小")
+	uploadTestExpectProblem(t, tooMuch, http.StatusBadRequest, "BAD_REQUEST", "上传内容与文件大小不一致，请重试")
 	// 刚好写满后，再追加分片应直接返回当前 offset 并排空请求体
 	uploadTestExpect(t, uploadTestAppend(t, e, e.adminCookie, uidLimit, 0, []byte("12345")), http.StatusOK)
 	afterFull := uploadTestExpect(t, uploadTestAppend(t, e, e.adminCookie, uidLimit, 5, []byte("xx")), http.StatusOK)
@@ -626,7 +626,7 @@ func TestUploadTestLargeMultiChunkConcurrentAndLimits(t *testing.T) {
 	req.Header.Set("Cookie", e.adminCookie)
 	req.ContentLength = 51 * 1024 * 1024
 	declaredBig := e.serve(req)
-	uploadTestExpectProblem(t, declaredBig, http.StatusBadRequest, "BAD_REQUEST", "分片不能超过 50MB")
+	uploadTestExpectProblem(t, declaredBig, http.StatusBadRequest, "BAD_REQUEST", "单次上传内容过大，请重试")
 
 	// 并发 append 同一 offset：只能一个成功，另一个 409 并带服务器偏移
 	uidRace, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{

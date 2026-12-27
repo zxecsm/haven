@@ -58,12 +58,12 @@ export async function tryInstant(
   target: UploadTarget,
   meta: Record<string, unknown>,
   signal: AbortSignal,
-  onProgress: (percent: number, phase?: string) => void,
+  onProgress: (percent: number) => void,
 ): Promise<unknown | null> {
   const purpose = PURPOSE[target];
   if (!purpose || file.size <= 0) return null;
 
-  onProgress(0, '快速校验');
+  onProgress(0);
   const quickHash = await quickHashFile(file, signal);
 
   const probe = await postJson<ProbeResult>(
@@ -74,7 +74,7 @@ export async function tryInstant(
   if (!probe.match || !probe.challenge) return null;
 
   const challenge = probe.challenge;
-  onProgress(0, '秒传校验');
+  onProgress(0);
 
   const responses: Array<{ index: number; hash: string }> = [];
   for (const index of challenge.indices) {
@@ -91,14 +91,14 @@ export async function tryInstant(
   );
   if (!verified.passed) return null;
 
-  onProgress(0, '计算完整哈希');
+  onProgress(0);
   const fullHash = await fullHashFile(
     file,
-    (loaded) => onProgress(file.size > 0 ? loaded / file.size : 1, '计算完整哈希'),
+    (loaded) => onProgress(file.size > 0 ? loaded / file.size : 1),
     signal,
   );
 
-  onProgress(1, '秒传');
+  onProgress(1);
   const instant = await postJson<InstantResponse>(
     '/api/library/instant-upload',
     { challengeId: challenge.id, fullHash, purpose, meta },

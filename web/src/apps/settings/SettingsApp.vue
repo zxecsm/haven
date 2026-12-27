@@ -1206,8 +1206,8 @@ async function cleanupLibrary(): Promise<void> {
       ? `当前可清理的未使用文件 ${preview.blobs} 个，共 ${formatBytes(preview.bytes)}。`
       : '当前没有可清理的未使用文件。';
   dialog.warning({
-    title: '清理文件库',
-    content: `${summary}清理会把不再被使用的文件移到临时目录，而不是直接删除；之后可以用「彻底删除临时目录」永久删除。仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。平时删除内容不会删除文件，之后重新上传相同文件时无需再传一遍。`,
+    title: '清理未使用的文件',
+    content: `${summary}清理会把不再被使用的文件移到临时目录，而不是直接删除；之后可以用「彻底删除待清理文件」永久删除。仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。平时删除内容不会删除文件，之后重新上传相同文件时无需再传一遍。`,
     positiveText: '开始清理',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1227,8 +1227,8 @@ async function cleanupLibrary(): Promise<void> {
 
 function deleteLibraryTrash(): void {
   dialog.warning({
-    title: '彻底删除文件库临时目录',
-    content: '清理文件库时移入临时目录的文件会被永久删除，无法恢复。请确认这些内容已经不再需要。',
+    title: '彻底删除待清理文件',
+    content: '清理未使用的文件时移入临时目录的内容会被永久删除，无法恢复。请确认这些内容已经不再需要。',
     positiveText: '确认删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1258,7 +1258,7 @@ function cleanupThumbnails(): void {
 
   dialog.warning({
     title: '清理缩略图',
-    content: `将直接删除以下缩略图缓存：${labels}。只删除缓存文件，不影响原图/原文件，之后会按需重新生成。`,
+    content: `将直接删除以下缩略图：${labels}。不影响原图/原文件，之后会按需重新生成。`,
     positiveText: '开始清理',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1412,17 +1412,17 @@ function rotateSecretKey(): void {
 
 function vacuumDatabase(): void {
   dialog.warning({
-    title: '释放数据库空间',
+    title: '整理存储空间',
     content:
-      'VACUUM 会重建数据库文件并回收空闲页，执行期间会短暂占用 CPU 和磁盘，期间请勿关闭服务。',
-    positiveText: '开始 VACUUM',
+      '整理会重新组织数据文件并回收已删除内容占用的空间，执行期间会短暂占用系统资源，请勿关闭服务。',
+    positiveText: '开始整理',
     negativeText: '取消',
     onPositiveClick: async () => {
       vacuumBusy.value = true;
       try {
         const result = await adminApi.vacuum();
         const freed = result.freedBytes > 0 ? `，释放 ${formatBytes(result.freedBytes)}` : '';
-        message.success(`数据库整理完成${freed}（${result.durationMs} ms）`);
+        message.success(`整理完成${freed}`);
       } catch (error) {
         message.error(errorText(error));
       } finally {
@@ -2553,7 +2553,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 /></label>
               </div>
               <p class="block-tip">
-                批量操作上限用于笔记、书签、待办、图床、壁纸、音乐、SSH、文件与后台批量接口；媒体列表每页上限目前只限制图床和壁纸列表分页，其它列表使用各自固定上限。
+                批量操作上限用于笔记、书签、待办、图床、壁纸、音乐、SSH、文件等批量操作；媒体列表每页上限目前只限制图床和壁纸列表分页，其它列表使用各自固定上限。
               </p>
 
               <h4 class="sub-title">接口限流（次 / 分钟）</h4>
@@ -2625,7 +2625,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 <div>
                   <strong>允许文件管理器访问配置目录（.haven）</strong>
                   <p class="block-tip">
-                    开启后超级管理员可以在文件管理器中读写配置、数据库和日志；关闭时这些内容对文件管理器不可见。文件库、后台设置和分享不受影响。
+                    开启后超级管理员可以在文件管理器中读写配置、数据和日志；关闭时这些内容对文件管理器不可见。其他功能和分享不受影响。
                   </p>
                 </div>
                 <NSwitch v-model:value="configForm.allowConfigDir" />
@@ -2687,21 +2687,21 @@ function showAvatar(url: string | null | undefined): boolean {
           <template v-if="isSuper">
             <article class="row">
               <div>
-                <h3>清理文件库</h3>
+                <h3>清理未使用的文件</h3>
                 <p class="block-tip">
                   平时删除内容不会删除文件；只有在这里手动清理时，才会把不再被使用的文件移到临时目录（而不是直接删除），仍被使用的内容不会移动。
                 </p>
               </div>
               <NButton size="small" :loading="libraryBusy" @click="cleanupLibrary">
-                清理文件库
+                清理未使用的文件
               </NButton>
             </article>
 
             <article class="row">
               <div>
-                <h3>彻底删除临时目录</h3>
+                <h3>彻底删除待清理文件</h3>
                 <p class="block-tip">
-                  清理文件库时移入的临时文件会永久删除，无法恢复；仍被使用的内容不在临时目录中。
+                  清理未使用的文件时移入临时目录的内容会永久删除，无法恢复；仍被使用的内容不在其中。
                 </p>
               </div>
               <NButton
@@ -2711,7 +2711,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 :loading="trashBusy"
                 @click="deleteLibraryTrash"
               >
-                彻底删除临时目录
+                彻底删除待清理文件
               </NButton>
             </article>
 
@@ -2719,7 +2719,7 @@ function showAvatar(url: string | null | undefined): boolean {
               <div>
                 <h3>清理缩略图</h3>
                 <p class="block-tip">
-                  直接删除选中的缩略图缓存，只删缓存文件，不影响原图/原文件；之后会按需重新生成。
+                  直接删除选中的缩略图，不影响原图/原文件；之后会按需重新生成。
                 </p>
                 <NCheckboxGroup v-model:value="thumbScopes">
                   <div class="thumb-scopes">
@@ -2741,13 +2741,13 @@ function showAvatar(url: string | null | undefined): boolean {
 
           <article v-if="isSuper" class="row">
             <div>
-              <h3>释放数据库空间</h3>
+              <h3>整理存储空间</h3>
               <p class="block-tip">
-                执行 SQLite VACUUM，回收删除数据留下的空闲页，缩小数据库文件；执行时会短暂占用资源。
+                重新整理数据文件，回收已删除内容占用的空间；执行时会短暂占用资源。
               </p>
             </div>
             <NButton size="small" :loading="vacuumBusy" @click="vacuumDatabase">
-              执行 VACUUM
+              开始整理
             </NButton>
           </article>
         </template>

@@ -22,7 +22,7 @@ async function withInstant<T>(
   const instant = await tryInstant(file, target, meta, context.signal, context.onProgress);
   if (instant !== null) return instant as T;
 
-  context.onProgress(0, '上传中');
+  context.onProgress(0);
   return fallback();
 }
 

@@ -86,9 +86,8 @@ export const useUploadStore = defineStore('uploads', () => {
     try {
       const result = await uploadAdapters[task.target](task.file, task.meta, {
         signal: controller.signal,
-        onProgress: (percent, phase) => {
+        onProgress: (percent) => {
           task.progress = Math.min(1, Math.max(0, percent));
-          if (phase) task.phase = phase;
         },
       });
 
@@ -112,8 +111,6 @@ export const useUploadStore = defineStore('uploads', () => {
   }
 
   function settle(task: UploadTask, outcome: UploadOutcome): void {
-    task.phase = '';
-
     const handler = handlers.get(task.id);
     if (outcome.ok) handler?.onSuccess?.(outcome.result);
     else if (outcome.error) handler?.onError?.(outcome.error);
@@ -160,7 +157,6 @@ export const useUploadStore = defineStore('uploads', () => {
       size: input.file.size,
       status: 'queued',
       progress: 0,
-      phase: '',
       error: '',
       meta: input.meta ?? {},
       createdAt: Date.now(),
@@ -193,7 +189,6 @@ export const useUploadStore = defineStore('uploads', () => {
     task.status = 'queued';
     task.progress = 0;
     task.error = '';
-    task.phase = '';
     open.value = true;
     pump();
   }

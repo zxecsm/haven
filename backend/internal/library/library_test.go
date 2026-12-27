@@ -189,7 +189,7 @@ func TestLibStoreDedupeRefsAndFiles(t *testing.T) {
 	if got := env.svc.RefHash(ctx, "image", "owner-1"); got != "" {
 		t.Fatalf("ref should be removed, got %q", got)
 	}
-	if err := env.svc.SetRef(ctx, "image", "owner-2", env.user.ID, strings.Repeat("f", 64)); err == nil || !strings.Contains(err.Error(), "文件库内容不存在") {
+	if err := env.svc.SetRef(ctx, "image", "owner-2", env.user.ID, strings.Repeat("f", 64)); err == nil || !strings.Contains(err.Error(), "文件不存在") {
 		t.Fatalf("missing blob setRef err=%v", err)
 	}
 
@@ -355,7 +355,7 @@ func TestLibProbeChallengeAndInstantConsume(t *testing.T) {
 	if _, err := env.svc.Probe(ctx, env.user.ID, 0, stored.QuickHash); err == nil || !strings.Contains(err.Error(), "文件大小不正确") {
 		t.Fatalf("size error=%v", err)
 	}
-	if _, err := env.svc.Probe(ctx, env.user.ID, stored.Size, "bad"); err == nil || !strings.Contains(err.Error(), "简单哈希格式不正确") {
+	if _, err := env.svc.Probe(ctx, env.user.ID, stored.Size, "bad"); err == nil || !strings.Contains(err.Error(), "文件校验信息不正确") {
 		t.Fatalf("quick hash error=%v", err)
 	}
 	missStored, err := env.svc.StoreBuffer(ctx, []byte("missing-physical-file"), "text/plain")

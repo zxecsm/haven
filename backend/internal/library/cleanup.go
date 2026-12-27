@@ -100,7 +100,7 @@ func (s *Service) cleanupOrphanRefs(ctx context.Context, hooks *CleanupHooks) (O
 		if grace <= 0 {
 			grace = libraryGraceMs
 		}
-		hooks.setDetail("检查 " + rule.Type + " 引用")
+		hooks.setDetail("检查失效记录")
 		res, err := s.DB.SQL.ExecContext(ctx,
 			"DELETE FROM library_ref WHERE "+rule.Where+" AND created_at < ?", now-grace)
 		if err != nil {
@@ -112,7 +112,7 @@ func (s *Service) cleanupOrphanRefs(ctx context.Context, hooks *CleanupHooks) (O
 			result.RemovedChatRefs += removed
 		}
 		if removed > 0 {
-			hooks.add(0, 0, removed, "已清理 "+rule.Type+" 失效引用")
+			hooks.add(0, 0, removed, "已清理失效记录")
 		}
 	}
 	return result, nil
@@ -306,7 +306,7 @@ func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks)
 		if inUse || refs > 0 {
 			continue
 		}
-		hooks.setDetail("移动无引用文件 " + prefixShort(blob.hash))
+		hooks.setDetail("移动未使用的文件 " + prefixShort(blob.hash))
 		source, err := s.BlobPath(blob.hash)
 		if err != nil {
 			return result, err
@@ -321,7 +321,7 @@ func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks)
 				if removeErr := s.removeBlobRow(ctx, blob.hash); removeErr == nil {
 					s.RemoveBlobThumbnails(blob.hash)
 					result.RemovedBlobs++
-					hooks.add(1, 0, 0, "已清理缺失文件的记录 "+prefixShort(blob.hash))
+					hooks.add(1, 0, 0, "已清理失效记录 "+prefixShort(blob.hash))
 				}
 			}
 			continue
@@ -354,7 +354,7 @@ func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks)
 		s.RemoveBlobThumbnails(blob.hash)
 		result.RemovedBlobs++
 		result.MovedBytes += blob.size
-		hooks.add(1, blob.size, 0, "已移入临时目录 "+prefixShort(blob.hash))
+		hooks.add(1, blob.size, 0, "已移入待清理 "+prefixShort(blob.hash))
 	}
 	result.TrashDir = trashDir
 
@@ -409,7 +409,7 @@ func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks)
 			if statErr != nil || timeutil.NowMs()-info.ModTime().UnixMilli() < libraryGraceMs {
 				continue
 			}
-			hooks.setDetail("移动孤儿文件 " + prefixShort(entry.Name()))
+			hooks.setDetail("移动残留文件 " + prefixShort(entry.Name()))
 			relativePath, relErr := filepath.Rel(s.Paths.BlobsDir, abs)
 			if relErr != nil {
 				return relErr
@@ -419,7 +419,7 @@ func (s *Service) sweepLibraryUnlocked(ctx context.Context, hooks *CleanupHooks)
 			}
 			result.OrphanFiles++
 			result.MovedBytes += info.Size()
-			hooks.add(1, info.Size(), 0, "已移入临时目录")
+			hooks.add(1, info.Size(), 0, "已移入待清理")
 		}
 		return nil
 	}
@@ -560,7 +560,7 @@ func (s *Service) emptyLibraryTrashUnlocked(ctx context.Context, hooks *CleanupH
 		hooks.add(0, 0, 1, "已删除 "+entry.Name())
 	}
 	_ = os.RemoveAll(root)
-	hooks.setDetail("临时目录已清空")
+	hooks.setDetail("待清理文件已清空")
 	return result, nil
 }
 

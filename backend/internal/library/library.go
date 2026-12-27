@@ -118,7 +118,7 @@ func setRefOn(ctx context.Context, q refQueryer, ownerType, ownerID, userID, blo
 	var one int
 	err := q.QueryRowContext(ctx, "SELECT 1 FROM library_blob WHERE hash = ?", blobHash).Scan(&one)
 	if err == sql.ErrNoRows {
-		return apperr.BadRequest("文件库内容不存在")
+		return apperr.BadRequest("文件不存在")
 	}
 	if err != nil {
 		return err

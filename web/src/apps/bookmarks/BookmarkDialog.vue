@@ -274,7 +274,7 @@ async function save(): Promise<void> {
     <NForm label-placement="top" size="small">
       <FormField
         label="网址"
-        hint="只抓取 http/https 页面并做 SSRF 校验；超级管理员可以抓取内网地址"
+        hint="只抓取网页内容；超级管理员可以抓取内网地址"
       >
         <div class="url-field">
           <div class="url-row">

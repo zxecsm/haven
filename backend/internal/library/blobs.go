@@ -56,7 +56,7 @@ func cleanMime(mime string) string {
 // BlobPath 返回内容寻址 blob 路径；哈希格式不合法返回 400 业务错误。
 func (s *Service) BlobPath(hash string) (string, error) {
 	if !IsBlobHash(hash) {
-		return "", apperr.BadRequest("文件哈希格式不正确")
+		return "", apperr.BadRequest("文件校验信息不正确")
 	}
 	return s.Paths.BlobPath(hash), nil
 }
@@ -320,7 +320,7 @@ func (s *Service) ensureBlobRow(ctx context.Context, hash, quickHash string, siz
 		return err
 	}
 	if row == nil {
-		return errors.New("写入文件库失败")
+		return errors.New("保存文件失败")
 	}
 	return nil
 }
@@ -391,7 +391,7 @@ func (s *Service) StoreTemp(ctx context.Context, tempPath, mime string) (*Stored
 // 目标 blob 不存在时优先硬链接（同设备零拷贝），失败再回退为复制。
 func (s *Service) PlaceTempWithHash(ctx context.Context, tempPath, mime, hash, quickHash string) (*StoredBlob, error) {
 	if !IsBlobHash(hash) || !IsBlobHash(quickHash) {
-		return nil, apperr.BadRequest("文件哈希格式不正确")
+		return nil, apperr.BadRequest("文件校验信息不正确")
 	}
 	info, err := os.Stat(tempPath)
 	if err != nil {

@@ -1897,6 +1897,7 @@ interface FilesRealtimeData {
   path?: string;
   name?: string;
   message?: string;
+  entry?: unknown;
   paths?: string[];
   dirs?: string[];
   full?: boolean;
@@ -1939,11 +1940,15 @@ function onRealtimeEvent(event: RealtimeEvent): void {
 
   if (data.type === 'file-ready') {
     if (data.path === props.path) {
-      scheduleRemoteFileRefresh();
-      message.success(`文件已就绪：${data.name ?? ''}`);
+      if (isFileEntryResult(data.entry)) {
+        scheduleUploadRefresh(data.entry);
+      } else {
+        scheduleRemoteFileRefresh();
+      }
     }
   } else if (data.type === 'file-copy-failed') {
-    message.error(`${data.name ?? '文件'} 后台复制失败：${data.message ?? ''}`);
+    const detail = data.message ? `：${data.message}` : '';
+    message.error(`「${data.name ?? '文件'}」上传失败${detail}`);
   }
 }
 
@@ -2028,25 +2033,19 @@ async function uploadPending(inputItems: PendingUpload[]): Promise<void> {
     const serverSkipped = outcomes.filter(
       (outcome) => outcome.ok && (outcome.result as FileEntry | undefined)?.wasSkipped,
     ).length;
-    const pendingCopies = outcomes.filter(
-      (outcome) => outcome.ok && isPendingCopy(outcome.result),
-    ).length;
     const canceled = outcomes.filter((outcome) => outcome.canceled).length;
     const errors = outcomes
       .map((outcome) => outcome.error?.message)
       .filter((text): text is string => Boolean(text));
 
     const skippedTotal = skipped + serverSkipped;
-    const uploadedNow = uploaded - serverSkipped - pendingCopies;
+    const uploadedNow = uploaded - serverSkipped;
     if (uploadedNow > 0 || skippedTotal > 0) {
       message.success(
         skippedTotal > 0
           ? `已上传 ${uploadedNow} 个文件，跳过 ${skippedTotal} 个同名项`
           : `已上传 ${uploadedNow} 个文件`,
       );
-    }
-    if (pendingCopies > 0) {
-      message.info(`${pendingCopies} 个文件正在后台复制，完成后会自动刷新`);
     }
     if (canceled > 0) message.info(`已取消 ${canceled} 个上传`);
     if (errors.length > 0) message.error(errors.slice(0, 3).join('；'));
@@ -3065,7 +3064,7 @@ onBeforeUnmount(() => {
         配置目录访问已关闭，请到「设置 → 系统配置」中开启“允许访问配置目录”后再试。
       </span>
       <span v-else>
-        系统配置目录：这里的配置、数据库和缓存会直接影响应用运行，修改或删除前请先备份。仅超级管理员可以管理此目录。
+        系统配置目录：这里的配置、数据和缓存会直接影响应用运行，修改或删除前请先备份。仅超级管理员可以管理此目录。
       </span>
     </div>
 

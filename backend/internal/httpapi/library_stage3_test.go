@@ -267,7 +267,7 @@ func TestLibHTTPAuthProbeChallengeVerify(t *testing.T) {
 	badHash := e.request(http.MethodPost, "/api/library/probe", e.adminCookie, map[string]any{
 		"size": stored.Size, "quickHash": "bad",
 	})
-	if badHash.code != 400 || !strings.Contains(badHash.problem(t).Detail, "quickHash：哈希格式不正确") {
+	if badHash.code != 400 || !strings.Contains(badHash.problem(t).Detail, "quickHash：文件校验信息不正确") {
 		t.Fatalf("bad quick hash=%d %s", badHash.code, badHash.body)
 	}
 	noMatch := e.request(http.MethodPost, "/api/library/probe", e.adminCookie, map[string]any{

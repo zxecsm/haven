@@ -133,7 +133,7 @@ func (s *serverState) handleLibraryProbe(c *gin.Context) {
 		return
 	}
 	if !libraryHashPattern.MatchString(quickHash) {
-		abortWithError(c, fieldError("quickHash", "哈希格式不正确"))
+		abortWithError(c, fieldError("quickHash", "文件校验信息不正确"))
 		return
 	}
 	user := currentUserFrom(c)
@@ -157,7 +157,7 @@ func (s *serverState) handleLibraryChallengeVerify(c *gin.Context) {
 		return
 	}
 	if !libraryChallengeIDRegexp.MatchString(challengeID) {
-		abortWithError(c, fieldError("challengeId", "无效字符串：必须满足正则表达式 /^[a-f0-9]{32}$/"))
+		abortWithError(c, fieldError("challengeId", "校验 ID 格式不正确"))
 		return
 	}
 	responsesRaw, present := obj["responses"]
@@ -196,7 +196,7 @@ func (s *serverState) handleLibraryChallengeVerify(c *gin.Context) {
 			return
 		}
 		if !libraryHashPattern.MatchString(hashValue) {
-			abortWithError(c, fieldError(fmt.Sprintf("responses.%d.hash", i), "哈希格式不正确"))
+			abortWithError(c, fieldError(fmt.Sprintf("responses.%d.hash", i), "文件校验信息不正确"))
 			return
 		}
 		responses = append(responses, library.ChallengeResponse{Index: int(index), Hash: hashValue})
@@ -240,7 +240,7 @@ func (s *serverState) handleLibraryCleanup(c *gin.Context) {
 	task := s.taskStart(user.ID, taskStartOptions{
 		App:   "library",
 		Type:  "library-cleanup",
-		Title: "清理文件库",
+		Title: "清理未使用的文件",
 	}, func(ctx *taskRunContext) (any, error) {
 		return s.lib.SweepLibrary(ctx, libraryCleanupHooks(ctx))
 	})
@@ -252,7 +252,7 @@ func (s *serverState) handleLibraryCleanupTrash(c *gin.Context) {
 	task := s.taskStart(user.ID, taskStartOptions{
 		App:   "library",
 		Type:  "library-trash-cleanup",
-		Title: "彻底删除文件库临时目录",
+		Title: "彻底删除待清理文件",
 	}, func(ctx *taskRunContext) (any, error) {
 		return s.lib.EmptyLibraryTrash(ctx, libraryCleanupHooks(ctx))
 	})

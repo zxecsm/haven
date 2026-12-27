@@ -1072,10 +1072,10 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 	if req.ContentLength >= 0 {
 		declared := req.ContentLength
 		if declared > remaining {
-			return 0, apperr.BadRequest("本次分片超过文件剩余大小")
+			return 0, apperr.BadRequest("上传内容与文件大小不一致，请重试")
 		}
 		if declared > uploadMaxChunkSize {
-			return 0, apperr.BadRequest("分片不能超过 50MB")
+			return 0, apperr.BadRequest("单次上传内容过大，请重试")
 		}
 	}
 
@@ -1107,12 +1107,12 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 			if prospective > remaining {
 				discardCache()
 				_ = file.Close()
-				return 0, apperr.BadRequest("本次分片超过文件剩余大小")
+				return 0, apperr.BadRequest("上传内容与文件大小不一致，请重试")
 			}
 			if prospective > uploadMaxChunkSize {
 				discardCache()
 				_ = file.Close()
-				return 0, apperr.BadRequest("分片不能超过 50MB")
+				return 0, apperr.BadRequest("单次上传内容过大，请重试")
 			}
 			if _, writeErr := file.Write(buf[:n]); writeErr != nil {
 				discardCache()
@@ -1219,7 +1219,7 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 	}
 	task := s.taskStart(
 		userID,
-		taskStartOptions{App: taskApp, Type: "upload-complete", Title: "上传落盘：" + meta.Name},
+		taskStartOptions{App: taskApp, Type: "upload-complete", Title: "上传：" + meta.Name},
 		func(tc *taskRunContext) (any, error) {
 			lockKey := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
 			taskUnlock := uploadAcquireLock(lockKey)
@@ -1319,7 +1319,7 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 	switch meta.Purpose {
 	case "file":
 		if tc != nil {
-			detail := "正在落盘 " + meta.Name
+			detail := "正在保存 " + meta.Name
 			filesTotal := int64(1)
 			tc.Set(taskProgressUpdate{FilesTotal: &filesTotal, Detail: &detail})
 		}
@@ -1331,7 +1331,7 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 		if tc != nil {
 			filesDone := int64(1)
 			filesTotal := int64(1)
-			detail := "落盘完成"
+			detail := "保存完成"
 			tc.Set(taskProgressUpdate{FilesDone: &filesDone, FilesTotal: &filesTotal, Detail: &detail})
 		}
 	case "music-video":
@@ -1349,7 +1349,7 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 		result = attached
 	default:
 		if tc != nil {
-			detail := "正在写入文件库：" + meta.Name
+			detail := "正在保存 " + meta.Name
 			filesTotal := int64(1)
 			bytesTotal := meta.Size
 			tc.Set(taskProgressUpdate{FilesTotal: &filesTotal, BytesTotal: &bytesTotal, Detail: &detail})
@@ -1385,7 +1385,7 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 			filesTotal := int64(1)
 			bytesDone := meta.Size
 			bytesTotal := meta.Size
-			detail := "落盘完成"
+			detail := "保存完成"
 			tc.Set(taskProgressUpdate{FilesDone: &filesDone, FilesTotal: &filesTotal, BytesDone: &bytesDone, BytesTotal: &bytesTotal, Detail: &detail})
 		}
 	}

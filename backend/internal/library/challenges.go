@@ -131,7 +131,7 @@ func (s *Service) Probe(ctx context.Context, userID string, size int64, quickHas
 		return nil, apperr.BadRequest("文件大小不正确")
 	}
 	if !IsBlobHash(quickHash) {
-		return nil, apperr.BadRequest("简单哈希格式不正确")
+		return nil, apperr.BadRequest("文件校验信息不正确")
 	}
 
 	blob, err := s.blobByQuick(ctx, quickHash, size)
@@ -203,7 +203,7 @@ func (s *Service) VerifyChallenge(ctx context.Context, userID, challengeID strin
 	challenge := challenges[challengeID]
 	if challenge == nil || challenge.UserID != userID {
 		challengeMu.Unlock()
-		return false, apperr.BadRequest("挑战不存在或已过期")
+		return false, apperr.BadRequest("校验已过期，请重试")
 	}
 	indices := append([]int(nil), challenge.Indices...)
 	blobHash := challenge.BlobHash
@@ -284,7 +284,7 @@ func (s *Service) consumeChallenge(ctx context.Context, userID, challengeID, ful
 	challenge := challenges[challengeID]
 	if challenge == nil || challenge.UserID != userID || !challenge.Passed {
 		challengeMu.Unlock()
-		return nil, "", apperr.BadRequest("挑战尚未通过或已过期")
+		return nil, "", apperr.BadRequest("校验未通过或已过期，请重试")
 	}
 	delete(challenges, challengeID)
 	blobHash := challenge.BlobHash

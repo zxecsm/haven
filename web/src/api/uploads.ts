@@ -166,9 +166,9 @@ async function waitForTaskResult(taskId: string, signal?: AbortSignal): Promise<
     const task = (await response.json()) as { status: string; error?: string; result?: unknown };
 
     if (task.status === 'done') return task.result;
-    if (task.status === 'error') throw new Error(task.error || '落盘失败');
+    if (task.status === 'error') throw new Error(task.error || '上传失败');
     if (task.status === 'cancelled') throw abortError();
-    if (task.status === 'interrupted') throw new Error('落盘任务已中断');
+    if (task.status === 'interrupted') throw new Error('上传已中断，请重试');
 
     await sleep(POLL_MS, signal);
   }

@@ -37,7 +37,6 @@ function percent(task: UploadTask): number {
 }
 
 function statusText(task: UploadTask): string {
-  if (task.status === 'uploading' && task.phase) return task.phase;
   if (task.status === 'error' && task.error) return task.error;
   return statusLabels[task.status];
 }

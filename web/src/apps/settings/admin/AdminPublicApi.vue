@@ -172,7 +172,7 @@ onMounted(() => void load());
             已保存
           </NButton>
         </div>
-        <p class="tip">Key 只在生成时显示一次，服务端只保存哈希。重新生成会立即让旧 Key 失效。</p>
+        <p class="tip">Key 只在生成时显示一次，之后无法再次查看。重新生成会立即让旧 Key 失效。</p>
       </section>
 
       <section class="block docs">

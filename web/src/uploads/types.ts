@@ -22,8 +22,6 @@ export interface UploadTask {
   status: UploadStatus;
   /** 0 ~ 1 */
   progress: number;
-  /** 阶段文案（例如“校验”“上传中”），没有就为空 */
-  phase: string;
   error: string;
   meta: Record<string, unknown>;
   createdAt: number;
@@ -31,7 +29,7 @@ export interface UploadTask {
 
 export interface UploadContext {
   signal: AbortSignal;
-  onProgress: (percent: number, phase?: string) => void;
+  onProgress: (percent: number) => void;
 }
 
 export type UploadAdapter = (
