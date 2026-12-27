@@ -5,6 +5,8 @@ import IconArrowUp from '~icons/lucide/arrow-up';
 import IconChevronRight from '~icons/lucide/chevron-right';
 import IconClipboardPaste from '~icons/lucide/clipboard-paste';
 import IconEllipsis from '~icons/lucide/ellipsis';
+import IconEye from '~icons/lucide/eye';
+import IconEyeOff from '~icons/lucide/eye-off';
 import IconFilePlus from '~icons/lucide/file-plus';
 import IconFolder from '~icons/lucide/folder';
 import IconFolderPlus from '~icons/lucide/folder-plus';
@@ -98,6 +100,7 @@ const searchOpen = ref(false);
 const searchInputRef = ref<{ focus: () => void }>();
 const page = ref(1);
 const pageSize = useStorage('haven:ssh:sftpPageSize', 100);
+const showHidden = useStorage('haven:ssh:hidden', false);
 
 const selected = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
@@ -105,11 +108,13 @@ const clipboard = ref<{ mode: 'copy' | 'cut'; paths: string[] } | null>(null);
 
 const filteredItems = computed(() => {
   const keyword = query.value.trim().toLowerCase();
-  if (!keyword) return items.value;
-  return items.value.filter(
-    (item) =>
-      item.name.toLowerCase().includes(keyword) || item.linkTarget?.toLowerCase().includes(keyword),
-  );
+  return items.value.filter((item) => {
+    if (!showHidden.value && item.name.startsWith('.')) return false;
+    if (!keyword) return true;
+    return (
+      item.name.toLowerCase().includes(keyword) || item.linkTarget?.toLowerCase().includes(keyword)
+    );
+  });
 });
 
 const sortedItems = computed(() => {
@@ -142,7 +147,7 @@ const allPageSelected = computed(
 
 const selectedItems = computed(() => items.value.filter((item) => selected.value.has(item.name)));
 
-watch([query, sortKey, sortDir, pageSize], () => {
+watch([query, sortKey, sortDir, pageSize, showHidden], () => {
   page.value = 1;
   scrollListToTop(listRef.value);
 });
@@ -157,7 +162,7 @@ watch(totalPages, (total) => {
   if (page.value > total) page.value = total;
 });
 
-watch([page, pageSize, query, sortKey, sortDir], () => {
+watch([page, pageSize, query, sortKey, sortDir, showHidden], () => {
   selected.value = new Set();
   selectionAnchor.value = null;
 });
@@ -1769,6 +1774,21 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
               @click="toggleSearch"
             >
               <template #icon><IconSearch /></template>
+            </NButton>
+            <NButton
+              class="h-icon-btn"
+              :class="{ 'is-active': showHidden }"
+              quaternary
+              size="small"
+              :type="showHidden ? 'primary' : 'default'"
+              :title="showHidden ? '隐藏以点开头的文件和文件夹' : '显示隐藏的文件和文件夹'"
+              aria-label="切换隐藏文件"
+              @click="showHidden = !showHidden"
+            >
+              <template #icon>
+                <IconEyeOff v-if="showHidden" />
+                <IconEye v-else />
+              </template>
             </NButton>
             <NButton
               class="h-icon-btn"
