@@ -2,12 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/gin-gonic/gin"
@@ -157,6 +159,15 @@ func (s *serverState) bmkFetchHostIcon(ctx context.Context, host string, allowPr
 	return "", nil
 }
 
+func bmkWaitIconFlight(ctx context.Context, flight *bmkIconFlight) (string, error) {
+	select {
+	case <-flight.Done:
+		return flight.Icon, flight.Err
+	case <-ctx.Done():
+		return "", bmkMapNetworkError(ctx.Err())
+	}
+}
+
 func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, allowPrivate bool) (string, error) {
 	key := bmkIconCacheKey(host, allowPrivate)
 	cache := s.bmkIconCache()
@@ -164,7 +175,7 @@ func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, a
 	cache.mu.Lock()
 	if !force {
 		if hit, ok := cache.success[key]; ok {
-			if hit.ExpiresAt <= now {
+			if hit.ExpiresAt <= now || !s.bmkIconFileExists(hit.Icon) {
 				delete(cache.success, key)
 			} else {
 				cache.mu.Unlock()
@@ -178,65 +189,91 @@ func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, a
 	}
 	if pending, ok := cache.inflight[key]; ok {
 		cache.mu.Unlock()
-		<-pending.Done
-		return pending.Icon, pending.Err
+		return bmkWaitIconFlight(ctx, pending)
 	}
 	flight := &bmkIconFlight{Done: make(chan struct{})}
 	cache.inflight[key] = flight
 	cache.mu.Unlock()
 
-	icon, err := s.bmkWithIconLimit(ctx, func() (string, error) {
-		icon, fetchErr := s.bmkFetchHostIcon(ctx, host, allowPrivate)
-		if fetchErr != nil {
-			return "", fetchErr
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		icon, err := s.bmkWithIconLimit(fetchCtx, func() (string, error) {
+			icon, fetchErr := s.bmkFetchHostIcon(fetchCtx, host, allowPrivate)
+			if fetchErr != nil {
+				return "", fetchErr
+			}
+			if icon == "" {
+				return "", bmkIconNotFound()
+			}
+			return icon, nil
+		})
+		cache.mu.Lock()
+		finishedAt := bmkNow()
+		if err != nil {
+			cache.failure[key] = finishedAt
+			bmkTrimIconCache(cache.failure)
+			flight.Err = err
+		} else {
+			cache.success[key] = bmkCachedIcon{Icon: icon, ExpiresAt: finishedAt + bmkIconSuccessTTL}
+			bmkTrimIconCache(cache.success)
+			delete(cache.failure, key)
+			flight.Icon = icon
 		}
-		if icon == "" {
-			return "", bmkIconNotFound()
-		}
-		return icon, nil
-	})
-
-	cache.mu.Lock()
-	finishedAt := bmkNow()
-	if err != nil {
-		cache.failure[key] = finishedAt
-		bmkTrimIconCache(cache.failure)
-		flight.Err = err
-	} else {
-		cache.success[key] = bmkCachedIcon{Icon: icon, ExpiresAt: finishedAt + bmkIconSuccessTTL}
-		bmkTrimIconCache(cache.success)
-		delete(cache.failure, key)
-		flight.Icon = icon
-	}
-	delete(cache.inflight, key)
-	cache.mu.Unlock()
-	close(flight.Done)
-	return flight.Icon, flight.Err
+		delete(cache.inflight, key)
+		cache.mu.Unlock()
+		close(flight.Done)
+	}()
+	return bmkWaitIconFlight(ctx, flight)
 }
 
-func (s *serverState) bmkApplyIcon(ctx context.Context, userID, idValue, icon string, overwrite bool) (string, error) {
-	q := s.db.SQL
-	row, err := bmkBookmarkFindOwned(ctx, q, userID, idValue)
+func (s *serverState) bmkApplyIcon(ctx context.Context, userID, idValue, expectedIcon, icon string, overwrite bool) (string, error) {
+	updatedIcon := ""
+	applied := false
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		row, err := bmkBookmarkFindOwned(ctx, tx, userID, idValue)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			return apperr.NotFound("书签不存在")
+		}
+		if !overwrite && row.Icon != expectedIcon {
+			updatedIcon = row.Icon
+			return nil
+		}
+		ok, err := bmkBookmarkSetIcon(ctx, tx, userID, idValue, row.Icon, icon)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			current, err := bmkBookmarkFindOwned(ctx, tx, userID, idValue)
+			if err != nil {
+				return err
+			}
+			if current == nil {
+				return apperr.NotFound("书签不存在")
+			}
+			updatedIcon = current.Icon
+			return nil
+		}
+		if err := s.lib.SetRefTx(ctx, tx, bmkIconOwnerType, idValue, userID, icon); err != nil {
+			return err
+		}
+		if err := s.bmkReleaseIconPreviewTx(ctx, tx, userID, icon); err != nil {
+			return err
+		}
+		updatedIcon = icon
+		applied = true
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	if row == nil {
-		return "", apperr.NotFound("书签不存在")
+	if applied {
+		s.bmkEmit(userID, map[string]any{"kind": "bookmark-icon", "id": idValue, "icon": icon})
 	}
-	if row.Icon != "" && row.Icon != icon && !overwrite {
-		return row.Icon, nil
-	}
-	if err := bmkBookmarkSetIcon(ctx, q, idValue, icon); err != nil {
-		return "", err
-	}
-	if err := s.lib.SetRef(ctx, bmkIconOwnerType, idValue, userID, icon); err != nil {
-		return "", err
-	}
-	if err := s.bmkReleaseIconPreview(ctx, userID, icon); err != nil {
-		return "", err
-	}
-	s.bmkEmit(userID, map[string]any{"kind": "bookmark-icon", "id": idValue, "icon": icon})
-	return icon, nil
+	return updatedIcon, nil
 }
 
 func (s *serverState) bmkResolveBookmarkIcon(ctx context.Context, userID, idValue string, force bool) (string, error) {
@@ -261,7 +298,7 @@ func (s *serverState) bmkResolveBookmarkIcon(ctx context.Context, userID, idValu
 	if err != nil {
 		return "", err
 	}
-	return s.bmkApplyIcon(ctx, userID, idValue, icon, force || !existingValid)
+	return s.bmkApplyIcon(ctx, userID, idValue, row.Icon, icon, force)
 }
 
 func (s *serverState) bmkRequestBookmarkIcon(ctx context.Context, userID, idValue string) (string, error) {

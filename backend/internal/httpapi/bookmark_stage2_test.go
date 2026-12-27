@@ -355,10 +355,20 @@ func TestBmkStage2CRUDAndGroups(t *testing.T) {
 	if res := e.jsonReq(http.MethodDelete, "/api/bookmark-groups/"+rootID, e.adminCookie, nil); res.code != http.StatusNoContent {
 		t.Fatalf("delete root group %d %s", res.code, res.body)
 	}
-	ungrouped := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/list?scope=ungrouped&pageSize=200", e.adminCookie, nil))
-	items := ungrouped["items"].([]any)
-	if len(items) != 1 || items[0].(map[string]any)["groupId"] != nil {
-		t.Fatalf("bookmark should become ungrouped: %s", ungrouped)
+	if got := e.jsonReq(http.MethodGet, "/api/bookmarks/"+bookmarkID, e.adminCookie, nil); got.code != http.StatusNotFound {
+		t.Fatalf("bookmark in deleted group should not be accessible: %d %s", got.code, got.body)
+	}
+	trash := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/trash?pageSize=200", e.adminCookie, nil))
+	trashItems := trash["items"].([]any)
+	if len(trashItems) != 1 || bmkTestStr(trashItems[0].(map[string]any)["id"]) != bookmarkID {
+		t.Fatalf("bookmark should be moved to trash: %s", trash)
+	}
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/restore", e.adminCookie, map[string]any{"ids": []string{bookmarkID}}); res.code != http.StatusOK {
+		t.Fatalf("restore failed: %d %s", res.code, res.body)
+	}
+	restored := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+bookmarkID, e.adminCookie, nil))
+	if restored["groupId"] != nil {
+		t.Fatalf("default restore should be ungrouped: %v", restored)
 	}
 
 	// 8 层允许，第 9 层拒绝
@@ -390,7 +400,7 @@ func TestBmkStage2CRUDAndGroups(t *testing.T) {
 		t.Fatalf("delete depth root %d", res.code)
 	}
 
-	// 批量删除分组级联并让书签回到未分类
+	// 批量删除分组级联：书签进入回收站，不可再通过活跃接口访问
 	p := bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmark-groups", e.adminCookie, map[string]any{"name": "批量父"}))
 	pID := bmkTestStr(p["id"])
 	c := bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmark-groups", e.adminCookie, map[string]any{"name": "批量子", "parentId": pID}))
@@ -403,9 +413,26 @@ func TestBmkStage2CRUDAndGroups(t *testing.T) {
 	if batchRes.code != http.StatusOK || bmkTestNum(bmkTestDecode(t, batchRes)["removed"]) != 3 {
 		t.Fatalf("batch delete groups failed: %d %s", batchRes.code, batchRes.body)
 	}
-	got := e.jsonReq(http.MethodGet, "/api/bookmarks/"+bmID, e.adminCookie, nil)
-	if got.code != http.StatusOK || bmkTestDecode(t, got)["groupId"] != nil {
-		t.Fatalf("bookmark should be ungrouped after cascade: %s", got.body)
+	if got := e.jsonReq(http.MethodGet, "/api/bookmarks/"+bmID, e.adminCookie, nil); got.code != http.StatusNotFound {
+		t.Fatalf("bookmark should be inaccessible after cascade delete: %d %s", got.code, got.body)
+	}
+	trashAfterBatch := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/trash?pageSize=200", e.adminCookie, nil))
+	foundTrashed := false
+	for _, item := range trashAfterBatch["items"].([]any) {
+		if bmkTestStr(item.(map[string]any)["id"]) == bmID {
+			foundTrashed = true
+			break
+		}
+	}
+	if !foundTrashed {
+		t.Fatalf("bookmark should be moved to trash after cascade delete: %s", trashAfterBatch)
+	}
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/restore", e.adminCookie, map[string]any{"ids": []string{bmID}}); res.code != http.StatusOK {
+		t.Fatalf("restore after cascade delete failed: %d %s", res.code, res.body)
+	}
+	restoredBatch := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+bmID, e.adminCookie, nil))
+	if restoredBatch["groupId"] != nil {
+		t.Fatalf("default restore after cascade delete should be ungrouped: %s", restoredBatch)
 	}
 
 	// 分组不能移动到自身后代
@@ -459,6 +486,413 @@ func TestBmkStage2CRUDAndGroups(t *testing.T) {
 	e.mu.Unlock()
 	if pushCount == 0 || e.pushes[0].Topic != "bookmarks" {
 		t.Fatalf("expected bookmarks realtime push")
+	}
+}
+
+func TestBmkStage2TrashRestoreAndGroupDelete(t *testing.T) {
+	e := bmkTestNewEnv(t)
+	uploadIcon := func(suffix string) string {
+		data := append(append([]byte{}, bmkTestPNG...), []byte(suffix)...)
+		res := e.jsonReq(http.MethodPost, "/api/bookmarks/icon", e.adminCookie, map[string]any{
+			"data": base64.StdEncoding.EncodeToString(data), "mime": "image/png",
+		})
+		if res.code != http.StatusCreated {
+			t.Fatalf("upload icon %s failed: %d %s", suffix, res.code, res.body)
+		}
+		return bmkTestStr(bmkTestDecode(t, res)["file"])
+	}
+	createGroup := func(cookie *http.Cookie, name string, parentID *string) string {
+		body := map[string]any{"name": name}
+		if parentID != nil {
+			body["parentId"] = *parentID
+		}
+		res := e.jsonReq(http.MethodPost, "/api/bookmark-groups", cookie, body)
+		if res.code != http.StatusCreated {
+			t.Fatalf("create group %s failed: %d %s", name, res.code, res.body)
+		}
+		return bmkTestStr(bmkTestDecode(t, res)["id"])
+	}
+
+	// 回收站书签仍可读取图标，其他用户不可访问
+	icon := uploadIcon("trash-icon")
+	targetGroupID := createGroup(e.adminCookie, "目标分组", nil)
+	existing := bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://restore.example/existing", "title": "Existing", "groupId": targetGroupID,
+	}))
+	existingID := bmkTestStr(existing["id"])
+	created := bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://restore.example/icon", "title": "Icon Bookmark", "groupId": targetGroupID, "icon": icon,
+	}))
+	bookmarkID := bmkTestStr(created["id"])
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash", e.adminCookie, map[string]any{"ids": []string{bookmarkID}}); res.code != http.StatusOK {
+		t.Fatalf("trash failed: %d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/bookmarks/icons/"+icon, e.adminCookie, nil); res.code != http.StatusOK {
+		t.Fatalf("trashed bookmark icon should remain readable: %d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/bookmarks/icons/"+icon, e.memberCookie, nil); res.code != http.StatusNotFound {
+		t.Fatalf("other user should not read trashed icon: %d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/bookmarks/"+bookmarkID, e.adminCookie, nil); res.code != http.StatusNotFound {
+		t.Fatalf("trashed bookmark should not be accessible: %d %s", res.code, res.body)
+	}
+
+	// 恢复到指定分组并按目标分组末尾分配排序值
+	restoreRes := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{bookmarkID}, "groupId": targetGroupID,
+	})
+	if restoreRes.code != http.StatusOK || bmkTestNum(bmkTestDecode(t, restoreRes)["restored"]) != 1 {
+		t.Fatalf("restore to group failed: %d %s", restoreRes.code, restoreRes.body)
+	}
+	restored := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+bookmarkID, e.adminCookie, nil))
+	if restored["groupId"] != targetGroupID || restored["icon"] != icon || restored["deletedAt"] != nil {
+		t.Fatalf("unexpected restored bookmark: %v", restored)
+	}
+	existingAfter := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+existingID, e.adminCookie, nil))
+	if bmkTestNum(restored["sortOrder"]) <= bmkTestNum(existingAfter["sortOrder"]) {
+		t.Fatalf("restored sortOrder should be after existing: restored=%v existing=%v", restored["sortOrder"], existingAfter["sortOrder"])
+	}
+
+	// 不能恢复到其他用户的分组
+	memberGroupID := createGroup(e.memberCookie, "成员分组", nil)
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash", e.adminCookie, map[string]any{"ids": []string{bookmarkID}}); res.code != http.StatusOK {
+		t.Fatalf("re-trash failed: %d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{bookmarkID}, "groupId": memberGroupID,
+	}); res.code != http.StatusBadRequest {
+		t.Fatalf("restore to other user's group should be 400: %d %s", res.code, res.body)
+	}
+	stillTrashed := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/trash?pageSize=200", e.adminCookie, nil))
+	foundStillTrashed := false
+	for _, item := range stillTrashed["items"].([]any) {
+		if bmkTestStr(item.(map[string]any)["id"]) == bookmarkID {
+			foundStillTrashed = true
+		}
+	}
+	if !foundStillTrashed {
+		t.Fatalf("failed restore should keep bookmark in trash: %v", stillTrashed)
+	}
+
+	// 不传 groupId / 显式 null 默认恢复到未分类
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{bookmarkID}, "groupId": nil,
+	}); res.code != http.StatusOK {
+		t.Fatalf("restore default failed: %d %s", res.code, res.body)
+	}
+	restoredDefault := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+bookmarkID, e.adminCookie, nil))
+	if restoredDefault["groupId"] != nil {
+		t.Fatalf("explicit null restore should be ungrouped: %v", restoredDefault)
+	}
+
+	// 批量恢复按传入 ids 顺序追加
+	multi1 := bmkTestStr(bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://restore.example/m1", "title": "Multi 1",
+	}))["id"])
+	multi2 := bmkTestStr(bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://restore.example/m2", "title": "Multi 2",
+	}))["id"])
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash", e.adminCookie, map[string]any{"ids": []string{multi1, multi2}}); res.code != http.StatusOK {
+		t.Fatalf("trash multi failed: %d %s", res.code, res.body)
+	}
+	multiGroupID := createGroup(e.adminCookie, "批量恢复分组", nil)
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{multi2, multi1}, "groupId": multiGroupID,
+	}); res.code != http.StatusOK {
+		t.Fatalf("restore multi failed: %d %s", res.code, res.body)
+	}
+	multiList := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/list?scope=group&groupId="+multiGroupID+"&pageSize=200", e.adminCookie, nil))
+	multiTitles := make([]string, 0)
+	for _, item := range multiList["items"].([]any) {
+		multiTitles = append(multiTitles, bmkTestStr(item.(map[string]any)["title"]))
+	}
+	if strings.Join(multiTitles, ",") != "Multi 2,Multi 1" {
+		t.Fatalf("restore multi order unexpected: %v", multiTitles)
+	}
+
+	// 删除分组：子树活跃书签进回收站、分享撤销、提交后发事件
+	parentID := createGroup(e.adminCookie, "删除父", nil)
+	childID := createGroup(e.adminCookie, "删除子", &parentID)
+	outsideID := createGroup(e.adminCookie, "保留分组", nil)
+	childBookmarkID := bmkTestStr(bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://delete.example/child", "title": "Child", "groupId": childID,
+	}))["id"])
+	childTrashedBeforeID := bmkTestStr(bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://delete.example/pre", "title": "PreTrashed", "groupId": childID,
+	}))["id"])
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash", e.adminCookie, map[string]any{"ids": []string{childTrashedBeforeID}}); res.code != http.StatusOK {
+		t.Fatalf("pre-trash failed: %d %s", res.code, res.body)
+	}
+	outsideBookmarkID := bmkTestStr(bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://delete.example/outside", "title": "Outside", "groupId": outsideID,
+	}))["id"])
+	shareID := id.New()
+	if _, err := e.db.SQL.Exec(
+		`INSERT INTO share (id, user_id, kind, target_id, token, title, created_at)
+		 VALUES (?, ?, 'bookmark_group', ?, ?, ?, ?)`,
+		shareID, e.adminID, parentID, "token-"+shareID, "分组分享", time.Now().UnixMilli(),
+	); err != nil {
+		t.Fatalf("insert share failed: %v", err)
+	}
+	e.mu.Lock()
+	pushStart := len(e.pushes)
+	e.mu.Unlock()
+	if res := e.jsonReq(http.MethodDelete, "/api/bookmark-groups/"+parentID, e.adminCookie, nil); res.code != http.StatusNoContent {
+		t.Fatalf("delete parent group failed: %d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/bookmarks/"+childBookmarkID, e.adminCookie, nil); res.code != http.StatusNotFound {
+		t.Fatalf("child bookmark should be inaccessible: %d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/bookmarks/"+outsideBookmarkID, e.adminCookie, nil); res.code != http.StatusOK {
+		t.Fatalf("outside bookmark should remain active: %d %s", res.code, res.body)
+	}
+	treeAfter := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/tree", e.adminCookie, nil))
+	for _, item := range treeAfter["groups"].([]any) {
+		gid := bmkTestStr(item.(map[string]any)["id"])
+		if gid == parentID || gid == childID {
+			t.Fatalf("deleted subtree group %s still present", gid)
+		}
+	}
+	trashAfterDelete := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/trash?pageSize=200", e.adminCookie, nil))
+	trashIDsSeen := make(map[string]bool)
+	for _, item := range trashAfterDelete["items"].([]any) {
+		trashIDsSeen[bmkTestStr(item.(map[string]any)["id"])] = true
+	}
+	if !trashIDsSeen[childBookmarkID] || !trashIDsSeen[childTrashedBeforeID] || trashIDsSeen[outsideBookmarkID] {
+		t.Fatalf("unexpected trash after group delete: %v", trashIDsSeen)
+	}
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{childBookmarkID}, "groupId": outsideID,
+	}); res.code != http.StatusOK {
+		t.Fatalf("restore trashed child bookmark failed: %d %s", res.code, res.body)
+	}
+	restoredChild := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+childBookmarkID, e.adminCookie, nil))
+	if restoredChild["groupId"] != outsideID {
+		t.Fatalf("restored child bookmark should use chosen group: %v", restoredChild)
+	}
+	var revokedAt *int64
+	if err := e.db.SQL.QueryRow(`SELECT revoked_at FROM share WHERE id = ?`, shareID).Scan(&revokedAt); err != nil {
+		t.Fatalf("query share revoked_at failed: %v", err)
+	}
+	if revokedAt == nil {
+		t.Fatalf("group share should be revoked on group delete")
+	}
+	toStrings := func(value any) []string {
+		switch list := value.(type) {
+		case []string:
+			return list
+		case []any:
+			out := make([]string, 0, len(list))
+			for _, item := range list {
+				if text, ok := item.(string); ok {
+					out = append(out, text)
+				}
+			}
+			return out
+		}
+		return nil
+	}
+	e.mu.Lock()
+	pushes := append([]bmkTestPush(nil), e.pushes[pushStart:]...)
+	e.mu.Unlock()
+	removedEventIDs := make(map[string]bool)
+	trashedEventIDs := make(map[string]bool)
+	sharesEvent := false
+	for _, push := range pushes {
+		if push.Topic == "shares" {
+			sharesEvent = true
+			continue
+		}
+		data, ok := push.Data.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch data["kind"] {
+		case "group-removed":
+			for _, gid := range toStrings(data["ids"]) {
+				removedEventIDs[gid] = true
+			}
+		case "bookmark-trashed":
+			for _, bid := range toStrings(data["ids"]) {
+				trashedEventIDs[bid] = true
+			}
+		}
+	}
+	if !removedEventIDs[parentID] || !removedEventIDs[childID] {
+		t.Fatalf("group-removed event ids unexpected: %v", removedEventIDs)
+	}
+	if !trashedEventIDs[childBookmarkID] || trashedEventIDs[childTrashedBeforeID] {
+		t.Fatalf("bookmark-trashed event ids unexpected: %v", trashedEventIDs)
+	}
+	if !sharesEvent {
+		t.Fatalf("expected shares realtime push after revoking group share")
+	}
+}
+
+func TestBmkStage2TransactionRollbackAndIconProtection(t *testing.T) {
+	e := bmkTestNewEnv(t)
+	uploadIcon := func(suffix string) string {
+		data := append(append([]byte{}, bmkTestPNG...), []byte(suffix)...)
+		res := e.jsonReq(http.MethodPost, "/api/bookmarks/icon", e.adminCookie, map[string]any{
+			"data": base64.StdEncoding.EncodeToString(data), "mime": "image/png",
+		})
+		if res.code != http.StatusCreated {
+			t.Fatalf("upload icon %s failed: %d %s", suffix, res.code, res.body)
+		}
+		return bmkTestStr(bmkTestDecode(t, res)["file"])
+	}
+	iconA := uploadIcon("tx-a")
+	iconB := uploadIcon("tx-b")
+	iconC := uploadIcon("tx-c")
+	iconD := uploadIcon("tx-d")
+	ctx := context.Background()
+
+	// SetRef 失败：创建书签整笔回滚，预览引用保留，不发送 bookmark-created
+	if _, err := e.db.SQL.Exec(`CREATE TRIGGER bmk_fail_ref_insert BEFORE INSERT ON library_ref
+		WHEN NEW.owner_type = 'bookmark_icon'
+		BEGIN SELECT RAISE(ABORT, 'forced ref failure'); END`); err != nil {
+		t.Fatalf("create trigger failed: %v", err)
+	}
+	e.mu.Lock()
+	pushStart := len(e.pushes)
+	e.mu.Unlock()
+	failedCreate := e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://rollback.example/create", "title": "Rollback Create", "icon": iconA,
+	})
+	if failedCreate.code != http.StatusInternalServerError {
+		t.Fatalf("create should fail on ref insert: %d %s", failedCreate.code, failedCreate.body)
+	}
+	if res := e.jsonReq(http.MethodGet, "/api/bookmarks/list?scope=all&pageSize=10", e.adminCookie, nil); res.code != http.StatusOK || bmkTestNum(bmkTestDecode(t, res)["total"]) != 0 {
+		t.Fatalf("failed create should rollback bookmark row: %s", res.body)
+	}
+	if !e.state.bmkHasIconPreview(ctx, e.adminID, iconA) {
+		t.Fatalf("failed create should keep preview ref")
+	}
+	e.mu.Lock()
+	for _, push := range e.pushes[pushStart:] {
+		if data, ok := push.Data.(map[string]any); ok && data["kind"] == "bookmark-created" {
+			e.mu.Unlock()
+			t.Fatalf("failed create should not emit bookmark-created")
+		}
+	}
+	e.mu.Unlock()
+	if _, err := e.db.SQL.Exec(`DROP TRIGGER bmk_fail_ref_insert`); err != nil {
+		t.Fatalf("drop trigger failed: %v", err)
+	}
+	createdRes := e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://rollback.example/create", "title": "Rollback Create", "icon": iconA,
+	})
+	if createdRes.code != http.StatusCreated {
+		t.Fatalf("create after trigger drop failed: %d %s", createdRes.code, createdRes.body)
+	}
+	created := bmkTestDecode(t, createdRes)
+	bookmarkID := bmkTestStr(created["id"])
+	if e.state.bmkHasIconPreview(ctx, e.adminID, iconA) {
+		t.Fatalf("successful create should release preview ref")
+	}
+
+	// SetRef 失败：更新标题与图标整笔回滚
+	if _, err := e.db.SQL.Exec(`CREATE TRIGGER bmk_fail_ref_insert BEFORE INSERT ON library_ref
+		WHEN NEW.owner_type = 'bookmark_icon'
+		BEGIN SELECT RAISE(ABORT, 'forced ref failure'); END`); err != nil {
+		t.Fatalf("create update trigger failed: %v", err)
+	}
+	failedUpdate := e.jsonReq(http.MethodPatch, "/api/bookmarks/"+bookmarkID, e.adminCookie, map[string]any{
+		"title": "Changed", "icon": iconB,
+	})
+	if failedUpdate.code != http.StatusInternalServerError {
+		t.Fatalf("update should fail on ref insert: %d %s", failedUpdate.code, failedUpdate.body)
+	}
+	stillOriginal := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+bookmarkID, e.adminCookie, nil))
+	if stillOriginal["title"] != "Rollback Create" || stillOriginal["icon"] != iconA {
+		t.Fatalf("failed update should rollback fields: %v", stillOriginal)
+	}
+	if !e.state.bmkHasIconPreview(ctx, e.adminID, iconB) {
+		t.Fatalf("failed update should keep new preview ref")
+	}
+	if _, err := e.db.SQL.Exec(`DROP TRIGGER bmk_fail_ref_insert`); err != nil {
+		t.Fatalf("drop update trigger failed: %v", err)
+	}
+	updatedRes := e.jsonReq(http.MethodPatch, "/api/bookmarks/"+bookmarkID, e.adminCookie, map[string]any{
+		"title": "Changed", "icon": iconB,
+	})
+	if updatedRes.code != http.StatusOK {
+		t.Fatalf("update after trigger drop failed: %d %s", updatedRes.code, updatedRes.body)
+	}
+	if e.state.bmkHasIconPreview(ctx, e.adminID, iconB) {
+		t.Fatalf("successful update should release preview ref")
+	}
+
+	// RemoveRef 失败：彻底删除回滚，书签留在回收站
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash", e.adminCookie, map[string]any{"ids": []string{bookmarkID}}); res.code != http.StatusOK {
+		t.Fatalf("trash for purge failed: %d %s", res.code, res.body)
+	}
+	if _, err := e.db.SQL.Exec(`CREATE TRIGGER bmk_fail_ref_delete BEFORE DELETE ON library_ref
+		WHEN OLD.owner_type = 'bookmark_icon'
+		BEGIN SELECT RAISE(ABORT, 'forced ref delete failure'); END`); err != nil {
+		t.Fatalf("create delete trigger failed: %v", err)
+	}
+	failedPurge := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/purge", e.adminCookie, map[string]any{"ids": []string{bookmarkID}})
+	if failedPurge.code != http.StatusInternalServerError {
+		t.Fatalf("purge should fail on ref delete: %d %s", failedPurge.code, failedPurge.body)
+	}
+	trashAfterFailedPurge := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/trash?pageSize=200", e.adminCookie, nil))
+	foundAfterFailedPurge := false
+	for _, item := range trashAfterFailedPurge["items"].([]any) {
+		if bmkTestStr(item.(map[string]any)["id"]) == bookmarkID {
+			foundAfterFailedPurge = true
+		}
+	}
+	if !foundAfterFailedPurge {
+		t.Fatalf("failed purge should keep trashed bookmark: %v", trashAfterFailedPurge)
+	}
+	var refCount int
+	if err := e.db.SQL.QueryRow(`SELECT COUNT(*) FROM library_ref WHERE owner_type = 'bookmark_icon' AND owner_id = ?`, bookmarkID).Scan(&refCount); err != nil {
+		t.Fatalf("query icon ref count failed: %v", err)
+	}
+	if refCount != 1 {
+		t.Fatalf("failed purge should keep icon ref, got %d", refCount)
+	}
+	if _, err := e.db.SQL.Exec(`DROP TRIGGER bmk_fail_ref_delete`); err != nil {
+		t.Fatalf("drop delete trigger failed: %v", err)
+	}
+	if res := e.jsonReq(http.MethodPost, "/api/bookmarks/trash/purge", e.adminCookie, map[string]any{"ids": []string{bookmarkID}}); res.code != http.StatusOK {
+		t.Fatalf("purge after trigger drop failed: %d %s", res.code, res.body)
+	}
+	if err := e.db.SQL.QueryRow(`SELECT COUNT(*) FROM library_ref WHERE owner_type = 'bookmark_icon' AND owner_id = ?`, bookmarkID).Scan(&refCount); err != nil {
+		t.Fatalf("query purged icon ref count failed: %v", err)
+	}
+	if refCount != 0 {
+		t.Fatalf("successful purge should remove icon ref, got %d", refCount)
+	}
+
+	// 懒抓取写入用 expectedIcon 保护用户手动编辑：不覆盖则保留用户图标
+	newBookmark := bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmarks", e.adminCookie, map[string]any{
+		"url": "https://iconguard.example/", "title": "Icon Guard",
+	}))
+	guardID := bmkTestStr(newBookmark["id"])
+	appliedIcon, err := e.state.bmkApplyIcon(ctx, e.adminID, guardID, "", iconC, false)
+	if err != nil || appliedIcon != iconC {
+		t.Fatalf("apply icon C failed: icon=%q err=%v", appliedIcon, err)
+	}
+	staleIcon, err := e.state.bmkApplyIcon(ctx, e.adminID, guardID, "", iconD, false)
+	if err != nil || staleIcon != iconC {
+		t.Fatalf("stale lazy icon should not overwrite user icon: icon=%q err=%v", staleIcon, err)
+	}
+	guardRow := bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+guardID, e.adminCookie, nil))
+	if guardRow["icon"] != iconC {
+		t.Fatalf("stale lazy icon changed bookmark: %v", guardRow)
+	}
+	if !e.state.bmkHasIconPreview(ctx, e.adminID, iconD) {
+		t.Fatalf("stale lazy icon should not release new preview")
+	}
+	forcedIcon, err := e.state.bmkApplyIcon(ctx, e.adminID, guardID, "", iconD, true)
+	if err != nil || forcedIcon != iconD {
+		t.Fatalf("forced icon overwrite failed: icon=%q err=%v", forcedIcon, err)
+	}
+	guardRow = bmkTestDecode(t, e.jsonReq(http.MethodGet, "/api/bookmarks/"+guardID, e.adminCookie, nil))
+	if guardRow["icon"] != iconD || e.state.bmkHasIconPreview(ctx, e.adminID, iconD) {
+		t.Fatalf("forced overwrite should update icon and release preview: %v", guardRow)
 	}
 }
 

@@ -1611,12 +1611,6 @@ func (s *serverState) shareSaveBookmarks(ctx context.Context, row *shareRow, use
 type shareSharedGroupCopyResult struct {
 	Group     *bmkGroupRow
 	Bookmarks int
-	IconRefs  []shareBookmarkIconRef
-}
-
-type shareBookmarkIconRef struct {
-	ID   string
-	Icon string
 }
 
 func (s *serverState) shareUniqueGroupName(ctx context.Context, q shareQuerier, userID string, parentID *string, base string) (string, error) {
@@ -1726,7 +1720,6 @@ func (s *serverState) shareCopySharedBookmarkGroup(ctx context.Context, userID, 
 	}
 	now := timeutil.NowMs()
 	mapping := make(map[string]string)
-	iconRefs := make([]shareBookmarkIconRef, 0)
 	var rootRow *bmkGroupRow
 	var txErr = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		if parentID != nil && *parentID != "" {
@@ -1810,7 +1803,9 @@ func (s *serverState) shareCopySharedBookmarkGroup(ctx context.Context, userID, 
 				return err
 			}
 			if icon != "" {
-				iconRefs = append(iconRefs, shareBookmarkIconRef{ID: newID, Icon: icon})
+				if err := s.lib.SetRefTx(ctx, tx, bmkIconOwnerType, newID, userID, icon); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -1821,18 +1816,13 @@ func (s *serverState) shareCopySharedBookmarkGroup(ctx context.Context, userID, 
 	if rootRow == nil {
 		return nil, apperr.BadRequest("分享分组结构不完整")
 	}
-	for _, ref := range iconRefs {
-		if err := s.lib.SetRef(ctx, bmkIconOwnerType, ref.ID, userID, ref.Icon); err != nil {
-			return nil, err
-		}
-	}
 	s.bmkEmit(userID, map[string]any{
 		"kind":      "bookmarks-imported",
 		"groups":    len(groups),
 		"bookmarks": len(filtered),
 		"skipped":   len(bookmarks) - len(filtered),
 	})
-	return &shareSharedGroupCopyResult{Group: rootRow, Bookmarks: len(filtered), IconRefs: iconRefs}, nil
+	return &shareSharedGroupCopyResult{Group: rootRow, Bookmarks: len(filtered)}, nil
 }
 
 /* ------------------------------ 保存文件 ------------------------------ */

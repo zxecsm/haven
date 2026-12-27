@@ -528,24 +528,6 @@ func (s *serverState) bmkImportBookmarks(ctx context.Context, userID, html strin
 	}
 
 	now := bmkNow()
-	createdGroupIDs := make([]string, 0, len(plannedGroups))
-	createdBookmarkIDs := make([]string, 0, len(plannedBookmarks))
-	iconRefs := make([]struct {
-		ID   string
-		Icon string
-	}, 0)
-	cleanup := func() {
-		for _, ref := range iconRefs {
-			_ = s.lib.RemoveRef(ctx, bmkIconOwnerType, ref.ID)
-		}
-		for _, idValue := range createdBookmarkIDs {
-			_, _ = bmkBookmarkDeleteRow(ctx, s.db.SQL, userID, idValue)
-		}
-		for i := len(createdGroupIDs) - 1; i >= 0; i-- {
-			_, _ = bmkGroupRemove(ctx, s.db.SQL, userID, createdGroupIDs[i])
-		}
-	}
-
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := s.bmkAssertCanImportBookmarks(ctx, tx, userID, len(plannedBookmarks), len(plannedGroups)); err != nil {
 			return err
@@ -570,7 +552,6 @@ func (s *serverState) bmkImportBookmarks(ctx context.Context, userID, html strin
 				return err
 			}
 			groupIDs[group.Key] = row.ID
-			createdGroupIDs = append(createdGroupIDs, row.ID)
 		}
 		for index, item := range plannedBookmarks {
 			title := bmkSliceJS(strings.TrimSpace(item.Title), 200)
@@ -594,25 +575,16 @@ func (s *serverState) bmkImportBookmarks(ctx context.Context, userID, html strin
 			if err != nil {
 				return err
 			}
-			createdBookmarkIDs = append(createdBookmarkIDs, row.ID)
 			if row.Icon != "" {
-				iconRefs = append(iconRefs, struct {
-					ID   string
-					Icon string
-				}{ID: row.ID, Icon: row.Icon})
+				if err := s.lib.SetRefTx(ctx, tx, bmkIconOwnerType, row.ID, userID, row.Icon); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		cleanup()
 		return nil, err
-	}
-	for _, ref := range iconRefs {
-		if err := s.lib.SetRef(ctx, bmkIconOwnerType, ref.ID, userID, ref.Icon); err != nil {
-			cleanup()
-			return nil, err
-		}
 	}
 	s.bmkEmit(userID, map[string]any{
 		"kind":      "bookmarks-imported",

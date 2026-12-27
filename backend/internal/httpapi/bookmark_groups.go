@@ -248,42 +248,60 @@ func (s *serverState) bmkUpdateGroup(ctx context.Context, userID, idValue string
 }
 
 func (s *serverState) bmkRemoveGroup(ctx context.Context, userID, idValue string) error {
-	q := s.db.SQL
-	existing, err := bmkGroupFindOwned(ctx, q, userID, idValue)
-	if err != nil {
-		return err
-	}
-	if existing == nil {
-		return apperr.NotFound("分组不存在")
-	}
-	groups, err := bmkGroupListByUser(ctx, q, userID)
-	if err != nil {
-		return err
-	}
-	ids := []string{idValue}
-	idsSet := map[string]struct{}{idValue: {}}
-	grew := true
-	for grew {
-		grew = false
-		for _, item := range groups {
-			if item.ParentID.Valid {
-				if _, ok := idsSet[item.ParentID.String]; ok {
-					if _, exists := idsSet[item.ID]; !exists {
-						idsSet[item.ID] = struct{}{}
-						ids = append(ids, item.ID)
-						grew = true
+	var ids, trashed []string
+	var revoked int
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := bmkGroupFindOwned(ctx, tx, userID, idValue)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return apperr.NotFound("分组不存在")
+		}
+		groups, err := bmkGroupListByUser(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		ids = []string{idValue}
+		idsSet := map[string]struct{}{idValue: {}}
+		grew := true
+		for grew {
+			grew = false
+			for _, item := range groups {
+				if item.ParentID.Valid {
+					if _, ok := idsSet[item.ParentID.String]; ok {
+						if _, exists := idsSet[item.ID]; !exists {
+							idsSet[item.ID] = struct{}{}
+							ids = append(ids, item.ID)
+							grew = true
+						}
 					}
 				}
 			}
 		}
-	}
-	if _, err := bmkGroupRemove(ctx, q, userID, idValue); err != nil {
-		return err
-	}
-	if err := s.bmkRevokeShareTargets(ctx, userID, ids); err != nil {
+		trashed, err = bmkBookmarkTrashByGroups(ctx, tx, userID, ids, bmkNow())
+		if err != nil {
+			return err
+		}
+		revoked, err = s.bmkRevokeShareTargetsTx(ctx, tx, userID, ids)
+		if err != nil {
+			return err
+		}
+		if _, err := bmkGroupRemove(ctx, tx, userID, idValue); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	s.bmkEmit(userID, map[string]any{"kind": "group-removed", "ids": ids})
+	if len(trashed) > 0 {
+		s.bmkEmit(userID, map[string]any{"kind": "bookmark-trashed", "ids": trashed})
+	}
+	if revoked > 0 {
+		s.pushToUser(userID, "shares", map[string]any{"type": "shares"})
+	}
 	return nil
 }
 
@@ -339,70 +357,79 @@ func (s *serverState) bmkRemoveGroups(ctx context.Context, userID string, ids []
 	if len(unique) == 0 {
 		return 0, apperr.BadRequest("请选择要删除的分组")
 	}
-	q := s.db.SQL
-	groups, err := bmkGroupListByUser(ctx, q, userID)
-	if err != nil {
-		return 0, err
-	}
-	byID := make(map[string]*bmkGroupRow, len(groups))
-	for _, group := range groups {
-		byID[group.ID] = group
-	}
-	for _, idValue := range unique {
-		if _, ok := byID[idValue]; !ok {
-			return 0, apperr.NotFound("分组不存在")
+	var removed, trashed []string
+	var revoked int
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		groups, err := bmkGroupListByUser(ctx, tx, userID)
+		if err != nil {
+			return err
 		}
-	}
-	selected := make(map[string]struct{}, len(unique))
-	for _, idValue := range unique {
-		selected[idValue] = struct{}{}
-	}
-	topmost := make([]string, 0, len(unique))
-	for _, idValue := range unique {
-		parent := ""
-		if row := byID[idValue]; row != nil && row.ParentID.Valid {
-			parent = row.ParentID.String
-		}
-		isTop := true
-		visited := make(map[string]struct{})
-		for parent != "" {
-			if _, ok := selected[parent]; ok {
-				isTop = false
-				break
-			}
-			if _, ok := visited[parent]; ok {
-				break
-			}
-			visited[parent] = struct{}{}
-			if row := byID[parent]; row != nil && row.ParentID.Valid {
-				parent = row.ParentID.String
-			} else {
-				parent = ""
-			}
-		}
-		if isTop {
-			topmost = append(topmost, idValue)
-		}
-	}
-	removed := make([]string, 0)
-	removedSet := make(map[string]struct{})
-	var collect func(id string)
-	collect = func(id string) {
-		if _, ok := removedSet[id]; ok {
-			return
-		}
-		removedSet[id] = struct{}{}
-		removed = append(removed, id)
+		byID := make(map[string]*bmkGroupRow, len(groups))
 		for _, group := range groups {
-			if group.ParentID.Valid && group.ParentID.String == id {
-				collect(group.ID)
+			byID[group.ID] = group
+		}
+		for _, idValue := range unique {
+			if _, ok := byID[idValue]; !ok {
+				return apperr.NotFound("分组不存在")
 			}
 		}
-	}
-	for _, idValue := range topmost {
-		collect(idValue)
-	}
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		selected := make(map[string]struct{}, len(unique))
+		for _, idValue := range unique {
+			selected[idValue] = struct{}{}
+		}
+		topmost := make([]string, 0, len(unique))
+		for _, idValue := range unique {
+			parent := ""
+			if row := byID[idValue]; row != nil && row.ParentID.Valid {
+				parent = row.ParentID.String
+			}
+			isTop := true
+			visited := make(map[string]struct{})
+			for parent != "" {
+				if _, ok := selected[parent]; ok {
+					isTop = false
+					break
+				}
+				if _, ok := visited[parent]; ok {
+					break
+				}
+				visited[parent] = struct{}{}
+				if row := byID[parent]; row != nil && row.ParentID.Valid {
+					parent = row.ParentID.String
+				} else {
+					parent = ""
+				}
+			}
+			if isTop {
+				topmost = append(topmost, idValue)
+			}
+		}
+		removed = make([]string, 0)
+		removedSet := make(map[string]struct{})
+		var collect func(id string)
+		collect = func(id string) {
+			if _, ok := removedSet[id]; ok {
+				return
+			}
+			removedSet[id] = struct{}{}
+			removed = append(removed, id)
+			for _, group := range groups {
+				if group.ParentID.Valid && group.ParentID.String == id {
+					collect(group.ID)
+				}
+			}
+		}
+		for _, idValue := range topmost {
+			collect(idValue)
+		}
+		trashed, err = bmkBookmarkTrashByGroups(ctx, tx, userID, removed, bmkNow())
+		if err != nil {
+			return err
+		}
+		revoked, err = s.bmkRevokeShareTargetsTx(ctx, tx, userID, removed)
+		if err != nil {
+			return err
+		}
 		for _, idValue := range topmost {
 			if _, err := bmkGroupRemove(ctx, tx, userID, idValue); err != nil {
 				return err
@@ -413,16 +440,19 @@ func (s *serverState) bmkRemoveGroups(ctx context.Context, userID string, ids []
 	if err != nil {
 		return 0, err
 	}
-	if err := s.bmkRevokeShareTargets(ctx, userID, removed); err != nil {
-		return 0, err
-	}
 	s.bmkEmit(userID, map[string]any{"kind": "group-removed", "ids": removed})
+	if len(trashed) > 0 {
+		s.bmkEmit(userID, map[string]any{"kind": "bookmark-trashed", "ids": trashed})
+	}
+	if revoked > 0 {
+		s.pushToUser(userID, "shares", map[string]any{"type": "shares"})
+	}
 	return len(removed), nil
 }
 
-func (s *serverState) bmkRevokeShareTargets(ctx context.Context, userID string, targetIDs []string) error {
+func (s *serverState) bmkRevokeShareTargetsTx(ctx context.Context, tx *sql.Tx, userID string, targetIDs []string) (int, error) {
 	if s.db == nil {
-		return nil
+		return 0, nil
 	}
 	unique := make([]string, 0, len(targetIDs))
 	seen := make(map[string]struct{}, len(targetIDs))
@@ -437,7 +467,7 @@ func (s *serverState) bmkRevokeShareTargets(ctx context.Context, userID string, 
 		unique = append(unique, value)
 	}
 	if len(unique) == 0 {
-		return nil
+		return 0, nil
 	}
 	now := bmkNow()
 	removed := 0
@@ -448,18 +478,15 @@ func (s *serverState) bmkRevokeShareTargets(ctx context.Context, userID string, 
 		for _, value := range chunk {
 			args = append(args, value)
 		}
-		res, err := s.db.SQL.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			`UPDATE share SET revoked_at = ?
 			 WHERE user_id = ? AND kind = 'bookmark_group' AND revoked_at IS NULL
 			   AND target_id IN (`+placeholders+`)`, args...)
 		if err != nil {
-			return fmt.Errorf("撤销分组分享失败: %w", err)
+			return 0, fmt.Errorf("撤销分组分享失败: %w", err)
 		}
 		n, _ := res.RowsAffected()
 		removed += int(n)
 	}
-	if removed > 0 {
-		s.pushToUser(userID, "shares", map[string]any{"type": "shares"})
-	}
-	return nil
+	return removed, nil
 }

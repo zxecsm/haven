@@ -12,7 +12,7 @@ import { NButton, NDropdown, NForm, NInput, NVirtualList, useMessage } from 'nai
 import type { DropdownOption } from 'naive-ui';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
 import { bookmarksApi, hostOf } from '@/api/bookmarks';
@@ -32,7 +32,7 @@ import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
-import { useRealtimeStore } from '@/stores/realtime';
+import { useRealtimeStore, type RealtimeEvent } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
 import type {
   Bookmark,
@@ -114,6 +114,10 @@ const groupSelection = ref<Set<string>>(new Set());
 const groupAnchor = ref<string | null>(null);
 const batchGroupParent = ref('__root__');
 const batchGroupId = ref('__root__');
+const batchRestoreGroupId = ref('__root__');
+const restoreDialogOpen = ref(false);
+const restoreDialogGroup = ref('__root__');
+const restoreDialogIds = ref<string[]>([]);
 /** 批量操作进行中的动作名，避免重复点击同一个按钮 */
 const batchBusy = ref('');
 const contentRef = ref<HTMLElement>();
@@ -469,19 +473,17 @@ function applyTrashedCounts(removed: Bookmark[]): void {
 }
 
 /** 从回收站恢复后的本地计数 */
-function applyRestoredCounts(restored: Bookmark[]): void {
+function applyRestoredCounts(restored: Bookmark[], groupId: string | null): void {
   if (restored.length === 0) return;
   const byGroup: Record<string, number> = {};
-  let ungrouped = 0;
   let missing = 0;
   for (const item of restored) {
-    if (item.groupId) byGroup[item.groupId] = (byGroup[item.groupId] ?? 0) + 1;
-    else ungrouped += 1;
     if (!item.icon) missing += 1;
   }
+  if (groupId) byGroup[groupId] = restored.length;
   adjustCounts({
     all: restored.length,
-    ungrouped,
+    ungrouped: groupId ? 0 : restored.length,
     trash: -restored.length,
     missingIcons: missing,
     byGroup,
@@ -586,46 +588,47 @@ function collectGroupIds(ids: Iterable<string>): Set<string> {
   return result;
 }
 
-/** 删除分组后的本地更新：移除节点，其书签计数并入未分类 */
+/** 删除分组后的本地更新：移除节点，组内活跃书签进入回收站（不再移入未分类） */
 function removeLocalGroups(ids: Set<string>): void {
   if (ids.size === 0) return;
-  // 只统计本地仍存在的分组，重复调用时不会重复把计数并入未分类
+  // 只统计本地仍存在的分组，重复调用时不会重复扣减计数
   const targetIds = new Set([...ids].filter((id) => groups.value.some((group) => group.id === id)));
   if (targetIds.size === 0) return;
 
   const byGroup: Record<string, number> = {};
-  let moved = 0;
+  let trashed = 0;
   for (const id of targetIds) {
     const count = counts.value.byGroup[id] ?? 0;
     if (count > 0) {
-      moved += count;
+      trashed += count;
       byGroup[id] = -count;
     }
   }
-  adjustCounts({ byGroup, ungrouped: moved });
-  groups.value = groups.value.filter((group) => !targetIds.has(group.id));
 
-  const queryActive = Boolean(query.value.trim());
-  const key = currentGroupKey.value;
-  const reassign = (item: Bookmark): Bookmark =>
-    item.groupId && targetIds.has(item.groupId) ? { ...item, groupId: null } : item;
-
-  if (queryActive || key === 'all' || key === null) {
-    // 已加载的卡片如果属于被删分组，服务端会把它移到未分类
-    let changedLoaded = 0;
-    items.value = items.value.map((item) => {
-      const next = reassign(item);
-      if (next !== item) changedLoaded += 1;
-      return next;
-    });
-    // 未分类视图：未加载的迁移书签也归入未分类，先对齐总数
-    if (!queryActive && key === null) {
-      total.value += Math.max(0, moved - changedLoaded);
-    }
-  } else {
-    // 当前具体分组被删时会切回全部并重新加载；这里先过滤掉属于被删分组的条目
-    items.value = items.value.filter((item) => !(item.groupId && targetIds.has(item.groupId)));
+  // 当前列表中属于被删分组的活跃书签一并移除；回收站视图本身不受影响
+  const removedItems = isTrash.value
+    ? []
+    : items.value.filter((item) => item.groupId && targetIds.has(item.groupId));
+  if (removedItems.length > 0) {
+    const removed = new Set(removedItems.map((item) => item.id));
+    items.value = items.value.filter((item) => !removed.has(item.id));
+    pruneSelection(items.value);
   }
+  let missingRemoved = 0;
+  for (const item of removedItems) {
+    if (!item.icon) missingRemoved += 1;
+  }
+
+  adjustCounts({
+    all: -trashed,
+    trash: trashed,
+    missingIcons: -missingRemoved,
+    byGroup,
+  });
+  if (!isTrash.value && (currentGroupKey.value === 'all' || query.value.trim())) {
+    total.value = Math.max(0, total.value - trashed);
+  }
+  groups.value = groups.value.filter((group) => !targetIds.has(group.id));
 
   if (groupSelection.value.size > 0) {
     groupSelection.value = new Set([...groupSelection.value].filter((id) => !targetIds.has(id)));
@@ -633,6 +636,12 @@ function removeLocalGroups(ids: Set<string>): void {
   }
   if (batchGroupParent.value !== '__root__' && targetIds.has(batchGroupParent.value)) {
     batchGroupParent.value = '__root__';
+  }
+  if (batchRestoreGroupId.value !== '__root__' && targetIds.has(batchRestoreGroupId.value)) {
+    batchRestoreGroupId.value = '__root__';
+  }
+  if (restoreDialogGroup.value !== '__root__' && targetIds.has(restoreDialogGroup.value)) {
+    restoreDialogGroup.value = '__root__';
   }
 
   // 正在查看的分组不存在了，回到全部（属于显式视图变化的重新加载）
@@ -850,6 +859,9 @@ function markSelfWrite(keys?: string | Iterable<string>): void {
 }
 
 function realtimeEventKeys(data: BookmarkRealtimeEvent): string[] {
+  // 新建分组 / 新建书签的事件在请求发起前还不知道新 ID，按 kind 抑制自己的事件
+  if (data.kind === 'bookmark-created') return ['kind:bookmark-created'];
+  if (data.kind === 'group-created') return ['kind:group-created'];
   if (data.bookmark?.id) return [data.bookmark.id];
   if (Array.isArray(data.ids) && data.ids.length > 0) {
     return data.ids.filter((id): id is string => typeof id === 'string');
@@ -897,30 +909,36 @@ function scheduleRealtimeRefresh(): void {
   }, 250);
 }
 
-watch(
-  () => realtime.lastEvent,
-  (event) => {
-    if (!event || event.topic !== 'bookmarks') return;
-    const data = (event.data ?? {}) as BookmarkRealtimeEvent;
-    if (
-      data.kind === 'bookmark-icon' &&
-      typeof data.id === 'string' &&
-      typeof data.icon === 'string' &&
-      applyRealtimeIcon(data.id, data.icon)
-    ) {
-      return;
+function onRealtimeEvent(event: RealtimeEvent): void {
+  if (!event || event.topic !== 'bookmarks') return;
+  const data = (event.data ?? {}) as BookmarkRealtimeEvent;
+  if (
+    data.kind === 'bookmark-icon' &&
+    typeof data.id === 'string' &&
+    typeof data.icon === 'string' &&
+    applyRealtimeIcon(data.id, data.icon)
+  ) {
+    return;
+  }
+  if (data.kind === 'bookmark-updated' && data.bookmark) {
+    const updated = data.bookmark;
+    const index = items.value.findIndex((item) => item.id === updated.id);
+    if (index >= 0) {
+      applyRealtimeIcon(updated.id, updated.icon);
     }
-    if (data.kind === 'bookmark-updated' && data.bookmark) {
-      const updated = data.bookmark;
-      const index = items.value.findIndex((item) => item.id === updated.id);
-      if (index >= 0) {
-        applyRealtimeIcon(updated.id, updated.icon);
-      }
-    }
-    if (isSelfWriteEvent(data)) return;
-    scheduleRealtimeRefresh();
-  },
-);
+  }
+  if (isSelfWriteEvent(data)) return;
+  scheduleRealtimeRefresh();
+}
+
+const unsubscribeRealtime = realtime.subscribe(onRealtimeEvent);
+onBeforeUnmount(() => {
+  unsubscribeRealtime();
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+});
 
 watch(
   () => realtime.status,
@@ -1053,63 +1071,59 @@ function openBookmark(bookmark: Bookmark): void {
   window.open(bookmark.url, '_blank', 'noopener,noreferrer');
 }
 
-/** 新建书签后对话框只发 saved、不带数据：取全库最新一条合并进当前视图 */
-async function mergeCreatedBookmark(): Promise<void> {
-  try {
-    // 只请求 1 条（created_at 倒序的最新记录），不替换已加载的分页和分组树
-    const result = await bookmarksApi.list({ scope: 'all', page: 1, pageSize: 1 });
-    counts.value = result.counts;
-    const fresh = result.items[0];
-    if (!fresh || isTrash.value) return;
-    if (items.value.some((item) => item.id === fresh.id)) return;
-    // 搜索结果只在用户主动搜索时刷新，避免把不匹配的条目插进来
-    if (query.value.trim()) return;
+/** 新建书签后按接口返回的条目更新本地状态，避免依赖“最新一条”排序误判 */
+function applyCreatedBookmark(fresh: Bookmark): void {
+  markSelfWrite([fresh.id]);
+  adjustCounts({
+    all: 1,
+    ungrouped: fresh.groupId ? 0 : 1,
+    missingIcons: fresh.icon ? 0 : 1,
+    byGroup: fresh.groupId ? { [fresh.groupId]: 1 } : undefined,
+  });
+  if (isTrash.value) return;
+  if (items.value.some((item) => item.id === fresh.id)) return;
+  // 搜索结果只在用户主动搜索时刷新，避免把不匹配的条目插进来
+  if (query.value.trim()) return;
+  if (!bookmarkBelongsHere(fresh)) return;
 
-    const key = currentGroupKey.value;
-    const belongs =
-      key === 'all' ? true : key === null ? fresh.groupId === null : fresh.groupId === key;
-    if (!belongs) return;
-
-    items.value = key === 'all' ? [fresh, ...items.value] : [...items.value, fresh];
-    total.value += 1;
-    markSelfWrite([fresh.id]);
-  } catch (error) {
-    message.error((error as Error).message);
-  }
+  items.value =
+    currentGroupKey.value === 'all' ? [fresh, ...items.value] : [...items.value, fresh];
+  total.value += 1;
 }
 
-/** 书签保存后的本地更新：编辑只回取这一条，新建合并最新一条，不重载列表 */
-async function onBookmarkSaved(): Promise<void> {
+/** 保存开始前标记自写事件，避免接口返回前的实时刷新与本地合并相互干扰 */
+function onBookmarkSaving(id: string | null): void {
+  if (id) markSelfWrite([id]);
+  else markSelfWrite('kind:bookmark-created');
+}
+
+/** 书签保存后的本地更新：直接使用接口返回的书签，不重载列表 */
+function onBookmarkSaved(saved: Bookmark): void {
   const edited = editing.value;
+  markSelfWrite([saved.id]);
   if (!edited) {
-    await mergeCreatedBookmark();
+    applyCreatedBookmark(saved);
     return;
   }
-  markSelfWrite([edited.id]);
-
-  try {
-    const updated = await bookmarksApi.get(edited.id);
-    const index = items.value.findIndex((item) => item.id === updated.id);
-    if (updated.groupId !== edited.groupId) {
-      shiftGroupCounts(edited.groupId, updated.groupId, 1);
-    }
-    if ((edited.icon === '') !== (updated.icon === '')) {
-      adjustCounts({ missingIcons: edited.icon === '' ? -1 : 1 });
-    }
-    if (index < 0) return;
-
-    if (!bookmarkBelongsHere(updated)) {
-      removeLocalItems([updated.id]);
-      return;
-    }
-    // 编辑不改变新增顺序，本地保持原位置
-    items.value = items.value.map((item, itemIndex) => (itemIndex === index ? updated : item));
-  } catch (error) {
-    message.error((error as Error).message);
+  if (saved.groupId !== edited.groupId) {
+    shiftGroupCounts(edited.groupId, saved.groupId, 1);
   }
+  if ((edited.icon === '') !== (saved.icon === '')) {
+    adjustCounts({ missingIcons: edited.icon === '' ? -1 : 1 });
+  }
+  const index = items.value.findIndex((item) => item.id === saved.id);
+  if (index < 0) return;
+
+  if (!bookmarkBelongsHere(saved)) {
+    removeLocalItems([saved.id]);
+    return;
+  }
+  // 编辑不改变新增顺序，本地保持原位置
+  items.value = items.value.map((item, itemIndex) => (itemIndex === index ? saved : item));
 }
 
 async function fetchIcon(bookmark: Bookmark): Promise<void> {
+  markSelfWrite([bookmark.id]);
   try {
     const updated = await bookmarksApi.fetchIcon(bookmark.id);
     const index = items.value.findIndex((item) => item.id === bookmark.id);
@@ -1383,14 +1397,14 @@ function batchTrash(): void {
   });
 }
 
-async function restoreBookmarks(ids: string[]): Promise<void> {
+async function restoreBookmarks(ids: string[], groupId: string | null = null): Promise<void> {
   if (ids.length === 0 || batchBusy.value) return;
 
   batchBusy.value = 'restore';
   markSelfWrite(ids);
   const succeeded: string[] = [];
   try {
-    await bookmarksApi.restore(ids);
+    await bookmarksApi.restore(ids, groupId);
     succeeded.push(...ids);
     clearSelection();
     message.success(`已恢复 ${succeeded.length} 个书签`);
@@ -1398,20 +1412,37 @@ async function restoreBookmarks(ids: string[]): Promise<void> {
     message.error((error as Error).message);
   } finally {
     if (succeeded.length > 0) {
-      // 恢复后书签回到原来的分组，不再出现在回收站列表中
+      // 恢复后书签离开回收站列表；计数记到用户选择的目标分组下
       const removed = removeLocalItems(succeeded);
-      applyRestoredCounts(removed);
+      applyRestoredCounts(removed, groupId);
     }
     batchBusy.value = '';
   }
 }
 
 function batchRestore(): void {
-  void restoreBookmarks(selectedBookmarkIds());
+  const groupId = batchRestoreGroupId.value === '__root__' ? null : batchRestoreGroupId.value;
+  void restoreBookmarks(selectedBookmarkIds(), groupId);
 }
 
 function restoreOne(bookmark: Bookmark): void {
-  void restoreBookmarks([bookmark.id]);
+  restoreDialogIds.value = [bookmark.id];
+  restoreDialogGroup.value = '__root__';
+  restoreDialogOpen.value = true;
+}
+
+function closeRestoreDialog(): void {
+  restoreDialogOpen.value = false;
+  restoreDialogIds.value = [];
+}
+
+async function submitRestoreDialog(): Promise<void> {
+  const ids = [...restoreDialogIds.value];
+  if (ids.length === 0 || batchBusy.value) return;
+  const groupId = restoreDialogGroup.value === '__root__' ? null : restoreDialogGroup.value;
+  restoreDialogOpen.value = false;
+  restoreDialogIds.value = [];
+  await restoreBookmarks(ids, groupId);
 }
 
 async function purgeBookmarks(ids: string[]): Promise<void> {
@@ -1470,6 +1501,7 @@ function confirmEmptyTrash(): void {
     negativeText: '取消',
     onPositiveClick: async () => {
       batchBusy.value = 'empty';
+      markSelfWrite(items.value.map((item) => item.id));
       try {
         const result = await bookmarksApi.emptyTrash();
         clearSelection();
@@ -1505,6 +1537,7 @@ async function submitGroup(): Promise<void> {
   }
 
   groupSaving.value = true;
+  markSelfWrite('kind:group-created');
   try {
     const group = await bookmarksApi.createGroup(name, groupParentId.value);
     groupName.value = '';
@@ -1535,7 +1568,7 @@ function deleteGroup(id: string): void {
 
   dialog.warning({
     title: '删除分组',
-    content: `「${group.name}」和它的子分组会被删除，里面的书签会移到未分类。`,
+    content: `「${group.name}」和它的子分组会被删除，里面的书签会移入回收站。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1584,7 +1617,7 @@ function confirmBatchDeleteGroups(): void {
 
   dialog.warning({
     title: '批量删除分组',
-    content: `将删除 ${ids.length} 个分组及其子分组，书签会移到未分类，相关分享会失效。`,
+    content: `将删除 ${ids.length} 个分组及其子分组，书签会移入回收站，相关分享会失效。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -2133,6 +2166,15 @@ async function exportBookmarksFile(): Promise<void> {
             </NButton>
           </template>
           <template v-else>
+            <FolderSelect
+              v-model="batchRestoreGroupId"
+              size="tiny"
+              :nodes="groups"
+              root-label="未分类"
+              root-value="__root__"
+              placeholder="恢复到"
+              class="batch-select"
+            />
             <NButton
               size="tiny"
               :loading="batchBusy === 'restore'"
@@ -2311,8 +2353,39 @@ async function exportBookmarksFile(): Promise<void> {
       :bookmark="editing"
       :groups="groups"
       :default-group-id="defaultGroupId"
+      @saving="onBookmarkSaving"
       @saved="onBookmarkSaved"
     />
+
+    <FormDialog
+      :show="restoreDialogOpen"
+      title="恢复书签"
+      width="sm"
+      @mask-click="closeRestoreDialog"
+      @esc="closeRestoreDialog"
+      @update:show="(value) => !value && closeRestoreDialog()"
+    >
+      <NForm label-placement="top" size="small">
+        <FormField label="恢复到分组">
+          <FolderSelect
+            v-model="restoreDialogGroup"
+            size="small"
+            :nodes="groups"
+            root-label="未分类"
+            root-value="__root__"
+            placeholder="未分类"
+          />
+        </FormField>
+      </NForm>
+      <template #footer>
+        <FormActions
+          :loading="batchBusy === 'restore'"
+          submit-text="恢复"
+          @cancel="closeRestoreDialog"
+          @submit="submitRestoreDialog"
+        />
+      </template>
+    </FormDialog>
 
     <ShareDialog
       v-if="shareGroup"

@@ -110,8 +110,8 @@ export const bookmarksApi = {
     return get<{ count: number }>('/bookmarks/trash/count');
   },
 
-  restore(ids: string[]): Promise<{ restored: number }> {
-    return post<{ restored: number }>('/bookmarks/trash/restore', { ids });
+  restore(ids: string[], groupId: string | null = null): Promise<{ restored: number }> {
+    return post<{ restored: number }>('/bookmarks/trash/restore', { ids, groupId });
   },
 
   purge(ids: string[]): Promise<{ purged: number }> {

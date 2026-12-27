@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -11,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/library"
@@ -371,13 +371,13 @@ func (s *serverState) handleBmkTrashCount(c *gin.Context) {
 }
 
 func (s *serverState) handleBmkRestore(c *gin.Context) {
-	ids, err := s.bmkParseIDsInput(c)
+	ids, groupID, err := s.bmkParseRestoreInput(c)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
 	user := currentUserFrom(c)
-	count, err := s.bmkRestore(c.Request.Context(), user.ID, ids)
+	count, err := s.bmkRestore(c.Request.Context(), user.ID, ids, groupID)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -657,18 +657,11 @@ func (s *serverState) bmkNormalizeIcon(ctx context.Context, userID string, icon 
 }
 
 func (s *serverState) bmkInsertBookmark(ctx context.Context, userID string, input bmkCreateInput, icon string, releasePreview bool) (*bmkPublicBookmark, error) {
-	q := s.db.SQL
 	normalizedURL, err := bmkNormalizeURL(input.URL)
 	if err != nil {
 		return nil, err
 	}
 	groupID := input.GroupID
-	if err := s.bmkAssertGroup(ctx, q, userID, groupID); err != nil {
-		return nil, err
-	}
-	if err := s.bmkAssertCanCreateBookmark(ctx, q, userID); err != nil {
-		return nil, err
-	}
 	tags := bmkNormalizeTags(input.Tags)
 	titleRaw := ""
 	if input.Title != nil {
@@ -682,36 +675,50 @@ func (s *serverState) bmkInsertBookmark(ctx context.Context, userID string, inpu
 	if input.Description != nil {
 		description = bmkSliceJS(strings.TrimSpace(*input.Description), 2000)
 	}
-	maxOrder, err := bmkBookmarkMaxSortOrder(ctx, q, userID, groupID)
-	if err != nil {
-		return nil, err
-	}
 	now := bmkNow()
-	row, err := bmkBookmarkCreate(ctx, q, bmkCreateRowInput{
-		ID:          bmkNewID(),
-		UserID:      userID,
-		GroupID:     groupID,
-		Title:       title,
-		URL:         normalizedURL,
-		Icon:        icon,
-		Description: description,
-		TagsText:    strings.Join(tags, " "),
-		Pinned:      false,
-		SortOrder:   maxOrder + 1024,
-		Now:         now,
+	var row *bmkRow
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := s.bmkAssertGroup(ctx, tx, userID, groupID); err != nil {
+			return err
+		}
+		if err := s.bmkAssertCanCreateBookmark(ctx, tx, userID); err != nil {
+			return err
+		}
+		maxOrder, err := bmkBookmarkMaxSortOrder(ctx, tx, userID, groupID)
+		if err != nil {
+			return err
+		}
+		created, err := bmkBookmarkCreate(ctx, tx, bmkCreateRowInput{
+			ID:          bmkNewID(),
+			UserID:      userID,
+			GroupID:     groupID,
+			Title:       title,
+			URL:         normalizedURL,
+			Icon:        icon,
+			Description: description,
+			TagsText:    strings.Join(tags, " "),
+			Pinned:      false,
+			SortOrder:   maxOrder + 1024,
+			Now:         now,
+		})
+		if err != nil {
+			return err
+		}
+		if icon != "" {
+			if err := s.lib.SetRefTx(ctx, tx, bmkIconOwnerType, created.ID, userID, icon); err != nil {
+				return err
+			}
+			if releasePreview {
+				if err := s.bmkReleaseIconPreviewTx(ctx, tx, userID, icon); err != nil {
+					return err
+				}
+			}
+		}
+		row = created
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	if icon != "" {
-		if err := s.lib.SetRef(ctx, bmkIconOwnerType, row.ID, userID, icon); err != nil {
-			return nil, err
-		}
-		if releasePreview {
-			if err := s.bmkReleaseIconPreview(ctx, userID, icon); err != nil {
-				return nil, err
-			}
-		}
 	}
 	bookmark := bmkToPublic(row)
 	s.bmkEmit(userID, map[string]any{"kind": "bookmark-created", "bookmark": bookmark})
@@ -733,34 +740,16 @@ func bmkNullableStringEqual(a, b *string) bool {
 	return *a == *b
 }
 
+func bmkBookmarkConflictError() error {
+	return apperr.New(
+		"BOOKMARK_CONFLICT",
+		"书签已被其他设备修改",
+		http.StatusConflict,
+		"该书签已在其他设备更新，请确认最新内容后再保存",
+	)
+}
+
 func (s *serverState) bmkUpdate(ctx context.Context, userID, idValue string, input bmkUpdateInput) (*bmkPublicBookmark, error) {
-	q := s.db.SQL
-	existing, err := bmkBookmarkFindOwned(ctx, q, userID, idValue)
-	if err != nil {
-		return nil, err
-	}
-	if existing == nil {
-		return nil, apperr.NotFound("书签不存在")
-	}
-	if input.BaseUpdatedAt != nil && existing.UpdatedAt != *input.BaseUpdatedAt {
-		return nil, apperr.New(
-			"BOOKMARK_CONFLICT",
-			"书签已被其他设备修改",
-			http.StatusConflict,
-			"该书签已在其他设备更新，请确认最新内容后再保存",
-		)
-	}
-	if input.GroupIDSet {
-		if err := s.bmkAssertGroup(ctx, q, userID, input.GroupID); err != nil {
-			return nil, err
-		}
-	}
-	existingGroup := bmkStringPtr(existing.GroupID)
-	nextGroup := existingGroup
-	if input.GroupIDSet {
-		nextGroup = input.GroupID
-	}
-	groupChanged := input.GroupIDSet && !bmkNullableStringEqual(nextGroup, existingGroup)
 	var urlPtr *string
 	if input.URL != nil {
 		normalized, err := bmkNormalizeURL(*input.URL)
@@ -768,23 +757,6 @@ func (s *serverState) bmkUpdate(ctx context.Context, userID, idValue string, inp
 			return nil, err
 		}
 		urlPtr = &normalized
-	}
-	var titlePtr *string
-	if input.Title != nil {
-		title := bmkSliceJS(strings.TrimSpace(*input.Title), 200)
-		if title == "" {
-			baseURL := existing.URL
-			if urlPtr != nil {
-				baseURL = *urlPtr
-			}
-			title = bmkFallbackTitle(baseURL)
-		}
-		titlePtr = &title
-	}
-	var tagsTextPtr *string
-	if input.TagsSet {
-		joined := strings.Join(bmkNormalizeTags(input.Tags), " ")
-		tagsTextPtr = &joined
 	}
 	var iconPtr *string
 	if input.Icon != nil {
@@ -794,70 +766,119 @@ func (s *serverState) bmkUpdate(ctx context.Context, userID, idValue string, inp
 		}
 		iconPtr = &hash
 	}
-	var descPtr *string
-	if input.Description != nil {
-		description := bmkSliceJS(strings.TrimSpace(*input.Description), 2000)
-		descPtr = &description
-	}
-	patch := bmkBookmarkPatch{
-		GroupID:     nextGroup,
-		GroupSet:    input.GroupIDSet,
-		Title:       titlePtr,
-		URL:         urlPtr,
-		Icon:        iconPtr,
-		Description: descPtr,
-		TagsText:    tagsTextPtr,
-	}
-	if groupChanged {
-		maxOrder, err := bmkBookmarkMaxSortOrder(ctx, q, userID, nextGroup)
+	var updatedRow *bmkRow
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := bmkBookmarkFindOwned(ctx, tx, userID, idValue)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		order := maxOrder + 1024
-		patch.SortOrder = &order
-	}
-	nowMs := bmkNow()
-	if nowMs <= existing.UpdatedAt {
-		nowMs = existing.UpdatedAt + 1
-	}
-	row, err := bmkBookmarkUpdate(ctx, q, idValue, patch, nowMs)
+		if existing == nil {
+			return apperr.NotFound("书签不存在")
+		}
+		if input.BaseUpdatedAt != nil && existing.UpdatedAt != *input.BaseUpdatedAt {
+			return bmkBookmarkConflictError()
+		}
+		if input.GroupIDSet {
+			if err := s.bmkAssertGroup(ctx, tx, userID, input.GroupID); err != nil {
+				return err
+			}
+		}
+		existingGroup := bmkStringPtr(existing.GroupID)
+		nextGroup := existingGroup
+		if input.GroupIDSet {
+			nextGroup = input.GroupID
+		}
+		groupChanged := input.GroupIDSet && !bmkNullableStringEqual(nextGroup, existingGroup)
+		var titlePtr *string
+		if input.Title != nil {
+			title := bmkSliceJS(strings.TrimSpace(*input.Title), 200)
+			if title == "" {
+				baseURL := existing.URL
+				if urlPtr != nil {
+					baseURL = *urlPtr
+				}
+				title = bmkFallbackTitle(baseURL)
+			}
+			titlePtr = &title
+		}
+		var tagsTextPtr *string
+		if input.TagsSet {
+			joined := strings.Join(bmkNormalizeTags(input.Tags), " ")
+			tagsTextPtr = &joined
+		}
+		var descPtr *string
+		if input.Description != nil {
+			description := bmkSliceJS(strings.TrimSpace(*input.Description), 2000)
+			descPtr = &description
+		}
+		expectedUpdatedAt := existing.UpdatedAt
+		patch := bmkBookmarkPatch{
+			GroupID:           nextGroup,
+			GroupSet:          input.GroupIDSet,
+			Title:             titlePtr,
+			URL:               urlPtr,
+			Icon:              iconPtr,
+			Description:       descPtr,
+			TagsText:          tagsTextPtr,
+			ExpectedUpdatedAt: &expectedUpdatedAt,
+		}
+		if groupChanged {
+			maxOrder, err := bmkBookmarkMaxSortOrder(ctx, tx, userID, nextGroup)
+			if err != nil {
+				return err
+			}
+			order := maxOrder + 1024
+			patch.SortOrder = &order
+		}
+		nowMs := bmkNow()
+		if nowMs <= existing.UpdatedAt {
+			nowMs = existing.UpdatedAt + 1
+		}
+		row, err := bmkBookmarkUpdate(ctx, tx, userID, idValue, patch, nowMs)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return bmkBookmarkConflictError()
+			}
+			return err
+		}
+		if iconPtr != nil {
+			if *iconPtr != "" {
+				if err := s.lib.SetRefTx(ctx, tx, bmkIconOwnerType, idValue, userID, *iconPtr); err != nil {
+					return err
+				}
+				if err := s.bmkReleaseIconPreviewTx(ctx, tx, userID, *iconPtr); err != nil {
+					return err
+				}
+			} else {
+				if err := s.lib.RemoveRefTx(ctx, tx, bmkIconOwnerType, idValue); err != nil {
+					return err
+				}
+			}
+		}
+		updatedRow = row
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if iconPtr != nil {
-		if *iconPtr != "" {
-			if err := s.lib.SetRef(ctx, bmkIconOwnerType, idValue, userID, *iconPtr); err != nil {
-				return nil, err
-			}
-			if err := s.bmkReleaseIconPreview(ctx, userID, *iconPtr); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := s.lib.RemoveRef(ctx, bmkIconOwnerType, idValue); err != nil {
-				return nil, err
-			}
-		}
-		if existing.Icon != "" && existing.Icon != *iconPtr {
-			if err := s.bmkReleaseIconPreview(ctx, userID, existing.Icon); err != nil {
-				return nil, err
-			}
-		}
-	}
-	bookmark := bmkToPublic(row)
+	bookmark := bmkToPublic(updatedRow)
 	s.bmkEmit(userID, map[string]any{"kind": "bookmark-updated", "bookmark": bookmark})
 	return &bookmark, nil
 }
 
 func (s *serverState) bmkRemove(ctx context.Context, userID, idValue string) error {
-	q := s.db.SQL
-	existing, err := bmkBookmarkFindOwned(ctx, q, userID, idValue)
-	if err != nil {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := bmkBookmarkFindOwned(ctx, tx, userID, idValue)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return apperr.NotFound("书签不存在")
+		}
+		_, err = bmkBookmarkTrash(ctx, tx, userID, []string{idValue}, bmkNow())
 		return err
-	}
-	if existing == nil {
-		return apperr.NotFound("书签不存在")
-	}
-	if _, err := bmkBookmarkTrash(ctx, q, userID, []string{idValue}, bmkNow()); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	s.bmkEmit(userID, map[string]any{"kind": "bookmark-trashed", "ids": []string{idValue}})
@@ -887,78 +908,93 @@ func (s *serverState) bmkTrash(ctx context.Context, userID string, ids []string)
 	return count, nil
 }
 
-func (s *serverState) bmkRestore(ctx context.Context, userID string, ids []string) (int, error) {
+func (s *serverState) bmkRestore(ctx context.Context, userID string, ids []string, groupID *string) (int, error) {
 	unique := bmkUniqueStrings(ids)
-	found, err := bmkBookmarkFindTrashedMany(ctx, s.db.SQL, userID, unique)
-	if err != nil {
-		return 0, err
-	}
-	if len(found) != len(unique) {
-		return 0, apperr.NotFound("回收站里没有这个书签")
-	}
 	var count int
 	now := bmkNow()
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		count, txErr = bmkBookmarkRestore(ctx, tx, userID, unique, now)
-		return txErr
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := s.bmkAssertGroup(ctx, tx, userID, groupID); err != nil {
+			return err
+		}
+		found, err := bmkBookmarkFindTrashedMany(ctx, tx, userID, unique)
+		if err != nil {
+			return err
+		}
+		if len(found) != len(unique) {
+			return apperr.NotFound("回收站里没有这个书签")
+		}
+		count, err = bmkBookmarkRestore(ctx, tx, userID, unique, groupID, now)
+		return err
 	})
 	if err != nil {
 		return 0, err
 	}
-	s.bmkEmit(userID, map[string]any{"kind": "bookmark-restored", "ids": unique})
-	return count, nil
-}
-
-func (s *serverState) bmkRemoveIconRefs(ctx context.Context, userID string, rows []*bmkRow) {
-	for _, row := range rows {
-		if row.Icon == "" {
-			continue
-		}
-		if err := s.lib.RemoveRef(ctx, bmkIconOwnerType, row.ID); err != nil {
-			s.logger.Warn("释放书签图标引用失败",
-				zap.Error(err),
-				zap.String("userId", userID),
-				zap.String("bookmarkId", row.ID),
-			)
-		}
+	var groupValue any
+	if groupID != nil {
+		groupValue = *groupID
 	}
+	s.bmkEmit(userID, map[string]any{"kind": "bookmark-restored", "ids": unique, "groupId": groupValue})
+	return count, nil
 }
 
 func (s *serverState) bmkPurge(ctx context.Context, userID string, ids []string) (int, error) {
 	unique := bmkUniqueStrings(ids)
-	rows, err := bmkBookmarkFindTrashedMany(ctx, s.db.SQL, userID, unique)
-	if err != nil {
-		return 0, err
-	}
-	if len(rows) != len(unique) {
-		return 0, apperr.NotFound("回收站里没有这个书签")
-	}
 	var count int
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		count, txErr = bmkBookmarkPurge(ctx, tx, userID, unique)
-		return txErr
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		rows, err := bmkBookmarkFindTrashedMany(ctx, tx, userID, unique)
+		if err != nil {
+			return err
+		}
+		if len(rows) != len(unique) {
+			return apperr.NotFound("回收站里没有这个书签")
+		}
+		count, err = bmkBookmarkPurge(ctx, tx, userID, unique)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Icon == "" {
+				continue
+			}
+			if err := s.lib.RemoveRefTx(ctx, tx, bmkIconOwnerType, row.ID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	s.bmkRemoveIconRefs(ctx, userID, rows)
 	s.bmkEmit(userID, map[string]any{"kind": "bookmark-purged", "ids": unique})
 	return count, nil
 }
 
 func (s *serverState) bmkEmptyTrash(ctx context.Context, userID string) (int, error) {
-	q := s.db.SQL
-	rows, err := bmkBookmarkTrashList(ctx, q, userID)
+	var rows []*bmkRow
+	var count int
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		rows, err = bmkBookmarkTrashList(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		count, err = bmkBookmarkEmptyTrash(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Icon == "" {
+				continue
+			}
+			if err := s.lib.RemoveRefTx(ctx, tx, bmkIconOwnerType, row.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	count, err := bmkBookmarkEmptyTrash(ctx, q, userID)
-	if err != nil {
-		return 0, err
-	}
-	s.bmkRemoveIconRefs(ctx, userID, rows)
 	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
@@ -1034,138 +1070,153 @@ func (s *serverState) bmkReorder(ctx context.Context, userID string, ids []strin
 }
 
 func (s *serverState) bmkPlace(ctx context.Context, userID, idValue string, input bmkPositionInput) (*bmkPublicBookmark, error) {
-	q := s.db.SQL
-	bookmark, err := bmkBookmarkFindOwned(ctx, q, userID, idValue)
+	var result *bmkPublicBookmark
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		q := tx
+		bookmark, err := bmkBookmarkFindOwned(ctx, q, userID, idValue)
+		if err != nil {
+			return err
+		}
+		if bookmark == nil {
+			return apperr.NotFound("书签不存在")
+		}
+		var anchorID *string
+		if input.BeforeID != nil {
+			anchorID = input.BeforeID
+		} else if input.AfterID != nil {
+			anchorID = input.AfterID
+		}
+		if anchorID != nil && *anchorID == idValue {
+			out := bmkToPublic(bookmark)
+			result = &out
+			return nil
+		}
+		if err := s.bmkAssertGroup(ctx, q, userID, input.GroupID); err != nil {
+			return err
+		}
+		targetGroup := input.GroupID
+		var anchor *bmkRow
+		if anchorID != nil {
+			anchor, err = bmkBookmarkFindOwned(ctx, q, userID, *anchorID)
+			if err != nil {
+				return err
+			}
+		}
+		order, err := bmkBookmarkOrderInGroup(ctx, q, userID, targetGroup)
+		if err != nil {
+			return err
+		}
+		anchorIndex := -1
+		if anchor != nil && bmkNullableStringEqual(bmkStringPtr(anchor.GroupID), targetGroup) && anchor.ID != idValue {
+			for i, item := range order {
+				if item.ID == anchor.ID {
+					anchorIndex = i
+					break
+				}
+			}
+		}
+		var sortOrder int64
+		if anchorIndex >= 0 {
+			insertBefore := input.BeforeID != nil
+			filtered := make([]bmkOrderItem, 0, len(order))
+			for _, item := range order {
+				if item.ID == idValue {
+					continue
+				}
+				filtered = append(filtered, item)
+			}
+			order = filtered
+			index := -1
+			for i, item := range order {
+				if item.ID == *anchorID {
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				index = len(order)
+			}
+			if !insertBefore {
+				index++
+			}
+			var prev, next *bmkOrderItem
+			if index-1 >= 0 && index-1 < len(order) {
+				prev = &order[index-1]
+			}
+			if index >= 0 && index < len(order) {
+				next = &order[index]
+			}
+			if prev != nil && next != nil {
+				if next.SortOrder-prev.SortOrder > 1 {
+					sortOrder = prev.SortOrder + (next.SortOrder-prev.SortOrder)/2
+				} else {
+					for i := range order {
+						value := int64(i+1) * 1024
+						if err := bmkBookmarkSetSortOrder(ctx, q, order[i].ID, value); err != nil {
+							return err
+						}
+						order[i].SortOrder = value
+					}
+					var before, after *bmkOrderItem
+					if index-1 >= 0 && index-1 < len(order) {
+						before = &order[index-1]
+					}
+					if index >= 0 && index < len(order) {
+						after = &order[index]
+					}
+					if before != nil && after != nil {
+						sortOrder = before.SortOrder + 512
+					} else if after != nil {
+						sortOrder = after.SortOrder
+					} else {
+						sortOrder = 1024
+					}
+				}
+			} else if prev != nil {
+				sortOrder = prev.SortOrder + 1024
+			} else if next != nil {
+				sortOrder = next.SortOrder - 1024
+			} else {
+				sortOrder = 1024
+			}
+		} else {
+			maxOrder, err := bmkBookmarkMaxSortOrder(ctx, q, userID, targetGroup)
+			if err != nil {
+				return err
+			}
+			sortOrder = maxOrder + 1024
+		}
+		row, err := bmkBookmarkUpdate(ctx, q, userID, idValue, bmkBookmarkPatch{
+			GroupID:   targetGroup,
+			GroupSet:  true,
+			SortOrder: &sortOrder,
+		}, bmkNow())
+		if err != nil {
+			if err == sql.ErrNoRows {
+				return apperr.NotFound("书签不存在")
+			}
+			return err
+		}
+		out := bmkToPublic(row)
+		result = &out
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if bookmark == nil {
+	if result == nil {
 		return nil, apperr.NotFound("书签不存在")
 	}
-	var anchorID *string
-	if input.BeforeID != nil {
-		anchorID = input.BeforeID
-	} else if input.AfterID != nil {
-		anchorID = input.AfterID
-	}
-	if anchorID != nil && *anchorID == idValue {
-		out := bmkToPublic(bookmark)
-		return &out, nil
-	}
-	if err := s.bmkAssertGroup(ctx, q, userID, input.GroupID); err != nil {
-		return nil, err
-	}
-	targetGroup := input.GroupID
-	var anchor *bmkRow
-	if anchorID != nil {
-		anchor, err = bmkBookmarkFindOwned(ctx, q, userID, *anchorID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	order, err := bmkBookmarkOrderInGroup(ctx, q, userID, targetGroup)
-	if err != nil {
-		return nil, err
-	}
-	anchorIndex := -1
-	if anchor != nil && bmkNullableStringEqual(bmkStringPtr(anchor.GroupID), targetGroup) && anchor.ID != idValue {
-		for i, item := range order {
-			if item.ID == anchor.ID {
-				anchorIndex = i
-				break
-			}
-		}
-	}
-	var sortOrder int64
-	if anchorIndex >= 0 {
-		insertBefore := input.BeforeID != nil
-		filtered := make([]bmkOrderItem, 0, len(order))
-		for _, item := range order {
-			if item.ID == idValue {
-				continue
-			}
-			filtered = append(filtered, item)
-		}
-		order = filtered
-		index := -1
-		for i, item := range order {
-			if item.ID == *anchorID {
-				index = i
-				break
-			}
-		}
-		if index < 0 {
-			index = len(order)
-		}
-		if !insertBefore {
-			index++
-		}
-		var prev, next *bmkOrderItem
-		if index-1 >= 0 && index-1 < len(order) {
-			prev = &order[index-1]
-		}
-		if index >= 0 && index < len(order) {
-			next = &order[index]
-		}
-		if prev != nil && next != nil {
-			if next.SortOrder-prev.SortOrder > 1 {
-				sortOrder = prev.SortOrder + (next.SortOrder-prev.SortOrder)/2
-			} else {
-				for i := range order {
-					value := int64(i+1) * 1024
-					if err := bmkBookmarkSetSortOrder(ctx, q, order[i].ID, value); err != nil {
-						return nil, err
-					}
-					order[i].SortOrder = value
-				}
-				var before, after *bmkOrderItem
-				if index-1 >= 0 && index-1 < len(order) {
-					before = &order[index-1]
-				}
-				if index >= 0 && index < len(order) {
-					after = &order[index]
-				}
-				if before != nil && after != nil {
-					sortOrder = before.SortOrder + 512
-				} else if after != nil {
-					sortOrder = after.SortOrder
-				} else {
-					sortOrder = 1024
-				}
-			}
-		} else if prev != nil {
-			sortOrder = prev.SortOrder + 1024
-		} else if next != nil {
-			sortOrder = next.SortOrder - 1024
-		} else {
-			sortOrder = 1024
-		}
-	} else {
-		maxOrder, err := bmkBookmarkMaxSortOrder(ctx, q, userID, targetGroup)
-		if err != nil {
-			return nil, err
-		}
-		sortOrder = maxOrder + 1024
-	}
-	row, err := bmkBookmarkUpdate(ctx, q, idValue, bmkBookmarkPatch{
-		GroupID:   targetGroup,
-		GroupSet:  true,
-		SortOrder: &sortOrder,
-	}, bmkNow())
-	if err != nil {
-		return nil, err
-	}
-	result := bmkToPublic(row)
 	var groupValue any
-	if targetGroup != nil {
-		groupValue = *targetGroup
+	if result.GroupID != nil {
+		groupValue = *result.GroupID
 	}
 	s.bmkEmit(userID, map[string]any{
 		"kind":     "bookmark-reordered",
 		"bookmark": result,
 		"groupId":  groupValue,
 	})
-	return &result, nil
+	return result, nil
 }
 
 /* --------------------------------- 输入解析 -------------------------------- */
@@ -1460,6 +1511,22 @@ func (s *serverState) bmkParseIDsInput(c *gin.Context) ([]string, error) {
 		return nil, err
 	}
 	return bmkParseIDsField(obj, "ids", s.bmkBulkLimit())
+}
+
+func (s *serverState) bmkParseRestoreInput(c *gin.Context) ([]string, *string, error) {
+	obj, err := readObject(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids, err := bmkParseIDsField(obj, "ids", s.bmkBulkLimit())
+	if err != nil {
+		return nil, nil, err
+	}
+	groupID, _, err := bmkParseNullableIDField(obj, "groupId")
+	if err != nil {
+		return nil, nil, err
+	}
+	return ids, groupID, nil
 }
 
 func (s *serverState) bmkParseMoveInput(c *gin.Context) (bmkMoveInput, error) {

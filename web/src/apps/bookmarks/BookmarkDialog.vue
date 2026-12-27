@@ -25,7 +25,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:show': [show: boolean];
-  saved: [];
+  saving: [id: string | null];
+  saved: [bookmark: Bookmark];
 }>();
 
 const message = useMessage();
@@ -228,13 +229,16 @@ async function save(): Promise<void> {
       icon: icon.value,
     };
 
+    let saved: Bookmark;
     if (props.bookmark) {
-      await bookmarksApi.update(props.bookmark.id, payload, baseUpdatedAt.value);
+      emit('saving', props.bookmark.id);
+      saved = await bookmarksApi.update(props.bookmark.id, payload, baseUpdatedAt.value);
     } else {
-      await bookmarksApi.create(payload);
+      emit('saving', null);
+      saved = await bookmarksApi.create(payload);
     }
 
-    emit('saved');
+    emit('saved', saved);
     closeNow();
   } catch (error) {
     if (props.bookmark && error instanceof ApiError && error.code === 'BOOKMARK_CONFLICT') {

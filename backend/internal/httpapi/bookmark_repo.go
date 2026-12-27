@@ -782,15 +782,22 @@ func bmkBookmarkSetSortOrder(ctx context.Context, q bmkSQL, id string, sortOrder
 	return err
 }
 
-func bmkBookmarkSetIcon(ctx context.Context, q bmkSQL, id, icon string) error {
-	_, err := q.ExecContext(ctx, "UPDATE bookmark SET icon = ? WHERE id = ?", icon, id)
-	return err
+func bmkBookmarkSetIcon(ctx context.Context, q bmkSQL, userID, id, expectedIcon, icon string) (bool, error) {
+	res, err := q.ExecContext(ctx,
+		`UPDATE bookmark SET icon = ?
+		 WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND icon = ?`,
+		icon, id, userID, expectedIcon)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func bmkBookmarkExistsIconForUser(ctx context.Context, q bmkSQL, userID, icon string) (bool, error) {
 	var ok int
 	err := q.QueryRowContext(ctx,
-		`SELECT 1 FROM bookmark WHERE user_id = ? AND icon = ? AND deleted_at IS NULL LIMIT 1`,
+		`SELECT 1 FROM bookmark WHERE user_id = ? AND icon = ? LIMIT 1`,
 		userID, icon).Scan(&ok)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -860,18 +867,19 @@ func bmkBookmarkCreate(ctx context.Context, q bmkSQL, in bmkCreateRowInput) (*bm
 }
 
 type bmkBookmarkPatch struct {
-	GroupID     *string
-	GroupSet    bool
-	Title       *string
-	URL         *string
-	Icon        *string
-	Description *string
-	TagsText    *string
-	Pinned      *bool
-	SortOrder   *int64
+	GroupID           *string
+	GroupSet          bool
+	Title             *string
+	URL               *string
+	Icon              *string
+	Description       *string
+	TagsText          *string
+	Pinned            *bool
+	SortOrder         *int64
+	ExpectedUpdatedAt *int64
 }
 
-func bmkBookmarkUpdate(ctx context.Context, q bmkSQL, id string, patch bmkBookmarkPatch, now int64) (*bmkRow, error) {
+func bmkBookmarkUpdate(ctx context.Context, q bmkSQL, userID, id string, patch bmkBookmarkPatch, now int64) (*bmkRow, error) {
 	sets := make([]string, 0, 9)
 	values := make([]any, 0, 10)
 	if patch.GroupSet {
@@ -916,12 +924,20 @@ func bmkBookmarkUpdate(ctx context.Context, q bmkSQL, id string, patch bmkBookma
 	}
 	sets = append(sets, "updated_at = ?")
 	values = append(values, now)
-	values = append(values, id)
+	where := "id = ? AND user_id = ? AND deleted_at IS NULL"
+	values = append(values, id, userID)
+	if patch.ExpectedUpdatedAt != nil {
+		where += " AND updated_at = ?"
+		values = append(values, *patch.ExpectedUpdatedAt)
+	}
 	row := q.QueryRowContext(ctx,
-		"UPDATE bookmark SET "+strings.Join(sets, ", ")+" WHERE id = ? RETURNING "+bmkBookmarkColumns,
+		"UPDATE bookmark SET "+strings.Join(sets, ", ")+" WHERE "+where+" RETURNING "+bmkBookmarkColumns,
 		values...)
 	out, err := bmkScanRow(row)
 	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, sql.ErrNoRows
+		}
 		return nil, fmt.Errorf("更新书签失败: %w", err)
 	}
 	return out, nil
@@ -1047,19 +1063,28 @@ func bmkBookmarkTrash(ctx context.Context, q bmkSQL, userID string, ids []string
 	return count, nil
 }
 
-func bmkBookmarkRestore(ctx context.Context, q bmkSQL, userID string, ids []string, now int64) (int, error) {
+func bmkBookmarkRestore(ctx context.Context, q bmkSQL, userID string, ids []string, groupID *string, now int64) (int, error) {
+	base, err := bmkBookmarkMaxSortOrder(ctx, q, userID, groupID)
+	if err != nil {
+		return 0, err
+	}
+	var groupArg any
+	if groupID != nil {
+		groupArg = *groupID
+	}
+	seen := make(map[string]struct{}, len(ids))
+	order := base
 	count := 0
-	for _, chunk := range batch.Chunk(ids, batch.InternalBatchSize) {
-		placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(chunk)), ", ")
-		args := make([]any, 0, len(chunk)+2)
-		args = append(args, now, userID)
-		for _, item := range chunk {
-			args = append(args, item)
+	for _, item := range ids {
+		if _, ok := seen[item]; ok {
+			continue
 		}
+		seen[item] = struct{}{}
+		order += 1024
 		res, err := q.ExecContext(ctx,
-			`UPDATE bookmark SET deleted_at = NULL, updated_at = ?
-			 WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (`+placeholders+`)`,
-			args...)
+			`UPDATE bookmark SET deleted_at = NULL, group_id = ?, sort_order = ?, updated_at = ?
+			 WHERE user_id = ? AND deleted_at IS NOT NULL AND id = ?`,
+			groupArg, order, now, userID, item)
 		if err != nil {
 			return 0, err
 		}
@@ -1375,11 +1400,45 @@ func (s *serverState) bmkHasIconPreview(ctx context.Context, userID, hash string
 	return s.lib.RefHash(ctx, bmkIconPreviewOwner, bmkIconPreviewID(userID, hash)) == hash
 }
 
-func (s *serverState) bmkReleaseIconPreview(ctx context.Context, userID, hash string) error {
+func (s *serverState) bmkReleaseIconPreviewTx(ctx context.Context, tx *sql.Tx, userID, hash string) error {
 	if !library.IsBlobHash(hash) {
 		return nil
 	}
-	return s.lib.RemoveRef(ctx, bmkIconPreviewOwner, bmkIconPreviewID(userID, hash))
+	return s.lib.RemoveRefTx(ctx, tx, bmkIconPreviewOwner, bmkIconPreviewID(userID, hash))
+}
+
+func bmkBookmarkTrashByGroups(ctx context.Context, q bmkSQL, userID string, groupIDs []string, now int64) ([]string, error) {
+	unique := bmkUniqueStrings(groupIDs)
+	trashed := make([]string, 0)
+	for _, chunk := range batch.Chunk(unique, batch.InternalBatchSize) {
+		placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(chunk)), ", ")
+		args := make([]any, 0, len(chunk)+3)
+		args = append(args, now, now, userID)
+		for _, item := range chunk {
+			args = append(args, item)
+		}
+		rows, err := q.QueryContext(ctx,
+			`UPDATE bookmark SET deleted_at = ?, pinned = 0, updated_at = ?
+			 WHERE user_id = ? AND deleted_at IS NULL AND group_id IN (`+placeholders+`)
+			 RETURNING id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var idValue string
+			if err := rows.Scan(&idValue); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			trashed = append(trashed, idValue)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return trashed, nil
 }
 
 func (s *serverState) bmkBlobMime(ctx context.Context, hash string) string {

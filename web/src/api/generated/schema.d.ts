@@ -10367,6 +10367,7 @@ export interface operations {
             content: {
                 "application/json": {
                     ids: string[];
+                    groupId?: string | null;
                 };
             };
         };
