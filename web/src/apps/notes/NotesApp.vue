@@ -30,6 +30,10 @@ import SelectionBar from '@/components/SelectionBar.vue';
 import ShareDialog from '@/components/ShareDialog.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import VirtualList from '@/components/VirtualList.vue';
+import {
+  BACK_TO_TOP_DEFAULT_THRESHOLD,
+  useBackToTopClearance,
+} from '@/composables/useBackToTopClearance';
 import { useCursorList } from '@/composables/useCursorList';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -101,6 +105,7 @@ const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const treeListContainer = useVirtualScrollContainer(treeListRef);
 const treeRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
 const sideBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
+const treeBackToTopClearance = useBackToTopClearance();
 let treeScrollTop = 0;
 
 /** 重命名状态放在这里，避免行被虚拟列表卸载后输入丢失 */
@@ -217,6 +222,12 @@ const trashRowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.
 const trashListRows = computed(() =>
   trashItems.value.map((item) => ({ ...item, key: `${item.kind}:${item.id}` })),
 );
+const trashBackToTopClearance = useBackToTopClearance();
+/** 内容高度不超过阈值时按钮永远不会出现，不必预留底部空白 */
+const trashListPaddingBottom = computed(() => {
+  const contentHeight = trashListRows.value.length * trashRowSize.value;
+  return contentHeight > BACK_TO_TOP_DEFAULT_THRESHOLD ? 4 + trashBackToTopClearance.value : 4;
+});
 const trashListHeight = computed(
   () => `min(${trashListRows.value.length * trashRowSize.value}px, 52vh, 26rem)`,
 );
@@ -3260,7 +3271,7 @@ useEventListener(window, 'drop', () => {
             :item-size="treeRowSize"
             key-field="key"
             ignore-item-resize
-            :padding-bottom="8 + sideBottomInset"
+            :padding-bottom="8 + sideBottomInset + treeBackToTopClearance"
             @scroll="onTreeScroll"
           >
             <template #default="{ item: row }">
@@ -3547,7 +3558,7 @@ useEventListener(window, 'drop', () => {
           :item-size="trashRowSize"
           key-field="key"
           ignore-item-resize
-          :padding-bottom="4"
+          :padding-bottom="trashListPaddingBottom"
           @scroll="onTrashScroll"
         >
           <template #default="{ item }">

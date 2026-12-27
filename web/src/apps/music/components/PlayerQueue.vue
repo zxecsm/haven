@@ -10,6 +10,7 @@ import { formatDuration } from '@/api/music';
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
+import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { useSettingsStore } from '@/stores/settings';
 import type { MusicTrack } from '@/types/api';
@@ -36,6 +37,7 @@ const listContainer = useVirtualScrollContainer(list);
 /** 虚拟列表行高：和原来的 2.75rem 行高一致，按界面缩放取整 */
 const rowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
 const queueInsetY = computed(() => Math.round(0.25 * BASE_FONT_SIZE * settings.scale));
+const backToTopClearance = useBackToTopClearance(0.375);
 const currentIndex = computed(() =>
   props.tracks.findIndex((track) => track.id === props.currentId),
 );
@@ -97,7 +99,7 @@ onMounted(() => {
         key-field="id"
         ignore-item-resize
         :padding-top="queueInsetY"
-        :padding-bottom="4 + queueInsetY"
+        :padding-bottom="4 + queueInsetY + backToTopClearance"
       >
         <template #default="{ item: track }">
           <div

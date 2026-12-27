@@ -5,6 +5,10 @@ import { computed, nextTick, ref, watch } from 'vue';
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
+import {
+  BACK_TO_TOP_DEFAULT_THRESHOLD,
+  useBackToTopClearance,
+} from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
@@ -74,9 +78,17 @@ const previewImages = computed<ViewerImage[]>(() =>
 const virtualRowSize = computed(() => Math.round(3 * BASE_FONT_SIZE * settings.scale));
 /** 列表底部留白，计入容器高度，避免少量记录时内容溢出出现滚动条 */
 const LIST_PADDING_BOTTOM = 4;
+const backToTopClearance = useBackToTopClearance();
+/** 内容高度不超过阈值时按钮永远不会出现，不必预留底部空白 */
+const listPaddingBottom = computed(() => {
+  const rowsHeight = Math.max(1, props.items.length) * virtualRowSize.value;
+  return rowsHeight > BACK_TO_TOP_DEFAULT_THRESHOLD
+    ? LIST_PADDING_BOTTOM + backToTopClearance.value
+    : LIST_PADDING_BOTTOM;
+});
 const virtualListHeight = computed(() => {
   const contentHeight =
-    Math.max(1, props.items.length) * virtualRowSize.value + LIST_PADDING_BOTTOM;
+    Math.max(1, props.items.length) * virtualRowSize.value + listPaddingBottom.value;
   return `min(${contentHeight}px, 58vh, 30rem)`;
 });
 const selectedCount = computed(() => selectedIds.value.size);
@@ -299,7 +311,7 @@ defineExpose({ capturePosition, restorePosition });
         :item-size="virtualRowSize"
         key-field="id"
         ignore-item-resize
-        :padding-bottom="LIST_PADDING_BOTTOM"
+        :padding-bottom="listPaddingBottom"
         @scroll="onVirtualScroll"
       >
         <template #default="{ item }">

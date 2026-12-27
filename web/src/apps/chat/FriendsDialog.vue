@@ -9,6 +9,7 @@ import BackToTop from '@/components/BackToTop.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 
 import { chatApi } from '@/api/chat';
@@ -48,6 +49,7 @@ const searching = ref(false);
 const searchingMore = ref(false);
 const listRef = ref<VirtualListInst | null>(null);
 const listContainer = useVirtualScrollContainer(listRef);
+const backToTopClearance = useBackToTopClearance();
 /** 虚拟列表 item-size 单位是 px，必须等于 .user-row 的 3rem 行高（虚拟列表里没有行间距） */
 const userItemSize = computed(() => 3 * BASE_FONT_SIZE * settings.scale);
 const requests = ref<FriendRequests>({ incoming: [], outgoing: [] });
@@ -431,7 +433,7 @@ onBeforeUnmount(() => {
             :item-size="userItemSize"
             key-field="id"
             ignore-item-resize
-            :padding-bottom="4"
+            :padding-bottom="4 + backToTopClearance"
             @scroll="onResultsScroll"
           >
             <template #default="{ item: user }">

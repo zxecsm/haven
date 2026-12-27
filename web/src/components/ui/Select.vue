@@ -9,6 +9,10 @@ import IconX from '~icons/lucide/x';
 import BackToTop from '@/components/BackToTop.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import SearchInput from '@/components/SearchInput.vue';
+import {
+  BACK_TO_TOP_DEFAULT_THRESHOLD,
+  useBackToTopClearance,
+} from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { useSettingsStore } from '@/stores/settings';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -91,6 +95,7 @@ const triggerWidth = ref(0);
 const panelRef = ref<HTMLElement | null>(null);
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const listContainer = useVirtualScrollContainer(listRef);
+const backToTopClearance = useBackToTopClearance(0.375);
 const searchRef = ref<{ focus: () => void } | null>(null);
 const cachedSelection = ref<{ value: string | number; label: string } | null>(null);
 
@@ -176,6 +181,13 @@ const listHeight = computed(() => {
   const count = visibleRows.value.length;
   if (count === 0) return 0;
   return Math.min(Math.max(count, 1) * rowSize.value, maxListHeight.value);
+});
+
+/** 最大滚动距离不超过阈值时按钮永远不会出现，不必预留底部空白 */
+const listPaddingBottom = computed(() => {
+  const contentHeight = Math.max(visibleRows.value.length, 1) * rowSize.value;
+  const maxScroll = contentHeight + backToTopClearance.value - listHeight.value;
+  return maxScroll > BACK_TO_TOP_DEFAULT_THRESHOLD ? backToTopClearance.value : 0;
 });
 
 const selectedLabel = computed(() => {
@@ -515,6 +527,7 @@ useEventListener(
           :item-size="rowSize"
           key-field="key"
           ignore-item-resize
+          :padding-bottom="listPaddingBottom"
         >
           <template #default="{ item: row, index }">
             <button

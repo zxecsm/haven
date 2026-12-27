@@ -37,6 +37,7 @@ import logoPaw from '@/assets/images/logo-paw.png';
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import FolderSelect from '@/components/FolderSelect.vue';
+import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer from '@/components/ImageViewer.vue';
@@ -202,6 +203,7 @@ const notebookRows = computed<FlatNoteRow[]>(() =>
 );
 const notebookListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const notebookListContainer = useVirtualScrollContainer(notebookListRef);
+const notebookBackToTopClearance = useBackToTopClearance();
 const selectedNotebookId = ref<string | null>(null);
 const selectedNotebookNote = ref<PublicNoteShare['note'] | null>(null);
 const notebookNoteLoading = ref(false);
@@ -1041,7 +1043,7 @@ onMounted(() => {
                 key-field="key"
                 ignore-item-resize
                 :padding-top="4"
-                :padding-bottom="8"
+                :padding-bottom="8 + notebookBackToTopClearance"
               >
                 <template #default="{ item: row }">
                   <PublicNoteTreeItem

@@ -39,6 +39,7 @@ import {
   type DropdownOption,
   type VirtualListInst,
 } from 'naive-ui';
+import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { usePendingSet } from '@/composables/usePendingSet';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
@@ -179,6 +180,7 @@ const pendingContactReorder = ref(false);
 const contactItemSize = computed(() => 3.25 * BASE_FONT_SIZE * settings.scale);
 /** 列表上下 / 底部留白移入滚动内容内部，滚动条贴容器边缘 */
 const contactsBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
+const contactsBackToTopClearance = useBackToTopClearance();
 const messagesInsetY = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
 const pickerInsetY = computed(() => Math.round(0.25 * BASE_FONT_SIZE * settings.scale));
 const totalUnread = ref(0);
@@ -4523,7 +4525,7 @@ onBeforeUnmount(() => {
             :item-size="contactItemSize"
             key-field="id"
             ignore-item-resize
-            :padding-bottom="4 + contactsBottomInset"
+            :padding-bottom="4 + contactsBottomInset + contactsBackToTopClearance"
             @scroll="onContactsScroll"
           >
             <template #default="{ item: contact }">

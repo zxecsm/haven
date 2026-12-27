@@ -9,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
+import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
@@ -100,6 +101,7 @@ const settings = useSettingsStore();
 const reminderRowSize = computed(() => 4.125 * BASE_FONT_SIZE * settings.scale);
 /** 列表上下留白移入虚拟列表内容内部，滚动条贴面板上下边缘 */
 const reminderListInsetY = computed(() => Math.round(0.75 * BASE_FONT_SIZE * settings.scale));
+const reminderBackToTopClearance = useBackToTopClearance();
 
 function emptyList(): ListState {
   return {
@@ -1267,7 +1269,7 @@ onBeforeUnmount(() => {
         key-field="id"
         ignore-item-resize
         :padding-top="reminderListInsetY"
-        :padding-bottom="6 + reminderListInsetY"
+        :padding-bottom="6 + reminderListInsetY + reminderBackToTopClearance"
         @scroll="onListScroll"
       >
         <template #default="{ item }">

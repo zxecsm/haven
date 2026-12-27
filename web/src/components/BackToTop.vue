@@ -2,6 +2,10 @@
 import IconArrowUp from '~icons/lucide/arrow-up';
 import { onBeforeUnmount, ref, watch } from 'vue';
 
+import {
+  BACK_TO_TOP_DEFAULT_OFFSET_BOTTOM_REM,
+  BACK_TO_TOP_DEFAULT_THRESHOLD,
+} from '@/composables/useBackToTopClearance';
 import { animateScrollTop, easeOutCubic } from '@/utils/scrollAnimation';
 
 const props = withDefaults(
@@ -16,10 +20,10 @@ const props = withDefaults(
   }>(),
   {
     container: null,
-    threshold: 480,
+    threshold: BACK_TO_TOP_DEFAULT_THRESHOLD,
     label: '回到顶部',
     offsetRight: '0.75rem',
-    offsetBottom: '0.75rem',
+    offsetBottom: `${BACK_TO_TOP_DEFAULT_OFFSET_BOTTOM_REM}rem`,
   },
 );
 
@@ -134,6 +138,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  /* 与 useBackToTopClearance.ts 中的 BACK_TO_TOP_SIZE_REM 保持一致 */
   width: 2rem;
   height: 2rem;
   padding: 0;

@@ -12,6 +12,7 @@ import { filesApi } from '@/api/files';
 import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import { useBackToTopClearance } from '@/composables/useBackToTopClearance';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
@@ -126,6 +127,7 @@ const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const treeScrollContainer = useVirtualScrollContainer(treeListRef);
 const treeRowSize = computed(() => Math.round(1.75 * BASE_FONT_SIZE * settings.scale));
 const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
+const treeBackToTopClearance = useBackToTopClearance();
 let treeScrollTop = 0;
 
 const visibleRows = computed(() =>
@@ -742,7 +744,7 @@ onBeforeUnmount(() => {
         :item-size="treeRowSize"
         key-field="key"
         ignore-item-resize
-        :padding-bottom="8 + treeBottomInset"
+        :padding-bottom="8 + treeBottomInset + treeBackToTopClearance"
         @scroll="onTreeScroll"
       >
         <template #default="{ item: row }">
