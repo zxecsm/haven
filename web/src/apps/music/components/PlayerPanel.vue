@@ -1076,6 +1076,11 @@ function coverStyle(): Record<string, string> {
     max-width: 22rem;
     margin: 0 auto;
   }
+
+  .footer-volume :deep(.volume-slider) {
+    flex: 0 1 60%;
+    width: 60%;
+  }
 }
 
 @container player (max-width: 560px) {
@@ -1138,11 +1143,6 @@ function coverStyle(): Record<string, string> {
 
   .footer-volume :deep(.volume) {
     width: 100%;
-  }
-
-  .footer-volume :deep(.volume-slider) {
-    flex: 1;
-    width: auto;
   }
 }
 
