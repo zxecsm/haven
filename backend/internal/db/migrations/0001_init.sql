@@ -153,7 +153,7 @@ CREATE TABLE chat_member (
   conversation_id TEXT    NOT NULL REFERENCES chat_conversation (id) ON DELETE CASCADE,
   user_id         TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
   role            TEXT    NOT NULL DEFAULT 'member'
-                   CHECK (role IN ('owner', 'admin', 'member')),
+                   CHECK (role IN ('owner', 'member')),
   muted           INTEGER NOT NULL DEFAULT 0,
   nickname        TEXT    NOT NULL DEFAULT '',  -- 群昵称，为空表示使用用户昵称 / 用户名
   joined_at       INTEGER NOT NULL,
