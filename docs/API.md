@@ -1001,13 +1001,14 @@ GET /api/notes/stats
 | GET    | `/sftp/read`         | 读取文本（`sessionId`、`path`），返回 `mtime`                   |
 | POST   | `/sftp/write`        | 原子写入文本 `{ sessionId, path, content, expectedMtime? }`     |
 | POST   | `/sftp/rename`       | 重命名 `{ sessionId, path, name }`                              |
-| POST   | `/sftp/move`         | 移动到目录 `{ sessionId, path, targetDir }`                     |
-| POST   | `/sftp/copy`         | 复制到目录 `{ sessionId, path, targetDir }`                     |
-| POST   | `/sftp/chmod`        | 修改权限 `{ sessionId, path, mode }`                            |
+| POST   | `/sftp/move`         | 批量移动任务 `{ sessionId, paths, targetDir, conflict? }`        |
+| POST   | `/sftp/copy`         | 批量复制任务 `{ sessionId, paths, targetDir, conflict? }`        |
+| POST   | `/sftp/mode`         | 批量修改权限任务 `{ sessionId, paths, mode, recursive? }`        |
+| POST   | `/sftp/chown`        | 批量修改所属任务 `{ sessionId, paths, uid, gid, recursive? }`    |
+| POST   | `/sftp/exists`       | 批量检查同名项 `{ sessionId, path, names }`                      |
 | POST   | `/sftp/delete`       | 批量删除 `{ sessionId, paths }`                                 |
 | GET    | `/sftp/download`     | 下载（`sessionId`、`path`）                                     |
-| GET    | `/sftp/download-zip` | 将文件或目录压缩为 ZIP 下载（`sessionId`、`path`）              |
-| POST   | `/sftp/upload`       | 上传（`sessionId`、`path`、`name` 查询参数 + multipart `file`，先写临时文件再原子替换） |
+| POST   | `/sftp/upload`       | 上传（`sessionId`、`path`、`name`、`conflict?` 查询参数 + multipart `file`，先写临时文件再原子替换） |
 
 ---
 

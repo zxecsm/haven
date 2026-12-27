@@ -12,6 +12,7 @@ import type {
   SshRemoteItem,
   SshSftpSession,
   SshTree,
+  TaskView,
 } from '@/types/api';
 
 type Schemas = components['schemas'];
@@ -264,16 +265,47 @@ export const sshApi = {
     return post(`/ssh/sftp/rename`, { sessionId, path, name });
   },
 
-  sftpMove(sessionId: string, path: string, targetDir: string): Promise<void> {
-    return post(`/ssh/sftp/move`, { sessionId, path, targetDir });
+  sftpMove(
+    sessionId: string,
+    paths: string[],
+    targetDir: string,
+    conflict: 'error' | 'overwrite' | 'rename' = 'error',
+  ): Promise<{ task: TaskView }> {
+    return post(`/ssh/sftp/move`, { sessionId, paths, targetDir, conflict });
   },
 
-  sftpCopy(sessionId: string, path: string, targetDir: string): Promise<void> {
-    return post(`/ssh/sftp/copy`, { sessionId, path, targetDir });
+  sftpCopy(
+    sessionId: string,
+    paths: string[],
+    targetDir: string,
+    conflict: 'error' | 'overwrite' | 'rename' = 'error',
+  ): Promise<{ task: TaskView }> {
+    return post(`/ssh/sftp/copy`, { sessionId, paths, targetDir, conflict });
   },
 
-  sftpChmod(sessionId: string, path: string, mode: string): Promise<void> {
-    return post(`/ssh/sftp/chmod`, { sessionId, path, mode });
+  sftpSetMode(
+    sessionId: string,
+    paths: string[],
+    mode: string,
+    recursive = false,
+  ): Promise<{ task: TaskView }> {
+    return post(`/ssh/sftp/mode`, { sessionId, paths, mode, recursive });
+  },
+
+  sftpSetOwner(
+    sessionId: string,
+    paths: string[],
+    uid: number,
+    gid: number,
+    recursive = false,
+  ): Promise<{ task: TaskView }> {
+    return post(`/ssh/sftp/chown`, { sessionId, paths, uid, gid, recursive });
+  },
+
+  sftpExists(sessionId: string, path: string, names: string[]): Promise<string[]> {
+    return post<{ existing: string[] }>('/ssh/sftp/exists', { sessionId, path, names }).then(
+      (result) => result.existing,
+    );
   },
 
   sftpDelete(sessionId: string, paths: string[]): Promise<void> {
@@ -284,23 +316,23 @@ export const sshApi = {
     sessionId: string,
     path: string,
     file: File,
+    options: { name?: string; conflict?: string } = {},
     onProgress?: (percent: number) => void,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<{ ok: boolean; name?: string; skipped?: boolean }> {
     const form = new FormData();
-    form.append('file', file, file.name);
-    const query = new URLSearchParams({ sessionId, path, name: file.name });
-    return xhrUpload<void>(`/api/ssh/sftp/upload?${query.toString()}`, form, {
-      signal,
-      onProgress,
-    });
+    const name = options.name || file.name;
+    form.append('file', file, name);
+    const params = new URLSearchParams({ sessionId, path, name });
+    if (options.conflict) params.set('conflict', options.conflict);
+    return xhrUpload<{ ok: boolean; name?: string; skipped?: boolean }>(
+      `/api/ssh/sftp/upload?${params.toString()}`,
+      form,
+      { signal, onProgress },
+    );
   },
 
   sftpDownloadUrl(sessionId: string, path: string): string {
     return `/api/ssh/sftp/download?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`;
-  },
-
-  sftpDownloadZipUrl(sessionId: string, path: string): string {
-    return `/api/ssh/sftp/download-zip?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`;
   },
 };

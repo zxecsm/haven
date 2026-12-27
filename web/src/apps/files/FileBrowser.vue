@@ -59,6 +59,7 @@ import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
+import PermissionEditor from '@/components/ui/PermissionEditor.vue';
 import { isTouchPointer } from '@/composables/useTouchDrag';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
 import Select from '@/components/ui/Select.vue';
@@ -302,6 +303,7 @@ const gridResetKey = computed(
   () => `${gridColumns.value}:${Math.round(gridAvailableWidth.value / 40)}:${settings.scale}`,
 );
 const dragging = ref(false);
+let dragDepth = 0;
 const uploadConflict = useStorage<UploadConflict>('haven:files:uploadConflict', 'rename');
 const uploadConflictOptions: Array<{ label: string; value: UploadConflict }> = [
   { label: '略过', value: 'skip' },
@@ -2131,6 +2133,8 @@ function onEntryDragStart(entry: FileEntry, event: DragEvent): void {
 function onEntryDragEnd(): void {
   clearFileDrag();
   dropTargetPath.value = null;
+  dragDepth = 0;
+  dragging.value = false;
 }
 
 /** 只有把文件拖到目录上才允许移动，且不能拖到自己、自己的子目录或当前父目录里 */
@@ -2170,12 +2174,31 @@ function onDirDrop(entry: FileEntry, event: DragEvent): void {
   emit('move-to', { paths, targetPath: entry.path, targetName: entry.name });
 }
 
+function isExternalFileDrag(event: DragEvent): boolean {
+  const transfer = event.dataTransfer;
+  if (!transfer || isFileDragEvent(event)) return false;
+  return transfer.types.includes('Files');
+}
+
+function onRootDragEnter(event: DragEvent): void {
+  if (!isExternalFileDrag(event)) return;
+  dragDepth += 1;
+  dragging.value = true;
+}
+
+function onRootDragLeave(): void {
+  if (dragDepth === 0) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dragging.value = false;
+}
+
 function onRootDragOver(event: DragEvent): void {
-  // 内部拖拽移动不显示“松开上传”遮罩，只有真的拖文件进来才显示
-  if (event.dataTransfer?.types.includes('Files')) dragging.value = true;
+  // 内部拖拽移动不显示“松开上传”遮罩，只有真的拖文件/文件夹进来才显示
+  if (isExternalFileDrag(event)) dragging.value = true;
 }
 
 function onDrop(event: DragEvent): void {
+  dragDepth = 0;
   dragging.value = false;
   const transfer = event.dataTransfer;
   if (transfer && isFileDragEvent(event)) return;
@@ -2848,8 +2871,9 @@ onBeforeUnmount(() => {
     ref="rootRef"
     class="browser"
     :data-long-press-select="selected.length > 0 ? '' : undefined"
+    @dragenter.prevent="onRootDragEnter"
     @dragover.prevent="onRootDragOver"
-    @dragleave.self="dragging = false"
+    @dragleave="onRootDragLeave"
     @dragend="onEntryDragEnd"
     @drop.prevent="onDrop"
   >
@@ -3558,14 +3582,14 @@ onBeforeUnmount(() => {
     >
       <NForm label-placement="top" size="small">
         <p class="form-tip">已选择 {{ permTargets.length }} 项</p>
-        <FormField label="权限（三位八进制，如 644 / 755）">
-          <NInput v-model:value="permMode" maxlength="3" placeholder="644" />
+        <FormField label="权限">
+          <PermissionEditor v-model="permMode" />
         </FormField>
         <div class="perm-row">
-          <FormField label="UID（所属用户）">
+          <FormField label="所有者 UID">
             <NInputNumber v-model:value="permUid" :min="0" />
           </FormField>
-          <FormField label="GID（所属用户组）">
+          <FormField label="所属组 GID">
             <NInputNumber v-model:value="permGid" :min="0" />
           </FormField>
         </div>

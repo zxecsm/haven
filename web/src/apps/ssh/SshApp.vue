@@ -1384,6 +1384,12 @@ async function closeTabsForAction(action: TabCloseAction, id: string): Promise<v
     content = `确定关闭 ${ids.length} 个终端标签页吗？所有会话会立即断开。`;
   }
   if (ids.length === 0) return;
+  if (ids.includes(activeId.value) && fileManagerOpen.value) {
+    const count = fileManagerRef.value?.activeTaskCount?.() ?? 0;
+    if (count > 0) {
+      content += ` 关闭当前标签会一并关闭文件管理器并取消 ${count} 个进行中的文件任务。`;
+    }
+  }
   const ok = await confirmCloseTabs(ids, title, content);
   if (ok) closeTabsByIds(ids);
 }
@@ -2040,7 +2046,24 @@ function destroy(id: string): void {
   session.term.dispose();
 }
 
-function activate(id: string): void {
+let activating = false;
+
+async function activate(id: string): Promise<void> {
+  if (activating) return;
+  if (
+    id !== activeId.value &&
+    fileManagerOpen.value &&
+    fileManagerRef.value?.hasActiveTasks?.()
+  ) {
+    activating = true;
+    const ok = await confirmCloseTabs(
+      [id],
+      '切换终端标签',
+      '切换标签会关闭当前文件管理器并取消进行中的文件任务，确定继续吗？',
+    );
+    activating = false;
+    if (!ok) return;
+  }
   activeId.value = id;
   treeOpen.value = false;
 
@@ -2088,7 +2111,9 @@ if (registerWindowGuard) {
     const parts: string[] = [];
     if (hasTabs) parts.push(`${tabs.value.length} 个终端会话`);
     if (fileManagerOpen.value) parts.push('文件管理器');
-    const extra = pendingWork ? ' 文件管理器中还有未保存的编辑或进行中的上传。' : '';
+    const extra = pendingWork
+      ? ' 文件管理器中还有未保存的编辑、进行中的上传或文件任务（关闭窗口会取消任务）。'
+      : '';
     return confirmCloseTabs(
       hasTabs ? tabs.value.map((tab) => tab.id) : ['__window__'],
       '关闭终端窗口',
@@ -2100,10 +2125,16 @@ if (registerWindowGuard) {
 function closeTab(id: string): void {
   const tab = tabs.value.find((item) => item.id === id);
   if (!tab) return;
+  const taskCount =
+    id === activeId.value && fileManagerOpen.value
+      ? (fileManagerRef.value?.activeTaskCount?.() ?? 0)
+      : 0;
+  const taskNote =
+    taskCount > 0 ? ` 关闭当前标签会一并关闭文件管理器并取消 ${taskCount} 个进行中的文件任务。` : '';
   void confirmCloseTabs(
     [id],
     '关闭终端标签页',
-    `确定关闭「${tab.title}」吗？当前终端会话会立即断开。`,
+    `确定关闭「${tab.title}」吗？当前终端会话会立即断开。${taskNote}`,
   ).then((ok) => {
     if (ok) closeTabsByIds([id]);
   });

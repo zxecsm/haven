@@ -523,8 +523,18 @@ export default function register(suite) {
       await editor.waitFor({ state: 'hidden', timeout: 5000 });
       assert(fs.readFileSync(path.join(SFTP_ROOT, fileName), 'utf8') === content, 'edited content persisted on disk');
 
+      // 上传选项弹窗包含文件和文件夹入口、重名策略
+      await fm.locator('button[title="上传"]').click();
+      dlg = formDialog(page, '上传选项');
+      await dlg.waitFor({ state: 'visible', timeout: 5000 });
+      const uploadDlgText = await dlg.innerText();
+      assert(uploadDlgText.includes('上传文件') && uploadDlgText.includes('上传文件夹'), 'upload dialog has file and folder choices');
+      assert(uploadDlgText.includes('重名时'), 'upload dialog has conflict option');
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'hidden', timeout: 5000 });
+
       // 上传文件
-      await fm.locator('input[type=file]').setInputFiles(uploadPath);
+      await fm.locator('input[type=file]:not([webkitdirectory])').setInputFiles(uploadPath);
       await waitToast(page, '已上传 1 个文件', 12000);
       await until(async () => (await rowNames()).includes(uploadName), { label: 'uploaded file listed', timeout: 8000 });
       assert(fs.existsSync(path.join(SFTP_ROOT, uploadName)) && fs.readFileSync(path.join(SFTP_ROOT, uploadName), 'utf8').includes(ts), 'uploaded file on disk');
@@ -545,28 +555,35 @@ export default function register(suite) {
       });
       assert(fs.existsSync(path.join(SFTP_ROOT, fileName2)) && !fs.existsSync(path.join(SFTP_ROOT, fileName)), 'rename applied on disk');
 
-      // 复制到 /docs
+      // 复制到 /docs（剪贴板 + 粘贴）
       await rowByName(fileName2).locator('button[title="更多操作"]').click();
-      await clickDropdown(page, '复制到');
-      dlg = formDialog(page, '复制到');
-      await dlg.waitFor({ state: 'visible', timeout: 5000 });
-      await dlg.locator('input[placeholder="/home/user"]').fill('/docs');
-      await dlg.getByRole('button', { name: '保存', exact: true }).click();
-      await waitToast(page, '已复制');
-      await dlg.waitFor({ state: 'hidden', timeout: 5000 });
+      await clickDropdown(page, '复制');
+      await waitToast(page, '已复制到剪贴板');
+      await rowByName('docs').locator('.name-col').click();
+      await until(async () => (await rowNames()).includes('readme.md'), { label: 'docs listing for paste', timeout: 8000 });
+      await fm.locator('.fm-actions button[title="粘贴"]').click();
+      await confirmWarning(page, '粘贴副本', '粘贴');
+      await until(async () => (await rowNames()).includes(fileName2), { label: 'copied file listed in docs', timeout: 10000 });
       await until(async () => fs.existsSync(path.join(SFTP_ROOT, 'docs', fileName2)), { label: 'copied file on disk' });
 
-      // 修改权限：格式校验
+      // 删除 docs 里的复制品
+      await rowByName(fileName2).locator('button[title="更多操作"]').click();
+      await clickDropdown(page, '删除');
+      await confirmWarning(page, '删除文件', '删除');
+      await until(async () => !(await rowNames()).includes(fileName2), { label: 'copied file deleted', timeout: 8000 });
+      assert(!fs.existsSync(path.join(SFTP_ROOT, 'docs', fileName2)), 'copied file removed from disk');
+      await fm.locator('button[title="上一级"]').click();
+      await until(async () => (await rowNames()).includes('hello.txt'), { label: 'back to root again', timeout: 8000 });
+
+      // 权限 / 所属：勾选可写并提交任务
       await rowByName('hello.txt').locator('button[title="更多操作"]').click();
-      await clickDropdown(page, '修改权限');
-      dlg = formDialog(page, '修改权限');
+      await clickDropdown(page, '权限 / 所属');
+      dlg = formDialog(page, '权限与所属');
       await dlg.waitFor({ state: 'visible', timeout: 5000 });
-      const permInput = dlg.locator('input[placeholder="644"]');
-      await permInput.fill('999');
-      await dlg.getByRole('button', { name: '保存', exact: true }).click();
-      await waitToast(page, '权限格式应为 3-4 位八进制数字');
-      await dlg.getByRole('button', { name: '取消', exact: true }).click();
+      await dlg.locator('.perm-editor .perm-cell').nth(1).click();
+      await dlg.getByRole('button', { name: '保存权限', exact: true }).click();
       await dlg.waitFor({ state: 'hidden', timeout: 5000 });
+      await waitToast(page, '已开始设置权限');
 
       // 搜索过滤当前目录
       await fm.locator('.fm-actions button[title="搜索"]').click();
@@ -580,17 +597,6 @@ export default function register(suite) {
       await fm.locator('.fm-subbar button[title="收起搜索"]').click();
       await until(async () => (await rowNames()).includes('hello.txt'), { label: 'search cleared', timeout: 5000 });
 
-      // 进入 docs 删除复制品
-      await rowByName('docs').locator('.name-col').click();
-      await until(async () => (await rowNames()).includes(fileName2), { label: 'copied file listed in docs', timeout: 8000 });
-      await rowByName(fileName2).locator('button[title="更多操作"]').click();
-      await clickDropdown(page, '删除');
-      await confirmWarning(page, '删除文件', '删除');
-      await until(async () => !(await rowNames()).includes(fileName2), { label: 'copied file deleted', timeout: 8000 });
-      assert(!fs.existsSync(path.join(SFTP_ROOT, 'docs', fileName2)), 'copied file removed from disk');
-      await fm.locator('button[title="上一级"]').click();
-      await until(async () => (await rowNames()).includes('hello.txt'), { label: 'back to root again', timeout: 8000 });
-
       // 多选批量删除：上传文件 + 重命名后的文件
       const sel1 = rowByName(uploadName).locator('input.selection-check__input');
       const sel2 = rowByName(fileName2).locator('input.selection-check__input');
@@ -599,7 +605,7 @@ export default function register(suite) {
       const bar = win.locator('.selection-bar');
       await bar.waitFor({ state: 'visible', timeout: 5000 });
       assert((await bar.innerText()).includes('已选 2 项'), 'selection bar shows 2 items: ' + (await bar.innerText()));
-      await bar.getByRole('button', { name: '删除选中', exact: true }).click();
+      await bar.getByRole('button', { name: '删除', exact: true }).click();
       await confirmWarning(page, '批量删除', '删除');
       await bar.waitFor({ state: 'hidden', timeout: 5000 });
       await until(async () => {

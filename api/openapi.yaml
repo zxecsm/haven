@@ -8394,7 +8394,7 @@ paths:
     post:
       tags: [Ssh]
       operationId: moveSSHSFTP
-      summary: SFTP 移动文件或目录
+      summary: SFTP 批量移动文件或目录（后台任务）
       security:
         - cookieAuth: []
       requestBody:
@@ -8403,11 +8403,11 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SshSFTPMoveRequest' }
       responses:
-        '200':
-          description: 已移动
+        '202':
+          description: 已创建移动任务
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OkResponse' }
+              schema: { $ref: '#/components/schemas/TaskResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8416,7 +8416,7 @@ paths:
     post:
       tags: [Ssh]
       operationId: copySSHSFTP
-      summary: SFTP 复制文件或目录
+      summary: SFTP 批量复制文件或目录（后台任务）
       security:
         - cookieAuth: []
       requestBody:
@@ -8425,33 +8425,75 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SshSFTPMoveRequest' }
       responses:
-        '200':
-          description: 已复制
+        '202':
+          description: 已创建复制任务
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OkResponse' }
+              schema: { $ref: '#/components/schemas/TaskResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
-  /api/ssh/sftp/chmod:
+  /api/ssh/sftp/mode:
     post:
       tags: [Ssh]
-      operationId: chmodSSHSFTP
-      summary: SFTP 修改权限位
+      operationId: modeSSHSFTP
+      summary: SFTP 批量设置权限（后台任务）
       security:
         - cookieAuth: []
       requestBody:
         required: false
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/SshSFTPChmodRequest' }
+            schema: { $ref: '#/components/schemas/SshSFTPModeRequest' }
       responses:
-        '200':
-          description: 已修改
+        '202':
+          description: 已创建权限任务
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OkResponse' }
+              schema: { $ref: '#/components/schemas/TaskResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/chown:
+    post:
+      tags: [Ssh]
+      operationId: chownSSHSFTP
+      summary: SFTP 批量设置所属用户和组（后台任务）
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPChownRequest' }
+      responses:
+        '202':
+          description: 已创建所属任务
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/exists:
+    post:
+      tags: [Ssh]
+      operationId: existsSSHSFTP
+      summary: SFTP 批量检查同名项
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPExistsRequest' }
+      responses:
+        '200':
+          description: 已存在的名称
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SshSFTPExistsResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8473,25 +8515,6 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OkResponse' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /api/ssh/sftp/download-zip:
-    get:
-      tags: [Ssh]
-      operationId: downloadZipSSHSFTP
-      summary: SFTP 将文件或目录压缩为 ZIP 下载
-      security:
-        - cookieAuth: []
-      parameters:
-        - { name: sessionId, in: query, required: true, schema: { type: string } }
-        - { name: path, in: query, required: true, schema: { type: string } }
-      responses:
-        '200':
-          description: ZIP 文件内容
-          content:
-            application/zip:
-              schema: { type: string, format: binary }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8525,6 +8548,10 @@ paths:
         - { name: sessionId, in: query, required: true, schema: { type: string } }
         - { name: path, in: query, required: true, schema: { type: string } }
         - { name: name, in: query, required: true, schema: { type: string } }
+        - name: conflict
+          in: query
+          required: false
+          schema: { type: string, enum: [skip, rename, overwrite], default: rename }
       requestBody:
         required: true
         content:
@@ -8540,7 +8567,7 @@ paths:
           description: 已上传
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OkResponse' }
+              schema: { $ref: '#/components/schemas/SshSFTPUploadResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11852,18 +11879,62 @@ components:
         expectedMtime: { type: integer }
     SshSFTPMoveRequest:
       type: object
-      required: [sessionId, path, targetDir]
+      required: [sessionId, paths, targetDir]
       properties:
         sessionId: { type: string }
-        path: { type: string, maxLength: 4096 }
+        paths:
+          type: array
+          minItems: 1
+          items: { type: string, maxLength: 4096 }
         targetDir: { type: string, maxLength: 4096 }
-    SshSFTPChmodRequest:
+        conflict: { type: string, enum: [error, overwrite, rename], default: error }
+    SshSFTPModeRequest:
       type: object
-      required: [sessionId, path, mode]
+      required: [sessionId, paths, mode]
+      properties:
+        sessionId: { type: string }
+        paths:
+          type: array
+          minItems: 1
+          items: { type: string, maxLength: 4096 }
+        mode: { type: string, minLength: 3, maxLength: 3 }
+        recursive: { type: boolean }
+    SshSFTPChownRequest:
+      type: object
+      required: [sessionId, paths, uid, gid]
+      properties:
+        sessionId: { type: string }
+        paths:
+          type: array
+          minItems: 1
+          items: { type: string, maxLength: 4096 }
+        uid: { type: integer, minimum: 0, maximum: 4294967295 }
+        gid: { type: integer, minimum: 0, maximum: 4294967295 }
+        recursive: { type: boolean }
+    SshSFTPExistsRequest:
+      type: object
+      required: [sessionId, path, names]
       properties:
         sessionId: { type: string }
         path: { type: string, maxLength: 4096 }
-        mode: { type: string, maxLength: 4 }
+        names:
+          type: array
+          minItems: 1
+          items: { type: string, maxLength: 255 }
+    SshSFTPExistsResponse:
+      type: object
+      required: [existing]
+      properties:
+        existing:
+          type: array
+          items: { type: string }
+    SshSFTPUploadResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        name: { type: string }
+        skipped: { type: boolean }
     SshSFTPDeleteRequest:
       type: object
       required: [sessionId, paths]

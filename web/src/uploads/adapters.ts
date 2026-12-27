@@ -174,6 +174,10 @@ export const uploadAdapters: Record<UploadTarget, UploadAdapter> = {
       String(meta.sessionId ?? ''),
       String(meta.path ?? '/'),
       file,
+      {
+        name: typeof meta.name === 'string' ? meta.name : file.name,
+        conflict: typeof meta.conflict === 'string' ? meta.conflict : undefined,
+      },
       (percent) => context.onProgress(percent),
       context.signal,
     ),

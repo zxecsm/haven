@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -118,6 +117,13 @@ func (m *sftpManager) cleanup(sess *sftpSession) {
 	if expiry != nil {
 		expiry.Stop()
 	}
+	if m.state != nil {
+		if tm := m.state.taskManager(); tm != nil {
+			tm.cancelSessionTasks(sess.id)
+			// 等待任务执行器清理未完成的复制目标后再断开 SFTP 连接，避免留下半截文件。
+			tm.waitSessionTasks(sess.id, 5*time.Second)
+		}
+	}
 	if sess.sftp != nil {
 		_ = sess.sftp.Close()
 	}
@@ -172,15 +178,29 @@ func (m *sftpManager) idleExpired(sess *sftpSession) {
 	m.closeSession(sess.id)
 }
 
-func (m *sftpManager) beginActivity(sess *sftpSession) {
+func (m *sftpManager) beginActivity(sess *sftpSession) bool {
 	if sess == nil {
-		return
+		return false
 	}
 	m.mu.Lock()
+	ok := false
 	if !sess.closed {
 		sess.activeOps++
+		ok = true
 	}
 	m.mu.Unlock()
+	return ok
+}
+
+// markClosed 在不关闭连接的情况下标记会话正在关闭，避免新任务继续占用。
+func (m *sftpManager) isClosed(sess *sftpSession) bool {
+	if sess == nil {
+		return true
+	}
+	m.mu.Lock()
+	closed := sess.closed
+	m.mu.Unlock()
+	return closed
 }
 
 func (m *sftpManager) endActivity(sess *sftpSession) {
@@ -652,64 +672,6 @@ func sshSFTPRename(sftpClient *sftp.Client, from, to string) error {
 	return sshSFTPRenameOverwrite(sftpClient, from, to)
 }
 
-// sshSFTPCopyPath 递归复制文件或目录（保留权限位，符号链接按链接复制）。
-func sshSFTPCopyPath(sftpClient *sftp.Client, from, to string) error {
-	from = sshSFTPNormalizePath(from)
-	to = sshSFTPNormalizePath(to)
-	info, err := sftpClient.Lstat(from)
-	if err != nil {
-		return err
-	}
-	mode := info.Mode()
-	if mode&os.ModeSymlink != 0 {
-		target, err := sftpClient.ReadLink(from)
-		if err != nil {
-			return err
-		}
-		return sftpClient.Symlink(target, to)
-	}
-	if info.IsDir() {
-		if err := sftpClient.MkdirAll(to); err != nil {
-			return err
-		}
-		if err := sftpClient.Chmod(to, mode.Perm()); err != nil {
-			return err
-		}
-		entries, err := sftpClient.ReadDir(from)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if name == "." || name == ".." {
-				continue
-			}
-			if err := sshSFTPCopyPath(sftpClient, sshSFTPJoinPath(from, name), sshSFTPJoinPath(to, name)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	src, err := sftpClient.Open(from)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	dst, err := sftpClient.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		_ = dst.Close()
-		return err
-	}
-	if err := dst.Close(); err != nil {
-		return err
-	}
-	_ = sftpClient.Chmod(to, mode.Perm())
-	return nil
-}
-
 func sshSFTPRemovePath(sftpClient *sftp.Client, target string) error {
 	target = sshSFTPNormalizePath(target)
 	info, err := sftpClient.Lstat(target)
@@ -878,51 +840,6 @@ func sshSFTPListDir(sftpClient *sftp.Client, target string) ([]sshRemoteItem, er
 }
 
 /* -------------------------- UTF-8 增量解码（终端用） ------------------------- */
-
-// sshSFTPWriteZipPath 将远程文件或目录写入 zip 流。
-func sshSFTPWriteZipPath(zw *zip.Writer, sftpClient *sftp.Client, remotePath, entryName string) error {
-	info, err := sftpClient.Lstat(remotePath)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		// 跳过符号链接，避免递归压缩时形成循环或越界读取
-		return nil
-	}
-	if info.IsDir() {
-		entries, err := sftpClient.ReadDir(remotePath)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if name == "." || name == ".." {
-				continue
-			}
-			if err := sshSFTPWriteZipPath(zw, sftpClient, sshSFTPJoinPath(remotePath, name), strings.TrimSuffix(entryName, "/")+"/"+name); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	header, err := zip.FileInfoHeader(info)
-	if err != nil {
-		return err
-	}
-	header.Name = entryName
-	header.Method = zip.Deflate
-	writer, err := zw.CreateHeader(header)
-	if err != nil {
-		return err
-	}
-	file, err := sftpClient.Open(remotePath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	_, err = io.Copy(writer, file)
-	return err
-}
 
 /* -------------------------- UTF-8 增量解码（终端用） ------------------------- */
 

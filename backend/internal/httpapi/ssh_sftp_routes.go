@@ -1,8 +1,8 @@
 package httpapi
 
 import (
-	"archive/zip"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -29,10 +29,11 @@ func (s *serverState) registerSSHSFTPRoutes(ssh *gin.RouterGroup) {
 	ssh.POST("/sftp/rename", s.handleSSHSFTPRename)
 	ssh.POST("/sftp/move", s.handleSSHSFTPMove)
 	ssh.POST("/sftp/copy", s.handleSSHSFTPCopy)
-	ssh.POST("/sftp/chmod", s.handleSSHSFTPChmod)
+	ssh.POST("/sftp/mode", s.handleSSHSFTPMode)
+	ssh.POST("/sftp/chown", s.handleSSHSFTPChown)
+	ssh.POST("/sftp/exists", s.handleSSHSFTPExists)
 	ssh.POST("/sftp/delete", s.handleSSHSFTPDelete)
 	ssh.GET("/sftp/download", s.handleSSHSFTPDownload)
-	ssh.GET("/sftp/download-zip", s.handleSSHSFTPDownloadZip)
 	ssh.POST("/sftp/upload", s.handleSSHSFTPUpload)
 }
 
@@ -176,6 +177,13 @@ func (s *serverState) handleSSHSFTPMkdir(c *gin.Context) {
 	target, err := sshSFTPTarget(dirPath, name)
 	if err != nil {
 		abortWithError(c, err)
+		return
+	}
+	if _, exists, statErr := sshSFTPLstat(sess.sftp, target); statErr != nil {
+		abortWithError(c, statErr)
+		return
+	} else if exists {
+		abortWithError(c, apperr.Conflict("同名文件或目录已存在"))
 		return
 	}
 	if err := sess.sftp.Mkdir(target); err != nil {
@@ -462,52 +470,6 @@ func (s *serverState) handleSSHSFTPDownload(c *gin.Context) {
 	_, _ = io.Copy(c.Writer, file)
 }
 
-func (s *serverState) handleSSHSFTPDownloadZip(c *gin.Context) {
-	sessionID, err := sshParseSFTPQuerySessionID(c)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	rawPath, err := sshParseSFTPQueryPath(c, "path", true, "")
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	user := currentUserFrom(c)
-	mgr := s.sshRuntime().sftp
-	sess, err := mgr.get(c.Request.Context(), user.ID, sessionID)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	target := sshSFTPNormalizePath(rawPath)
-	if target == "/" {
-		abortWithError(c, apperr.BadRequest("不能压缩下载根目录"))
-		return
-	}
-	info, err := sshSFTPStat(sess.sftp, target)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	name := path.Base(strings.TrimSuffix(target, "/"))
-	if name == "." || name == "/" || name == "" {
-		name = "download"
-	}
-	entryName := name
-	if info.IsDir() {
-		entryName += "/"
-	}
-	mgr.beginActivity(sess)
-	defer mgr.endActivity(sess)
-	c.Header("Content-Type", "application/zip")
-	c.Header("Content-Disposition", `attachment; filename*=UTF-8''`+url.PathEscape(name+".zip"))
-	c.Status(http.StatusOK)
-	zw := zip.NewWriter(c.Writer)
-	_ = sshSFTPWriteZipPath(zw, sess.sftp, target, entryName)
-	_ = zw.Close()
-}
-
 func (s *serverState) handleSSHSFTPUpload(c *gin.Context) {
 	sessionID, err := sshParseSFTPQuerySessionID(c)
 	if err != nil {
@@ -534,6 +496,19 @@ func (s *serverState) handleSSHSFTPUpload(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	conflict := "rename"
+	if obj["conflict"] != nil {
+		value, ok := obj["conflict"].(string)
+		if !ok {
+			abortWithError(c, invalidTypeError("conflict", "string", obj["conflict"], true))
+			return
+		}
+		conflict = value
+	}
+	if conflict != "skip" && conflict != "rename" && conflict != "overwrite" {
+		abortWithError(c, fieldError("conflict", `无效选项：期望以下之一 "skip"|"rename"|"overwrite"`))
+		return
+	}
 	user := currentUserFrom(c)
 	mgr := s.sshRuntime().sftp
 	sess, err := mgr.get(c.Request.Context(), user.ID, sessionID)
@@ -545,6 +520,30 @@ func (s *serverState) handleSSHSFTPUpload(c *gin.Context) {
 	if err != nil {
 		abortWithError(c, err)
 		return
+	}
+	finalName := name
+	existing, exists, statErr := sshSFTPLstat(sess.sftp, target)
+	if statErr != nil {
+		abortWithError(c, statErr)
+		return
+	}
+	if exists {
+		switch conflict {
+		case "skip":
+			c.JSON(http.StatusOK, gin.H{"ok": true, "skipped": true, "name": finalName})
+			return
+		case "rename":
+			target, finalName, err = sshSFTPUniqueTarget(sess.sftp, sshSFTPNormalizePath(rawPath), name)
+			if err != nil {
+				abortWithError(c, err)
+				return
+			}
+		case "overwrite":
+			if existing.IsDir() {
+				abortWithError(c, apperr.Conflict("同名文件夹已存在，无法覆盖"))
+				return
+			}
+		}
 	}
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
@@ -638,60 +637,38 @@ func (s *serverState) handleSSHSFTPUpload(c *gin.Context) {
 	if hasMode {
 		_ = sess.sftp.Chmod(target, oldMode)
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "name": finalName})
 }
 
-func (s *serverState) handleSSHSFTPMove(c *gin.Context) {
-	obj, err := readObject(c)
+func sshSFTPBodyPaths(s *serverState, obj map[string]any) ([]string, error) {
+	arr, err := sshArrayValue(obj, "paths", true)
 	if err != nil {
-		abortWithError(c, err)
-		return
+		return nil, err
 	}
-	sessionID, err := sshSFTPBodySessionID(obj)
-	if err != nil {
-		abortWithError(c, err)
-		return
+	if len(arr) < 1 {
+		return nil, fieldError("paths", "数值过小：期望 array >=1 项")
 	}
-	sourcePath, err := sshSFTPBodyString(obj, "path", 4096)
-	if err != nil {
-		abortWithError(c, err)
-		return
+	if limit := s.sshBulkLimit(); len(arr) > limit {
+		return nil, fieldError("paths", "一次最多操作 "+strconv.Itoa(limit)+" 项")
 	}
-	targetDir, err := sshSFTPBodyString(obj, "targetDir", 4096)
-	if err != nil {
-		abortWithError(c, err)
-		return
+	paths := make([]string, 0, len(arr))
+	for i, item := range arr {
+		field := "paths." + strconv.Itoa(i)
+		raw, ok := item.(string)
+		if !ok {
+			return nil, invalidTypeError(field, "string", item, true)
+		}
+		if err := checkStringRange(raw, field, 1, 4096, "", ""); err != nil {
+			return nil, err
+		}
+		paths = append(paths, raw)
 	}
-	user := currentUserFrom(c)
-	sess, err := s.sshRuntime().sftp.get(c.Request.Context(), user.ID, sessionID)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	from := sshSFTPNormalizePath(sourcePath)
-	if from == "/" {
-		abortWithError(c, apperr.BadRequest("不能移动根目录"))
-		return
-	}
-	dir := sshSFTPNormalizePath(targetDir)
-	to := sshSFTPJoinPath(dir, path.Base(strings.TrimSuffix(from, "/")))
-	if to == from {
-		c.JSON(http.StatusOK, gin.H{"ok": true})
-		return
-	}
-	if strings.HasPrefix(to+"/", from+"/") && from != "/" {
-		abortWithError(c, apperr.BadRequest("不能把目录移动到自身或其子目录"))
-		return
-	}
-	if _, err := sess.sftp.Stat(to); err == nil {
-		abortWithError(c, apperr.Conflict("目标目录已存在同名文件或目录"))
-		return
-	}
-	if err := sshSFTPRenameOverwrite(sess.sftp, from, to); err != nil {
-		abortWithError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	return paths, nil
+}
+
+func (s *serverState) sshSFTPValidateSession(c *gin.Context, userID, sessionID string) error {
+	_, err := s.sshRuntime().sftp.get(c.Request.Context(), userID, sessionID)
+	return err
 }
 
 func (s *serverState) handleSSHSFTPCopy(c *gin.Context) {
@@ -705,7 +682,7 @@ func (s *serverState) handleSSHSFTPCopy(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	sourcePath, err := sshSFTPBodyString(obj, "path", 4096)
+	paths, err := sshSFTPBodyPaths(s, obj)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -715,39 +692,25 @@ func (s *serverState) handleSSHSFTPCopy(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	user := currentUserFrom(c)
-	sess, err := s.sshRuntime().sftp.get(c.Request.Context(), user.ID, sessionID)
+	conflict, err := fileBodyConflict(obj, "error")
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	from := sshSFTPNormalizePath(sourcePath)
-	if from == "/" {
-		abortWithError(c, apperr.BadRequest("不能复制根目录"))
-		return
-	}
-	dir := sshSFTPNormalizePath(targetDir)
-	to := sshSFTPJoinPath(dir, path.Base(strings.TrimSuffix(from, "/")))
-	if to == from {
-		abortWithError(c, apperr.BadRequest("源路径和目标路径相同"))
-		return
-	}
-	if strings.HasPrefix(to+"/", from+"/") {
-		abortWithError(c, apperr.BadRequest("不能把目录复制到自身或其子目录"))
-		return
-	}
-	if _, err := sess.sftp.Stat(to); err == nil {
-		abortWithError(c, apperr.Conflict("目标目录已存在同名文件或目录"))
-		return
-	}
-	if err := sshSFTPCopyPath(sess.sftp, from, to); err != nil {
+	user := currentUserFrom(c)
+	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
 		abortWithError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	task := s.taskStart(user.ID, taskStartOptions{
+		App: "ssh", Type: "copy", Title: fmt.Sprintf("SSH 复制 %d 个项目", len(paths)), SessionID: sessionID,
+	}, func(tctx *taskRunContext) (any, error) {
+		return s.sshSFTPCopyTask(user.ID, sessionID, paths, targetDir, conflict, tctx)
+	})
+	c.JSON(http.StatusAccepted, gin.H{"task": task})
 }
 
-func (s *serverState) handleSSHSFTPChmod(c *gin.Context) {
+func (s *serverState) handleSSHSFTPMove(c *gin.Context) {
 	obj, err := readObject(c)
 	if err != nil {
 		abortWithError(c, err)
@@ -758,7 +721,46 @@ func (s *serverState) handleSSHSFTPChmod(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	rawPath, err := sshSFTPBodyString(obj, "path", 4096)
+	paths, err := sshSFTPBodyPaths(s, obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	targetDir, err := sshSFTPBodyString(obj, "targetDir", 4096)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	conflict, err := fileBodyConflict(obj, "error")
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	task := s.taskStart(user.ID, taskStartOptions{
+		App: "ssh", Type: "move", Title: fmt.Sprintf("SSH 移动 %d 个项目", len(paths)), SessionID: sessionID,
+	}, func(tctx *taskRunContext) (any, error) {
+		return s.sshSFTPMoveTask(user.ID, sessionID, paths, targetDir, conflict, tctx)
+	})
+	c.JSON(http.StatusAccepted, gin.H{"task": task})
+}
+
+func (s *serverState) handleSSHSFTPMode(c *gin.Context) {
+	obj, err := readObject(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	sessionID, err := sshSFTPBodySessionID(obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	paths, err := sshSFTPBodyPaths(s, obj)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -768,10 +770,124 @@ func (s *serverState) handleSSHSFTPChmod(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	parsed, parseErr := strconv.ParseUint(modeText, 8, 32)
-	if parseErr != nil || parsed > 0o7777 {
-		abortWithError(c, fieldError("mode", "权限格式不正确，应为 3-4 位八进制数字"))
+	if len(modeText) != 3 {
+		abortWithError(c, fieldError("mode", "权限必须是三位八进制数字，例如 644"))
 		return
+	}
+	parsed, parseErr := strconv.ParseUint(modeText, 8, 32)
+	if parseErr != nil || parsed > 0o777 {
+		abortWithError(c, fieldError("mode", "权限必须是三位八进制数字，例如 644"))
+		return
+	}
+	recursive, err := fileBodyBoolDefault(obj, "recursive", false)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	task := s.taskStart(user.ID, taskStartOptions{
+		App: "ssh", Type: "mode", Title: fmt.Sprintf("SSH 设置权限（%d 个项目）", len(paths)), SessionID: sessionID,
+	}, func(tctx *taskRunContext) (any, error) {
+		return s.sshSFTPModeTask(user.ID, sessionID, paths, os.FileMode(parsed), recursive, tctx)
+	})
+	c.JSON(http.StatusAccepted, gin.H{"task": task})
+}
+
+func (s *serverState) handleSSHSFTPChown(c *gin.Context) {
+	obj, err := readObject(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	sessionID, err := sshSFTPBodySessionID(obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	paths, err := sshSFTPBodyPaths(s, obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	uid, err := fileBodyIntValue(obj, "uid", 0, 4294967295, true, 0)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	gid, err := fileBodyIntValue(obj, "gid", 0, 4294967295, true, 0)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	recursive, err := fileBodyBoolDefault(obj, "recursive", false)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	task := s.taskStart(user.ID, taskStartOptions{
+		App: "ssh", Type: "chown", Title: fmt.Sprintf("SSH 设置所属（%d 个项目）", len(paths)), SessionID: sessionID,
+	}, func(tctx *taskRunContext) (any, error) {
+		return s.sshSFTPChownTask(user.ID, sessionID, paths, int(uid), int(gid), recursive, tctx)
+	})
+	c.JSON(http.StatusAccepted, gin.H{"task": task})
+}
+
+func (s *serverState) handleSSHSFTPExists(c *gin.Context) {
+	obj, err := readObject(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	sessionID, err := sshSFTPBodySessionID(obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	dirPath, err := sshSFTPBodyString(obj, "path", 4096)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	arr, err := sshArrayValue(obj, "names", true)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if len(arr) < 1 {
+		abortWithError(c, fieldError("names", "数值过小：期望 array >=1 项"))
+		return
+	}
+	if limit := s.sshBulkLimit(); len(arr) > limit {
+		abortWithError(c, fieldError("names", "一次最多操作 "+strconv.Itoa(limit)+" 项"))
+		return
+	}
+	names := make([]string, 0, len(arr))
+	for i, item := range arr {
+		field := "names." + strconv.Itoa(i)
+		raw, ok := item.(string)
+		if !ok {
+			abortWithError(c, invalidTypeError(field, "string", item, true))
+			return
+		}
+		if err := checkStringRange(raw, field, 1, 255, "", ""); err != nil {
+			abortWithError(c, err)
+			return
+		}
+		clean, err := sshSFTPSanitizeName(raw)
+		if err != nil {
+			abortWithError(c, fieldError(field, err.Error()))
+			return
+		}
+		names = append(names, clean)
 	}
 	user := currentUserFrom(c)
 	sess, err := s.sshRuntime().sftp.get(c.Request.Context(), user.ID, sessionID)
@@ -779,14 +895,17 @@ func (s *serverState) handleSSHSFTPChmod(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	target := sshSFTPNormalizePath(rawPath)
-	if _, err := sess.sftp.Lstat(target); err != nil {
-		abortWithError(c, err)
-		return
+	dir := sshSFTPNormalizePath(dirPath)
+	existing := make([]string, 0)
+	for _, name := range names {
+		_, exists, statErr := sshSFTPLstat(sess.sftp, sshSFTPJoinPath(dir, name))
+		if statErr != nil {
+			abortWithError(c, statErr)
+			return
+		}
+		if exists {
+			existing = append(existing, name)
+		}
 	}
-	if err := sess.sftp.Chmod(target, os.FileMode(parsed)); err != nil {
-		abortWithError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	c.JSON(http.StatusOK, gin.H{"existing": existing})
 }

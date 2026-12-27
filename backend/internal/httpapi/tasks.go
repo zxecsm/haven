@@ -91,6 +91,8 @@ type taskStartOptions struct {
 	Type      string
 	Title     string
 	Ephemeral bool
+	// SessionID 用于把任务绑定到外部会话（如 SSH SFTP 会话），会话关闭时一并取消。
+	SessionID string
 }
 
 var errTaskCancelled = errors.New("任务已取消")
@@ -169,6 +171,7 @@ type taskRecord struct {
 	hasResult   bool
 	ephemeral   bool
 	lightweight bool
+	sessionID   string
 	createdAt   int64
 	startedAt   *int64
 	finishedAt  *int64
@@ -720,6 +723,54 @@ func (m *taskManager) cancelTaskLocked(userID, taskID string) (*taskView, *taskD
 	}
 }
 
+// cancelSessionTasks 取消绑定到指定外部会话的所有排队中/进行中任务。
+func (m *taskManager) cancelSessionTasks(sessionID string) {
+	if m == nil || sessionID == "" {
+		return
+	}
+	writes := make([]taskDBWrite, 0)
+	m.mu.Lock()
+	for _, t := range m.tasks {
+		if t.sessionID != sessionID {
+			continue
+		}
+		if t.status != taskStatusQueued && t.status != taskStatusRunning {
+			continue
+		}
+		if _, write := m.cancelTaskLocked(t.userID, t.id); write != nil {
+			writes = append(writes, *write)
+		}
+	}
+	m.mu.Unlock()
+	for _, write := range writes {
+		m.persistWrite(write)
+	}
+}
+
+// waitSessionTasks 等待绑定到指定会话的任务退出执行器，最多等待 timeout。
+func (m *taskManager) waitSessionTasks(sessionID string, timeout time.Duration) {
+	if m == nil || sessionID == "" {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		m.mu.Lock()
+		active := false
+		for _, t := range m.tasks {
+			if t.sessionID == sessionID &&
+				(t.status == taskStatusQueued || t.status == taskStatusRunning) {
+				active = true
+				break
+			}
+		}
+		m.mu.Unlock()
+		if !active || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 // taskStart 在后台启动一个任务；受每用户重任务/轻任务并发与队列约束。
 func (s *serverState) taskStart(userID string, opts taskStartOptions, runner func(ctx *taskRunContext) (any, error)) *taskView {
 	m := s.taskManager()
@@ -737,6 +788,7 @@ func (s *serverState) taskStart(userID string, opts taskStartOptions, runner fun
 		status:      taskStatusQueued,
 		ephemeral:   ephemeral,
 		lightweight: lightweight,
+		sessionID:   opts.SessionID,
 		createdAt:   taskNowMs(),
 		runner:      runner,
 	}

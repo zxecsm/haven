@@ -3,38 +3,57 @@ import IconArrowLeft from '~icons/lucide/arrow-left';
 import IconArrowRight from '~icons/lucide/arrow-right';
 import IconArrowUp from '~icons/lucide/arrow-up';
 import IconChevronRight from '~icons/lucide/chevron-right';
+import IconClipboardPaste from '~icons/lucide/clipboard-paste';
 import IconEllipsis from '~icons/lucide/ellipsis';
 import IconFilePlus from '~icons/lucide/file-plus';
+import IconFolder from '~icons/lucide/folder';
 import IconFolderPlus from '~icons/lucide/folder-plus';
 import IconRefreshCw from '~icons/lucide/refresh-cw';
 import IconSearch from '~icons/lucide/search';
 import IconUpload from '~icons/lucide/upload';
 import IconX from '~icons/lucide/x';
-import { NButton, NDropdown, NForm, NInput, useMessage, type DropdownOption } from 'naive-ui';
+import {
+  NButton,
+  NCheckbox,
+  NDropdown,
+  NForm,
+  NInput,
+  NInputNumber,
+  useMessage,
+  type DropdownOption,
+} from 'naive-ui';
 import { useElementSize, useStorage } from '@vueuse/core';
 import { isTouchPointer } from '@/composables/useTouchDrag';
 import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { useFileConflict } from '@/composables/useFileConflict';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 
 import { sshApi } from '@/api/ssh';
+import type { UploadConflict } from '@/api/uploads';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SearchInput from '@/components/SearchInput.vue';
+import SelectionBar from '@/components/SelectionBar.vue';
+import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
-import SelectionBar from '@/components/SelectionBar.vue';
+import PermissionEditor from '@/components/ui/PermissionEditor.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
-import TopProgress from '@/components/TopProgress.vue';
-import type { SshRemoteItem } from '@/types/api';
+import Select from '@/components/ui/Select.vue';
+import { useTaskStore } from '@/stores/tasks';
+import type { SshRemoteItem, TaskView } from '@/types/api';
+import { writeClipboardText } from '@/utils/clipboard';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { resolveLongPressSelectAction } from '@/utils/longPress';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { scrollListToTop } from '@/utils/scroll';
 import { useUploadStore } from '@/uploads/queue';
+import FileConflictDialog from '../files/FileConflictDialog.vue';
+import { normalizeMovePaths } from '../files/fileMove';
 import { fileIcon } from '../files/icons';
 import SshFileEditor from './SshFileEditor.vue';
 
@@ -51,6 +70,9 @@ const emit = defineEmits<{
 const message = useMessage();
 const dialog = useSafeDialog();
 const uploads = useUploadStore();
+const tasks = useTaskStore();
+const { conflictOpen, conflictNames, askConflict, chooseConflict, onConflictShow } =
+  useFileConflict();
 
 const sessionId = ref('');
 const home = ref('/');
@@ -63,11 +85,12 @@ const error = ref('');
 const busy = ref(false);
 const openingPath = ref<string | null>(null);
 const fileInput = ref<HTMLInputElement>();
+const folderInput = ref<HTMLInputElement>();
 let openSeq = 0;
 let openRequestSeq = 0;
 
-const sortKey = ref<'name' | 'time' | 'size'>('name');
-const sortDesc = ref(false);
+const sortKey = ref<'name' | 'size' | 'mtime'>('name');
+const sortDir = ref<1 | -1>(1);
 
 const query = ref('');
 /** 搜索栏是否展开：默认收起，点工具栏的搜索按钮才显示 */
@@ -78,6 +101,7 @@ const pageSize = useStorage('haven:ssh:sftpPageSize', 100);
 
 const selected = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
+const clipboard = ref<{ mode: 'copy' | 'cut'; paths: string[] } | null>(null);
 
 const filteredItems = computed(() => {
   const keyword = query.value.trim().toLowerCase();
@@ -91,12 +115,15 @@ const filteredItems = computed(() => {
 const sortedItems = computed(() => {
   const list = [...filteredItems.value];
   list.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+    if (a.type !== b.type) return (a.type === 'dir' ? -1 : 1) * sortDir.value;
     let result = 0;
     if (sortKey.value === 'name') result = a.name.localeCompare(b.name, 'zh-CN');
     else if (sortKey.value === 'size') result = a.size - b.size;
     else result = a.mtime - b.mtime;
-    return sortDesc.value ? -result : result;
+    if (result === 0 && sortKey.value !== 'name') {
+      result = a.name.localeCompare(b.name, 'zh-CN');
+    }
+    return result * sortDir.value;
   });
   return list;
 });
@@ -113,47 +140,24 @@ const allPageSelected = computed(
     pagedItems.value.length > 0 && pagedItems.value.every((item) => selected.value.has(item.name)),
 );
 
-watch([query, sortKey, sortDesc, pageSize], () => {
+const selectedItems = computed(() => items.value.filter((item) => selected.value.has(item.name)));
+
+watch([query, sortKey, sortDir, pageSize], () => {
   page.value = 1;
   scrollListToTop(listRef.value);
 });
 
-// 切换到其他目录时退出搜索，避免旧关键词留在搜索框并筛选新目录
 watch(path, () => {
   page.value = 1;
   if (query.value) query.value = '';
   searchOpen.value = false;
 });
 
-/** 展开搜索栏并聚焦输入框；已展开时再次触发只聚焦 */
-function openSearch(): void {
-  searchOpen.value = true;
-  void nextTick(() => searchInputRef.value?.focus());
-}
-
-/** 收起搜索栏：清空关键词并恢复完整列表 */
-function collapseSearch(): void {
-  if (query.value) query.value = '';
-  searchOpen.value = false;
-}
-
-function toggleSearch(): void {
-  if (searchOpen.value) collapseSearch();
-  else openSearch();
-}
-
-function onSearchKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    collapseSearch();
-  }
-}
-
 watch(totalPages, (total) => {
   if (page.value > total) page.value = total;
 });
 
-watch([page, pageSize, query, sortKey, sortDesc], () => {
+watch([page, pageSize, query, sortKey, sortDir], () => {
   selected.value = new Set();
   selectionAnchor.value = null;
 });
@@ -169,9 +173,8 @@ function changePageSize(next: number): void {
 }
 
 const breadcrumbs = computed(() => {
-  if (path.value === '/') return [{ name: '/', path: '/' }];
   const parts = path.value.split('/').filter(Boolean);
-  const list = [{ name: '/', path: '/' }];
+  const list = [{ name: '根目录', path: '/' }];
   let current = '';
   for (const part of parts) {
     current += `/${part}`;
@@ -232,7 +235,7 @@ const hiddenCrumbs = computed(() => {
 const hiddenCrumbOptions = computed(() =>
   hiddenCrumbs.value.map((crumb) => ({
     key: crumb.path,
-    label: crumb.name === '/' ? '根目录' : crumb.name,
+    label: crumb.name,
   })),
 );
 
@@ -244,6 +247,11 @@ function parentOf(target: string): string {
 
 function joinPath(base: string, name: string): string {
   return `${base.replace(/\/$/, '')}/${name}`;
+}
+
+function baseName(target: string): string {
+  if (target === '/') return '/';
+  return target.slice(target.lastIndexOf('/') + 1);
 }
 
 function cancelOpening(): void {
@@ -382,6 +390,97 @@ function goUp(): void {
   navigate(parentOf(path.value));
 }
 
+/* ------------------------------- 任务跟踪 ------------------------------- */
+
+interface TaskMutation {
+  cutClear?: boolean;
+}
+
+const ownTaskIds = ref<string[]>([]);
+const handledTaskIds = new Set<string>();
+const pendingTaskMutations = new Map<string, TaskMutation>();
+const FINISHED_TASK_STATUSES = new Set(['done', 'error', 'cancelled', 'interrupted']);
+let taskReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+const ownTasks = computed(() => tasks.items.filter((task) => ownTaskIds.value.includes(task.id)));
+const activeOwnTasks = computed(() =>
+  ownTasks.value.filter((task) => task.status === 'queued' || task.status === 'running'),
+);
+
+function scheduleReloadAfterTask(): void {
+  if (taskReloadTimer) clearTimeout(taskReloadTimer);
+  taskReloadTimer = setTimeout(() => {
+    taskReloadTimer = null;
+    if (sessionId.value && props.show) void load(path.value, { keepOpening: true });
+  }, 150);
+}
+
+function trackTask(task: TaskView, mutation?: TaskMutation): void {
+  if (!ownTaskIds.value.includes(task.id)) {
+    ownTaskIds.value = [...ownTaskIds.value, task.id];
+  }
+  if (mutation) pendingTaskMutations.set(task.id, mutation);
+  tasks.receive(task);
+}
+
+watch(
+  () => tasks.items.map((task) => `${task.id}:${task.status}`).join('|'),
+  () => {
+    for (const task of tasks.items) {
+      if (!ownTaskIds.value.includes(task.id) || handledTaskIds.has(task.id)) continue;
+      if (!FINISHED_TASK_STATUSES.has(task.status)) continue;
+      handledTaskIds.add(task.id);
+      const mutation = pendingTaskMutations.get(task.id);
+      pendingTaskMutations.delete(task.id);
+      if (task.status === 'done') {
+        if (task.type === 'copy') message.success('复制完成');
+        else if (task.type === 'move') message.success('移动完成');
+        else if (task.type === 'mode') message.success('权限已更新');
+        else if (task.type === 'chown') message.success('所属已更新');
+        if (mutation?.cutClear && clipboard.value?.mode === 'cut') clipboard.value = null;
+      } else if (task.status === 'error') {
+        message.error(task.error || '任务失败');
+      } else if (task.status === 'cancelled') {
+        message.info('任务已取消');
+      }
+      scheduleReloadAfterTask();
+    }
+  },
+  { immediate: true },
+);
+
+function resetTaskTracking(): void {
+  ownTaskIds.value = [];
+  handledTaskIds.clear();
+  pendingTaskMutations.clear();
+  if (taskReloadTimer) {
+    clearTimeout(taskReloadTimer);
+    taskReloadTimer = null;
+  }
+}
+
+async function cancelOwnActiveTasks(): Promise<void> {
+  const ids = activeOwnTasks.value.map((task) => task.id);
+  if (ids.length === 0) return;
+  await Promise.allSettled(ids.map((id) => tasks.cancel(id)));
+}
+
+async function submitTaskRequest(
+  request: () => Promise<{ task: TaskView }>,
+  mutation?: TaskMutation,
+): Promise<boolean> {
+  try {
+    const { task } = await request();
+    trackTask(task, mutation);
+    return true;
+  } catch (err) {
+    message.error((err as Error).message);
+    return false;
+  }
+}
+
+/* ------------------------------- 打开/关闭 ------------------------------- */
+
 async function open(): Promise<void> {
   if (!props.hostId) {
     await close(false);
@@ -396,7 +495,6 @@ async function open(): Promise<void> {
   try {
     const session = await sshApi.createSftpSession(requestedHostId);
     if (seq !== openRequestSeq || !props.show || props.hostId !== requestedHostId) {
-      // 请求返回前已关闭或切换了主机，立即释放刚创建的会话。
       void sshApi.closeSftpSession(session.id).catch(() => undefined);
       return;
     }
@@ -419,6 +517,10 @@ async function close(emitUpdate = true): Promise<void> {
   openRequestSeq += 1;
   cancelOpening();
   loading.value = false;
+  const activeIds = activeOwnTasks.value.map((task) => task.id);
+  if (activeIds.length > 0) {
+    void Promise.allSettled(activeIds.map((id) => tasks.cancel(id)));
+  }
   if (sessionId.value) {
     const id = sessionId.value;
     sessionId.value = '';
@@ -427,44 +529,52 @@ async function close(emitUpdate = true): Promise<void> {
   items.value = [];
   selected.value = new Set();
   selectionAnchor.value = null;
+  clipboard.value = null;
+  if (conflictOpen.value) chooseConflict(null);
+  uploadMenuOpen.value = false;
+  draggingUpload.value = false;
+  uploadDragDepth = 0;
+  dragPaths.value = null;
+  dropTargetName.value = null;
   editor.show = false;
-  moveModal.show = false;
-  permModal.show = false;
-  jumpModal.show = false;
+  permOpen.value = false;
+  permTargets.value = [];
+  resetTaskTracking();
   if (emitUpdate) emit('update:show', false);
 }
 
 function hasPendingWork(): boolean {
-  return (editor.show && editorDirty.value) || busy.value;
+  return (editor.show && editorDirty.value) || busy.value || activeOwnTasks.value.length > 0;
+}
+
+function hasActiveTasks(): boolean {
+  return activeOwnTasks.value.length > 0;
+}
+
+function activeTaskCount(): number {
+  return activeOwnTasks.value.length;
 }
 
 function closeManager(): void {
-  if (editor.show && editorDirty.value) {
-    const extra = busy.value ? '文件管理器中还有上传任务进行中。' : '';
-    dialog.warning({
-      title: '关闭文件管理',
-      content: `编辑器中的修改尚未保存，关闭后会丢失。${extra}`,
-      positiveText: '仍然关闭',
-      negativeText: '继续编辑',
-      onPositiveClick: async () => {
-        await close();
-      },
-    });
+  const activeCount = activeOwnTasks.value.length;
+  const reasons: string[] = [];
+  if (editor.show && editorDirty.value) reasons.push('编辑器中的修改尚未保存');
+  if (busy.value) reasons.push('还有上传任务进行中');
+  if (activeCount > 0) reasons.push(`还有 ${activeCount} 个文件任务进行中，关闭后会取消这些任务`);
+  if (reasons.length === 0) {
+    void close();
     return;
   }
-  if (busy.value) {
-    dialog.warning({
-      title: '关闭文件管理',
-      content: '还有上传任务进行中，关闭文件管理会中断上传，确定关闭吗？',
-      positiveText: '仍然关闭',
-      negativeText: '取消',
-      onPositiveClick: async () => {
-        await close();
-      },
-    });
-    return;
-  }
-  void close();
+  dialog.warning({
+    title: '关闭文件管理',
+    content: `${reasons.join('，')}。确定关闭吗？`,
+    positiveText: '仍然关闭',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      await cancelOwnActiveTasks();
+      await close();
+    },
+  });
 }
 
 /** 每次打开文件管理器都恢复初始状态，避免带入上次的搜索、排序、选中项或弹窗 */
@@ -478,9 +588,11 @@ function resetForOpen(): void {
   searchOpen.value = false;
   page.value = 1;
   sortKey.value = 'name';
-  sortDesc.value = false;
+  sortDir.value = 1;
   selected.value = new Set();
   selectionAnchor.value = null;
+  clipboard.value = null;
+  if (conflictOpen.value) chooseConflict(null);
   error.value = '';
   nameModal.show = false;
   nameModal.mode = 'dir';
@@ -495,16 +607,21 @@ function resetForOpen(): void {
   editor.original = '';
   editor.mtime = undefined;
   editor.saving = false;
-  moveModal.show = false;
-  moveModal.target = null;
-  moveModal.targetDir = '/';
-  moveModal.mode = 'move';
-  moveModal.saving = false;
-  permModal.show = false;
-  permModal.target = null;
-  permModal.mode = '';
-  permModal.saving = false;
-  jumpModal.show = false;
+  permOpen.value = false;
+  permTargets.value = [];
+  permMode.value = '644';
+  permUid.value = 0;
+  permGid.value = 0;
+  permRecursive.value = false;
+  permGuard.markClean();
+  uploadMenuOpen.value = false;
+  draggingUpload.value = false;
+  uploadDragDepth = 0;
+  dragPaths.value = null;
+  dropTargetName.value = null;
+  if (fileInput.value) fileInput.value.value = '';
+  if (folderInput.value) folderInput.value.value = '';
+  resetTaskTracking();
 }
 
 watch(
@@ -527,22 +644,48 @@ watch(
 onMounted(() => {
   window.addEventListener('pagehide', closeOnPageHide);
   window.addEventListener('beforeunload', closeOnPageHide);
+  window.addEventListener('keydown', onKeyboard);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('pagehide', closeOnPageHide);
   window.removeEventListener('beforeunload', closeOnPageHide);
+  window.removeEventListener('keydown', onKeyboard);
   closeOnPageHide();
   void close(false);
 });
 
 /* -------------------------------- 排序 -------------------------------- */
 
-function setSort(key: 'name' | 'time' | 'size'): void {
-  if (sortKey.value === key) sortDesc.value = !sortDesc.value;
+function setSort(key: 'name' | 'size' | 'mtime'): void {
+  if (sortKey.value === key) sortDir.value = sortDir.value === 1 ? -1 : 1;
   else {
     sortKey.value = key;
-    sortDesc.value = false;
+    sortDir.value = 1;
+  }
+}
+
+/* ------------------------------- 搜索 ------------------------------- */
+
+function openSearch(): void {
+  searchOpen.value = true;
+  void nextTick(() => searchInputRef.value?.focus());
+}
+
+function collapseSearch(): void {
+  if (query.value) query.value = '';
+  searchOpen.value = false;
+}
+
+function toggleSearch(): void {
+  if (searchOpen.value) collapseSearch();
+  else openSearch();
+}
+
+function onSearchKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    collapseSearch();
   }
 }
 
@@ -608,6 +751,27 @@ async function saveName(): Promise<void> {
 }
 
 /* -------------------------------- 删除 -------------------------------- */
+
+function confirmAction(title: string, content: string, positiveText: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    dialog.warning({
+      title,
+      content,
+      positiveText,
+      negativeText: '取消',
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+      onMaskClick: () => finish(false),
+    });
+  });
+}
 
 function removeItem(item: SshRemoteItem): void {
   dialog.warning({
@@ -698,86 +862,125 @@ function clearSelection(): void {
   selectionAnchor.value = null;
 }
 
+/* ------------------------------- 菜单/批量 ------------------------------- */
+
+function selectedPaths(): string[] {
+  return selectedItems.value.map((item) => joinPath(path.value, item.name));
+}
+
 function menuOptions(item: SshRemoteItem): DropdownOption[] {
   const options: DropdownOption[] = [];
   if (item.type === 'file' && !item.linkBroken) {
     options.push({ label: '下载', key: 'download' });
-    options.push({ label: '下载为 ZIP', key: 'download-zip' });
-  } else if (item.type === 'dir') {
-    options.push({ label: '下载为 ZIP', key: 'download-zip' });
   }
   options.push({ label: '重命名', key: 'rename' });
-  options.push({ label: '移动到…', key: 'move' });
-  options.push({ label: '复制到…', key: 'copy' });
-  options.push({ label: '修改权限…', key: 'chmod' });
+  options.push({ label: '复制', key: 'copy' });
+  options.push({ label: '剪切', key: 'cut' });
+  options.push({ label: '复制路径', key: 'copy-path' });
+  options.push({ label: '权限 / 所属', key: 'permission' });
   options.push(dividerOption('divider'));
   options.push(dangerOption('删除', 'delete'));
   return options;
 }
 
 function onMenuSelect(item: SshRemoteItem, key: string | number): void {
-  if (key === 'download') download(item);
-  else if (key === 'download-zip') downloadZip(item);
-  else if (key === 'rename') openRename(item);
-  else if (key === 'move') openTransferModal(item, 'move');
-  else if (key === 'copy') openTransferModal(item, 'copy');
-  else if (key === 'chmod') openPermModal(item);
-  else if (key === 'delete') removeItem(item);
-}
-
-function openTransferModal(item: SshRemoteItem, mode: 'move' | 'copy'): void {
-  moveModal.mode = mode;
-  moveModal.target = item;
-  moveModal.targetDir = path.value;
-  moveModal.saving = false;
-  moveModal.show = true;
-}
-
-async function saveTransfer(): Promise<void> {
-  if (moveModal.saving || !moveModal.target) return;
-  const targetDir = moveModal.targetDir.trim() || '/';
-  const source = joinPath(path.value, moveModal.target.name);
-  moveModal.saving = true;
-  try {
-    if (moveModal.mode === 'move') {
-      await sshApi.sftpMove(sessionId.value, source, targetDir);
-      message.success('已移动');
-    } else {
-      await sshApi.sftpCopy(sessionId.value, source, targetDir);
-      message.success('已复制');
-    }
-    moveModal.show = false;
-    await load();
-  } catch (err) {
-    message.error((err as Error).message);
-  } finally {
-    moveModal.saving = false;
+  switch (String(key)) {
+    case 'download':
+      download(item);
+      break;
+    case 'rename':
+      openRename(item);
+      break;
+    case 'copy':
+      setClipboard('copy', [joinPath(path.value, item.name)]);
+      break;
+    case 'cut':
+      setClipboard('cut', [joinPath(path.value, item.name)]);
+      break;
+    case 'copy-path':
+      copyTextToClipboard(joinPath(path.value, item.name), '路径已复制');
+      break;
+    case 'permission':
+      openPermission([item]);
+      break;
+    case 'delete':
+      removeItem(item);
+      break;
   }
 }
 
-function openPermModal(item: SshRemoteItem): void {
-  permModal.target = item;
-  permModal.mode = item.mode;
-  permModal.saving = false;
-  permModal.show = true;
+function setClipboard(mode: 'copy' | 'cut', paths: string[]): void {
+  if (paths.length === 0) return;
+  clipboard.value = { mode, paths: [...new Set(paths)] };
+  message.success(mode === 'copy' ? '已复制到剪贴板' : '已剪切到剪贴板');
 }
 
-async function savePerm(): Promise<void> {
-  if (permModal.saving || !permModal.target) return;
-  const mode = permModal.mode.trim();
-  if (!/^[0-7]{3,4}$/.test(mode)) {
-    message.warning('权限格式应为 3-4 位八进制数字，例如 644 或 0755');
-    return;
+function copySelected(mode: 'copy' | 'cut'): void {
+  const paths = selectedPaths();
+  if (paths.length === 0) return;
+  setClipboard(mode, paths);
+}
+
+const selectionMoreOptions = computed<DropdownOption[]>(() => {
+  const entries = selectedItems.value;
+  const single = entries.length === 1 ? entries[0] : null;
+  const options: DropdownOption[] = [];
+  if (single) options.push({ key: 'rename', label: '重命名' });
+  if (options.length > 0) options.push(dividerOption('divider-actions'));
+  options.push({ key: 'copy-path', label: '复制路径' });
+  options.push(dividerOption('divider-permission'));
+  options.push({ key: 'permission', label: '权限 / 所属' });
+  return options;
+});
+
+function onSelectionMore(key: string | number): void {
+  switch (String(key)) {
+    case 'rename':
+      if (selectedItems.value.length === 1 && selectedItems.value[0]) {
+        openRename(selectedItems.value[0]);
+      }
+      break;
+    case 'copy-path':
+      copySelectedPaths();
+      break;
+    case 'permission':
+      openPermission(selectedItems.value);
+      break;
   }
-  permModal.saving = true;
-  try {
-    await sshApi.sftpChmod(sessionId.value, joinPath(path.value, permModal.target.name), mode);
-    permModal.show = false;
-    await load();
-  } catch (err) {
-    message.error((err as Error).message);
-  } finally {
-    permModal.saving = false;
+}
+
+function copyTextToClipboard(text: string, successText: string): void {
+  void writeClipboardText(text)
+    .then(() => message.success(successText))
+    .catch((err) => message.error((err as Error).message || '复制失败'));
+}
+
+function copySelectedPaths(): void {
+  const paths = selectedPaths();
+  if (paths.length === 0) return;
+  copyTextToClipboard(
+    paths.join('\n'),
+    paths.length > 1 ? `已复制 ${paths.length} 条路径` : '路径已复制',
+  );
+}
+
+function copyCurrentPath(): void {
+  copyTextToClipboard(path.value, '路径已复制');
+}
+
+function download(item: SshRemoteItem): void {
+  const url = sshApi.sftpDownloadUrl(sessionId.value, joinPath(path.value, item.name));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = item.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function downloadSelected(): void {
+  for (const item of selectedItems.value) {
+    if (item.type === 'file' && !item.linkBroken) download(item);
   }
 }
 
@@ -805,103 +1008,505 @@ function deleteSelected(): void {
   });
 }
 
-/* -------------------------------- 上传/下载 -------------------------------- */
+/* ------------------------------- 复制/剪切/粘贴 ------------------------------- */
+
+async function paste(): Promise<void> {
+  const clip = clipboard.value;
+  if (!clip || !sessionId.value) return;
+  const targetDir = path.value;
+  let paths = clip.paths;
+  if (clip.mode === 'cut') {
+    paths = normalizeMovePaths(paths, targetDir);
+    if (paths.length === 0) {
+      message.info('所选项目已在当前目录');
+      return;
+    }
+  } else {
+    paths = [...new Set(paths)].filter(
+      (item) => item !== '/' && !(targetDir === item || targetDir.startsWith(`${item}/`)),
+    );
+    if (paths.length === 0) {
+      message.warning('不能把目录复制到自身或其子目录');
+      return;
+    }
+  }
+
+  const confirmed = await confirmAction(
+    clip.mode === 'copy' ? '粘贴副本' : '粘贴移动',
+    `将 ${paths.length} 项${clip.mode === 'copy' ? '复制' : '移动'}到「${targetDir}」？`,
+    '粘贴',
+  );
+  if (!confirmed) return;
+
+  const names = [...new Set(paths.map((item) => baseName(item)))];
+  let existing: string[];
+  try {
+    existing = await sshApi.sftpExists(sessionId.value, targetDir, names);
+  } catch (err) {
+    message.error(`检查同名项失败：${(err as Error).message}`);
+    return;
+  }
+  const conflicts = names.filter((name) => existing.includes(name));
+  let conflict: 'error' | 'overwrite' | 'rename' = 'rename';
+  if (conflicts.length > 0) {
+    const choice = await askConflict(conflicts);
+    if (!choice) return;
+    conflict = choice;
+  }
+
+  const response =
+    clip.mode === 'copy'
+      ? sshApi.sftpCopy(sessionId.value, paths, targetDir, conflict)
+      : sshApi.sftpMove(sessionId.value, paths, targetDir, conflict);
+  const ok = await submitTaskRequest(
+    () => response,
+    clip.mode === 'cut' ? { cutClear: true } : undefined,
+  );
+  if (ok) message.info(clip.mode === 'copy' ? '已开始复制' : '已开始移动');
+}
+
+async function movePathsTo(paths: string[], targetDir: string, targetName: string): Promise<void> {
+  if (paths.length === 0) return;
+  const confirmed = await confirmAction(
+    '移动项目',
+    paths.length === 1
+      ? `将「${baseName(paths[0] ?? '')}」移动到「${targetName}」？`
+      : `将选中的 ${paths.length} 个项目移动到「${targetName}」？`,
+    '移动',
+  );
+  if (!confirmed) return;
+
+  const names = [...new Set(paths.map((item) => baseName(item)))];
+  let existing: string[];
+  try {
+    existing = await sshApi.sftpExists(sessionId.value, targetDir, names);
+  } catch (err) {
+    message.error(`检查同名项失败：${(err as Error).message}`);
+    return;
+  }
+  const conflicts = names.filter((name) => existing.includes(name));
+  let conflict: 'error' | 'overwrite' | 'rename' = 'rename';
+  if (conflicts.length > 0) {
+    const choice = await askConflict(conflicts);
+    if (!choice) return;
+    conflict = choice;
+  }
+  const ok = await submitTaskRequest(() =>
+    sshApi.sftpMove(sessionId.value, paths, targetDir, conflict),
+  );
+  if (ok) message.info('已开始移动');
+}
+
+/* ------------------------------- 拖拽移动 ------------------------------- */
+
+const SSH_DRAG_MIME = 'application/x-haven-ssh-sftp';
+const dragPaths = ref<string[] | null>(null);
+const dropTargetName = ref<string | null>(null);
+
+function isInternalSshDrag(event: DragEvent): boolean {
+  return event.dataTransfer?.types.includes(SSH_DRAG_MIME) ?? false;
+}
+
+function readSshDrag(event: DragEvent): string[] {
+  const raw = event.dataTransfer?.getData(SSH_DRAG_MIME) ?? '';
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (item): item is string => typeof item === 'string' && item.startsWith('/'),
+        );
+      }
+    } catch {
+      // 忽略
+    }
+  }
+  return dragPaths.value ?? [];
+}
+
+function onRowDragStart(item: SshRemoteItem, event: DragEvent): void {
+  const paths =
+    selected.value.has(item.name) && selectedItems.value.length > 0
+      ? selectedPaths()
+      : [joinPath(path.value, item.name)];
+  dragPaths.value = paths;
+  dropTargetName.value = null;
+  event.dataTransfer?.setData(SSH_DRAG_MIME, JSON.stringify(paths));
+  event.dataTransfer?.setData('text/plain', paths.join('\n'));
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+}
+
+function onRowDragEnd(): void {
+  dragPaths.value = null;
+  dropTargetName.value = null;
+}
+
+function canDropOnDir(item: SshRemoteItem): boolean {
+  if (item.type !== 'dir' || (item.fileType === 'symlink' && item.linkBroken)) return false;
+  return normalizeMovePaths(dragPaths.value ?? [], joinPath(path.value, item.name)).length > 0;
+}
+
+function onDirDragOver(item: SshRemoteItem, event: DragEvent): void {
+  if (!isInternalSshDrag(event)) return;
+  if (!canDropOnDir(item)) {
+    if (dropTargetName.value === item.name) dropTargetName.value = null;
+    return;
+  }
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  dropTargetName.value = item.name;
+}
+
+function onDirDragLeave(item: SshRemoteItem, event: DragEvent): void {
+  const related = event.relatedTarget as Node | null;
+  const current = event.currentTarget as HTMLElement | null;
+  if (current && related && current.contains(related)) return;
+  if (dropTargetName.value === item.name) dropTargetName.value = null;
+}
+
+function onDirDrop(item: SshRemoteItem, event: DragEvent): void {
+  if (!isInternalSshDrag(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  dropTargetName.value = null;
+  const targetDir = joinPath(path.value, item.name);
+  const paths = normalizeMovePaths(readSshDrag(event), targetDir);
+  dragPaths.value = null;
+  if (paths.length === 0) return;
+  void movePathsTo(paths, targetDir, item.name);
+}
+
+/* ------------------------------- 权限/所属 ------------------------------- */
+
+const permOpen = ref(false);
+const permTargets = ref<SshRemoteItem[]>([]);
+const permMode = ref('644');
+const permUid = ref<number | null>(0);
+const permGid = ref<number | null>(0);
+const permRecursive = ref(false);
+
+const permGuard = useDirtyForm(
+  () => [permMode.value, permUid.value, permGid.value, permRecursive.value],
+  () => {
+    permOpen.value = false;
+  },
+  '权限设置已经修改，关闭后不会保留。',
+);
+const { closeNow: closePermNow, confirmMaskClose: confirmPermMask } = permGuard;
+
+function openPermission(targets: SshRemoteItem[] = selectedItems.value): void {
+  if (targets.length === 0) {
+    message.warning('请先选择文件或文件夹');
+    return;
+  }
+  permTargets.value = targets;
+  permMode.value = targets[0]?.mode ?? '644';
+  permUid.value = targets[0]?.uid ?? 0;
+  permGid.value = targets[0]?.gid ?? 0;
+  permRecursive.value = false;
+  permOpen.value = true;
+  permGuard.markClean();
+}
+
+function permissionPaths(): string[] {
+  return permTargets.value.map((item) => joinPath(path.value, item.name));
+}
+
+async function applyMode(): Promise<void> {
+  const mode = permMode.value;
+  if (!/^[0-7]{3}$/.test(mode)) {
+    message.warning('权限格式不正确');
+    return;
+  }
+  const paths = permissionPaths();
+  const recursive = permRecursive.value;
+  closePermNow();
+  const ok = await submitTaskRequest(() =>
+    sshApi.sftpSetMode(sessionId.value, paths, mode, recursive),
+  );
+  if (ok) message.info('已开始设置权限');
+}
+
+async function applyOwner(): Promise<void> {
+  const uid = permUid.value;
+  const gid = permGid.value;
+  if (
+    uid === null ||
+    gid === null ||
+    !Number.isInteger(uid) ||
+    !Number.isInteger(gid) ||
+    uid < 0 ||
+    gid < 0
+  ) {
+    message.warning('UID 和 GID 必须是非负整数');
+    return;
+  }
+  const paths = permissionPaths();
+  const recursive = permRecursive.value;
+  closePermNow();
+  const ok = await submitTaskRequest(() =>
+    sshApi.sftpSetOwner(sessionId.value, paths, uid, gid, recursive),
+  );
+  if (ok) message.info('已开始设置所属');
+}
+
+/* ------------------------------- 上传 ------------------------------- */
+
+const uploadConflict = useStorage<UploadConflict>('haven:ssh:uploadConflict', 'rename');
+const uploadConflictOptions: Array<{ label: string; value: UploadConflict }> = [
+  { label: '跳过', value: 'skip' },
+  { label: '重命名', value: 'rename' },
+  { label: '覆盖', value: 'overwrite' },
+];
+const uploadMenuOpen = ref(false);
+const draggingUpload = ref(false);
+let uploadDragDepth = 0;
+
+interface PendingUpload {
+  file: File;
+  parts: string[];
+}
 
 function pickUpload(): void {
-  fileInput.value?.click();
+  uploadMenuOpen.value = true;
 }
 
-async function onUpload(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const files = [...(input.files ?? [])];
-  input.value = '';
-  await uploadFiles(files);
+function chooseUpload(kind: 'file' | 'folder'): void {
+  uploadMenuOpen.value = false;
+  if (kind === 'file') fileInput.value?.click();
+  else folderInput.value?.click();
 }
 
-function confirmUploadOverwrite(files: File[]): Promise<boolean> {
-  const existing = new Set(items.value.map((item) => item.name));
-  const conflicts = files.filter((file) => existing.has(file.name));
-  if (conflicts.length === 0) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: boolean) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    const names = conflicts
-      .slice(0, 3)
-      .map((file) => file.name)
-      .join('、');
-    const suffix = conflicts.length > 3 ? ` 等 ${conflicts.length} 个` : '';
-    dialog.warning({
-      title: '覆盖同名文件',
-      content: `当前目录已存在 ${names}${suffix}，继续上传会覆盖原文件，是否继续？`,
-      positiveText: '覆盖并上传',
-      negativeText: '取消',
-      onPositiveClick: () => finish(true),
-      onNegativeClick: () => finish(false),
-      onClose: () => finish(false),
-      onMaskClick: () => finish(false),
+function resetUploadInputs(): void {
+  if (fileInput.value) fileInput.value.value = '';
+  if (folderInput.value) folderInput.value.value = '';
+}
+
+let uploadRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleUploadRefresh(): void {
+  if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer);
+  uploadRefreshTimer = setTimeout(() => {
+    uploadRefreshTimer = null;
+    if (sessionId.value && props.show) void load(path.value, { keepOpening: true });
+  }, 350);
+}
+
+async function ensureDirectories(base: string, dirs: string[][]): Promise<boolean> {
+  const created = new Set<string>();
+  for (const parts of dirs) {
+    let current = base;
+    for (const part of parts) {
+      current = joinPath(current, part);
+      created.add(current);
+    }
+  }
+  const ordered = [...created].sort((a, b) => a.split('/').length - b.split('/').length);
+  let createdAny = false;
+  for (const dir of ordered) {
+    const index = dir.lastIndexOf('/');
+    const parent = index <= 0 ? '/' : dir.slice(0, index);
+    const name = dir.slice(index + 1);
+    try {
+      await sshApi.sftpMkdir(sessionId.value, parent, name);
+      createdAny = true;
+    } catch (error) {
+      if ((error as { status?: number }).status !== 409) throw error;
+    }
+  }
+  return createdAny;
+}
+
+async function uploadSftpPending(inputItems: PendingUpload[]): Promise<void> {
+  if (inputItems.length === 0 || !sessionId.value) return;
+  const base = path.value;
+  let uploadItems = inputItems;
+  let skipped = 0;
+  if (uploadConflict.value === 'skip') {
+    const names = inputItems.map((item) => item.parts[0] ?? item.file.name);
+    const existing = new Set(await sshApi.sftpExists(sessionId.value, base, names).catch(() => []));
+    uploadItems = inputItems.filter((item) => {
+      if (item.parts.length === 0) {
+        if (existing.has(item.file.name)) {
+          skipped += 1;
+          return false;
+        }
+        return true;
+      }
+      const top = item.parts[0] as string;
+      if (existing.has(top)) {
+        skipped += 1;
+        return false;
+      }
+      return true;
     });
-  });
-}
-
-async function uploadFiles(files: File[]): Promise<void> {
-  if (files.length === 0) return;
-  if (!(await confirmUploadOverwrite(files))) return;
+    if (uploadItems.length === 0) {
+      resetUploadInputs();
+      message.info(`已跳过 ${skipped} 个同名文件和目录`);
+      return;
+    }
+  }
 
   busy.value = true;
   try {
-    const started = files.map((file) =>
+    const createdDirs = await ensureDirectories(
+      base,
+      uploadItems.map((item) => item.parts),
+    );
+    if (createdDirs) scheduleUploadRefresh();
+    const targets = uploadItems.map((item) => {
+      let dir = base;
+      for (const part of item.parts) dir = joinPath(dir, part);
+      return { file: item.file, path: dir, name: item.file.name };
+    });
+    const started = targets.map((target) =>
       uploads.enqueue({
         target: 'sftp',
-        file,
-        meta: { sessionId: sessionId.value, path: path.value },
-        onSuccess: () => {
-          void load(path.value, { keepOpening: true });
+        file: target.file,
+        meta: {
+          sessionId: sessionId.value,
+          path: target.path,
+          name: target.name,
+          conflict: uploadConflict.value,
+        },
+        onSuccess: (result) => {
+          const wasSkipped = Boolean((result as { skipped?: boolean } | undefined)?.skipped);
+          if (!wasSkipped) scheduleUploadRefresh();
         },
       }),
     );
-
     const outcomes = await Promise.all(started.map((item) => item.done));
-    const done = outcomes.filter((outcome) => outcome.ok).length;
+    const uploaded = outcomes.filter((outcome) => outcome.ok).length;
+    const serverSkipped = outcomes.filter(
+      (outcome) =>
+        outcome.ok && Boolean((outcome.result as { skipped?: boolean } | undefined)?.skipped),
+    ).length;
     const canceled = outcomes.filter((outcome) => outcome.canceled).length;
     const errors = outcomes
       .map((outcome) => outcome.error?.message)
       .filter((text): text is string => Boolean(text));
-
-    if (done > 0) message.success(`已上传 ${done} 个文件`);
+    const skippedTotal = skipped + serverSkipped;
+    const uploadedNow = uploaded - serverSkipped;
+    if (uploadedNow > 0 || skippedTotal > 0) {
+      message.success(
+        skippedTotal > 0
+          ? `已上传 ${uploadedNow} 个文件，跳过 ${skippedTotal} 个同名项`
+          : `已上传 ${uploadedNow} 个文件`,
+      );
+    }
     if (canceled > 0) message.info(`已取消 ${canceled} 个上传`);
-    if (errors.length > 0) message.error(errors.slice(0, 2).join('；'));
+    if (errors.length > 0) message.error(errors.slice(0, 3).join('；'));
+  } catch (err) {
+    message.error((err as Error).message);
   } finally {
     busy.value = false;
+    resetUploadInputs();
   }
 }
 
-function onDrop(event: DragEvent): void {
-  const files = [...(event.dataTransfer?.files ?? [])];
-  if (files.length > 0) void uploadFiles(files);
+function onFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  void uploadSftpPending(Array.from(input.files ?? []).map((file) => ({ file, parts: [] })));
 }
 
-function download(item: SshRemoteItem): void {
-  const url = sshApi.sftpDownloadUrl(sessionId.value, joinPath(path.value, item.name));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = item.name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
+function onFolderChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const uploadItems = Array.from(input.files ?? []).map((file) => {
+    const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
+    const segments = relative.split('/').filter(Boolean);
+    segments.pop();
+    return { file, parts: segments };
+  });
+  void uploadSftpPending(uploadItems);
 }
 
-function downloadZip(item: SshRemoteItem): void {
-  const url = sshApi.sftpDownloadZipUrl(sessionId.value, joinPath(path.value, item.name));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${item.name}.zip`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
+function entryToFile(entry: FileSystemFileEntry): Promise<File> {
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+
+function readAllEntries(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
+  return new Promise((resolve, reject) => {
+    const all: FileSystemEntry[] = [];
+    const read = (): void => {
+      reader.readEntries((batch) => {
+        if (batch.length === 0) {
+          resolve(all);
+          return;
+        }
+        all.push(...batch);
+        read();
+      }, reject);
+    };
+    read();
+  });
+}
+
+async function collectDroppedEntry(
+  entry: FileSystemEntry,
+  parts: string[],
+  out: PendingUpload[],
+): Promise<void> {
+  if (entry.isFile) {
+    out.push({ file: await entryToFile(entry as FileSystemFileEntry), parts });
+    return;
+  }
+  if (!entry.isDirectory) return;
+  const dir = entry as FileSystemDirectoryEntry;
+  const children = await readAllEntries(dir.createReader());
+  for (const child of children) {
+    await collectDroppedEntry(child, [...parts, entry.name], out);
+  }
+}
+
+function isExternalUploadDrag(event: DragEvent): boolean {
+  const transfer = event.dataTransfer;
+  if (!transfer || isInternalSshDrag(event)) return false;
+  return transfer.types.includes('Files');
+}
+
+function onPanelDragEnter(event: DragEvent): void {
+  if (!isExternalUploadDrag(event)) return;
+  uploadDragDepth += 1;
+  draggingUpload.value = true;
+}
+
+function onPanelDragLeave(): void {
+  if (uploadDragDepth === 0) return;
+  uploadDragDepth = Math.max(0, uploadDragDepth - 1);
+  if (uploadDragDepth === 0) draggingUpload.value = false;
+}
+
+function onPanelDragOver(event: DragEvent): void {
+  if (isInternalSshDrag(event)) return;
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  draggingUpload.value = true;
+}
+
+function onPanelDrop(event: DragEvent): void {
+  if (isInternalSshDrag(event)) return;
+  uploadDragDepth = 0;
+  draggingUpload.value = false;
+  const transfer = event.dataTransfer;
+  if (!transfer) return;
+  event.preventDefault();
+  const entries: FileSystemEntry[] = [];
+  for (const item of Array.from(transfer.items ?? [])) {
+    const entry = item.webkitGetAsEntry?.();
+    if (entry) entries.push(entry);
+  }
+  if (entries.length > 0) {
+    void (async () => {
+      const dropped: PendingUpload[] = [];
+      for (const entry of entries) await collectDroppedEntry(entry, [], dropped);
+      await uploadSftpPending(dropped);
+    })();
+    return;
+  }
+  const files = Array.from(transfer.files ?? []);
+  if (files.length > 0) {
+    void uploadSftpPending(files.map((file) => ({ file, parts: [] })));
+  }
 }
 
 /* -------------------------------- 编辑器 -------------------------------- */
@@ -915,42 +1520,6 @@ const editor = reactive({
   mtime: undefined as number | undefined,
   saving: false,
 });
-
-const moveModal = reactive({
-  show: false,
-  mode: 'move' as 'move' | 'copy',
-  target: null as SshRemoteItem | null,
-  targetDir: '/',
-  saving: false,
-});
-
-const permModal = reactive({
-  show: false,
-  target: null as SshRemoteItem | null,
-  mode: '',
-  saving: false,
-});
-
-const jumpModal = reactive({
-  show: false,
-  path: '/',
-});
-
-function openJumpPath(): void {
-  jumpModal.path = path.value;
-  jumpModal.show = true;
-}
-
-function saveJumpPath(): void {
-  const target = jumpModal.path.trim();
-  if (!target) {
-    message.warning('请输入目标路径');
-    return;
-  }
-  jumpModal.show = false;
-  if (target === path.value) void load();
-  else navigate(target);
-}
 
 const editorExt = computed(() => editor.name.split('.').pop()?.toLowerCase() ?? '');
 const editorDirty = computed(() => editor.content !== editor.original);
@@ -989,7 +1558,6 @@ async function openFile(item: SshRemoteItem): Promise<void> {
 async function saveEditor(): Promise<void> {
   if (!editor.path || editor.saving) return;
   editor.saving = true;
-  // 以发出请求时的内容作为已保存基线，保存期间继续输入时仍会保持未保存状态
   const writtenContent = editor.content;
   try {
     const result = await sshApi.sftpWrite(
@@ -1029,21 +1597,80 @@ function closeEditor(): void {
   finishCloseEditor();
 }
 
-async function copyPath(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(path.value);
-    message.success('路径已复制');
-  } catch {
-    message.error('复制失败');
+/* ------------------------------- 快捷键 ------------------------------- */
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element) return false;
+  const tag = element.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable;
+}
+
+function onKeyboard(event: KeyboardEvent): void {
+  if (!props.show || !sessionId.value) return;
+  if (isEditableTarget(event.target) || editor.show) return;
+  if (document.querySelector('.n-modal')) return;
+  const ctrl = event.ctrlKey || event.metaKey;
+  const key = event.key.toLowerCase();
+  if (ctrl && key === 'a') {
+    event.preventDefault();
+    selected.value = new Set(pagedItems.value.map((item) => item.name));
+    return;
+  }
+  if (ctrl && key === 'c') {
+    if (selectedItems.value.length > 0) {
+      event.preventDefault();
+      copySelected('copy');
+    }
+    return;
+  }
+  if (ctrl && key === 'x') {
+    if (selectedItems.value.length > 0) {
+      event.preventDefault();
+      copySelected('cut');
+    }
+    return;
+  }
+  if (ctrl && key === 'v') {
+    if (clipboard.value) {
+      event.preventDefault();
+      void paste();
+    }
+    return;
+  }
+  if (key === 'delete') {
+    if (selectedItems.value.length > 0) {
+      event.preventDefault();
+      deleteSelected();
+    }
+    return;
+  }
+  if (key === 'escape' && selected.value.size > 0) {
+    clearSelection();
+    return;
+  }
+  if (ctrl && key === 'f') {
+    event.preventDefault();
+    openSearch();
   }
 }
 
-defineExpose({ hasPendingWork });
+defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
 </script>
 
 <template>
   <div v-if="show" class="fm-overlay">
-    <section class="fm-panel">
+    <section
+      class="fm-panel"
+      @dragenter="onPanelDragEnter"
+      @dragover="onPanelDragOver"
+      @dragleave="onPanelDragLeave"
+      @drop="onPanelDrop"
+    >
+      <div v-if="draggingUpload" class="fm-drop-mask">
+        <IconUpload class="fm-drop-icon" />
+        <span>松开上传到当前目录</span>
+      </div>
       <header class="fm-titlebar">
         <span class="fm-title">
           文件管理
@@ -1100,7 +1727,7 @@ defineExpose({ hasPendingWork });
               <template #icon><IconArrowUp /></template>
             </NButton>
 
-            <div ref="crumbsRef" class="crumb">
+            <nav ref="crumbsRef" class="crumb">
               <template v-for="(crumb, index) in visibleCrumbs" :key="crumb.path">
                 <IconChevronRight v-if="index > 0" class="crumb-sep" />
                 <NDropdown
@@ -1124,20 +1751,10 @@ defineExpose({ hasPendingWork });
                   :title="crumb.path"
                   @click="navigate(crumb.path)"
                 >
-                  {{ crumb.name === '/' ? '根目录' : crumb.name }}
+                  {{ crumb.name }}
                 </button>
               </template>
-            </div>
-            <NButton
-              class="h-icon-btn"
-              quaternary
-              size="tiny"
-              title="跳转到指定路径"
-              aria-label="跳转到指定路径"
-              @click="openJumpPath"
-            >
-              转到
-            </NButton>
+            </nav>
           </div>
 
           <div class="fm-actions">
@@ -1169,8 +1786,8 @@ defineExpose({ hasPendingWork });
               class="h-icon-btn"
               quaternary
               size="small"
-              title="上传文件"
-              aria-label="上传文件"
+              title="上传"
+              aria-label="上传"
               :disabled="busy"
               @click="pickUpload"
             >
@@ -1196,10 +1813,20 @@ defineExpose({ hasPendingWork });
             >
               <template #icon><IconFilePlus /></template>
             </NButton>
+            <NButton
+              class="h-icon-btn"
+              quaternary
+              size="small"
+              title="粘贴"
+              aria-label="粘贴"
+              :disabled="!clipboard"
+              @click="paste"
+            >
+              <template #icon><IconClipboardPaste /></template>
+            </NButton>
           </div>
         </header>
 
-        <!-- 搜索栏：默认收起，点工具栏搜索按钮展开；收起时清空关键词 -->
         <div v-if="searchOpen" class="fm-subbar">
           <div class="fm-search">
             <SearchInput
@@ -1229,15 +1856,30 @@ defineExpose({ hasPendingWork });
           @toggle-all="toggleSelectAll"
           @clear="clearSelection"
         >
-          <NButton size="tiny" type="error" ghost @click="deleteSelected">删除选中</NButton>
+          <NButton size="tiny" @click="copySelected('copy')">复制</NButton>
+          <NButton size="tiny" @click="copySelected('cut')">剪切</NButton>
+          <NButton
+            v-if="!selectedItems.some((item) => item.type === 'dir')"
+            size="tiny"
+            @click="downloadSelected"
+          >
+            下载
+          </NButton>
+          <NButton size="tiny" type="error" ghost @click="deleteSelected">删除</NButton>
+          <NDropdown
+            trigger="click"
+            size="small"
+            :options="selectionMoreOptions"
+            @select="onSelectionMore"
+          >
+            <NButton size="tiny">更多 ▾</NButton>
+          </NDropdown>
         </SelectionBar>
 
         <div
           class="fm-list-wrap"
           data-long-press-always
           :data-long-press-select="selected.size > 0 ? '' : undefined"
-          @dragover.prevent
-          @drop.prevent="onDrop"
         >
           <ListSkeleton v-if="loading && items.length === 0" variant="list" :count="8" />
           <p v-else-if="error" class="fm-hint error">{{ error }}</p>
@@ -1268,16 +1910,22 @@ defineExpose({ hasPendingWork });
                   </th>
                   <th class="name-col" @click="setSort('name')">
                     名称
-                    <span v-if="sortKey === 'name'" class="sort">{{ sortDesc ? '↓' : '↑' }}</span>
+                    <span v-if="sortKey === 'name'" class="sort">{{
+                      sortDir === 1 ? '↑' : '↓'
+                    }}</span>
                   </th>
                   <th class="size-col" @click="setSort('size')">
                     大小
-                    <span v-if="sortKey === 'size'" class="sort">{{ sortDesc ? '↓' : '↑' }}</span>
+                    <span v-if="sortKey === 'size'" class="sort">{{
+                      sortDir === 1 ? '↑' : '↓'
+                    }}</span>
                   </th>
                   <th class="perm-col">权限 / 所属</th>
-                  <th class="time-col" @click="setSort('time')">
+                  <th class="time-col" title="更新时间" @click="setSort('mtime')">
                     更新时间
-                    <span v-if="sortKey === 'time'" class="sort">{{ sortDesc ? '↓' : '↑' }}</span>
+                    <span v-if="sortKey === 'mtime'" class="sort">{{
+                      sortDir === 1 ? '↑' : '↓'
+                    }}</span>
                   </th>
                   <th class="more-col"></th>
                 </tr>
@@ -1289,10 +1937,17 @@ defineExpose({ hasPendingWork });
                   :class="{
                     selected: selected.has(item.name),
                     'is-opening': isOpening(item),
+                    'drop-target': dropTargetName === item.name,
                   }"
                   :aria-busy="isOpening(item) || undefined"
+                  draggable="true"
                   v-long-press="() => onRowLongPress(item)"
                   @click="onRowClick(item, $event)"
+                  @dragstart="onRowDragStart(item, $event)"
+                  @dragend="onRowDragEnd"
+                  @dragover="onDirDragOver(item, $event)"
+                  @dragleave="onDirDragLeave(item, $event)"
+                  @drop="onDirDrop(item, $event)"
                 >
                   <td class="check-col">
                     <SelectionCheck
@@ -1382,7 +2037,7 @@ defineExpose({ hasPendingWork });
         </div>
 
         <footer class="fm-foot">
-          <button type="button" class="path-text" title="复制路径" @click="copyPath">
+          <button type="button" class="path-text" title="复制路径" @click="copyCurrentPath">
             {{ path }}
           </button>
           <div v-if="totalPages > 1 || totalCount > 0" class="fm-pager">
@@ -1424,6 +2079,39 @@ defineExpose({ hasPendingWork });
       </div>
 
       <FormDialog
+        v-model:show="uploadMenuOpen"
+        title="上传选项"
+        width="sm"
+        mask-closable
+        close-on-esc
+      >
+        <div class="choice-list">
+          <button class="choice-btn" @click="chooseUpload('file')">
+            <IconUpload />
+            <span class="choice-text">
+              <span class="choice-title">上传文件</span>
+              <span class="choice-desc">可一次选择多个文件</span>
+            </span>
+          </button>
+          <button class="choice-btn" @click="chooseUpload('folder')">
+            <IconFolder />
+            <span class="choice-text">
+              <span class="choice-title">上传文件夹</span>
+              <span class="choice-desc">保留本地目录结构</span>
+            </span>
+          </button>
+        </div>
+        <div class="choice-radio">
+          <span class="choice-radio-label">重名时</span>
+          <Select
+            class="conflict-select"
+            v-model:value="uploadConflict"
+            :options="uploadConflictOptions"
+          />
+        </div>
+      </FormDialog>
+
+      <FormDialog
         :show="nameModal.show"
         :title="
           nameModal.mode === 'rename'
@@ -1452,91 +2140,49 @@ defineExpose({ hasPendingWork });
       </FormDialog>
 
       <FormDialog
-        :show="jumpModal.show"
-        title="跳转到路径"
+        :show="permOpen"
+        title="权限与所属"
         width="sm"
-        close-on-esc
-        @mask-click="jumpModal.show = false"
-        @esc="jumpModal.show = false"
-        @update:show="(value) => !value && (jumpModal.show = false)"
+        @mask-click="confirmPermMask"
+        @esc="closePermNow"
+        @update:show="(value) => !value && closePermNow()"
       >
         <NForm label-placement="top" size="small">
-          <FormField label="目录路径" required>
-            <NInput
-              v-model:value="jumpModal.path"
-              placeholder="/home/user"
-              @keydown.enter.prevent="saveJumpPath"
-            />
+          <p class="form-tip">已选择 {{ permTargets.length }} 项</p>
+          <FormField label="权限">
+            <PermissionEditor v-model="permMode" />
           </FormField>
-        </NForm>
-        <template #footer>
-          <FormActions @cancel="jumpModal.show = false" @submit="saveJumpPath" />
-        </template>
-      </FormDialog>
-
-      <FormDialog
-        :show="moveModal.show"
-        :title="moveModal.mode === 'move' ? '移动到' : '复制到'"
-        width="sm"
-        close-on-esc
-        @mask-click="moveModal.show = false"
-        @esc="moveModal.show = false"
-        @update:show="(value) => !value && (moveModal.show = false)"
-      >
-        <NForm label-placement="top" size="small">
-          <FormField label="目标目录" required>
-            <NInput
-              v-model:value="moveModal.targetDir"
-              placeholder="/home/user"
-              @keydown.enter.prevent="saveTransfer"
-            />
-          </FormField>
-          <p class="transfer-hint">
-            将{{ moveModal.mode === 'move' ? '移动' : '复制' }}「{{
-              moveModal.target?.name
-            }}」到该目录。
-          </p>
+          <div class="perm-row">
+            <FormField label="所有者 UID">
+              <NInputNumber v-model:value="permUid" :min="0" />
+            </FormField>
+            <FormField label="所属组 GID">
+              <NInputNumber v-model:value="permGid" :min="0" />
+            </FormField>
+          </div>
+          <NCheckbox v-model:checked="permRecursive">递归应用到所有子目录和文件</NCheckbox>
+          <p class="form-tip">修改权限和所属由远端服务器上的 SSH 账号权限决定。</p>
         </NForm>
         <template #footer>
           <FormActions
-            :loading="moveModal.saving"
-            @cancel="moveModal.show = false"
-            @submit="saveTransfer"
-          />
+            cancel-text="取消"
+            submit-text="保存权限"
+            @cancel="closePermNow()"
+            @submit="applyMode"
+          >
+            <template #extra>
+              <NButton size="small" @click="applyOwner">保存所属</NButton>
+            </template>
+          </FormActions>
         </template>
       </FormDialog>
 
-      <FormDialog
-        :show="permModal.show"
-        title="修改权限"
-        width="sm"
-        close-on-esc
-        @mask-click="permModal.show = false"
-        @esc="permModal.show = false"
-        @update:show="(value) => !value && (permModal.show = false)"
-      >
-        <NForm label-placement="top" size="small">
-          <FormField label="权限位（八进制）" required>
-            <NInput
-              v-model:value="permModal.mode"
-              placeholder="644"
-              maxlength="4"
-              @keydown.enter.prevent="savePerm"
-            />
-          </FormField>
-          <p class="transfer-hint">
-            「{{ permModal.target?.name }}」当前权限 {{ permModal.target?.mode }}，例如
-            644、755、0755。
-          </p>
-        </NForm>
-        <template #footer>
-          <FormActions
-            :loading="permModal.saving"
-            @cancel="permModal.show = false"
-            @submit="savePerm"
-          />
-        </template>
-      </FormDialog>
+      <FileConflictDialog
+        :show="conflictOpen"
+        :names="conflictNames"
+        @update:show="onConflictShow"
+        @choose="chooseConflict"
+      />
 
       <div v-if="editor.show" class="fm-editor-overlay">
         <SshFileEditor
@@ -1552,7 +2198,15 @@ defineExpose({ hasPendingWork });
         />
       </div>
 
-      <input ref="fileInput" type="file" multiple hidden @change="onUpload" />
+      <input ref="fileInput" type="file" multiple hidden @change="onFileChange" />
+      <input
+        ref="folderInput"
+        type="file"
+        webkitdirectory
+        multiple
+        hidden
+        @change="onFolderChange"
+      />
     </section>
   </div>
 </template>
@@ -2100,5 +2754,113 @@ defineExpose({ hasPendingWork });
     border: 0;
     border-radius: 0;
   }
+}
+.list tbody tr.drop-target {
+  background: var(--h-primary-soft);
+  outline: 1px dashed var(--h-primary);
+  outline-offset: -1px;
+}
+
+.fm-drop-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8125rem;
+  color: var(--h-primary);
+  pointer-events: none;
+  background: color-mix(in oklab, var(--h-surface) 82%, transparent);
+  border: 2px dashed var(--h-primary-border);
+  border-radius: 0.75rem;
+}
+
+.fm-drop-icon {
+  font-size: 2rem;
+}
+
+.form-tip {
+  margin: 0;
+  font-size: 0.625rem;
+  line-height: 1.6;
+  color: var(--h-text-dim);
+}
+
+.perm-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.perm-row > * {
+  flex: 1;
+}
+
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.choice-btn {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  padding: 0.625rem 0.75rem;
+  color: var(--h-text);
+  text-align: left;
+  cursor: pointer;
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.choice-btn:hover {
+  background: var(--h-hover);
+  border-color: var(--h-primary-border);
+}
+
+.choice-btn > svg {
+  flex-shrink: 0;
+  font-size: 1.25rem;
+  color: var(--h-primary);
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.choice-title {
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.choice-desc {
+  font-size: 0.625rem;
+  color: var(--h-text-dim);
+}
+
+.choice-radio {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--h-text);
+}
+
+.choice-radio-label {
+  flex-shrink: 0;
+  margin-right: auto;
+  white-space: nowrap;
+}
+
+.conflict-select {
+  flex: 0 0 6.5rem;
+  width: 6.5rem;
 }
 </style>
