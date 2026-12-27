@@ -259,11 +259,8 @@ func musicParseAudioMeta(path string) *musicAudioMeta {
 		}
 		f.Close()
 	}()
-	// 时长：WAV 与 FLAC 独立解析，不依赖标签。
-	meta.Duration = musicParseWAVDuration(path)
-	if meta.Duration <= 0 {
-		meta.Duration = musicParseFLACDuration(path)
-	}
+	// 时长：按文件内容独立解析，不依赖标签。
+	meta.Duration = musicParseDuration(path)
 	return meta
 }
 
