@@ -873,6 +873,74 @@ func TestUploadTestChatAndMusicVideoTargets(t *testing.T) {
 	uploadTestExpect(t, e.jsonReq(http.MethodGet, "/api/uploads/"+badID, e.adminCookie, nil), http.StatusOK)
 }
 
+func TestUploadChatCompleteAsyncTask(t *testing.T) {
+	e := uploadTestNewEnv(t, "")
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	convID := id.New()
+	if _, err := e.db.SQL.ExecContext(ctx,
+		`INSERT INTO chat_conversation (id, type, name, member_count, direct_key, created_at, updated_at)
+		 VALUES (?, 'direct', '', 1, ?, ?, ?)`, convID, e.adminID+":"+e.adminID, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.SQL.ExecContext(ctx,
+		`INSERT INTO chat_member (conversation_id, user_id, role, joined_at, joined_rowid)
+		 VALUES (?, ?, 'member', ?, 0)`, convID, e.adminID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	original := uploadSameDeviceFn
+	uploadSameDeviceFn = func(a, b string) bool { return false }
+	defer func() { uploadSameDeviceFn = original }()
+
+	data := []byte("async chat attachment payload")
+	chatID, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "async-chat.txt", "size": len(data),
+		"mime": "text/plain", "conversationId": convID,
+	})
+	uploadTestExpect(t, uploadTestAppend(t, e, e.adminCookie, chatID, 0, data), http.StatusOK)
+	complete := uploadTestExpect(t, e.jsonReq(http.MethodPost, "/api/uploads/"+chatID+"/complete", e.adminCookie, nil), http.StatusAccepted)
+	body := uploadTestJSONMap(t, complete)
+	taskObj, _ := body["task"].(map[string]any)
+	taskID, _ := taskObj["id"].(string)
+	if taskID == "" {
+		t.Fatalf("missing task id: %s", complete.body)
+	}
+	var detail *taskDetailView
+	for attempt := 0; attempt < 300; attempt++ {
+		detail = e.state.getTaskDetail(e.adminID, taskID)
+		if detail != nil && detail.Status != taskStatusQueued && detail.Status != taskStatusRunning {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if detail == nil || detail.Status != taskStatusDone {
+		t.Fatalf("task detail=%+v", detail)
+	}
+	expectedHash := library.FullHashBuffer(data)
+	result, ok := detail.Result.(map[string]any)
+	if !ok || result["key"] != expectedHash {
+		t.Fatalf("task result=%#v want key=%s", detail.Result, expectedHash)
+	}
+	message, _ := result["message"].(map[string]any)
+	if message == nil || message["id"] != chatID || message["type"] != "file" {
+		t.Fatalf("task message=%+v", result)
+	}
+	uploadTestExpect(t, e.jsonReq(http.MethodGet, "/api/uploads/"+chatID, e.adminCookie, nil), http.StatusNotFound)
+	var msgCount int
+	if err := e.db.SQL.QueryRow("SELECT COUNT(*) FROM chat_message WHERE id = ?", chatID).Scan(&msgCount); err != nil || msgCount != 1 {
+		t.Fatalf("chat_message count=%d err=%v", msgCount, err)
+	}
+	// 后台任务结束后再次 complete 走 replay，仍返回同一结果且不重复建消息。
+	replay := uploadTestJSONMap(t, uploadTestExpect(t, e.jsonReq(http.MethodPost, "/api/uploads/"+chatID+"/complete", e.adminCookie, nil), http.StatusOK))
+	if replay["key"] != expectedHash {
+		t.Fatalf("replay key=%v", replay["key"])
+	}
+	if err := e.db.SQL.QueryRow("SELECT COUNT(*) FROM chat_message WHERE id = ?", chatID).Scan(&msgCount); err != nil || msgCount != 1 {
+		t.Fatalf("chat_message after replay=%d err=%v", msgCount, err)
+	}
+}
+
 func TestUploadTestCrossDeviceTaskOutcome(t *testing.T) {
 	e := uploadTestNewEnv(t, "")
 	original := uploadSameDeviceFn

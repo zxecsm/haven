@@ -205,13 +205,36 @@ func (s *serverState) uploadAssertCanChatDirect(ctx context.Context, userID, con
 	return err
 }
 
+// uploadCompleteHashes 返回上传文件的全量哈希与快速哈希。
+// 正常连续上传直接使用服务端分片阶段增量算出的全量哈希；只有从磁盘 .hash 恢复的会话才复验一次。
+func (s *serverState) uploadCompleteHashes(userID, uploadID, partPath string) (string, string, error) {
+	hashSession, err := uploadEnsureHashSession(s, userID, uploadID, partPath)
+	if err != nil {
+		return "", "", err
+	}
+	var fullHash string
+	if hashSession.trusted {
+		fullHash = hashSession.hasher.digestHex()
+	} else {
+		fullHash, err = library.FullHashFile(partPath)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	quickHash, err := s.uploadQuickHashFile(partPath)
+	if err != nil {
+		return "", "", err
+	}
+	return fullHash, quickHash, nil
+}
+
 func (s *serverState) uploadChatSaveFile(ctx context.Context, userID string, meta *uploadMeta, partPath, fullHash, quickHash string) (map[string]any, error) {
 	spec, err := uploadAttachmentSpec(meta.Kind, meta.Mime, meta.Name)
 	if err != nil {
 		return nil, err
 	}
 	lib := s.uploadLib()
-	stored, err := lib.StoreTempWithHash(ctx, partPath, spec.Mime, fullHash, quickHash)
+	stored, err := lib.PlaceTempWithHash(ctx, partPath, spec.Mime, fullHash, quickHash)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +677,7 @@ func (s *serverState) uploadMusicPublicTrack(ctx context.Context, row *uploadMus
 	}
 }
 
-func (s *serverState) uploadAttachMusicVideo(ctx context.Context, userID string, meta *uploadMeta, partPath string) (map[string]any, error) {
+func (s *serverState) uploadAttachMusicVideo(ctx context.Context, userID string, meta *uploadMeta, partPath, fullHash, quickHash string) (map[string]any, error) {
 	row, err := s.uploadMusicFindTrack(ctx, meta.TrackID)
 	if err != nil {
 		return nil, err
@@ -684,10 +707,16 @@ func (s *serverState) uploadAttachMusicVideo(ctx context.Context, userID string,
 		return nil, apperr.BadRequest("MV 扩展名与文件内容不一致")
 	}
 	lib := s.uploadLib()
-	stored, err := lib.StoreTemp(ctx, partPath, detected)
+	stored, err := lib.PlaceTempWithHash(ctx, partPath, detected, fullHash, quickHash)
 	if err != nil {
 		return nil, err
 	}
+	return s.uploadAttachMusicVideoBlob(ctx, userID, row, stored.Hash, stored.Size)
+}
+
+// uploadAttachMusicVideoBlob 把指定 blob 挂到歌曲的 MV；替换时保留旧引用，失败可回滚。
+func (s *serverState) uploadAttachMusicVideoBlob(ctx context.Context, userID string, row *uploadMusicTrackRow, blobHash string, blobSize int64) (map[string]any, error) {
+	lib := s.uploadLib()
 	now := timeutil.NowMs()
 	previousPath := row.VideoPath
 	restoreRef := func() {
@@ -697,12 +726,12 @@ func (s *serverState) uploadAttachMusicVideo(ctx context.Context, userID string,
 			_ = lib.RemoveRef(context.Background(), "music_video", row.ID)
 		}
 	}
-	if err := lib.SetRef(ctx, "music_video", row.ID, userID, stored.Hash); err != nil {
+	if err := lib.SetRef(ctx, "music_video", row.ID, userID, blobHash); err != nil {
 		return nil, err
 	}
 	if _, err := s.db.SQL.ExecContext(ctx,
 		"UPDATE music_track SET video_path = ?, video_size = ?, updated_at = ? WHERE id = ?",
-		stored.Hash, stored.Size, now, row.ID); err != nil {
+		blobHash, blobSize, now, row.ID); err != nil {
 		restoreRef()
 		return nil, err
 	}

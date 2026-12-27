@@ -385,27 +385,53 @@ func (s *Service) StoreTemp(ctx context.Context, tempPath, mime string) (*Stored
 	return s.storePathWithHashes(ctx, tempPath, mime, hash, quickHash, true)
 }
 
-// StoreTempWithHash 使用上传会话已算好的哈希把临时文件入库。
-// 入库前会重新校验实际内容哈希与简单哈希，避免错误的哈希状态污染内容寻址存储。
-func (s *Service) StoreTempWithHash(ctx context.Context, tempPath, mime, hash, quickHash string) (*StoredBlob, error) {
+// PlaceTempWithHash 将服务端已算好哈希的临时文件登记到内容寻址存储。
+// 哈希由调用方基于服务端接收并写入的同一份内容计算，这里不再整文件复验；
+// 临时文件由调用方在引用和业务记录全部成功后自行清理，失败时可保留用于重试。
+// 目标 blob 不存在时优先硬链接（同设备零拷贝），失败再回退为复制。
+func (s *Service) PlaceTempWithHash(ctx context.Context, tempPath, mime, hash, quickHash string) (*StoredBlob, error) {
 	if !IsBlobHash(hash) || !IsBlobHash(quickHash) {
 		return nil, apperr.BadRequest("文件哈希格式不正确")
 	}
-	actualHash, err := FullHashFile(tempPath)
+	info, err := os.Stat(tempPath)
 	if err != nil {
 		return nil, err
 	}
-	if actualHash != hash {
-		return nil, apperr.BadRequest("文件完整哈希不一致，请重新上传")
+	size := info.Size()
+	if size <= 0 {
+		return nil, apperr.BadRequest("文件为空")
 	}
-	actualQuick, err := QuickHashFile(tempPath)
+	target, err := s.BlobPath(hash)
 	if err != nil {
 		return nil, err
 	}
-	if actualQuick != quickHash {
-		return nil, apperr.BadRequest("文件简单哈希不一致，请重新上传")
+	blob, err := s.blobByHash(ctx, hash)
+	if err != nil {
+		return nil, err
 	}
-	return s.storePathWithHashes(ctx, tempPath, mime, hash, quickHash, true)
+	if !blobFileExists(target) {
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.Link(tempPath, target); err != nil && !blobFileExists(target) {
+			// 跨设备或不支持硬链接时回退复制。
+			temp := target + ".copy-" + randomHex(8)
+			if err := copyFileToPath(tempPath, temp); err != nil {
+				_ = os.Remove(temp)
+				return nil, err
+			}
+			if err := placeExclusiveAtomic(temp, target); err != nil && !errors.Is(err, fs.ErrExist) {
+				_ = os.Remove(temp)
+				return nil, err
+			}
+		}
+	}
+	if blob == nil {
+		if err := s.ensureBlobRow(ctx, hash, quickHash, size, mime); err != nil {
+			return nil, err
+		}
+	}
+	return &StoredBlob{Hash: hash, QuickHash: quickHash, Size: size, Mime: cleanMime(mime)}, nil
 }
 
 func (s *Service) storePathWithHashes(ctx context.Context, sourcePath, mime, hash, quickHash string, removeSource bool) (*StoredBlob, error) {

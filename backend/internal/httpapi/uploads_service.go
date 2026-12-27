@@ -1080,7 +1080,7 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 	}
 
 	var hashSession *uploadHashSession
-	if meta.Purpose == "chat" {
+	if meta.Purpose == "chat" || meta.Purpose == "music-video" {
 		hashSession, err = uploadEnsureHashSession(s, userID, uploadID, partPath)
 		if err != nil {
 			return 0, err
@@ -1163,7 +1163,7 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 	defer unlock()
 
 	meta, metaErr := s.uploadReadMeta(userID, uploadID)
-	if metaErr != nil || meta == nil || meta.Purpose != "file" {
+	if metaErr != nil || meta == nil {
 		result, err := s.uploadCompleteLocked(ctx, userID, uploadID, nil)
 		if err != nil {
 			return nil, err
@@ -1171,19 +1171,30 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 		return &uploadCompleteOutcome{result: result}, nil
 	}
 
-	destRel := meta.Path
-	if destRel == "" {
-		destRel = "/"
+	async := false
+	if meta.Purpose == "file" {
+		destRel := meta.Path
+		if destRel == "" {
+			destRel = "/"
+		}
+		dest, err := s.uploadResolveExistingDir(ctx, userID, destRel)
+		if err != nil {
+			return nil, err
+		}
+		partPath, err := s.uploadPartPath(userID, uploadID)
+		if err != nil {
+			return nil, err
+		}
+		async = !uploadSameDeviceFn(partPath, dest.abs)
+	} else if meta.Purpose == "chat" {
+		// 聊天附件正常与文件库同盘，可直接硬链接入库；跨设备时回退复制并转入后台任务。
+		partPath, err := s.uploadPartPath(userID, uploadID)
+		if err != nil {
+			return nil, err
+		}
+		async = !uploadSameDeviceFn(partPath, s.paths.BlobsDir)
 	}
-	dest, err := s.uploadResolveExistingDir(ctx, userID, destRel)
-	if err != nil {
-		return nil, err
-	}
-	partPath, err := s.uploadPartPath(userID, uploadID)
-	if err != nil {
-		return nil, err
-	}
-	if uploadSameDeviceFn(partPath, dest.abs) {
+	if !async {
 		result, err := s.uploadCompleteLocked(ctx, userID, uploadID, nil)
 		if err != nil {
 			return nil, err
@@ -1202,9 +1213,13 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 		// 排队中被取消或已结束的旧任务不再可用，清除后重新发起。
 		delete(uploadActiveTasks, key)
 	}
+	taskApp := "files"
+	if meta.Purpose == "chat" {
+		taskApp = "chat"
+	}
 	task := s.taskStart(
 		userID,
-		taskStartOptions{App: "files", Type: "upload-complete", Title: "上传落盘：" + meta.Name},
+		taskStartOptions{App: taskApp, Type: "upload-complete", Title: "上传落盘：" + meta.Name},
 		func(tc *taskRunContext) (any, error) {
 			lockKey := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
 			taskUnlock := uploadAcquireLock(lockKey)
@@ -1323,19 +1338,23 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 		if meta.TrackID == "" {
 			return nil, apperr.BadRequest("上传会话缺少歌曲 ID")
 		}
-		attached, err := s.uploadAttachMusicVideo(ctx, userID, meta, partPath)
+		fullHash, quickHash, err := s.uploadCompleteHashes(userID, uploadID, partPath)
+		if err != nil {
+			return nil, err
+		}
+		attached, err := s.uploadAttachMusicVideo(ctx, userID, meta, partPath, fullHash, quickHash)
 		if err != nil {
 			return nil, err
 		}
 		result = attached
 	default:
-		hashSession, err := uploadEnsureHashSession(s, userID, uploadID, partPath)
-		if err != nil {
-			return nil, err
+		if tc != nil {
+			detail := "正在写入文件库：" + meta.Name
+			filesTotal := int64(1)
+			bytesTotal := meta.Size
+			tc.Set(taskProgressUpdate{FilesTotal: &filesTotal, BytesTotal: &bytesTotal, Detail: &detail})
 		}
-		fullHash := hashSession.hasher.digestHex()
-		uploadHashCacheDelete(userID + ":" + uploadID)
-		quickHash, err := s.uploadQuickHashFile(partPath)
+		fullHash, quickHash, err := s.uploadCompleteHashes(userID, uploadID, partPath)
 		if err != nil {
 			return nil, err
 		}
@@ -1346,12 +1365,10 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 		if meta.ConversationID != "" {
 			message, err := s.uploadChatSend(ctx, userID, uploadID, meta, attachment)
 			if err != nil {
-				// 落库后发送失败（如已不在会话/回复目标失效）：释放悬空引用并结束会话，
-				// 避免 .part 已被消费导致重试永远卡在偏移不一致。
+				// 保存文件后发送失败：释放悬空引用但保留会话与 .part，修复后可直接重试 complete。
 				if key, _ := attachment["key"].(string); key != "" {
 					_ = s.lib.RemoveRef(ctx, "chat", chatUploadOwnerID(userID, key))
 				}
-				s.uploadDiscardSession(userID, uploadID)
 				return nil, err
 			}
 			combined := make(map[string]any, len(attachment)+1)
@@ -1362,6 +1379,14 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 			result = combined
 		} else {
 			result = attachment
+		}
+		if tc != nil {
+			filesDone := int64(1)
+			filesTotal := int64(1)
+			bytesDone := meta.Size
+			bytesTotal := meta.Size
+			detail := "落盘完成"
+			tc.Set(taskProgressUpdate{FilesDone: &filesDone, FilesTotal: &filesTotal, BytesDone: &bytesDone, BytesTotal: &bytesTotal, Detail: &detail})
 		}
 	}
 

@@ -6485,7 +6485,7 @@ export interface components {
             challengeId: string;
             fullHash: string;
             /** @enum {string} */
-            purpose: "file" | "chat" | "music" | "wallpaper" | "image" | "avatar" | "bookmark-icon";
+            purpose: "file" | "chat" | "music" | "music-video" | "wallpaper" | "image" | "avatar" | "bookmark-icon";
             path?: string;
             name?: string;
             /** @enum {string} */
@@ -11238,7 +11238,7 @@ export interface operations {
                     "application/json": components["schemas"]["JsonObject"];
                 };
             };
-            /** @description 跨设备落盘后台任务 */
+            /** @description 跨设备落盘后台任务（文件或聊天附件） */
             202: {
                 headers: {
                     [name: string]: unknown;

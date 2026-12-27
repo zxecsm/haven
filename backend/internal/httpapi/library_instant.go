@@ -47,7 +47,7 @@ func (s *serverState) handleLibraryInstantUpload(c *gin.Context) {
 		return
 	}
 	purpose, err := libInstantParseEnum(obj, "purpose", true, []string{
-		"file", "chat", "music", "wallpaper", "image", "avatar", "bookmark-icon",
+		"file", "chat", "music", "music-video", "wallpaper", "image", "avatar", "bookmark-icon",
 	}, "")
 	if err != nil {
 		abortWithError(c, err)
@@ -77,6 +77,8 @@ func (s *serverState) handleLibraryInstantUpload(c *gin.Context) {
 		result, err = s.libraryInstantChatTarget(ctx, user.ID, blob, obj)
 	case "music":
 		result, err = s.libraryInstantMusicTarget(ctx, user.ID, blob, obj)
+	case "music-video":
+		result, err = s.libraryInstantMusicVideoTarget(ctx, user.ID, blob, obj)
 	case "wallpaper":
 		result, err = s.libraryInstantWallpaperTarget(ctx, user.ID, blob, obj)
 	case "image":
@@ -841,4 +843,51 @@ func (s *serverState) libraryInstantMusicTarget(ctx context.Context, userID stri
 		PublishLibrary: musicBoolPtr(true),
 		PlaylistID:     playlistID,
 	})
+}
+
+/* --------------------------------- 音乐 MV --------------------------------- */
+
+func (s *serverState) libraryInstantMusicVideoTarget(ctx context.Context, userID string, blob *library.BlobInfo, obj map[string]any) (any, error) {
+	meta, err := libInstantParseMetaObject(obj)
+	if err != nil {
+		return nil, err
+	}
+	trackID, err := libInstantRequiredTrimmed(meta, "trackId", 64)
+	if err != nil || !id.IsUlid(trackID) {
+		return nil, apperr.BadRequest("歌曲 ID 不正确")
+	}
+	name, err := libInstantRequiredTrimmed(meta, "name", 255)
+	if err != nil {
+		return nil, err
+	}
+	mimeOverride, err := libInstantOptionalString(meta, "mime", 200, false)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.uploadMusicFindTrack(ctx, trackID)
+	if err != nil {
+		return nil, err
+	}
+	if row.UserID != userID {
+		return nil, apperr.Forbidden("只能给自己的歌曲上传 MV")
+	}
+	if err := s.uploadAssertMusicVideoSize(blob.Size); err != nil {
+		return nil, err
+	}
+	rawMime := blob.Mime
+	if mimeOverride != nil && *mimeOverride != "" {
+		rawMime = *mimeOverride
+	}
+	spec, err := uploadNormalizeMusicVideoMeta(name, rawMime)
+	if err != nil {
+		return nil, err
+	}
+	detected, err := uploadDetectMusicVideoMime(s.paths.BlobPath(blob.Hash))
+	if err != nil {
+		return nil, err
+	}
+	if detected != spec.Mime {
+		return nil, apperr.BadRequest("MV 扩展名与文件内容不一致")
+	}
+	return s.uploadAttachMusicVideoBlob(ctx, userID, row, blob.Hash, blob.Size)
 }

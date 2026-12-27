@@ -277,6 +277,9 @@ func uploadUnmarshalB3State(data []byte) (*uploadB3Hasher, error) {
 type uploadHashSession struct {
 	hasher *uploadB3Hasher
 	offset int64
+	// trusted 表示哈希从未落盘的当前进程 0 偏移状态连续算到当前，无需完成时整文件复验。
+	// 从 .hash 文件恢复的会话保持 false。
+	trusted bool
 }
 
 type uploadHashStateFile struct {
@@ -375,7 +378,7 @@ func (s *serverState) uploadLoadHashState(userID, uploadID string) *uploadHashSe
 	if err != nil {
 		return nil
 	}
-	return &uploadHashSession{hasher: hasher, offset: *parsed.Offset}
+	return &uploadHashSession{hasher: hasher, offset: *parsed.Offset, trusted: false}
 }
 
 func uploadEnsureHashSession(s *serverState, userID, uploadID, partPath string) (*uploadHashSession, error) {
@@ -385,11 +388,11 @@ func uploadEnsureHashSession(s *serverState, userID, uploadID, partPath string) 
 		session = s.uploadLoadHashState(userID, uploadID)
 	}
 	if session == nil {
-		session = &uploadHashSession{hasher: uploadNewB3(), offset: 0}
+		session = &uploadHashSession{hasher: uploadNewB3(), offset: 0, trusted: true}
 	}
 	current := uploadSizeOf(partPath)
 	if session.offset > current {
-		session = &uploadHashSession{hasher: uploadNewB3(), offset: 0}
+		session = &uploadHashSession{hasher: uploadNewB3(), offset: 0, trusted: true}
 	}
 	if session.offset < current {
 		f, err := os.Open(partPath)

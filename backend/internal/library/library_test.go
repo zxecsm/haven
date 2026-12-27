@@ -206,7 +206,7 @@ func TestLibStoreDedupeRefsAndFiles(t *testing.T) {
 		t.Fatal("icon preview should be released")
 	}
 
-	// StoreFile / StoreTemp / StoreTempWithHash
+	// StoreFile / StoreTemp / PlaceTempWithHash
 	dir := t.TempDir()
 	sourceFile := filepath.Join(dir, "source.bin")
 	sourceContent := []byte("store file source content")
@@ -243,12 +243,31 @@ func TestLibStoreDedupeRefsAndFiles(t *testing.T) {
 	if err := os.WriteFile(temp2, temp2Content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withHash, err := env.svc.StoreTempWithHash(ctx, temp2, "text/plain", FullHashBuffer(temp2Content), QuickHashBuffer(temp2Content))
+	placed, err := env.svc.PlaceTempWithHash(ctx, temp2, "text/plain", FullHashBuffer(temp2Content), QuickHashBuffer(temp2Content))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if withHash.Hash != FullHashBuffer(temp2Content) {
-		t.Fatal("StoreTempWithHash hash mismatch")
+	if placed.Hash != FullHashBuffer(temp2Content) {
+		t.Fatal("PlaceTempWithHash hash mismatch")
+	}
+	// 临时文件由上传会话在全部步骤成功后清理，入库本身不删除源文件。
+	if _, err := os.Stat(temp2); err != nil {
+		t.Fatalf("PlaceTempWithHash should keep temp file: %v", err)
+	}
+	if _, err := os.Stat(env.paths.BlobPath(placed.Hash)); err != nil {
+		t.Fatalf("PlaceTempWithHash blob missing: %v", err)
+	}
+	// 同一内容再次登记：命中已有 blob，直接复用。
+	temp3 := filepath.Join(dir, "temp3.bin")
+	if err := os.WriteFile(temp3, temp2Content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := env.svc.PlaceTempWithHash(ctx, temp3, "text/plain", FullHashBuffer(temp2Content), QuickHashBuffer(temp2Content))
+	if err != nil || duplicate.Hash != placed.Hash {
+		t.Fatalf("PlaceTempWithHash duplicate=%+v err=%v", duplicate, err)
+	}
+	if _, err := os.Stat(temp3); err != nil {
+		t.Fatalf("PlaceTempWithHash duplicate should keep temp file: %v", err)
 	}
 	if _, err := env.svc.StoreBuffer(ctx, nil, "text/plain"); err == nil {
 		t.Fatal("empty StoreBuffer should fail")

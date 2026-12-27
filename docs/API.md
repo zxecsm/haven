@@ -93,7 +93,7 @@
 
 1. `POST /api/uploads` 创建会话，返回 `{ id, offset, size, chunkSize }`
 2. `PATCH /api/uploads/:id?offset=N`，`Content-Type: application/octet-stream`
-3. `POST /api/uploads/:id/complete` 落盘并返回业务结果
+3. `POST /api/uploads/:id/complete` 落盘并返回业务结果；跨设备文件落盘或跨设备聊天附件（上传临时文件与文件库不在同一磁盘）返回 `202 { task }` 转入后台任务，前端轮询任务结果；聊天附件正常同盘时直接硬链接入库并同步返回
 
 分片冲突返回 `409` 并在 `X-Upload-Offset` 中带上服务端当前偏移。取消上传调用 `DELETE /api/uploads/:id`。
 
@@ -559,7 +559,7 @@ GET /api/notes/stats
 - 上传字段：`file`、`lyrics?`、`visibility=public|private`、`playlistId?`（仅限自己的歌单，上传/秒传成功后直接加入；重复歌曲也会加入）
 - `/tracks/counts` 返回 `{ mine, all, favorites, videos, favoritePlaylists, trashTracks, trashPlaylists }`
 - 编辑封面：`multipart/form-data`，字段 `title`、`artist`、`album`、`lyrics`、`visibility`、`cover`
-- MV 上传走 `/api/uploads`：`purpose=music-video`、`trackId`，只允许歌曲作者，支持 MP4 / WebM，大小上限由后台上传配置决定；完成后返回更新后的 `MusicTrack`
+- MV 上传走 `/api/uploads`：`purpose=music-video`、`trackId`，只允许歌曲作者，支持 MP4 / WebM，大小上限由后台上传配置决定；完成后返回更新后的 `MusicTrack`；上传前同样会尝试文件库秒传（`/api/library/instant-upload` 的 `purpose=music-video`，`meta` 为 `{ trackId, name, mime }`）
 
 ### 10.2 多端播放
 
@@ -911,8 +911,8 @@ GET /api/notes/stats
 - `probe`：`{ size, quickHash }`
 - `challenge/verify`：`{ challengeId, responses: [{ index, hash }] }`
 - `instant-upload`：`{ challengeId, fullHash, purpose, meta? }`
-  - `purpose`：`file`、`chat`、`music`、`wallpaper`、`image`、`avatar`、`bookmark-icon`
-  - `meta` 随 purpose 变化（如文件为 `{ path, name, conflict? }`，音乐为 `{ filename, visibility?, playlistId? }`）
+  - `purpose`：`file`、`chat`、`music`、`music-video`、`wallpaper`、`image`、`avatar`、`bookmark-icon`
+  - `meta` 随 purpose 变化（如文件为 `{ path, name, conflict? }`，音乐为 `{ filename, visibility?, playlistId? }`，音乐 MV 为 `{ trackId, name, mime }`）
 
 ---
 
@@ -1031,6 +1031,7 @@ GET /api/notes/stats
 - `purpose=file` 使用 `path` + `conflict`
 - `purpose=chat` 使用 `kind`、`conversationId?`、`duration`；带 `conversationId` 时完成后直接创建聊天消息；不带 `conversationId` 时仅返回附件（用于群头像等先上传再 `PATCH /api/chat/groups/:id`）
 - `purpose=music-video` 使用 `trackId`，完成后把视频挂到对应歌曲并返回 `MusicTrack`
+- `purpose=chat` 正常与文件库同盘时直接硬链接入库并同步返回；仅上传临时文件与文件库跨设备时 `complete` 返回 `202 { task }` 在后台完成复制和消息创建；分片仍通过 `PATCH` 断点续传
 - 分片最大 10 GB（协议层），实际业务上限见上传配置
 
 ---

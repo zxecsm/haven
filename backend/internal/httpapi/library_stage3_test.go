@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -583,6 +584,75 @@ func TestLibHTTPInstantTargets(t *testing.T) {
 	})
 	if badPurpose.code != 400 || !strings.Contains(badPurpose.problem(t).Detail, "purpose") {
 		t.Fatalf("bad purpose=%d %s", badPurpose.code, badPurpose.body)
+	}
+}
+
+func TestLibHTTPInstantMusicVideo(t *testing.T) {
+	e := libTestNewEnv(t)
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	trackID := id.New()
+	if _, err := e.db.SQL.ExecContext(ctx,
+		`INSERT INTO music_track (id, user_id, title, artist, album, duration, path, cover,
+		   video_path, video_size, lyrics, visibility, size, created_at, updated_at)
+		 VALUES (?, ?, 'MV 测试', '歌手', '', 10, '', '', '', 0, '', 'private', 1000, ?, ?)`,
+		trackID, e.admin.ID, now, now); err != nil {
+		t.Fatal(err)
+	}
+	mv := musicTestMP4(2048, 'V')
+	resp := e.doInstant(e.adminCookie, mv, "video/mp4", "music-video", map[string]any{
+		"trackId": trackID, "name": "instant-mv.mp4", "mime": "video/mp4",
+	})
+	if resp.code != 200 {
+		t.Fatalf("mv instant=%d %s", resp.code, resp.body)
+	}
+	var body struct {
+		Matched bool           `json:"matched"`
+		Result  map[string]any `json:"result"`
+	}
+	resp.json(t, &body)
+	expectedHash := library.FullHashBuffer(mv)
+	if !body.Matched || body.Result["hasVideo"] != true ||
+		body.Result["videoSize"].(float64) != float64(len(mv)) ||
+		!strings.Contains(fmt.Sprint(body.Result["videoUrl"]), "/api/music/video/"+trackID) {
+		t.Fatalf("mv instant body=%s", resp.body)
+	}
+	var videoPath string
+	if err := e.db.SQL.QueryRow("SELECT video_path FROM music_track WHERE id = ?", trackID).Scan(&videoPath); err != nil || videoPath != expectedHash {
+		t.Fatalf("video_path=%q want=%s err=%v", videoPath, expectedHash, err)
+	}
+	if e.state.lib.RefHash(ctx, "music_video", trackID) != expectedHash {
+		t.Fatal("music_video ref should point to blob")
+	}
+	if _, err := os.Stat(e.paths.BlobPath(expectedHash)); err != nil {
+		t.Fatalf("mv blob missing: %v", err)
+	}
+
+	// 非歌曲作者不能秒传挂到别人的歌
+	denied := e.doInstant(e.memberCookie, mv, "video/mp4", "music-video", map[string]any{
+		"trackId": trackID, "name": "steal.mp4", "mime": "video/mp4",
+	})
+	if denied.code != http.StatusForbidden || denied.problem(t).Detail != "只能给自己的歌曲上传 MV" {
+		t.Fatalf("mv instant denied=%d %s", denied.code, denied.body)
+	}
+	// 容器内容不符合、扩展名不支持、歌曲 ID 不合法
+	bad := e.doInstant(e.adminCookie, []byte("not a video"), "video/mp4", "music-video", map[string]any{
+		"trackId": trackID, "name": "bad.mp4", "mime": "video/mp4",
+	})
+	if bad.code != http.StatusBadRequest || bad.problem(t).Detail != "无法识别的 MV 格式，请使用 MP4 / WebM" {
+		t.Fatalf("mv instant bad=%d %s", bad.code, bad.body)
+	}
+	wrongExt := e.doInstant(e.adminCookie, mv, "video/mp4", "music-video", map[string]any{
+		"trackId": trackID, "name": "mv.avi", "mime": "video/x-msvideo",
+	})
+	if wrongExt.code != http.StatusBadRequest || wrongExt.problem(t).Detail != "MV 只支持 MP4 / WebM 格式" {
+		t.Fatalf("mv instant ext=%d %s", wrongExt.code, wrongExt.body)
+	}
+	badTrack := e.doInstant(e.adminCookie, mv, "video/mp4", "music-video", map[string]any{
+		"trackId": "bad", "name": "mv.mp4", "mime": "video/mp4",
+	})
+	if badTrack.code != http.StatusBadRequest || badTrack.problem(t).Detail != "歌曲 ID 不正确" {
+		t.Fatalf("mv instant track=%d %s", badTrack.code, badTrack.body)
 	}
 }
 

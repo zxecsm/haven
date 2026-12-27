@@ -22,6 +22,7 @@ const PURPOSE: Partial<Record<UploadTarget, string>> = {
   file: 'file',
   chat: 'chat',
   music: 'music',
+  'music-video': 'music-video',
   wallpaper: 'wallpaper',
   image: 'image',
   avatar: 'avatar',

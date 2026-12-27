@@ -2416,7 +2416,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '202':
-          description: 跨设备落盘后台任务
+          description: 跨设备落盘后台任务（文件或聊天附件）
           content:
             application/json:
               schema:
@@ -9853,7 +9853,7 @@ components:
         fullHash: { type: string, pattern: '^[a-f0-9]{64}$' }
         purpose:
           type: string
-          enum: [file, chat, music, wallpaper, image, avatar, bookmark-icon]
+          enum: [file, chat, music, music-video, wallpaper, image, avatar, bookmark-icon]
         path: { type: string }
         name: { type: string }
         visibility: { type: string, enum: [public, private] }
