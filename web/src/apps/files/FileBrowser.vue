@@ -44,8 +44,10 @@ import { useElementSize, useStorage } from '@vueuse/core';
 import { filesApi, type FileConflict } from '@/api/files';
 import { musicApi } from '@/api/music';
 import type { UploadConflict } from '@/api/uploads';
+import BackToTop from '@/components/BackToTop.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import SearchInput from '@/components/SearchInput.vue';
@@ -208,6 +210,7 @@ const viewMode = useStorage<'list' | 'grid'>('haven:files:view', 'list');
 const listRowSize = computed(() => Math.round(2.25 * BASE_FONT_SIZE * settings.scale));
 const contentTopInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const listContainer = useVirtualScrollContainer(listRef);
 const gridRef = ref<{
   capturePosition: () => VirtualListAnchor;
   restorePosition: (anchor: VirtualListAnchor) => Promise<boolean>;
@@ -3470,6 +3473,8 @@ onBeforeUnmount(() => {
               </div>
             </template>
           </NVirtualList>
+
+          <BackToTop :container="listContainer" />
         </div>
       </div>
     </div>
@@ -4297,6 +4302,7 @@ onBeforeUnmount(() => {
 
 /* ------------------------------- 列表 ------------------------------- */
 .list {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

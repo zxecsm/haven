@@ -6,8 +6,10 @@ import IconCheck from '~icons/lucide/check';
 import IconChevronDown from '~icons/lucide/chevron-down';
 import IconX from '~icons/lucide/x';
 
+import BackToTop from '@/components/BackToTop.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import SearchInput from '@/components/SearchInput.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { useSettingsStore } from '@/stores/settings';
 import { BASE_FONT_SIZE } from '@/utils/rem';
 
@@ -88,6 +90,7 @@ const triggerRef = ref<HTMLElement | null>(null);
 const triggerWidth = ref(0);
 const panelRef = ref<HTMLElement | null>(null);
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const listContainer = useVirtualScrollContainer(listRef);
 const searchRef = ref<{ focus: () => void } | null>(null);
 const cachedSelection = ref<{ value: string | number; label: string } | null>(null);
 
@@ -538,6 +541,8 @@ useEventListener(
         </NVirtualList>
 
         <div v-else-if="!loading" class="h-select-status">{{ emptyText }}</div>
+
+        <BackToTop :container="listContainer" offset-right="0.375rem" offset-bottom="0.375rem" />
       </div>
     </NPopover>
   </div>
@@ -667,6 +672,7 @@ useEventListener(
 }
 
 .h-select-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;

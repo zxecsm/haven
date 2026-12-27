@@ -28,6 +28,7 @@ import { useDirtyForm } from '@/composables/useDirtyForm';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { formatDuration, musicApi, parseLyrics, type MusicTrackSort } from '@/api/music';
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
@@ -49,6 +50,7 @@ import TrashDialog from '@/components/ui/TrashDialog.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import type { TrashItem, TrashScrollPosition } from '@/components/ui/trash';
 import { usePendingSet } from '@/composables/usePendingSet';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { dangerOption, dividerOption } from '@/utils/dropdown';
 import { APP_COMPACT_WIDTH } from '@/utils/layout';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -65,6 +67,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useMusicHistoryStore } from '@/stores/musicHistory';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
+import { useVolumeHudStore } from '@/stores/volumeHud';
 import { useWindowStore } from '@/stores/window';
 import { deviceLabel } from '@/utils/device';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
@@ -78,6 +81,7 @@ import PlayerPanel from './components/PlayerPanel.vue';
 import TrackEditModal from './components/TrackEditModal.vue';
 
 const auth = useAuthStore();
+const volumeHud = useVolumeHudStore();
 const musicHistory = useMusicHistoryStore();
 const realtime = useRealtimeStore();
 const settings = useSettingsStore();
@@ -553,6 +557,11 @@ const mvRows = computed<MvRow[]>(() => {
 const playlistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const publicPlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
 const favoritePlaylistListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const trackScrollContainer = useVirtualScrollContainer(trackListRef);
+const mvScrollContainer = useVirtualScrollContainer(mvListRef);
+const playlistScrollContainer = useVirtualScrollContainer(playlistListRef);
+const publicPlaylistScrollContainer = useVirtualScrollContainer(publicPlaylistListRef);
+const favoritePlaylistScrollContainer = useVirtualScrollContainer(favoritePlaylistListRef);
 
 /** 刷新列表前记录滚动位置，写回时不会被新内容拉回顶部 */
 function captureScrollTop(instance: InstanceType<typeof NVirtualList> | null): number {
@@ -1897,8 +1906,9 @@ watch(
 
 function changeVolumeBy(delta: number): void {
   const base = isRemoteControlling.value ? remoteTargetVolume.value : volume.value;
-  const next = Math.round((base + delta) * 100) / 100;
-  onVolumeChange(Math.min(1, Math.max(0, next)));
+  const next = Math.min(1, Math.max(0, Math.round((base + delta) * 100) / 100));
+  onVolumeChange(next);
+  volumeHud.show(next);
 }
 
 function isTextInputTarget(target: EventTarget | null): boolean {
@@ -2799,12 +2809,9 @@ function handleMusicCommand(command: MusicCommand): void {
       step(1);
       return;
     case 'volume-up':
-    case 'volume-down': {
-      const delta = command === 'volume-up' ? 0.05 : -0.05;
-      const next = Math.round((remoteVolume.value + delta) * 100) / 100;
-      onVolumeChange(Math.min(1, Math.max(0, next)));
+    case 'volume-down':
+      changeVolumeBy(command === 'volume-up' ? 0.05 : -0.05);
       return;
-    }
   }
 }
 
@@ -4669,6 +4676,12 @@ function onFileChange(event: Event): void {
           </template>
         </NVirtualList>
         <CatEmpty v-else size="xs" text="还没有歌单" hint="建一个歌单，把喜欢的歌收进来" />
+
+        <BackToTop
+          :container="playlistScrollContainer"
+          offset-right="0.5rem"
+          offset-bottom="0.5rem"
+        />
       </div>
 
       <footer class="side-foot h-sidebar-foot">
@@ -4821,6 +4834,8 @@ function onFileChange(event: Event): void {
               </div>
             </template>
           </NVirtualList>
+
+          <BackToTop :container="publicPlaylistScrollContainer" />
         </section>
 
         <section v-else-if="view === 'favorites' && favoritesTab === 'playlists'" class="library">
@@ -4901,6 +4916,8 @@ function onFileChange(event: Event): void {
               </div>
             </template>
           </NVirtualList>
+
+          <BackToTop :container="favoritePlaylistScrollContainer" />
         </section>
 
         <section v-else class="library">
@@ -5153,6 +5170,8 @@ function onFileChange(event: Event): void {
                 </div>
               </template>
             </NVirtualList>
+
+            <BackToTop :container="mvScrollContainer" />
           </div>
 
           <div
@@ -5291,6 +5310,8 @@ function onFileChange(event: Event): void {
                 </div>
               </template>
             </NVirtualList>
+
+            <BackToTop :container="trackScrollContainer" />
           </div>
         </section>
       </div>
@@ -5742,6 +5763,7 @@ function onFileChange(event: Event): void {
 }
 
 .playlists {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -5750,7 +5772,7 @@ function onFileChange(event: Event): void {
   padding: 0;
 }
 
-.playlists > :not(.playlist-virtual) {
+.playlists > :not(.playlist-virtual):not(.h-back-to-top) {
   width: auto;
   margin-right: 0.375rem;
   margin-bottom: 0.5rem;
@@ -6043,13 +6065,17 @@ function onFileChange(event: Event): void {
 }
 
 .library {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
 }
 
-.library > :not(.h-virtual-list):not(.track-list):not(.mv-list):not(.public-playlist-list) {
+.library
+  > :not(.h-virtual-list):not(.track-list):not(.mv-list):not(.public-playlist-list):not(
+    .h-back-to-top
+  ) {
   width: auto;
   margin-right: 0.75rem;
   margin-left: 0.75rem;
@@ -6349,6 +6375,7 @@ function onFileChange(event: Event): void {
 }
 
 .track-list {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -6363,6 +6390,7 @@ function onFileChange(event: Event): void {
 
 /* ------------------------------- MV 网格 ------------------------------- */
 .mv-list {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

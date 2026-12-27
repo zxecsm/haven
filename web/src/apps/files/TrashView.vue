@@ -6,8 +6,10 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useStorage } from '@vueuse/core';
 
 import { filesApi } from '@/api/files';
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import TopProgress from '@/components/TopProgress.vue';
@@ -52,6 +54,7 @@ const nextCursor = ref<string | null>(null);
 const loadingMore = ref(false);
 const bodyRef = ref<HTMLElement | null>(null);
 const trashListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const trashScrollContainer = useVirtualScrollContainer(trashListRef);
 /** 虚拟列表行高：和原来的 32px 行高一致，按界面缩放取整 */
 const trashRowSize = computed(() => Math.round(2 * BASE_FONT_SIZE * settings.scale));
 const trashBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
@@ -487,6 +490,8 @@ onMounted(load);
             </div>
           </template>
         </NVirtualList>
+
+        <BackToTop :container="trashScrollContainer" />
       </div>
     </div>
 
@@ -620,6 +625,7 @@ onMounted(load);
 }
 
 .list {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

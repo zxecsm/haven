@@ -9,8 +9,10 @@ import { NButton, NVirtualList, useMessage } from 'naive-ui';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { filesApi } from '@/api/files';
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import MultiSelectButton from '@/components/ui/MultiSelectButton.vue';
 import SelectionCheck from '@/components/ui/SelectionCheck.vue';
@@ -121,6 +123,7 @@ const TREE_PAGE_SIZE = 100;
 
 /** 虚拟列表行高与当前界面缩放保持一致，避免半像素导致错位 */
 const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const treeScrollContainer = useVirtualScrollContainer(treeListRef);
 const treeRowSize = computed(() => Math.round(1.75 * BASE_FONT_SIZE * settings.scale));
 const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 let treeScrollTop = 0;
@@ -787,6 +790,8 @@ onBeforeUnmount(() => {
           </p>
         </template>
       </NVirtualList>
+
+      <BackToTop :container="treeScrollContainer" />
     </div>
 
     <div v-else class="extra-scroll">
@@ -1032,6 +1037,7 @@ onBeforeUnmount(() => {
 }
 
 .tree-scroll {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

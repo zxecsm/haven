@@ -8,7 +8,9 @@ import {
   type VirtualListAnchor,
   type VirtualListHandle,
 } from '@/composables/useVirtualListController';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { getRootFontSize } from '@/utils/rem';
+import BackToTop from './BackToTop.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -42,6 +44,8 @@ const props = withDefaults(
     maxHeight?: number;
     /** 变化时重建虚拟列表（用于列数/宽度变化后重新测量行高） */
     resetKey?: string | number;
+    /** 向下滚动一段距离后显示「回到顶部」悬浮按钮 */
+    backToTop?: boolean;
   }>(),
   {
     itemResizable: false,
@@ -59,6 +63,7 @@ const props = withDefaults(
     minHeight: undefined,
     maxHeight: undefined,
     resetKey: 0,
+    backToTop: true,
   },
 );
 
@@ -75,6 +80,7 @@ defineSlots<{
 const rootRef = ref<HTMLElement | null>(null);
 const { height: rootHeight } = useElementSize(rootRef);
 const listRef = ref<VirtualListHandle | null>(null);
+const scrollContainer = useVirtualScrollContainer(listRef);
 const renderKey = ref(0);
 
 /**
@@ -376,6 +382,8 @@ defineExpose({
         <slot v-else :item="item" :index="index" />
       </template>
     </NVirtualList>
+
+    <BackToTop v-if="backToTop" :container="scrollContainer" />
 
     <div
       v-if="loadingMore || loadError"

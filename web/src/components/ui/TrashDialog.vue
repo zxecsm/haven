@@ -2,8 +2,10 @@
 import { NButton, NVirtualList } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
@@ -54,6 +56,7 @@ const settings = useSettingsStore();
 const selectedIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const listContainer = useVirtualScrollContainer(listRef);
 /** 回收站原图预览：只对提供了 src 的行生效 */
 const previewOpen = ref(false);
 const previewStart = ref(0);
@@ -311,6 +314,8 @@ defineExpose({ capturePosition, restorePosition });
           />
         </template>
       </NVirtualList>
+
+      <BackToTop :container="listContainer" />
 
       <ImageViewer
         v-if="previewOpen"

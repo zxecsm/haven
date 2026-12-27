@@ -7,8 +7,10 @@ import { NVirtualList } from 'naive-ui';
 import { computed, nextTick, onMounted, ref } from 'vue';
 
 import { formatDuration } from '@/api/music';
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { useSettingsStore } from '@/stores/settings';
 import type { MusicTrack } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
@@ -30,6 +32,7 @@ const emit = defineEmits<{
 
 const settings = useSettingsStore();
 const list = ref<InstanceType<typeof NVirtualList> | null>(null);
+const listContainer = useVirtualScrollContainer(list);
 /** 虚拟列表行高：和原来的 2.75rem 行高一致，按界面缩放取整 */
 const rowSize = computed(() => Math.round(2.75 * BASE_FONT_SIZE * settings.scale));
 const queueInsetY = computed(() => Math.round(0.25 * BASE_FONT_SIZE * settings.scale));
@@ -140,6 +143,8 @@ onMounted(() => {
           </div>
         </template>
       </NVirtualList>
+
+      <BackToTop :container="listContainer" offset-right="0.375rem" offset-bottom="0.375rem" />
     </div>
   </div>
 </template>
@@ -197,6 +202,7 @@ onMounted(() => {
 }
 
 .queue-list {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -205,7 +211,7 @@ onMounted(() => {
   padding: 0;
 }
 
-.queue-list > :not(.queue-virtual) {
+.queue-list > :not(.queue-virtual):not(.h-back-to-top) {
   margin-right: 0.25rem;
   margin-bottom: 0.25rem;
   margin-left: 0.25rem;

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { useDebounceFn, useEventListener, useResizeObserver } from '@vueuse/core';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import CatEmpty from '@/components/CatEmpty.vue';
+import { animateScrollTop, easeOutCubic, prefersReducedMotion } from '@/utils/scrollAnimation';
 
 const props = defineProps<{
   lines: Array<{ time: number; text: string; translation: string }>;
@@ -24,35 +25,57 @@ const viewStyle = computed<Record<string, string>>(() => ({
   '--lyrics-scale': String(props.fontScale ?? 1),
 }));
 
-function scrollToActive(behavior: ScrollBehavior = 'smooth'): void {
+let cancelScroll: (() => void) | null = null;
+
+function stopScroll(): void {
+  cancelScroll?.();
+  cancelScroll = null;
+}
+
+/** 当前行居中；切歌/尺寸变化直接定位，播放推进时用缓动滚动 */
+function scrollToActive(animate: boolean): void {
   const container = root.value;
   const line = container?.querySelector<HTMLElement>('.lyric.active');
   if (!container || !line) return;
 
-  container.scrollTo({
-    top: line.offsetTop - container.clientHeight / 2 + line.clientHeight / 2,
-    behavior,
-  });
+  stopScroll();
+  const max = Math.max(0, container.scrollHeight - container.clientHeight);
+  const target = Math.min(
+    max,
+    Math.max(0, line.offsetTop - container.clientHeight / 2 + line.clientHeight / 2),
+  );
+  const distance = Math.abs(target - container.scrollTop);
+  if (!animate || distance < 1 || prefersReducedMotion()) {
+    container.scrollTop = target;
+    return;
+  }
+
+  const duration = Math.round(Math.min(700, Math.max(320, 280 + Math.sqrt(distance) * 14)));
+  cancelScroll = animateScrollTop(container, target, { duration, easing: easeOutCubic });
 }
 
 const reposition = useDebounceFn(() => {
-  void nextTick(() => scrollToActive('auto'));
+  void nextTick(() => scrollToActive(false));
 }, 60);
 
 useResizeObserver(root, () => reposition());
 useEventListener(window, 'resize', () => reposition());
+// 用户手动滚动时让出控制权，下一次歌词推进再重新居中
+useEventListener(root, 'wheel', stopScroll, { passive: true });
+useEventListener(root, 'touchstart', stopScroll, { passive: true });
+useEventListener(root, 'pointerdown', stopScroll, { passive: true });
 
 watch(
   () => active.value,
   () => {
-    void nextTick(() => scrollToActive());
+    void nextTick(() => scrollToActive(true));
   },
 );
 
 watch(
   () => props.lines,
   () => {
-    void nextTick(() => scrollToActive('auto'));
+    void nextTick(() => scrollToActive(false));
   },
 );
 
@@ -67,8 +90,10 @@ watch(
 );
 
 onMounted(() => {
-  void nextTick(() => scrollToActive('auto'));
+  void nextTick(() => scrollToActive(false));
 });
+
+onBeforeUnmount(stopScroll);
 </script>
 
 <template>
@@ -84,7 +109,10 @@ onMounted(() => {
         v-for="(line, index) in lines"
         :key="`${line.time}-${index}`"
         class="lyric"
-        :class="{ active: index === active }"
+        :class="{
+          active: index === active,
+          near: index !== active && active >= 0 && Math.abs(index - active) <= 2,
+        }"
         @click="emit('seek', line.time)"
       >
         <span class="lyric-text">{{ line.text }}</span>
@@ -122,12 +150,22 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.0625rem;
-  margin: 0.125rem 0;
+  padding: 0.0625rem 0.25rem;
+  margin: 0.25rem 0;
   cursor: pointer;
+  opacity: 0.68;
   transition:
-    color 0.15s ease,
-    transform 0.15s ease,
-    opacity 0.15s ease;
+    color 0.25s ease,
+    opacity 0.38s ease;
+}
+
+.lyric.near {
+  opacity: 0.9;
+}
+
+.lyric:hover,
+.lyric.active {
+  opacity: 1;
 }
 
 .lyric:hover {
@@ -135,22 +173,36 @@ onMounted(() => {
 }
 
 .lyric-text {
-  transition: inherit;
+  display: block;
+  transform-origin: center center;
+  transition:
+    transform 0.46s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.32s ease,
+    text-shadow 0.46s ease;
+}
+
+.align-left .lyric-text {
+  transform-origin: left center;
+}
+
+.align-right .lyric-text {
+  transform-origin: right center;
 }
 
 .lyric-translation {
   font-size: calc(0.75rem * var(--lyrics-scale, 1));
   line-height: 1.6;
   color: var(--h-text-dim);
-  opacity: 0.8;
-  transition: inherit;
+  opacity: 0.82;
+  transition: opacity 0.32s ease;
 }
 
-/* 只高亮原文，翻译保持辅助文字样式 */
+/* 只放大高亮原文，翻译保持辅助文字样式；用 transform 避免行高跳动 */
 .lyric.active .lyric-text {
-  font-size: calc(1rem * var(--lyrics-scale, 1));
   font-weight: 600;
   color: var(--h-primary);
+  text-shadow: 0 0 0.75em color-mix(in oklab, var(--h-primary) 30%, transparent);
+  transform: translateY(-0.0625rem) scale(1.12);
 }
 
 .lyrics-empty {
@@ -167,7 +219,19 @@ onMounted(() => {
   }
 
   .lyric.active .lyric-text {
-    font-size: calc(0.9375rem * var(--lyrics-scale, 1));
+    transform: translateY(-0.0625rem) scale(1.14);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyric,
+  .lyric-text,
+  .lyric-translation {
+    transition: none;
+  }
+
+  .lyric.active .lyric-text {
+    transform: none;
   }
 }
 </style>

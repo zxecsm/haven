@@ -5,9 +5,11 @@ import IconX from '~icons/lucide/x';
 import { NVirtualList, useMessage, type VirtualListInst } from 'naive-ui';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
+import BackToTop from '@/components/BackToTop.vue';
 import SearchInput from '@/components/SearchInput.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 
 import { chatApi } from '@/api/chat';
 import { useRealtimeStore } from '@/stores/realtime';
@@ -45,6 +47,7 @@ const pageSize = 50;
 const searching = ref(false);
 const searchingMore = ref(false);
 const listRef = ref<VirtualListInst | null>(null);
+const listContainer = useVirtualScrollContainer(listRef);
 /** 虚拟列表 item-size 单位是 px，必须等于 .user-row 的 3rem 行高（虚拟列表里没有行间距） */
 const userItemSize = computed(() => 3 * BASE_FONT_SIZE * settings.scale);
 const requests = ref<FriendRequests>({ incoming: [], outgoing: [] });
@@ -481,6 +484,8 @@ onBeforeUnmount(() => {
               </div>
             </template>
           </NVirtualList>
+
+          <BackToTop :container="listContainer" />
         </div>
 
         <p v-if="searchingMore" class="hint">加载中…</p>
@@ -721,12 +726,13 @@ onBeforeUnmount(() => {
 }
 
 .add-viewport {
+  position: relative;
   flex: 1;
   min-height: 0;
   margin-top: 0.5rem;
 }
 
-.add-viewport > :not(.h-vl-inset-x) {
+.add-viewport > :not(.h-vl-inset-x):not(.h-back-to-top) {
   width: auto;
   margin-right: 0.75rem;
   margin-left: 0.75rem;

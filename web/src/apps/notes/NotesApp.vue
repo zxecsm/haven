@@ -18,6 +18,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { notesApi, type NoteTrashItem } from '@/api/notes';
 import { ApiError } from '@/api/http';
+import BackToTop from '@/components/BackToTop.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import DiffView from '@/components/DiffView.vue';
 import HighlightText from '@/components/HighlightText.vue';
@@ -30,6 +31,7 @@ import ShareDialog from '@/components/ShareDialog.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import VirtualList from '@/components/VirtualList.vue';
 import { useCursorList } from '@/composables/useCursorList';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
@@ -96,6 +98,7 @@ const lastNoteId = useStorage<string | null>('haven:notes:last', null);
 
 /** 虚拟列表只渲染可见行，行高按当前界面缩放取整，避免半像素抖动 */
 const treeListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const treeListContainer = useVirtualScrollContainer(treeListRef);
 const treeRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
 const sideBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 let treeScrollTop = 0;
@@ -204,6 +207,7 @@ const trashSelecting = ref(false);
 const TRASH_PAGE_SIZE = 50;
 const TRASH_MAX_PAGE = 100;
 const trashListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const trashListContainer = useVirtualScrollContainer(trashListRef);
 const trashCursor = ref<string | null>(null);
 const trashHasMore = ref(false);
 const trashLoadingMore = ref(false);
@@ -3314,6 +3318,8 @@ useEventListener(window, 'drop', () => {
             hint="点击右上角新建，猫在稿纸上等你"
           />
         </template>
+
+        <BackToTop :container="treeListContainer" />
       </div>
 
       <footer class="side-foot h-sidebar-foot">
@@ -3592,6 +3598,8 @@ useEventListener(window, 'drop', () => {
             </div>
           </template>
         </NVirtualList>
+
+        <BackToTop :container="trashListContainer" />
       </div>
       <template #footer>
         <div class="dialog-actions">
@@ -3907,7 +3915,7 @@ useEventListener(window, 'drop', () => {
   overflow: hidden;
 }
 
-.side-scroll > :not(.h-virtual-list):not(.tree-list):not(.top-progress) {
+.side-scroll > :not(.h-virtual-list):not(.tree-list):not(.top-progress):not(.h-back-to-top) {
   width: auto;
   margin-right: 0.375rem;
   margin-left: 0.375rem;

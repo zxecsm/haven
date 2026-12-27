@@ -17,8 +17,10 @@ import { useStorage } from '@vueuse/core';
 
 import { bookmarksApi, hostOf } from '@/api/bookmarks';
 import { searchApi } from '@/api/search';
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import FolderSelect from '@/components/FolderSelect.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import ListSkeleton from '@/components/ListSkeleton.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import SearchInput from '@/components/SearchInput.vue';
@@ -142,6 +144,7 @@ const GRID_MIN_WIDTH_COMPACT_REM = 13;
 const PAGE_SIZE = 60;
 
 const contentListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const contentListContainer = useVirtualScrollContainer(contentListRef);
 const treeRef = ref<{
   capturePosition: () => { top: number; seq: number };
   restorePosition: (position: { top: number; seq: number }) => Promise<void>;
@@ -2322,6 +2325,8 @@ async function exportBookmarksFile(): Promise<void> {
             </template>
           </NVirtualList>
         </template>
+
+        <BackToTop :container="contentListContainer" />
       </div>
     </main>
 
@@ -2645,6 +2650,7 @@ async function exportBookmarksFile(): Promise<void> {
 }
 
 .content {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -2654,7 +2660,7 @@ async function exportBookmarksFile(): Promise<void> {
   overflow: hidden;
 }
 
-.content > :not(.card-list) {
+.content > :not(.card-list):not(.h-back-to-top) {
   width: auto;
   margin-right: 1rem;
   margin-left: 1rem;

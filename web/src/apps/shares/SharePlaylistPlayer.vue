@@ -20,6 +20,7 @@ import LyricsView from '@/apps/music/components/LyricsView.vue';
 import VirtualList from '@/components/VirtualList.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import { useSettingsStore } from '@/stores/settings';
+import { useVolumeHudStore } from '@/stores/volumeHud';
 import type { PublicPlaylistShare } from '@/types/api';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { usePlayModePref, useVolumePref } from '@/utils/musicPrefs';
@@ -69,6 +70,7 @@ const lyricsCache = new Map<string, Array<{ time: number; text: string; translat
 let lyricsSeq = 0;
 
 const settings = useSettingsStore();
+const volumeHud = useVolumeHudStore();
 const currentTrack = computed(() => props.tracks[currentIndex.value] ?? null);
 /** 歌单里只要有一首带 MV，就给所有行预留 MV 按钮位，保证时长列对齐 */
 const hasAnyVideo = computed(() => props.tracks.some((track) => track.hasVideo));
@@ -282,8 +284,9 @@ function cycleMode(): void {
 }
 
 function changeVolumeBy(delta: number): void {
-  const next = Math.round((volume.value + delta) * 100) / 100;
-  volume.value = Math.min(1, Math.max(0, next));
+  const next = Math.min(1, Math.max(0, Math.round((volume.value + delta) * 100) / 100));
+  volume.value = next;
+  volumeHud.show(next);
 }
 
 function isTextInputTarget(target: EventTarget | null): boolean {

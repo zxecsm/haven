@@ -34,8 +34,10 @@ import {
 import SharePlaylistPlayer from '@/apps/shares/SharePlaylistPlayer.vue';
 import PublicNoteTreeItem from '@/apps/shares/PublicNoteTreeItem.vue';
 import logoPaw from '@/assets/images/logo-paw.png';
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import FolderSelect from '@/components/FolderSelect.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import HavenLogo from '@/components/HavenLogo.vue';
 import ImageViewer from '@/components/ImageViewer.vue';
 import VirtualList from '@/components/VirtualList.vue';
@@ -198,6 +200,8 @@ const notebookRows = computed<FlatNoteRow[]>(() =>
     'root',
   ),
 );
+const notebookListRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const notebookListContainer = useVirtualScrollContainer(notebookListRef);
 const selectedNotebookId = ref<string | null>(null);
 const selectedNotebookNote = ref<PublicNoteShare['note'] | null>(null);
 const notebookNoteLoading = ref(false);
@@ -1026,6 +1030,7 @@ onMounted(() => {
             >
               <NVirtualList
                 v-if="notebookRows.length > 0"
+                ref="notebookListRef"
                 class="nb-tree-list h-vl-inset-x"
                 :style="{
                   '--nb-row-height': `${notebookRowSize}px`,
@@ -1070,6 +1075,8 @@ onMounted(() => {
                 hint="这个分类还在等第一篇笔记"
               />
               <p v-else class="hint">加载中…</p>
+
+              <BackToTop :container="notebookListContainer" />
             </aside>
 
             <div class="nb-main">
@@ -2063,6 +2070,7 @@ onMounted(() => {
 }
 
 .nb-side {
+  position: relative;
   height: 100%;
   max-height: 100%;
   overflow: hidden;

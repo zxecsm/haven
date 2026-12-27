@@ -4,7 +4,9 @@ import IconInbox from '~icons/lucide/inbox';
 import { NVirtualList } from 'naive-ui';
 import { computed, nextTick, ref } from 'vue';
 
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { useSettingsStore } from '@/stores/settings';
 import type { BookmarkGroup } from '@/types/api';
 import { BASE_FONT_SIZE } from '@/utils/rem';
@@ -43,6 +45,7 @@ const visibleRows = computed(() => flattenVisibleGroups(roots.value, props.expan
 
 /** 虚拟列表行高与界面缩放保持一致，避免半像素导致错位 */
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const treeScrollContainer = useVirtualScrollContainer(listRef);
 const treeRowSize = computed(() => Math.round(1.875 * BASE_FONT_SIZE * settings.scale));
 const treeBottomInset = computed(() => Math.round(0.5 * BASE_FONT_SIZE * settings.scale));
 let treeScrollTop = 0;
@@ -256,6 +259,8 @@ defineExpose({ capturePosition, restorePosition });
         text="还没有分组"
         hint="点右上角 + 新建第一个分组"
       />
+
+      <BackToTop :container="treeScrollContainer" />
     </div>
   </div>
 </template>
@@ -273,6 +278,7 @@ defineExpose({ capturePosition, restorePosition });
 }
 
 .tree-scroll {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -281,7 +287,7 @@ defineExpose({ capturePosition, restorePosition });
   overflow: hidden;
 }
 
-.tree-scroll > :not(.tree-list) {
+.tree-scroll > :not(.tree-list):not(.h-back-to-top) {
   width: auto;
   margin-right: 0.375rem;
   margin-left: 0.375rem;

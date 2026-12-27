@@ -6,8 +6,10 @@ import { useSafeDialog } from '@/composables/useSafeDialog';
 import { useDirtyForm } from '@/composables/useDirtyForm';
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue';
 
+import BackToTop from '@/components/BackToTop.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import ListSkeleton from '@/components/ListSkeleton.vue';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import SelectionBar from '@/components/SelectionBar.vue';
 import TopProgress from '@/components/TopProgress.vue';
 import FormActions from '@/components/ui/FormActions.vue';
@@ -89,6 +91,7 @@ const intentStore = useRemindersIntentStore();
 
 const appRef = ref<HTMLElement | null>(null);
 const listRef = ref<InstanceType<typeof NVirtualList> | null>(null);
+const listContainer = useVirtualScrollContainer(listRef);
 const { width: appWidth } = useElementSize(appRef);
 const compactAdd = computed(() => appWidth.value > 0 && appWidth.value < 420);
 
@@ -1288,6 +1291,8 @@ onBeforeUnmount(() => {
         <span>加载失败：{{ activeList.error }}</span>
         <button type="button" @click="retryLoad">重试</button>
       </p>
+
+      <BackToTop :container="listContainer" />
     </div>
 
     <FormDialog
@@ -1412,7 +1417,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.content > :not(.reminder-list):not(.top-progress) {
+.content > :not(.reminder-list):not(.top-progress):not(.h-back-to-top) {
   width: auto;
   margin-right: 0.75rem;
   margin-left: 0.75rem;

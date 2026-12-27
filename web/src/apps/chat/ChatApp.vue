@@ -41,6 +41,7 @@ import {
 } from 'naive-ui';
 import { usePendingSet } from '@/composables/usePendingSet';
 import { useSafeDialog } from '@/composables/useSafeDialog';
+import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 
 import {
@@ -50,6 +51,7 @@ import {
   chatPreview,
   type ChatUploadResult,
 } from '@/api/chat';
+import BackToTop from '@/components/BackToTop.vue';
 import ImageViewer, { type ViewerImage } from '@/components/ImageViewer.vue';
 import HighlightText from '@/components/HighlightText.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
@@ -170,6 +172,7 @@ const contactQuery = ref('');
 const contactsNextCursor = ref<string | null>(null);
 const contactsTotal = ref(0);
 const contactsListRef = ref<VirtualListInst | null>(null);
+const contactsListContainer = useVirtualScrollContainer(contactsListRef);
 let contactsScrollTop = 0;
 const pendingContactReorder = ref(false);
 /** 虚拟列表 item-size 单位是 px，按当前界面缩放把 rem 行高换算成 px */
@@ -4623,6 +4626,8 @@ onBeforeUnmount(() => {
               </button>
             </template>
           </NVirtualList>
+
+          <BackToTop :container="contactsListContainer" offset-right="0.375rem" />
         </div>
 
         <p v-if="contactsLoadingMore" class="contacts-loading">加载中…</p>
@@ -5949,11 +5954,12 @@ onBeforeUnmount(() => {
 }
 
 .contacts-viewport {
+  position: relative;
   flex: 1;
   min-height: 0;
 }
 
-.contacts-viewport > :not(.h-vl-inset-x) {
+.contacts-viewport > :not(.h-vl-inset-x):not(.h-back-to-top) {
   width: auto;
   margin-right: 0.375rem;
   margin-bottom: 0.5rem;
