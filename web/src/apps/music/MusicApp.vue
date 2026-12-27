@@ -67,8 +67,9 @@ import { useAuthStore } from '@/stores/auth';
 import { useMusicHistoryStore } from '@/stores/musicHistory';
 import { useRealtimeStore } from '@/stores/realtime';
 import { useSettingsStore } from '@/stores/settings';
+import { useTrackHudStore } from '@/stores/trackHud';
 import { useVolumeHudStore } from '@/stores/volumeHud';
-import { useWindowStore } from '@/stores/window';
+import { effectiveZ, useWindowStore } from '@/stores/window';
 import { deviceLabel } from '@/utils/device';
 import { imageFailed, markImageFailed } from '@/utils/imageError';
 import { onMusicCommand, type MusicCommand } from '@/utils/musicCommands';
@@ -81,6 +82,7 @@ import PlayerPanel from './components/PlayerPanel.vue';
 import TrackEditModal from './components/TrackEditModal.vue';
 
 const auth = useAuthStore();
+const trackHud = useTrackHudStore();
 const volumeHud = useVolumeHudStore();
 const musicHistory = useMusicHistoryStore();
 const realtime = useRealtimeStore();
@@ -2141,6 +2143,7 @@ onBeforeUnmount(() => {
   if (libraryReloadTimer) clearTimeout(libraryReloadTimer);
   if (deferredRealtimeTimer) clearTimeout(deferredRealtimeTimer);
   musicCommandOff?.();
+  trackHud.hide();
   releasePlaybackOnLeave();
   realtime.unregisterDevice();
   if (isRemoteControlling.value) exitRemoteControl(false);
@@ -2407,6 +2410,7 @@ function applyRemotePlayback(
 
   current.value = sameTrack ? { ...current.value, ...state.track } : state.track;
   lastTrackId.value = state.track.id;
+  if (!sameTrack && sameDevice && state.playing) showTrackChangeHud(state.track);
   if (!sameTrack || (state.track.lyrics ?? '') !== lyricsText.value) {
     setLyrics(current.value);
   }
@@ -2631,8 +2635,31 @@ async function takeOver(play = true, positionOverride?: number): Promise<void> {
   await pushPlaybackState(true);
 }
 
+/** 音乐窗口是否被隐藏：最小化，或被其他窗口盖住 */
+function musicWindowHidden(): boolean {
+  const musicWin = windows.windows.find((item) => item.app === 'music');
+  if (!musicWin) return false;
+  if (musicWin.minimized) return true;
+  const musicZ = effectiveZ(musicWin);
+  return windows.windows.some(
+    (item) => item.id !== musicWin.id && !item.minimized && effectiveZ(item) > musicZ,
+  );
+}
+
+/** 看不到音乐窗口时，在顶部居中短暂提示切歌 */
+function showTrackChangeHud(track: MusicTrack): void {
+  if (!musicWindowHidden()) return;
+  trackHud.show({
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    coverUrl: track.coverUrl,
+  });
+}
+
 async function setCurrent(track: MusicTrack, autoplay: boolean, sync = true): Promise<void> {
   const seq = ++currentSeq;
+  const trackChanged = current.value?.id !== track.id;
   if (sync) {
     activeDeviceId.value = deviceId.value;
     activeDeviceName.value = deviceDisplayName.value;
@@ -2644,6 +2671,7 @@ async function setCurrent(track: MusicTrack, autoplay: boolean, sync = true): Pr
   currentTime.value = 0;
   duration.value = track.duration;
   updateMediaSession();
+  if (trackChanged && autoplay) showTrackChangeHud(track);
 
   // 先出声再补详情：音频只依赖 streamUrl，换歌后浏览器会立刻按 Range 请求音频。
   // 详情接口（歌词等）放在后面，不再挡在“点击 → 出声”的关键路径上。

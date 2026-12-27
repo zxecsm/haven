@@ -15,6 +15,7 @@ import AppearanceControl from '@/components/AppearanceControl.vue';
 import AppUpdateDialog from '@/components/AppUpdateDialog.vue';
 import CatWalkLoader from '@/components/CatWalkLoader.vue';
 import ClickHearts from '@/components/ClickHearts.vue';
+import TrackHud from '@/components/TrackHud.vue';
 import VolumeHud from '@/components/VolumeHud.vue';
 import { installTouchDrag } from '@/composables/useTouchDrag';
 import { useSettingsStore } from '@/stores/settings';
@@ -158,6 +159,7 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
         </Suspense>
         <ClickHearts />
         <VolumeHud />
+        <TrackHud />
         <AppUpdateDialog />
         <AppearanceControl
           v-if="showRouteAppearance"
