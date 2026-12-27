@@ -1018,6 +1018,25 @@ func TestNotifyStage5ForwardingAndSSRF(t *testing.T) {
 	_ = alice
 }
 
+func TestNotifyStage5ForwardTestNetworkErrorResult(t *testing.T) {
+	env := newNotifTestEnv(t, notifTestEnvOptions{})
+	_, adminCookie := env.newUser("fwd_net_admin", "管理员", "admin", true)
+	res := env.doJSON(http.MethodPost, "/api/notifications/forward/test", adminCookie, notifForwardConfigMap("http://127.0.0.1:1/hook", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("network error forward test status=%d body=%s", res.Code, res.Body)
+	}
+	body := res.mapBody(t)
+	if body["ok"] != false || notifNum(t, body["status"]) != 0 {
+		t.Fatalf("network error forward test body=%+v", body)
+	}
+	if notifNum(t, body["attempts"]) < 1 || body["durationMs"] == nil {
+		t.Fatalf("network error forward test attempts/duration=%+v", body)
+	}
+	if text, _ := body["response"].(string); text == "" {
+		t.Fatalf("network error forward test missing response error: %+v", body)
+	}
+}
+
 func TestNotifyStage5ForwardTestRateLimit(t *testing.T) {
 	env := newNotifTestEnv(t, notifTestEnvOptions{
 		updateConfig: func(cfg *config.FileConfig) error {

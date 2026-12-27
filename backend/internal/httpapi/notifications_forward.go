@@ -931,7 +931,15 @@ func (s *serverState) sendForward(reqCtx context.Context, config forwardConfig, 
 		return *last, nil
 	}
 	if lastErr != nil {
-		return forwardResult{}, lastErr
+		// 网络错误（拒绝连接、超时、DNS 失败等）也作为一次正常的失败结果返回，
+		// 便于“测试发送”等调用方展示失败原因，而不是变成 500 未预期错误。
+		return forwardResult{
+			OK:         false,
+			Status:     0,
+			DurationMs: timeutil.NowMs() - started,
+			Response:   truncateString(lastErr.Error(), 1000),
+			Attempts:   attempts,
+		}, nil
 	}
 	return forwardResult{}, errors.New("转发失败")
 }

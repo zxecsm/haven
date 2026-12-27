@@ -199,6 +199,8 @@ interface DragState {
   startY: number;
   rect: WindowRect;
   pointerId: number;
+  /** 从最大化状态开始拖动：第一次真正移动时才还原，避免单击/双击标题栏时提前还原 */
+  pendingRestore: boolean;
 }
 
 const MIN_WIDTH_REM = 23.75;
@@ -243,8 +245,18 @@ function onMove(event: PointerEvent): void {
   if (!drag || event.pointerId !== drag.pointerId) return;
   event.preventDefault();
 
-  const dx = pxToRem(event.clientX - drag.startX);
-  const dy = pxToRem(event.clientY - drag.startY);
+  const rawDx = event.clientX - drag.startX;
+  const rawDy = event.clientY - drag.startY;
+  if (drag.pendingRestore) {
+    // 留一点抖动阈值，避免双击时的轻微位移提前触发还原
+    if (Math.abs(rawDx) < 3 && Math.abs(rawDy) < 3) return;
+    drag.pendingRestore = false;
+    store.toggleMaximize(props.win.id);
+    drag.rect = { ...props.win.rect };
+  }
+
+  const dx = pxToRem(rawDx);
+  const dy = pxToRem(rawDy);
   const base = drag.rect;
   let next: WindowRect;
 
@@ -310,11 +322,8 @@ function end(): void {
 function begin(event: PointerEvent, mode: DragMode): void {
   if (event.pointerType === 'mouse' && event.button !== 0) return;
 
-  // 最大化时只允许拖动，先还原再继续拖
-  if (props.win.maximized) {
-    if (mode !== 'move') return;
-    store.toggleMaximize(props.win.id);
-  }
+  // 最大化时只允许拖动标题栏；真正开始拖动后再还原，避免影响双击还原
+  if (props.win.maximized && mode !== 'move') return;
 
   event.preventDefault();
   store.focus(props.win.id);
@@ -325,6 +334,7 @@ function begin(event: PointerEvent, mode: DragMode): void {
     startY: event.clientY,
     rect: { ...props.win.rect },
     pointerId: event.pointerId,
+    pendingRestore: props.win.maximized,
   };
 
   document.body.classList.add('is-window-acting');
