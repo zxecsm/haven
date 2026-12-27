@@ -44,7 +44,6 @@ console.info(
 );
 
 initPageIcon();
-registerServiceWorker();
 initPwaInstall();
 installShiftSelectionGuard();
 installRequestActivityTracking();
@@ -54,6 +53,7 @@ useSettingsStore();
 
 app.use(router);
 app.mount('#app');
+registerServiceWorker();
 void injectCustomCode();
 
 /**

@@ -1,28 +1,28 @@
-const CACHE_NAME = 'haven-static-__HAVEN_SW_VERSION__';
-// 缓存条目上限。构建产物和首页导航会被保留，优先淘汰运行时图片等资源。
-const MAX_CACHE_ENTRIES = 240;
+const CACHE_VERSION = '__HAVEN_SW_VERSION__';
+const PRECACHE_NAME = `haven-precache-${CACHE_VERSION}`;
+const RUNTIME_NAME = 'haven-runtime';
+const PRECACHE_URLS = __HAVEN_PRECACHE__;
+const PRECACHE_URL_SET = new Set(PRECACHE_URLS);
+const SHELL_URL = '/';
+
+// 运行时缓存上限（预缓存单独存放，不参与淘汰）。
+const MAX_RUNTIME_ENTRIES = 240;
 const TRIM_DELAY = 1500;
 
 let trimTimer = null;
 
-function isProtectedRequest(request) {
-  const url = new URL(request.url);
-  // 首页导航和带哈希的构建产物不参与淘汰，避免离线时缺资源。
-  // 构建产物每次发版都换名字，缓存名也跟着换，不会无限增长。
-  return url.pathname === '/' || url.pathname.startsWith('/assets/');
+function openPrecache() {
+  return caches.open(PRECACHE_NAME);
 }
 
-async function trimCache() {
-  const cache = await caches.open(CACHE_NAME);
+async function trimRuntimeCache() {
+  const cache = await caches.open(RUNTIME_NAME);
   const requests = await cache.keys();
-  const overflow = requests.length - MAX_CACHE_ENTRIES;
+  const overflow = requests.length - MAX_RUNTIME_ENTRIES;
   if (overflow <= 0) return;
 
-  let removed = 0;
-  for (const request of requests) {
-    if (removed >= overflow) break;
-    if (isProtectedRequest(request)) continue;
-    if (await cache.delete(request)) removed += 1;
+  for (const request of requests.slice(0, overflow)) {
+    await cache.delete(request);
   }
 }
 
@@ -30,12 +30,79 @@ function scheduleTrim() {
   if (trimTimer) return;
   trimTimer = setTimeout(() => {
     trimTimer = null;
-    void trimCache();
+    void trimRuntimeCache();
   }, TRIM_DELAY);
 }
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
+async function handleNavigation(request) {
+  try {
+    const response = await fetch(request);
+    const contentType = response.headers.get('content-type') || '';
+    if (response.ok && contentType.includes('text/html')) {
+      const html = await response.clone().text();
+      // 开发模式下主动注销旧的 Service Worker，避免继续拦截 /src 模块
+      if (html.includes('/src/main.ts')) {
+        await self.registration.unregister().catch(() => undefined);
+        return response;
+      }
+      const cache = await openPrecache();
+      await cache.put(SHELL_URL, response.clone());
+    }
+    return response;
+  } catch {
+    const cache = await openPrecache();
+    return (await cache.match(SHELL_URL)) || Response.error();
+  }
+}
+
+async function precacheFirst(request, pathname) {
+  const cache = await openPrecache();
+  const cached = await cache.match(pathname);
+  if (cached) return cached;
+
+  const response = await fetch(request);
+  if (response.ok) {
+    await cache.put(pathname, response.clone());
+  }
+  return response;
+}
+
+async function runtimeCacheFirst(request) {
+  const cache = await caches.open(RUNTIME_NAME);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+
+  const response = await fetch(request);
+  if (response.status === 200) {
+    await cache.put(request, response.clone());
+    scheduleTrim();
+  }
+  return response;
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await openPrecache();
+      const urls = [...PRECACHE_URLS, SHELL_URL];
+      // 全部静态资源预缓存成功后才激活，避免新版本缺资源
+      try {
+        await Promise.all(
+          urls.map(async (url) => {
+            const response = await fetch(url);
+            if (!response.ok) {
+              throw new Error(`预缓存失败: ${url} (${response.status})`);
+            }
+            await cache.put(url, response);
+          }),
+        );
+      } catch (error) {
+        await caches.delete(PRECACHE_NAME);
+        throw error;
+      }
+      await self.skipWaiting();
+    })(),
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -44,11 +111,13 @@ self.addEventListener('activate', (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((key) => key.startsWith('haven-') && key !== CACHE_NAME)
+          .filter(
+            (key) => key.startsWith('haven-') && key !== PRECACHE_NAME && key !== RUNTIME_NAME,
+          )
           .map((key) => caches.delete(key)),
       );
       await self.clients.claim();
-      await trimCache();
+      await trimRuntimeCache();
     })(),
   );
 });
@@ -60,19 +129,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
-
-  // 固定文件名的资源不交给 SW：图标 / manifest / favicon 换了之后必须能立即生效，
-  // 由服务端的 Cache-Control: no-cache + ETag 负责校验。构建产物带内容哈希，
-  // 可以放心继续走下面的 cache-first。
-  if (
-    url.pathname.startsWith('/icons/') ||
-    url.pathname === '/favicon.ico' ||
-    url.pathname === '/manifest.json' ||
-    url.pathname === '/manifest.webmanifest' ||
-    url.pathname === '/sw.js'
-  ) {
-    return;
-  }
+  if (url.pathname === '/sw.js') return;
+  // Range 请求（音视频拖动等）交给浏览器直接处理
+  if (request.headers.has('range')) return;
 
   // Vite 开发服务器模块不能走缓存，否则改完代码刷新还是旧页面
   if (
@@ -85,40 +144,16 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode === 'navigate') {
-    event.respondWith(
-      (async () => {
-        try {
-          const response = await fetch(request);
-          // 开发模式下主动注销旧的 Service Worker，避免继续拦截 /src 模块
-          const html = await response.clone().text();
-          if (html.includes('/src/main.ts')) {
-            await self.registration.unregister().catch(() => undefined);
-          }
-
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put('/', response.clone());
-          scheduleTrim();
-          return response;
-        } catch {
-          return (await caches.match('/')) || Response.error();
-        }
-      })(),
-    );
+    event.respondWith(handleNavigation(request));
     return;
   }
 
-  event.respondWith(
-    (async () => {
-      const cached = await caches.match(request);
-      if (cached) return cached;
+  // 构建产物和固定名静态文件（图标 / manifest / favicon）全部 cache-first
+  if (PRECACHE_URL_SET.has(url.pathname)) {
+    event.respondWith(precacheFirst(request, url.pathname));
+    return;
+  }
 
-      const response = await fetch(request);
-      if (response.ok) {
-        const cache = await caches.open(CACHE_NAME);
-        await cache.put(request, response.clone());
-        scheduleTrim();
-      }
-      return response;
-    })(),
-  );
+  // 其余同源 GET（例如用户上传的图片直链）走可淘汰的运行时缓存
+  event.respondWith(runtimeCacheFirst(request));
 });

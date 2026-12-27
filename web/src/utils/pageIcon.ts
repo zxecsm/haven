@@ -41,7 +41,8 @@ export function registerServiceWorker(): void {
     }
     return;
   }
-  window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js').catch(() => undefined);
-  });
+  // 尽早注册以提前开始预缓存；sw.js 不走 HTTP 缓存，发版后可及时拿到新版本
+  void navigator.serviceWorker
+    .register('/sw.js', { updateViaCache: 'none' })
+    .catch(() => undefined);
 }
