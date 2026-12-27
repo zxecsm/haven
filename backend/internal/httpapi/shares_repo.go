@@ -282,22 +282,42 @@ func shareListActiveFileTargets(ctx context.Context, q shareQuerier, userID stri
 	return shareScanRows(rows, err)
 }
 
-func sharePruneRevoked(ctx context.Context, q shareQuerier, createdBefore int64) (int64, error) {
-	res, err := q.ExecContext(ctx,
-		`DELETE FROM share WHERE revoked_at IS NOT NULL AND created_at < ?`, createdBefore)
+func sharePruneUsers(rows *sql.Rows, err error) (int64, []string, error) {
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return res.RowsAffected()
+	defer rows.Close()
+	seen := make(map[string]struct{})
+	users := make([]string, 0)
+	var removed int64
+	for rows.Next() {
+		var userID string
+		if scanErr := rows.Scan(&userID); scanErr != nil {
+			return 0, nil, scanErr
+		}
+		removed++
+		if userID == "" {
+			continue
+		}
+		if _, ok := seen[userID]; ok {
+			continue
+		}
+		seen[userID] = struct{}{}
+		users = append(users, userID)
+	}
+	return removed, users, rows.Err()
 }
 
-func sharePruneExpired(ctx context.Context, q shareQuerier, expiredBefore int64) (int64, error) {
-	res, err := q.ExecContext(ctx,
-		`DELETE FROM share WHERE expires_at IS NOT NULL AND revoked_at IS NULL AND expires_at <= ?`, expiredBefore)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+func sharePruneRevoked(ctx context.Context, q shareQuerier, createdBefore int64) (int64, []string, error) {
+	rows, err := q.QueryContext(ctx,
+		`DELETE FROM share WHERE revoked_at IS NOT NULL AND created_at < ? RETURNING user_id`, createdBefore)
+	return sharePruneUsers(rows, err)
+}
+
+func sharePruneExpired(ctx context.Context, q shareQuerier, expiredBefore int64) (int64, []string, error) {
+	rows, err := q.QueryContext(ctx,
+		`DELETE FROM share WHERE expires_at IS NOT NULL AND revoked_at IS NULL AND expires_at <= ? RETURNING user_id`, expiredBefore)
+	return sharePruneUsers(rows, err)
 }
 
 /* ------------------------------ 分享游标辅助 ------------------------------ */

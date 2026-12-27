@@ -35,6 +35,7 @@ const EXPIRY_PRESETS = [
   { label: '永久有效', value: 0 },
 ];
 const maxExpireDays = ref(365);
+const passwordMinLength = ref(4);
 const expiryOptions = computed(() => [
   { label: '保持当前有效期', value: 'keep' },
   ...EXPIRY_PRESETS.filter((item) => item.value === 0 || item.value <= maxExpireDays.value * 24),
@@ -62,6 +63,7 @@ watch(
       .then((limits) => {
         const max = Math.max(1, limits.maxExpireDays);
         maxExpireDays.value = max;
+        passwordMinLength.value = Math.max(1, limits.passwordMinLength ?? 4);
         if (
           expiresHours.value !== 'keep' &&
           expiresHours.value !== 0 &&
@@ -88,6 +90,11 @@ async function submit(): Promise<void> {
     expiresHours.value > maxExpireDays.value * 24
   ) {
     message.error(`有效期不能超过 ${maxExpireDays.value} 天`);
+    return;
+  }
+  const trimmedPassword = password.value.trim();
+  if (!removePassword.value && trimmedPassword && trimmedPassword.length < passwordMinLength.value) {
+    message.error(`访问密码至少需要 ${passwordMinLength.value} 个字符`);
     return;
   }
 
@@ -153,7 +160,11 @@ async function submit(): Promise<void> {
             type="password"
             show-password-on="click"
             :disabled="removePassword"
-            :placeholder="share.hasPassword ? '留空表示保持原密码' : '留空表示不需要密码'"
+            :placeholder="
+              share.hasPassword
+                ? '留空表示保持原密码'
+                : `留空表示不需要密码（至少 ${passwordMinLength} 个字符）`
+            "
             maxlength="128"
           />
         </FormField>

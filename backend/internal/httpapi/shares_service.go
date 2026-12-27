@@ -37,6 +37,12 @@ type shareUpdateInput struct {
 	AllowPrivateTracks  *bool
 }
 
+const (
+	sharePasswordMinLength  = 4
+	shareSaveSyncMaxBytes   = int64(8 << 20)
+	sharePublicDownloadTTLS = "public, max-age=60"
+)
+
 type shareSaveInput struct {
 	Name       *string
 	BookmarkID *string
@@ -112,8 +118,29 @@ func shareMonthStart(now int64) int64 {
 	return start.UnixMilli()
 }
 
-func (s *serverState) shareOptions() map[string]any {
-	return map[string]any{"maxExpireDays": s.shareMaxExpireDays()}
+func (s *serverState) shareMonthlyStats(ctx context.Context, userID string, now int64) (shareMonthlyStats, error) {
+	used, err := shareCountCreatedSince(ctx, s.db.SQL, userID, shareMonthStart(now))
+	if err != nil {
+		return shareMonthlyStats{}, err
+	}
+	limit := 0
+	if s.config != nil {
+		limit = s.config.Get().Shares.MonthlyLimit
+	}
+	return shareMonthlyStats{Used: used, Limit: limit}, nil
+}
+
+func (s *serverState) shareOptions(ctx context.Context, userID string) (map[string]any, error) {
+	monthly, err := s.shareMonthlyStats(ctx, userID, timeutil.NowMs())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"maxExpireDays":     s.shareMaxExpireDays(),
+		"monthlyUsed":       monthly.Used,
+		"monthlyLimit":      monthly.Limit,
+		"passwordMinLength": sharePasswordMinLength,
+	}, nil
 }
 
 func (s *serverState) shareMaxExpireDays() int {
@@ -176,12 +203,110 @@ func (s *serverState) shareLiveTitle(ctx context.Context, row *shareRow) string 
 	return row.Title
 }
 
-func (s *serverState) shareToView(ctx context.Context, row *shareRow) shareView {
+func shareTitleKey(kind, idValue string) string { return kind + ":" + idValue }
+
+func shareUniqueIDs(ids []string) []string {
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, value := range ids {
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
+func shareScanTitles(rows *sql.Rows, err error, kind string, out map[string]string) {
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var idValue, title string
+		if scanErr := rows.Scan(&idValue, &title); scanErr != nil {
+			return
+		}
+		if kind == shareKindNote && title == "" {
+			title = "无标题笔记"
+		}
+		out[shareTitleKey(kind, idValue)] = title
+	}
+}
+
+// shareLiveTitleMap 批量读取列表分享的实时标题，避免逐条查询目标表。
+func (s *serverState) shareLiveTitleMap(ctx context.Context, userID string, rows []*shareRow) map[string]string {
+	out := make(map[string]string, len(rows))
+	if len(rows) == 0 {
+		return out
+	}
+	idsByKind := make(map[string][]string, 4)
+	for _, row := range rows {
+		switch row.Kind {
+		case shareKindNote, shareKindNotebook, shareKindBookmarkGroup, shareKindPlaylist:
+			idsByKind[row.Kind] = append(idsByKind[row.Kind], row.TargetID)
+		}
+	}
+	q := s.db.SQL
+	if ids := shareUniqueIDs(idsByKind[shareKindNote]); len(ids) > 0 {
+		args := make([]any, 0, len(ids)+1)
+		args = append(args, userID)
+		for _, value := range ids {
+			args = append(args, value)
+		}
+		queryRows, err := q.QueryContext(ctx,
+			`SELECT n.id, n.title FROM note n
+			 WHERE n.user_id = ? AND n.id IN (`+notePlaceholders(len(ids))+`)
+			   AND n.status != 'trashed'`,
+			args...)
+		shareScanTitles(queryRows, err, shareKindNote, out)
+	}
+	if ids := shareUniqueIDs(idsByKind[shareKindNotebook]); len(ids) > 0 {
+		args := make([]any, 0, len(ids)+1)
+		args = append(args, userID)
+		for _, value := range ids {
+			args = append(args, value)
+		}
+		queryRows, err := q.QueryContext(ctx,
+			`SELECT id, name FROM notebook WHERE user_id = ? AND deleted_at IS NULL AND id IN (`+notePlaceholders(len(ids))+`)`,
+			args...)
+		shareScanTitles(queryRows, err, shareKindNotebook, out)
+	}
+	if ids := shareUniqueIDs(idsByKind[shareKindBookmarkGroup]); len(ids) > 0 {
+		args := make([]any, 0, len(ids)+1)
+		args = append(args, userID)
+		for _, value := range ids {
+			args = append(args, value)
+		}
+		queryRows, err := q.QueryContext(ctx,
+			`SELECT id, name FROM bmk_group WHERE user_id = ? AND id IN (`+notePlaceholders(len(ids))+`)`,
+			args...)
+		shareScanTitles(queryRows, err, shareKindBookmarkGroup, out)
+	}
+	if ids := shareUniqueIDs(idsByKind[shareKindPlaylist]); len(ids) > 0 {
+		args := make([]any, 0, len(ids)+1)
+		args = append(args, userID)
+		for _, value := range ids {
+			args = append(args, value)
+		}
+		queryRows, err := q.QueryContext(ctx,
+			`SELECT id, name FROM music_playlist WHERE user_id = ? AND deleted_at IS NULL AND id IN (`+notePlaceholders(len(ids))+`)`,
+			args...)
+		shareScanTitles(queryRows, err, shareKindPlaylist, out)
+	}
+	return out
+}
+
+func (s *serverState) shareToViewWithTitle(ctx context.Context, row *shareRow, title string) shareView {
 	return shareView{
 		ID:                 row.ID,
 		Kind:               row.Kind,
 		Target:             row.TargetID,
-		Title:              s.shareLiveTitle(ctx, row),
+		Title:              title,
 		Token:              row.Token,
 		URL:                "/s/" + row.Token,
 		HasPassword:        row.PasswordHash != "",
@@ -192,6 +317,23 @@ func (s *serverState) shareToView(ctx context.Context, row *shareRow) shareView 
 		Views:              row.Views,
 		Downloads:          row.Downloads,
 	}
+}
+
+func (s *serverState) shareToView(ctx context.Context, row *shareRow) shareView {
+	return s.shareToViewWithTitle(ctx, row, s.shareLiveTitle(ctx, row))
+}
+
+func (s *serverState) shareRowsToViews(ctx context.Context, userID string, rows []*shareRow) []shareView {
+	titles := s.shareLiveTitleMap(ctx, userID, rows)
+	items := make([]shareView, 0, len(rows))
+	for _, row := range rows {
+		title, ok := titles[shareTitleKey(row.Kind, row.TargetID)]
+		if !ok {
+			title = s.shareLiveTitle(ctx, row)
+		}
+		items = append(items, s.shareToViewWithTitle(ctx, row, title))
+	}
+	return items
 }
 
 func (s *serverState) shareCreate(ctx context.Context, userID string, input *shareCreateInput) (*shareView, error) {
@@ -274,6 +416,9 @@ func (s *serverState) shareCreate(ctx context.Context, userID string, input *sha
 	if jsLength(plainPassword) > 128 {
 		return nil, apperr.BadRequest("密码过长")
 	}
+	if plainPassword != "" && jsLength(plainPassword) < sharePasswordMinLength {
+		return nil, apperr.BadRequest(fmt.Sprintf("密码至少需要 %d 个字符", sharePasswordMinLength))
+	}
 	passwordHash := ""
 	if plainPassword != "" {
 		hash, err := shareHashPassword(plainPassword)
@@ -337,16 +482,10 @@ func (s *serverState) shareList(ctx context.Context, userID string, kinds []stri
 	if err != nil {
 		return nil, err
 	}
-	now := timeutil.NowMs()
-	used, err := shareCountCreatedSince(ctx, q, userID, shareMonthStart(now))
+	monthly, err := s.shareMonthlyStats(ctx, userID, timeutil.NowMs())
 	if err != nil {
 		return nil, err
 	}
-	limit := 0
-	if s.config != nil {
-		limit = s.config.Get().Shares.MonthlyLimit
-	}
-	monthly := shareMonthlyStats{Used: used, Limit: limit}
 	scope := shareKindsScope(kinds, kindsPresent)
 
 	if rawCursor != "" {
@@ -379,10 +518,7 @@ func (s *serverState) shareList(ctx context.Context, userID string, kinds []stri
 			}
 			next = &encoded
 		}
-		items := make([]shareView, 0, len(rows))
-		for _, row := range rows {
-			items = append(items, s.shareToView(ctx, row))
-		}
+		items := s.shareRowsToViews(ctx, userID, rows)
 		return &shareListResponse{
 			Items: items, Total: total, Page: 1, PageSize: pageSize,
 			NextCursor: next, Monthly: monthly,
@@ -394,10 +530,7 @@ func (s *serverState) shareList(ctx context.Context, userID string, kinds []stri
 	if err != nil {
 		return nil, err
 	}
-	items := make([]shareView, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, s.shareToView(ctx, row))
-	}
+	items := s.shareRowsToViews(ctx, userID, rows)
 	var next *string
 	if int64(page)*int64(pageSize) < total && len(rows) > 0 {
 		last := rows[len(rows)-1]
@@ -422,11 +555,18 @@ func (s *serverState) shareUpdate(ctx context.Context, userID, idValue string, i
 	if row == nil {
 		return nil, apperr.NotFound("分享不存在")
 	}
+	now := timeutil.NowMs()
+	if row.ExpiresAt != nil && *row.ExpiresAt <= now {
+		return nil, apperr.BadRequest("分享已过期，请重新创建分享")
+	}
 	passwordHash := row.PasswordHash
 	if input.Password != nil {
 		plain := strings.TrimSpace(*input.Password)
 		if jsLength(plain) > 128 {
 			return nil, apperr.BadRequest("密码过长")
+		}
+		if plain != "" && jsLength(plain) < sharePasswordMinLength {
+			return nil, apperr.BadRequest(fmt.Sprintf("密码至少需要 %d 个字符", sharePasswordMinLength))
 		}
 		if plain != "" {
 			hash, err := shareHashPassword(plain)
@@ -450,7 +590,7 @@ func (s *serverState) shareUpdate(ctx context.Context, userID, idValue string, i
 			if err := s.shareAssertExpireHours(*input.ExpiresHours); err != nil {
 				return nil, err
 			}
-			value := timeutil.NowMs() + *input.ExpiresHours*3600_000
+			value := now + *input.ExpiresHours*3600_000
 			expiresAt = &value
 		}
 	}
@@ -467,16 +607,12 @@ func (s *serverState) shareUpdate(ctx context.Context, userID, idValue string, i
 }
 
 func (s *serverState) shareRevoke(ctx context.Context, userID, idValue string) error {
-	q := s.db.SQL
-	row, err := shareFindOwned(ctx, q, userID, idValue)
+	removed, err := shareRemove(ctx, s.db.SQL, userID, idValue, timeutil.NowMs())
 	if err != nil {
 		return err
 	}
-	if row == nil {
+	if removed == 0 {
 		return apperr.NotFound("分享不存在")
-	}
-	if _, err := shareRemove(ctx, q, userID, idValue, timeutil.NowMs()); err != nil {
-		return err
 	}
 	s.sharePublish(userID)
 	return nil
@@ -515,14 +651,24 @@ func (s *serverState) shareRevokeMany(ctx context.Context, userID string, ids []
 
 func (s *serverState) shareCleanupRevokedShares(ctx context.Context) (int64, error) {
 	now := timeutil.NowMs()
-	prunedRevoked, err := sharePruneRevoked(ctx, s.db.SQL, shareMonthStart(now))
+	prunedRevoked, revokedUsers, err := sharePruneRevoked(ctx, s.db.SQL, shareMonthStart(now))
 	if err != nil {
 		return 0, err
 	}
 	const retentionMs int64 = 30 * 24 * 60 * 60 * 1000
-	prunedExpired, err := sharePruneExpired(ctx, s.db.SQL, now-retentionMs)
+	prunedExpired, expiredUsers, err := sharePruneExpired(ctx, s.db.SQL, now-retentionMs)
 	if err != nil {
 		return prunedRevoked, err
+	}
+	affected := make(map[string]struct{}, len(revokedUsers)+len(expiredUsers))
+	for _, userID := range revokedUsers {
+		affected[userID] = struct{}{}
+	}
+	for _, userID := range expiredUsers {
+		affected[userID] = struct{}{}
+	}
+	for userID := range affected {
+		s.sharePublish(userID)
 	}
 	return prunedRevoked + prunedExpired, nil
 }
@@ -1975,6 +2121,14 @@ func (s *serverState) shareSaveFilesPath(ctx context.Context, destUserID, source
 	return map[string]any{"kind": "dir", "path": root.Path, "name": root.Name}, nil
 }
 
+func (s *serverState) shareStartSaveFileTask(ctx context.Context, row *shareRow, userID, sourceRel, destPath string, guard func(*fileResolved) error) map[string]any {
+	title := fmt.Sprintf("保存分享「%s」", s.shareLiveTitle(ctx, row))
+	task := s.taskStart(userID, taskStartOptions{App: "files", Type: "copy", Title: title}, func(tctx *taskRunContext) (any, error) {
+		return s.shareSaveFilesPath(tctx, userID, row.UserID, sourceRel, destPath, tctx, guard)
+	})
+	return map[string]any{"kind": "task", "task": task}
+}
+
 func (s *serverState) shareSaveFile(ctx context.Context, row *shareRow, userID, destPath string, entryPath *string) (map[string]any, error) {
 	if err := shareAssertShareablePath(row.TargetID); err != nil {
 		return nil, err
@@ -1986,6 +2140,9 @@ func (s *serverState) shareSaveFile(ctx context.Context, row *shareRow, userID, 
 		}
 		if err := shareAssertShareableResolved(resolved); err != nil {
 			return nil, err
+		}
+		if resolved.TargetStat != nil && resolved.TargetStat.Size() > shareSaveSyncMaxBytes {
+			return s.shareStartSaveFileTask(ctx, row, userID, row.TargetID, destPath, shareAssertShareableResolved), nil
 		}
 		result, err := s.shareSaveFilesPath(ctx, userID, row.UserID, row.TargetID, destPath, nil, shareAssertShareableResolved)
 		if err != nil {
@@ -2027,6 +2184,9 @@ func (s *serverState) shareSaveFile(ctx context.Context, row *shareRow, userID, 
 			return nil, err
 		}
 		if resolved.TargetStat != nil && resolved.TargetStat.Mode().IsRegular() {
+			if resolved.TargetStat.Size() > shareSaveSyncMaxBytes {
+				return s.shareStartSaveFileTask(ctx, row, userID, sourceRel, destPath, guard), nil
+			}
 			result, err := s.shareSaveFilesPath(ctx, userID, row.UserID, sourceRel, destPath, nil, guard)
 			if err != nil {
 				return nil, err
@@ -2042,11 +2202,7 @@ func (s *serverState) shareSaveFile(ctx context.Context, row *shareRow, userID, 
 			return nil, err
 		}
 	}
-	title := fmt.Sprintf("保存分享「%s」", s.shareLiveTitle(ctx, row))
-	task := s.taskStart(userID, taskStartOptions{App: "files", Type: "copy", Title: title}, func(tctx *taskRunContext) (any, error) {
-		return s.shareSaveFilesPath(tctx, userID, row.UserID, sourceRel, destPath, tctx, guard)
-	})
-	return map[string]any{"kind": "task", "task": task}, nil
+	return s.shareStartSaveFileTask(ctx, row, userID, sourceRel, destPath, guard), nil
 }
 
 /* ------------------------------ 小工具 ------------------------------ */

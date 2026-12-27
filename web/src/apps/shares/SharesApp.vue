@@ -2,7 +2,7 @@
 import { NButton, NDropdown, useMessage, type DropdownOption } from 'naive-ui';
 import { onKeyStroke } from '@vueuse/core';
 import { useSafeDialog } from '@/composables/useSafeDialog';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import IconBookmark from '~icons/lucide/bookmark';
 import IconCopy from '~icons/lucide/copy';
@@ -73,7 +73,7 @@ const listRef = ref<{
   scrollToTop: () => void;
 } | null>(null);
 let loadSeq = 0;
-let suppressRealtimeUntil = 0;
+let realtimeReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
 const selectedIds = ref<Set<string>>(new Set());
 const selectionAnchor = ref<string | null>(null);
@@ -97,7 +97,6 @@ const rowActionOptions: DropdownOption[] = [
   dangerOption('取消分享', 'revoke'),
 ];
 const expiredRowActionOptions: DropdownOption[] = [
-  { label: '编辑分享', key: 'edit' },
   dividerOption('divider-danger'),
   dangerOption('取消分享', 'revoke'),
 ];
@@ -113,8 +112,8 @@ const allSelected = computed(
 );
 
 const quotaText = computed(() => {
-  if (monthly.value.limit <= 0) return `本月已分享 ${monthly.value.used} 条`;
-  return `本月 ${monthly.value.used} / ${monthly.value.limit} 条`;
+  if (monthly.value.limit <= 0) return `本月已创建 ${monthly.value.used} 条`;
+  return `本月已创建 ${monthly.value.used} / ${monthly.value.limit} 条`;
 });
 
 /** 底部状态栏的总条数：跟随当前筛选条件 */
@@ -225,12 +224,16 @@ async function loadMore(): Promise<void> {
   } catch (err) {
     if (seq === loadSeq) listError.value = (err as Error).message;
   } finally {
-    if (seq === loadSeq) loadingMore.value = false;
+    loadingMore.value = false;
   }
 }
 
-function markSelfWrite(): void {
-  suppressRealtimeUntil = Date.now() + 1200;
+function scheduleRealtimeReload(): void {
+  if (realtimeReloadTimer) clearTimeout(realtimeReloadTimer);
+  realtimeReloadTimer = setTimeout(() => {
+    realtimeReloadTimer = null;
+    void reloadLoaded();
+  }, 200);
 }
 
 function removeLocal(ids: string[]): void {
@@ -269,6 +272,11 @@ async function reloadLoaded(): Promise<void> {
     items.value = collected;
     total.value = latestTotal;
     nextCursor.value = latestCursor;
+    const remaining = new Set(collected.map((item) => item.id));
+    selectedIds.value = new Set([...selectedIds.value].filter((id) => remaining.has(id)));
+    if (selectionAnchor.value && !remaining.has(selectionAnchor.value)) {
+      selectionAnchor.value = null;
+    }
     if (anchor) {
       await nextTick();
       await listRef.value?.restorePosition(anchor);
@@ -429,7 +437,6 @@ function revoke(item: ShareItem): void {
     onPositiveClick: async () => {
       try {
         await sharesApi.revoke(item.id);
-        markSelfWrite();
         message.success('分享已取消');
         removeLocal([item.id]);
       } catch (err) {
@@ -449,20 +456,13 @@ function revokeSelected(): void {
     negativeText: '保留',
     onPositiveClick: async () => {
       batchBusy.value = true;
-      const succeeded: string[] = [];
       try {
         const result = await sharesApi.revokeMany(ids);
-        succeeded.push(...ids);
-        const revoked = result.revoked;
-        markSelfWrite();
-        message.success(`已取消 ${revoked} 条分享`);
+        message.success(`已取消 ${result.revoked} 条分享`);
+        removeLocal(ids);
       } catch (err) {
         message.error((err as Error).message);
       } finally {
-        if (succeeded.length > 0) {
-          markSelfWrite();
-          removeLocal(succeeded);
-        }
         batchBusy.value = false;
       }
     },
@@ -470,7 +470,6 @@ function revokeSelected(): void {
 }
 
 function onSaved(item: ShareItem): void {
-  markSelfWrite();
   const index = items.value.findIndex((entry) => entry.id === item.id);
   if (index >= 0) {
     // 原地替换，不重拉列表
@@ -487,19 +486,33 @@ watch(
   () => realtime.lastEvent,
   (event) => {
     if (event?.topic !== 'shares') return;
-    if (Date.now() < suppressRealtimeUntil) return;
-    void reloadLoaded();
+    scheduleRealtimeReload();
+  },
+);
+
+watch(
+  () => realtime.resyncSeq,
+  () => {
+    scheduleRealtimeReload();
   },
 );
 
 onMounted(() => void load());
+onBeforeUnmount(() => {
+  if (realtimeReloadTimer) {
+    clearTimeout(realtimeReloadTimer);
+    realtimeReloadTimer = null;
+  }
+});
 </script>
 
 <template>
   <div ref="rootRef" class="shares-app">
     <TopProgress :active="refreshing || loadingMore" />
     <header class="head">
-      <span class="quota">{{ quotaText }}</span>
+      <span class="quota" title="取消或过期的分享也会计入当月创建额度">{{
+        quotaText
+      }}</span>
       <div class="filters">
         <button
           v-for="option in filterOptions"

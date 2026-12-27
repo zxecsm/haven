@@ -607,6 +607,7 @@ const offlineName = ref('');
 const shareOpen = ref(false);
 const sharePath = ref('');
 const shareName = ref('');
+const shareIsDir = ref(false);
 
 const mediaOpen = ref(false);
 const mediaKind = ref<'music' | 'wallpaper'>('music');
@@ -2428,6 +2429,7 @@ async function toggleFavorite(path = props.path): Promise<void> {
 function openShareDialog(entry: FileEntry): void {
   sharePath.value = entry.path;
   shareName.value = entry.name;
+  shareIsDir.value = entry.kind === 'dir';
   shareOpen.value = true;
 }
 
@@ -3720,6 +3722,7 @@ onBeforeUnmount(() => {
       kind="file"
       :target="sharePath"
       :title="shareName"
+      :is-directory="shareIsDir"
     />
 
     <FormDialog

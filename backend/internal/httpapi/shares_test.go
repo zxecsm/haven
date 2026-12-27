@@ -811,7 +811,8 @@ func TestSharesDirectorySymlinkPaginationDownloadAndHeaders(t *testing.T) {
 		t.Fatalf("range=%d %q", ranged.code, ranged.body)
 	}
 	versioned := e.jsonReq(http.MethodGet, "/api/public/shares/"+directToken+"/download?v=abc&inline=1", "", nil)
-	if versioned.code != http.StatusOK || !strings.Contains(versioned.header.Get("Cache-Control"), "immutable") ||
+	if versioned.code != http.StatusOK || strings.Contains(versioned.header.Get("Cache-Control"), "immutable") ||
+		!strings.Contains(versioned.header.Get("Cache-Control"), "max-age=60") ||
 		!strings.HasPrefix(versioned.header.Get("Content-Disposition"), "inline") {
 		t.Fatalf("versioned headers=%v", versioned.header)
 	}
@@ -1352,6 +1353,9 @@ func TestSharesListPaginationFilterMonthlyQuotaEditBatchLimits(t *testing.T) {
 	if res := e.jsonReq(http.MethodPost, "/api/shares", e.adminCookie, map[string]any{"kind": "note", "target": noteID, "expiresHours": 48}); res.code != http.StatusBadRequest {
 		t.Fatalf("max expire reject=%d %s", res.code, res.body)
 	}
+	if res := e.jsonReq(http.MethodPost, "/api/shares", e.adminCookie, map[string]any{"kind": "note", "target": noteID, "password": "abc"}); res.code != http.StatusBadRequest {
+		t.Fatalf("short password reject=%d %s", res.code, res.body)
+	}
 	okExpire := e.createShare(e.adminCookie, map[string]any{"kind": "note", "target": noteID, "expiresHours": 24})
 	limits := e.expect(e.jsonReq(http.MethodGet, "/api/shares/limits", e.adminCookie, nil), http.StatusOK)
 	if shareTestNum(limits, "maxExpireDays") != 1 {
@@ -1405,6 +1409,9 @@ func TestSharesListPaginationFilterMonthlyQuotaEditBatchLimits(t *testing.T) {
 	}
 	if res := e.jsonReq(http.MethodGet, "/api/public/shares/"+expiredToken, "", nil); res.code != http.StatusNotFound {
 		t.Fatalf("expired share=%d %s", res.code, res.body)
+	}
+	if res := e.jsonReq(http.MethodPatch, "/api/shares/"+expiredID, e.adminCookie, map[string]any{"expiresHours": 24}); res.code != http.StatusBadRequest {
+		t.Fatalf("revive expired share=%d %s", res.code, res.body)
 	}
 
 	// 删除父笔记 / 分类 / 书签分组自动撤销

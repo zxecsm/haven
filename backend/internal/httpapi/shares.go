@@ -165,7 +165,13 @@ func (s *serverState) handleShareList(c *gin.Context) {
 }
 
 func (s *serverState) handleShareLimits(c *gin.Context) {
-	c.JSON(http.StatusOK, s.shareOptions())
+	user := currentUserFrom(c)
+	options, err := s.shareOptions(c.Request.Context(), user.ID)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, options)
 }
 
 func shareParseExpiresField(obj map[string]any) (bool, *int64, error) {

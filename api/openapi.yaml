@@ -10800,9 +10800,12 @@ components:
             limit: { type: integer }
     ShareLimitsResponse:
       type: object
-      required: [maxExpireDays]
+      required: [maxExpireDays, monthlyUsed, monthlyLimit, passwordMinLength]
       properties:
         maxExpireDays: { type: integer }
+        monthlyUsed: { type: integer }
+        monthlyLimit: { type: integer }
+        passwordMinLength: { type: integer }
     ShareCreateRequest:
       type: object
       required: [kind, target]

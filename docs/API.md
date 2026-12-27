@@ -408,8 +408,11 @@ GET /api/notes/stats
 }
 ```
 
-- `expiresHours` 为 `null` 表示永久有效。
+- `expiresHours` 为 `null` 表示永久有效；省略时也按永久有效处理，建议调用方显式传入。
+- 访问密码非空时至少 4 个字符。
 - `allowPrivateTracks` 只对歌单分享有意义。
+- 已过期的分享不能在原链接上修改或恢复，需要重新创建分享。
+- `GET /api/shares/limits` 返回 `maxExpireDays`、`monthlyUsed`、`monthlyLimit`、`passwordMinLength`；月度额度按当月创建数计算，取消或过期不返还。
 - 返回 `ShareItem`，包含 `token`、`url`、`hasPassword`、`expiresAt` 等。
 
 ### 7.1 公开分享 `/api/public/shares`
@@ -432,7 +435,8 @@ GET /api/notes/stats
 
 - 有密码的分享可带 `X-Share-Password`，或先调用 `unlock` 获取解锁 Cookie。
 - `POST /:token/save` 需要登录；歌单创建为自己的私有歌单，书签分组复制到自己的书签，笔记创建为新笔记，文件/文件夹保存到自己的文件库。请求体可带 `trackId` 保存单曲、`bookmarkId` 保存单个书签、`entryPath` 保存分享目录内的单个文件/目录。
-- 无密码的文件分享直链允许跨域引用并短时缓存；有密码的分享强制同源、不缓存。
+- 无密码的文件分享直链允许跨域引用并短时缓存（60 秒）；有密码的分享强制同源、不缓存。
+- 文件夹分享中的隐藏文件和目录也属于分享内容，访问者可通过 `showHidden=1` 查看和下载。
 
 ---
 

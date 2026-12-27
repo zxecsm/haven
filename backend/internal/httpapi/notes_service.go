@@ -662,6 +662,12 @@ func (s *serverState) noteUpdate(ctx context.Context, userID, noteID string, inp
 	}
 	summary := notesToSummary(updated, updatedTags, nil, nil)
 	s.pushToUser(userID, "notes", notesUpdatedEvent{Kind: "note-updated", Note: summary, Changed: changed})
+	for _, field := range changed {
+		if field == "title" {
+			s.pushToUser(userID, "shares", sharesChangedEvent{Type: "shares"})
+			break
+		}
+	}
 	detail := noteDetail{noteSummary: summary, Content: updated.Content}
 	return &detail, nil
 }

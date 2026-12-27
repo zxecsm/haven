@@ -408,6 +408,9 @@ func (s *serverState) musicUpdatePlaylist(ctx context.Context, userID, playlistI
 	}
 	row.FirstTrackID = stats.FirstTrackID
 	s.musicPublishPlaylists(userID)
+	if row.Name != playlist.Name {
+		s.sharePublish(userID)
+	}
 	out := s.musicPlaylistPublic(ctx, row, stats.TrackCount, &favorite, &favCount)
 	return &out, nil
 }

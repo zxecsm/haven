@@ -7164,6 +7164,9 @@ export interface components {
         };
         ShareLimitsResponse: {
             maxExpireDays: number;
+            monthlyUsed: number;
+            monthlyLimit: number;
+            passwordMinLength: number;
         };
         ShareCreateRequest: {
             /** @enum {string} */

@@ -244,6 +244,9 @@ func (s *serverState) bmkUpdateGroup(ctx context.Context, userID, idValue string
 		"group":            group,
 		"previousParentId": previousParent,
 	})
+	if row.Name != existing.Name {
+		s.sharePublish(userID)
+	}
 	return &group, nil
 }
 

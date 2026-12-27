@@ -609,8 +609,6 @@ func (s *serverState) handlePublicShareDownload(c *gin.Context) {
 		return
 	}
 	needsPassword := row.PasswordHash != ""
-	versionValue, hasVersion := shareQuerySingleString(c, "v")
-	versioned := hasVersion && versionValue != ""
 	inline := false
 	if value, ok := shareQuerySingleString(c, "inline"); ok && value == "1" {
 		inline = true
@@ -623,11 +621,9 @@ func (s *serverState) handlePublicShareDownload(c *gin.Context) {
 		c.Writer.Header().Del("Access-Control-Allow-Origin")
 		c.Header("Cross-Origin-Resource-Policy", "same-origin")
 	}
-	cacheControl := "public, max-age=300"
+	cacheControl := sharePublicDownloadTTLS
 	if needsPassword {
 		cacheControl = "private, no-store"
-	} else if versioned {
-		cacheControl = "public, max-age=31536000, immutable"
 	}
 	fileServeOpen(c, file.Abs, file.Name, inline, fileMimeOf(file.Name), cacheControl, "download")
 }

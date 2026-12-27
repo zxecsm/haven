@@ -25,9 +25,16 @@ export interface ListShareOptions {
 
 export type UpdateShareOptions = Schemas['ShareUpdateRequest'];
 
+export interface ShareOptions {
+  maxExpireDays: number;
+  monthlyUsed?: number;
+  monthlyLimit?: number;
+  passwordMinLength?: number;
+}
+
 export const sharesApi = {
-  options(): Promise<{ maxExpireDays: number }> {
-    return get<{ maxExpireDays: number }>('/shares/limits');
+  options(): Promise<ShareOptions> {
+    return get<ShareOptions>('/shares/limits');
   },
 
   list(options: ListShareOptions = {}): Promise<ShareListResponse> {

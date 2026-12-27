@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"go.uber.org/zap"
@@ -86,12 +87,29 @@ func (s *serverState) fileRevokeShares(ctx context.Context, userID string, paths
 	if ctx != nil {
 		revokeCtx = context.WithoutCancel(ctx)
 	}
-	if _, err := s.shareRevokeFileSharesForPaths(revokeCtx, userID, paths); err != nil && s.logger != nil {
-		s.logger.Warn("撤销文件分享失败",
-			zap.String("userId", userID),
-			zap.Strings("paths", paths),
-			zap.Error(err),
-		)
+	removed, err := s.shareRevokeFileSharesForPaths(revokeCtx, userID, paths)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("撤销文件分享失败",
+				zap.String("userId", userID),
+				zap.Strings("paths", paths),
+				zap.Error(err),
+			)
+		}
+		return
+	}
+	if removed > 0 {
+		name := fileBaseName(paths[0])
+		if name == "" {
+			name = "文件"
+		}
+		s.notificationPush(notificationPushInput{
+			UserID: userID,
+			Kind:   "share",
+			Title:  "分享已自动取消",
+			Body:   fmt.Sprintf("文件「%s」被重命名、移动、覆盖或删除，相关的 %d 条分享已失效。", name, removed),
+			App:    "shares",
+		})
 	}
 }
 

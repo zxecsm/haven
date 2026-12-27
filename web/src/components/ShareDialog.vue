@@ -20,6 +20,7 @@ const props = defineProps<{
   target: string;
   title: string;
   allowPrivateTracks?: boolean;
+  isDirectory?: boolean;
 }>();
 
 const emit = defineEmits<{ 'update:show': [value: boolean] }>();
@@ -39,6 +40,12 @@ const EXPIRY_PRESETS = [
   { label: '永久有效', value: 0 },
 ];
 const maxExpireDays = ref(365);
+const passwordMinLength = ref(4);
+const monthlyUsed = ref(0);
+const monthlyLimit = ref(0);
+const quotaExceeded = computed(
+  () => monthlyLimit.value > 0 && monthlyUsed.value >= monthlyLimit.value,
+);
 const expiryOptions = computed(() =>
   EXPIRY_PRESETS.filter((item) => item.value === 0 || item.value <= maxExpireDays.value * 24),
 );
@@ -65,6 +72,9 @@ async function loadExpiryLimit(): Promise<void> {
   try {
     const limits = await sharesApi.options();
     maxExpireDays.value = Math.max(1, limits.maxExpireDays);
+    passwordMinLength.value = Math.max(1, limits.passwordMinLength ?? 4);
+    monthlyUsed.value = limits.monthlyUsed ?? 0;
+    monthlyLimit.value = limits.monthlyLimit ?? 0;
   } catch {
     // 获取失败时保留默认上限
   }
@@ -107,6 +117,15 @@ async function submit(): Promise<void> {
   if (busy.value) return;
   if (!isExpiryAllowed(expiresHours.value)) {
     message.error(`有效期不能超过 ${maxExpireDays.value} 天`);
+    return;
+  }
+  if (quotaExceeded.value) {
+    message.error(`本月最多创建 ${monthlyLimit.value} 条分享`);
+    return;
+  }
+  const trimmedPassword = password.value.trim();
+  if (trimmedPassword && trimmedPassword.length < passwordMinLength.value) {
+    message.error(`访问密码至少需要 ${passwordMinLength.value} 个字符`);
     return;
   }
   busy.value = true;
@@ -199,7 +218,7 @@ watch(
             v-model:value="password"
             type="password"
             show-password-on="click"
-            placeholder="留空表示不需要密码"
+            :placeholder="`留空表示不需要密码（至少 ${passwordMinLength} 个字符）`"
             maxlength="128"
           />
         </FormField>
@@ -211,6 +230,14 @@ watch(
           包含歌单里的私有歌曲
         </NCheckbox>
 
+        <p v-if="isDirectory" class="hint warn">
+          文件夹里的隐藏文件和目录（例如 .env、.git）也会对访问者可见并可下载，请确认不包含敏感内容。
+        </p>
+        <p v-if="monthlyLimit > 0" class="hint" :class="{ error: quotaExceeded }">
+          本月已创建 {{ monthlyUsed }} / {{ monthlyLimit }} 条分享（取消或过期不返还额度）{{
+            quotaExceeded ? '，已达上限。' : ''
+          }}
+        </p>
         <p class="hint">创建后会自动复制链接，可随时在「分享」窗口里取消。</p>
       </NForm>
     </template>
@@ -219,6 +246,7 @@ watch(
       <FormActions
         submit-text="创建并复制"
         :loading="busy"
+        :disabled="quotaExceeded"
         @cancel="closeShareDialogNow()"
         @submit="submit"
       />
@@ -252,6 +280,14 @@ watch(
   font-size: 0.6875rem;
   line-height: 1.6;
   color: var(--h-text-dim);
+}
+
+.hint.warn {
+  color: var(--h-warning);
+}
+
+.hint.error {
+  color: var(--h-danger);
 }
 
 .actions {

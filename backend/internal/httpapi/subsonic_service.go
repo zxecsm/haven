@@ -1095,6 +1095,9 @@ func (s *serverState) subsonicUpdatePlaylist(userID, playlistID, name string, vi
 		return err
 	}
 	s.musicPublishPlaylists(userID)
+	if name != "" && name != row.Name {
+		s.sharePublish(userID)
+	}
 	return nil
 }
 

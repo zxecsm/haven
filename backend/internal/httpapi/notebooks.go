@@ -395,6 +395,9 @@ func (s *serverState) handleNotebookUpdate(c *gin.Context) {
 	s.pushToUser(user.ID, "notes", notebookUpdatedEvent{
 		Kind: "folder-updated", Folder: public, PreviousParentID: existing.ParentID,
 	})
+	if row.Name != existing.Name {
+		s.pushToUser(user.ID, "shares", sharesChangedEvent{Type: "shares"})
+	}
 	c.JSON(http.StatusOK, public)
 }
 
