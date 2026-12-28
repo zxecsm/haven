@@ -251,8 +251,24 @@ function onMove(event: PointerEvent): void {
     // 留一点抖动阈值，避免双击时的轻微位移提前触发还原
     if (Math.abs(rawDx) < 3 && Math.abs(rawDy) < 3) return;
     drag.pendingRestore = false;
+
+    const rem = BASE_FONT_SIZE * settings.scale;
+    const max = maxRect.value;
+    const pointerX = event.clientX;
+    const pointerY = event.clientY;
+    // 还原后让光标仍停在标题栏上原本的相对位置，而不是直接把窗口跳回记忆位置
+    const ratioX = Math.min(1, Math.max(0, (drag.startX - max.x * rem) / (max.w * rem)));
+    const grabY = drag.startY - max.y * rem;
+
     store.toggleMaximize(props.win.id);
-    drag.rect = { ...props.win.rect };
+    const restored = { ...props.win.rect };
+    drag.rect = {
+      ...restored,
+      x: (pointerX - ratioX * restored.w * rem) / rem,
+      y: (pointerY - grabY) / rem,
+    };
+    drag.startX = pointerX;
+    drag.startY = pointerY;
   }
 
   const dx = pxToRem(rawDx);
