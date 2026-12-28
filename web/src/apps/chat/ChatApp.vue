@@ -599,7 +599,7 @@ function linkifyText(content: string): TextSegment[] {
   return segments.length > 0 ? segments : [{ type: 'text', text: content }];
 }
 
-const MAX_COMPOSER_HEIGHT_REM = 8;
+const MAX_COMPOSER_HEIGHT_REM = 12.5;
 
 function autoResizeInput(): void {
   const input = composerInput.value;
@@ -7295,7 +7295,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex: 1;
   min-width: 0;
-  max-height: 8rem;
+  max-height: 12.5rem;
   overflow: hidden;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
@@ -7312,7 +7312,7 @@ textarea {
   width: 100%;
   min-width: 0;
   min-height: calc(2.5rem - 2px);
-  max-height: calc(8rem - 2px);
+  max-height: calc(12.5rem - 2px);
   padding: 0.4375rem 0.625rem;
   font-family: inherit;
   font-size: 0.8125rem;
