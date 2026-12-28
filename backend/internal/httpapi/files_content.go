@@ -1,12 +1,10 @@
 package httpapi
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/library"
@@ -17,7 +15,6 @@ const (
 	fileRevisionMaxCount        = 20
 	fileRevisionMaxBytesPerFile = int64(100 * 1024 * 1024)
 	fileRevisionMaxBytesPerUser = int64(500 * 1024 * 1024)
-	fileContentGCGrace          = time.Hour
 	fileDraftContentDirPerm     = 0o700
 	fileDraftContentFilePerm    = 0o600
 )
@@ -99,83 +96,4 @@ func (s *serverState) fileRevisionReadBlob(hash string) ([]byte, error) {
 		return nil, apperr.NotFound("历史版本内容不存在")
 	}
 	return data, err
-}
-
-// fileContentCleanupOrphans 删除超过宽限期且数据库已无引用的草稿/历史正文文件。
-// 宽限期用于避开“正文已落盘、元数据尚未提交”的并发窗口。
-func (s *serverState) fileContentCleanupOrphans(ctx context.Context, grace time.Duration) (int, error) {
-	if s == nil || s.db == nil || s.db.SQL == nil {
-		return 0, nil
-	}
-	revisionHashes := map[string]struct{}{}
-	rows, err := s.db.SQL.QueryContext(ctx, `SELECT DISTINCT hash FROM file_revision`)
-	if err != nil {
-		return 0, err
-	}
-	for rows.Next() {
-		var hash string
-		if err := rows.Scan(&hash); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		revisionHashes[hash] = struct{}{}
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-
-	draftKeys := map[string]struct{}{}
-	rows, err = s.db.SQL.QueryContext(ctx, `SELECT user_id, path FROM file_draft`)
-	if err != nil {
-		return 0, err
-	}
-	for rows.Next() {
-		var userID, path string
-		if err := rows.Scan(&userID, &path); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		draftKeys[fileDraftContentKey(userID, path)] = struct{}{}
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-
-	cutoff := time.Now().Add(-grace)
-	removed := 0
-	cleanupDir := func(root string, keep map[string]struct{}) int {
-		count := 0
-		_ = filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if ctx != nil && ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if _, ok := keep[filepath.Base(current)]; ok {
-				return nil
-			}
-			info, err := entry.Info()
-			if err != nil || info.ModTime().After(cutoff) {
-				return nil
-			}
-			if err := os.Remove(current); err == nil {
-				count++
-			}
-			return nil
-		})
-		return count
-	}
-	removed += cleanupDir(s.paths.FileRevisionsDir, revisionHashes)
-	removed += cleanupDir(s.paths.FileDraftsDir, draftKeys)
-	return removed, nil
 }

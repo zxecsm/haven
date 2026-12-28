@@ -19,11 +19,6 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 		}
 		s.cleanupQuarantineForActiveUsers(ctx)
 		library.StartChallengeJanitor(ctx)
-		if removed, err := s.fileContentCleanupOrphans(ctx, fileContentGCGrace); err != nil && s.logger != nil {
-			s.logger.Warn("清理文件草稿/历史正文失败", zap.Error(err))
-		} else if removed > 0 && s.logger != nil {
-			s.logger.Info("已清理无引用的文件草稿/历史正文", zap.Int("files", removed))
-		}
 
 		// 启动时对账：隔离区里仍有 blob 行的文件恢复回文件库
 		if s.lib != nil && s.db != nil {
@@ -56,11 +51,6 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-hourly.C:
-				if removed, err := s.fileContentCleanupOrphans(ctx, fileContentGCGrace); err != nil && s.logger != nil {
-					s.logger.Warn("清理文件草稿/历史正文失败", zap.Error(err))
-				} else if removed > 0 && s.logger != nil {
-					s.logger.Info("已清理无引用的文件草稿/历史正文", zap.Int("files", removed))
-				}
 				if s.lib != nil && s.db != nil {
 					if _, err := s.lib.CleanupOrphanRefs(ctx, nil); err != nil && s.logger != nil {
 						s.logger.Warn("清理文件库失效引用失败", zap.Error(err))
