@@ -1207,7 +1207,7 @@ async function cleanupLibrary(): Promise<void> {
       : '当前没有可清理的未使用文件。';
   dialog.warning({
     title: '清理未使用的文件',
-    content: `${summary}清理会把不再被使用的文件移到临时目录，而不是直接删除；之后可以用「彻底删除待清理文件」永久删除。仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。平时删除内容不会删除文件，之后重新上传相同文件时无需再传一遍。`,
+    content: `${summary}清理会把不再被使用的文件移到临时目录，而不是直接删除；待清理文件会保留约 7 天，之后自动永久删除，也可以提前用「彻底删除待清理文件」手动删除。仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。平时删除内容不会删除文件，之后重新上传相同文件时无需再传一遍。`,
     positiveText: '开始清理',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1228,7 +1228,7 @@ async function cleanupLibrary(): Promise<void> {
 function deleteLibraryTrash(): void {
   dialog.warning({
     title: '彻底删除待清理文件',
-    content: '清理未使用的文件时移入临时目录的内容会被永久删除，无法恢复。请确认这些内容已经不再需要。',
+    content: '清理未使用的文件时移入临时目录的内容会被永久删除，无法恢复；待清理文件保留约 7 天后也会自动永久删除，这里可以提前手动清理。请确认这些内容已经不再需要。',
     positiveText: '确认删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -2702,7 +2702,7 @@ function showAvatar(url: string | null | undefined): boolean {
               <div>
                 <h3>彻底删除待清理文件</h3>
                 <p class="block-tip">
-                  清理未使用的文件时移入临时目录的内容会永久删除，无法恢复；仍被使用的内容不在其中。
+                  清理未使用的文件时移入临时目录的内容会永久删除，无法恢复；仍被使用的内容不在其中。待清理文件会保留约 7 天，到期后自动永久删除，也可以现在手动彻底删除。
                 </p>
               </div>
               <NButton
