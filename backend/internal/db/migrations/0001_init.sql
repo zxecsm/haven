@@ -261,7 +261,7 @@ CREATE TABLE file_history (
 CREATE TABLE file_draft (
   user_id    TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
   path       TEXT    NOT NULL,
-  content    TEXT    NOT NULL,
+  hash       TEXT    NOT NULL,
   size       INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, path)
@@ -272,7 +272,7 @@ CREATE TABLE file_revision (
   user_id    TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
   path       TEXT    NOT NULL,
   name       TEXT    NOT NULL,
-  content    TEXT    NOT NULL,
+  hash       TEXT    NOT NULL,
   size       INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 ) STRICT;
