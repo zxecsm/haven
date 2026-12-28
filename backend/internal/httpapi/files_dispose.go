@@ -183,9 +183,9 @@ func (s *serverState) fileReconcileTrashUser(ctx context.Context, userID string)
 	if err != nil {
 		return
 	}
-	// 回收站中无记录的残留条目只在长时间（7 天）无人认领后才清理，
+	// 回收站中无记录的残留条目只在长时间无人认领后才清理，
 	// 避免意外中断/回滚失败时把用户文件立即永久删除。
-	orphanCutoff := time.Now().UnixMilli() - 7*24*60*60*1000
+	orphanCutoff := time.Now().UnixMilli() - s.fileTrashOrphanRetentionMs()
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == filePurgeDirName || valid[name] {

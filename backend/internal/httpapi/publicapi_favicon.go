@@ -59,6 +59,7 @@ func (s *serverState) resolvePublicIconURL(raw string) (*url.URL, error) {
 
 func (s *serverState) fetchPublicIcon(parsed *url.URL, cacheKey string) ([]byte, string, error) {
 	cacheDir := s.publicFaviconCacheDir()
+	opts := s.faviconCacheOptions()
 	publicIconFetchSlots <- struct{}{}
 	defer func() { <-publicIconFetchSlots }()
 	// 只取图标原始数据，不写入共享资源库 blob，避免公开请求制造无引用的孤立图标。
@@ -66,15 +67,15 @@ func (s *serverState) fetchPublicIcon(parsed *url.URL, cacheKey string) ([]byte,
 	if err != nil {
 		var appErr *apperr.Error
 		if errors.As(err, &appErr) && appErr.Status < 500 {
-			_ = rememberFaviconMiss(cacheDir, cacheKey)
+			_ = rememberFaviconMissWith(cacheDir, cacheKey, opts)
 		}
 		return nil, "", err
 	}
 	if len(meta.IconData) == 0 || meta.IconMime == "" || meta.IconMime == "image/svg+xml" {
-		_ = rememberFaviconMiss(cacheDir, cacheKey)
+		_ = rememberFaviconMissWith(cacheDir, cacheKey, opts)
 		return nil, "", apperr.NotFound("没有找到网站图标")
 	}
-	_ = writeFaviconCache(cacheDir, cacheKey, meta.IconData)
+	_ = writeFaviconCacheWith(cacheDir, cacheKey, meta.IconData, opts)
 	return meta.IconData, meta.IconMime, nil
 }
 
@@ -86,10 +87,11 @@ func (s *serverState) loadPublicIcon(rawURL string) ([]byte, string, error) {
 	// 以 host（含非默认端口）作为缓存键：同一主机不同端口的服务不会互相串用图标。
 	cacheKey := strings.ToLower(parsed.Host)
 	cacheDir := s.publicFaviconCacheDir()
-	if cached := readFaviconCache(cacheDir, cacheKey); cached != nil {
+	opts := s.faviconCacheOptions()
+	if cached := readFaviconCacheWith(cacheDir, cacheKey, opts); cached != nil {
 		return cached.Data, cached.Mime, nil
 	}
-	if isFaviconMissRecent(cacheDir, cacheKey) {
+	if isFaviconMissRecentWith(cacheDir, cacheKey, opts) {
 		return nil, "", apperr.NotFound("暂时没有找到网站图标，请稍后重试")
 	}
 	flightKey := cacheDir + ":" + cacheKey

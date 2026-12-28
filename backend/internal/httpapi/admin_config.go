@@ -46,6 +46,9 @@ type adminPublicConfig struct {
 	Notifications config.NotificationsConfig `json:"notifications"`
 	Limits        config.LimitsConfig        `json:"limits"`
 	RateLimits    config.RateLimitsConfig    `json:"rateLimits"`
+	Retention     config.RetentionConfig     `json:"retention"`
+	Bookmarks     config.BookmarksConfig     `json:"bookmarks"`
+	Chat          config.ChatConfig          `json:"chat"`
 	Runtime       config.RuntimeConfig       `json:"runtime"`
 	CustomHead    string                     `json:"customHead"`
 	CustomBody    string                     `json:"customBody"`
@@ -65,6 +68,9 @@ func buildAdminPublicConfig(cfg config.FileConfig, superadmin bool) adminPublicC
 		Notifications: cfg.Notifications,
 		Limits:        cfg.Limits,
 		RateLimits:    cfg.RateLimits,
+		Retention:     cfg.Retention,
+		Bookmarks:     cfg.Bookmarks,
+		Chat:          cfg.Chat,
 		Runtime:       cfg.Runtime,
 		CustomHead:    cfg.CustomHead,
 		CustomBody:    cfg.CustomBody,
@@ -146,8 +152,8 @@ func adminValidTrustProxy(value string) bool {
 
 var adminConfigKeyOrder = []string{
 	"allowRegister", "files", "uploads", "sessions", "security", "shares",
-	"logs", "notifications", "limits", "rateLimits", "runtime",
-	"customHead", "customBody", "publicApi",
+	"logs", "notifications", "limits", "rateLimits", "retention", "bookmarks",
+	"chat", "runtime", "customHead", "customBody", "publicApi",
 }
 
 var adminConfigKnownKeys = func() map[string]bool {

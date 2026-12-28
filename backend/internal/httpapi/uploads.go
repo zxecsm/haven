@@ -19,13 +19,19 @@ const (
 	uploadStaleMs      int64 = 7 * 24 * 60 * 60 * 1000
 )
 
-func uploadChooseChunkSize(size int64) int64 {
-	size = (size + uploadTargetChunks - 1) / uploadTargetChunks
-	if size < uploadMinChunkSize {
-		return uploadMinChunkSize
+func uploadChooseChunkSize(size, minChunk, maxChunk int64) int64 {
+	if minChunk <= 0 {
+		minChunk = uploadMinChunkSize
 	}
-	if size > uploadMaxChunkSize {
-		return uploadMaxChunkSize
+	if maxChunk < minChunk {
+		maxChunk = minChunk
+	}
+	size = (size + uploadTargetChunks - 1) / uploadTargetChunks
+	if size < minChunk {
+		return minChunk
+	}
+	if size > maxChunk {
+		return maxChunk
 	}
 	return size
 }
@@ -86,7 +92,7 @@ func uploadParseOptionalStringPtr(obj map[string]any, field string, max int) (*s
 	return &value, nil
 }
 
-func uploadParseInitInput(c *gin.Context) (*uploadInitInput, error) {
+func uploadParseInitInput(c *gin.Context, maxFileSize int64) (*uploadInitInput, error) {
 	obj, err := readObject(c)
 	if err != nil {
 		return nil, err
@@ -109,7 +115,10 @@ func uploadParseInitInput(c *gin.Context) (*uploadInitInput, error) {
 	if !present {
 		return nil, invalidTypeError("size", "数字", nil, false)
 	}
-	minSize, maxSize := noteNumberBounds(0, float64(uploadMaxFileSize))
+	if maxFileSize <= 0 {
+		maxFileSize = uploadMaxFileSize
+	}
+	minSize, maxSize := noteNumberBounds(0, float64(maxFileSize))
 	size, err := noteParseStrictInt("size", sizeRaw, minSize, true, maxSize)
 	if err != nil {
 		return nil, err
@@ -205,7 +214,8 @@ func (s *serverState) registerUploadRoutes(api *gin.RouterGroup) {
 }
 
 func (s *serverState) handleUploadInit(c *gin.Context) {
-	input, err := uploadParseInitInput(c)
+	_, _, maxFileSize, _ := s.uploadRuntimeLimits()
+	input, err := uploadParseInitInput(c, maxFileSize)
 	if err != nil {
 		abortWithError(c, err)
 		return

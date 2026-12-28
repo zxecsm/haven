@@ -864,6 +864,10 @@ func (s *serverState) uploadInit(ctx context.Context, userID string, input *uplo
 	if input.Size < 0 {
 		return nil, apperr.BadRequest("文件大小不合法")
 	}
+	minChunk, maxChunk, maxFileSize, _ := s.uploadRuntimeLimits()
+	if input.Size > maxFileSize {
+		return nil, apperr.BadRequest("单个文件不能超过 " + uploadFormatBytes(maxFileSize))
+	}
 
 	switch input.Purpose {
 	case "file":
@@ -972,7 +976,7 @@ func (s *serverState) uploadInit(ctx context.Context, userID string, input *uplo
 	s.uploadScheduleStaleCleanup(userID)
 
 	uploadID := id.New()
-	chunkSize := uploadChooseChunkSize(input.Size)
+	chunkSize := uploadChooseChunkSize(input.Size, minChunk, maxChunk)
 	meta := &uploadMeta{
 		ID:             uploadID,
 		UserID:         userID,
@@ -1014,8 +1018,8 @@ func (s *serverState) uploadInit(ctx context.Context, userID string, input *uplo
 		Offset:       0,
 		Size:         input.Size,
 		ChunkSize:    chunkSize,
-		MinChunkSize: uploadMinChunkSize,
-		MaxChunkSize: uploadMaxChunkSize,
+		MinChunkSize: minChunk,
+		MaxChunkSize: maxChunk,
 		Name:         name,
 		Purpose:      input.Purpose,
 	}, nil
@@ -1031,15 +1035,16 @@ func (s *serverState) uploadStatus(ctx context.Context, userID, uploadID string)
 		return nil, err
 	}
 	offset := uploadSizeOf(partPath)
+	minChunk, maxChunk, _, _ := s.uploadRuntimeLimits()
 	return &uploadStatusResponse{
 		ID:           meta.ID,
 		Purpose:      meta.Purpose,
 		Name:         meta.Name,
 		Size:         meta.Size,
 		Offset:       offset,
-		ChunkSize:    uploadChooseChunkSize(meta.Size),
-		MinChunkSize: uploadMinChunkSize,
-		MaxChunkSize: uploadMaxChunkSize,
+		ChunkSize:    uploadChooseChunkSize(meta.Size, minChunk, maxChunk),
+		MinChunkSize: minChunk,
+		MaxChunkSize: maxChunk,
 	}, nil
 }
 
@@ -1069,12 +1074,13 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 		uploadDrainBody(req.Body)
 		return current, nil
 	}
+	_, maxChunk, _, _ := s.uploadRuntimeLimits()
 	if req.ContentLength >= 0 {
 		declared := req.ContentLength
 		if declared > remaining {
 			return 0, apperr.BadRequest("上传内容与文件大小不一致，请重试")
 		}
-		if declared > uploadMaxChunkSize {
+		if declared > maxChunk {
 			return 0, apperr.BadRequest("单次上传内容过大，请重试")
 		}
 	}
@@ -1109,7 +1115,7 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 				_ = file.Close()
 				return 0, apperr.BadRequest("上传内容与文件大小不一致，请重试")
 			}
-			if prospective > uploadMaxChunkSize {
+			if prospective > maxChunk {
 				discardCache()
 				_ = file.Close()
 				return 0, apperr.BadRequest("单次上传内容过大，请重试")
@@ -1417,6 +1423,7 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 	}
 	now := timeutil.NowMs()
 	removed := 0
+	staleMs := s.uploadStaleRetentionMs()
 	// 按上传会话分组，用组内最新 mtime 判断是否过期，避免只删掉 json/hash 却留下 part。
 	sessions := map[string][]string{}
 	sessionLatest := map[string]int64{}
@@ -1445,7 +1452,7 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 		}
 		// 其它临时文件（如 file-copy-*.tmp / file-up-*.tmp / 原子写临时文件）单独按 mtime 清理。
 		if strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".bak-") {
-			if now-info.ModTime().UnixMilli() < uploadStaleMs {
+			if now-info.ModTime().UnixMilli() < staleMs {
 				continue
 			}
 			if os.RemoveAll(file) == nil {
@@ -1454,7 +1461,7 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 		}
 	}
 	for base, names := range sessions {
-		if now-sessionLatest[base] < uploadStaleMs {
+		if now-sessionLatest[base] < staleMs {
 			continue
 		}
 		key := uploadLockKey(s.paths.UploadsDir, userID, base)
@@ -1462,7 +1469,7 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 		stillStale := true
 		for _, name := range names {
 			if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil {
-				if now-info.ModTime().UnixMilli() < uploadStaleMs {
+				if now-info.ModTime().UnixMilli() < staleMs {
 					stillStale = false
 					break
 				}

@@ -8071,6 +8071,9 @@ export interface components {
             music: number;
             musicCover: number;
             musicVideo: number;
+            maxFileSize: number;
+            chunkMinSize: number;
+            chunkMaxSize: number;
         };
         LimitsConfig: {
             pageSize: number;
@@ -8133,6 +8136,9 @@ export interface components {
                 searchDepth: number;
                 searchSnapshotTtlSec: number;
                 searchSnapshotsPerUser: number;
+                unzipMaxFiles: number;
+                unzipMaxGb: number;
+                unzipMaxRatio: number;
             };
             shares: {
                 maxExpireDays: number;
@@ -8161,6 +8167,9 @@ export interface components {
             allowRegister: boolean;
             files: {
                 allowConfigDir: boolean;
+                revisionMaxCount: number;
+                revisionMaxFileMb: number;
+                revisionMaxUserMb: number;
             };
             uploads: components["schemas"]["UploadConfig"];
             sessions: {
@@ -8184,6 +8193,28 @@ export interface components {
             };
             limits: components["schemas"]["LimitsConfig"];
             rateLimits: components["schemas"]["RateLimitsConfig"];
+            retention: {
+                libraryTrashDays: number;
+                fileTrashOrphanDays: number;
+                draftOrphanGraceMinutes: number;
+                staleUploadDays: number;
+                revokedShareDays: number;
+            };
+            bookmarks: {
+                metadataTimeoutMs: number;
+                iconTimeoutMs: number;
+                maxPageKb: number;
+                maxIconKb: number;
+                iconCacheSuccessMinutes: number;
+                iconCacheFailureMinutes: number;
+                faviconCacheDays: number;
+            };
+            chat: {
+                friendRequestTtlDays: number;
+                friendRequestRetentionDays: number;
+                nudgeCooldownSeconds: number;
+                presenceOfflineDelaySeconds: number;
+            };
             runtime: {
                 /** @enum {string} */
                 logLevel: "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "silent";

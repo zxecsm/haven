@@ -140,6 +140,24 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if cfg.RateLimits.APIPerMinute != 600 || cfg.RateLimits.AuthPasswordlessPerMinute != 20 {
 		t.Fatalf("unexpected rate defaults: %+v", cfg.RateLimits)
 	}
+	if cfg.Uploads.MaxFileSize != 10*GB || cfg.Uploads.ChunkMinSize != 4*MB || cfg.Uploads.ChunkMaxSize != 50*MB {
+		t.Fatalf("unexpected upload transfer defaults: %+v", cfg.Uploads)
+	}
+	if cfg.Files.RevisionMaxCount != 20 || cfg.Files.RevisionMaxFileMb != 100 || cfg.Files.RevisionMaxUserMb != 500 {
+		t.Fatalf("unexpected file revision defaults: %+v", cfg.Files)
+	}
+	if cfg.Limits.Files.UnzipMaxFiles != 20000 || cfg.Limits.Files.UnzipMaxGb != 20 || cfg.Limits.Files.UnzipMaxRatio != 200 {
+		t.Fatalf("unexpected unzip defaults: %+v", cfg.Limits.Files)
+	}
+	if cfg.Retention.LibraryTrashDays != 7 || cfg.Retention.FileTrashOrphanDays != 7 || cfg.Retention.DraftOrphanGraceMinutes != 60 || cfg.Retention.StaleUploadDays != 7 || cfg.Retention.RevokedShareDays != 30 {
+		t.Fatalf("unexpected retention defaults: %+v", cfg.Retention)
+	}
+	if cfg.Bookmarks.MetadataTimeoutMs != 9000 || cfg.Bookmarks.IconTimeoutMs != 6000 || cfg.Bookmarks.MaxPageKb != 1024 || cfg.Bookmarks.MaxIconKb != 512 || cfg.Bookmarks.IconCacheSuccessMinutes != 30 || cfg.Bookmarks.IconCacheFailureMinutes != 60 || cfg.Bookmarks.FaviconCacheDays != 7 {
+		t.Fatalf("unexpected bookmark defaults: %+v", cfg.Bookmarks)
+	}
+	if cfg.Chat.FriendRequestTtlDays != 30 || cfg.Chat.FriendRequestRetentionDays != 90 || cfg.Chat.NudgeCooldownSeconds != 30 || cfg.Chat.PresenceOfflineDelaySeconds != 15 {
+		t.Fatalf("unexpected chat defaults: %+v", cfg.Chat)
+	}
 	if cfg.PublicAPI.RateLimitPerMinute != 60 || !cfg.PublicAPI.RandomWallpaper || !cfg.PublicAPI.Favicon {
 		t.Fatalf("unexpected publicApi defaults: %+v", cfg.PublicAPI)
 	}
@@ -193,6 +211,48 @@ func TestTrustProxyMode(t *testing.T) {
 		hops, list := TrustProxyMode(tc.in)
 		if hops != tc.hops || len(list) != tc.list {
 			t.Errorf("TrustProxyMode(%q) = %d,%v", tc.in, hops, list)
+		}
+	}
+}
+
+func TestConfigNewDynamicGroupsValidation(t *testing.T) {
+	cfg := DefaultFileConfig(Env{LogLevel: "info", CookieSecure: "auto", TrustProxy: "off"})
+	valid := cfg
+	valid.Uploads.MaxFileSize = 2 * GB
+	valid.Uploads.ChunkMinSize = 8 * MB
+	valid.Uploads.ChunkMaxSize = 16 * MB
+	valid.Files.RevisionMaxCount = 5
+	valid.Files.RevisionMaxFileMb = 50
+	valid.Files.RevisionMaxUserMb = 100
+	valid.Limits.Files.UnzipMaxFiles = 100
+	valid.Limits.Files.UnzipMaxGb = 1
+	valid.Limits.Files.UnzipMaxRatio = 10
+	valid.Retention.LibraryTrashDays = 30
+	valid.Bookmarks.MaxPageKb = 2048
+	valid.Chat.NudgeCooldownSeconds = 5
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid config: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*FileConfig)
+	}{
+		{"chunk max below min", func(c *FileConfig) { c.Uploads.ChunkMaxSize = c.Uploads.ChunkMinSize - 1 }},
+		{"chunk min too small", func(c *FileConfig) { c.Uploads.ChunkMinSize = 1 }},
+		{"max file too large", func(c *FileConfig) { c.Uploads.MaxFileSize = 101 * GB }},
+		{"max file below chunk max", func(c *FileConfig) { c.Uploads.MaxFileSize = c.Uploads.ChunkMaxSize - 1 }},
+		{"revision user below file", func(c *FileConfig) { c.Files.RevisionMaxUserMb = c.Files.RevisionMaxFileMb - 1 }},
+		{"unzip ratio zero", func(c *FileConfig) { c.Limits.Files.UnzipMaxRatio = 0 }},
+		{"retention zero", func(c *FileConfig) { c.Retention.StaleUploadDays = 0 }},
+		{"bookmark timeout low", func(c *FileConfig) { c.Bookmarks.MetadataTimeoutMs = 100 }},
+		{"chat ttl zero", func(c *FileConfig) { c.Chat.FriendRequestTtlDays = 0 }},
+	}
+	for _, tc := range cases {
+		next := valid
+		tc.mutate(&next)
+		if err := next.Validate(); err == nil {
+			t.Fatalf("%s: expected validation error", tc.name)
 		}
 	}
 }

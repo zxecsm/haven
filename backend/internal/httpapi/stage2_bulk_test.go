@@ -98,3 +98,101 @@ func TestAdminConfigRuntimeLimitsAndBulkBoundary(t *testing.T) {
 		t.Fatalf("bulk delete body=%s", deleted.body)
 	}
 }
+
+func TestAdminConfigDynamicGroupsUpdate(t *testing.T) {
+	ts := newTestServer(t, testServerOptions{})
+	cookie, _ := ts.login("admin", testAdminPassword)
+
+	res := ts.do(http.MethodPut, "/api/admin/config", requestOptions{
+		cookie: cookie,
+		body: map[string]any{
+			"uploads": map[string]any{
+				"maxFileSize":  2048 * 1024 * 1024,
+				"chunkMinSize": 2 * 1024 * 1024,
+				"chunkMaxSize": 8 * 1024 * 1024,
+			},
+			"files": map[string]any{
+				"revisionMaxCount":  5,
+				"revisionMaxFileMb": 20,
+				"revisionMaxUserMb": 80,
+			},
+			"limits": map[string]any{
+				"files": map[string]any{
+					"unzipMaxFiles": 123,
+					"unzipMaxGb":    2,
+					"unzipMaxRatio": 10,
+				},
+				"notes": map[string]any{"count": 321},
+			},
+			"retention": map[string]any{
+				"libraryTrashDays":        3,
+				"fileTrashOrphanDays":     4,
+				"draftOrphanGraceMinutes": 15,
+				"staleUploadDays":         2,
+				"revokedShareDays":        9,
+			},
+			"bookmarks": map[string]any{
+				"metadataTimeoutMs":       1200,
+				"iconTimeoutMs":           900,
+				"maxPageKb":               256,
+				"maxIconKb":               128,
+				"iconCacheSuccessMinutes": 5,
+				"iconCacheFailureMinutes": 10,
+				"faviconCacheDays":        3,
+			},
+			"chat": map[string]any{
+				"friendRequestTtlDays":        7,
+				"friendRequestRetentionDays":  30,
+				"nudgeCooldownSeconds":        12,
+				"presenceOfflineDelaySeconds": 5,
+			},
+		},
+	})
+	if res.code != 200 {
+		t.Fatalf("update config=%d %s", res.code, res.body)
+	}
+	var cfg map[string]any
+	res.json(t, &cfg)
+	if cfg["uploads"].(map[string]any)["maxFileSize"].(float64) != 2048*1024*1024 ||
+		cfg["uploads"].(map[string]any)["chunkMaxSize"].(float64) != 8*1024*1024 {
+		t.Fatalf("uploads=%+v", cfg["uploads"])
+	}
+	files := cfg["files"].(map[string]any)
+	if files["revisionMaxCount"].(float64) != 5 || files["revisionMaxUserMb"].(float64) != 80 {
+		t.Fatalf("files=%+v", files)
+	}
+	limits := cfg["limits"].(map[string]any)
+	if limits["notes"].(map[string]any)["count"].(float64) != 321 {
+		t.Fatalf("limits notes=%+v", limits["notes"])
+	}
+	lf := limits["files"].(map[string]any)
+	if lf["unzipMaxFiles"].(float64) != 123 || lf["unzipMaxGb"].(float64) != 2 || lf["unzipMaxRatio"].(float64) != 10 {
+		t.Fatalf("limits files=%+v", lf)
+	}
+	if lf["favorites"].(float64) != 200 {
+		t.Fatalf("limits files lost defaults: %+v", lf)
+	}
+	retention := cfg["retention"].(map[string]any)
+	if retention["draftOrphanGraceMinutes"].(float64) != 15 || retention["revokedShareDays"].(float64) != 9 {
+		t.Fatalf("retention=%+v", retention)
+	}
+	bookmarks := cfg["bookmarks"].(map[string]any)
+	if bookmarks["metadataTimeoutMs"].(float64) != 1200 || bookmarks["faviconCacheDays"].(float64) != 3 {
+		t.Fatalf("bookmarks=%+v", bookmarks)
+	}
+	chat := cfg["chat"].(map[string]any)
+	if chat["friendRequestTtlDays"].(float64) != 7 || chat["nudgeCooldownSeconds"].(float64) != 12 {
+		t.Fatalf("chat=%+v", chat)
+	}
+
+	// 非法组合被拒绝
+	bad := ts.do(http.MethodPut, "/api/admin/config", requestOptions{
+		cookie: cookie,
+		body: map[string]any{
+			"uploads": map[string]any{"chunkMinSize": 20 * 1024 * 1024, "chunkMaxSize": 4 * 1024 * 1024},
+		},
+	})
+	if bad.code != 400 {
+		t.Fatalf("invalid chunk sizes=%d %s", bad.code, bad.body)
+	}
+}

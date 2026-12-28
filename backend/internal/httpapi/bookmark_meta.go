@@ -604,8 +604,10 @@ func (s *serverState) bmkSaveIconBuffer(ctx context.Context, buffer []byte, cont
 	if len(buffer) == 0 {
 		return "", apperr.BadRequest("图标数据为空")
 	}
-	if len(buffer) > bmkMaxIconBytes {
-		return "", apperr.BadRequest("图标不能超过 512KB")
+	maxIconKb := s.bookmarkSettings().MaxIconKb
+	maxIconBytes := int64(maxIconKb) * 1024
+	if int64(len(buffer)) > maxIconBytes {
+		return "", apperr.BadRequest(fmt.Sprintf("图标不能超过 %dKB", maxIconKb))
 	}
 	sniffed := imageutil.Sniff(buffer)
 	if sniffed == nil || sniffed.Mime == "image/svg+xml" {
@@ -637,12 +639,15 @@ func (s *serverState) bmkFetchSiteMetadata(ctx context.Context, rawURL string, o
 	if err != nil {
 		return nil, err
 	}
+	bmkCfg := s.bookmarkSettings()
+	pageMaxBytes := int64(bmkCfg.MaxPageKb) * 1024
+	iconMaxBytes := int64(bmkCfg.MaxIconKb) * 1024
 	pageTimeout := options.PageTimeoutMs
 	if pageTimeout <= 0 {
-		pageTimeout = bmkDefaultPageTOMs
+		pageTimeout = bmkCfg.MetadataTimeoutMs
 	}
 	pageText, pageTypeRaw, finalURL, err := bmkFetchText(ctx, parsed.String(), bmkSafeOptions{
-		MaxBytes:     bmkMaxPageBytes,
+		MaxBytes:     pageMaxBytes,
 		TimeoutMs:    pageTimeout,
 		Accept:       "text/html,application/xhtml+xml",
 		AllowPrivate: allowPrivate,
@@ -660,7 +665,7 @@ func (s *serverState) bmkFetchSiteMetadata(ctx context.Context, rawURL string, o
 	meta := bmkParsePageMetadata(pageText, finalURL)
 	iconTimeout := options.IconTimeoutMs
 	if iconTimeout <= 0 {
-		iconTimeout = bmkDefaultIconTOMs
+		iconTimeout = bmkCfg.IconTimeoutMs
 	}
 	maxIcons := options.MaxIcons
 	if maxIcons <= 0 {
@@ -679,7 +684,7 @@ func (s *serverState) bmkFetchSiteMetadata(ctx context.Context, rawURL string, o
 			continue
 		}
 		buffer, contentType, _, fetchErr := bmkFetchBuffer(ctx, safe.String(), bmkSafeOptions{
-			MaxBytes:     bmkMaxIconBytes,
+			MaxBytes:     iconMaxBytes,
 			TimeoutMs:    iconTimeout,
 			Accept:       "image/*,*/*;q=0.8",
 			AllowPrivate: allowPrivate,

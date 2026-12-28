@@ -20,7 +20,10 @@ var (
 	chatNudgeLastAt = make(map[string]int64)
 )
 
-func chatNudgePruneLocked(now int64) {
+func chatNudgePruneLocked(now, cooldownMs int64) {
+	if cooldownMs <= 0 {
+		cooldownMs = chatNudgeCooldownMs
+	}
 	if len(chatNudgeLastAt) > chatNudgeMaxEntries {
 		type entry struct {
 			key string
@@ -37,24 +40,31 @@ func chatNudgePruneLocked(now int64) {
 		}
 	}
 	for key, at := range chatNudgeLastAt {
-		if now-at >= chatNudgeCooldownMs {
+		if now-at >= cooldownMs {
 			delete(chatNudgeLastAt, key)
 		}
 	}
 }
 
 func takeChatNudgeSlot(userID, peerID string, now int64) chatNudgeSlot {
+	return takeChatNudgeSlotWithCooldown(userID, peerID, now, chatNudgeCooldownMs)
+}
+
+func takeChatNudgeSlotWithCooldown(userID, peerID string, now, cooldownMs int64) chatNudgeSlot {
+	if cooldownMs <= 0 {
+		cooldownMs = chatNudgeCooldownMs
+	}
 	chatNudgeMu.Lock()
 	defer chatNudgeMu.Unlock()
 	key := userID + ":" + peerID
 	if previous, ok := chatNudgeLastAt[key]; ok {
-		remaining := previous + chatNudgeCooldownMs - now
+		remaining := previous + cooldownMs - now
 		if remaining > 0 {
 			return chatNudgeSlot{Allowed: false, RetryAfterMs: remaining}
 		}
 	}
 	chatNudgeLastAt[key] = now
-	chatNudgePruneLocked(now)
+	chatNudgePruneLocked(now, cooldownMs)
 	return chatNudgeSlot{Allowed: true, RetryAfterMs: 0}
 }
 

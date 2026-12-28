@@ -19,7 +19,7 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 		}
 		s.cleanupQuarantineForActiveUsers(ctx)
 		library.StartChallengeJanitor(ctx)
-		if cleaned, err := s.fileContentCleanupOrphans(ctx, fileContentGCGrace, nil); err != nil && s.logger != nil {
+		if cleaned, err := s.fileContentCleanupOrphans(ctx, s.fileDraftOrphanGrace(), nil); err != nil && s.logger != nil {
 			s.logger.Warn("清理文件草稿/历史正文失败", zap.Error(err))
 		} else if cleaned.Files() > 0 && s.logger != nil {
 			s.logger.Info("已清理无引用的文件草稿/历史正文", zap.Int64("files", cleaned.Files()))
@@ -28,8 +28,8 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 		// 启动时对账：隔离区里仍有 blob 行的文件恢复回文件库
 		if s.lib != nil && s.db != nil {
 			s.lib.ReconcileLibraryTrash(ctx)
-			// 清理超过 7 天的文件库隔离区目录
-			if _, err := s.lib.PruneLibraryTrash(int64((7 * 24 * time.Hour) / time.Millisecond)); err != nil && s.logger != nil {
+			// 清理超过保留天数的文件库隔离区目录
+			if _, err := s.lib.PruneLibraryTrash(s.libraryTrashRetentionMs()); err != nil && s.logger != nil {
 				s.logger.Warn("清理文件库隔离区失败", zap.Error(err))
 			}
 		}
@@ -56,7 +56,7 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-hourly.C:
-				if cleaned, err := s.fileContentCleanupOrphans(ctx, fileContentGCGrace, nil); err != nil && s.logger != nil {
+				if cleaned, err := s.fileContentCleanupOrphans(ctx, s.fileDraftOrphanGrace(), nil); err != nil && s.logger != nil {
 					s.logger.Warn("清理文件草稿/历史正文失败", zap.Error(err))
 				} else if cleaned.Files() > 0 && s.logger != nil {
 					s.logger.Info("已清理无引用的文件草稿/历史正文", zap.Int64("files", cleaned.Files()))
@@ -79,7 +79,7 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 					s.cleanupQuarantineForActiveUsers(ctx)
 					if s.lib != nil {
 						s.lib.ReconcileLibraryTrash(ctx)
-						_, _ = s.lib.PruneLibraryTrash(int64((7 * 24 * time.Hour) / time.Millisecond))
+						_, _ = s.lib.PruneLibraryTrash(s.libraryTrashRetentionMs())
 					}
 					// 文件库物理清理保留给超级管理员手动触发（POST /api/library/cleanup），
 					// 避免自动删除仍可用于秒传恢复的 blob。

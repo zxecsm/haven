@@ -1755,7 +1755,8 @@ func (s *serverState) chatNudge(ctx context.Context, userID, convID string) (*ch
 	if peer.Stealth == 1 || !s.isUserOnline(peerID) {
 		return &chatNudgeResponse{Online: false}, nil
 	}
-	slot := takeChatNudgeSlot(userID, peerID, timeutil.NowMs())
+	cooldownMs := int64(s.chatSettings().NudgeCooldownSeconds) * 1000
+	slot := takeChatNudgeSlotWithCooldown(userID, peerID, timeutil.NowMs(), cooldownMs)
 	if !slot.Allowed {
 		retry := slot.RetryAfterMs
 		return &chatNudgeResponse{Online: true, Limited: true, RetryAfterMs: &retry}, nil
@@ -1935,9 +1936,9 @@ func (s *serverState) cleanupExpiredFriendRequests(ctx context.Context) (int, er
 		return 0, nil
 	}
 	now := timeutil.NowMs()
-	const dayMs int64 = 24 * 60 * 60 * 1000
-	pendingCutoff := now - 30*dayMs
-	finishedCutoff := now - 90*dayMs
+	chatCfg := s.chatSettings()
+	pendingCutoff := now - int64(chatCfg.FriendRequestTtlDays)*msPerDay
+	finishedCutoff := now - int64(chatCfg.FriendRequestRetentionDays)*msPerDay
 	var total int64
 	if err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		txRepo := chatTxRepo(tx)

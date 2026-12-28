@@ -662,8 +662,7 @@ func (s *serverState) shareCleanupRevokedShares(ctx context.Context) (int64, err
 	if err != nil {
 		return 0, err
 	}
-	const retentionMs int64 = 30 * 24 * 60 * 60 * 1000
-	prunedExpired, expiredUsers, err := sharePruneExpired(ctx, s.db.SQL, now-retentionMs)
+	prunedExpired, expiredUsers, err := sharePruneExpired(ctx, s.db.SQL, now-s.revokedShareRetentionMs())
 	if err != nil {
 		return prunedRevoked, err
 	}

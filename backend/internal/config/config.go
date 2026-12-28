@@ -284,21 +284,55 @@ const (
 
 // FilesConfig 是文件管理器行为。
 type FilesConfig struct {
-	AllowConfigDir bool `json:"allowConfigDir"`
+	AllowConfigDir    bool `json:"allowConfigDir"`
+	RevisionMaxCount  int  `json:"revisionMaxCount"`
+	RevisionMaxFileMb int  `json:"revisionMaxFileMb"`
+	RevisionMaxUserMb int  `json:"revisionMaxUserMb"`
 }
 
 // UploadsConfig 是各上传用途大小上限（字节）。
 type UploadsConfig struct {
-	FileManager int64 `json:"fileManager"`
-	ChatImage   int64 `json:"chatImage"`
-	ChatVoice   int64 `json:"chatVoice"`
-	ChatFile    int64 `json:"chatFile"`
-	ImageHost   int64 `json:"imageHost"`
-	Wallpaper   int64 `json:"wallpaper"`
-	Avatar      int64 `json:"avatar"`
-	Music       int64 `json:"music"`
-	MusicCover  int64 `json:"musicCover"`
-	MusicVideo  int64 `json:"musicVideo"`
+	FileManager  int64 `json:"fileManager"`
+	ChatImage    int64 `json:"chatImage"`
+	ChatVoice    int64 `json:"chatVoice"`
+	ChatFile     int64 `json:"chatFile"`
+	ImageHost    int64 `json:"imageHost"`
+	Wallpaper    int64 `json:"wallpaper"`
+	Avatar       int64 `json:"avatar"`
+	Music        int64 `json:"music"`
+	MusicCover   int64 `json:"musicCover"`
+	MusicVideo   int64 `json:"musicVideo"`
+	MaxFileSize  int64 `json:"maxFileSize"`
+	ChunkMinSize int64 `json:"chunkMinSize"`
+	ChunkMaxSize int64 `json:"chunkMaxSize"`
+}
+
+// RetentionConfig 是各类自动清理与保留策略（天/分钟）。
+type RetentionConfig struct {
+	LibraryTrashDays        int `json:"libraryTrashDays"`
+	FileTrashOrphanDays     int `json:"fileTrashOrphanDays"`
+	DraftOrphanGraceMinutes int `json:"draftOrphanGraceMinutes"`
+	StaleUploadDays         int `json:"staleUploadDays"`
+	RevokedShareDays        int `json:"revokedShareDays"`
+}
+
+// BookmarksConfig 是书签元数据/图标抓取与缓存参数。
+type BookmarksConfig struct {
+	MetadataTimeoutMs       int `json:"metadataTimeoutMs"`
+	IconTimeoutMs           int `json:"iconTimeoutMs"`
+	MaxPageKb               int `json:"maxPageKb"`
+	MaxIconKb               int `json:"maxIconKb"`
+	IconCacheSuccessMinutes int `json:"iconCacheSuccessMinutes"`
+	IconCacheFailureMinutes int `json:"iconCacheFailureMinutes"`
+	FaviconCacheDays        int `json:"faviconCacheDays"`
+}
+
+// ChatConfig 是聊天与社交行为策略。
+type ChatConfig struct {
+	FriendRequestTtlDays        int `json:"friendRequestTtlDays"`
+	FriendRequestRetentionDays  int `json:"friendRequestRetentionDays"`
+	NudgeCooldownSeconds        int `json:"nudgeCooldownSeconds"`
+	PresenceOfflineDelaySeconds int `json:"presenceOfflineDelaySeconds"`
 }
 
 // SessionsConfig 是会话策略。
@@ -391,6 +425,9 @@ type LimitsFiles struct {
 	SearchDepth            int `json:"searchDepth"`
 	SearchSnapshotTtlSec   int `json:"searchSnapshotTtlSec"`
 	SearchSnapshotsPerUser int `json:"searchSnapshotsPerUser"`
+	UnzipMaxFiles          int `json:"unzipMaxFiles"`
+	UnzipMaxGb             int `json:"unzipMaxGb"`
+	UnzipMaxRatio          int `json:"unzipMaxRatio"`
 }
 
 type LimitsShares struct {
@@ -478,6 +515,9 @@ type FileConfig struct {
 	Notifications NotificationsConfig `json:"notifications"`
 	Limits        LimitsConfig        `json:"limits"`
 	RateLimits    RateLimitsConfig    `json:"rateLimits"`
+	Retention     RetentionConfig     `json:"retention"`
+	Bookmarks     BookmarksConfig     `json:"bookmarks"`
+	Chat          ChatConfig          `json:"chat"`
 	Runtime       RuntimeConfig       `json:"runtime"`
 	CustomHead    string              `json:"customHead"`
 	CustomBody    string              `json:"customBody"`
@@ -508,6 +548,7 @@ func defaultLimits() LimitsConfig {
 			Favorites: 200, History: 100, TextFileMb: 10, OfflineDownloadGb: 10,
 			ScanFiles: 5000, ScanErrors: 12, SearchEntries: 200000, SearchDepth: 0,
 			SearchSnapshotTtlSec: 300, SearchSnapshotsPerUser: 4,
+			UnzipMaxFiles: 20000, UnzipMaxGb: 20, UnzipMaxRatio: 200,
 		},
 		Shares:        LimitsShares{MaxExpireDays: 365},
 		Clipboard:     LimitsClipboard{MaxMb: 2},
@@ -541,18 +582,26 @@ func randomSecret() string {
 func DefaultFileConfig(env Env) FileConfig {
 	return FileConfig{
 		AllowRegister: false,
-		Files:         FilesConfig{AllowConfigDir: false},
+		Files: FilesConfig{
+			AllowConfigDir:    false,
+			RevisionMaxCount:  20,
+			RevisionMaxFileMb: 100,
+			RevisionMaxUserMb: 500,
+		},
 		Uploads: UploadsConfig{
-			FileManager: 10 * GB,
-			ChatImage:   20 * MB,
-			ChatVoice:   10 * MB,
-			ChatFile:    10 * GB,
-			ImageHost:   20 * MB,
-			Wallpaper:   20 * MB,
-			Avatar:      5 * MB,
-			Music:       50 * MB,
-			MusicCover:  5 * MB,
-			MusicVideo:  200 * MB,
+			FileManager:  10 * GB,
+			ChatImage:    20 * MB,
+			ChatVoice:    10 * MB,
+			ChatFile:     10 * GB,
+			ImageHost:    20 * MB,
+			Wallpaper:    20 * MB,
+			Avatar:       5 * MB,
+			Music:        50 * MB,
+			MusicCover:   5 * MB,
+			MusicVideo:   200 * MB,
+			MaxFileSize:  10 * GB,
+			ChunkMinSize: 4 * MB,
+			ChunkMaxSize: 50 * MB,
 		},
 		Sessions:      SessionsConfig{TTLDays: 7, MaxPerUser: 100, MaxLifetimeDays: 60},
 		Security:      SecurityConfig{LoginWindowMinutes: 30, LoginMaxAttempts: 30},
@@ -561,6 +610,28 @@ func DefaultFileConfig(env Env) FileConfig {
 		Notifications: NotificationsConfig{ForwardRetries: 1},
 		Limits:        defaultLimits(),
 		RateLimits:    defaultRateLimits(),
+		Retention: RetentionConfig{
+			LibraryTrashDays:        7,
+			FileTrashOrphanDays:     7,
+			DraftOrphanGraceMinutes: 60,
+			StaleUploadDays:         7,
+			RevokedShareDays:        30,
+		},
+		Bookmarks: BookmarksConfig{
+			MetadataTimeoutMs:       9000,
+			IconTimeoutMs:           6000,
+			MaxPageKb:               1024,
+			MaxIconKb:               512,
+			IconCacheSuccessMinutes: 30,
+			IconCacheFailureMinutes: 60,
+			FaviconCacheDays:        7,
+		},
+		Chat: ChatConfig{
+			FriendRequestTtlDays:        30,
+			FriendRequestRetentionDays:  90,
+			NudgeCooldownSeconds:        30,
+			PresenceOfflineDelaySeconds: 15,
+		},
 		Runtime: RuntimeConfig{
 			LogLevel:     env.LogLevel,
 			CookieSecure: env.CookieSecure,
@@ -617,6 +688,33 @@ func (c FileConfig) Validate() error {
 	if c.Uploads.MusicVideo <= 0 {
 		return errors.New("uploads.musicVideo 必须为正整数")
 	}
+	if err := inRange64("uploads.maxFileSize", c.Uploads.MaxFileSize, 1, 100*GB); err != nil {
+		return err
+	}
+	if err := inRange64("uploads.chunkMinSize", c.Uploads.ChunkMinSize, 1*MB, 100*MB); err != nil {
+		return err
+	}
+	if err := inRange64("uploads.chunkMaxSize", c.Uploads.ChunkMaxSize, 1*MB, 1024*MB); err != nil {
+		return err
+	}
+	if c.Uploads.ChunkMaxSize < c.Uploads.ChunkMinSize {
+		return errors.New("uploads.chunkMaxSize 不能小于 uploads.chunkMinSize")
+	}
+	if c.Uploads.MaxFileSize < c.Uploads.ChunkMaxSize {
+		return errors.New("uploads.maxFileSize 不能小于 uploads.chunkMaxSize")
+	}
+	if err := inRange("files.revisionMaxCount", c.Files.RevisionMaxCount, 1, 1000); err != nil {
+		return err
+	}
+	if err := inRange("files.revisionMaxFileMb", c.Files.RevisionMaxFileMb, 1, 102400); err != nil {
+		return err
+	}
+	if err := inRange("files.revisionMaxUserMb", c.Files.RevisionMaxUserMb, 1, 102400); err != nil {
+		return err
+	}
+	if c.Files.RevisionMaxUserMb < c.Files.RevisionMaxFileMb {
+		return errors.New("files.revisionMaxUserMb 不能小于 files.revisionMaxFileMb")
+	}
 	for name, pair := range map[string][3]int{
 		"sessions.ttlDays":                    {c.Sessions.TTLDays, 1, 365},
 		"sessions.maxPerUser":                 {c.Sessions.MaxPerUser, 1, 1000},
@@ -666,10 +764,29 @@ func (c FileConfig) Validate() error {
 		"limits.files.searchDepth":            {c.Limits.Files.SearchDepth, 0, 1024},
 		"limits.files.searchSnapshotTtlSec":   {c.Limits.Files.SearchSnapshotTtlSec, 30, 86400},
 		"limits.files.searchSnapshotsPerUser": {c.Limits.Files.SearchSnapshotsPerUser, 1, 32},
+		"limits.files.unzipMaxFiles":          {c.Limits.Files.UnzipMaxFiles, 1, 1000000},
+		"limits.files.unzipMaxGb":             {c.Limits.Files.UnzipMaxGb, 1, 1024},
+		"limits.files.unzipMaxRatio":          {c.Limits.Files.UnzipMaxRatio, 1, 10000},
 		"limits.shares.maxExpireDays":         {c.Limits.Shares.MaxExpireDays, 1, 3650},
 		"limits.clipboard.maxMb":              {c.Limits.Clipboard.MaxMb, 1, 100},
 		"limits.notifications.max":            {c.Limits.Notifications.Max, 1, 100000},
 		"limits.tasks.history":                {c.Limits.Tasks.History, 1, 10000},
+		"retention.libraryTrashDays":          {c.Retention.LibraryTrashDays, 1, 3650},
+		"retention.fileTrashOrphanDays":       {c.Retention.FileTrashOrphanDays, 1, 3650},
+		"retention.draftOrphanGraceMinutes":   {c.Retention.DraftOrphanGraceMinutes, 1, 1440},
+		"retention.staleUploadDays":           {c.Retention.StaleUploadDays, 1, 3650},
+		"retention.revokedShareDays":          {c.Retention.RevokedShareDays, 1, 3650},
+		"bookmarks.metadataTimeoutMs":         {c.Bookmarks.MetadataTimeoutMs, 500, 60000},
+		"bookmarks.iconTimeoutMs":             {c.Bookmarks.IconTimeoutMs, 500, 60000},
+		"bookmarks.maxPageKb":                 {c.Bookmarks.MaxPageKb, 16, 10240},
+		"bookmarks.maxIconKb":                 {c.Bookmarks.MaxIconKb, 16, 10240},
+		"bookmarks.iconCacheSuccessMinutes":   {c.Bookmarks.IconCacheSuccessMinutes, 1, 1440},
+		"bookmarks.iconCacheFailureMinutes":   {c.Bookmarks.IconCacheFailureMinutes, 1, 1440},
+		"bookmarks.faviconCacheDays":          {c.Bookmarks.FaviconCacheDays, 1, 365},
+		"chat.friendRequestTtlDays":           {c.Chat.FriendRequestTtlDays, 1, 365},
+		"chat.friendRequestRetentionDays":     {c.Chat.FriendRequestRetentionDays, 1, 3650},
+		"chat.nudgeCooldownSeconds":           {c.Chat.NudgeCooldownSeconds, 1, 3600},
+		"chat.presenceOfflineDelaySeconds":    {c.Chat.PresenceOfflineDelaySeconds, 1, 300},
 	} {
 		if err := inRange(name, pair[0], pair[1], pair[2]); err != nil {
 			return err

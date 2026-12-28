@@ -27,7 +27,7 @@ import IconTrash2 from '~icons/lucide/trash-2';
 import IconUpload from '~icons/lucide/upload';
 import IconUser from '~icons/lucide/user-round';
 
-import { adminApi } from '@/api/admin';
+import { adminApi, type AdminConfigPatch } from '@/api/admin';
 import { musicApi, type SubsonicAccountStatus } from '@/api/music';
 import { notificationsApi } from '@/api/notifications';
 import { userApi, type TwoFactorSetup } from '@/api/user';
@@ -326,7 +326,7 @@ const trashBusy = ref(false);
 const thumbBusy = ref(false);
 const vacuumBusy = ref(false);
 const configLoading = ref(false);
-const configSaving = ref(false);
+const configSaving = ref<Partial<Record<ConfigSectionKey, boolean>>>({});
 const secretRotating = ref(false);
 const adminConfig = ref<AdminConfig | null>(null);
 
@@ -377,6 +377,9 @@ const DEFAULT_LIMITS: LimitsConfig = {
     searchDepth: 0,
     searchSnapshotTtlSec: 300,
     searchSnapshotsPerUser: 4,
+    unzipMaxFiles: 20_000,
+    unzipMaxGb: 20,
+    unzipMaxRatio: 200,
   },
   shares: { maxExpireDays: 365 },
   clipboard: { maxMb: 2 },
@@ -395,8 +398,55 @@ const DEFAULT_RATE_LIMITS: RateLimitsConfig = {
   forwardTestPerMinute: 5,
 };
 
+const DEFAULT_RETENTION: AdminConfig['retention'] = {
+  libraryTrashDays: 7,
+  fileTrashOrphanDays: 7,
+  draftOrphanGraceMinutes: 60,
+  staleUploadDays: 7,
+  revokedShareDays: 30,
+};
+
+const DEFAULT_BOOKMARKS: AdminConfig['bookmarks'] = {
+  metadataTimeoutMs: 9000,
+  iconTimeoutMs: 6000,
+  maxPageKb: 1024,
+  maxIconKb: 512,
+  iconCacheSuccessMinutes: 30,
+  iconCacheFailureMinutes: 60,
+  faviconCacheDays: 7,
+};
+
+const DEFAULT_CHAT: AdminConfig['chat'] = {
+  friendRequestTtlDays: 30,
+  friendRequestRetentionDays: 90,
+  nudgeCooldownSeconds: 30,
+  presenceOfflineDelaySeconds: 15,
+};
+
+type ConfigSectionKey =
+  | 'uploads'
+  | 'sessions'
+  | 'shares'
+  | 'logs'
+  | 'retention'
+  | 'limitsNotes'
+  | 'limitsBookmarks'
+  | 'limitsMedia'
+  | 'limitsReminders'
+  | 'limitsSSH'
+  | 'limitsChat'
+  | 'limitsFiles'
+  | 'rateLimits'
+  | 'bookmarks'
+  | 'chat'
+  | 'files'
+  | 'customCode';
+
 const configForm = ref({
   allowConfigDir: false,
+  filesRevisionMaxCount: 20,
+  filesRevisionMaxFileMb: 100,
+  filesRevisionMaxUserMb: 500,
   uploads: {
     fileManager: 10240,
     chatImage: 20,
@@ -408,6 +458,9 @@ const configForm = ref({
     music: 50,
     musicCover: 5,
     musicVideo: 200,
+    maxFileSize: 10240,
+    chunkMinSize: 4,
+    chunkMaxSize: 50,
   },
   sessionDays: 7,
   sessionMaxPerUser: 100,
@@ -420,6 +473,9 @@ const configForm = ref({
   forwardRetries: 1,
   limits: structuredClone(DEFAULT_LIMITS),
   rateLimits: structuredClone(DEFAULT_RATE_LIMITS),
+  retention: structuredClone(DEFAULT_RETENTION),
+  bookmarks: structuredClone(DEFAULT_BOOKMARKS),
+  chat: structuredClone(DEFAULT_CHAT),
   customHead: '',
   customBody: '',
 });
@@ -1296,24 +1352,7 @@ function toBytes(mb: number): number {
   return Math.round(mb * 1024 * 1024);
 }
 
-function applyAdminConfig(config: AdminConfig): void {
-  adminConfig.value = config;
-  configForm.value.allowConfigDir = config.files.allowConfigDir;
-  for (const key of Object.keys(configForm.value.uploads) as Array<
-    keyof typeof configForm.value.uploads
-  >) {
-    configForm.value.uploads[key] = toMb(config.uploads[key]);
-  }
-  configForm.value.sessionDays = config.sessions.ttlDays;
-  configForm.value.sessionMaxPerUser = config.sessions.maxPerUser;
-  configForm.value.sessionMaxLifetimeDays = config.sessions.maxLifetimeDays;
-  configForm.value.loginWindowMinutes = config.security.loginWindowMinutes;
-  configForm.value.loginMaxAttempts = config.security.loginMaxAttempts;
-  configForm.value.shareMonthlyLimit = config.shares.monthlyLimit;
-  configForm.value.logRetentionDays = config.logs.retentionDays;
-  configForm.value.logMaxFileMb = config.logs.maxFileMb;
-  configForm.value.forwardRetries = config.notifications.forwardRetries;
-  configForm.value.limits = structuredClone(config.limits);
+function syncRuntimeLimits(config: AdminConfig): void {
   auth.setRuntimeLimits({
     bulk: config.limits.bulk,
     clipboardMaxMb: config.limits.clipboard.maxMb,
@@ -1324,9 +1363,272 @@ function applyAdminConfig(config: AdminConfig): void {
     avatarMaxBytes: config.uploads.avatar,
     musicCoverMaxBytes: config.uploads.musicCover,
   });
-  configForm.value.rateLimits = structuredClone(config.rateLimits);
+}
+
+function applyUploadsConfig(config: AdminConfig): void {
+  for (const key of Object.keys(configForm.value.uploads) as Array<
+    keyof typeof configForm.value.uploads
+  >) {
+    configForm.value.uploads[key] = toMb(config.uploads[key]);
+  }
+}
+
+function applySessionsConfig(config: AdminConfig): void {
+  configForm.value.sessionDays = config.sessions.ttlDays;
+  configForm.value.sessionMaxPerUser = config.sessions.maxPerUser;
+  configForm.value.sessionMaxLifetimeDays = config.sessions.maxLifetimeDays;
+  configForm.value.loginWindowMinutes = config.security.loginWindowMinutes;
+  configForm.value.loginMaxAttempts = config.security.loginMaxAttempts;
+}
+
+function applySharesConfig(config: AdminConfig): void {
+  configForm.value.shareMonthlyLimit = config.shares.monthlyLimit;
+}
+
+function applyLogsConfig(config: AdminConfig): void {
+  configForm.value.logRetentionDays = config.logs.retentionDays;
+  configForm.value.logMaxFileMb = config.logs.maxFileMb;
+  configForm.value.forwardRetries = config.notifications.forwardRetries;
+}
+
+function applyFilesConfig(config: AdminConfig): void {
+  configForm.value.allowConfigDir = config.files.allowConfigDir;
+  configForm.value.filesRevisionMaxCount = config.files.revisionMaxCount;
+  configForm.value.filesRevisionMaxFileMb = config.files.revisionMaxFileMb;
+  configForm.value.filesRevisionMaxUserMb = config.files.revisionMaxUserMb;
+}
+
+function applyCustomCodeConfig(config: AdminConfig): void {
   configForm.value.customHead = config.customHead;
   configForm.value.customBody = config.customBody;
+}
+
+function applyLimitsSubsection(config: AdminConfig, section: ConfigSectionKey): void {
+  const next = config.limits;
+  switch (section) {
+    case 'limitsNotes':
+      configForm.value.limits.notes = structuredClone(next.notes);
+      break;
+    case 'limitsBookmarks':
+      configForm.value.limits.bookmarks = structuredClone(next.bookmarks);
+      break;
+    case 'limitsMedia':
+      configForm.value.limits.images = structuredClone(next.images);
+      configForm.value.limits.wallpapers = structuredClone(next.wallpapers);
+      configForm.value.limits.music = structuredClone(next.music);
+      break;
+    case 'limitsReminders':
+      configForm.value.limits.reminders = structuredClone(next.reminders);
+      break;
+    case 'limitsSSH':
+      configForm.value.limits.ssh = structuredClone(next.ssh);
+      break;
+    case 'limitsChat':
+      configForm.value.limits.chat = structuredClone(next.chat);
+      configForm.value.limits.friends = structuredClone(next.friends);
+      configForm.value.limits.search = structuredClone(next.search);
+      configForm.value.limits.files.favorites = next.files.favorites;
+      configForm.value.limits.files.history = next.files.history;
+      configForm.value.limits.notifications = structuredClone(next.notifications);
+      configForm.value.limits.tasks = structuredClone(next.tasks);
+      break;
+    case 'limitsFiles':
+      configForm.value.limits.files.textFileMb = next.files.textFileMb;
+      configForm.value.limits.files.offlineDownloadGb = next.files.offlineDownloadGb;
+      configForm.value.limits.files.scanFiles = next.files.scanFiles;
+      configForm.value.limits.files.scanErrors = next.files.scanErrors;
+      configForm.value.limits.files.searchEntries = next.files.searchEntries;
+      configForm.value.limits.files.searchDepth = next.files.searchDepth;
+      configForm.value.limits.files.searchSnapshotTtlSec = next.files.searchSnapshotTtlSec;
+      configForm.value.limits.files.searchSnapshotsPerUser = next.files.searchSnapshotsPerUser;
+      configForm.value.limits.files.unzipMaxFiles = next.files.unzipMaxFiles;
+      configForm.value.limits.files.unzipMaxGb = next.files.unzipMaxGb;
+      configForm.value.limits.files.unzipMaxRatio = next.files.unzipMaxRatio;
+      configForm.value.limits.pageSize = next.pageSize;
+      configForm.value.limits.bulk = next.bulk;
+      configForm.value.limits.shares = structuredClone(next.shares);
+      configForm.value.limits.clipboard = structuredClone(next.clipboard);
+      break;
+  }
+}
+
+function applyAdminConfig(config: AdminConfig): void {
+  adminConfig.value = config;
+  applyUploadsConfig(config);
+  applySessionsConfig(config);
+  applySharesConfig(config);
+  applyLogsConfig(config);
+  applyFilesConfig(config);
+  configForm.value.retention = structuredClone(config.retention);
+  configForm.value.bookmarks = structuredClone(config.bookmarks);
+  configForm.value.chat = structuredClone(config.chat);
+  configForm.value.limits = structuredClone(config.limits);
+  configForm.value.rateLimits = structuredClone(config.rateLimits);
+  applyCustomCodeConfig(config);
+  syncRuntimeLimits(config);
+}
+
+function applyConfigSection(config: AdminConfig, section: ConfigSectionKey): void {
+  adminConfig.value = config;
+  switch (section) {
+    case 'uploads':
+      applyUploadsConfig(config);
+      break;
+    case 'sessions':
+      applySessionsConfig(config);
+      break;
+    case 'shares':
+      applySharesConfig(config);
+      break;
+    case 'logs':
+      applyLogsConfig(config);
+      break;
+    case 'retention':
+      configForm.value.retention = structuredClone(config.retention);
+      break;
+    case 'limitsNotes':
+    case 'limitsBookmarks':
+    case 'limitsMedia':
+    case 'limitsReminders':
+    case 'limitsSSH':
+    case 'limitsChat':
+    case 'limitsFiles':
+      applyLimitsSubsection(config, section);
+      break;
+    case 'rateLimits':
+      configForm.value.rateLimits = structuredClone(config.rateLimits);
+      break;
+    case 'bookmarks':
+      configForm.value.bookmarks = structuredClone(config.bookmarks);
+      break;
+    case 'chat':
+      configForm.value.chat = structuredClone(config.chat);
+      break;
+    case 'files':
+      applyFilesConfig(config);
+      break;
+    case 'customCode':
+      applyCustomCodeConfig(config);
+      break;
+  }
+  syncRuntimeLimits(config);
+}
+
+function uploadsPayload(): AdminConfig['uploads'] {
+  return Object.fromEntries(
+    Object.entries(configForm.value.uploads).map(([key, value]) => [key, toBytes(value)]),
+  ) as AdminConfig['uploads'];
+}
+
+function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
+  switch (section) {
+    case 'uploads':
+      return { uploads: uploadsPayload() };
+    case 'sessions':
+      return {
+        sessions: {
+          ttlDays: configForm.value.sessionDays,
+          maxPerUser: configForm.value.sessionMaxPerUser,
+          maxLifetimeDays: configForm.value.sessionMaxLifetimeDays,
+        },
+        security: {
+          loginWindowMinutes: configForm.value.loginWindowMinutes,
+          loginMaxAttempts: configForm.value.loginMaxAttempts,
+        },
+      };
+    case 'shares':
+      return { shares: { monthlyLimit: configForm.value.shareMonthlyLimit } };
+    case 'logs':
+      return {
+        logs: {
+          retentionDays: configForm.value.logRetentionDays,
+          maxFileMb: configForm.value.logMaxFileMb,
+        },
+        notifications: { forwardRetries: configForm.value.forwardRetries },
+      };
+    case 'retention':
+      return { retention: structuredClone(configForm.value.retention) };
+    case 'limitsNotes':
+      return { limits: { notes: structuredClone(configForm.value.limits.notes) } };
+    case 'limitsBookmarks':
+      return { limits: { bookmarks: structuredClone(configForm.value.limits.bookmarks) } };
+    case 'limitsMedia':
+      return {
+        limits: {
+          images: structuredClone(configForm.value.limits.images),
+          wallpapers: structuredClone(configForm.value.limits.wallpapers),
+          music: structuredClone(configForm.value.limits.music),
+        },
+      };
+    case 'limitsReminders':
+      return { limits: { reminders: structuredClone(configForm.value.limits.reminders) } };
+    case 'limitsSSH':
+      return { limits: { ssh: structuredClone(configForm.value.limits.ssh) } };
+    case 'limitsChat':
+      return {
+        limits: {
+          chat: structuredClone(configForm.value.limits.chat),
+          friends: structuredClone(configForm.value.limits.friends),
+          search: structuredClone(configForm.value.limits.search),
+          files: {
+            favorites: configForm.value.limits.files.favorites,
+            history: configForm.value.limits.files.history,
+          },
+          notifications: structuredClone(configForm.value.limits.notifications),
+          tasks: structuredClone(configForm.value.limits.tasks),
+        },
+      };
+    case 'limitsFiles':
+      return {
+        limits: {
+          files: {
+            textFileMb: configForm.value.limits.files.textFileMb,
+            offlineDownloadGb: configForm.value.limits.files.offlineDownloadGb,
+            scanFiles: configForm.value.limits.files.scanFiles,
+            scanErrors: configForm.value.limits.files.scanErrors,
+            searchEntries: configForm.value.limits.files.searchEntries,
+            searchDepth: configForm.value.limits.files.searchDepth,
+            searchSnapshotTtlSec: configForm.value.limits.files.searchSnapshotTtlSec,
+            searchSnapshotsPerUser: configForm.value.limits.files.searchSnapshotsPerUser,
+            unzipMaxFiles: configForm.value.limits.files.unzipMaxFiles,
+            unzipMaxGb: configForm.value.limits.files.unzipMaxGb,
+            unzipMaxRatio: configForm.value.limits.files.unzipMaxRatio,
+          },
+          pageSize: configForm.value.limits.pageSize,
+          bulk: configForm.value.limits.bulk,
+          shares: structuredClone(configForm.value.limits.shares),
+          clipboard: structuredClone(configForm.value.limits.clipboard),
+        },
+      };
+    case 'rateLimits':
+      return { rateLimits: structuredClone(configForm.value.rateLimits) };
+    case 'bookmarks':
+      return { bookmarks: structuredClone(configForm.value.bookmarks) };
+    case 'chat':
+      return { chat: structuredClone(configForm.value.chat) };
+    case 'files':
+      return {
+        files: {
+          allowConfigDir: configForm.value.allowConfigDir,
+          revisionMaxCount: configForm.value.filesRevisionMaxCount,
+          revisionMaxFileMb: configForm.value.filesRevisionMaxFileMb,
+          revisionMaxUserMb: configForm.value.filesRevisionMaxUserMb,
+        },
+      };
+    case 'customCode':
+      return {
+        customHead: configForm.value.customHead,
+        customBody: configForm.value.customBody,
+      };
+  }
+}
+
+function isConfigSectionSaving(section: ConfigSectionKey): boolean {
+  return Boolean(configSaving.value[section]);
+}
+
+function configSectionDisabled(section: ConfigSectionKey): boolean {
+  return configLoading.value || !adminConfig.value || isConfigSectionSaving(section);
 }
 
 async function loadAdminConfig(): Promise<void> {
@@ -1340,51 +1642,21 @@ async function loadAdminConfig(): Promise<void> {
   }
 }
 
-async function saveAdminConfig(): Promise<void> {
+async function saveConfigSection(section: ConfigSectionKey, label: string): Promise<void> {
   if (configLoading.value || !adminConfig.value) {
     message.warning('系统配置尚未加载完成，请稍后再试');
     return;
   }
-  configSaving.value = true;
+  if (isConfigSectionSaving(section)) return;
+  configSaving.value[section] = true;
   try {
-    const uploads = Object.fromEntries(
-      Object.entries(configForm.value.uploads).map(([key, value]) => [key, toBytes(value)]),
-    ) as Record<keyof typeof configForm.value.uploads, number>;
-
-    applyAdminConfig(
-      await adminApi.updateConfig({
-        shares: { monthlyLimit: configForm.value.shareMonthlyLimit },
-        ...(isSuper.value
-          ? {
-              logs: {
-                retentionDays: configForm.value.logRetentionDays,
-                maxFileMb: configForm.value.logMaxFileMb,
-              },
-              notifications: { forwardRetries: configForm.value.forwardRetries },
-              limits: configForm.value.limits,
-              rateLimits: configForm.value.rateLimits,
-              uploads,
-              sessions: {
-                ttlDays: configForm.value.sessionDays,
-                maxPerUser: configForm.value.sessionMaxPerUser,
-                maxLifetimeDays: configForm.value.sessionMaxLifetimeDays,
-              },
-              security: {
-                loginWindowMinutes: configForm.value.loginWindowMinutes,
-                loginMaxAttempts: configForm.value.loginMaxAttempts,
-              },
-              files: { allowConfigDir: configForm.value.allowConfigDir },
-              customHead: configForm.value.customHead,
-              customBody: configForm.value.customBody,
-            }
-          : {}),
-      }),
-    );
-    message.success('系统配置已保存');
+    const updated = await adminApi.updateConfig(configSectionPatch(section));
+    applyConfigSection(updated, section);
+    message.success(`${label}已保存`);
   } catch (error) {
     message.error(errorText(error));
   } finally {
-    configSaving.value = false;
+    delete configSaving.value[section];
   }
 }
 
@@ -2097,149 +2369,295 @@ function showAvatar(url: string | null | undefined): boolean {
               <span v-if="configLoading" class="block-tip">加载中…</span>
             </div>
             <p class="block-tip">
-              除「日志单文件」需要重启服务外，其余配置保存后立即对新请求或新数据生效；日志保留天数在下次日志清理时按新值执行。
+              每个分区独立保存，互不影响；除「日志单文件」需要重启服务外，其余配置保存后立即对新请求或新数据生效。日志保留天数在下次日志清理时按新值执行。
             </p>
+          </article>
 
-            <template v-if="isSuper">
-              <h4 class="sub-title">上传大小（MB）</h4>
-              <div class="config-grid">
-                <label class="field"
-                  ><span>文件管理器</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.fileManager"
-                    :min="1"
-                    :max="102400"
-                /></label>
-                <label class="field"
-                  ><span>聊天图片</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.chatImage"
-                    :min="1"
-                    :max="102400"
-                /></label>
-                <label class="field"
-                  ><span>聊天语音</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.chatVoice"
-                    :min="1"
-                    :max="102400"
-                /></label>
-                <label class="field"
-                  ><span>聊天文件</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.chatFile"
-                    :min="1"
-                    :max="102400"
-                /></label>
-                <label class="field"
-                  ><span>图床图片</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.imageHost"
-                    :min="1"
-                    :max="102400"
-                /></label>
-                <label class="field"
-                  ><span>壁纸</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.wallpaper"
-                    :min="1"
-                    :max="102400"
-                /></label>
-                <label class="field"
-                  ><span>头像</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.avatar"
-                    :min="1"
-                    :max="100"
-                /></label>
-                <label class="field"
-                  ><span>音乐</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.music"
-                    :min="1"
-                    :max="102400"
-                /></label>
-                <label class="field"
-                  ><span>音乐封面</span
-                  ><NInputNumber
-                    v-model:value="configForm.uploads.musicCover"
-                    :min="1"
-                    :max="100"
-                /></label>
-                <label class="field"
-                  ><span>音乐 MV</span
-                  ><NInputNumber v-model:value="configForm.uploads.musicVideo" :min="1"
-                /></label>
-              </div>
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>上传</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('uploads')"
+                :disabled="configSectionDisabled('uploads')"
+                @click="saveConfigSection('uploads', '上传配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <h4 class="sub-title">各用途大小上限（MB）</h4>
+            <div class="config-grid">
+              <label class="field"
+                ><span>文件管理器</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.fileManager"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>聊天图片</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.chatImage"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>聊天语音</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.chatVoice"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>聊天文件</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.chatFile"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>图床图片</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.imageHost"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>壁纸</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.wallpaper"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>头像</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.avatar"
+                  :min="1"
+                  :max="100"
+              /></label>
+              <label class="field"
+                ><span>音乐</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.music"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>音乐封面</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.musicCover"
+                  :min="1"
+                  :max="100"
+              /></label>
+              <label class="field"
+                ><span>音乐 MV</span
+                ><NInputNumber v-model:value="configForm.uploads.musicVideo" :min="1"
+              /></label>
+            </div>
+            <h4 class="sub-title">分片与单文件限制</h4>
+            <div class="config-grid">
+              <label class="field"
+                ><span>单文件最大大小（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.maxFileSize"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>分片最小大小（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.chunkMinSize"
+                  :min="1"
+                  :max="100"
+              /></label>
+              <label class="field"
+                ><span>分片最大大小（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.chunkMaxSize"
+                  :min="1"
+                  :max="1024"
+              /></label>
+            </div>
+            <p class="block-tip">
+              分片最大大小不能小于分片最小大小；单文件最大大小需不小于分片最大大小。
+            </p>
+          </article>
 
-              <h4 class="sub-title">会话与登录安全</h4>
-              <div class="config-grid">
-                <label class="field"
-                  ><span>会话有效期（天）</span
-                  ><NInputNumber v-model:value="configForm.sessionDays" :min="1" :max="365"
-                /></label>
-                <label class="field"
-                  ><span>登录设备上限（台）</span
-                  ><NInputNumber v-model:value="configForm.sessionMaxPerUser" :min="1" :max="1000"
-                /></label>
-                <label class="field"
-                  ><span>单设备最长登录（天）</span
-                  ><NInputNumber
-                    v-model:value="configForm.sessionMaxLifetimeDays"
-                    :min="1"
-                    :max="365"
-                /></label>
-                <label class="field"
-                  ><span>统计时长（分钟）</span
-                  ><NInputNumber v-model:value="configForm.loginWindowMinutes" :min="1" :max="1440"
-                /></label>
-                <label class="field"
-                  ><span>最多失败次数</span
-                  ><NInputNumber v-model:value="configForm.loginMaxAttempts" :min="1" :max="1000"
-                /></label>
-              </div>
-              <p class="block-tip">{{ loginLimitHint }}</p>
-            </template>
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>会话与登录安全</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('sessions')"
+                :disabled="configSectionDisabled('sessions')"
+                @click="saveConfigSection('sessions', '会话与登录安全配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>会话有效期（天）</span
+                ><NInputNumber v-model:value="configForm.sessionDays" :min="1" :max="365"
+              /></label>
+              <label class="field"
+                ><span>登录设备上限（台）</span
+                ><NInputNumber v-model:value="configForm.sessionMaxPerUser" :min="1" :max="1000"
+              /></label>
+              <label class="field"
+                ><span>单设备最长登录（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.sessionMaxLifetimeDays"
+                  :min="1"
+                  :max="365"
+              /></label>
+              <label class="field"
+                ><span>统计时长（分钟）</span
+                ><NInputNumber v-model:value="configForm.loginWindowMinutes" :min="1" :max="1440"
+              /></label>
+              <label class="field"
+                ><span>最多失败次数</span
+                ><NInputNumber v-model:value="configForm.loginMaxAttempts" :min="1" :max="1000"
+              /></label>
+            </div>
+            <p class="block-tip">{{ loginLimitHint }}</p>
+          </article>
 
-            <h4 class="sub-title">分享</h4>
+          <article class="block">
+            <div class="block-head">
+              <h3>分享</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('shares')"
+                :disabled="configSectionDisabled('shares')"
+                @click="saveConfigSection('shares', '分享配置')"
+              >
+                保存
+              </NButton>
+            </div>
             <div class="config-grid">
               <label class="field"
                 ><span>每月分享上限（条）</span
                 ><NInputNumber v-model:value="configForm.shareMonthlyLimit" :min="0" :max="10000"
               /></label>
             </div>
-
             <p class="block-tip">
               分享上限按自然月统计每用户新建的分享数，当月已撤销的分享仍计入；填 0 表示不限制。
             </p>
+          </article>
 
-            <template v-if="isSuper">
-              <h4 class="sub-title">日志与清理</h4>
-              <div class="config-grid">
-                <label class="field"
-                  ><span>日志保留（天）</span
-                  ><NInputNumber v-model:value="configForm.logRetentionDays" :min="1" :max="365"
-                /></label>
-                <label class="field"
-                  ><span>日志单文件（MB）</span
-                  ><NInputNumber v-model:value="configForm.logMaxFileMb" :min="1" :max="1024"
-                /></label>
-                <label class="field"
-                  ><span>外部转发失败重试次数</span
-                  ><NInputNumber v-model:value="configForm.forwardRetries" :min="0" :max="5"
-                /></label>
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>日志与清理</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('logs')"
+                :disabled="configSectionDisabled('logs')"
+                @click="saveConfigSection('logs', '日志与清理配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>日志保留（天）</span
+                ><NInputNumber v-model:value="configForm.logRetentionDays" :min="1" :max="365"
+              /></label>
+              <label class="field"
+                ><span>日志单文件（MB）</span
+                ><NInputNumber v-model:value="configForm.logMaxFileMb" :min="1" :max="1024"
+              /></label>
+              <label class="field"
+                ><span>外部转发失败重试次数</span
+                ><NInputNumber v-model:value="configForm.forwardRetries" :min="0" :max="5"
+              /></label>
+            </div>
+            <p class="block-tip">
+              外部转发重试对全站生效：网络错误、429 和 5xx 会重试，4xx 不重试。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>清理与保留</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('retention')"
+                :disabled="configSectionDisabled('retention')"
+                @click="saveConfigSection('retention', '清理与保留配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>文件库回收站保留（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.retention.libraryTrashDays"
+                  :min="1"
+                  :max="3650"
+              /></label>
+              <label class="field"
+                ><span>文件回收站孤儿条目保留（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.retention.fileTrashOrphanDays"
+                  :min="1"
+                  :max="3650"
+              /></label>
+              <label class="field"
+                ><span>草稿孤儿清理宽限（分钟）</span
+                ><NInputNumber
+                  v-model:value="configForm.retention.draftOrphanGraceMinutes"
+                  :min="1"
+                  :max="1440"
+              /></label>
+              <label class="field"
+                ><span>未完成上传清理（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.retention.staleUploadDays"
+                  :min="1"
+                  :max="3650"
+              /></label>
+              <label class="field"
+                ><span>已撤销/过期分享保留（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.retention.revokedShareDays"
+                  :min="1"
+                  :max="3650"
+              /></label>
+            </div>
+            <p class="block-tip">
+              用于自动清理过期的回收站内容、未完成上传、草稿正文和已撤销或过期的分享记录；调低后会在下次清理任务时按新值执行。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>内容配额</h3>
+            </div>
+            <p class="block-tip">
+              配额是软上限：调低不会删除任何现有数据，超限用户只能先删除内容再新增；回收站内容继续占用总配额。恢复回收站内容不检查总配额，但仍会检查层级、目标目录数量或未完成待办数量等局部限制。
+            </p>
+
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">笔记</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsNotes')"
+                  :disabled="configSectionDisabled('limitsNotes')"
+                  @click="saveConfigSection('limitsNotes', '笔记配额')"
+                >
+                  保存
+                </NButton>
               </div>
-
-              <p class="block-tip">
-                外部转发重试对全站生效：网络错误、429 和 5xx 会重试，4xx 不重试。
-              </p>
-
-              <h4 class="sub-title">内容配额</h4>
-              <p class="block-tip">
-                配额是软上限：调低不会删除任何现有数据，超限用户只能先删除内容再新增；回收站内容继续占用总配额。恢复回收站内容不检查总配额，但仍会检查层级、目标目录数量或未完成待办数量等局部限制。
-              </p>
-
-              <h5 class="config-group">笔记</h5>
               <div class="config-grid">
                 <label class="field"
                   ><span>笔记数量</span
@@ -2267,8 +2685,21 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="100000"
                 /></label>
               </div>
+            </div>
 
-              <h5 class="config-group">书签</h5>
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">书签</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsBookmarks')"
+                  :disabled="configSectionDisabled('limitsBookmarks')"
+                  @click="saveConfigSection('limitsBookmarks', '书签配额')"
+                >
+                  保存
+                </NButton>
+              </div>
               <div class="config-grid">
                 <label class="field"
                   ><span>书签数量</span
@@ -2292,8 +2723,21 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="32"
                 /></label>
               </div>
+            </div>
 
-              <h5 class="config-group">媒体库</h5>
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">媒体库</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsMedia')"
+                  :disabled="configSectionDisabled('limitsMedia')"
+                  @click="saveConfigSection('limitsMedia', '媒体库配额')"
+                >
+                  保存
+                </NButton>
+              </div>
               <div class="config-grid">
                 <label class="field"
                   ><span>图床图片</span
@@ -2345,8 +2789,21 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="100000"
                 /></label>
               </div>
+            </div>
 
-              <h5 class="config-group">待办与提醒</h5>
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">待办与提醒</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsReminders')"
+                  :disabled="configSectionDisabled('limitsReminders')"
+                  @click="saveConfigSection('limitsReminders', '待办与提醒配额')"
+                >
+                  保存
+                </NButton>
+              </div>
               <div class="config-grid">
                 <label class="field"
                   ><span>未完成待办</span
@@ -2363,8 +2820,21 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="1000000"
                 /></label>
               </div>
+            </div>
 
-              <h5 class="config-group">SSH</h5>
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">SSH</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsSSH')"
+                  :disabled="configSectionDisabled('limitsSSH')"
+                  @click="saveConfigSection('limitsSSH', 'SSH 配额')"
+                >
+                  保存
+                </NButton>
+              </div>
               <div class="config-grid">
                 <label class="field"
                   ><span>主机数量</span
@@ -2403,8 +2873,21 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="100000"
                 /></label>
               </div>
+            </div>
 
-              <h5 class="config-group">聊天与社交</h5>
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">聊天与社交</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsChat')"
+                  :disabled="configSectionDisabled('limitsChat')"
+                  @click="saveConfigSection('limitsChat', '聊天与社交配额')"
+                >
+                  保存
+                </NButton>
+              </div>
               <div class="config-grid">
                 <label class="field"
                   ><span>群成员上限（含群主）</span
@@ -2470,8 +2953,21 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="10000"
                 /></label>
               </div>
+            </div>
 
-              <h4 class="sub-title">文件、分享与输入</h4>
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">文件、分享与输入</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsFiles')"
+                  :disabled="configSectionDisabled('limitsFiles')"
+                  @click="saveConfigSection('limitsFiles', '文件、分享与输入配额')"
+                >
+                  保存
+                </NButton>
+              </div>
               <div class="config-grid">
                 <label class="field"
                   ><span>可编辑文本文件（MB）</span
@@ -2530,6 +3026,27 @@ function showAvatar(url: string | null | undefined): boolean {
                     :max="32"
                 /></label>
                 <label class="field"
+                  ><span>解压文件数量上限</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.files.unzipMaxFiles"
+                    :min="1"
+                    :max="1000000"
+                /></label>
+                <label class="field"
+                  ><span>解压后总大小上限（GB）</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.files.unzipMaxGb"
+                    :min="1"
+                    :max="1024"
+                /></label>
+                <label class="field"
+                  ><span>解压膨胀比上限</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.files.unzipMaxRatio"
+                    :min="1"
+                    :max="10000"
+                /></label>
+                <label class="field"
                   ><span>媒体列表每页上限</span
                   ><NInputNumber v-model:value="configForm.limits.pageSize" :min="1" :max="500"
                 /></label>
@@ -2555,115 +3072,285 @@ function showAvatar(url: string | null | undefined): boolean {
               <p class="block-tip">
                 批量操作上限用于笔记、书签、待办、图床、壁纸、音乐、SSH、文件等批量操作；媒体列表每页上限目前只限制图床和壁纸列表分页，其它列表使用各自固定上限。
               </p>
+            </div>
+          </article>
 
-              <h4 class="sub-title">接口限流（次 / 分钟）</h4>
-              <div class="config-grid">
-                <label class="field"
-                  ><span>全站 API</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.apiPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>免密登录请求 / 查询</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.authPasswordlessPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>书签元数据抓取</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.bookmarkMetadataPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>书签图标处理</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.bookmarkIconPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>搜索引擎图标</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.searchIconPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>分享密码解锁</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.shareUnlockPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>SSH 连接测试</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.sshTestPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>通知转发测试</span
-                  ><NInputNumber
-                    v-model:value="configForm.rateLimits.forwardTestPerMinute"
-                    :min="1"
-                    :max="100000"
-                /></label>
-              </div>
-              <p class="block-tip">
-                全站 API 是兜底限流（公开 API 功能路由使用后台配置的独立限流，不再叠加）；其它接口在此基础上再单独限制。
-                免密登录请求按 IP 统计所有请求，状态查询只统计错误尝试。保存在下一次请求时生效。
-              </p>
-            </template>
-
-            <template v-if="isSuper">
-              <div class="config-switch">
-                <div>
-                  <strong>允许文件管理器访问配置目录（.haven）</strong>
-                  <p class="block-tip">
-                    开启后超级管理员可以在文件管理器中读写配置、数据和日志；关闭时这些内容对文件管理器不可见。其他功能和分享不受影响。
-                  </p>
-                </div>
-                <NSwitch v-model:value="configForm.allowConfigDir" />
-              </div>
-
-              <FormField label="自定义 head 代码（HTML / CSS / JS）"
-                ><NInput
-                  v-model:value="configForm.customHead"
-                  type="textarea"
-                  :autosize="{ minRows: 3, maxRows: 10 }"
-                  placeholder="会注入到页面 </head> 前，例如统计脚本、meta、样式"
-                />
-              </FormField>
-              <FormField label="自定义 body 代码（HTML / JS）"
-                ><NInput
-                  v-model:value="configForm.customBody"
-                  type="textarea"
-                  :autosize="{ minRows: 3, maxRows: 10 }"
-                  placeholder="会注入到页面 </body> 前"
-                />
-              </FormField>
-              <p class="block-tip">
-                自定义代码拥有页面脚本权限，仅超级管理员可修改；保存后刷新页面生效。
-              </p>
-            </template>
-
-            <div class="actions">
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>接口限流（次 / 分钟）</h3>
               <NButton
                 size="small"
                 type="primary"
-                :loading="configSaving"
-                :disabled="configLoading || !adminConfig || configSaving"
-                @click="saveAdminConfig"
+                :loading="isConfigSectionSaving('rateLimits')"
+                :disabled="configSectionDisabled('rateLimits')"
+                @click="saveConfigSection('rateLimits', '接口限流配置')"
               >
-                保存动态配置
+                保存
               </NButton>
             </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>全站 API</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.apiPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>免密登录请求 / 查询</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.authPasswordlessPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>书签元数据抓取</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.bookmarkMetadataPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>书签图标处理</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.bookmarkIconPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>搜索引擎图标</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.searchIconPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>分享密码解锁</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.shareUnlockPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>SSH 连接测试</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.sshTestPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>通知转发测试</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.forwardTestPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+            </div>
+            <p class="block-tip">
+              全站 API 是兜底限流（公开 API 功能路由使用后台配置的独立限流，不再叠加）；其它接口在此基础上再单独限制。
+              免密登录请求按 IP 统计所有请求，状态查询只统计错误尝试。保存在下一次请求时生效。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>书签抓取与图标缓存</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('bookmarks')"
+                :disabled="configSectionDisabled('bookmarks')"
+                @click="saveConfigSection('bookmarks', '书签抓取配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>页面抓取超时（毫秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.bookmarks.metadataTimeoutMs"
+                  :min="500"
+                  :max="60000"
+              /></label>
+              <label class="field"
+                ><span>图标抓取超时（毫秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.bookmarks.iconTimeoutMs"
+                  :min="500"
+                  :max="60000"
+              /></label>
+              <label class="field"
+                ><span>页面最大大小（KB）</span
+                ><NInputNumber
+                  v-model:value="configForm.bookmarks.maxPageKb"
+                  :min="16"
+                  :max="10240"
+              /></label>
+              <label class="field"
+                ><span>图标最大大小（KB）</span
+                ><NInputNumber
+                  v-model:value="configForm.bookmarks.maxIconKb"
+                  :min="16"
+                  :max="10240"
+              /></label>
+              <label class="field"
+                ><span>图标缓存成功 TTL（分钟）</span
+                ><NInputNumber
+                  v-model:value="configForm.bookmarks.iconCacheSuccessMinutes"
+                  :min="1"
+                  :max="1440"
+              /></label>
+              <label class="field"
+                ><span>图标缓存失败 TTL（分钟）</span
+                ><NInputNumber
+                  v-model:value="configForm.bookmarks.iconCacheFailureMinutes"
+                  :min="1"
+                  :max="1440"
+              /></label>
+              <label class="field"
+                ><span>网站图标缓存保留（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.bookmarks.faviconCacheDays"
+                  :min="1"
+                  :max="365"
+              /></label>
+            </div>
+            <p class="block-tip">
+              控制书签元数据/图标抓取超时、响应大小上限以及图标缓存有效期。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>聊天与在线</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('chat')"
+                :disabled="configSectionDisabled('chat')"
+                @click="saveConfigSection('chat', '聊天与在线配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>好友申请有效（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.chat.friendRequestTtlDays"
+                  :min="1"
+                  :max="365"
+              /></label>
+              <label class="field"
+                ><span>好友申请记录保留（天）</span
+                ><NInputNumber
+                  v-model:value="configForm.chat.friendRequestRetentionDays"
+                  :min="1"
+                  :max="3650"
+              /></label>
+              <label class="field"
+                ><span>戳一戳冷却（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.chat.nudgeCooldownSeconds"
+                  :min="1"
+                  :max="3600"
+              /></label>
+              <label class="field"
+                ><span>离线状态确认延迟（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.chat.presenceOfflineDelaySeconds"
+                  :min="1"
+                  :max="300"
+              /></label>
+            </div>
+            <p class="block-tip">
+              好友申请过期后不能再通过；已处理或过期的申请记录超过保留天数后会被清理。离线确认延迟用于避免短暂断线导致频繁上下线通知。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>文件与版本</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('files')"
+                :disabled="configSectionDisabled('files')"
+                @click="saveConfigSection('files', '文件与版本配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-switch">
+              <div>
+                <strong>允许文件管理器访问配置目录（.haven）</strong>
+                <p class="block-tip">
+                  开启后超级管理员可以在文件管理器中读写配置、数据和日志；关闭时这些内容对文件管理器不可见。其他功能和分享不受影响。
+                </p>
+              </div>
+              <NSwitch v-model:value="configForm.allowConfigDir" />
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>单文件保留版本数</span
+                ><NInputNumber
+                  v-model:value="configForm.filesRevisionMaxCount"
+                  :min="1"
+                  :max="1000"
+              /></label>
+              <label class="field"
+                ><span>单文件版本总大小（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.filesRevisionMaxFileMb"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>单用户草稿和版本总大小（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.filesRevisionMaxUserMb"
+                  :min="1"
+                  :max="102400"
+              /></label>
+            </div>
+            <p class="block-tip">
+              超出数量或大小限制时会淘汰最旧的历史版本；单用户总大小不能小于单文件版本总大小。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>自定义代码</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('customCode')"
+                :disabled="configSectionDisabled('customCode')"
+                @click="saveConfigSection('customCode', '自定义代码')"
+              >
+                保存
+              </NButton>
+            </div>
+            <FormField label="自定义 head 代码（HTML / CSS / JS）"
+              ><NInput
+                v-model:value="configForm.customHead"
+                type="textarea"
+                :autosize="{ minRows: 3, maxRows: 10 }"
+                placeholder="会注入到页面 </head> 前，例如统计脚本、meta、样式"
+              />
+            </FormField>
+            <FormField label="自定义 body 代码（HTML / JS）"
+              ><NInput
+                v-model:value="configForm.customBody"
+                type="textarea"
+                :autosize="{ minRows: 3, maxRows: 10 }"
+                placeholder="会注入到页面 </body> 前"
+              />
+            </FormField>
+            <p class="block-tip">
+              自定义代码拥有页面脚本权限，仅超级管理员可修改；保存后刷新页面生效。
+            </p>
           </article>
 
           <article v-if="isSuper" class="row">
@@ -2702,7 +3389,7 @@ function showAvatar(url: string | null | undefined): boolean {
               <div>
                 <h3>彻底删除待清理文件</h3>
                 <p class="block-tip">
-                  清理未使用的文件时移入临时目录的内容会永久删除，无法恢复；仍被使用的内容不在其中。待清理文件会保留约 7 天，到期后自动永久删除，也可以现在手动彻底删除。
+                  清理未使用的文件时移入临时目录的内容会永久删除，无法恢复；仍被使用的内容不在其中。待清理文件会按「清理与保留」中设置的天数保留，到期后自动永久删除，也可以现在手动彻底删除。
                 </p>
               </div>
               <NButton
@@ -3079,6 +3766,18 @@ function showAvatar(url: string | null | undefined): boolean {
   font-size: 0.6875rem;
   font-weight: 600;
   color: var(--h-text-strong);
+}
+
+.config-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--h-border);
+}
+
+.config-subsection .sub-title {
+  margin: 0;
 }
 
 .config-group {

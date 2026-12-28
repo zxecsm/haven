@@ -10,8 +10,8 @@ import (
 	"go.uber.org/zap"
 )
 
-// presenceOfflineDelay 是离线通知的防抖确认时间，测试可在同包内覆盖为较小值。
-var presenceOfflineDelay = 15 * time.Second
+// presenceOfflineDelay 是离线通知防抖时间的测试覆盖值；非正值时读取动态配置。
+var presenceOfflineDelay time.Duration
 
 type presenceChatEvent struct {
 	Kind   string `json:"kind"`
@@ -108,7 +108,7 @@ func (s *serverState) notifHandlePresenceChange(st *presenceNotifierState, userI
 	}
 	delay := presenceOfflineDelay
 	if delay <= 0 {
-		delay = 15 * time.Second
+		delay = time.Duration(s.chatSettings().PresenceOfflineDelaySeconds) * time.Second
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(delay, func() {

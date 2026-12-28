@@ -12213,6 +12213,9 @@ components:
         - music
         - musicCover
         - musicVideo
+        - maxFileSize
+        - chunkMinSize
+        - chunkMaxSize
       properties:
         fileManager: { type: integer }
         chatImage: { type: integer }
@@ -12224,6 +12227,9 @@ components:
         music: { type: integer }
         musicCover: { type: integer }
         musicVideo: { type: integer }
+        maxFileSize: { type: integer }
+        chunkMinSize: { type: integer }
+        chunkMaxSize: { type: integer }
     LimitsConfig:
       type: object
       required:
@@ -12327,6 +12333,9 @@ components:
             - searchDepth
             - searchSnapshotTtlSec
             - searchSnapshotsPerUser
+            - unzipMaxFiles
+            - unzipMaxGb
+            - unzipMaxRatio
           properties:
             favorites: { type: integer }
             history: { type: integer }
@@ -12338,6 +12347,9 @@ components:
             searchDepth: { type: integer }
             searchSnapshotTtlSec: { type: integer }
             searchSnapshotsPerUser: { type: integer }
+            unzipMaxFiles: { type: integer }
+            unzipMaxGb: { type: integer }
+            unzipMaxRatio: { type: integer }
         shares:
           type: object
           required: [maxExpireDays]
@@ -12391,6 +12403,9 @@ components:
         - notifications
         - limits
         - rateLimits
+        - retention
+        - bookmarks
+        - chat
         - runtime
         - customHead
         - customBody
@@ -12400,9 +12415,12 @@ components:
         allowRegister: { type: boolean }
         files:
           type: object
-          required: [allowConfigDir]
+          required: [allowConfigDir, revisionMaxCount, revisionMaxFileMb, revisionMaxUserMb]
           properties:
             allowConfigDir: { type: boolean }
+            revisionMaxCount: { type: integer }
+            revisionMaxFileMb: { type: integer }
+            revisionMaxUserMb: { type: integer }
         uploads: { $ref: '#/components/schemas/UploadConfig' }
         sessions:
           type: object
@@ -12435,6 +12453,50 @@ components:
             forwardRetries: { type: integer }
         limits: { $ref: '#/components/schemas/LimitsConfig' }
         rateLimits: { $ref: '#/components/schemas/RateLimitsConfig' }
+        retention:
+          type: object
+          required:
+            - libraryTrashDays
+            - fileTrashOrphanDays
+            - draftOrphanGraceMinutes
+            - staleUploadDays
+            - revokedShareDays
+          properties:
+            libraryTrashDays: { type: integer }
+            fileTrashOrphanDays: { type: integer }
+            draftOrphanGraceMinutes: { type: integer }
+            staleUploadDays: { type: integer }
+            revokedShareDays: { type: integer }
+        bookmarks:
+          type: object
+          required:
+            - metadataTimeoutMs
+            - iconTimeoutMs
+            - maxPageKb
+            - maxIconKb
+            - iconCacheSuccessMinutes
+            - iconCacheFailureMinutes
+            - faviconCacheDays
+          properties:
+            metadataTimeoutMs: { type: integer }
+            iconTimeoutMs: { type: integer }
+            maxPageKb: { type: integer }
+            maxIconKb: { type: integer }
+            iconCacheSuccessMinutes: { type: integer }
+            iconCacheFailureMinutes: { type: integer }
+            faviconCacheDays: { type: integer }
+        chat:
+          type: object
+          required:
+            - friendRequestTtlDays
+            - friendRequestRetentionDays
+            - nudgeCooldownSeconds
+            - presenceOfflineDelaySeconds
+          properties:
+            friendRequestTtlDays: { type: integer }
+            friendRequestRetentionDays: { type: integer }
+            nudgeCooldownSeconds: { type: integer }
+            presenceOfflineDelaySeconds: { type: integer }
         runtime:
           type: object
           required: [logLevel, cookieSecure, trustProxy]

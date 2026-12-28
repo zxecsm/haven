@@ -490,7 +490,8 @@ func (s *serverState) bmkImportBookmarks(ctx context.Context, userID, html strin
 		return nil, err
 	}
 
-	maxIconDataLength := (bmkMaxIconBytes*4+2)/3 + 256
+	maxIconBytes := int64(s.bookmarkSettings().MaxIconKb) * 1024
+	maxIconDataLength := int((maxIconBytes*4+2)/3 + 256)
 	iconCache := make(map[string]string)
 	resolveIcon := func(raw string) string {
 		if raw == "" {
@@ -515,7 +516,7 @@ func (s *serverState) bmkImportBookmarks(ctx context.Context, userID, html strin
 		}
 		decoded, err := bmkDecodeBase64(match[3])
 		file := ""
-		if err == nil && len(decoded) > 0 && len(decoded) <= bmkMaxIconBytes {
+		if err == nil && len(decoded) > 0 && int64(len(decoded)) <= maxIconBytes {
 			if hash, saveErr := s.bmkSaveIconBuffer(ctx, decoded, match[1]); saveErr == nil {
 				file = hash
 			}

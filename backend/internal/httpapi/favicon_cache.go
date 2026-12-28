@@ -64,7 +64,7 @@ func removeQuietly(file string) {
 	_ = os.Remove(file)
 }
 
-func scheduleFaviconSweep(dir string) {
+func scheduleFaviconSweep(dir string, opts faviconCacheOptions) {
 	now := time.Now().UnixMilli()
 	faviconSweepMu.Lock()
 	if faviconSweeping || now-faviconLastSweepAt < faviconSweepInterval {
@@ -75,7 +75,7 @@ func scheduleFaviconSweep(dir string) {
 	faviconSweeping = true
 	faviconSweepMu.Unlock()
 	go func() {
-		_ = sweepFaviconCache(dir, defaultFaviconSweepLimits)
+		_ = sweepFaviconCacheWith(dir, defaultFaviconSweepLimits, opts)
 		faviconSweepMu.Lock()
 		faviconSweeping = false
 		faviconSweepMu.Unlock()
@@ -89,8 +89,37 @@ type faviconCacheFile struct {
 	size  int64
 }
 
+type faviconCacheOptions struct {
+	IconTTLMs    int64
+	MissTTLMs    int64
+	MaxIconBytes int64
+}
+
+func defaultFaviconCacheOptions() faviconCacheOptions {
+	return faviconCacheOptions{
+		IconTTLMs:    faviconIconTTLMs,
+		MissTTLMs:    faviconMissTTLMs,
+		MaxIconBytes: faviconMaxIconBytes,
+	}
+}
+
+func (s *serverState) faviconCacheOptions() faviconCacheOptions {
+	out := defaultFaviconCacheOptions()
+	if s == nil || s.config == nil {
+		return out
+	}
+	bmkCfg := s.bookmarkSettings()
+	out.IconTTLMs = int64(bmkCfg.FaviconCacheDays) * 24 * 3600 * 1000
+	out.MaxIconBytes = int64(bmkCfg.MaxIconKb) * 1024
+	return out
+}
+
 // sweepFaviconCache 清理过期/损坏缓存，并按写入时间从旧到新淘汰到限额内。
 func sweepFaviconCache(dir string, limits faviconSweepLimits) error {
+	return sweepFaviconCacheWith(dir, limits, defaultFaviconCacheOptions())
+}
+
+func sweepFaviconCacheWith(dir string, limits faviconSweepLimits, opts faviconCacheOptions) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -119,14 +148,14 @@ func sweepFaviconCache(dir string, limits faviconSweepLimits) error {
 			size:  info.Size(),
 		}
 		if kind == "icon" {
-			invalid := file.size == 0 || file.size > faviconMaxIconBytes
-			if invalid || now-file.mtime > faviconIconTTLMs {
+			invalid := file.size == 0 || file.size > opts.MaxIconBytes
+			if invalid || now-file.mtime > opts.IconTTLMs {
 				toDelete = append(toDelete, file)
 			} else {
 				icons = append(icons, file)
 			}
 		} else {
-			if now-file.mtime > faviconMissTTLMs {
+			if now-file.mtime > opts.MissTTLMs {
 				toDelete = append(toDelete, file)
 			} else {
 				misses = append(misses, file)
@@ -160,14 +189,18 @@ func sweepFaviconCache(dir string, limits faviconSweepLimits) error {
 }
 
 func readFaviconCache(dir, host string) *faviconCacheEntry {
+	return readFaviconCacheWith(dir, host, defaultFaviconCacheOptions())
+}
+
+func readFaviconCacheWith(dir, host string, opts faviconCacheOptions) *faviconCacheEntry {
 	file := faviconIconFile(dir, host)
 	info, err := os.Stat(file)
 	if err != nil || info.IsDir() {
 		return nil
 	}
 	now := time.Now().UnixMilli()
-	expired := now-info.ModTime().UnixMilli() > faviconIconTTLMs
-	invalidSize := info.Size() <= 0 || info.Size() > faviconMaxIconBytes
+	expired := now-info.ModTime().UnixMilli() > opts.IconTTLMs
+	invalidSize := info.Size() <= 0 || info.Size() > opts.MaxIconBytes
 	if expired || invalidSize {
 		removeQuietly(file)
 		return nil
@@ -186,6 +219,10 @@ func readFaviconCache(dir, host string) *faviconCacheEntry {
 }
 
 func writeFaviconCache(dir, host string, data []byte) error {
+	return writeFaviconCacheWith(dir, host, data, defaultFaviconCacheOptions())
+}
+
+func writeFaviconCacheWith(dir, host string, data []byte, opts faviconCacheOptions) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -201,17 +238,21 @@ func writeFaviconCache(dir, host string, data []byte) error {
 		return err
 	}
 	removeQuietly(faviconMissFile(dir, host))
-	scheduleFaviconSweep(dir)
+	scheduleFaviconSweep(dir, opts)
 	return nil
 }
 
 func isFaviconMissRecent(dir, host string) bool {
+	return isFaviconMissRecentWith(dir, host, defaultFaviconCacheOptions())
+}
+
+func isFaviconMissRecentWith(dir, host string, opts faviconCacheOptions) bool {
 	file := faviconMissFile(dir, host)
 	info, err := os.Stat(file)
 	if err != nil {
 		return false
 	}
-	if time.Now().UnixMilli()-info.ModTime().UnixMilli() < faviconMissTTLMs {
+	if time.Now().UnixMilli()-info.ModTime().UnixMilli() < opts.MissTTLMs {
 		return true
 	}
 	removeQuietly(file)
@@ -219,12 +260,16 @@ func isFaviconMissRecent(dir, host string) bool {
 }
 
 func rememberFaviconMiss(dir, host string) error {
+	return rememberFaviconMissWith(dir, host, defaultFaviconCacheOptions())
+}
+
+func rememberFaviconMissWith(dir, host string, opts faviconCacheOptions) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	if err := os.WriteFile(faviconMissFile(dir, host), nil, 0o600); err != nil {
 		return err
 	}
-	scheduleFaviconSweep(dir)
+	scheduleFaviconSweep(dir, opts)
 	return nil
 }

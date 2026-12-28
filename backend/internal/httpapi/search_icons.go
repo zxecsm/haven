@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"strings"
 
@@ -25,8 +26,8 @@ func (s *serverState) searchUploadIcon(ctx context.Context, userID string, buffe
 	if len(buffer) == 0 {
 		return "", apperr.BadRequest("图标数据为空")
 	}
-	if len(buffer) > bmkMaxIconBytes {
-		return "", apperr.BadRequest("图标不能超过 512KB")
+	if maxIconKb := s.bookmarkSettings().MaxIconKb; int64(len(buffer)) > int64(maxIconKb)*1024 {
+		return "", apperr.BadRequest(fmt.Sprintf("图标不能超过 %dKB", maxIconKb))
 	}
 	file, err := s.bmkSaveIconBuffer(ctx, buffer, mime)
 	if err != nil {

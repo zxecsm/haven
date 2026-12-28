@@ -260,16 +260,22 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 	return map[string]any{"path": target.Rel}, nil
 }
 
-func fileUnzipRatioLimit(archiveSize int64) int64 {
+func fileUnzipRatioLimit(archiveSize, maxBytes int64, ratio int) int64 {
 	if archiveSize < 0 {
 		archiveSize = 0
 	}
-	if archiveSize > (fileMaxUnzipBytes-fileMaxUnzipRatioSlack)/fileMaxUnzipRatio {
-		return fileMaxUnzipBytes
+	if ratio <= 0 {
+		ratio = fileMaxUnzipRatio
 	}
-	limit := archiveSize*fileMaxUnzipRatio + fileMaxUnzipRatioSlack
-	if limit > fileMaxUnzipBytes {
-		limit = fileMaxUnzipBytes
+	if maxBytes < fileMaxUnzipRatioSlack {
+		return maxBytes
+	}
+	if archiveSize > (maxBytes-fileMaxUnzipRatioSlack)/int64(ratio) {
+		return maxBytes
+	}
+	limit := archiveSize*int64(ratio) + fileMaxUnzipRatioSlack
+	if limit > maxBytes {
+		limit = maxBytes
 	}
 	return limit
 }
@@ -349,11 +355,12 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 	}
 	defer reader.Close()
 	files := reader.File
-	if len(files) > fileMaxUnzipFiles {
-		return nil, apperr.BadRequest(fmt.Sprintf("压缩包内文件数量超过上限（%d）", fileMaxUnzipFiles))
+	maxUnzipFiles, maxUnzipBytes, maxUnzipRatio := s.fileUnzipLimits()
+	if len(files) > maxUnzipFiles {
+		return nil, apperr.BadRequest(fmt.Sprintf("压缩包内文件数量超过上限（%d）", maxUnzipFiles))
 	}
 	var declaredBytes uint64
-	maxDeclared := uint64(fileMaxUnzipBytes)
+	maxDeclared := uint64(maxUnzipBytes)
 	for _, fh := range files {
 		if fh.UncompressedSize64 > maxDeclared || declaredBytes > maxDeclared-fh.UncompressedSize64 {
 			return nil, apperr.BadRequest("压缩包解压后体积超过上限")
@@ -364,7 +371,7 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 	if archiveSize < 0 {
 		archiveSize = 0
 	}
-	ratioLimit := fileUnzipRatioLimit(archiveSize)
+	ratioLimit := fileUnzipRatioLimit(archiveSize, maxUnzipBytes, maxUnzipRatio)
 	if declaredBytes > uint64(ratioLimit) {
 		return nil, apperr.BadRequest("压缩包压缩比异常，已拒绝解压")
 	}
@@ -421,7 +428,7 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 				n, readErr := in.Read(buf)
 				if n > 0 {
 					totalBytes += int64(n)
-					if totalBytes > fileMaxUnzipBytes {
+					if totalBytes > maxUnzipBytes {
 						copyErr = apperr.BadRequest("压缩包解压后体积超过上限")
 						break
 					}

@@ -23,6 +23,10 @@ func chatPendingCutoff(now int64) int64 {
 	return now - int64(chatFriendRequestTTLDays)*chatDayMs
 }
 
+func (s *serverState) chatPendingCutoff(now int64) int64 {
+	return now - int64(s.chatSettings().FriendRequestTtlDays)*chatDayMs
+}
+
 func (s *serverState) chatMaxFriends() int {
 	value := s.config.Get().Limits.Friends.Max
 	if value <= 0 {
@@ -85,7 +89,7 @@ func (s *serverState) chatFriendProfile(ctx context.Context, userID, targetID st
 		if friend {
 			relation = "friend"
 		} else {
-			pending, err := repo.findPendingBetween(ctx, userID, targetID, chatPendingCutoff(timeutil.NowMs()))
+			pending, err := repo.findPendingBetween(ctx, userID, targetID, s.chatPendingCutoff(timeutil.NowMs()))
 			if err != nil {
 				return nil, err
 			}
@@ -130,7 +134,7 @@ func (s *serverState) chatFriendSearch(ctx context.Context, userID, query string
 		return nil, err
 	}
 	scope := "chat:friend-search:" + keyword
-	cutoff := chatPendingCutoff(timeutil.NowMs())
+	cutoff := s.chatPendingCutoff(timeutil.NowMs())
 
 	mapRows := func(rows []*db.UserRow) ([]chatFriendSearchUser, error) {
 		if len(rows) == 0 {
@@ -252,7 +256,7 @@ func chatNormalizeSmallPageSize(limit int) int {
 
 func (s *serverState) chatFriendListRequests(ctx context.Context, userID string) (*chatFriendListRequestsResponse, error) {
 	repo := s.chatRepo()
-	cutoff := chatPendingCutoff(timeutil.NowMs())
+	cutoff := s.chatPendingCutoff(timeutil.NowMs())
 	incomingRows, err := repo.listIncoming(ctx, userID, cutoff)
 	if err != nil {
 		return nil, err
@@ -312,7 +316,7 @@ func (s *serverState) chatFriendSendRequest(ctx context.Context, userID, targetI
 		return nil, apperr.Conflict("你们已经是朋友了")
 	}
 	now := timeutil.NowMs()
-	pending, err := repo.findPendingBetween(ctx, userID, targetID, chatPendingCutoff(now))
+	pending, err := repo.findPendingBetween(ctx, userID, targetID, s.chatPendingCutoff(now))
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +368,7 @@ func (s *serverState) chatFriendAccept(ctx context.Context, userID, requestID st
 	if request == nil || request.ToID != userID || request.Status != "pending" {
 		return nil, apperr.NotFound("好友申请不存在或已处理")
 	}
-	if request.CreatedAt <= chatPendingCutoff(now) {
+	if request.CreatedAt <= s.chatPendingCutoff(now) {
 		_ = repo.updateRequestStatus(ctx, request.ID, "cancelled", now)
 		return nil, apperr.NotFound("好友申请不存在或已处理")
 	}
@@ -452,7 +456,7 @@ func (s *serverState) chatFriendReject(ctx context.Context, userID, requestID st
 	if request == nil || request.ToID != userID || request.Status != "pending" {
 		return nil, apperr.NotFound("好友申请不存在或已处理")
 	}
-	if request.CreatedAt <= chatPendingCutoff(now) {
+	if request.CreatedAt <= s.chatPendingCutoff(now) {
 		_ = repo.updateRequestStatus(ctx, request.ID, "cancelled", now)
 		return nil, apperr.NotFound("好友申请不存在或已处理")
 	}
@@ -490,7 +494,7 @@ func (s *serverState) chatFriendCancel(ctx context.Context, userID, requestID st
 	if request == nil || request.FromID != userID || request.Status != "pending" {
 		return nil, apperr.NotFound("好友申请不存在或已处理")
 	}
-	if request.CreatedAt <= chatPendingCutoff(now) {
+	if request.CreatedAt <= s.chatPendingCutoff(now) {
 		_ = repo.updateRequestStatus(ctx, request.ID, "cancelled", now)
 		return nil, apperr.NotFound("好友申请不存在或已处理")
 	}

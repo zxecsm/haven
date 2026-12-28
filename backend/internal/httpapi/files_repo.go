@@ -482,7 +482,7 @@ func fileRevisionDeleteIDsTx(ctx context.Context, tx *sql.Tx, ids []string) erro
 }
 
 // fileRevisionPrunePathTx 按单文件保留数量与总字节数淘汰最旧版本。
-func fileRevisionPrunePathTx(ctx context.Context, tx *sql.Tx, userID, path string) error {
+func fileRevisionPrunePathTx(ctx context.Context, tx *sql.Tx, userID, path string, maxCount int, maxBytes int64) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, size FROM file_revision WHERE user_id = ? AND path = ?
 		 ORDER BY created_at DESC, id DESC`, userID, path)
@@ -499,7 +499,7 @@ func fileRevisionPrunePathTx(ctx context.Context, tx *sql.Tx, userID, path strin
 			_ = rows.Close()
 			return err
 		}
-		if kept < fileRevisionMaxCount && keptBytes+size <= fileRevisionMaxBytesPerFile {
+		if kept < maxCount && keptBytes+size <= maxBytes {
 			kept++
 			keptBytes += size
 			continue
@@ -516,13 +516,13 @@ func fileRevisionPrunePathTx(ctx context.Context, tx *sql.Tx, userID, path strin
 }
 
 // fileRevisionPruneUserTx 把单用户草稿 + 历史总占用压到配额以内；extra 表示尚未写入数据库的增量。
-func fileRevisionPruneUserTx(ctx context.Context, tx *sql.Tx, userID string, extra int64) error {
+func fileRevisionPruneUserTx(ctx context.Context, tx *sql.Tx, userID string, extra int64, maxBytes int64) error {
 	total, err := fileUserContentBytesTx(ctx, tx, userID)
 	if err != nil {
 		return err
 	}
 	total += extra
-	if total <= fileRevisionMaxBytesPerUser {
+	if total <= maxBytes {
 		return nil
 	}
 	rows, err := tx.QueryContext(ctx,
@@ -533,7 +533,7 @@ func fileRevisionPruneUserTx(ctx context.Context, tx *sql.Tx, userID string, ext
 	}
 	var remove []string
 	for rows.Next() {
-		if total <= fileRevisionMaxBytesPerUser {
+		if total <= maxBytes {
 			break
 		}
 		var idValue string
@@ -559,6 +559,7 @@ func fileDraftPrepareQuota(ctx context.Context, s *serverState, userID, path str
 	if err := fileRequireDB(s); err != nil {
 		return err
 	}
+	_, _, maxUserBytes := s.fileRevisionLimits()
 	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		var oldSize int64
 		err := tx.QueryRowContext(ctx,
@@ -567,14 +568,14 @@ func fileDraftPrepareQuota(ctx context.Context, s *serverState, userID, path str
 			return err
 		}
 		delta := newSize - oldSize
-		if err := fileRevisionPruneUserTx(ctx, tx, userID, delta); err != nil {
+		if err := fileRevisionPruneUserTx(ctx, tx, userID, delta, maxUserBytes); err != nil {
 			return err
 		}
 		total, err := fileUserContentBytesTx(ctx, tx, userID)
 		if err != nil {
 			return err
 		}
-		if total+delta > fileRevisionMaxBytesPerUser {
+		if total+delta > maxUserBytes {
 			return apperr.BadRequest("草稿和历史总空间已满，请先清理部分文件历史")
 		}
 		return nil
@@ -585,7 +586,8 @@ func fileRevisionInsert(ctx context.Context, s *serverState, row fileRevisionRow
 	if err := fileRequireDB(s); err != nil {
 		return false, err
 	}
-	if row.Size > fileRevisionMaxBytesPerFile || row.Size > fileRevisionMaxBytesPerUser {
+	maxCount, maxFileBytes, maxUserBytes := s.fileRevisionLimits()
+	if row.Size > maxFileBytes || row.Size > maxUserBytes {
 		return false, nil
 	}
 	stored := false
@@ -596,10 +598,10 @@ func fileRevisionInsert(ctx context.Context, s *serverState, row fileRevisionRow
 			row.ID, row.UserID, row.Path, row.Name, row.Hash, row.Size, row.CreatedAt); err != nil {
 			return err
 		}
-		if err := fileRevisionPrunePathTx(ctx, tx, row.UserID, row.Path); err != nil {
+		if err := fileRevisionPrunePathTx(ctx, tx, row.UserID, row.Path, maxCount, maxFileBytes); err != nil {
 			return err
 		}
-		if err := fileRevisionPruneUserTx(ctx, tx, row.UserID, 0); err != nil {
+		if err := fileRevisionPruneUserTx(ctx, tx, row.UserID, 0, maxUserBytes); err != nil {
 			return err
 		}
 		var one int

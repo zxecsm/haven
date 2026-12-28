@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -126,10 +127,11 @@ func (s *serverState) bmkFetchHostIcon(ctx context.Context, host string, allowPr
 	if host == "" {
 		return "", nil
 	}
+	bmkCfg := s.bookmarkSettings()
 	for _, protocol := range []string{"https", "http"} {
 		buffer, contentType, _, err := bmkFetchBuffer(ctx, protocol+"://"+host+"/favicon.ico", bmkSafeOptions{
-			MaxBytes:     bmkMaxIconBytes,
-			TimeoutMs:    4000,
+			MaxBytes:     int64(bmkCfg.MaxIconKb) * 1024,
+			TimeoutMs:    bmkCfg.IconTimeoutMs,
 			Accept:       "image/*,*/*;q=0.8",
 			AllowPrivate: allowPrivate,
 		})
@@ -144,10 +146,8 @@ func (s *serverState) bmkFetchHostIcon(ctx context.Context, host string, allowPr
 	}
 	for _, protocol := range []string{"https", "http"} {
 		meta, err := s.bmkFetchSiteMetadata(ctx, protocol+"://"+host+"/", bmkFetchMetaOptions{
-			PageTimeoutMs: 5000,
-			IconTimeoutMs: 3000,
-			MaxIcons:      2,
-			AllowPrivate:  allowPrivate,
+			MaxIcons:     2,
+			AllowPrivate: allowPrivate,
 		})
 		if err != nil {
 			continue
@@ -171,6 +171,9 @@ func bmkWaitIconFlight(ctx context.Context, flight *bmkIconFlight) (string, erro
 func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, allowPrivate bool) (string, error) {
 	key := bmkIconCacheKey(host, allowPrivate)
 	cache := s.bmkIconCache()
+	bmkCfg := s.bookmarkSettings()
+	successTTL := int64(bmkCfg.IconCacheSuccessMinutes) * 60_000
+	failureTTL := int64(bmkCfg.IconCacheFailureMinutes) * 60_000
 	now := bmkNow()
 	cache.mu.Lock()
 	if !force {
@@ -182,7 +185,7 @@ func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, a
 				return hit.Icon, nil
 			}
 		}
-		if failedAt, ok := cache.failure[key]; ok && now-failedAt < bmkIconFailureTTL {
+		if failedAt, ok := cache.failure[key]; ok && now-failedAt < failureTTL {
 			cache.mu.Unlock()
 			return "", bmkIconNotFound()
 		}
@@ -215,7 +218,7 @@ func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, a
 			bmkTrimIconCache(cache.failure)
 			flight.Err = err
 		} else {
-			cache.success[key] = bmkCachedIcon{Icon: icon, ExpiresAt: finishedAt + bmkIconSuccessTTL}
+			cache.success[key] = bmkCachedIcon{Icon: icon, ExpiresAt: finishedAt + successTTL}
 			bmkTrimIconCache(cache.success)
 			delete(cache.failure, key)
 			flight.Icon = icon
@@ -400,8 +403,8 @@ func (s *serverState) handleBmkUploadIcon(c *gin.Context) {
 		abortWithError(c, apperr.BadRequest("图标数据为空"))
 		return
 	}
-	if len(buffer) > bmkMaxIconBytes {
-		abortWithError(c, apperr.BadRequest("图标不能超过 512KB"))
+	if maxIconKb := s.bookmarkSettings().MaxIconKb; int64(len(buffer)) > int64(maxIconKb)*1024 {
+		abortWithError(c, apperr.BadRequest(fmt.Sprintf("图标不能超过 %dKB", maxIconKb)))
 		return
 	}
 	user := currentUserFrom(c)
