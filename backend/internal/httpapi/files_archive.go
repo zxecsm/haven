@@ -90,13 +90,22 @@ func fileZipAddTree(ctx *taskRunContext, zw *zip.Writer, abs, entryName string) 
 		return err
 	}
 	info, err := os.Lstat(abs)
-	if err != nil || info == nil {
-		return nil
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return apperr.NotFound("要压缩的文件已不存在：" + entryName)
+		}
+		return err
+	}
+	if info == nil {
+		return apperr.NotFound("要压缩的文件已不存在：" + entryName)
 	}
 	if fileInfoIsSymlink(info) {
 		target, err := os.Readlink(abs)
-		if err != nil || target == "" {
-			return nil
+		if err != nil {
+			return err
+		}
+		if target == "" {
+			return apperr.BadRequest("无法读取符号链接目标：" + entryName)
 		}
 		fh := &zip.FileHeader{Name: entryName, Method: zip.Store}
 		fh.SetMode(os.ModeSymlink | 0o777)
@@ -148,7 +157,7 @@ func fileZipAddTree(ctx *taskRunContext, zw *zip.Writer, abs, entryName string) 
 	if info.IsDir() {
 		entries, err := os.ReadDir(abs)
 		if err != nil {
-			return nil
+			return err
 		}
 		if len(entries) == 0 {
 			name := entryName
@@ -222,6 +231,13 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 	if err := fileAssertCanCreateAtWith(dest.Rel, name, dest.AllowConfigDir); err != nil {
 		return nil, err
 	}
+	rels, err = fileNormalizeBatchRels(rels, dest.AllowConfigDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(rels) == 0 {
+		return nil, apperr.BadRequest("请选择要压缩的文件")
+	}
 	target, err := s.fileResolveUniqueArchiveTarget(ctx, userID, dest.Rel, name, dest.AllowConfigDir, false)
 	if err != nil {
 		return nil, err
@@ -243,6 +259,7 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 	}()
 	zw := zip.NewWriter(output)
 	tctx.Set(taskProgressUpdate{Detail: taskStrPtr("正在压缩 " + name)})
+	usedNames := map[string]bool{}
 	for _, rel := range rels {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			_ = zw.Close()
@@ -260,7 +277,18 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 			_ = output.Close()
 			return nil, apperr.BadRequest("不能压缩根目录")
 		}
-		entryName := fileBaseNameWith(source.Rel, source.AllowConfigDir)
+		baseName := fileBaseNameWith(source.Rel, source.AllowConfigDir)
+		entryName := baseName
+		// 从不同目录选中的同名项需要重命名顶层条目，否则压缩包内会出现重复路径而无法解压。
+		isDir := fileInfoIsRealDir(source.Stat)
+		for index := 2; usedNames[strings.ToLower(entryName)]; index++ {
+			if isDir {
+				entryName = fmt.Sprintf("%s (%d)", baseName, index)
+			} else {
+				entryName = fileIndexedName(baseName, index)
+			}
+		}
+		usedNames[strings.ToLower(entryName)] = true
 		if err := fileZipAddTree(tctx, zw, source.Abs, entryName); err != nil {
 			_ = zw.Close()
 			_ = output.Close()
@@ -325,7 +353,7 @@ func fileUnzipRatioLimit(archiveSize, maxBytes int64, ratio int) int64 {
 	return limit
 }
 
-func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, destRel *string, tctx *taskRunContext) (map[string]any, error) {
+func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, destRel *string, tctx *taskRunContext) (result map[string]any, retErr error) {
 	source, err := s.fileResolveExisting(ctx, userID, rel)
 	if err != nil {
 		return nil, err
@@ -394,7 +422,9 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 	created := true
 	defer func() {
 		if created {
-			_ = os.RemoveAll(target.Abs)
+			if cleanupErr := os.RemoveAll(target.Abs); cleanupErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("解压失败且清理临时目录失败: %w", cleanupErr))
+			}
 		}
 	}()
 

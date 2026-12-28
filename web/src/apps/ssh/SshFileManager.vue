@@ -59,7 +59,15 @@ import { BASE_FONT_SIZE } from '@/utils/rem';
 import { formatFullTime, formatRelativeTime } from '@/utils/relativeTime';
 import { useUploadStore } from '@/uploads/queue';
 import FileConflictDialog from '../files/FileConflictDialog.vue';
-import { normalizeMovePaths } from '../files/fileMove';
+import {
+  baseNameOfPath,
+  joinFilePath,
+  normalizeCopyPaths,
+  normalizeFilePath,
+  normalizeMovePaths,
+  normalizeSelectionPaths,
+  targetContainsSource,
+} from '../files/fileMove';
 import { fileIcon } from '../files/icons';
 import SshFileEditor from './SshFileEditor.vue';
 
@@ -78,8 +86,14 @@ const dialog = useSafeDialog();
 const settings = useSettingsStore();
 const uploads = useUploadStore();
 const tasks = useTaskStore();
-const { conflictOpen, conflictNames, askConflict, chooseConflict, onConflictShow } =
-  useFileConflict();
+const {
+  conflictOpen,
+  conflictNames,
+  conflictDangerousNames,
+  askConflict,
+  chooseConflict,
+  onConflictShow,
+} = useFileConflict();
 
 const sessionId = ref('');
 const home = ref('/');
@@ -239,12 +253,11 @@ function parentOf(target: string): string {
 }
 
 function joinPath(base: string, name: string): string {
-  return `${base.replace(/\/$/, '')}/${name}`;
+  return joinFilePath(base, name) || `${base.replace(/\/+$/, '')}/${name}`;
 }
 
 function baseName(target: string): string {
-  if (target === '/') return '/';
-  return target.slice(target.lastIndexOf('/') + 1);
+  return baseNameOfPath(target) || '/';
 }
 
 function cancelOpening(): void {
@@ -937,8 +950,9 @@ function onMenuSelect(item: SshRemoteItem, key: string | number): void {
 }
 
 function setClipboard(mode: 'copy' | 'cut', paths: string[]): void {
-  if (paths.length === 0) return;
-  clipboard.value = { mode, paths: [...new Set(paths)] };
+  const normalized = normalizeSelectionPaths(paths);
+  if (normalized.length === 0) return;
+  clipboard.value = { mode, paths: normalized };
   message.success(mode === 'copy' ? '已复制到剪贴板' : '已剪切到剪贴板');
 }
 
@@ -1058,22 +1072,19 @@ function deleteSelected(): void {
 async function paste(): Promise<void> {
   const clip = clipboard.value;
   if (!clip || !sessionId.value) return;
-  const targetDir = path.value;
-  let paths = clip.paths;
-  if (clip.mode === 'cut') {
-    paths = normalizeMovePaths(paths, targetDir);
-    if (paths.length === 0) {
-      message.info('所选项目已在当前目录');
-      return;
-    }
-  } else {
-    paths = [...new Set(paths)].filter(
-      (item) => item !== '/' && !(targetDir === item || targetDir.startsWith(`${item}/`)),
+  const targetDir = normalizeFilePath(path.value);
+  if (!targetDir) return;
+  const paths =
+    clip.mode === 'copy'
+      ? normalizeCopyPaths(clip.paths, targetDir)
+      : normalizeMovePaths(clip.paths, targetDir);
+  if (paths.length === 0) {
+    message.warning(
+      clip.mode === 'copy'
+        ? '没有可粘贴的项目（不能复制到自身或其子目录）'
+        : '没有可移动的项目（所选项目可能已在当前目录）',
     );
-    if (paths.length === 0) {
-      message.warning('不能把目录复制到自身或其子目录');
-      return;
-    }
+    return;
   }
 
   const confirmed = await confirmAction(
@@ -1092,9 +1103,15 @@ async function paste(): Promise<void> {
     return;
   }
   const conflicts = names.filter((name) => existing.includes(name));
+  const dangerousNames = conflicts.filter((name) => {
+    const target = joinFilePath(targetDir, name);
+    return paths.some(
+      (item) => baseNameOfPath(item) === name && targetContainsSource(target, item),
+    );
+  });
   let conflict: 'error' | 'overwrite' | 'rename' = 'rename';
   if (conflicts.length > 0) {
-    const choice = await askConflict(conflicts);
+    const choice = await askConflict(conflicts, { dangerousNames });
     if (!choice) return;
     conflict = choice;
   }
@@ -1111,33 +1128,41 @@ async function paste(): Promise<void> {
 }
 
 async function movePathsTo(paths: string[], targetDir: string, targetName: string): Promise<void> {
-  if (paths.length === 0) return;
+  const target = normalizeFilePath(targetDir);
+  const normalized = normalizeMovePaths(paths, target);
+  if (!target || normalized.length === 0) return;
   const confirmed = await confirmAction(
     '移动项目',
-    paths.length === 1
-      ? `将「${baseName(paths[0] ?? '')}」移动到「${targetName}」？`
-      : `将选中的 ${paths.length} 个项目移动到「${targetName}」？`,
+    normalized.length === 1
+      ? `将「${baseName(normalized[0] ?? '')}」移动到「${targetName}」？`
+      : `将选中的 ${normalized.length} 个项目移动到「${targetName}」？`,
     '移动',
   );
   if (!confirmed) return;
 
-  const names = [...new Set(paths.map((item) => baseName(item)))];
+  const names = [...new Set(normalized.map((item) => baseName(item)))];
   let existing: string[];
   try {
-    existing = await sshApi.sftpExists(sessionId.value, targetDir, names);
+    existing = await sshApi.sftpExists(sessionId.value, target, names);
   } catch (err) {
     message.error(`检查同名项失败：${(err as Error).message}`);
     return;
   }
   const conflicts = names.filter((name) => existing.includes(name));
+  const dangerousNames = conflicts.filter((name) => {
+    const conflictTarget = joinFilePath(target, name);
+    return normalized.some(
+      (item) => baseNameOfPath(item) === name && targetContainsSource(conflictTarget, item),
+    );
+  });
   let conflict: 'error' | 'overwrite' | 'rename' = 'rename';
   if (conflicts.length > 0) {
-    const choice = await askConflict(conflicts);
+    const choice = await askConflict(conflicts, { dangerousNames });
     if (!choice) return;
     conflict = choice;
   }
   const ok = await submitTaskRequest(() =>
-    sshApi.sftpMove(sessionId.value, paths, targetDir, conflict),
+    sshApi.sftpMove(sessionId.value, normalized, target, conflict),
   );
   if (ok) message.info('已开始移动');
 }
@@ -1170,10 +1195,15 @@ function readSshDrag(event: DragEvent): string[] {
 }
 
 function onRowDragStart(item: SshRemoteItem, event: DragEvent): void {
-  const paths =
+  const rawPaths =
     selected.value.has(item.name) && selectedItems.value.length > 0
       ? selectedPaths()
       : [joinPath(path.value, item.name)];
+  const paths = normalizeSelectionPaths(rawPaths);
+  if (paths.length === 0) {
+    event.preventDefault();
+    return;
+  }
   dragPaths.value = paths;
   dropTargetName.value = null;
   event.dataTransfer?.setData(SSH_DRAG_MIME, JSON.stringify(paths));
@@ -1330,8 +1360,14 @@ async function createZip(): Promise<void> {
     message.warning('请输入压缩包名称');
     return;
   }
-  const paths = zipTargets.value.map((item) => joinPath(path.value, item.name));
-  const dest = path.value;
+  const dest = normalizeFilePath(path.value);
+  const paths = normalizeSelectionPaths(
+    zipTargets.value.map((item) => joinPath(dest, item.name)),
+  );
+  if (!dest || paths.length === 0) {
+    message.warning('没有可压缩的项目');
+    return;
+  }
   zipBusy.value = true;
   try {
     const ok = await submitTaskRequest(() => sshApi.sftpZip(sessionId.value, paths, dest, name));
@@ -2295,6 +2331,7 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
       <FileConflictDialog
         :show="conflictOpen"
         :names="conflictNames"
+        :dangerous-names="conflictDangerousNames"
         @update:show="onConflictShow"
         @choose="chooseConflict"
       />

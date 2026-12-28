@@ -47,7 +47,8 @@ func sshSFTPZipAddTree(tctx *taskRunContext, sftpClient *sftp.Client, zw *zip.Wr
 	if err := tctx.ThrowIfAborted(); err != nil {
 		return err
 	}
-	if skipPath != "" && sshSFTPNormalizePath(src) == skipPath {
+	src = sshSFTPNormalizePath(src)
+	if skipPath != "" && src == sshSFTPNormalizePath(skipPath) {
 		return nil
 	}
 	info, err := sftpClient.Lstat(src)
@@ -119,11 +120,11 @@ func sshSFTPZipAddTree(tctx *taskRunContext, sftpClient *sftp.Client, zw *zip.Wr
 		children := make(map[string]string, len(entries))
 		for _, entry := range entries {
 			name := entry.Name()
-			if name == "" || name == "." || name == ".." {
+			if name == "" || name == "." || name == ".." || sshSFTPIsInternalArtifactName(name) {
 				continue
 			}
 			full := sshSFTPJoinPath(src, name)
-			if skipPath != "" && full == skipPath {
+			if skipPath != "" && full == sshSFTPNormalizePath(skipPath) {
 				continue
 			}
 			names = append(names, name)
@@ -184,24 +185,22 @@ func (s *serverState) sshSFTPZipTask(userID, sessionID string, paths []string, d
 		return nil, apperr.BadRequest("目标路径不是目录")
 	}
 
-	sources := make([]string, 0, len(paths))
-	seen := make(map[string]struct{}, len(paths))
 	for _, raw := range paths {
-		source := sshSFTPNormalizePath(raw)
-		if source == "/" {
+		if sshSFTPNormalizePath(raw) == "/" {
 			return nil, apperr.BadRequest("不能压缩根目录")
 		}
-		if _, ok := seen[source]; ok {
-			continue
-		}
-		if _, err := sftpClient.Lstat(source); err != nil {
-			return nil, err
-		}
-		seen[source] = struct{}{}
-		sources = append(sources, source)
 	}
+	sources := sshSFTPNormalizeBatchPaths(paths)
 	if len(sources) == 0 {
 		return nil, apperr.BadRequest("请先选择要压缩的文件或文件夹")
+	}
+	sourceInfos := make(map[string]os.FileInfo, len(sources))
+	for _, source := range sources {
+		info, err := sftpClient.Lstat(source)
+		if err != nil {
+			return nil, err
+		}
+		sourceInfos[source] = info
 	}
 
 	target, finalName, err := sshSFTPUniqueTarget(sftpClient, dir, cleanName)
@@ -226,16 +225,29 @@ func (s *serverState) sshSFTPZipTask(userID, sessionID string, paths []string, d
 
 	zw := zip.NewWriter(out)
 	tctx.Set(taskProgressUpdate{Detail: taskStrPtr("正在压缩 " + finalName)})
+	usedNames := make(map[string]bool, len(sources))
 	for _, source := range sources {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			_ = zw.Close()
 			return nil, err
 		}
-		entryName, err := sshSFTPArchiveEntryName(source)
+		baseName, err := sshSFTPArchiveEntryName(source)
 		if err != nil {
 			_ = zw.Close()
 			return nil, err
 		}
+		info := sourceInfos[source]
+		isDir := info != nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+		entryName := baseName
+		// 从不同目录选中的同名项需要重命名顶层条目，否则压缩包内会出现重复路径而无法解压。
+		for index := 2; usedNames[strings.ToLower(entryName)]; index++ {
+			if isDir {
+				entryName = fmt.Sprintf("%s (%d)", baseName, index)
+			} else {
+				entryName = sshSFTPIndexedName(baseName, index)
+			}
+		}
+		usedNames[strings.ToLower(entryName)] = true
 		if err := sshSFTPZipAddTree(tctx, sftpClient, zw, source, entryName, tmp); err != nil {
 			_ = zw.Close()
 			return nil, err
@@ -293,7 +305,7 @@ func sshSFTPArchiveSafeSegments(entryPath string) ([]string, error) {
 	return segments, nil
 }
 
-func (s *serverState) sshSFTPUnzipTask(userID, sessionID, archivePath string, dest *string, tctx *taskRunContext) (map[string]any, error) {
+func (s *serverState) sshSFTPUnzipTask(userID, sessionID, archivePath string, dest *string, tctx *taskRunContext) (result map[string]any, retErr error) {
 	sess, mgr, err := s.sshSFTPTaskSession(userID, sessionID)
 	if err != nil {
 		return nil, err
@@ -374,7 +386,9 @@ func (s *serverState) sshSFTPUnzipTask(userID, sessionID, archivePath string, de
 	success := false
 	defer func() {
 		if !success {
-			_ = sshSFTPRemovePath(sftpClient, target)
+			if cleanupErr := sshSFTPRemovePath(sftpClient, target); cleanupErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("解压失败且清理临时目录失败: %w", cleanupErr))
+			}
 		}
 	}()
 

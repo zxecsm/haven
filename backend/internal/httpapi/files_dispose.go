@@ -69,9 +69,12 @@ type fileDisposeResult struct {
 }
 
 type fileStagedEntry struct {
-	Abs     string
-	Label   string
-	release func()
+	Abs        string
+	Original   string
+	Label      string
+	staged     bool
+	releaseOne sync.Once
+	release    func()
 }
 
 func fileQuarantineRoot(s *serverState, userID string) (string, error) {
@@ -82,45 +85,107 @@ func fileQuarantineRoot(s *serverState, userID string) (string, error) {
 	return filepath.Join(root, filePurgeDirName), nil
 }
 
+// fileStageForDelete 把待删除项改名为隔离区内的隐藏容器（<id>/item + <id>/meta），
+// 目录、文件和符号链接都可恢复；跨文件系统等改名失败时退回原地删除。
 func fileStageForDelete(s *serverState, userID, abs, label string) *fileStagedEntry {
-	info, err := os.Lstat(abs)
-	if err != nil || !fileInfoIsRealDir(info) {
-		return &fileStagedEntry{Abs: abs, Label: label, release: func() {}}
+	entry := &fileStagedEntry{Abs: abs, Original: abs, Label: label, release: func() {}}
+	if _, err := os.Lstat(abs); err != nil {
+		return entry
 	}
 	purgeRoot, err := fileQuarantineRoot(s, userID)
 	if err != nil {
-		return &fileStagedEntry{Abs: abs, Label: label, release: func() {}}
+		return entry
 	}
 	if err := os.MkdirAll(purgeRoot, 0o700); err != nil {
-		return &fileStagedEntry{Abs: abs, Label: label, release: func() {}}
+		return entry
 	}
-	target := filepath.Join(purgeRoot, id.New())
-	if err := os.Rename(abs, target); err != nil {
-		return &fileStagedEntry{Abs: abs, Label: label, release: func() {}}
+	stageDir := filepath.Join(purgeRoot, id.New())
+	if err := os.Mkdir(stageDir, 0o700); err != nil {
+		return entry
 	}
+	item := filepath.Join(stageDir, "item")
+	meta := filepath.Join(stageDir, "meta")
+	if err := os.WriteFile(meta, []byte(abs), 0o600); err != nil {
+		_ = os.RemoveAll(stageDir)
+		return entry
+	}
+	if err := os.Rename(abs, item); err != nil {
+		_ = os.RemoveAll(stageDir)
+		return entry
+	}
+	now := time.Now()
+	// 改名不更新目录 mtime，这里显式刷新为隔离时间，供崩溃恢复与垃圾清理判断宽限期。
+	_ = os.Chtimes(stageDir, now, now)
 	fileQuarantineMu.Lock()
-	fileQuarantine[target] = true
+	fileQuarantine[stageDir] = true
 	fileQuarantineMu.Unlock()
-	released := false
-	return &fileStagedEntry{
-		Abs:   target,
-		Label: label,
-		release: func() {
-			fileQuarantineMu.Lock()
-			if !released {
-				released = true
-				delete(fileQuarantine, target)
-			}
-			fileQuarantineMu.Unlock()
-		},
+	entry.Abs = item
+	entry.staged = true
+	entry.release = func() {
+		fileQuarantineMu.Lock()
+		delete(fileQuarantine, stageDir)
+		fileQuarantineMu.Unlock()
 	}
+	return entry
+}
+
+// fileRestoreStagedItem 把隔离条目恢复到原路径；原路径已被占用时改用不冲突的新名称，
+// 宁可多留一份可见文件，也不覆盖或丢弃用户数据。
+func fileRestoreStagedItem(itemPath, originalPath string) (string, error) {
+	if _, err := os.Lstat(itemPath); err != nil {
+		return "", err
+	}
+	dest := originalPath
+	if _, err := os.Lstat(dest); err == nil {
+		dest = filepath.Join(filepath.Dir(originalPath), fileUniqueNameIn(filepath.Dir(originalPath), filepath.Base(originalPath)))
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(itemPath, dest); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+func fileRestoreStaged(targets []*fileStagedEntry) {
+	for _, t := range targets {
+		if t == nil || !t.staged {
+			continue
+		}
+		if _, err := fileRestoreStagedItem(t.Abs, t.Original); err == nil {
+			_ = os.RemoveAll(filepath.Dir(t.Abs))
+			t.staged = false
+			t.Abs = t.Original
+		}
+	}
+}
+
+// fileRestoreLeftoverStaged 在删除任务结束后，把因部分失败而残留的隔离条目恢复原名，
+// 避免“删除失败但文件从原位置消失、留在隐藏隔离区”的情况。
+func fileRestoreLeftoverStaged(targets []*fileStagedEntry) {
+	for _, t := range targets {
+		if t == nil || !t.staged {
+			continue
+		}
+		if _, err := os.Lstat(t.Abs); err != nil {
+			continue
+		}
+		if _, err := fileRestoreStagedItem(t.Abs, t.Original); err == nil {
+			_ = os.RemoveAll(filepath.Dir(t.Abs))
+			t.staged = false
+			t.Abs = t.Original
+		}
+	}
+	fileReleaseStaged(targets)
 }
 
 func fileReleaseStaged(targets []*fileStagedEntry) {
 	for _, t := range targets {
-		if t != nil && t.release != nil {
-			t.release()
+		if t == nil || t.release == nil {
+			continue
 		}
+		t.releaseOne.Do(t.release)
 	}
 }
 
@@ -142,7 +207,7 @@ func fileIsInternalTempName(name string) bool {
 // fileIsHiddenArtifactName 识别临时落在用户目录中的内部产物（原子写入临时文件、
 // 覆盖备份、跨盘上传中间文件等），列表/树/补全/搜索均应隐藏，并由维护任务清理。
 func fileIsHiddenArtifactName(name string) bool {
-	if strings.HasPrefix(name, ".haven-ow-") {
+	if strings.HasPrefix(name, ".haven-ow-") || strings.HasPrefix(name, ".haven-rename-") {
 		return true
 	}
 	if !strings.HasSuffix(name, ".tmp") {
@@ -274,10 +339,29 @@ func (s *serverState) fileCleanupUserArtifacts(ctx context.Context, userID strin
 				if fileDirEntryIsSymlink(entry) {
 					continue
 				}
+				if strings.HasPrefix(name, ".haven-ow-") {
+					info, statErr := os.Lstat(full)
+					if statErr != nil {
+						continue
+					}
+					if info.ModTime().UnixMilli() >= cutoff {
+						continue
+					}
+					// 覆盖备份目录：进程中断后旧目标仍在这里。目标位置空闲时恢复旧文件，
+					// 否则说明新目标已写入成功，清理备份目录即可。
+					if s.fileRecoverOverwriteBackup(dir, name) {
+						removed++
+					}
+					continue
+				}
 				stack = append(stack, full)
 				continue
 			}
 			if !fileIsHiddenArtifactName(name) {
+				continue
+			}
+			// 大小写重命名过程中的临时文件无法从名称还原原名，不自动清理，避免崩溃时丢数据。
+			if strings.HasPrefix(name, ".haven-rename-") {
 				continue
 			}
 			info, statErr := os.Lstat(full)
@@ -295,6 +379,31 @@ func (s *serverState) fileCleanupUserArtifacts(ctx context.Context, userID strin
 	return removed
 }
 
+// fileRecoverOverwriteBackup 处理用户目录内的覆盖备份目录，返回是否完成清理或恢复。
+func (s *serverState) fileRecoverOverwriteBackup(parentDir, backupName string) bool {
+	backupDir := filepath.Join(parentDir, backupName)
+	metaData, err := os.ReadFile(filepath.Join(backupDir, "meta"))
+	if err != nil {
+		// 兼容旧版本遗留的单文件备份
+		_ = os.RemoveAll(backupDir)
+		return true
+	}
+	targetName := strings.TrimSpace(string(metaData))
+	if targetName == "" || strings.ContainsAny(targetName, `/\`) {
+		return os.RemoveAll(backupDir) == nil
+	}
+	itemPath := filepath.Join(backupDir, "item")
+	targetPath := filepath.Join(parentDir, targetName)
+	if _, statErr := os.Lstat(itemPath); statErr == nil {
+		if _, err := os.Lstat(targetPath); os.IsNotExist(err) {
+			if _, restoreErr := fileRestoreStagedItem(itemPath, targetPath); restoreErr == nil {
+				return os.RemoveAll(backupDir) == nil
+			}
+		}
+	}
+	return os.RemoveAll(backupDir) == nil
+}
+
 func (s *serverState) fileCollectQuarantineGarbage(ctx context.Context, userID string) {
 	purgeRoot, err := fileQuarantineRoot(s, userID)
 	if err != nil {
@@ -304,6 +413,7 @@ func (s *serverState) fileCollectQuarantineGarbage(ctx context.Context, userID s
 	if err != nil || len(entries) == 0 {
 		return
 	}
+	cutoff := time.Now().UnixMilli() - fileTempArtifactGraceMs
 	removed := 0
 	for _, entry := range entries {
 		full := filepath.Join(purgeRoot, entry.Name())
@@ -312,6 +422,30 @@ func (s *serverState) fileCollectQuarantineGarbage(ctx context.Context, userID s
 		fileQuarantineMu.Unlock()
 		if active {
 			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		if info.ModTime().UnixMilli() >= cutoff {
+			// 刚进入隔离区或尚未完成的删除任务，宽限期内不当作垃圾清理。
+			continue
+		}
+		if entry.IsDir() {
+			metaData, metaErr := os.ReadFile(filepath.Join(full, "meta"))
+			itemPath := filepath.Join(full, "item")
+			if metaErr == nil {
+				original := strings.TrimSpace(string(metaData))
+				if original != "" {
+					if _, statErr := os.Lstat(itemPath); statErr == nil {
+						if _, restoreErr := fileRestoreStagedItem(itemPath, original); restoreErr == nil {
+							_ = os.RemoveAll(full)
+							removed++
+							continue
+						}
+					}
+				}
+			}
 		}
 		if err := os.RemoveAll(full); err == nil {
 			removed++
@@ -522,16 +656,20 @@ func fileDeleteTree(ctx *taskRunContext, abs string, label string, countBytes bo
 
 func fileDisposeEntries(targets []*fileStagedEntry, ctx *taskRunContext) (fileDisposeResult, error) {
 	result := fileDisposeResult{Measured: true, Failed: []fileDisposeFailure{}}
-	defer fileReleaseStaged(targets)
+	fail := func(from int, err error) (fileDisposeResult, error) {
+		fileRestoreStaged(targets[from:])
+		fileReleaseStaged(targets)
+		return result, err
+	}
 	budget := fileNewScanBudget()
 	sizes := make([]fileEntrySize, 0, len(targets))
 	for _, target := range targets {
 		if err := ctx.ThrowIfAborted(); err != nil {
-			return result, err
+			return fail(0, err)
 		}
 		size, err := fileMeasureEntry(ctx, target.Abs, budget)
 		if err != nil {
-			return result, err
+			return fail(0, err)
 		}
 		sizes = append(sizes, size)
 		if !size.Complete {
@@ -546,14 +684,14 @@ func fileDisposeEntries(targets []*fileStagedEntry, ctx *taskRunContext) (fileDi
 		}
 		ctx.Set(taskProgressUpdate{FilesTotal: taskI64Ptr(filesTotal), BytesTotal: taskI64Ptr(bytesTotal)})
 	}
-	for _, target := range targets {
+	for i, target := range targets {
 		if err := ctx.ThrowIfAborted(); err != nil {
-			return result, err
+			return fail(i, err)
 		}
 		ctx.Set(taskProgressUpdate{Detail: taskStrPtr("正在删除 " + target.Label)})
 		stats, err := fileDeleteTree(ctx, target.Abs, target.Label, result.Measured)
 		if err != nil {
-			return result, err
+			return fail(i, err)
 		}
 		result.Files += stats.Files
 		result.Bytes += stats.Bytes
@@ -561,5 +699,6 @@ func fileDisposeEntries(targets []*fileStagedEntry, ctx *taskRunContext) (fileDi
 		result.Failed = append(result.Failed, stats.Failed...)
 		ctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("已删除 " + target.Label)})
 	}
+	fileReleaseStaged(targets)
 	return result, nil
 }

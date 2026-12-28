@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -13,6 +14,16 @@ import (
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
 )
+
+// sshSFTPPartialError 表示目标已完整写入，但清理源等后续步骤失败。
+// 调用方必须保留新目标，不能按普通失败回滚删除，否则可能两份数据都丢失。
+type sshSFTPPartialError struct {
+	Err error
+}
+
+func (e *sshSFTPPartialError) Error() string        { return e.Err.Error() }
+func (e *sshSFTPPartialError) Unwrap() error        { return e.Err }
+func (e *sshSFTPPartialError) PartialSuccess() bool { return true }
 
 /* ------------------------------- 任务辅助工具 ------------------------------- */
 
@@ -71,8 +82,11 @@ func sshSFTPTransferTarget(sftpClient *sftp.Client, source string, sourceInfo os
 		target, finalName, err = sshSFTPUniqueTarget(sftpClient, destDir, name)
 		return target, finalName, false, err
 	case "overwrite":
-		if sshSFTPPathSame(full, source) {
+		if sshSFTPPathSame(sftpClient, full, source) {
 			return "", "", false, apperr.BadRequest("源路径和目标路径相同")
+		}
+		if sshSFTPPathContains(sftpClient, full, source) {
+			return "", "", false, apperr.BadRequest("不能覆盖包含源路径的目标目录")
 		}
 		if existing.IsDir() && !sourceInfo.IsDir() {
 			return "", "", false, apperr.Conflict("同名文件夹已存在，无法覆盖")
@@ -81,10 +95,6 @@ func sshSFTPTransferTarget(sftpClient *sftp.Client, source string, sourceInfo os
 	default:
 		return "", "", false, apperr.BadRequest("无效的同名处理方式")
 	}
-}
-
-func sshSFTPPathSame(a, b string) bool {
-	return sshSFTPNormalizePath(a) == sshSFTPNormalizePath(b)
 }
 
 func sshSFTPLstat(sftpClient *sftp.Client, target string) (os.FileInfo, bool, error) {
@@ -108,6 +118,25 @@ func sshSFTPTaskError(tctx *taskRunContext, err error) error {
 	return err
 }
 
+func sshSFTPShouldFallbackCopy(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
+		return true
+	}
+	var statusErr *sftp.StatusError
+	if errors.As(err, &statusErr) && statusErr.FxCode() == sftp.ErrSSHFxOpUnsupported {
+		return true
+	}
+	if fileIsCrossDevice(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "op_unsupported") || strings.Contains(msg, "operation unsupported") ||
+		strings.Contains(msg, "rename not supported") || strings.Contains(msg, "not supported by server")
+}
+
 func sshSFTPCopyPathTask(tctx *taskRunContext, sftpClient *sftp.Client, from, to string) error {
 	if err := tctx.ThrowIfAborted(); err != nil {
 		return err
@@ -124,6 +153,9 @@ func sshSFTPCopyPathTask(tctx *taskRunContext, sftpClient *sftp.Client, from, to
 		if err != nil {
 			return err
 		}
+		if target == "" {
+			return nil
+		}
 		if err := sftpClient.Symlink(target, to); err != nil {
 			return err
 		}
@@ -131,10 +163,11 @@ func sshSFTPCopyPathTask(tctx *taskRunContext, sftpClient *sftp.Client, from, to
 		return nil
 	}
 	if info.IsDir() {
-		if err := sftpClient.MkdirAll(to); err != nil {
-			return err
+		dirMode := mode.Perm()
+		if dirMode == 0 {
+			dirMode = 0o755
 		}
-		if err := sftpClient.Chmod(to, mode.Perm()); err != nil {
+		if err := sftpClient.MkdirAll(to); err != nil {
 			return err
 		}
 		entries, err := sftpClient.ReadDir(from)
@@ -153,6 +186,11 @@ func sshSFTPCopyPathTask(tctx *taskRunContext, sftpClient *sftp.Client, from, to
 				return err
 			}
 		}
+		_ = sftpClient.Chmod(to, dirMode)
+		_ = sftpClient.Chtimes(to, info.ModTime(), info.ModTime())
+		return nil
+	}
+	if !mode.IsRegular() {
 		return nil
 	}
 	src, err := sftpClient.Open(from)
@@ -189,30 +227,36 @@ func sshSFTPCopyPathTask(tctx *taskRunContext, sftpClient *sftp.Client, from, to
 	if err := dst.Close(); err != nil {
 		return err
 	}
-	_ = sftpClient.Chmod(to, mode.Perm())
+	fileMode := mode.Perm()
+	if fileMode == 0 {
+		fileMode = 0o644
+	}
+	_ = sftpClient.Chmod(to, fileMode)
+	_ = sftpClient.Chtimes(to, info.ModTime(), info.ModTime())
 	tctx.Add(taskProgressAdd{Files: 1})
 	return nil
 }
 
-// sshSFTPMovePathTask 优先使用重命名；跨设备等情况下退回复制后删除源。
+// sshSFTPMovePathTask 优先使用重命名；仅服务端不支持重命名或跨设备时才退回复制后删除源。
 func sshSFTPMovePathTask(tctx *taskRunContext, sftpClient *sftp.Client, from, to string) error {
 	if err := tctx.ThrowIfAborted(); err != nil {
 		return err
 	}
 	if err := sshSFTPRenameOverwrite(sftpClient, from, to); err == nil {
 		return nil
+	} else if !sshSFTPShouldFallbackCopy(err) {
+		return err
 	}
 	if err := sshSFTPCopyPathTask(tctx, sftpClient, from, to); err != nil {
 		_ = sshSFTPRemovePath(sftpClient, to)
 		return err
 	}
 	if err := tctx.ThrowIfAborted(); err != nil {
-		_ = sshSFTPRemovePath(sftpClient, to)
-		return err
+		return &sshSFTPPartialError{Err: fmt.Errorf("已复制到目标，但操作已取消，源路径仍保留: %w", err)}
 	}
 	if err := sshSFTPRemovePath(sftpClient, from); err != nil {
-		_ = sshSFTPRemovePath(sftpClient, to)
-		return err
+		// 目标副本已完整写入，必须保留；回滚删除目标会在源被部分删除时造成数据丢失。
+		return &sshSFTPPartialError{Err: fmt.Errorf("已复制到目标，但清理源路径失败: %w", err)}
 	}
 	return nil
 }
@@ -256,7 +300,7 @@ func sshSFTPRemovePathTask(tctx *taskRunContext, sftpClient *sftp.Client, target
 	return nil
 }
 
-func sshSFTPChmodTree(tctx *taskRunContext, sftpClient *sftp.Client, target string, mode os.FileMode, recursive bool, root bool) error {
+func sshSFTPChmodTree(tctx *taskRunContext, sftpClient *sftp.Client, target string, mode os.FileMode, recursive bool) error {
 	if err := tctx.ThrowIfAborted(); err != nil {
 		return err
 	}
@@ -265,33 +309,32 @@ func sshSFTPChmodTree(tctx *taskRunContext, sftpClient *sftp.Client, target stri
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 && !root {
+	if info.Mode()&os.ModeSymlink != 0 {
 		return nil
+	}
+	if recursive && info.IsDir() {
+		entries, err := sftpClient.ReadDir(target)
+		if err != nil {
+			return sshSFTPTaskError(tctx, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			if err := sshSFTPChmodTree(tctx, sftpClient, sshSFTPJoinPath(target, name), mode, true); err != nil {
+				return err
+			}
+		}
 	}
 	if err := sftpClient.Chmod(target, mode); err != nil {
 		return sshSFTPTaskError(tctx, err)
 	}
 	tctx.Add(taskProgressAdd{Items: 1, Files: 1})
-	if !recursive || !info.IsDir() {
-		return nil
-	}
-	entries, err := sftpClient.ReadDir(target)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == "." || name == ".." {
-			continue
-		}
-		if err := sshSFTPChmodTree(tctx, sftpClient, sshSFTPJoinPath(target, name), mode, true, false); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
-func sshSFTPChownTree(tctx *taskRunContext, sftpClient *sftp.Client, target string, uid, gid int, recursive bool, root bool) error {
+func sshSFTPChownTree(tctx *taskRunContext, sftpClient *sftp.Client, target string, uid, gid int, recursive bool) error {
 	if err := tctx.ThrowIfAborted(); err != nil {
 		return err
 	}
@@ -300,29 +343,28 @@ func sshSFTPChownTree(tctx *taskRunContext, sftpClient *sftp.Client, target stri
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 && !root {
+	if info.Mode()&os.ModeSymlink != 0 {
 		return nil
+	}
+	if recursive && info.IsDir() {
+		entries, err := sftpClient.ReadDir(target)
+		if err != nil {
+			return sshSFTPTaskError(tctx, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			if err := sshSFTPChownTree(tctx, sftpClient, sshSFTPJoinPath(target, name), uid, gid, true); err != nil {
+				return err
+			}
+		}
 	}
 	if err := sftpClient.Chown(target, uid, gid); err != nil {
 		return sshSFTPTaskError(tctx, err)
 	}
 	tctx.Add(taskProgressAdd{Items: 1, Files: 1})
-	if !recursive || !info.IsDir() {
-		return nil
-	}
-	entries, err := sftpClient.ReadDir(target)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == "." || name == ".." {
-			continue
-		}
-		if err := sshSFTPChownTree(tctx, sftpClient, sshSFTPJoinPath(target, name), uid, gid, true, false); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -335,19 +377,12 @@ func (s *serverState) sshSFTPDeleteTask(userID, sessionID string, paths []string
 	}
 	defer mgr.endActivity(sess)
 
-	seen := make(map[string]struct{}, len(paths))
-	targets := make([]string, 0, len(paths))
 	for _, raw := range paths {
-		target := sshSFTPNormalizePath(raw)
-		if target == "/" {
+		if sshSFTPNormalizePath(raw) == "/" {
 			return nil, apperr.BadRequest("不能删除根目录")
 		}
-		if _, ok := seen[target]; ok {
-			continue
-		}
-		seen[target] = struct{}{}
-		targets = append(targets, target)
 	}
+	targets := sshSFTPNormalizeBatchPaths(paths)
 	total := int64(len(targets))
 	tctx.Set(taskProgressUpdate{ItemsTotal: &total, Detail: taskStrPtr("正在删除")})
 	removed := make([]string, 0, len(targets))
@@ -380,13 +415,17 @@ func (s *serverState) sshSFTPMoveTask(userID, sessionID string, paths []string, 
 	if !dirInfo.IsDir() {
 		return nil, apperr.BadRequest("目标不是目录")
 	}
+	for _, raw := range paths {
+		if sshSFTPNormalizePath(raw) == "/" {
+			return nil, apperr.BadRequest("不能移动根目录")
+		}
+	}
 	moved := make([]string, 0, len(paths))
 	result := func() map[string]any { return map[string]any{"moved": moved} }
-	for _, raw := range paths {
+	for _, from := range sshSFTPNormalizeBatchPaths(paths) {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return result(), err
 		}
-		from := sshSFTPNormalizePath(raw)
 		if from == "/" {
 			return result(), apperr.BadRequest("不能移动根目录")
 		}
@@ -394,26 +433,24 @@ func (s *serverState) sshSFTPMoveTask(userID, sessionID string, paths []string, 
 		if err != nil {
 			return result(), err
 		}
-		name := path.Base(strings.TrimSuffix(from, "/"))
+		name := path.Base(from)
 		if name == "" || name == "." || name == "/" {
 			return result(), apperr.BadRequest("无效的源路径")
 		}
-		if sshSFTPPathSame(sshSFTPJoinPath(dir, name), from) {
+		if sshSFTPPathSame(sess.sftp, sshSFTPJoinPath(dir, name), from) {
 			continue
 		}
-		if sourceInfo.IsDir() && (dir == from || strings.HasPrefix(dir+"/", from+"/")) {
+		isRealDir := sourceInfo.IsDir() && sourceInfo.Mode()&os.ModeSymlink == 0
+		if isRealDir && sshSFTPPathContains(sess.sftp, from, dir) {
 			return result(), apperr.BadRequest("不能把目录移动到自身或其子目录")
 		}
-		target, finalName, overwrite, err := sshSFTPTransferTarget(sess.sftp, from, sourceInfo, dir, name, conflict)
+		target, finalName, _, err := sshSFTPTransferTarget(sess.sftp, from, sourceInfo, dir, name, conflict)
 		if err != nil {
 			return result(), err
 		}
-		if overwrite {
-			if err := sshSFTPRemovePath(sess.sftp, target); err != nil {
-				return result(), err
-			}
-		}
-		if err := sshSFTPMovePathTask(tctx, sess.sftp, from, target); err != nil {
+		if err := sshSFTPWithOverwrite(sess.sftp, target, func() error {
+			return sshSFTPMovePathTask(tctx, sess.sftp, from, target)
+		}); err != nil {
 			return result(), err
 		}
 		moved = append(moved, target)
@@ -437,13 +474,17 @@ func (s *serverState) sshSFTPCopyTask(userID, sessionID string, paths []string, 
 	if !dirInfo.IsDir() {
 		return nil, apperr.BadRequest("目标不是目录")
 	}
+	for _, raw := range paths {
+		if sshSFTPNormalizePath(raw) == "/" {
+			return nil, apperr.BadRequest("不能复制根目录")
+		}
+	}
 	copied := make([]string, 0, len(paths))
 	result := func() map[string]any { return map[string]any{"copied": copied} }
-	for _, raw := range paths {
+	for _, from := range sshSFTPNormalizeBatchPaths(paths) {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return result(), err
 		}
-		from := sshSFTPNormalizePath(raw)
 		if from == "/" {
 			return result(), apperr.BadRequest("不能复制根目录")
 		}
@@ -451,29 +492,31 @@ func (s *serverState) sshSFTPCopyTask(userID, sessionID string, paths []string, 
 		if err != nil {
 			return result(), err
 		}
-		name := path.Base(strings.TrimSuffix(from, "/"))
+		name := path.Base(from)
 		if name == "" || name == "." || name == "/" {
 			return result(), apperr.BadRequest("无效的源路径")
 		}
-		if sshSFTPPathSame(sshSFTPJoinPath(dir, name), from) && conflict != "rename" {
+		if sshSFTPPathSame(sess.sftp, sshSFTPJoinPath(dir, name), from) && conflict != "rename" {
 			return result(), apperr.BadRequest("源路径和目标路径相同")
 		}
-		if sourceInfo.IsDir() && (dir == from || strings.HasPrefix(dir+"/", from+"/")) {
+		isRealDir := sourceInfo.IsDir() && sourceInfo.Mode()&os.ModeSymlink == 0
+		if isRealDir && sshSFTPPathContains(sess.sftp, from, dir) {
 			return result(), apperr.BadRequest("不能把目录复制到自身或其子目录")
 		}
-		target, finalName, overwrite, err := sshSFTPTransferTarget(sess.sftp, from, sourceInfo, dir, name, conflict)
+		target, finalName, _, err := sshSFTPTransferTarget(sess.sftp, from, sourceInfo, dir, name, conflict)
 		if err != nil {
 			return result(), err
 		}
-		if overwrite {
-			if err := sshSFTPRemovePath(sess.sftp, target); err != nil {
-				return result(), err
-			}
-		}
 		tctx.Set(taskProgressUpdate{Detail: taskStrPtr("正在复制 " + finalName)})
-		if err := sshSFTPCopyPathTask(tctx, sess.sftp, from, target); err != nil {
-			_ = sshSFTPRemovePath(sess.sftp, target)
-			return result(), err
+		copyErr := sshSFTPWithOverwrite(sess.sftp, target, func() error {
+			err := sshSFTPCopyPathTask(tctx, sess.sftp, from, target)
+			if err != nil {
+				_ = sshSFTPRemovePath(sess.sftp, target)
+			}
+			return err
+		})
+		if copyErr != nil {
+			return result(), copyErr
 		}
 		copied = append(copied, target)
 		tctx.Add(taskProgressAdd{Items: 1})
@@ -489,12 +532,14 @@ func (s *serverState) sshSFTPModeTask(userID, sessionID string, paths []string, 
 	defer mgr.endActivity(sess)
 
 	done := make([]string, 0, len(paths))
-	for _, raw := range paths {
+	for _, target := range sshSFTPNormalizeBatchPaths(paths) {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return map[string]any{"paths": done}, err
 		}
-		target := sshSFTPNormalizePath(raw)
-		if err := sshSFTPChmodTree(tctx, sess.sftp, target, mode, recursive, true); err != nil {
+		if target == "/" {
+			return nil, apperr.Forbidden("不能修改根目录权限")
+		}
+		if err := sshSFTPChmodTree(tctx, sess.sftp, target, mode, recursive); err != nil {
 			return map[string]any{"paths": done}, err
 		}
 		done = append(done, target)
@@ -510,12 +555,14 @@ func (s *serverState) sshSFTPChownTask(userID, sessionID string, paths []string,
 	defer mgr.endActivity(sess)
 
 	done := make([]string, 0, len(paths))
-	for _, raw := range paths {
+	for _, target := range sshSFTPNormalizeBatchPaths(paths) {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return map[string]any{"paths": done}, err
 		}
-		target := sshSFTPNormalizePath(raw)
-		if err := sshSFTPChownTree(tctx, sess.sftp, target, uid, gid, recursive, true); err != nil {
+		if target == "/" {
+			return nil, apperr.Forbidden("不能修改根目录所属用户")
+		}
+		if err := sshSFTPChownTree(tctx, sess.sftp, target, uid, gid, recursive); err != nil {
 			return map[string]any{"paths": done}, err
 		}
 		done = append(done, target)

@@ -164,10 +164,20 @@ func (s *serverState) uploadReadMeta(userID, uploadID string) (*uploadMeta, erro
 }
 
 func uploadSwapFile(tempAbs, targetAbs string) error {
-	backup := targetAbs + ".bak-" + id.New()
+	backupDir := filepath.Join(filepath.Dir(targetAbs), ".haven-ow-"+id.New())
+	backupItem := filepath.Join(backupDir, "item")
+	backupMeta := filepath.Join(backupDir, "meta")
 	hadTarget := false
 	if _, err := os.Lstat(targetAbs); err == nil {
-		if err := os.Rename(targetAbs, backup); err != nil {
+		if err := os.Mkdir(backupDir, 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(backupMeta, []byte(filepath.Base(targetAbs)), 0o600); err != nil {
+			_ = os.RemoveAll(backupDir)
+			return err
+		}
+		if err := os.Rename(targetAbs, backupItem); err != nil {
+			_ = os.RemoveAll(backupDir)
 			return err
 		}
 		hadTarget = true
@@ -176,12 +186,21 @@ func uploadSwapFile(tempAbs, targetAbs string) error {
 	}
 	if err := os.Rename(tempAbs, targetAbs); err != nil {
 		if hadTarget {
-			_ = os.Rename(backup, targetAbs)
+			_ = os.RemoveAll(targetAbs)
+			restoreErr := os.Rename(backupItem, targetAbs)
+			if restoreErr == nil {
+				_ = os.RemoveAll(backupDir)
+				return err
+			}
+			return errors.Join(
+				fmt.Errorf("覆盖失败且回滚不完整，原目标已保留在隐藏备份目录 %s: %w", filepath.Base(backupDir), err),
+				restoreErr,
+			)
 		}
 		return err
 	}
 	if hadTarget {
-		_ = os.Remove(backup)
+		_ = os.RemoveAll(backupDir)
 	}
 	return nil
 }
@@ -801,6 +820,7 @@ func (s *serverState) uploadFinishFile(ctx context.Context, userID string, meta 
 	}
 	if overwrite {
 		s.fileRevokeShares(ctx, userID, target.rel)
+		s.fileRemoveMetadataForPath(ctx, userID, target.rel)
 	}
 	entry, err := s.uploadBuildEntry(ctx, userID, target.rel, target.abs, name, false)
 	if err != nil || entry == nil {
@@ -1450,8 +1470,8 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 			}
 			continue
 		}
-		// 其它临时文件（如 file-copy-*.tmp / file-up-*.tmp / 原子写临时文件）单独按 mtime 清理。
-		if strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".bak-") {
+		// 其它临时文件（如 file-copy-*.tmp / file-up-*.tmp / 原子写临时文件）与覆盖备份目录单独按 mtime 清理。
+		if strings.HasPrefix(name, ".haven-ow-") || strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".bak-") {
 			if now-info.ModTime().UnixMilli() < staleMs {
 				continue
 			}

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,7 +50,12 @@ func fileMovePath(source, target string, copyFn func(string, string) error) erro
 		_ = os.RemoveAll(target)
 		return err
 	}
-	return os.RemoveAll(source)
+	if err := os.RemoveAll(source); err != nil {
+		// 目标已完整复制，保留目标作为用户数据副本，只报告源清理失败，
+		// 避免“源已部分删除、目标又被回滚删除”导致两份数据都丢失。
+		return fmt.Errorf("已复制到目标，但清理源路径失败: %w", err)
+	}
+	return nil
 }
 
 func fileMoveFileExclusive(source, target string, copyFn func(string, string) error) error {
@@ -73,7 +79,11 @@ func fileMoveFileExclusive(source, target string, copyFn func(string, string) er
 			if err != nil {
 				return err
 			}
-			dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			mode := os.FileMode(0o644)
+			if st, statErr := src.Stat(); statErr == nil && st.Mode().Perm() != 0 {
+				mode = st.Mode().Perm()
+			}
+			dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err != nil {
 				_ = src.Close()
 				if fileIsExistsErr(err) {
@@ -97,7 +107,8 @@ func fileMoveFileExclusive(source, target string, copyFn func(string, string) er
 	}
 	if placed {
 		if err := os.Remove(source); err != nil {
-			return err
+			// 目标已写入完成，保留目标并报告源清理失败；回滚目标会连带丢失已写入的数据。
+			return fmt.Errorf("已写入目标，但删除源文件失败: %w", err)
 		}
 	}
 	return nil
@@ -144,7 +155,11 @@ func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail strin
 		return nil
 	}
 	if info.IsDir() {
-		if err := os.MkdirAll(targetAbs, 0o755); err != nil {
+		dirMode := info.Mode().Perm()
+		if dirMode == 0 {
+			dirMode = 0o755
+		}
+		if err := os.MkdirAll(targetAbs, dirMode); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(sourceAbs)
@@ -160,6 +175,8 @@ func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail strin
 				return err
 			}
 		}
+		_ = os.Chmod(targetAbs, dirMode)
+		_ = os.Chtimes(targetAbs, info.ModTime(), info.ModTime())
 		return nil
 	}
 	if !info.Mode().IsRegular() {
@@ -174,7 +191,11 @@ func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail strin
 	if exclusive {
 		flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	}
-	dst, err := os.OpenFile(targetAbs, flags, 0o644)
+	fileMode := info.Mode().Perm()
+	if fileMode == 0 {
+		fileMode = 0o644
+	}
+	dst, err := os.OpenFile(targetAbs, flags, fileMode)
 	if err != nil {
 		if exclusive && fileIsExistsErr(err) {
 			return errFileExists
@@ -210,6 +231,9 @@ func fileCopyPath(sourceAbs, targetAbs string, ctx *taskRunContext, detail strin
 		_ = os.Remove(targetAbs)
 		return err
 	}
+	// umask 可能削弱新建文件权限，显式还原源文件权限位与修改时间。
+	_ = os.Chmod(targetAbs, fileMode)
+	_ = os.Chtimes(targetAbs, info.ModTime(), info.ModTime())
 	ctx.Add(taskProgressAdd{Files: 1, Detail: taskStrPtr(detail)})
 	return nil
 }
@@ -247,6 +271,10 @@ func (s *serverState) fileAtomicWrite(userID, abs, content string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, abs); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -257,15 +285,39 @@ func (s *serverState) fileAtomicWrite(userID, abs, content string) error {
 func (s *serverState) fileWithOverwrite(userID, targetAbs string, action func() error) error {
 	_ = userID
 	// 覆盖备份放在目标同目录，保证同文件系统 rename 原子性并支持跨挂载点场景。
-	backupAbs := filepath.Join(filepath.Dir(targetAbs), ".haven-ow-"+id.New())
+	// 备份使用隐藏目录并在 meta 中记录原目标路径：进程中断后维护任务可据此恢复，
+	// 避免旧目标只剩随机命名的隐藏备份被当成垃圾清理。
+	backupDir := filepath.Join(filepath.Dir(targetAbs), ".haven-ow-"+id.New())
+	backupAbs := filepath.Join(backupDir, "item")
+	metaAbs := filepath.Join(backupDir, "meta")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		return err
+	}
+	metaData := []byte(filepath.Base(targetAbs))
+	if err := os.WriteFile(metaAbs, metaData, 0o600); err != nil {
+		_ = os.RemoveAll(backupDir)
+		return err
+	}
 	if err := os.Rename(targetAbs, backupAbs); err != nil {
+		_ = os.RemoveAll(backupDir)
 		return err
 	}
 	if err := action(); err != nil {
-		_ = os.RemoveAll(targetAbs)
-		_ = os.Rename(backupAbs, targetAbs)
-		return err
+		removeErr := os.RemoveAll(targetAbs)
+		restoreErr := os.Rename(backupAbs, targetAbs)
+		if removeErr == nil && restoreErr == nil {
+			_ = os.RemoveAll(backupDir)
+			return err
+		}
+		// 回滚失败时保留备份目录，后续维护任务可恢复，错误中明确告知用户。
+		return errors.Join(
+			fmt.Errorf("覆盖失败且回滚不完整，原目标已保留在隐藏备份目录 %s: %w", filepath.Base(backupDir), err),
+			removeErr, restoreErr,
+		)
 	}
-	_ = os.RemoveAll(backupAbs)
+	if err := os.RemoveAll(backupDir); err != nil {
+		// 新目标已经写入成功，不因备份清理失败把操作报告为失败；隐藏备份会被维护任务清理。
+		return nil
+	}
 	return nil
 }

@@ -30,10 +30,14 @@ import FileEditor from './FileEditor.vue';
 import FilePreview from './FilePreview.vue';
 import TrashView from './TrashView.vue';
 import {
+  baseNameOfPath,
+  joinFilePath,
+  normalizeFilePath,
   normalizeMovePaths,
   pendingMoveFor,
   pendingMoveVersion,
   rememberPendingMove,
+  targetContainsSource,
   type FileMoveRequest,
 } from './fileMove';
 import { fileIcon } from './icons';
@@ -82,8 +86,14 @@ const dialog = useSafeDialog();
 const auth = useAuthStore();
 const tasks = useTaskStore();
 const windows = useWindowStore();
-const { conflictOpen, conflictNames, askConflict, chooseConflict, onConflictShow } =
-  useFileConflict();
+const {
+  conflictOpen,
+  conflictNames,
+  conflictDangerousNames,
+  askConflict,
+  chooseConflict,
+  onConflictShow,
+} = useFileConflict();
 
 const tabs = ref<Tab[]>([]);
 const activeId = ref<string | null>(null);
@@ -871,7 +881,9 @@ let movePlanning = false;
 /** 列表和侧栏的拖放都走这里：确认、重名处理、提交任务统一管理 */
 async function onMoveTo(request: FileMoveRequest): Promise<void> {
   if (movePlanning) return;
-  const paths = normalizeMovePaths(request.paths, request.targetPath);
+  const targetPath = normalizeFilePath(request.targetPath);
+  if (!targetPath) return;
+  const paths = normalizeMovePaths(request.paths, targetPath);
   if (paths.length === 0) return;
 
   const affected = (path: string): boolean =>
@@ -891,28 +903,34 @@ async function onMoveTo(request: FileMoveRequest): Promise<void> {
   movePlanning = true;
   try {
     const targetName =
-      request.targetPath === '/' ? '根目录' : request.targetName || fileNameOf(request.targetPath);
+      targetPath === '/' ? '根目录' : request.targetName || fileNameOf(targetPath);
     if (!(await askMoveConfirmation(paths, targetName))) return;
 
-    const names = [...new Set(paths.map(fileNameOf))];
+    const names = [...new Set(paths.map((path) => baseNameOfPath(path)))];
     let existing: Set<string>;
     try {
-      existing = new Set(await filesApi.exists(request.targetPath, names));
+      existing = new Set(await filesApi.exists(targetPath, names));
     } catch (error) {
       message.error(`检查同名项失败：${(error as Error).message}`);
       return;
     }
     const conflicts = names.filter((name) => existing.has(name));
+    const dangerousNames = conflicts.filter((name) => {
+      const target = joinFilePath(targetPath, name);
+      return paths.some(
+        (path) => baseNameOfPath(path) === name && targetContainsSource(target, path),
+      );
+    });
 
     let conflict: FileConflict = 'rename';
     if (conflicts.length > 0) {
-      const choice = await askConflict(conflicts);
+      const choice = await askConflict(conflicts, { dangerousNames });
       if (!choice) return;
       conflict = choice;
     }
 
-    const { task } = await filesApi.move(paths, request.targetPath, conflict);
-    rememberPendingMove(task.id, paths, request.targetPath);
+    const { task } = await filesApi.move(paths, targetPath, conflict);
+    rememberPendingMove(task.id, paths, targetPath);
     tasks.receive(task);
     // 任务期间先关闭旧路径的标签页，避免编辑器继续向即将失效的位置写入
     closeTabsUnder(paths);
@@ -1232,6 +1250,7 @@ onBeforeUnmount(() => {
     <FileConflictDialog
       :show="conflictOpen"
       :names="conflictNames"
+      :dangerous-names="conflictDangerousNames"
       @update:show="onConflictShow"
       @choose="chooseConflict"
     />

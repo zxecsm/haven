@@ -979,8 +979,11 @@ func TestSSHSFTPPathHelpers(t *testing.T) {
 	if got := sshSFTPNormalizePath("home/user"); got != "/home/user" {
 		t.Fatalf("normalize relative=%q", got)
 	}
-	if got := sshSFTPNormalizePath("/home//user/"); got != "/home/user/" {
+	if got := sshSFTPNormalizePath("/home//user/"); got != "/home/user" {
 		t.Fatalf("normalize trailing=%q", got)
+	}
+	if got := sshSFTPNormalizePath("/"); got != "/" {
+		t.Fatalf("normalize root=%q", got)
 	}
 	if got := sshSFTPJoinPath("/home", "user"); got != "/home/user" {
 		t.Fatalf("join=%q", got)

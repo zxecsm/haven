@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
@@ -713,14 +714,215 @@ func fileRevisionRemoveByPathTree(ctx context.Context, s *serverState, userID, p
 	return res.RowsAffected()
 }
 
-func fileRemoveExtrasForPath(ctx context.Context, s *serverState, userID, path string) {
-	if s == nil || s.db == nil {
+const fileMetaTreeSQL = `(path = ? OR substr(path, 1, length(?) + 1) = ? || '/')`
+
+func fileMetaCleanPath(raw string) string {
+	raw = strings.TrimRight(raw, "/")
+	if raw == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(raw, "/") {
+		raw = "/" + raw
+	}
+	if raw == "/" {
+		return "/"
+	}
+	return raw
+}
+
+func fileMetaTreeReplace(path, oldPrefix, newPrefix string) string {
+	if path == oldPrefix {
+		return newPrefix
+	}
+	return newPrefix + path[len(oldPrefix):]
+}
+
+// fileRemoveMetadataForPath 清理指定路径（含目录树）关联的收藏、历史、草稿和历史版本记录及草稿正文。
+func (s *serverState) fileRemoveMetadataForPath(ctx context.Context, userID, rawPath string) {
+	if s == nil || s.db == nil || s.db.SQL == nil {
+		return
+	}
+	path := fileMetaCleanPath(rawPath)
+	if path == "/" {
 		return
 	}
 	unlockContent := s.lockFileContentRead()
 	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
-	_, _ = fileRevisionRemoveByPathTree(ctx, s, userID, path)
+	for _, table := range []string{"file_favorite", "file_history"} {
+		_, _ = s.db.SQL.ExecContext(ctx,
+			`DELETE FROM `+table+` WHERE user_id = ? AND `+fileMetaTreeSQL,
+			userID, path, path, path)
+	}
+	rows, err := s.db.SQL.QueryContext(ctx,
+		`SELECT path FROM file_draft WHERE user_id = ? AND `+fileMetaTreeSQL,
+		userID, path, path, path)
+	if err == nil {
+		var draftPaths []string
+		for rows.Next() {
+			var draftPath string
+			if rows.Scan(&draftPath) == nil {
+				draftPaths = append(draftPaths, draftPath)
+			}
+		}
+		_ = rows.Close()
+		for _, draftPath := range draftPaths {
+			_ = os.Remove(s.fileDraftContentPath(fileDraftContentKey(userID, draftPath)))
+		}
+	}
 	_, _ = fileDraftRemoveByPathTree(ctx, s, userID, path)
+	_, _ = fileRevisionRemoveByPathTree(ctx, s, userID, path)
+}
+
+// fileMoveMetadataForPath 把路径（含目录树）关联的元数据迁移到新位置。
+func (s *serverState) fileMoveMetadataForPath(ctx context.Context, userID, rawOld, rawNew string) {
+	if s == nil || s.db == nil || s.db.SQL == nil {
+		return
+	}
+	oldPath := fileMetaCleanPath(rawOld)
+	newPath := fileMetaCleanPath(rawNew)
+	if oldPath == newPath || oldPath == "/" || newPath == "/" {
+		return
+	}
+	// 防止新路径位于旧路径内部时出现无限/覆盖迁移。
+	if fileRelWithin(oldPath, newPath) {
+		return
+	}
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
+	unlock := s.fileContentLocks.lock("file-content:" + userID)
+	defer unlock()
+
+	// 目标位置若存在旧元数据，覆盖语义下应丢弃目标旧记录，避免唯一键冲突。
+	for _, table := range []string{"file_favorite", "file_history", "file_draft"} {
+		_, _ = s.db.SQL.ExecContext(ctx,
+			`DELETE FROM `+table+` WHERE user_id = ? AND `+fileMetaTreeSQL,
+			userID, newPath, newPath, newPath)
+	}
+	_, _ = fileRevisionRemoveByPathTree(ctx, s, userID, newPath)
+
+	// 收藏
+	if rows, err := s.db.SQL.QueryContext(ctx,
+		`SELECT id, path, name FROM file_favorite WHERE user_id = ? AND `+fileMetaTreeSQL,
+		userID, oldPath, oldPath, oldPath); err == nil {
+		type metaRow struct{ id, path, name string }
+		var items []metaRow
+		for rows.Next() {
+			var it metaRow
+			if rows.Scan(&it.id, &it.path, &it.name) == nil {
+				items = append(items, it)
+			}
+		}
+		_ = rows.Close()
+		for _, it := range items {
+			next := fileMetaTreeReplace(it.path, oldPath, newPath)
+			name := it.name
+			if it.path == oldPath {
+				name = fileBaseName(next)
+			}
+			_, _ = s.db.SQL.ExecContext(ctx,
+				`UPDATE file_favorite SET path = ?, name = ? WHERE id = ? AND user_id = ?`,
+				next, name, it.id, userID)
+		}
+	}
+	// 历史
+	if rows, err := s.db.SQL.QueryContext(ctx,
+		`SELECT id, path, name FROM file_history WHERE user_id = ? AND `+fileMetaTreeSQL,
+		userID, oldPath, oldPath, oldPath); err == nil {
+		type histRow struct{ id, path, name string }
+		var items []histRow
+		for rows.Next() {
+			var it histRow
+			if rows.Scan(&it.id, &it.path, &it.name) == nil {
+				items = append(items, it)
+			}
+		}
+		_ = rows.Close()
+		for _, it := range items {
+			next := fileMetaTreeReplace(it.path, oldPath, newPath)
+			name := it.name
+			if it.path == oldPath {
+				name = fileBaseName(next)
+			}
+			_, _ = s.db.SQL.ExecContext(ctx,
+				`UPDATE file_history SET path = ?, name = ? WHERE id = ? AND user_id = ?`,
+				next, name, it.id, userID)
+		}
+	}
+	// 草稿：先移动正文文件，再迁移数据库记录
+	if rows, err := s.db.SQL.QueryContext(ctx,
+		`SELECT path, hash, size, updated_at FROM file_draft WHERE user_id = ? AND `+fileMetaTreeSQL,
+		userID, oldPath, oldPath, oldPath); err == nil {
+		type draftRow struct {
+			path, hash string
+			size       int64
+			updatedAt  int64
+		}
+		var items []draftRow
+		for rows.Next() {
+			var it draftRow
+			if rows.Scan(&it.path, &it.hash, &it.size, &it.updatedAt) == nil {
+				items = append(items, it)
+			}
+		}
+		_ = rows.Close()
+		for _, it := range items {
+			next := fileMetaTreeReplace(it.path, oldPath, newPath)
+			oldFile := s.fileDraftContentPath(fileDraftContentKey(userID, it.path))
+			newFile := s.fileDraftContentPath(fileDraftContentKey(userID, next))
+			if data, readErr := os.ReadFile(oldFile); readErr == nil {
+				if writeErr := fileContentWriteAtomic(newFile, data); writeErr == nil {
+					_ = os.Remove(oldFile)
+				}
+			} else if !errors.Is(readErr, os.ErrNotExist) {
+				continue
+			}
+			_, _ = s.db.SQL.ExecContext(ctx, `DELETE FROM file_draft WHERE user_id = ? AND path = ?`, userID, it.path)
+			if _, insertErr := fileDraftInsert(ctx, s, fileDraftRow{
+				UserID: userID, Path: next, Hash: it.hash, Size: it.size, UpdatedAt: it.updatedAt,
+			}); insertErr != nil {
+				// 目标记录已存在时更新为迁移后的草稿
+				_ = fileDraftUpsert(ctx, s, fileDraftRow{
+					UserID: userID, Path: next, Hash: it.hash, Size: it.size, UpdatedAt: it.updatedAt,
+				})
+			}
+		}
+	}
+	// 历史版本：仅路径变更，正文按内容哈希共享
+	if rows, err := s.db.SQL.QueryContext(ctx,
+		`SELECT id, path FROM file_revision WHERE user_id = ? AND `+fileMetaTreeSQL,
+		userID, oldPath, oldPath, oldPath); err == nil {
+		type revRow struct{ id, path string }
+		var items []revRow
+		for rows.Next() {
+			var it revRow
+			if rows.Scan(&it.id, &it.path) == nil {
+				items = append(items, it)
+			}
+		}
+		_ = rows.Close()
+		for _, it := range items {
+			next := fileMetaTreeReplace(it.path, oldPath, newPath)
+			_, _ = s.db.SQL.ExecContext(ctx, `UPDATE file_revision SET path = ? WHERE id = ? AND user_id = ?`,
+				next, it.id, userID)
+		}
+	}
+}
+
+func fileDraftInsert(ctx context.Context, s *serverState, row fileDraftRow) (int64, error) {
+	if err := fileRequireDB(s); err != nil {
+		return 0, err
+	}
+	res, err := s.db.SQL.ExecContext(ctx,
+		`INSERT INTO file_draft (user_id, path, hash, size, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		row.UserID, row.Path, row.Hash, row.Size, row.UpdatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func fileRemoveExtrasForPath(ctx context.Context, s *serverState, userID, path string) {
+	s.fileRemoveMetadataForPath(ctx, userID, path)
 }

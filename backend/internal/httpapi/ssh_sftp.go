@@ -470,7 +470,8 @@ func (m *sftpManager) closeOtherSessions(userID, keepSessionID string) {
 
 /* ------------------------------- 路径与文件工具 ----------------------------- */
 
-// sshSFTPNormalizePath 对齐 Node path.posix.normalize 的绝对路径规范化行为。
+// sshSFTPNormalizePath 对齐 Node path.posix.normalize 的绝对路径规范化行为，
+// 并统一去除尾部斜杠（根目录除外），避免同一个路径因尾斜杠出现不同比较结果。
 func sshSFTPNormalizePath(input string) string {
 	value := noteTrimSpace(input)
 	if value == "" {
@@ -483,10 +484,141 @@ func sshSFTPNormalizePath(input string) string {
 	if cleaned == "." || cleaned == "" {
 		cleaned = "/"
 	}
-	if cleaned != "/" && strings.HasSuffix(value, "/") && !strings.HasSuffix(cleaned, "/") {
-		cleaned += "/"
-	}
 	return cleaned
+}
+
+// sshSFTPIsInternalArtifactName 识别 SFTP 上 Haven 自己产生的隐藏临时/备份产物。
+func sshSFTPIsInternalArtifactName(name string) bool {
+	if strings.HasPrefix(name, ".haven-ow-") {
+		return true
+	}
+	return strings.HasPrefix(name, ".haven-") && strings.HasSuffix(name, ".tmp")
+}
+
+// sshSFTPPathWithin 判断 candidate 是否等于 ancestor 或位于其目录树内（参数应为规范化路径）。
+func sshSFTPPathWithin(ancestor, candidate string) bool {
+	a := sshSFTPNormalizePath(ancestor)
+	c := sshSFTPNormalizePath(candidate)
+	if a == "/" {
+		return true
+	}
+	if a == c {
+		return true
+	}
+	return len(c) > len(a) && strings.HasPrefix(c, a) && c[len(a)] == '/'
+}
+
+// sshSFTPCanonicalPath 解析父目录中的符号链接，得到用于目录项身份比较的规范路径；
+// 叶子节点保留原名，因为符号链接本身与其指向的目标是不同目录项。
+func sshSFTPCanonicalPath(sftpClient *sftp.Client, target string) string {
+	normalized := sshSFTPNormalizePath(target)
+	if normalized == "/" || sftpClient == nil {
+		return normalized
+	}
+	parent := sshSFTPNormalizePath(path.Dir(normalized))
+	base := path.Base(normalized)
+	if parent == "/" {
+		return sshSFTPJoinPath("/", base)
+	}
+	return sshSFTPJoinPath(sshSFTPCanonicalPathFull(sftpClient, parent), base)
+}
+
+// sshSFTPCanonicalPathFull 逐段解析路径中的所有符号链接（包括叶子节点）。
+func sshSFTPCanonicalPathFull(sftpClient *sftp.Client, target string) string {
+	normalized := sshSFTPNormalizePath(target)
+	if normalized == "/" || sftpClient == nil {
+		return normalized
+	}
+	return sshSFTPCanonicalPathResolve(sftpClient, normalized, 0)
+}
+
+func sshSFTPCanonicalPathResolve(sftpClient *sftp.Client, target string, depth int) string {
+	if target == "/" || depth > 16 {
+		return target
+	}
+	segments := strings.Split(strings.TrimPrefix(target, "/"), "/")
+	resolved := "/"
+	for i, seg := range segments {
+		if seg == "" || seg == "." {
+			continue
+		}
+		candidate := sshSFTPJoinPath(resolved, seg)
+		info, err := sftpClient.Lstat(candidate)
+		if err != nil {
+			rest := strings.Join(segments[i:], "/")
+			if rest == "" {
+				return resolved
+			}
+			return sshSFTPJoinPath(resolved, rest)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			link, err := sftpClient.ReadLink(candidate)
+			if err == nil && strings.TrimSpace(link) != "" {
+				var next string
+				if strings.HasPrefix(link, "/") {
+					next = sshSFTPNormalizePath(link)
+				} else {
+					next = sshSFTPNormalizePath(path.Join(resolved, link))
+				}
+				if i+1 < len(segments) {
+					next = sshSFTPNormalizePath(path.Join(next, strings.Join(segments[i+1:], "/")))
+				}
+				return sshSFTPCanonicalPathResolve(sftpClient, next, depth+1)
+			}
+		}
+		resolved = candidate
+	}
+	return resolved
+}
+
+func sshSFTPPathSame(sftpClient *sftp.Client, a, b string) bool {
+	na, nb := sshSFTPNormalizePath(a), sshSFTPNormalizePath(b)
+	if na == nb {
+		return true
+	}
+	return sshSFTPCanonicalPath(sftpClient, na) == sshSFTPCanonicalPath(sftpClient, nb)
+}
+
+// sshSFTPPathContains 判断 ancestor 是否等于或包含 candidate（同时比较完整解析符号链接后的路径）。
+func sshSFTPPathContains(sftpClient *sftp.Client, ancestor, candidate string) bool {
+	if sshSFTPPathWithin(ancestor, candidate) {
+		return true
+	}
+	return sshSFTPPathWithin(
+		sshSFTPCanonicalPathFull(sftpClient, ancestor),
+		sshSFTPCanonicalPathFull(sftpClient, candidate),
+	)
+}
+
+// sshSFTPNormalizeBatchPaths 对批量路径去重并折叠父子重叠项，保持首次出现顺序。
+func sshSFTPNormalizeBatchPaths(paths []string) []string {
+	unique := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		target := sshSFTPNormalizePath(raw)
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		unique = append(unique, target)
+	}
+	out := make([]string, 0, len(unique))
+	for i, target := range unique {
+		contained := false
+		for j, other := range unique {
+			if i == j {
+				continue
+			}
+			if sshSFTPPathWithin(other, target) {
+				contained = true
+				break
+			}
+		}
+		if !contained {
+			out = append(out, target)
+		}
+	}
+	return out
 }
 
 // sshSFTPJoinPath 对齐旧 joinPath(base, name)。
@@ -497,7 +629,8 @@ func sshSFTPJoinPath(base, name string) string {
 func sshSFTPSanitizeName(name string) (string, error) {
 	value := noteTrimSpace(name)
 	if value == "" || value == "." || value == ".." ||
-		strings.ContainsAny(value, "/\\\x00") || jsLength(value) > 255 || len(value) > 255 {
+		strings.ContainsAny(value, "/\\\x00") || jsLength(value) > 255 || len(value) > 255 ||
+		sshSFTPIsInternalArtifactName(value) {
 		return "", apperr.BadRequest("名称不合法")
 	}
 	return value, nil
@@ -641,29 +774,120 @@ func sshSFTPRenameOverwrite(sftpClient *sftp.Client, from, to string) error {
 	return sftpClient.Rename(from, to)
 }
 
+// sshSFTPWithOverwrite 在覆盖已有目标前先将其改名到同目录隐藏备份目录，
+// 操作成功后清理备份，失败时删除新目标并恢复旧目标，避免覆盖失败丢失原数据。
+func sshSFTPWithOverwrite(sftpClient *sftp.Client, target string, action func() error) error {
+	target = sshSFTPNormalizePath(target)
+	if _, exists, err := sshSFTPLstat(sftpClient, target); err != nil {
+		return err
+	} else if !exists {
+		return action()
+	}
+	backupDir := path.Join(path.Dir(target), ".haven-ow-"+id.New())
+	backupItem := path.Join(backupDir, "item")
+	metaPath := path.Join(backupDir, "meta")
+	if err := sftpClient.Mkdir(backupDir); err != nil {
+		return err
+	}
+	_ = sftpClient.Chmod(backupDir, 0o700)
+	if err := sshSFTPWriteFile(sftpClient, metaPath, []byte(path.Base(target))); err != nil {
+		_ = sshSFTPRemovePath(sftpClient, backupDir)
+		return err
+	}
+	if err := sftpClient.Rename(target, backupItem); err != nil {
+		_ = sshSFTPRemovePath(sftpClient, backupDir)
+		return err
+	}
+	actionErr := action()
+	if actionErr == nil {
+		_ = sshSFTPRemovePath(sftpClient, backupDir)
+		return nil
+	}
+	var partial interface{ PartialSuccess() bool }
+	if errors.As(actionErr, &partial) && partial.PartialSuccess() {
+		// 新目标已完整写入（例如移动时复制成功但清理源失败），保留新目标作为数据副本。
+		_ = sshSFTPRemovePath(sftpClient, backupDir)
+		return actionErr
+	}
+	rollbackErrs := []error{actionErr}
+	if _, exists, statErr := sshSFTPLstat(sftpClient, target); statErr != nil {
+		rollbackErrs = append(rollbackErrs, statErr)
+	} else if exists {
+		if rmErr := sshSFTPRemovePath(sftpClient, target); rmErr != nil {
+			rollbackErrs = append(rollbackErrs, rmErr)
+		}
+	}
+	if restoreErr := sftpClient.Rename(backupItem, target); restoreErr != nil {
+		rollbackErrs = append(rollbackErrs, fmt.Errorf("覆盖失败且回滚不完整，原目标已保留在隐藏备份目录 %s: %w", path.Base(backupDir), restoreErr))
+		return errors.Join(rollbackErrs...)
+	}
+	_ = sshSFTPRemovePath(sftpClient, backupDir)
+	return actionErr
+}
+
+// sshSFTPFollowSymlink 解析目标文件自身可能是符号链接的情况，写入其真实目标而不是替换链接本身。
+func sshSFTPFollowSymlink(sftpClient *sftp.Client, target string) (string, error) {
+	current := sshSFTPNormalizePath(target)
+	for depth := 0; depth < 16; depth++ {
+		info, err := sftpClient.Lstat(current)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return current, nil
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return current, nil
+		}
+		link, err := sftpClient.ReadLink(current)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(link) == "" {
+			return "", apperr.BadRequest("符号链接目标无效")
+		}
+		if strings.HasPrefix(link, "/") {
+			current = sshSFTPNormalizePath(link)
+		} else {
+			current = sshSFTPNormalizePath(path.Join(path.Dir(current), link))
+		}
+	}
+	return "", apperr.BadRequest("符号链接层级过深")
+}
+
 // sshSFTPWriteFileAtomic 先写同目录临时文件再原子替换，失败时保留原文件并清理临时文件。
 func sshSFTPWriteFileAtomic(sftpClient *sftp.Client, target string, data []byte) error {
-	normalized := sshSFTPNormalizePath(target)
+	normalized, err := sshSFTPFollowSymlink(sftpClient, target)
+	if err != nil {
+		return err
+	}
 	var oldMode os.FileMode
 	var hasMode bool
-	if info, err := sftpClient.Stat(normalized); err == nil {
+	if info, statErr := sftpClient.Stat(normalized); statErr == nil {
 		if info.IsDir() {
 			return apperr.BadRequest("目录不能作为文件保存")
 		}
 		oldMode = info.Mode().Perm()
 		hasMode = true
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
 	tmp := sshSFTPTempPath(normalized)
 	if err := sshSFTPWriteFile(sftpClient, tmp, data); err != nil {
 		_ = sftpClient.Remove(tmp)
 		return err
 	}
-	if err := sshSFTPRenameOverwrite(sftpClient, tmp, normalized); err != nil {
+	if hasMode {
+		if err := sftpClient.Chmod(tmp, oldMode); err != nil {
+			_ = sftpClient.Remove(tmp)
+			return err
+		}
+	}
+	if err := sshSFTPWithOverwrite(sftpClient, normalized, func() error {
+		return sshSFTPRenameOverwrite(sftpClient, tmp, normalized)
+	}); err != nil {
 		_ = sftpClient.Remove(tmp)
 		return err
-	}
-	if hasMode {
-		_ = sftpClient.Chmod(normalized, oldMode)
 	}
 	return nil
 }
@@ -683,7 +907,7 @@ func sshSFTPRemovePath(sftpClient *sftp.Client, target string) error {
 	}
 	entries, err := sftpClient.ReadDir(target)
 	if err != nil {
-		entries = nil
+		return err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -751,7 +975,7 @@ func sshSFTPListDir(sftpClient *sftp.Client, target string) ([]sshRemoteItem, er
 	items := make([]sshRemoteItem, 0, len(list))
 	for _, info := range list {
 		name := info.Name()
-		if name == "." || name == ".." {
+		if name == "." || name == ".." || sshSFTPIsInternalArtifactName(name) {
 			continue
 		}
 		isDir := info.IsDir()

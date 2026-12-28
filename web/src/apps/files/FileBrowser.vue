@@ -90,11 +90,17 @@ import {
   startFileDrag,
 } from './fileDrag';
 import {
+  baseNameOfPath,
+  joinFilePath,
+  normalizeCopyPaths,
+  normalizeFilePath,
   normalizeMovePaths,
+  normalizeSelectionPaths,
   parentDirOf,
   pendingMoveFor,
   pendingMoveVersion,
   rememberPendingMove,
+  targetContainsSource,
   type FileMoveRequest,
 } from './fileMove';
 import { dirSnapshots, type DirSnapshot } from './listCache';
@@ -326,8 +332,14 @@ const permGid = ref(0);
 const permRecursive = ref(false);
 const permTargets = ref<FileEntry[]>([]);
 
-const { conflictOpen, conflictNames, askConflict, chooseConflict, onConflictShow } =
-  useFileConflict();
+const {
+  conflictOpen,
+  conflictNames,
+  conflictDangerousNames,
+  askConflict,
+  chooseConflict,
+  onConflictShow,
+} = useFileConflict();
 
 const propsOpen = ref(false);
 const propsEntry = ref<FileEntry | null>(null);
@@ -803,13 +815,16 @@ function onEntryMenu(entry: FileEntry, key: string | number): void {
       openDialog('rename', entry);
       break;
     case 'copy':
-    case 'cut':
+    case 'cut': {
+      const paths = normalizeSelectionPaths([entry.path]);
+      if (paths.length === 0) break;
       emit('set-clipboard', {
         mode: String(key) as 'copy' | 'cut',
-        paths: [entry.path],
+        paths,
       });
       message.success(String(key) === 'copy' ? '已复制到剪贴板' : '已剪切到剪贴板');
       break;
+    }
     case 'copy-path':
       void copyEntryPath(entry);
       break;
@@ -2121,10 +2136,15 @@ const dropTargetPath = ref<string | null>(null);
 
 /** 拖拽行/卡片：如果拖的是选中项，就带上整个选区 */
 function onEntryDragStart(entry: FileEntry, event: DragEvent): void {
-  const paths =
+  const rawPaths =
     selectedSet.value.has(entry.path) && selected.value.length > 0
       ? [...selected.value]
       : [entry.path];
+  const paths = normalizeSelectionPaths(rawPaths);
+  if (paths.length === 0) {
+    event.preventDefault();
+    return;
+  }
 
   dropTargetPath.value = null;
   startFileDrag(event, paths);
@@ -2301,13 +2321,29 @@ function renameSelected(): void {
 
 function copySelected(mode: 'copy' | 'cut'): void {
   if (selected.value.length === 0) return;
-  emit('set-clipboard', { mode, paths: [...selected.value] });
+  const paths = normalizeSelectionPaths(selected.value);
+  if (paths.length === 0) return;
+  emit('set-clipboard', { mode, paths });
   message.success(mode === 'copy' ? '已复制到剪贴板' : '已剪切到剪贴板');
 }
 
 async function paste(): Promise<void> {
   const clip = props.clipboard;
   if (!clip) return;
+  const targetDir = normalizeFilePath(props.path);
+  if (!targetDir) return;
+  const paths =
+    clip.mode === 'copy'
+      ? normalizeCopyPaths(clip.paths, targetDir)
+      : normalizeMovePaths(clip.paths, targetDir);
+  if (paths.length === 0) {
+    message.warning(
+      clip.mode === 'copy'
+        ? '没有可粘贴的项目（不能复制到自身或其子目录）'
+        : '没有可移动的项目（所选项目可能已在当前目录）',
+    );
+    return;
+  }
 
   const confirmed = await new Promise<boolean>((resolve) => {
     let settled = false;
@@ -2319,9 +2355,9 @@ async function paste(): Promise<void> {
 
     dialog.warning({
       title: clip.mode === 'copy' ? '粘贴副本' : '粘贴移动',
-      content: `将 ${clip.paths.length} 项${
+      content: `将 ${paths.length} 项${
         clip.mode === 'copy' ? '复制' : '移动'
-      }到「${props.path}」？`,
+      }到「${targetDir}」？`,
       positiveText: '粘贴',
       negativeText: '取消',
       onPositiveClick: () => done(true),
@@ -2332,43 +2368,54 @@ async function paste(): Promise<void> {
   });
   if (!confirmed) return;
 
-  const names = [...new Set(clip.paths.map((path) => path.slice(path.lastIndexOf('/') + 1)))];
+  const names = [...new Set(paths.map((path) => baseNameOfPath(path)))];
   let existing: Set<string>;
   try {
-    existing = new Set(await filesApi.exists(props.path, names));
+    existing = new Set(await filesApi.exists(targetDir, names));
   } catch (error) {
     // 冲突预检失败时不要静默按重命名提交，避免用户以为会覆盖
     message.error(`检查同名项失败：${(error as Error).message}`);
     return;
   }
   const conflicts = names.filter((name) => existing.has(name));
+  const dangerousNames = conflicts.filter((name) => {
+    const target = joinFilePath(targetDir, name);
+    return paths.some(
+      (path) => baseNameOfPath(path) === name && targetContainsSource(target, path),
+    );
+  });
 
   let conflict: FileConflict = 'rename';
   if (conflicts.length > 0) {
-    const choice = await askConflict(conflicts);
+    const choice = await askConflict(conflicts, { dangerousNames });
     if (!choice) return;
     conflict = choice;
   }
 
   if (clip.mode === 'copy') {
     await submitPathBatches(
-      clip.paths,
-      (batch) => filesApi.copy(batch, props.path, conflict),
-      () => ({ to: props.path }),
+      paths,
+      (batch) => filesApi.copy(batch, targetDir, conflict),
+      () => ({ to: targetDir }),
     );
   } else {
     const result = await submitPathBatches(
-      clip.paths,
-      (batch) => filesApi.move(batch, props.path, conflict),
-      (batch) => ({ paths: batch, to: props.path }),
+      paths,
+      (batch) => filesApi.move(batch, targetDir, conflict),
+      (batch) => ({ paths: batch, to: targetDir }),
     );
     // 全部提交成功才清空剪贴板；部分成功时只保留尚未移动的路径，方便重试
     if (result.ok) {
       emit('set-clipboard', null);
     } else if (result.succeeded.length > 0) {
       const moved = new Set(result.succeeded);
-      const remaining = clip.paths.filter((path) => !moved.has(path));
-      emit('set-clipboard', remaining.length > 0 ? { mode: 'cut', paths: remaining } : null);
+      const remaining = paths.filter((path) => !moved.has(path));
+      emit(
+        'set-clipboard',
+        remaining.length > 0
+          ? { mode: 'cut', paths: remaining.map((path) => normalizeFilePath(path)) }
+          : null,
+      );
     }
   }
 }
@@ -2393,8 +2440,12 @@ async function createZip(): Promise<void> {
     message.warning('请输入压缩包名称');
     return;
   }
+  const paths = normalizeSelectionPaths(zipEntries.value.map((entry) => entry.path));
+  if (paths.length === 0) {
+    message.warning('没有可压缩的项目');
+    return;
+  }
   zipBusy.value = true;
-  const paths = zipEntries.value.map((entry) => entry.path);
   const name = zipName.value.trim();
   closeZipNow();
   try {
@@ -3615,6 +3666,7 @@ onBeforeUnmount(() => {
     <FileConflictDialog
       :show="conflictOpen"
       :names="conflictNames"
+      :dangerous-names="conflictDangerousNames"
       @update:show="onConflictShow"
       @choose="chooseConflict"
     />

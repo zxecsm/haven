@@ -212,7 +212,10 @@ func (s *serverState) handleSSHSFTPCreateFile(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	if _, err := sess.sftp.Stat(target); err == nil {
+	if _, exists, statErr := sshSFTPLstat(sess.sftp, target); statErr != nil {
+		abortWithError(c, statErr)
+		return
+	} else if exists {
 		abortWithError(c, apperr.Conflict("同名文件或目录已存在"))
 		return
 	}
@@ -358,13 +361,55 @@ func (s *serverState) handleSSHSFTPRename(c *gin.Context) {
 		return
 	}
 	parent := sshSFTPNormalizePath(path.Dir(target))
-	to := strings.TrimSuffix(parent, "/") + "/" + nextName
+	to := sshSFTPJoinPath(parent, nextName)
 	if to == target {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 		return
 	}
-	if _, err := sess.sftp.Stat(to); err == nil {
-		abortWithError(c, apperr.Conflict("同名文件或目录已存在"))
+	_, existsAtTo, statErr := sshSFTPLstat(sess.sftp, to)
+	if statErr != nil {
+		abortWithError(c, statErr)
+		return
+	}
+	if existsAtTo {
+		if !strings.EqualFold(target, to) {
+			abortWithError(c, apperr.Conflict("同名文件或目录已存在"))
+			return
+		}
+		// 大小写不敏感服务端仅改大小写时，to 会命中源自身；先移到临时名验证
+		// to 是否仍然存在：仍存在说明是另一个独立条目，恢复原名并报冲突。
+		parentDir := path.Dir(target)
+		tmp := path.Join(parentDir, ".haven-rename-"+id.New()+".tmp")
+		if err := sess.sftp.Rename(target, tmp); err != nil {
+			abortWithError(c, err)
+			return
+		}
+		_, stillExists, checkErr := sshSFTPLstat(sess.sftp, to)
+		if checkErr != nil || stillExists {
+			restoreErr := sess.sftp.Rename(tmp, target)
+			if stillExists {
+				if restoreErr != nil {
+					abortWithError(c, errors.Join(
+						apperr.Conflict("同名文件或目录已存在"),
+						fmt.Errorf("恢复原路径失败，文件保留在临时路径 %s: %w", tmp, restoreErr),
+					))
+					return
+				}
+				abortWithError(c, apperr.Conflict("同名文件或目录已存在"))
+				return
+			}
+			abortWithError(c, errors.Join(checkErr, restoreErr))
+			return
+		}
+		if err := sess.sftp.Rename(tmp, to); err != nil {
+			if restoreErr := sess.sftp.Rename(tmp, target); restoreErr != nil {
+				abortWithError(c, fmt.Errorf("重命名失败且恢复原名失败，文件保留在临时路径 %s: %w", tmp, errors.Join(err, restoreErr)))
+				return
+			}
+			abortWithError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
 		return
 	}
 	if err := sshSFTPRename(sess.sftp, target, to); err != nil {
@@ -586,6 +631,7 @@ func (s *serverState) handleSSHSFTPUpload(c *gin.Context) {
 		abortWithError(c, statErr)
 		return
 	}
+	targetExists := exists
 	if exists {
 		switch conflict {
 		case "skip":
@@ -597,6 +643,7 @@ func (s *serverState) handleSSHSFTPUpload(c *gin.Context) {
 				abortWithError(c, err)
 				return
 			}
+			targetExists = false
 		case "overwrite":
 			if existing.IsDir() {
 				abortWithError(c, apperr.Conflict("同名文件夹已存在，无法覆盖"))
@@ -684,18 +731,31 @@ func (s *serverState) handleSSHSFTPUpload(c *gin.Context) {
 	// 保留已有文件权限位（如果覆盖已有文件）
 	var oldMode os.FileMode
 	var hasMode bool
-	if prevInfo, statErr := sess.sftp.Stat(target); statErr == nil && !prevInfo.IsDir() {
-		oldMode = prevInfo.Mode().Perm()
-		hasMode = true
+	if targetExists {
+		if prevInfo, statErr := sess.sftp.Stat(target); statErr == nil && !prevInfo.IsDir() {
+			oldMode = prevInfo.Mode().Perm()
+			hasMode = true
+		}
 	}
-	if err := sshSFTPRenameOverwrite(sess.sftp, tmp, target); err != nil {
-		abortWithError(c, err)
+	if hasMode {
+		if err := sess.sftp.Chmod(tmp, oldMode); err != nil {
+			abortWithError(c, err)
+			return
+		}
+	}
+	var renameErr error
+	if targetExists {
+		renameErr = sshSFTPWithOverwrite(sess.sftp, target, func() error {
+			return sshSFTPRenameOverwrite(sess.sftp, tmp, target)
+		})
+	} else {
+		renameErr = sess.sftp.Rename(tmp, target)
+	}
+	if renameErr != nil {
+		abortWithError(c, renameErr)
 		return
 	}
 	tmpCommitted = true
-	if hasMode {
-		_ = sess.sftp.Chmod(target, oldMode)
-	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "name": finalName})
 }
 
