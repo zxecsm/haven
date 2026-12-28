@@ -180,7 +180,7 @@ async function sendChunk(
   offset: number,
   blob: Blob,
   signal?: AbortSignal,
-): Promise<number> {
+): Promise<{ offset: number; session?: UploadSession }> {
   throwIfAborted(signal);
   const response = await fetch(`/api/uploads/${id}?offset=${offset}`, {
     method: 'PATCH',
@@ -192,16 +192,22 @@ async function sendChunk(
 
   if (response.status === 409) {
     const header = response.headers.get('x-upload-offset');
-    if (header !== null && Number.isFinite(Number(header))) return Number(header);
+    if (header !== null && Number.isFinite(Number(header))) return { offset: Number(header) };
 
     const info = await getSession(id);
-    if (info) return info.offset;
+    if (info) return { offset: info.offset, session: info };
     throw await problemError(response);
   }
 
   if (!response.ok) throw await problemError(response);
   const payload = (await response.json()) as { offset: number };
-  return payload.offset;
+  return { offset: payload.offset };
+}
+
+function resolveChunkSize(session: UploadSession): number {
+  const minChunk = session.minChunkSize ?? 4 * 1024 * 1024;
+  const maxChunk = session.maxChunkSize ?? 50 * 1024 * 1024;
+  return Math.max(minChunk, Math.min(session.chunkSize || minChunk, maxChunk));
 }
 
 export async function uploadWithResume<T>(
@@ -241,9 +247,7 @@ export async function uploadWithResume<T>(
     }
 
     const total = file.size;
-    const minChunk = session.minChunkSize ?? 4 * 1024 * 1024;
-    const maxChunk = session.maxChunkSize ?? 50 * 1024 * 1024;
-    const chunkSize = Math.max(minChunk, Math.min(session.chunkSize || minChunk, maxChunk));
+    let chunkSize = resolveChunkSize(session);
 
     const report = (loaded: number) => {
       onProgress?.({
@@ -261,7 +265,9 @@ export async function uploadWithResume<T>(
       const blob = file.slice(offset, end);
 
       try {
-        const next = await sendChunk(session.id, offset, blob, signal);
+        const result = await sendChunk(session.id, offset, blob, signal);
+        if (result.session) chunkSize = resolveChunkSize(result.session);
+        const next = result.offset;
 
         // 409 且服务器偏移没前进，说明这个分片被拒了，不能无限重试
         if (next <= offset) {
@@ -281,10 +287,11 @@ export async function uploadWithResume<T>(
           throw error;
         }
 
-        // 网络中断时向服务端要真实偏移，避免重复或漏传
+        // 网络中断或服务端限制变化时向服务端要真实偏移和最新分片大小
         const info = await getSession(session.id, signal).catch(() => null);
         if (!info) throw error;
         offset = info.offset;
+        chunkSize = resolveChunkSize(info);
         report(offset);
       }
     }

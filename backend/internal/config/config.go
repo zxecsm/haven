@@ -792,6 +792,9 @@ func (c FileConfig) Validate() error {
 			return err
 		}
 	}
+	if c.Chat.FriendRequestRetentionDays < c.Chat.FriendRequestTtlDays {
+		return errors.New("chat.friendRequestRetentionDays 不能小于 chat.friendRequestTtlDays")
+	}
 	for name, v := range map[string]int{
 		"rateLimits.apiPerMinute":              c.RateLimits.APIPerMinute,
 		"rateLimits.authPasswordlessPerMinute": c.RateLimits.AuthPasswordlessPerMinute,

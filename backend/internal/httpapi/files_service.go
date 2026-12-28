@@ -890,7 +890,7 @@ func (s *serverState) fileWriteText(ctx context.Context, userID, rel, content st
 		}
 		return nil, err
 	}
-	_, _ = fileDraftRemove(ctx, s, userID, resolved.Rel)
+	_ = s.fileDraftDeleteLocked(ctx, userID, resolved.Rel)
 	s.fileMarkChanged(userID, resolved.Rel)
 	after, err := os.Stat(resolved.Real)
 	if err != nil {

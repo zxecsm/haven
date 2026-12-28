@@ -84,6 +84,9 @@ func (s *serverState) fileRevisionWriteBlob(hash string, data []byte) error {
 		return err
 	}
 	if info, statErr := os.Stat(target); statErr == nil && !info.IsDir() && info.Size() == int64(len(data)) {
+		// 复用旧正文时刷新 mtime，避免带宽容期的自动清理误删刚被引用的文件。
+		now := time.Now()
+		_ = os.Chtimes(target, now, now)
 		return nil
 	}
 	if err := fileContentWriteAtomic(target, data); err != nil {
@@ -118,7 +121,8 @@ func (s *serverState) fileRevisionReadBlob(hash string) ([]byte, error) {
 }
 
 // fileContentCleanupOrphans 删除超过宽限期且数据库已无引用的草稿/历史正文文件。
-// 自动清理传入宽限期避开并发写入窗口；手动清理会在持写锁后传入 0 立即清理。
+// 自动清理传入宽限期避开并发写入窗口；手动清理传入 0 立即清理。
+// 目录扫描先在锁外完成，只有读取数据库引用和实际删除时持有写锁，避免长时间阻塞文件读写。
 func (s *serverState) fileContentCleanupOrphans(
 	ctx context.Context,
 	grace time.Duration,
@@ -131,6 +135,48 @@ func (s *serverState) fileContentCleanupOrphans(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if grace < 0 {
+		grace = 0
+	}
+	cutoff := time.Now().Add(-grace)
+
+	type candidate struct {
+		path  string
+		base  string
+		draft bool
+	}
+	candidates := make([]candidate, 0)
+	collectDir := func(root string, draft bool) error {
+		return filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil || info.ModTime().After(cutoff) {
+				return nil
+			}
+			candidates = append(candidates, candidate{
+				path: current, base: filepath.Base(current), draft: draft,
+			})
+			return nil
+		})
+	}
+	if err := collectDir(s.paths.FileRevisionsDir, false); err != nil {
+		return stats, err
+	}
+	if err := collectDir(s.paths.FileDraftsDir, true); err != nil {
+		return stats, err
+	}
+	if len(candidates) == 0 {
+		return stats, nil
+	}
+
 	s.fileContentGate.Lock()
 	defer s.fileContentGate.Unlock()
 
@@ -174,45 +220,33 @@ func (s *serverState) fileContentCleanupOrphans(
 		return stats, err
 	}
 
-	cutoff := time.Now().Add(-grace)
-	cleanupDir := func(root string, keep map[string]struct{}, draft bool) error {
-		return filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
+	for _, item := range candidates {
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		if item.draft {
+			if _, ok := draftKeys[item.base]; ok {
+				continue
 			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if _, ok := keep[filepath.Base(current)]; ok {
-				return nil
-			}
-			info, err := entry.Info()
-			if err != nil || info.ModTime().After(cutoff) {
-				return nil
-			}
-			if err := os.Remove(current); err != nil {
-				return nil
-			}
-			if draft {
-				stats.DraftFiles++
-			} else {
-				stats.RevisionFiles++
-			}
-			stats.Bytes += info.Size()
-			if onRemove != nil {
-				onRemove(draft, info.Size())
-			}
-			return nil
-		})
-	}
-	if err := cleanupDir(s.paths.FileRevisionsDir, revisionHashes, false); err != nil {
-		return stats, err
-	}
-	if err := cleanupDir(s.paths.FileDraftsDir, draftKeys, true); err != nil {
-		return stats, err
+		} else if _, ok := revisionHashes[item.base]; ok {
+			continue
+		}
+		info, err := os.Stat(item.path)
+		if err != nil || info.IsDir() || info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.Remove(item.path); err != nil {
+			continue
+		}
+		if item.draft {
+			stats.DraftFiles++
+		} else {
+			stats.RevisionFiles++
+		}
+		stats.Bytes += info.Size()
+		if onRemove != nil {
+			onRemove(item.draft, info.Size())
+		}
 	}
 	return stats, nil
 }

@@ -428,6 +428,7 @@ type ConfigSectionKey =
   | 'sessions'
   | 'shares'
   | 'logs'
+  | 'forward'
   | 'retention'
   | 'limitsNotes'
   | 'limitsBookmarks'
@@ -435,12 +436,23 @@ type ConfigSectionKey =
   | 'limitsReminders'
   | 'limitsSSH'
   | 'limitsChat'
+  | 'limitsSearch'
   | 'limitsFiles'
+  | 'limitsSharing'
+  | 'limitsNotify'
+  | 'limitsGeneral'
   | 'rateLimits'
   | 'bookmarks'
   | 'chat'
   | 'files'
   | 'customCode';
+
+type UploadsKey = keyof AdminConfig['uploads'];
+
+const uploadsRawBytes = ref<Partial<Record<UploadsKey, number>>>({});
+const libraryTrashDays = computed(
+  () => adminConfig.value?.retention.libraryTrashDays ?? DEFAULT_RETENTION.libraryTrashDays,
+);
 
 const configForm = ref({
   allowConfigDir: false,
@@ -1263,7 +1275,7 @@ async function cleanupLibrary(): Promise<void> {
       : '当前没有可清理的未使用文件。';
   dialog.warning({
     title: '清理未使用的文件',
-    content: `${summary}清理会把不再被使用的文件移到临时目录，而不是直接删除；待清理文件会保留约 7 天，之后自动永久删除，也可以提前用「彻底删除待清理文件」手动删除。仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。平时删除内容不会删除文件，之后重新上传相同文件时无需再传一遍。同时会立即清理已无引用的文件草稿和历史版本正文文件，这些正文会直接删除、无法恢复；当前仍在使用的草稿和历史版本不受影响。`,
+    content: `${summary}清理会把不再被使用的文件移到临时目录，而不是直接删除；待清理文件会保留 ${libraryTrashDays.value} 天，到期后自动永久删除，也可以提前用「彻底删除待清理文件」手动删除。仍被聊天、音乐、壁纸、图床、头像、书签使用的内容不会移动。平时删除内容不会删除文件，之后重新上传相同文件时无需再传一遍。同时会立即清理已无引用的文件草稿和历史版本正文文件，这些正文会直接删除、无法恢复；当前仍在使用的草稿和历史版本不受影响。`,
     positiveText: '开始清理',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1284,7 +1296,7 @@ async function cleanupLibrary(): Promise<void> {
 function deleteLibraryTrash(): void {
   dialog.warning({
     title: '彻底删除待清理文件',
-    content: '清理未使用的文件时移入临时目录的内容会被永久删除，无法恢复；待清理文件保留约 7 天后也会自动永久删除，这里可以提前手动清理。请确认这些内容已经不再需要。',
+    content: `清理未使用的文件时移入临时目录的内容会被永久删除，无法恢复；待清理文件按「清理与保留」设置保留 ${libraryTrashDays.value} 天后也会自动永久删除，这里可以提前手动清理。请确认这些内容已经不再需要。`,
     positiveText: '确认删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1366,11 +1378,12 @@ function syncRuntimeLimits(config: AdminConfig): void {
 }
 
 function applyUploadsConfig(config: AdminConfig): void {
-  for (const key of Object.keys(configForm.value.uploads) as Array<
-    keyof typeof configForm.value.uploads
-  >) {
+  const raw: Partial<Record<UploadsKey, number>> = {};
+  for (const key of Object.keys(configForm.value.uploads) as UploadsKey[]) {
+    raw[key] = config.uploads[key];
     configForm.value.uploads[key] = toMb(config.uploads[key]);
   }
+  uploadsRawBytes.value = raw;
 }
 
 function applySessionsConfig(config: AdminConfig): void {
@@ -1388,6 +1401,9 @@ function applySharesConfig(config: AdminConfig): void {
 function applyLogsConfig(config: AdminConfig): void {
   configForm.value.logRetentionDays = config.logs.retentionDays;
   configForm.value.logMaxFileMb = config.logs.maxFileMb;
+}
+
+function applyForwardConfig(config: AdminConfig): void {
   configForm.value.forwardRetries = config.notifications.forwardRetries;
 }
 
@@ -1426,28 +1442,24 @@ function applyLimitsSubsection(config: AdminConfig, section: ConfigSectionKey): 
     case 'limitsChat':
       configForm.value.limits.chat = structuredClone(next.chat);
       configForm.value.limits.friends = structuredClone(next.friends);
+      break;
+    case 'limitsSearch':
       configForm.value.limits.search = structuredClone(next.search);
-      configForm.value.limits.files.favorites = next.files.favorites;
-      configForm.value.limits.files.history = next.files.history;
+      break;
+    case 'limitsFiles':
+      configForm.value.limits.files = structuredClone(next.files);
+      break;
+    case 'limitsSharing':
+      configForm.value.limits.shares = structuredClone(next.shares);
+      configForm.value.limits.clipboard = structuredClone(next.clipboard);
+      break;
+    case 'limitsNotify':
       configForm.value.limits.notifications = structuredClone(next.notifications);
       configForm.value.limits.tasks = structuredClone(next.tasks);
       break;
-    case 'limitsFiles':
-      configForm.value.limits.files.textFileMb = next.files.textFileMb;
-      configForm.value.limits.files.offlineDownloadGb = next.files.offlineDownloadGb;
-      configForm.value.limits.files.scanFiles = next.files.scanFiles;
-      configForm.value.limits.files.scanErrors = next.files.scanErrors;
-      configForm.value.limits.files.searchEntries = next.files.searchEntries;
-      configForm.value.limits.files.searchDepth = next.files.searchDepth;
-      configForm.value.limits.files.searchSnapshotTtlSec = next.files.searchSnapshotTtlSec;
-      configForm.value.limits.files.searchSnapshotsPerUser = next.files.searchSnapshotsPerUser;
-      configForm.value.limits.files.unzipMaxFiles = next.files.unzipMaxFiles;
-      configForm.value.limits.files.unzipMaxGb = next.files.unzipMaxGb;
-      configForm.value.limits.files.unzipMaxRatio = next.files.unzipMaxRatio;
+    case 'limitsGeneral':
       configForm.value.limits.pageSize = next.pageSize;
       configForm.value.limits.bulk = next.bulk;
-      configForm.value.limits.shares = structuredClone(next.shares);
-      configForm.value.limits.clipboard = structuredClone(next.clipboard);
       break;
   }
 }
@@ -1458,6 +1470,7 @@ function applyAdminConfig(config: AdminConfig): void {
   applySessionsConfig(config);
   applySharesConfig(config);
   applyLogsConfig(config);
+  applyForwardConfig(config);
   applyFilesConfig(config);
   configForm.value.retention = structuredClone(config.retention);
   configForm.value.bookmarks = structuredClone(config.bookmarks);
@@ -1483,6 +1496,9 @@ function applyConfigSection(config: AdminConfig, section: ConfigSectionKey): voi
     case 'logs':
       applyLogsConfig(config);
       break;
+    case 'forward':
+      applyForwardConfig(config);
+      break;
     case 'retention':
       configForm.value.retention = structuredClone(config.retention);
       break;
@@ -1492,7 +1508,11 @@ function applyConfigSection(config: AdminConfig, section: ConfigSectionKey): voi
     case 'limitsReminders':
     case 'limitsSSH':
     case 'limitsChat':
+    case 'limitsSearch':
     case 'limitsFiles':
+    case 'limitsSharing':
+    case 'limitsNotify':
+    case 'limitsGeneral':
       applyLimitsSubsection(config, section);
       break;
     case 'rateLimits':
@@ -1515,9 +1535,15 @@ function applyConfigSection(config: AdminConfig, section: ConfigSectionKey): voi
 }
 
 function uploadsPayload(): AdminConfig['uploads'] {
-  return Object.fromEntries(
-    Object.entries(configForm.value.uploads).map(([key, value]) => [key, toBytes(value)]),
-  ) as AdminConfig['uploads'];
+  const raw = uploadsRawBytes.value;
+  const out = {} as AdminConfig['uploads'];
+  for (const key of Object.keys(configForm.value.uploads) as UploadsKey[]) {
+    const value = configForm.value.uploads[key];
+    const original = raw[key];
+    // 未改动的字段沿用服务端原始字节数，避免 MB 显示取整后被再次保存时丢精度。
+    out[key] = original !== undefined && toMb(original) === value ? original : toBytes(value);
+  }
+  return out;
 }
 
 function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
@@ -1544,8 +1570,9 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
           retentionDays: configForm.value.logRetentionDays,
           maxFileMb: configForm.value.logMaxFileMb,
         },
-        notifications: { forwardRetries: configForm.value.forwardRetries },
       };
+    case 'forward':
+      return { notifications: { forwardRetries: configForm.value.forwardRetries } };
     case 'retention':
       return { retention: structuredClone(configForm.value.retention) };
     case 'limitsNotes':
@@ -1569,35 +1596,31 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
         limits: {
           chat: structuredClone(configForm.value.limits.chat),
           friends: structuredClone(configForm.value.limits.friends),
-          search: structuredClone(configForm.value.limits.search),
-          files: {
-            favorites: configForm.value.limits.files.favorites,
-            history: configForm.value.limits.files.history,
-          },
+        },
+      };
+    case 'limitsSearch':
+      return { limits: { search: structuredClone(configForm.value.limits.search) } };
+    case 'limitsFiles':
+      return { limits: { files: structuredClone(configForm.value.limits.files) } };
+    case 'limitsSharing':
+      return {
+        limits: {
+          shares: structuredClone(configForm.value.limits.shares),
+          clipboard: structuredClone(configForm.value.limits.clipboard),
+        },
+      };
+    case 'limitsNotify':
+      return {
+        limits: {
           notifications: structuredClone(configForm.value.limits.notifications),
           tasks: structuredClone(configForm.value.limits.tasks),
         },
       };
-    case 'limitsFiles':
+    case 'limitsGeneral':
       return {
         limits: {
-          files: {
-            textFileMb: configForm.value.limits.files.textFileMb,
-            offlineDownloadGb: configForm.value.limits.files.offlineDownloadGb,
-            scanFiles: configForm.value.limits.files.scanFiles,
-            scanErrors: configForm.value.limits.files.scanErrors,
-            searchEntries: configForm.value.limits.files.searchEntries,
-            searchDepth: configForm.value.limits.files.searchDepth,
-            searchSnapshotTtlSec: configForm.value.limits.files.searchSnapshotTtlSec,
-            searchSnapshotsPerUser: configForm.value.limits.files.searchSnapshotsPerUser,
-            unzipMaxFiles: configForm.value.limits.files.unzipMaxFiles,
-            unzipMaxGb: configForm.value.limits.files.unzipMaxGb,
-            unzipMaxRatio: configForm.value.limits.files.unzipMaxRatio,
-          },
           pageSize: configForm.value.limits.pageSize,
           bulk: configForm.value.limits.bulk,
-          shares: structuredClone(configForm.value.limits.shares),
-          clipboard: structuredClone(configForm.value.limits.clipboard),
         },
       };
     case 'rateLimits':
@@ -2552,13 +2575,13 @@ function showAvatar(url: string | null | undefined): boolean {
 
           <article v-if="isSuper" class="block">
             <div class="block-head">
-              <h3>日志与清理</h3>
+              <h3>日志</h3>
               <NButton
                 size="small"
                 type="primary"
                 :loading="isConfigSectionSaving('logs')"
                 :disabled="configSectionDisabled('logs')"
-                @click="saveConfigSection('logs', '日志与清理配置')"
+                @click="saveConfigSection('logs', '日志配置')"
               >
                 保存
               </NButton>
@@ -2572,6 +2595,26 @@ function showAvatar(url: string | null | undefined): boolean {
                 ><span>日志单文件（MB）</span
                 ><NInputNumber v-model:value="configForm.logMaxFileMb" :min="1" :max="1024"
               /></label>
+            </div>
+            <p class="block-tip">
+              日志保留天数在下次日志清理时按新值执行；日志单文件大小需要重启服务生效。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>通知转发</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('forward')"
+                :disabled="configSectionDisabled('forward')"
+                @click="saveConfigSection('forward', '通知转发配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
               <label class="field"
                 ><span>外部转发失败重试次数</span
                 ><NInputNumber v-model:value="configForm.forwardRetries" :min="0" :max="5"
@@ -2910,6 +2953,23 @@ function showAvatar(url: string | null | undefined): boolean {
                     :min="1"
                     :max="100000"
                 /></label>
+              </div>
+            </div>
+
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">搜索</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsSearch')"
+                  :disabled="configSectionDisabled('limitsSearch')"
+                  @click="saveConfigSection('limitsSearch', '搜索配额')"
+                >
+                  保存
+                </NButton>
+              </div>
+              <div class="config-grid">
                 <label class="field"
                   ><span>搜索引擎</span
                   ><NInputNumber
@@ -2924,6 +2984,24 @@ function showAvatar(url: string | null | undefined): boolean {
                     :min="1"
                     :max="10000"
                 /></label>
+              </div>
+            </div>
+
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">文件</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsFiles')"
+                  :disabled="configSectionDisabled('limitsFiles')"
+                  @click="saveConfigSection('limitsFiles', '文件配额')"
+                >
+                  保存
+                </NButton>
+              </div>
+              <p class="config-group">收藏与历史</p>
+              <div class="config-grid">
                 <label class="field"
                   ><span>文件收藏</span
                   ><NInputNumber
@@ -2938,36 +3016,8 @@ function showAvatar(url: string | null | undefined): boolean {
                     :min="1"
                     :max="10000"
                 /></label>
-                <label class="field"
-                  ><span>通知保留条数</span
-                  ><NInputNumber
-                    v-model:value="configForm.limits.notifications.max"
-                    :min="1"
-                    :max="100000"
-                /></label>
-                <label class="field"
-                  ><span>任务历史</span
-                  ><NInputNumber
-                    v-model:value="configForm.limits.tasks.history"
-                    :min="1"
-                    :max="10000"
-                /></label>
               </div>
-            </div>
-
-            <div class="config-subsection">
-              <div class="block-head">
-                <h4 class="sub-title">文件、分享与输入</h4>
-                <NButton
-                  size="small"
-                  type="primary"
-                  :loading="isConfigSectionSaving('limitsFiles')"
-                  :disabled="configSectionDisabled('limitsFiles')"
-                  @click="saveConfigSection('limitsFiles', '文件、分享与输入配额')"
-                >
-                  保存
-                </NButton>
-              </div>
+              <p class="config-group">编辑、扫描与搜索</p>
               <div class="config-grid">
                 <label class="field"
                   ><span>可编辑文本文件（MB）</span
@@ -3025,6 +3075,9 @@ function showAvatar(url: string | null | undefined): boolean {
                     :min="1"
                     :max="32"
                 /></label>
+              </div>
+              <p class="config-group">压缩包解压</p>
+              <div class="config-grid">
                 <label class="field"
                   ><span>解压文件数量上限</span
                   ><NInputNumber
@@ -3046,14 +3099,23 @@ function showAvatar(url: string | null | undefined): boolean {
                     :min="1"
                     :max="10000"
                 /></label>
-                <label class="field"
-                  ><span>媒体列表每页上限</span
-                  ><NInputNumber v-model:value="configForm.limits.pageSize" :min="1" :max="500"
-                /></label>
-                <label class="field"
-                  ><span>批量操作上限</span
-                  ><NInputNumber v-model:value="configForm.limits.bulk" :min="1" :max="1000000"
-                /></label>
+              </div>
+            </div>
+
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">分享与剪贴板</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsSharing')"
+                  :disabled="configSectionDisabled('limitsSharing')"
+                  @click="saveConfigSection('limitsSharing', '分享与剪贴板配额')"
+                >
+                  保存
+                </NButton>
+              </div>
+              <div class="config-grid">
                 <label class="field"
                   ><span>分享最长有效期（天）</span
                   ><NInputNumber
@@ -3067,6 +3129,62 @@ function showAvatar(url: string | null | undefined): boolean {
                     v-model:value="configForm.limits.clipboard.maxMb"
                     :min="1"
                     :max="100"
+                /></label>
+              </div>
+            </div>
+
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">通知与任务</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsNotify')"
+                  :disabled="configSectionDisabled('limitsNotify')"
+                  @click="saveConfigSection('limitsNotify', '通知与任务配额')"
+                >
+                  保存
+                </NButton>
+              </div>
+              <div class="config-grid">
+                <label class="field"
+                  ><span>通知保留条数</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.notifications.max"
+                    :min="1"
+                    :max="100000"
+                /></label>
+                <label class="field"
+                  ><span>任务历史</span
+                  ><NInputNumber
+                    v-model:value="configForm.limits.tasks.history"
+                    :min="1"
+                    :max="10000"
+                /></label>
+              </div>
+            </div>
+
+            <div class="config-subsection">
+              <div class="block-head">
+                <h4 class="sub-title">通用</h4>
+                <NButton
+                  size="small"
+                  type="primary"
+                  :loading="isConfigSectionSaving('limitsGeneral')"
+                  :disabled="configSectionDisabled('limitsGeneral')"
+                  @click="saveConfigSection('limitsGeneral', '通用配额')"
+                >
+                  保存
+                </NButton>
+              </div>
+              <div class="config-grid">
+                <label class="field"
+                  ><span>媒体列表每页上限</span
+                  ><NInputNumber v-model:value="configForm.limits.pageSize" :min="1" :max="500"
+                /></label>
+                <label class="field"
+                  ><span>批量操作上限</span
+                  ><NInputNumber v-model:value="configForm.limits.bulk" :min="1" :max="1000000"
                 /></label>
               </div>
               <p class="block-tip">
@@ -3250,7 +3368,7 @@ function showAvatar(url: string | null | undefined): boolean {
                   :max="3650"
               /></label>
               <label class="field"
-                ><span>戳一戳冷却（秒）</span
+                ><span>抖一抖冷却（秒）</span
                 ><NInputNumber
                   v-model:value="configForm.chat.nudgeCooldownSeconds"
                   :min="1"
@@ -3611,6 +3729,9 @@ function showAvatar(url: string | null | undefined): boolean {
 }
 
 .admin-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   flex-wrap: wrap;
   gap: 0.1875rem;
@@ -3618,6 +3739,7 @@ function showAvatar(url: string | null | undefined): boolean {
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.5rem;
+  box-shadow: 0 0.25rem 0.75rem color-mix(in oklab, #000 8%, transparent);
 }
 
 .admin-tabs button {

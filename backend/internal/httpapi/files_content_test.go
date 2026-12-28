@@ -192,6 +192,65 @@ func TestFileContentCleanupOrphans(t *testing.T) {
 	}
 }
 
+func TestFileDraftContentRemovedOnWriteAndOrphanCleanup(t *testing.T) {
+	e := filesTestNewEnv(t)
+	e.createFile(e.adminCookie, "/", "draft-clean.txt", "v1")
+	draftPath := filepath.Join(e.paths.FileDraftsDir, fileDraftContentKey(e.adminID, "/draft-clean.txt"))
+
+	if res := e.jsonReq(http.MethodPut, "/api/files/draft", e.adminCookie, map[string]any{
+		"path": "/draft-clean.txt", "content": "draft",
+	}); res.code != http.StatusOK {
+		t.Fatalf("save draft failed: %d %s", res.code, res.body)
+	}
+	if _, err := os.Stat(draftPath); err != nil {
+		t.Fatalf("draft content missing: %v", err)
+	}
+
+	// 在线保存文件会同时清掉草稿元数据与草稿正文。
+	if res := e.jsonReq(http.MethodPut, "/api/files/text", e.adminCookie, map[string]any{
+		"path": "/draft-clean.txt", "content": "saved",
+	}); res.code != http.StatusOK {
+		t.Fatalf("write text failed: %d %s", res.code, res.body)
+	}
+	var count int
+	if err := e.db.SQL.QueryRow(`SELECT COUNT(*) FROM file_draft WHERE user_id = ? AND path = ?`,
+		e.adminID, "/draft-clean.txt").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("draft metadata should be removed after write, count=%d", count)
+	}
+	if _, err := os.Stat(draftPath); !os.IsNotExist(err) {
+		t.Fatalf("draft content should be removed after write: %v", err)
+	}
+
+	// 文件被删除后的孤儿清理也要同步清掉草稿正文。
+	if res := e.jsonReq(http.MethodPut, "/api/files/draft", e.adminCookie, map[string]any{
+		"path": "/draft-clean.txt", "content": "orphan",
+	}); res.code != http.StatusOK {
+		t.Fatalf("save orphan draft failed: %d %s", res.code, res.body)
+	}
+	if _, err := os.Stat(draftPath); err != nil {
+		t.Fatalf("orphan draft content missing: %v", err)
+	}
+	if err := os.Remove(filepath.Join(e.dir, "draft-clean.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.jsonReq(http.MethodPost, "/api/files/revisions/cleanup", e.adminCookie, nil); res.code != http.StatusOK {
+		t.Fatalf("cleanup orphan revisions failed: %d %s", res.code, res.body)
+	}
+	if err := e.db.SQL.QueryRow(`SELECT COUNT(*) FROM file_draft WHERE user_id = ? AND path = ?`,
+		e.adminID, "/draft-clean.txt").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("orphan draft metadata should be removed, count=%d", count)
+	}
+	if _, err := os.Stat(draftPath); !os.IsNotExist(err) {
+		t.Fatalf("orphan draft content should be removed: %v", err)
+	}
+}
+
 func TestManualLibraryCleanupRemovesOrphanFileContentImmediately(t *testing.T) {
 	e := filesTestNewEnv(t)
 	e.state.registerLibraryRoutes(e.engine.Group("/api"))

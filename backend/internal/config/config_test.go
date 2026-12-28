@@ -247,6 +247,7 @@ func TestConfigNewDynamicGroupsValidation(t *testing.T) {
 		{"retention zero", func(c *FileConfig) { c.Retention.StaleUploadDays = 0 }},
 		{"bookmark timeout low", func(c *FileConfig) { c.Bookmarks.MetadataTimeoutMs = 100 }},
 		{"chat ttl zero", func(c *FileConfig) { c.Chat.FriendRequestTtlDays = 0 }},
+		{"chat retention below ttl", func(c *FileConfig) { c.Chat.FriendRequestRetentionDays = c.Chat.FriendRequestTtlDays - 1 }},
 	}
 	for _, tc := range cases {
 		next := valid

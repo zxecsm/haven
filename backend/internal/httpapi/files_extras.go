@@ -227,6 +227,18 @@ func (s *serverState) fileSaveDraft(ctx context.Context, userID, rel, content st
 	return map[string]any{"savedAt": now}, nil
 }
 
+// fileDraftDeleteLocked 删除草稿元数据并同步移除正文文件；调用方需已持有该用户的文件内容锁。
+func (s *serverState) fileDraftDeleteLocked(ctx context.Context, userID, normalized string) error {
+	if _, err := fileDraftRemove(ctx, s, userID, normalized); err != nil {
+		return err
+	}
+	target := s.fileDraftContentPath(fileDraftContentKey(userID, normalized))
+	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (s *serverState) fileRemoveDraft(ctx context.Context, userID, rel string) error {
 	normalized, err := fileNormalizeRelReadWith(rel, s.fileAllowConfigDir(ctx, userID))
 	if err != nil {
@@ -236,14 +248,7 @@ func (s *serverState) fileRemoveDraft(ctx context.Context, userID, rel string) e
 	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
-	if _, err := fileDraftRemove(ctx, s, userID, normalized); err != nil {
-		return err
-	}
-	target := s.fileDraftContentPath(fileDraftContentKey(userID, normalized))
-	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return s.fileDraftDeleteLocked(ctx, userID, normalized)
 }
 
 func (s *serverState) fileRevisions(ctx context.Context, userID, rel string) ([]fileRevisionView, error) {
@@ -309,7 +314,7 @@ func (s *serverState) fileCleanupOrphanRevisions(ctx context.Context, userID str
 	for _, path := range paths {
 		if _, err := s.fileResolveExisting(ctx, userID, path); err != nil {
 			_, _ = fileRevisionRemoveByPath(ctx, s, userID, path)
-			_, _ = fileDraftRemove(ctx, s, userID, path)
+			_ = s.fileDraftDeleteLocked(ctx, userID, path)
 			removed++
 		}
 	}

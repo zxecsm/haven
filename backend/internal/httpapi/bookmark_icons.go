@@ -28,7 +28,7 @@ const (
 
 type bmkCachedIcon struct {
 	Icon      string
-	ExpiresAt int64
+	FetchedAt int64
 }
 
 type bmkIconFlight struct {
@@ -178,7 +178,7 @@ func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, a
 	cache.mu.Lock()
 	if !force {
 		if hit, ok := cache.success[key]; ok {
-			if hit.ExpiresAt <= now || !s.bmkIconFileExists(hit.Icon) {
+			if now-hit.FetchedAt >= successTTL || !s.bmkIconFileExists(hit.Icon) {
 				delete(cache.success, key)
 			} else {
 				cache.mu.Unlock()
@@ -199,7 +199,11 @@ func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, a
 	cache.mu.Unlock()
 
 	go func() {
-		fetchCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		fetchTimeout := time.Duration(2*(bmkCfg.MetadataTimeoutMs+3*bmkCfg.IconTimeoutMs)) * time.Millisecond
+		if fetchTimeout < 30*time.Second {
+			fetchTimeout = 30 * time.Second
+		}
+		fetchCtx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 		defer cancel()
 		icon, err := s.bmkWithIconLimit(fetchCtx, func() (string, error) {
 			icon, fetchErr := s.bmkFetchHostIcon(fetchCtx, host, allowPrivate)
@@ -218,7 +222,7 @@ func (s *serverState) bmkLoadHostIcon(ctx context.Context, host string, force, a
 			bmkTrimIconCache(cache.failure)
 			flight.Err = err
 		} else {
-			cache.success[key] = bmkCachedIcon{Icon: icon, ExpiresAt: finishedAt + successTTL}
+			cache.success[key] = bmkCachedIcon{Icon: icon, FetchedAt: finishedAt}
 			bmkTrimIconCache(cache.success)
 			delete(cache.failure, key)
 			flight.Icon = icon
