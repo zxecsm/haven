@@ -312,6 +312,19 @@ export const sshApi = {
     return post(`/ssh/sftp/delete`, { sessionId, paths });
   },
 
+  sftpZip(
+    sessionId: string,
+    paths: string[],
+    dest: string,
+    name: string,
+  ): Promise<{ task: TaskView }> {
+    return post(`/ssh/sftp/zip`, { sessionId, paths, dest, name });
+  },
+
+  sftpUnzip(sessionId: string, path: string): Promise<{ task: TaskView }> {
+    return post(`/ssh/sftp/unzip`, { sessionId, path });
+  },
+
   sftpUpload(
     sessionId: string,
     path: string,

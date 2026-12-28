@@ -23,7 +23,8 @@ const (
 
 var fileDriveSegmentPattern = regexp.MustCompile(`^[A-Za-z]:`)
 
-func fileSafeEntrySegments(entryPath string) ([]string, error) {
+// archiveEntrySegments 做与存储位置无关的路径安全校验与拆分，本地文件与 SFTP 解压共用。
+func archiveEntrySegments(entryPath string) ([]string, error) {
 	if entryPath == "" || strings.ContainsRune(entryPath, '\x00') {
 		return nil, apperr.BadRequest("压缩包内包含非法路径")
 	}
@@ -37,17 +38,23 @@ func fileSafeEntrySegments(entryPath string) ([]string, error) {
 		if seg == "" || seg == "." {
 			continue
 		}
-		segments = append(segments, seg)
-	}
-	for _, seg := range segments {
 		if seg == ".." {
 			return nil, apperr.BadRequest("压缩包包含路径穿越")
 		}
+		segments = append(segments, seg)
 	}
 	for _, seg := range segments {
 		if fileDriveSegmentPattern.MatchString(seg) {
 			return nil, apperr.BadRequest("压缩包包含非法路径")
 		}
+	}
+	return segments, nil
+}
+
+func fileSafeEntrySegments(entryPath string) ([]string, error) {
+	segments, err := archiveEntrySegments(entryPath)
+	if err != nil {
+		return nil, err
 	}
 	if len(segments) > 0 && fileIsReservedName(segments[0]) {
 		return nil, apperr.BadRequest("压缩包包含系统保留目录")
@@ -169,6 +176,38 @@ func fileZipAddTree(ctx *taskRunContext, zw *zip.Writer, abs, entryName string) 
 	return nil
 }
 
+// fileResolveUniqueArchiveTarget 在父目录内按 name、name (2)、name (3) 寻找不存在的归档目标；
+// folder=true 时编号追加在末尾（文件夹），否则保留最后一个扩展名（.zip）。
+func (s *serverState) fileResolveUniqueArchiveTarget(ctx context.Context, userID, parentRel, name string, allowConfigDir, folder bool) (*fileResolved, error) {
+	for index := 1; index <= 1000; index++ {
+		candidate := name
+		if index > 1 {
+			if folder {
+				candidate = fmt.Sprintf("%s (%d)", name, index)
+			} else {
+				candidate = fileIndexedName(name, index)
+			}
+		}
+		rel, err := fileJoinRelWith(parentRel, candidate, allowConfigDir)
+		if err != nil {
+			return nil, err
+		}
+		target, err := s.fileResolveNewTarget(ctx, userID, rel)
+		if err != nil {
+			return nil, err
+		}
+		_, statErr := os.Lstat(target.Abs)
+		if statErr == nil {
+			continue
+		}
+		if os.IsNotExist(statErr) {
+			return target, nil
+		}
+		return nil, statErr
+	}
+	return nil, apperr.BadRequest("同名文件过多，无法生成唯一名称")
+}
+
 func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []string, destRel, name string, tctx *taskRunContext) (map[string]any, error) {
 	if err := fileAssertValidName(name); err != nil {
 		return nil, err
@@ -183,16 +222,9 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 	if err := fileAssertCanCreateAtWith(dest.Rel, name, dest.AllowConfigDir); err != nil {
 		return nil, err
 	}
-	targetRel, err := fileJoinRelWith(dest.Rel, name, dest.AllowConfigDir)
+	target, err := s.fileResolveUniqueArchiveTarget(ctx, userID, dest.Rel, name, dest.AllowConfigDir, false)
 	if err != nil {
 		return nil, err
-	}
-	target, err := s.fileResolveNewTarget(ctx, userID, targetRel)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(target.Abs); err == nil {
-		return nil, apperr.Conflict("同名文件已存在：" + name)
 	}
 
 	temp, err := s.fileNewTempPath(userID, "zip")
@@ -245,11 +277,24 @@ func (s *serverState) fileZipPaths(ctx context.Context, userID string, rels []st
 	if err := tctx.ThrowIfAborted(); err != nil {
 		return nil, err
 	}
-	if err := fileMoveFileExclusive(temp, target.Abs, nil); err != nil {
-		if fileIsExistsErr(err) {
-			return nil, apperr.Conflict("同名文件已存在：" + name)
+	moved := false
+	for attempt := 0; attempt < 100; attempt++ {
+		err = fileMoveFileExclusive(temp, target.Abs, nil)
+		if err == nil {
+			moved = true
+			break
 		}
-		return nil, err
+		if !fileIsExistsErr(err) {
+			return nil, err
+		}
+		// 并发任务占用了同名目标时，重新取下一个可用编号。
+		target, err = s.fileResolveUniqueArchiveTarget(ctx, userID, dest.Rel, name, dest.AllowConfigDir, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !moved {
+		return nil, apperr.Conflict("同名文件过多，无法生成唯一名称")
 	}
 	success = true
 	s.fileMarkChanged(userID, target.Rel)
@@ -291,56 +336,60 @@ func (s *serverState) fileUnzipFile(ctx context.Context, userID, rel string, des
 	if !strings.HasSuffix(strings.ToLower(rel), ".zip") {
 		return nil, apperr.BadRequest("只支持 zip 压缩包")
 	}
-	var targetRelValue string
-	if destRel != nil && *destRel != "" {
-		targetRelValue = *destRel
+	allowConfigDir := source.AllowConfigDir
+	var parentRel, folder string
+	if destRel != nil && strings.TrimSpace(*destRel) != "" {
+		normalized, err := fileNormalizeRelReadWith(strings.TrimSpace(*destRel), allowConfigDir)
+		if err != nil {
+			return nil, err
+		}
+		if normalized == "/" {
+			return nil, apperr.BadRequest("目标路径无效")
+		}
+		parentRel, err = fileParentRelWith(normalized, allowConfigDir)
+		if err != nil {
+			return nil, err
+		}
+		folder = fileBaseNameWith(normalized, allowConfigDir)
+		if folder == "" {
+			return nil, apperr.BadRequest("目标路径无效")
+		}
 	} else {
-		allowConfigDir := source.AllowConfigDir
-		folder := fileBaseNameWith(source.Rel, allowConfigDir)
+		folder = fileBaseNameWith(source.Rel, allowConfigDir)
 		if len(folder) >= 4 && strings.EqualFold(folder[len(folder)-4:], ".zip") {
 			folder = folder[:len(folder)-4]
 		}
 		if folder == "" {
 			folder = "解压文件"
 		}
-		parent, err := fileParentRelWith(source.Rel, allowConfigDir)
-		if err != nil {
-			return nil, err
-		}
-		candidate := folder
-		index := 1
-		for {
-			joined, err := fileJoinRelWith(parent, candidate, allowConfigDir)
-			if err != nil {
-				return nil, err
-			}
-			probe, err := s.fileResolveNewTarget(ctx, userID, joined)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := os.Stat(probe.Abs); err != nil {
-				break
-			}
-			index++
-			candidate = fmt.Sprintf("%s (%d)", folder, index)
-		}
-		targetRelValue, err = fileJoinRelWith(parent, candidate, allowConfigDir)
+		parentRel, err = fileParentRelWith(source.Rel, allowConfigDir)
 		if err != nil {
 			return nil, err
 		}
 	}
-	target, err := s.fileResolveNewTarget(ctx, userID, targetRelValue)
+	parent, err := s.fileResolveExistingDir(ctx, userID, parentRel)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(target.Abs); err == nil {
-		return nil, apperr.Conflict("目标文件夹已存在")
-	}
-	if err := os.Mkdir(target.Abs, 0o755); err != nil {
-		if fileIsExistsErr(err) || os.IsExist(err) {
-			return nil, apperr.Conflict("目标文件夹已存在")
+	allowConfigDir = parent.AllowConfigDir
+	var target *fileResolved
+	createdTarget := false
+	for attempt := 0; attempt < 100; attempt++ {
+		target, err = s.fileResolveUniqueArchiveTarget(ctx, userID, parent.Rel, folder, allowConfigDir, true)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
+		if err := os.Mkdir(target.Abs, 0o755); err != nil {
+			if fileIsExistsErr(err) || os.IsExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		createdTarget = true
+		break
+	}
+	if !createdTarget {
+		return nil, apperr.Conflict("同名文件夹过多，无法生成唯一名称")
 	}
 	created := true
 	defer func() {

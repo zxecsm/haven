@@ -432,6 +432,8 @@ function handleFinishedTask(task: TaskView): void {
     else if (task.type === 'delete') message.success('删除完成');
     else if (task.type === 'mode') message.success('权限已更新');
     else if (task.type === 'chown') message.success('所属已更新');
+    else if (task.type === 'zip') message.success('压缩完成');
+    else if (task.type === 'unzip') message.success('解压完成');
     if (mutation?.cutClear && clipboard.value?.mode === 'cut') clipboard.value = null;
   } else if (task.status === 'error') {
     message.error(task.error || '任务失败');
@@ -543,6 +545,11 @@ async function close(emitUpdate = true): Promise<void> {
   editor.show = false;
   permOpen.value = false;
   permTargets.value = [];
+  zipOpen.value = false;
+  zipName.value = '';
+  zipTargets.value = [];
+  zipBusy.value = false;
+  zipGuard.markClean();
   resetTaskTracking();
   if (emitUpdate) emit('update:show', false);
 }
@@ -620,6 +627,11 @@ function resetForOpen(): void {
   permGid.value = 0;
   permRecursive.value = false;
   permGuard.markClean();
+  zipOpen.value = false;
+  zipName.value = '';
+  zipTargets.value = [];
+  zipBusy.value = false;
+  zipGuard.markClean();
   uploadMenuOpen.value = false;
   draggingUpload.value = false;
   uploadDragDepth = 0;
@@ -881,6 +893,11 @@ function menuOptions(item: SshRemoteItem): DropdownOption[] {
   options.push({ label: '复制', key: 'copy' });
   options.push({ label: '剪切', key: 'cut' });
   options.push({ label: '复制路径', key: 'copy-path' });
+  options.push(dividerOption('divider-archive'));
+  options.push({ label: '压缩', key: 'zip' });
+  if (item.type === 'file' && !item.linkBroken && item.name.toLowerCase().endsWith('.zip')) {
+    options.push({ label: '解压', key: 'unzip' });
+  }
   options.push({ label: '权限 / 所属', key: 'permission' });
   options.push(dividerOption('divider'));
   options.push(dangerOption('删除', 'delete'));
@@ -903,6 +920,12 @@ function onMenuSelect(item: SshRemoteItem, key: string | number): void {
       break;
     case 'copy-path':
       copyTextToClipboard(joinPath(path.value, item.name), '路径已复制');
+      break;
+    case 'zip':
+      openZipDialog([item]);
+      break;
+    case 'unzip':
+      unzipEntry(item);
       break;
     case 'permission':
       openPermission([item]);
@@ -930,7 +953,17 @@ const selectionMoreOptions = computed<DropdownOption[]>(() => {
   const single = entries.length === 1 ? entries[0] : null;
   const options: DropdownOption[] = [];
   if (single) options.push({ key: 'rename', label: '重命名' });
-  if (options.length > 0) options.push(dividerOption('divider-actions'));
+  if (options.length > 0) options.push(dividerOption('divider-archive'));
+  options.push({ key: 'zip', label: '压缩' });
+  if (
+    single &&
+    single.type === 'file' &&
+    !single.linkBroken &&
+    single.name.toLowerCase().endsWith('.zip')
+  ) {
+    options.push({ key: 'unzip', label: '解压' });
+  }
+  options.push(dividerOption('divider-actions'));
   options.push({ key: 'copy-path', label: '复制路径' });
   options.push(dividerOption('divider-permission'));
   options.push({ key: 'permission', label: '权限 / 所属' });
@@ -942,6 +975,14 @@ function onSelectionMore(key: string | number): void {
     case 'rename':
       if (selectedItems.value.length === 1 && selectedItems.value[0]) {
         openRename(selectedItems.value[0]);
+      }
+      break;
+    case 'zip':
+      openZipDialog(selectedItems.value);
+      break;
+    case 'unzip':
+      if (selectedItems.value.length === 1 && selectedItems.value[0]) {
+        unzipEntry(selectedItems.value[0]);
       }
       break;
     case 'copy-path':
@@ -1252,6 +1293,67 @@ async function applyOwner(): Promise<void> {
     sshApi.sftpSetOwner(sessionId.value, paths, uid, gid, recursive),
   );
   if (ok) message.info('已开始设置所属');
+}
+
+/* ------------------------------- 压缩/解压 ------------------------------- */
+
+const zipOpen = ref(false);
+const zipName = ref('');
+const zipTargets = ref<SshRemoteItem[]>([]);
+const zipBusy = ref(false);
+
+const zipGuard = useDirtyForm(
+  () => [zipName.value],
+  () => {
+    zipOpen.value = false;
+  },
+  '压缩包名称已经修改，关闭后不会保留。',
+);
+const { closeNow: closeZipNow, confirmMaskClose: confirmZipMask } = zipGuard;
+
+function openZipDialog(entries: SshRemoteItem[] = selectedItems.value): void {
+  if (entries.length === 0) {
+    message.warning('请先选择要压缩的文件或文件夹');
+    return;
+  }
+  zipTargets.value = entries;
+  zipName.value =
+    entries.length === 1 ? `${entries[0]!.name.replace(/\.[^.]+$/, '')}.zip` : 'archive.zip';
+  zipOpen.value = true;
+  zipGuard.markClean();
+}
+
+async function createZip(): Promise<void> {
+  if (zipBusy.value) return;
+  const name = zipName.value.trim();
+  if (!name) {
+    message.warning('请输入压缩包名称');
+    return;
+  }
+  const paths = zipTargets.value.map((item) => joinPath(path.value, item.name));
+  const dest = path.value;
+  zipBusy.value = true;
+  try {
+    const ok = await submitTaskRequest(() => sshApi.sftpZip(sessionId.value, paths, dest, name));
+    if (ok) {
+      closeZipNow();
+      message.info('已开始压缩');
+    }
+  } finally {
+    zipBusy.value = false;
+  }
+}
+
+function unzipEntry(item: SshRemoteItem): void {
+  if (item.type !== 'file' || item.linkBroken || !item.name.toLowerCase().endsWith('.zip')) {
+    message.warning('请选择 .zip 压缩包');
+    return;
+  }
+  void submitTaskRequest(() =>
+    sshApi.sftpUnzip(sessionId.value, joinPath(path.value, item.name)),
+  ).then((ok) => {
+    if (ok) message.info('已开始解压');
+  });
 }
 
 /* ------------------------------- 上传 ------------------------------- */
@@ -2125,6 +2227,30 @@ defineExpose({ hasPendingWork, hasActiveTasks, activeTaskCount });
         </NForm>
         <template #footer>
           <FormActions :loading="nameModal.saving" @cancel="closeNameNow" @submit="saveName" />
+        </template>
+      </FormDialog>
+
+      <FormDialog
+        :show="zipOpen"
+        title="压缩包 (ZIP)"
+        width="sm"
+        @mask-click="confirmZipMask"
+        @esc="closeZipNow"
+        @update:show="(value) => !value && closeZipNow()"
+      >
+        <NForm label-placement="top" size="small">
+          <FormField label="压缩包名称" required>
+            <NInput v-model:value="zipName" placeholder="压缩包名称，例如 photos.zip" />
+          </FormField>
+          <p class="form-tip">同名压缩包会自动重命名，例如 photos (2).zip。</p>
+        </NForm>
+        <template #footer>
+          <FormActions
+            submit-text="开始压缩"
+            :loading="zipBusy"
+            @cancel="closeZipNow()"
+            @submit="createZip"
+          />
         </template>
       </FormDialog>
 

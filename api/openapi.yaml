@@ -8542,6 +8542,48 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/zip:
+    post:
+      tags: [Ssh]
+      operationId: zipSSHSFTP
+      summary: SFTP 压缩文件或目录（后台任务）
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPZipRequest' }
+      responses:
+        '202':
+          description: 已创建压缩任务
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/ssh/sftp/unzip:
+    post:
+      tags: [Ssh]
+      operationId: unzipSSHSFTP
+      summary: SFTP 解压 zip 压缩包（后台任务）
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SshSFTPUnzipRequest' }
+      responses:
+        '202':
+          description: 已创建解压任务
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/ssh/sftp/download:
     get:
       tags: [Ssh]
@@ -11980,6 +12022,24 @@ components:
           type: array
           minItems: 1
           items: { type: string, maxLength: 4096 }
+    SshSFTPZipRequest:
+      type: object
+      required: [sessionId, paths, dest, name]
+      properties:
+        sessionId: { type: string }
+        paths:
+          type: array
+          minItems: 1
+          items: { type: string, maxLength: 4096 }
+        dest: { type: string, maxLength: 4096 }
+        name: { type: string, minLength: 1, maxLength: 200 }
+    SshSFTPUnzipRequest:
+      type: object
+      required: [sessionId, path]
+      properties:
+        sessionId: { type: string }
+        path: { type: string, maxLength: 4096 }
+        dest: { type: string, maxLength: 4096 }
     SshSFTPListResponse:
       type: object
       required: [path, items]

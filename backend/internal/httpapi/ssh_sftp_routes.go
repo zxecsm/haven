@@ -33,6 +33,8 @@ func (s *serverState) registerSSHSFTPRoutes(ssh *gin.RouterGroup) {
 	ssh.POST("/sftp/chown", s.handleSSHSFTPChown)
 	ssh.POST("/sftp/exists", s.handleSSHSFTPExists)
 	ssh.POST("/sftp/delete", s.handleSSHSFTPDelete)
+	ssh.POST("/sftp/zip", s.handleSSHSFTPZip)
+	ssh.POST("/sftp/unzip", s.handleSSHSFTPUnzip)
 	ssh.GET("/sftp/download", s.handleSSHSFTPDownload)
 	ssh.POST("/sftp/upload", s.handleSSHSFTPUpload)
 }
@@ -403,6 +405,79 @@ func (s *serverState) handleSSHSFTPDelete(c *gin.Context) {
 		App: "ssh", Type: "delete", Title: fmt.Sprintf("SSH 删除 %d 个项目", len(paths)), SessionID: sessionID,
 	}, func(tctx *taskRunContext) (any, error) {
 		return s.sshSFTPDeleteTask(user.ID, sessionID, paths, tctx)
+	})
+	c.JSON(http.StatusAccepted, gin.H{"task": task})
+}
+
+func (s *serverState) handleSSHSFTPZip(c *gin.Context) {
+	obj, err := readObject(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	sessionID, err := sshSFTPBodySessionID(obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	paths, err := sshSFTPBodyPaths(s, obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	dest, err := fileBodyStringDefault(obj, "dest", "/", 4096)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	name, err := fileBodyStringRequired(obj, "name", 1, 200, true)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	task := s.taskStart(user.ID, taskStartOptions{
+		App: "ssh", Type: "zip", Title: fmt.Sprintf("SSH 压缩 %d 个项目", len(paths)), SessionID: sessionID,
+	}, func(tctx *taskRunContext) (any, error) {
+		return s.sshSFTPZipTask(user.ID, sessionID, paths, dest, name, tctx)
+	})
+	c.JSON(http.StatusAccepted, gin.H{"task": task})
+}
+
+func (s *serverState) handleSSHSFTPUnzip(c *gin.Context) {
+	obj, err := readObject(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	sessionID, err := sshSFTPBodySessionID(obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	pathValue, err := sshSFTPBodyString(obj, "path", 4096)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	dest, err := fileBodyOptionalString(obj, "dest", 4096, false)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	task := s.taskStart(user.ID, taskStartOptions{
+		App: "ssh", Type: "unzip", Title: "SSH 解压文件", SessionID: sessionID,
+	}, func(tctx *taskRunContext) (any, error) {
+		return s.sshSFTPUnzipTask(user.ID, sessionID, pathValue, dest, tctx)
 	})
 	c.JSON(http.StatusAccepted, gin.H{"task": task})
 }

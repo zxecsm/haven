@@ -5671,6 +5671,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ssh/sftp/zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** SFTP 压缩文件或目录（后台任务） */
+        post: operations["zipSSHSFTP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ssh/sftp/unzip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** SFTP 解压 zip 压缩包（后台任务） */
+        post: operations["unzipSSHSFTP"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ssh/sftp/download": {
         parameters: {
             query?: never;
@@ -7913,6 +7947,17 @@ export interface components {
         SshSFTPDeleteRequest: {
             sessionId: string;
             paths: string[];
+        };
+        SshSFTPZipRequest: {
+            sessionId: string;
+            paths: string[];
+            dest: string;
+            name: string;
+        };
+        SshSFTPUnzipRequest: {
+            sessionId: string;
+            path: string;
+            dest?: string;
         };
         SshSFTPListResponse: {
             path: string;
@@ -19302,6 +19347,60 @@ export interface operations {
         };
         responses: {
             /** @description 已创建删除任务 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    zipSSHSFTP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SshSFTPZipRequest"];
+            };
+        };
+        responses: {
+            /** @description 已创建压缩任务 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    unzipSSHSFTP: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SshSFTPUnzipRequest"];
+            };
+        };
+        responses: {
+            /** @description 已创建解压任务 */
             202: {
                 headers: {
                     [name: string]: unknown;

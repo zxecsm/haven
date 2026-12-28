@@ -1134,6 +1134,13 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 	if zipDone["result"].(map[string]any)["path"] != "/pack.zip" {
 		t.Fatalf("zip result unexpected: %+v", zipDone)
 	}
+	// 同名压缩包自动编号
+	zipAgainDone := e.waitTask(e.adminCookie, filesTestStartTask(t, e.jsonReq(http.MethodPost, "/api/files/zip", e.adminCookie, map[string]any{
+		"paths": []string{"/zipdir"}, "dest": "/", "name": "pack.zip",
+	})))
+	if zipAgainDone["status"] != "done" || zipAgainDone["result"].(map[string]any)["path"] != "/pack (2).zip" {
+		t.Fatalf("zip duplicate name unexpected: %+v", zipAgainDone)
+	}
 	unzipRes := e.jsonReq(http.MethodPost, "/api/files/unzip", e.adminCookie, map[string]any{"path": "/pack.zip"})
 	unzipDone := e.waitTask(e.adminCookie, filesTestStartTask(t, unzipRes))
 	if unzipDone["status"] != "done" {
@@ -1152,10 +1159,10 @@ func TestFilesStage3ZipUnzipAndLimits(t *testing.T) {
 	if againDone["status"] != "done" || againDone["result"].(map[string]any)["path"] != "/pack (2)" {
 		t.Fatalf("unzip duplicate folder unexpected: %+v", againDone)
 	}
-	// 显式目标已存在 -> 冲突
+	// 显式目标已存在 -> 自动编号
 	existingDone := e.waitTask(e.adminCookie, filesTestStartTask(t, e.jsonReq(http.MethodPost, "/api/files/unzip", e.adminCookie, map[string]any{"path": "/pack.zip", "dest": "/pack"})))
-	if existingDone["status"] != "error" || !strings.Contains(existingDone["error"].(string), "已存在") {
-		t.Fatalf("unzip existing dest should error: %+v", existingDone)
+	if existingDone["status"] != "done" || existingDone["result"].(map[string]any)["path"] != "/pack (3)" {
+		t.Fatalf("unzip existing dest should auto rename: %+v", existingDone)
 	}
 
 	// 恶意 zip：路径穿越 / 绝对路径 / 系统保留目录 / 特殊文件
