@@ -656,6 +656,7 @@ GET /api/notes/stats
 | GET    | `/conversations/:id/messages`         | 消息列表 / 搜索               |
 | POST   | `/conversations/:id/messages`         | 发送消息                      |
 | POST   | `/conversations/:id/messages/recall`  | 撤回消息                      |
+| POST   | `/conversations/:id/messages/delete`  | 彻底删除消息（仅文件传输助手） |
 | POST   | `/conversations/:id/messages/clear`   | 清空会话（仅清空自己的视图）  |
 | POST   | `/conversations/:id/messages/forward` | 转发消息                      |
 | POST   | `/conversations/:id/read`             | 标记会话已读                  |
@@ -674,13 +675,14 @@ GET /api/notes/stats
 - 消息列表：`before?`、`beforeId?`、`after?`、`afterId?`、`limit`（最大 200，默认 50）、`q?`、`from?`、`to?`；按 `(created_at, id)` 游标翻页，已清空的历史不会返回
 - 发送：`{ type: "text" | "image" | "file" | "voice", text?, key?, name?, duration? }`
 - 撤回：`{ ids }`（单次上限为 `limits.bulk`，默认 5000 条）；只能撤回自己的消息，别人的消息跳过并计入 `skipped`。撤回不删除消息行，而是保留原 ID、位置和时间，原地改成 `type: "system"` 的系统提示（内容为 `发送者展示名 撤回了一条消息`），同时清理附件字段和附件引用；响应返回 `{ recalled, skipped, messages }`，实时事件 `messages-recalled` 会带上按查看者解析后的 `messages` 列表
+- 删除：`{ ids }`（上限 `limits.bulk`，默认 5000 条），仅文件传输助手（`self: true`）可用，其他会话返回 400；只删除自己发送的非系统消息，不存在的或不可删的跳过并计入 `skipped`。消息行直接从 `chat_message` 删除，不保留撤回提示，同时释放附件引用；响应返回 `{ deleted, skipped, messages, conversation }`（`messages` 为引用被删消息的回复更新，`conversation` 为最新会话预览），实时事件 `messages-deleted` 会带上相同内容
 - 转发：`{ toConversationId, ids }`（上限 `limits.bulk`，默认 5000 条）
 - 批量已读：`{ conversationIds }`（上限 `limits.bulk`，默认 5000 个）
 - 单会话置顶：`{ pinned }`，返回 `{ conversationId, pinned }`，文件传输助手不支持置顶；推送实时事件 `conversation-pinned`
 - 批量置顶：`{ conversationIds, pinned }`（上限 `limits.bulk`，默认 5000 个），返回 `{ updated, pinned }`，自动跳过文件传输助手；推送实时事件 `conversation-pinned`
 - 批量免打扰：`{ conversationIds, muted }`（上限 `limits.bulk`，默认 5000 个），单聊复用好友免打扰、群聊复用群成员免打扰，文件传输助手会被跳过；返回 `{ updated, muted }`
 - 草稿：`{ content }`
-- 清空：只设置当前用户的清空水位并重置其未读、删除草稿，其他成员视图不受影响，也不会向对方或群成员推送事件；当会话内所有当前有效成员的水位都覆盖到某条消息后，该消息及其不再被引用的附件会被后台回收（启动时及每日也会全量回收一次）
+- 清空：普通会话只设置当前用户的清空水位并重置其未读、删除草稿，其他成员视图不受影响，也不会向对方或群成员推送事件；当会话内所有当前有效成员的水位都覆盖到某条消息后，该消息及其不再被引用的附件会被后台回收（启动时及每日也会全量回收一次）。文件传输助手只有一个成员，清空会直接删除该会话的全部消息行并释放附件引用，返回的 `clearedAt` 为删除时刻、`clearedId` 为空，同时保留「聊天记录已清空」的会话预览
 - 展示名优先级：好友备注 > 群昵称 > 用户昵称（`displayName`）> 用户名；单聊会话名、群消息发送者 / 会话预览 / 通知、系统消息和搜索都按当前查看者应用该优先级
 - 抖一抖：单聊有效，群聊返回 400
 - 非会话成员访问会话返回 404

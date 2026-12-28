@@ -356,7 +356,7 @@ const searchLoadingMore = ref(false);
 const searchHasMore = ref(false);
 const searchCursor = ref<{ createdAt: number; id: string } | null>(null);
 
-/* 多选撤回 / 转发 */
+/* 多选撤回 / 删除 / 转发 */
 const selectionMode = ref(false);
 const selectedIds = ref<string[]>([]);
 const messageAnchor = ref<string | null>(null);
@@ -2729,7 +2729,9 @@ function messageOptions(msg: ChatMessage): DropdownOption[] {
   if (msg.type === 'text') options.push({ key: 'edit', label: '编辑' });
   if (msg.mine) {
     options.push(dividerOption('divider-recall'));
-    options.push(dangerOption('撤回', 'recall'));
+    options.push(
+      isSelfChat.value ? dangerOption('删除', 'delete') : dangerOption('撤回', 'recall'),
+    );
   }
   return options;
 }
@@ -2761,6 +2763,11 @@ function onMessageAction(msg: ChatMessage, key: string | number): void {
   if (key === 'recall') {
     selectedIds.value = [msg.id];
     recallSelected();
+    return;
+  }
+  if (key === 'delete') {
+    selectedIds.value = [msg.id];
+    deleteSelected();
     return;
   }
   if (key === 'edit') fillComposerFromMessage(msg);
@@ -3145,6 +3152,47 @@ function recallSelected(): void {
   });
 }
 
+/** 文件传输助手：彻底删除选中消息，无撤回提示 */
+function deleteSelected(): void {
+  const target = peer.value;
+  if (!target?.self) return;
+  const own = messages.value.filter((msg) => msg.mine && selectedSet.value.has(msg.id));
+  if (own.length === 0) {
+    message.warning('没有可删除的消息');
+    return;
+  }
+
+  const skipped = selectedIds.value.length - own.length;
+  dialog.warning({
+    title: '删除消息',
+    content:
+      skipped > 0
+        ? `删除 ${own.length} 条消息，跳过 ${skipped} 条系统消息？`
+        : `删除选中的 ${own.length} 条消息？`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const result = await chatApi.deleteMessages(
+          target.id,
+          own.map((msg) => msg.id),
+        );
+        applyDeletedState(
+          target.id,
+          result.deleted ?? [],
+          result.messages ?? [],
+          result.conversation ?? null,
+        );
+        if ((result.deleted ?? []).length > 0) {
+          message.success(`已删除 ${result.deleted.length} 条消息`);
+        }
+      } catch (error) {
+        message.error((error as Error).message);
+      }
+    },
+  });
+}
+
 function clearConversation(): void {
   const target = peer.value;
   if (!target) return;
@@ -3320,6 +3368,42 @@ function applyMessageUpdates(
   }
   if (typeof unread === 'number') patch.unread = unread;
   if (Object.keys(patch).length > 0) patchContact(conversationId, patch);
+}
+
+/** 文件传输助手删除消息后：移除被删消息，应用引用回复更新与会话预览 */
+function applyDeletedState(
+  conversationId: string,
+  deletedIds: string[],
+  updates: ChatMessage[] = [],
+  conversation: ChatContact | null = null,
+): void {
+  const deleted = new Set(deletedIds);
+  const byId = new Map(updates.map((msg) => [msg.id, msg]));
+  if (peer.value?.id === conversationId) {
+    const apply = (msg: ChatMessage) => byId.get(msg.id) ?? msg;
+    const next = messages.value.filter((msg) => !deleted.has(msg.id)).map(apply);
+    messages.value = next;
+    searchResults.value = searchResults.value.filter((msg) => !deleted.has(msg.id)).map(apply);
+    if (replyTarget.value && deleted.has(replyTarget.value.id)) {
+      replyTarget.value = null;
+    }
+    selectedIds.value = selectedIds.value.filter((id) => !deleted.has(id));
+    if (selectedIds.value.length === 0) selectionMode.value = false;
+    if (next.length === 0 && hasMore.value) {
+      hasMore.value = false;
+      hasNewer.value = false;
+      void reloadLatest();
+    }
+  }
+  if (conversation) {
+    patchContact(conversationId, {
+      lastMessage: conversation.lastMessage,
+      unread: conversation.unread,
+    });
+  } else {
+    void refreshConversation(conversationId);
+  }
+  void refreshTotalUnread();
 }
 
 /** 清空会话后本地更新预览；selfAction 为 true 时强制覆盖，处理推送先到的情况 */
@@ -3800,6 +3884,13 @@ watch(
         selectedIds.value = selectedIds.value.filter((id) => !updated.has(id));
       }
       void refreshTotalUnread();
+      return;
+    }
+
+    if (data.kind === 'messages-deleted') {
+      const id = data.conversationId;
+      if (!id) return;
+      applyDeletedState(id, data.ids ?? [], data.messages ?? [], data.conversation ?? null);
       return;
     }
 
@@ -5035,9 +5126,9 @@ onBeforeUnmount(() => {
             type="error"
             ghost
             :disabled="ownSelectedCount === 0"
-            @click="recallSelected"
+            @click="isSelfChat ? deleteSelected() : recallSelected()"
           >
-            撤回
+            {{ isSelfChat ? '删除' : '撤回' }}
           </NButton>
           <NButton size="tiny" :disabled="selectedIds.length === 0" @click="openForward">
             转发

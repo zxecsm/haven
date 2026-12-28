@@ -6497,11 +6497,35 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/chat/conversations/{id}/messages/delete:
+    post:
+      tags: [Chat]
+      operationId: deleteChatMessages
+      summary: 彻底删除文件传输助手中的消息
+      description: 仅文件传输助手（self）可用；直接删除消息行并释放附件引用，不保留撤回提示。
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdsRequest' }
+      responses:
+        '200':
+          description: 删除结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatDeleteResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/chat/conversations/{id}/messages/clear:
     post:
       tags: [Chat]
       operationId: clearChatMessages
-      summary: 清空当前用户会话视图
+      summary: 清空当前用户会话视图（文件传输助手彻底删除全部消息）
       security:
         - cookieAuth: []
       parameters:
@@ -11252,6 +11276,18 @@ components:
         messages:
           type: array
           items: { $ref: '#/components/schemas/ChatMessage' }
+    ChatDeleteResponse:
+      type: object
+      required: [deleted, skipped, messages, conversation]
+      properties:
+        deleted:
+          type: array
+          items: { type: string }
+        skipped: { type: integer }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/ChatMessage' }
+        conversation: { $ref: '#/components/schemas/ChatConversation' }
     ChatForwardResponse:
       type: object
       required: [forwarded, messages]

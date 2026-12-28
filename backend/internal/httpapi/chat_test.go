@@ -710,6 +710,106 @@ func TestChatMessagesRecallClearForwardReplySearch(t *testing.T) {
 	e.expect(e.req(http.MethodGet, "/api/chat/conversations/"+convAlice+"/messages", outsiderCookie, nil), http.StatusNotFound)
 }
 
+func TestChatSelfDeleteAndClear(t *testing.T) {
+	e := chatTestNewEnv(t, nil)
+	self := chatTestFindSelfConversation(t, e, e.adminCookie)
+	convID := chatTestStr(self, "id")
+
+	alice, _ := e.createUser("self_alice", "爱丽丝")
+	e.addFriendship(e.admin.ID, alice.ID)
+	directID := e.ensureDirect(e.admin.ID, alice.ID)
+
+	send := func(body map[string]any) map[string]any {
+		res := e.expect(e.req(http.MethodPost, "/api/chat/conversations/"+convID+"/messages", e.adminCookie, body), http.StatusCreated)
+		return chatTestMap(t, res)
+	}
+	keepA := send(map[string]any{"type": "text", "text": "保留一"})
+	doomed := send(map[string]any{"type": "text", "text": "删掉我"})
+	reply := send(map[string]any{"type": "text", "text": "引用它", "replyToId": chatTestStr(doomed, "id")})
+	keepB := send(map[string]any{"type": "text", "text": "保留二"})
+	_ = keepA
+
+	// 普通会话不能调用彻底删除
+	e.expectProblem(e.req(http.MethodPost, "/api/chat/conversations/"+directID+"/messages/delete", e.adminCookie, map[string]any{
+		"ids": []string{chatTestStr(doomed, "id")},
+	}), http.StatusBadRequest, "BAD_REQUEST", "仅文件传输助手支持删除消息")
+
+	// 文件传输助手：删除只移除目标消息，不留系统提示，也不动其他消息
+	delRes := e.expect(e.req(http.MethodPost, "/api/chat/conversations/"+convID+"/messages/delete", e.adminCookie, map[string]any{
+		"ids": []string{chatTestStr(doomed, "id"), id.New()},
+	}), http.StatusOK)
+	delBody := chatTestMap(t, delRes)
+	if deleted, _ := delBody["deleted"].([]any); len(deleted) != 1 || deleted[0] != chatTestStr(doomed, "id") {
+		t.Fatalf("deleted=%v", delBody["deleted"])
+	}
+	if chatTestNum(delBody, "skipped") != 1 {
+		t.Fatalf("skipped=%s", delRes.body)
+	}
+	updatedReply := false
+	for _, raw := range chatTestList(t, delRes, "messages") {
+		if chatTestStr(raw, "id") == chatTestStr(reply, "id") {
+			updatedReply = true
+			if raw["replyTo"] != nil {
+				t.Fatalf("reply should be cleared after target delete: %+v", raw)
+			}
+		}
+	}
+	if !updatedReply {
+		t.Fatalf("missing updated reply: %s", delRes.body)
+	}
+	convMap, _ := delBody["conversation"].(map[string]any)
+	last, _ := convMap["lastMessage"].(map[string]any)
+	if last == nil || chatTestStr(last, "id") != chatTestStr(keepB, "id") {
+		t.Fatalf("conversation preview=%+v", convMap)
+	}
+	list := e.expect(e.req(http.MethodGet, "/api/chat/conversations/"+convID+"/messages?limit=200", e.adminCookie, nil), http.StatusOK)
+	items := chatTestList(t, list, "items")
+	if len(items) != 3 {
+		t.Fatalf("items=%s", list.body)
+	}
+	for _, item := range items {
+		if chatTestStr(item, "id") == chatTestStr(doomed, "id") || item["type"] == "system" {
+			t.Fatalf("deleted message or recall marker remains: %+v", item)
+		}
+	}
+	var removedRows int
+	if err := e.db.SQL.QueryRow("SELECT COUNT(*) FROM chat_message WHERE id = ?", chatTestStr(doomed, "id")).Scan(&removedRows); err != nil || removedRows != 0 {
+		t.Fatalf("deleted row count=%d err=%v", removedRows, err)
+	}
+
+	// 文件传输助手：清空直接删除全部消息行并释放附件引用
+	key := e.storeChatBlob(e.admin.ID, chatTestPNG(), "image/png")
+	e.expect(e.req(http.MethodPost, "/api/chat/conversations/"+convID+"/messages", e.adminCookie, map[string]any{
+		"type": "image", "key": key, "name": "self.png",
+	}), http.StatusCreated)
+	var refCount int
+	if err := e.db.SQL.QueryRow("SELECT COUNT(*) FROM library_ref WHERE owner_type = 'chat' AND blob_hash = ?", key).Scan(&refCount); err != nil || refCount == 0 {
+		t.Fatalf("chat refs before clear=%d err=%v", refCount, err)
+	}
+	clearRes := e.expect(e.req(http.MethodPost, "/api/chat/conversations/"+convID+"/messages/clear", e.adminCookie, map[string]any{}), http.StatusOK)
+	clearBody := chatTestMap(t, clearRes)
+	clearedAt := chatTestNum(clearBody, "clearedAt")
+	if clearBody["cleared"] != true || clearedAt <= 0 || chatTestStr(clearBody, "clearedId") != "" {
+		t.Fatalf("clear response=%s", clearRes.body)
+	}
+	emptyList := e.expect(e.req(http.MethodGet, "/api/chat/conversations/"+convID+"/messages?limit=200", e.adminCookie, nil), http.StatusOK)
+	if len(chatTestList(t, emptyList, "items")) != 0 {
+		t.Fatalf("self clear should remove all messages: %s", emptyList.body)
+	}
+	var rowCount int
+	if err := e.db.SQL.QueryRow("SELECT COUNT(*) FROM chat_message WHERE conversation_id = ?", convID).Scan(&rowCount); err != nil || rowCount != 0 {
+		t.Fatalf("message rows after self clear=%d err=%v", rowCount, err)
+	}
+	if err := e.db.SQL.QueryRow("SELECT COUNT(*) FROM library_ref WHERE owner_type = 'chat' AND blob_hash = ?", key).Scan(&refCount); err != nil || refCount != 0 {
+		t.Fatalf("chat refs after self clear=%d err=%v", refCount, err)
+	}
+	afterClear := chatTestFindSelfConversation(t, e, e.adminCookie)
+	clearedLast, _ := afterClear["lastMessage"].(map[string]any)
+	if clearedLast == nil || clearedLast["content"] != "聊天记录已清空" || chatTestNum(clearedLast, "createdAt") != clearedAt {
+		t.Fatalf("self clear preview=%+v", afterClear)
+	}
+}
+
 func TestChatAttachmentSecurityAndCleanup(t *testing.T) {
 	e := chatTestNewEnv(t, nil)
 	alice, aliceCookie := e.createUser("alice_a", "爱丽丝")

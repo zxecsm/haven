@@ -578,6 +578,14 @@ func (r *chatRepo) deleteMessagesByIDs(ctx context.Context, ids []string) (int64
 	return changes, nil
 }
 
+func (r *chatRepo) deleteMessagesByConversation(ctx context.Context, convID string) (int64, error) {
+	res, err := r.q.ExecContext(ctx, `DELETE FROM chat_message WHERE conversation_id = ?`, convID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (r *chatRepo) listFullyClearedMessages(ctx context.Context, convID string, limit int) ([]chatMessageRow, error) {
 	rows, err := r.q.QueryContext(ctx,
 		`SELECT m.rowid, m.id, m.conversation_id, m.from_id, m.type, m.content, m.meta,
@@ -950,6 +958,7 @@ func (r *chatRepo) clearThread(ctx context.Context, userID, convID string, clear
 	_, err := r.q.ExecContext(ctx,
 		`UPDATE chat_thread SET
 		   cleared_at = ?, cleared_id = ?,
+		   last_message_at = ?,
 		   last_read_at = ?, last_read_id = ?,
 		   last_message_id = NULL,
 		   last_message_kind = 'cleared',
@@ -958,7 +967,7 @@ func (r *chatRepo) clearThread(ctx context.Context, userID, convID string, clear
 		   unread = 0,
 		   updated_at = ?
 		 WHERE user_id = ? AND conversation_id = ?`,
-		clearedAt, clearedID, clearedAt, clearedID, preview, userID, now, userID, convID)
+		clearedAt, clearedID, clearedAt, clearedAt, clearedID, preview, userID, now, userID, convID)
 	return err
 }
 

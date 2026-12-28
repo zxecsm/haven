@@ -42,6 +42,7 @@ export interface ChatMessageQuery {
 }
 
 export type ChatRecallResult = Schemas['ChatRecallResponse'];
+export type ChatDeleteResult = Schemas['ChatDeleteResponse'];
 export type GroupNicknameResult = Schemas['ChatGroupNicknameResponse'];
 export type ChatConversationPage = Schemas['ChatConversationPage'];
 export type FriendSearchPage = Schemas['ChatFriendSearchPage'];
@@ -84,6 +85,13 @@ export const chatApi = {
   /** 撤回自己发的消息，返回真正撤回的 id 和被跳过的数量 */
   recall(conversationId: string, ids: string[]): Promise<ChatRecallResult> {
     return post<ChatRecallResult>(`/chat/conversations/${conversationId}/messages/recall`, { ids });
+  },
+
+  /** 仅文件传输助手：彻底删除消息（不保留撤回提示），返回被删 id、回复更新与会话预览 */
+  deleteMessages(conversationId: string, ids: string[]): Promise<ChatDeleteResult> {
+    return post<ChatDeleteResult>(`/chat/conversations/${conversationId}/messages/delete`, {
+      ids,
+    });
   },
 
   /** 清空当前用户自己的会话视图，返回清空水位便于处理并发新消息 */

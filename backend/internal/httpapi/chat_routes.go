@@ -20,6 +20,7 @@ func (s *serverState) registerChatRoutes(api *gin.RouterGroup) {
 	chat.GET("/conversations/:id/messages", s.handleChatMessages)
 	chat.POST("/conversations/:id/messages", s.handleChatSend)
 	chat.POST("/conversations/:id/messages/recall", s.handleChatRecall)
+	chat.POST("/conversations/:id/messages/delete", s.handleChatDelete)
 	chat.POST("/conversations/:id/messages/clear", s.handleChatClear)
 	chat.POST("/conversations/:id/messages/forward", s.handleChatForward)
 	chat.POST("/conversations/:id/read", s.handleChatRead)
@@ -160,6 +161,26 @@ func (s *serverState) handleChatRecall(c *gin.Context) {
 	}
 	user := currentUserFrom(c)
 	result, err := s.chatRecall(c.Request.Context(), user.ID, id, ids)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+func (s *serverState) handleChatDelete(c *gin.Context) {
+	id, err := chatParseParamULID(c, "id")
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	ids, err := parseChatBatchIDs(c, s, "ids")
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	result, err := s.chatDeleteMessages(c.Request.Context(), user.ID, id, ids)
 	if err != nil {
 		abortWithError(c, err)
 		return

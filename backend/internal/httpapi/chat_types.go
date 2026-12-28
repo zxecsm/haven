@@ -370,6 +370,13 @@ type chatRecallResponse struct {
 	Messages []chatMessagePublic `json:"messages"`
 }
 
+type chatDeleteResponse struct {
+	Deleted      []string                `json:"deleted"`
+	Skipped      int                     `json:"skipped"`
+	Messages     []chatMessagePublic     `json:"messages"`
+	Conversation *chatConversationPublic `json:"conversation"`
+}
+
 type chatForwardResponse struct {
 	Forwarded int                 `json:"forwarded"`
 	Messages  []chatMessagePublic `json:"messages"`

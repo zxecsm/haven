@@ -82,6 +82,7 @@
 - `chat`：聊天/好友/群组实时事件，按 `kind` 区分（无 `kind` 时为新消息事件）：
   - 新消息：`{"conversationId":"...","message": ChatMessage}`（`message.mine` 按接收者计算）。
   - `messages-recalled`：`{"kind":"messages-recalled","conversationId":"...","ids":[...],"messages":[...ChatMessage]}`。
+  - `messages-deleted`：`{"kind":"messages-deleted","conversationId":"...","ids":[...],"messages":[...ChatMessage],"conversation": ChatConversation}`（仅文件传输助手，`messages` 为引用被删消息的回复更新）。
   - `conversation-cleared`：`{"kind":"conversation-cleared","conversationId":"..."}`。
   - `conversation-read`：`{"kind":"conversation-read","conversationId":"..."}` 或 `{"kind":"conversation-read","conversationIds":[...]}`。
   - `all-read`：`{"kind":"all-read"}`。

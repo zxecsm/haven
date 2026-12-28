@@ -4201,6 +4201,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/chat/conversations/{id}/messages/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 彻底删除文件传输助手中的消息
+         * @description 仅文件传输助手（self）可用；直接删除消息行并释放附件引用，不保留撤回提示。
+         */
+        post: operations["deleteChatMessages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/chat/conversations/{id}/messages/clear": {
         parameters: {
             query?: never;
@@ -4210,7 +4230,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 清空当前用户会话视图 */
+        /** 清空当前用户会话视图（文件传输助手彻底删除全部消息） */
         post: operations["clearChatMessages"];
         delete?: never;
         options?: never;
@@ -7456,6 +7476,12 @@ export interface components {
             recalled: string[];
             skipped: number;
             messages: components["schemas"]["ChatMessage"][];
+        };
+        ChatDeleteResponse: {
+            deleted: string[];
+            skipped: number;
+            messages: components["schemas"]["ChatMessage"][];
+            conversation: components["schemas"]["ChatConversation"];
         };
         ChatForwardResponse: {
             forwarded: number;
@@ -16588,6 +16614,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatRecallResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteChatMessages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["IdsRequest"];
+            };
+        };
+        responses: {
+            /** @description 删除结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatDeleteResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -1283,11 +1283,132 @@ func cacheGroupNicknameFallback(cache *chatDisplayCache, convID, userID string) 
 	return cache.cachedGroupNickname(convID, userID)
 }
 
+func (s *serverState) chatIsSelfConversation(ctx context.Context, repo *chatRepo, conv *chatConversationRow, userID string) (bool, error) {
+	if conv == nil || conv.Type != chatConvDirect {
+		return false, nil
+	}
+	peerID, err := s.chatDirectPeerID(ctx, repo, conv.ID, userID)
+	if err != nil {
+		return false, err
+	}
+	return peerID == userID, nil
+}
+
+/* chatDeleteMessages 仅用于文件传输助手：绕过撤回提示，直接从库里删除消息。 */
+func (s *serverState) chatDeleteMessages(ctx context.Context, userID, convID string, ids []string) (*chatDeleteResponse, error) {
+	repo := s.chatRepo()
+	conv, member, err := s.chatRequireConversationMember(ctx, repo, userID, convID)
+	if err != nil {
+		return nil, err
+	}
+	self, err := s.chatIsSelfConversation(ctx, repo, conv, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !self {
+		return nil, apperr.BadRequest("仅文件传输助手支持删除消息")
+	}
+	uniqueIDs := chatUniqueStrings(ids)
+	rows := make([]chatMessageRow, 0, len(uniqueIDs))
+	for _, msgID := range uniqueIDs {
+		row, err := repo.findMessage(ctx, msgID)
+		if err != nil {
+			return nil, err
+		}
+		if row == nil {
+			continue
+		}
+		if row.ConversationID != convID || row.Type == chatTypeSystem || chatStringOrEmpty(row.FromID) != userID {
+			continue
+		}
+		if member.JoinedRowid > 0 && row.Rowid <= member.JoinedRowid {
+			continue
+		}
+		rows = append(rows, *row)
+	}
+	if len(rows) == 0 {
+		conversation, err := s.chatConversation(ctx, userID, convID)
+		if err != nil {
+			return nil, err
+		}
+		return &chatDeleteResponse{
+			Deleted: []string{}, Skipped: len(uniqueIDs),
+			Messages: []chatMessagePublic{}, Conversation: conversation,
+		}, nil
+	}
+	deletedIDs := make([]string, 0, len(rows))
+	attachments := make([]string, 0)
+	for _, row := range rows {
+		deletedIDs = append(deletedIDs, row.ID)
+		if row.Type != chatTypeText && row.Type != chatTypeSystem && row.Content != "" {
+			attachments = append(attachments, row.Content)
+		}
+	}
+	replies, err := repo.findRepliesTo(ctx, deletedIDs)
+	if err != nil {
+		return nil, err
+	}
+	replyIDs := make([]string, 0, len(replies))
+	for _, row := range replies {
+		replyIDs = append(replyIDs, row.ID)
+	}
+	now := timeutil.NowMs()
+	if err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		txRepo := chatTxRepo(tx)
+		if _, err := txRepo.deleteMessagesByIDs(ctx, deletedIDs); err != nil {
+			return err
+		}
+		return txRepo.recomputeThread(ctx, userID, convID, now)
+	}); err != nil {
+		return nil, err
+	}
+	updatedReplies := make([]chatMessageRow, 0, len(replyIDs))
+	if len(replyIDs) > 0 {
+		replyRows, err := repo.findMessagesByIDs(ctx, replyIDs)
+		if err != nil {
+			return nil, err
+		}
+		updatedReplies = append(updatedReplies, replyRows...)
+	}
+	cache := newChatDisplayCache(s, ctx)
+	ptrRows := make([]*chatMessageRow, 0, len(updatedReplies))
+	for i := range updatedReplies {
+		ptrRows = append(ptrRows, &updatedReplies[i])
+	}
+	cache.preloadReplyTargets(ptrRows)
+	replyMessages := make([]chatMessagePublic, 0, len(updatedReplies))
+	for i := range updatedReplies {
+		replyMessages = append(replyMessages, *s.chatToPublicMessage(&updatedReplies[i], userID, cache, conv))
+	}
+	conversation, err := s.chatConversation(ctx, userID, convID)
+	if err != nil {
+		return nil, err
+	}
+	s.pushToUser(userID, "chat", map[string]any{
+		"kind": "messages-deleted", "conversationId": convID,
+		"ids": deletedIDs, "messages": replyMessages, "conversation": conversation,
+	})
+	if err := s.chatDropUnusedAttachments(ctx, attachments); err != nil && s.logger != nil {
+		s.logger.Warn("清理聊天附件引用失败")
+	}
+	return &chatDeleteResponse{
+		Deleted: deletedIDs, Skipped: len(uniqueIDs) - len(rows),
+		Messages: replyMessages, Conversation: conversation,
+	}, nil
+}
+
 func (s *serverState) chatClear(ctx context.Context, userID, convID string) (*chatClearResponse, error) {
 	repo := s.chatRepo()
 	conv, _, err := s.chatRequireConversationMember(ctx, repo, userID, convID)
 	if err != nil {
 		return nil, err
+	}
+	self, err := s.chatIsSelfConversation(ctx, repo, conv, userID)
+	if err != nil {
+		return nil, err
+	}
+	if self {
+		return s.chatClearSelf(ctx, userID, convID)
 	}
 	latest, err := repo.latestVisibleMessage(ctx, userID, convID)
 	if err != nil {
@@ -1328,6 +1449,45 @@ func (s *serverState) chatClear(ctx context.Context, userID, convID string) (*ch
 		}
 	}()
 	return &chatClearResponse{Cleared: true, ClearedAt: clearedAt, ClearedID: clearedID}, nil
+}
+
+/* chatClearSelf 文件传输助手只有一个成员，清空直接删除全部消息行并回收附件引用。 */
+func (s *serverState) chatClearSelf(ctx context.Context, userID, convID string) (*chatClearResponse, error) {
+	preview := "聊天记录已清空"
+	var clearedAt int64
+	attachments := make([]string, 0)
+	if err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		txRepo := chatTxRepo(tx)
+		keys, err := txRepo.fileContentsInConversation(ctx, convID)
+		if err != nil {
+			return err
+		}
+		if _, err := txRepo.deleteMessagesByConversation(ctx, convID); err != nil {
+			return err
+		}
+		clearedAt = timeutil.NowMs()
+		peer := userID
+		if err := txRepo.ensureThread(ctx, userID, convID, &peer, clearedAt); err != nil {
+			return err
+		}
+		if err := txRepo.clearThread(ctx, userID, convID, clearedAt, "", preview, clearedAt); err != nil {
+			return err
+		}
+		attachments = keys
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	s.pushToUser(userID, "chat", map[string]any{
+		"kind": "conversation-cleared", "conversationId": convID,
+		"clearedAt": clearedAt, "clearedId": "",
+	})
+	if len(attachments) > 0 {
+		if err := s.chatDropUnusedAttachments(ctx, attachments); err != nil && s.logger != nil {
+			s.logger.Warn("清理聊天附件引用失败")
+		}
+	}
+	return &chatClearResponse{Cleared: true, ClearedAt: clearedAt, ClearedID: ""}, nil
 }
 
 func (s *serverState) chatForward(ctx context.Context, userID, convID string, ids []string, toConvID string) (*chatForwardResponse, error) {
