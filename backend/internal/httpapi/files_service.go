@@ -842,6 +842,8 @@ func (s *serverState) fileReadText(ctx context.Context, userID, rel string) (map
 }
 
 func (s *serverState) fileWriteText(ctx context.Context, userID, rel, content string) (map[string]any, error) {
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
 	resolved, err := s.fileResolveExisting(ctx, userID, rel)

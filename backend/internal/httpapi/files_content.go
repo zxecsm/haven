@@ -22,6 +22,22 @@ const (
 	fileDraftContentFilePerm    = 0o600
 )
 
+// fileContentCleanupStats 记录一次孤儿草稿/历史正文清理的结果。
+type fileContentCleanupStats struct {
+	DraftFiles    int64
+	RevisionFiles int64
+	Bytes         int64
+}
+
+func (r fileContentCleanupStats) Files() int64 {
+	return r.DraftFiles + r.RevisionFiles
+}
+
+func (s *serverState) lockFileContentRead() func() {
+	s.fileContentGate.RLock()
+	return s.fileContentGate.RUnlock
+}
+
 // 草稿固定按“用户 + 路径”映射到一个文件，自动保存时原子覆盖，避免频繁产生垃圾文件。
 func fileDraftContentKey(userID, path string) string {
 	return library.FullHashBuffer([]byte(userID + "\x00" + path))
@@ -102,61 +118,70 @@ func (s *serverState) fileRevisionReadBlob(hash string) ([]byte, error) {
 }
 
 // fileContentCleanupOrphans 删除超过宽限期且数据库已无引用的草稿/历史正文文件。
-// 宽限期用于避开“正文已落盘、元数据尚未提交”的并发窗口。
-func (s *serverState) fileContentCleanupOrphans(ctx context.Context, grace time.Duration) (int, error) {
+// 自动清理传入宽限期避开并发写入窗口；手动清理会在持写锁后传入 0 立即清理。
+func (s *serverState) fileContentCleanupOrphans(
+	ctx context.Context,
+	grace time.Duration,
+	onRemove func(draft bool, size int64),
+) (fileContentCleanupStats, error) {
+	stats := fileContentCleanupStats{}
 	if s == nil || s.db == nil || s.db.SQL == nil {
-		return 0, nil
+		return stats, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.fileContentGate.Lock()
+	defer s.fileContentGate.Unlock()
+
 	revisionHashes := map[string]struct{}{}
 	rows, err := s.db.SQL.QueryContext(ctx, `SELECT DISTINCT hash FROM file_revision`)
 	if err != nil {
-		return 0, err
+		return stats, err
 	}
 	for rows.Next() {
 		var hash string
 		if err := rows.Scan(&hash); err != nil {
 			_ = rows.Close()
-			return 0, err
+			return stats, err
 		}
 		revisionHashes[hash] = struct{}{}
 	}
 	if err := rows.Close(); err != nil {
-		return 0, err
+		return stats, err
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return stats, err
 	}
 
 	draftKeys := map[string]struct{}{}
 	rows, err = s.db.SQL.QueryContext(ctx, `SELECT user_id, path FROM file_draft`)
 	if err != nil {
-		return 0, err
+		return stats, err
 	}
 	for rows.Next() {
 		var userID, path string
 		if err := rows.Scan(&userID, &path); err != nil {
 			_ = rows.Close()
-			return 0, err
+			return stats, err
 		}
 		draftKeys[fileDraftContentKey(userID, path)] = struct{}{}
 	}
 	if err := rows.Close(); err != nil {
-		return 0, err
+		return stats, err
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return stats, err
 	}
 
 	cutoff := time.Now().Add(-grace)
-	removed := 0
-	cleanupDir := func(root string, keep map[string]struct{}) int {
-		count := 0
-		_ = filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+	cleanupDir := func(root string, keep map[string]struct{}, draft bool) error {
+		return filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return nil
 			}
-			if ctx != nil && ctx.Err() != nil {
-				return ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 				return nil
@@ -168,14 +193,26 @@ func (s *serverState) fileContentCleanupOrphans(ctx context.Context, grace time.
 			if err != nil || info.ModTime().After(cutoff) {
 				return nil
 			}
-			if err := os.Remove(current); err == nil {
-				count++
+			if err := os.Remove(current); err != nil {
+				return nil
+			}
+			if draft {
+				stats.DraftFiles++
+			} else {
+				stats.RevisionFiles++
+			}
+			stats.Bytes += info.Size()
+			if onRemove != nil {
+				onRemove(draft, info.Size())
 			}
 			return nil
 		})
-		return count
 	}
-	removed += cleanupDir(s.paths.FileRevisionsDir, revisionHashes)
-	removed += cleanupDir(s.paths.FileDraftsDir, draftKeys)
-	return removed, nil
+	if err := cleanupDir(s.paths.FileRevisionsDir, revisionHashes, false); err != nil {
+		return stats, err
+	}
+	if err := cleanupDir(s.paths.FileDraftsDir, draftKeys, true); err != nil {
+		return stats, err
+	}
+	return stats, nil
 }

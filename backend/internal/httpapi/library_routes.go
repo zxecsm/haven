@@ -235,6 +235,13 @@ func libraryCleanupHooks(ctx *taskRunContext) *library.CleanupHooks {
 	}
 }
 
+type libraryCleanupTaskResult struct {
+	library.LibrarySweepResult
+	RemovedDraftFiles    int64 `json:"removedDraftFiles"`
+	RemovedRevisionFiles int64 `json:"removedRevisionFiles"`
+	FreedContentBytes    int64 `json:"freedContentBytes"`
+}
+
 func (s *serverState) handleLibraryCleanup(c *gin.Context) {
 	user := currentUserFrom(c)
 	task := s.taskStart(user.ID, taskStartOptions{
@@ -242,7 +249,24 @@ func (s *serverState) handleLibraryCleanup(c *gin.Context) {
 		Type:  "library-cleanup",
 		Title: "清理未使用的文件",
 	}, func(ctx *taskRunContext) (any, error) {
-		return s.lib.SweepLibrary(ctx, libraryCleanupHooks(ctx))
+		hooks := libraryCleanupHooks(ctx)
+		result, err := s.lib.SweepLibrary(ctx, hooks)
+		if err != nil {
+			return nil, err
+		}
+		hooks.SetDetail("清理无引用的草稿与历史版本正文")
+		cleaned, err := s.fileContentCleanupOrphans(ctx, 0, func(_ bool, size int64) {
+			hooks.Add(1, size, 1, "")
+		})
+		if err != nil {
+			return nil, err
+		}
+		return libraryCleanupTaskResult{
+			LibrarySweepResult:   result,
+			RemovedDraftFiles:    cleaned.DraftFiles,
+			RemovedRevisionFiles: cleaned.RevisionFiles,
+			FreedContentBytes:    cleaned.Bytes,
+		}, nil
 	})
 	c.JSON(http.StatusAccepted, gin.H{"task": task})
 }

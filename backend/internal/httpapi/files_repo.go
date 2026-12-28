@@ -715,6 +715,8 @@ func fileRemoveExtrasForPath(ctx context.Context, s *serverState, userID, path s
 	if s == nil || s.db == nil {
 		return
 	}
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
 	_, _ = fileRevisionRemoveByPathTree(ctx, s, userID, path)

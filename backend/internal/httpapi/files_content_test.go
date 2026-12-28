@@ -166,12 +166,12 @@ func TestFileContentCleanupOrphans(t *testing.T) {
 	}
 
 	// 有引用且未过宽限期时保留。
-	removed, err := e.state.fileContentCleanupOrphans(ctx, time.Hour)
+	cleaned, err := e.state.fileContentCleanupOrphans(ctx, time.Hour, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed != 0 {
-		t.Fatalf("cleanup removed referenced blobs: %d", removed)
+	if cleaned.Files() != 0 {
+		t.Fatalf("cleanup removed referenced blobs: %d", cleaned.Files())
 	}
 	if _, err := os.Stat(blob); err != nil {
 		t.Fatalf("referenced blob should stay: %v", err)
@@ -180,14 +180,71 @@ func TestFileContentCleanupOrphans(t *testing.T) {
 	if res := e.jsonReq(http.MethodDelete, filesTestQuery("/api/files/revisions", map[string]string{"path": "/history.txt"}), e.adminCookie, nil); res.code != http.StatusOK {
 		t.Fatalf("clear revisions failed: %d %s", res.code, res.body)
 	}
-	removed, err = e.state.fileContentCleanupOrphans(ctx, 0)
+	cleaned, err = e.state.fileContentCleanupOrphans(ctx, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed != 1 {
-		t.Fatalf("cleanup removed %d, want 1", removed)
+	if cleaned.RevisionFiles != 1 || cleaned.Bytes == 0 {
+		t.Fatalf("cleanup stats unexpected: %+v", cleaned)
 	}
 	if _, err := os.Stat(blob); !os.IsNotExist(err) {
 		t.Fatalf("unreferenced blob should be removed: %v", err)
+	}
+}
+
+func TestManualLibraryCleanupRemovesOrphanFileContentImmediately(t *testing.T) {
+	e := filesTestNewEnv(t)
+	e.state.registerLibraryRoutes(e.engine.Group("/api"))
+
+	// 历史版本：清空元数据后正文成为孤儿，且刚刚写入、不满足自动清理的宽限期。
+	e.createFile(e.adminCookie, "/", "manual-history.txt", "v1")
+	if res := e.jsonReq(http.MethodPut, "/api/files/text", e.adminCookie, map[string]any{
+		"path": "/manual-history.txt", "content": "v2",
+	}); res.code != http.StatusOK {
+		t.Fatalf("write text failed: %d %s", res.code, res.body)
+	}
+	var hash string
+	if err := e.db.SQL.QueryRow(`SELECT hash FROM file_revision WHERE user_id = ? AND path = ?`, e.adminID, "/manual-history.txt").Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := e.state.fileRevisionContentPath(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := e.jsonReq(http.MethodDelete, filesTestQuery("/api/files/revisions", map[string]string{"path": "/manual-history.txt"}), e.adminCookie, nil); res.code != http.StatusOK {
+		t.Fatalf("clear revisions failed: %d %s", res.code, res.body)
+	}
+
+	// 草稿：只删除元数据模拟孤儿正文。
+	e.createFile(e.adminCookie, "/", "manual-draft.txt", "d")
+	if res := e.jsonReq(http.MethodPut, "/api/files/draft", e.adminCookie, map[string]any{
+		"path": "/manual-draft.txt", "content": "unsaved",
+	}); res.code != http.StatusOK {
+		t.Fatalf("save draft failed: %d %s", res.code, res.body)
+	}
+	draftPath := filepath.Join(e.paths.FileDraftsDir, fileDraftContentKey(e.adminID, "/manual-draft.txt"))
+	if _, err := e.db.SQL.Exec(`DELETE FROM file_draft WHERE user_id = ? AND path = ?`, e.adminID, "/manual-draft.txt"); err != nil {
+		t.Fatal(err)
+	}
+
+	start := e.jsonReq(http.MethodPost, "/api/library/cleanup", e.adminCookie, nil)
+	if start.code != http.StatusAccepted {
+		t.Fatalf("start manual cleanup failed: %d %s", start.code, start.body)
+	}
+	taskID := start.decode(t)["task"].(map[string]any)["id"].(string)
+	done := e.waitTask(e.adminCookie, taskID)
+	if done["status"] != "done" {
+		t.Fatalf("manual cleanup failed: %+v", done)
+	}
+	result := done["result"].(map[string]any)
+	if int(result["removedRevisionFiles"].(float64)) != 1 ||
+		int(result["removedDraftFiles"].(float64)) != 1 ||
+		int(result["freedContentBytes"].(float64)) == 0 {
+		t.Fatalf("manual cleanup result unexpected: %+v", result)
+	}
+	for _, path := range []string{blob, draftPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("orphan content should be removed immediately: %s (%v)", path, err)
+		}
 	}
 }

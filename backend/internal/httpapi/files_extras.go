@@ -154,6 +154,8 @@ func (s *serverState) fileRecordHistory(ctx context.Context, userID, rel string)
 }
 
 func (s *serverState) fileDraftGet(ctx context.Context, userID, rel string) (*fileDraftView, error) {
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	normalized, err := fileNormalizeRelReadWith(rel, s.fileAllowConfigDir(ctx, userID))
 	if err != nil {
 		return nil, err
@@ -189,6 +191,8 @@ func (s *serverState) fileSaveDraft(ctx context.Context, userID, rel, content st
 		return nil, apperr.BadRequest("草稿超过可编辑大小上限")
 	}
 	hash := library.FullHashBuffer([]byte(content))
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
 
@@ -228,6 +232,8 @@ func (s *serverState) fileRemoveDraft(ctx context.Context, userID, rel string) e
 	if err != nil {
 		return err
 	}
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
 	if _, err := fileDraftRemove(ctx, s, userID, normalized); err != nil {
@@ -259,6 +265,8 @@ func (s *serverState) fileRevisions(ctx context.Context, userID, rel string) ([]
 }
 
 func (s *serverState) fileRevisionGet(ctx context.Context, userID, revisionID string) (*fileRevisionDetail, error) {
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	row, err := fileRevisionFindOwned(ctx, s, userID, revisionID)
 	if err != nil {
 		return nil, err
@@ -281,12 +289,16 @@ func (s *serverState) fileClearRevisions(ctx context.Context, userID, rel string
 	if err != nil {
 		return 0, err
 	}
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
 	return fileRevisionRemoveByPath(ctx, s, userID, normalized)
 }
 
 func (s *serverState) fileCleanupOrphanRevisions(ctx context.Context, userID string) (int, error) {
+	unlockContent := s.lockFileContentRead()
+	defer unlockContent()
 	unlock := s.fileContentLocks.lock("file-content:" + userID)
 	defer unlock()
 	paths, err := fileRevisionPaths(ctx, s, userID)

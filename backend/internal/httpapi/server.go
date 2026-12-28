@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -58,6 +59,7 @@ type serverState struct {
 	realtime                   *realtimeHub
 	fileEvents                 *fileChangeNotifier
 	fileContentLocks           keyedMutex
+	fileContentGate            sync.RWMutex
 	searchLocks                keyedMutex
 }
 

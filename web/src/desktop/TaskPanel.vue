@@ -137,6 +137,9 @@ function summary(task: TaskView): string {
         orphanFiles?: number;
         removedDirs?: number;
         movedBytes?: number;
+        removedDraftFiles?: number;
+        removedRevisionFiles?: number;
+        freedContentBytes?: number;
       };
       const parts: string[] = [];
       if (cleanup.removedRefs) parts.push(`${formatCount(cleanup.removedRefs)} 条失效记录`);
@@ -145,6 +148,12 @@ function summary(task: TaskView): string {
       if (cleanup.removedBlobs) parts.push(`${formatCount(cleanup.removedBlobs)} 个未使用文件`);
       if (cleanup.orphanFiles) parts.push(`${formatCount(cleanup.orphanFiles)} 个残留文件`);
       if (cleanup.removedDirs) parts.push(`${formatCount(cleanup.removedDirs)} 个空文件夹`);
+      const contentFiles = (cleanup.removedDraftFiles ?? 0) + (cleanup.removedRevisionFiles ?? 0);
+      if (contentFiles > 0) {
+        parts.push(
+          `${formatCount(contentFiles)} 个草稿/历史正文 · 释放 ${formatSize(cleanup.freedContentBytes ?? 0)}`,
+        );
+      }
       return `${parts.length > 0 ? parts.join(' · ') : '没有可清理的内容'} · 待清理 ${formatSize(
         cleanup.movedBytes ?? 0,
       )}`;
