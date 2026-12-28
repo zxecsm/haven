@@ -326,9 +326,35 @@ export default function register(suite) {
       await historyPanel.waitFor({ state: 'visible', timeout: 5000 });
       const historyText = await historyPanel.innerText();
       assert(historyText.includes('cat hello.txt'), 'history shows sent command');
+
+      // 历史命令搜索：大小写不敏感过滤与无匹配提示
+      const historySearch = historyPanel.locator('input[placeholder="搜索历史命令"]');
+      await historySearch.fill('HELLO');
+      await until(
+        async () => {
+          const items = await historyPanel.locator('.history-item').allInnerTexts();
+          return items.length > 0 && items.every((item) => item.toLowerCase().includes('hello'));
+        },
+        { label: 'history filtered by search' },
+      );
+      await historySearch.fill('no-such-history-command');
+      await until(async () => (await historyPanel.locator('.history-item').count()) === 0, {
+        label: 'history search no match',
+      });
+      assert(
+        (await historyPanel.locator('.history-empty').innerText()).includes('没有匹配的历史命令'),
+        'history shows empty search hint',
+      );
+      await historySearch.fill('hello');
       await historyPanel.locator('.history-item').filter({ hasText: 'cat hello.txt' }).first().click();
       const cmdInput = app.locator('.command-bar input[placeholder^="输入命令"]');
       assert((await cmdInput.inputValue()) === 'cat hello.txt', 'history item fills command input');
+      await historyBtn.click();
+      assert(
+        (await historyPanel.locator('input[placeholder="搜索历史命令"]').inputValue()) === '',
+        'history search resets after reopening',
+      );
+      await historyPanel.locator('.history-item').first().click();
       await app.locator('.command-bar button[title="清空"]').click();
       assert((await cmdInput.inputValue()) === '', 'clear command input');
 

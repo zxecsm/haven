@@ -1410,6 +1410,16 @@ const commandInputRef = ref<HTMLInputElement>();
 const history = ref<string[]>([]);
 const historyIndex = ref(-1);
 const historyOpen = ref(false);
+const historySearch = ref('');
+const historyKeyword = computed(() => historySearch.value.trim());
+const filteredHistory = computed(() => {
+  const keyword = historyKeyword.value.toLocaleLowerCase();
+  if (!keyword) return history.value;
+  return history.value.filter((item) => item.toLocaleLowerCase().includes(keyword));
+});
+watch(historyOpen, (open) => {
+  if (!open) historySearch.value = '';
+});
 const ctrlActive = ref(false);
 const altActive = ref(false);
 const fileManagerOpen = ref(false);
@@ -2265,9 +2275,15 @@ function sendKey(key: string): void {
   if (sequence) sendToTerminal(sequence, false);
 }
 
-function selectHistory(index: number): void {
-  command.value = history.value[index] ?? '';
+function selectHistory(item: string): void {
+  command.value = item;
   historyOpen.value = false;
+}
+
+function handleHistorySearch(source: 'enter' | 'button' | 'clear' | 'debounce'): void {
+  if (source !== 'enter') return;
+  const first = filteredHistory.value[0];
+  if (first) selectHistory(first);
 }
 
 let repeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -2839,19 +2855,37 @@ watch(
 
           <div v-if="historyOpen" class="history-layer" @click.self="historyOpen = false">
             <div class="history-panel" role="menu" aria-label="历史命令">
-              <div class="history-head">历史命令</div>
+              <div class="history-head">
+                <span>历史命令</span>
+                <span v-if="historyKeyword" class="history-count">
+                  {{ filteredHistory.length }}/{{ history.length }}
+                </span>
+              </div>
+              <div class="history-search">
+                <SearchInput
+                  v-model="historySearch"
+                  size="tiny"
+                  placeholder="搜索历史命令"
+                  aria-label="搜索历史命令"
+                  :show-button="false"
+                  @search="handleHistorySearch"
+                />
+              </div>
               <div class="history-list">
                 <button
-                  v-for="(item, index) in history"
+                  v-for="(item, index) in filteredHistory"
                   :key="`${index}:${item}`"
                   type="button"
                   class="history-item"
                   role="menuitem"
                   :title="item"
-                  @click="selectHistory(index)"
+                  @click="selectHistory(item)"
                 >
-                  {{ item }}
+                  <HighlightText :text="item" :query="historyKeyword" />
                 </button>
+                <div v-if="filteredHistory.length === 0" class="history-empty">
+                  没有匹配的历史命令
+                </div>
               </div>
             </div>
           </div>
@@ -3559,11 +3593,25 @@ watch(
 }
 
 .history-head {
+  display: flex;
   flex-shrink: 0;
-  padding: 0.5rem 0.625rem 0.375rem;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 0.625rem 0.25rem;
   font-size: 0.6875rem;
   font-weight: 600;
   color: var(--h-text-dim);
+}
+
+.history-count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-search {
+  flex-shrink: 0;
+  padding: 0 0.5rem 0.5rem;
   border-bottom: 1px solid var(--h-border);
 }
 
@@ -3601,6 +3649,13 @@ watch(
 
 .history-item:active {
   background: var(--h-hover);
+}
+
+.history-empty {
+  padding: 1rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--h-text-dim);
+  text-align: center;
 }
 
 @media (hover: hover) {
