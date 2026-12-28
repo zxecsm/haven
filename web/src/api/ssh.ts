@@ -308,7 +308,7 @@ export const sshApi = {
     );
   },
 
-  sftpDelete(sessionId: string, paths: string[]): Promise<void> {
+  sftpDelete(sessionId: string, paths: string[]): Promise<{ task: TaskView }> {
     return post(`/ssh/sftp/delete`, { sessionId, paths });
   },
 

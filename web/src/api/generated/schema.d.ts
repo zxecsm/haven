@@ -5643,7 +5643,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** SFTP 删除路径 */
+        /** SFTP 批量删除文件或目录（后台任务） */
         post: operations["deleteSSHSFTP"];
         delete?: never;
         options?: never;
@@ -19246,13 +19246,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 已删除 */
-            200: {
+            /** @description 已创建删除任务 */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["TaskResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

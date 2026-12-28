@@ -429,6 +429,7 @@ function handleFinishedTask(task: TaskView): void {
   if (task.status === 'done') {
     if (task.type === 'copy') message.success('复制完成');
     else if (task.type === 'move') message.success('移动完成');
+    else if (task.type === 'delete') message.success('删除完成');
     else if (task.type === 'mode') message.success('权限已更新');
     else if (task.type === 'chown') message.success('所属已更新');
     if (mutation?.cutClear && clipboard.value?.mode === 'cut') clipboard.value = null;
@@ -780,12 +781,10 @@ function removeItem(item: SshRemoteItem): void {
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
-      try {
-        await sshApi.sftpDelete(sessionId.value, [joinPath(path.value, item.name)]);
-        await load();
-      } catch (err) {
-        message.error((err as Error).message);
-      }
+      const ok = await submitTaskRequest(() =>
+        sshApi.sftpDelete(sessionId.value, [joinPath(path.value, item.name)]),
+      );
+      if (ok) message.info('已开始删除');
     },
   });
 }
@@ -993,16 +992,16 @@ function deleteSelected(): void {
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
-      try {
-        await sshApi.sftpDelete(
+      const ok = await submitTaskRequest(() =>
+        sshApi.sftpDelete(
           sessionId.value,
           names.map((name) => joinPath(path.value, name)),
-        );
+        ),
+      );
+      if (ok) {
+        message.info('已开始删除');
         selectionAnchor.value = null;
-      } catch (err) {
-        message.error((err as Error).message);
-      } finally {
-        await load();
+        selected.value = new Set();
       }
     },
   });

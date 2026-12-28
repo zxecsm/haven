@@ -8501,7 +8501,7 @@ paths:
     post:
       tags: [Ssh]
       operationId: deleteSSHSFTP
-      summary: SFTP 删除路径
+      summary: SFTP 批量删除文件或目录（后台任务）
       security:
         - cookieAuth: []
       requestBody:
@@ -8510,11 +8510,11 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SshSFTPDeleteRequest' }
       responses:
-        '200':
-          description: 已删除
+        '202':
+          description: 已创建删除任务
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OkResponse' }
+              schema: { $ref: '#/components/schemas/TaskResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }

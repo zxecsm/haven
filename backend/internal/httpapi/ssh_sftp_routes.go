@@ -383,44 +383,28 @@ func (s *serverState) handleSSHSFTPDelete(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	arr, err := sshArrayValue(obj, "paths", true)
+	paths, err := sshSFTPBodyPaths(s, obj)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	if len(arr) < 1 {
-		abortWithError(c, fieldError("paths", "数值过小：期望 array >=1 项"))
-		return
-	}
-	if limit := s.sshBulkLimit(); len(arr) > limit {
-		abortWithError(c, fieldError("paths", "一次最多操作 "+strconv.Itoa(limit)+" 项"))
-		return
-	}
-	paths := make([]string, 0, len(arr))
-	for i, item := range arr {
-		field := "paths." + strconv.Itoa(i)
-		raw, ok := item.(string)
-		if !ok {
-			abortWithError(c, invalidTypeError(field, "string", item, true))
+	for _, raw := range paths {
+		if sshSFTPNormalizePath(raw) == "/" {
+			abortWithError(c, apperr.BadRequest("不能删除根目录"))
 			return
 		}
-		if err := checkStringRange(raw, field, 1, 4096, "", ""); err != nil {
-			abortWithError(c, err)
-			return
-		}
-		paths = append(paths, raw)
 	}
 	user := currentUserFrom(c)
-	sess, err := s.sshRuntime().sftp.get(c.Request.Context(), user.ID, sessionID)
-	if err != nil {
+	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
 		abortWithError(c, err)
 		return
 	}
-	if err := sshSFTPRemovePaths(sess.sftp, paths); err != nil {
-		abortWithError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	task := s.taskStart(user.ID, taskStartOptions{
+		App: "ssh", Type: "delete", Title: fmt.Sprintf("SSH 删除 %d 个项目", len(paths)), SessionID: sessionID,
+	}, func(tctx *taskRunContext) (any, error) {
+		return s.sshSFTPDeleteTask(user.ID, sessionID, paths, tctx)
+	})
+	c.JSON(http.StatusAccepted, gin.H{"task": task})
 }
 
 func (s *serverState) handleSSHSFTPDownload(c *gin.Context) {

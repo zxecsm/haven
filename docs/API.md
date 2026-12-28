@@ -1006,7 +1006,7 @@ GET /api/notes/stats
 | POST   | `/sftp/mode`         | 批量修改权限任务 `{ sessionId, paths, mode, recursive? }`        |
 | POST   | `/sftp/chown`        | 批量修改所属任务 `{ sessionId, paths, uid, gid, recursive? }`    |
 | POST   | `/sftp/exists`       | 批量检查同名项 `{ sessionId, path, names }`                      |
-| POST   | `/sftp/delete`       | 批量删除 `{ sessionId, paths }`                                 |
+| POST   | `/sftp/delete`       | 批量删除任务 `{ sessionId, paths }`                             |
 | GET    | `/sftp/download`     | 下载（`sessionId`、`path`）                                     |
 | POST   | `/sftp/upload`       | 上传（`sessionId`、`path`、`name`、`conflict?` 查询参数 + multipart `file`，先写临时文件再原子替换） |
 

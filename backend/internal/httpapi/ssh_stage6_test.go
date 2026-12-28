@@ -1206,22 +1206,18 @@ func TestSSHSFTPIntegration(t *testing.T) {
 	}), adminCookie); res.code != http.StatusBadRequest {
 		t.Fatalf("rename root should fail: %d %s", res.code, res.body)
 	}
-	// delete
-	if res := env.do(http.MethodPost, "/api/ssh/sftp/delete", body(map[string]any{
+	// delete（后台任务）
+	sshTestSubmitTask(t, env, adminCookie, adminID, "/api/ssh/sftp/delete", body(map[string]any{
 		"paths": []string{"/docs/b.txt", "/docs/up.bin"},
-	}), adminCookie); res.code != http.StatusOK {
-		t.Fatalf("delete files: %d %s", res.code, res.body)
-	}
+	}), "done")
 	if res := env.do(http.MethodPost, "/api/ssh/sftp/delete", body(map[string]any{
 		"paths": []string{"/"},
 	}), adminCookie); res.code != http.StatusBadRequest {
 		t.Fatalf("delete root should fail: %d %s", res.code, res.body)
 	}
-	if res := env.do(http.MethodPost, "/api/ssh/sftp/delete", body(map[string]any{
+	sshTestSubmitTask(t, env, adminCookie, adminID, "/api/ssh/sftp/delete", body(map[string]any{
 		"paths": []string{"/docs"},
-	}), adminCookie); res.code != http.StatusOK {
-		t.Fatalf("delete dir: %d %s", res.code, res.body)
-	}
+	}), "done")
 
 	// 关闭会话后不可再用
 	if res := env.do(http.MethodDelete, "/api/ssh/sftp/sessions/"+sessionID, nil, adminCookie); res.code != http.StatusNoContent {

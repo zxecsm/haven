@@ -697,24 +697,6 @@ func sshSFTPRemovePath(sftpClient *sftp.Client, target string) error {
 	return sftpClient.RemoveDirectory(target)
 }
 
-func sshSFTPRemovePaths(sftpClient *sftp.Client, paths []string) error {
-	seen := make(map[string]struct{}, len(paths))
-	for _, raw := range paths {
-		target := sshSFTPNormalizePath(raw)
-		if _, ok := seen[target]; ok {
-			continue
-		}
-		seen[target] = struct{}{}
-		if target == "/" {
-			return apperr.BadRequest("不能删除根目录")
-		}
-		if err := sshSFTPRemovePath(sftpClient, target); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func sshSFTPResolveSymlink(sftpClient *sftp.Client, dir string, item *sshRemoteItem) {
 	linkPath := sshSFTPJoinPath(dir, item.Name)
 	target, err := sftpClient.ReadLink(linkPath)

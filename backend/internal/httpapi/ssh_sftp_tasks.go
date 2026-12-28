@@ -217,6 +217,45 @@ func sshSFTPMovePathTask(tctx *taskRunContext, sftpClient *sftp.Client, from, to
 	return nil
 }
 
+// sshSFTPRemovePathTask 递归删除路径，支持取消与进度上报；符号链接只删除链接本身。
+func sshSFTPRemovePathTask(tctx *taskRunContext, sftpClient *sftp.Client, target string) error {
+	if err := tctx.ThrowIfAborted(); err != nil {
+		return err
+	}
+	target = sshSFTPNormalizePath(target)
+	info, err := sftpClient.Lstat(target)
+	if err != nil {
+		return sshSFTPTaskError(tctx, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if err := sftpClient.Remove(target); err != nil {
+			return sshSFTPTaskError(tctx, err)
+		}
+		tctx.Add(taskProgressAdd{Files: 1, Bytes: info.Size()})
+		return nil
+	}
+	entries, err := sftpClient.ReadDir(target)
+	if err != nil {
+		return sshSFTPTaskError(tctx, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "." || name == ".." {
+			continue
+		}
+		if err := sshSFTPRemovePathTask(tctx, sftpClient, sshSFTPJoinPath(target, name)); err != nil {
+			return err
+		}
+	}
+	if err := tctx.ThrowIfAborted(); err != nil {
+		return err
+	}
+	if err := sftpClient.RemoveDirectory(target); err != nil {
+		return sshSFTPTaskError(tctx, err)
+	}
+	return nil
+}
+
 func sshSFTPChmodTree(tctx *taskRunContext, sftpClient *sftp.Client, target string, mode os.FileMode, recursive bool, root bool) error {
 	if err := tctx.ThrowIfAborted(); err != nil {
 		return err
@@ -288,6 +327,43 @@ func sshSFTPChownTree(tctx *taskRunContext, sftpClient *sftp.Client, target stri
 }
 
 /* ------------------------------- 任务执行器 ------------------------------- */
+
+func (s *serverState) sshSFTPDeleteTask(userID, sessionID string, paths []string, tctx *taskRunContext) (map[string]any, error) {
+	sess, mgr, err := s.sshSFTPTaskSession(userID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer mgr.endActivity(sess)
+
+	seen := make(map[string]struct{}, len(paths))
+	targets := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		target := sshSFTPNormalizePath(raw)
+		if target == "/" {
+			return nil, apperr.BadRequest("不能删除根目录")
+		}
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		targets = append(targets, target)
+	}
+	total := int64(len(targets))
+	tctx.Set(taskProgressUpdate{ItemsTotal: &total, Detail: taskStrPtr("正在删除")})
+	removed := make([]string, 0, len(targets))
+	result := func() map[string]any { return map[string]any{"removed": removed} }
+	for _, target := range targets {
+		if err := tctx.ThrowIfAborted(); err != nil {
+			return result(), err
+		}
+		if err := sshSFTPRemovePathTask(tctx, sess.sftp, target); err != nil {
+			return result(), err
+		}
+		removed = append(removed, target)
+		tctx.Add(taskProgressAdd{Items: 1, Detail: taskStrPtr("已删除 " + path.Base(target))})
+	}
+	return result(), nil
+}
 
 func (s *serverState) sshSFTPMoveTask(userID, sessionID string, paths []string, targetDir, conflict string, tctx *taskRunContext) (map[string]any, error) {
 	sess, mgr, err := s.sshSFTPTaskSession(userID, sessionID)
