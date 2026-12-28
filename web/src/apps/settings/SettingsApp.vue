@@ -3697,7 +3697,7 @@ function showAvatar(url: string | null | undefined): boolean {
   flex-direction: column;
   gap: 0.75rem;
   min-height: 0;
-  padding: 0.75rem 1rem 1rem;
+  padding: 0 1rem 1rem;
   overflow-y: auto;
 }
 
@@ -3760,7 +3760,7 @@ function showAvatar(url: string | null | undefined): boolean {
   flex-wrap: wrap;
   gap: 0.1875rem;
   padding: 0.1875rem;
-  margin: 1rem 1rem 0;
+  margin: 1rem 1rem 0.75rem;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.5rem;
@@ -4191,11 +4191,11 @@ function showAvatar(url: string | null | undefined): boolean {
   }
 
   .admin-tabs {
-    margin: 0.75rem 0.75rem 0;
+    margin: 0.75rem;
   }
 
   .admin-body {
-    padding: 0.75rem;
+    padding: 0 0.75rem 0.75rem;
   }
 
   .twofa-setup {
@@ -4223,11 +4223,11 @@ function showAvatar(url: string | null | undefined): boolean {
   }
 
   .admin-tabs {
-    margin: 0.625rem 0.625rem 0;
+    margin: 0.625rem;
   }
 
   .admin-body {
-    padding: 0.625rem;
+    padding: 0 0.625rem 0.625rem;
   }
 }
 </style>
