@@ -86,6 +86,10 @@ type Tab = 'profile' | 'security' | 'desktop' | 'notify' | 'admin';
 type AdminTab = 'overview' | 'users' | 'logs' | 'runtime' | 'settings' | 'api';
 const tab = ref<Tab>('profile');
 const adminTab = ref<AdminTab>('overview');
+const adminBodyRef = ref<HTMLElement | null>(null);
+watch(adminTab, () => {
+  if (adminBodyRef.value) adminBodyRef.value.scrollTop = 0;
+});
 const ADMIN_TABS: Array<{ key: AdminTab; label: string }> = [
   { key: 'overview', label: '概览' },
   { key: 'users', label: '用户' },
@@ -1766,7 +1770,7 @@ function showAvatar(url: string | null | undefined): boolean {
       </footer>
     </aside>
 
-    <main class="content">
+    <main class="content" :class="{ 'admin-content': tab === 'admin' }">
       <!-- 资料 -->
       <section v-if="tab === 'profile'" class="panel">
         <header class="panel-head">
@@ -2361,13 +2365,14 @@ function showAvatar(url: string | null | undefined): boolean {
           </button>
         </div>
 
-        <AdminOverview v-if="adminTab === 'overview'" />
-        <AdminUsers v-else-if="adminTab === 'users'" />
-        <AdminLogs v-else-if="adminTab === 'logs'" />
-        <AdminRuntime v-else-if="adminTab === 'runtime'" />
-        <AdminPublicApi v-else-if="adminTab === 'api'" />
+        <div ref="adminBodyRef" class="admin-body">
+          <AdminOverview v-if="adminTab === 'overview'" />
+          <AdminUsers v-else-if="adminTab === 'users'" />
+          <AdminLogs v-else-if="adminTab === 'logs'" />
+          <AdminRuntime v-else-if="adminTab === 'runtime'" />
+          <AdminPublicApi v-else-if="adminTab === 'api'" />
 
-        <template v-else>
+          <template v-else>
           <header class="panel-head">
             <h2>系统设置</h2>
             <p>仅管理员和超级管理员可见。</p>
@@ -3556,7 +3561,8 @@ function showAvatar(url: string | null | undefined): boolean {
               开始整理
             </NButton>
           </article>
-        </template>
+          </template>
+        </div>
       </section>
 
       <FormDialog
@@ -3664,6 +3670,13 @@ function showAvatar(url: string | null | undefined): boolean {
   overflow-y: auto;
 }
 
+.content.admin-content {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
 .panel {
   display: flex;
   flex-direction: column;
@@ -3672,7 +3685,20 @@ function showAvatar(url: string | null | undefined): boolean {
 }
 
 .admin-panel {
+  flex: 1;
+  gap: 0;
+  min-height: 0;
   max-width: none;
+}
+
+.admin-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+  padding: 0.75rem 1rem 1rem;
+  overflow-y: auto;
 }
 
 .pin-list {
@@ -3729,17 +3755,15 @@ function showAvatar(url: string | null | undefined): boolean {
 }
 
 .admin-tabs {
-  position: sticky;
-  top: 0;
-  z-index: 20;
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   gap: 0.1875rem;
   padding: 0.1875rem;
+  margin: 1rem 1rem 0;
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.5rem;
-  box-shadow: 0 0.25rem 0.75rem color-mix(in oklab, #000 8%, transparent);
 }
 
 .admin-tabs button {
@@ -4162,6 +4186,18 @@ function showAvatar(url: string | null | undefined): boolean {
     padding: 0.75rem;
   }
 
+  .content.admin-content {
+    padding: 0;
+  }
+
+  .admin-tabs {
+    margin: 0.75rem 0.75rem 0;
+  }
+
+  .admin-body {
+    padding: 0.75rem;
+  }
+
   .twofa-setup {
     flex-direction: column;
     align-items: center;
@@ -4179,6 +4215,18 @@ function showAvatar(url: string | null | undefined): boolean {
   }
 
   .content {
+    padding: 0.625rem;
+  }
+
+  .content.admin-content {
+    padding: 0;
+  }
+
+  .admin-tabs {
+    margin: 0.625rem 0.625rem 0;
+  }
+
+  .admin-body {
     padding: 0.625rem;
   }
 }
