@@ -529,6 +529,8 @@ async function close(emitUpdate = true): Promise<void> {
     void sshApi.closeSftpSession(id).catch(() => undefined);
   }
   items.value = [];
+  path.value = '/';
+  home.value = '/';
   selected.value = new Set();
   selectionAnchor.value = null;
   clipboard.value = null;
@@ -583,6 +585,9 @@ function closeManager(): void {
 function resetForOpen(): void {
   cancelOpening();
   loadSeq += 1;
+  items.value = [];
+  path.value = '/';
+  home.value = '/';
   scrollMemory.clear();
   history.value = [];
   historyIndex.value = -1;
