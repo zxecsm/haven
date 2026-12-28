@@ -19,7 +19,7 @@ func TestPathsConvergeUnderHiddenDir(t *testing.T) {
 	dirs := []string{
 		p.HiddenDir, p.DBDir, p.UploadsDir, p.TmpDir,
 		p.LibraryDir, p.BlobsDir, p.UsersDir, p.TrashDir,
-		p.TrashLibraryDir, p.TrashFilesDir, p.CacheDir, p.ThumbnailsDir, p.LogsDir,
+		p.TrashLibraryDir, p.TrashFilesDir, p.FileDraftsDir, p.FileRevisionsDir, p.CacheDir, p.ThumbnailsDir, p.LogsDir,
 	}
 	files := []string{p.DBFile, p.ConfigFile}
 	for _, path := range append(dirs, files...) {

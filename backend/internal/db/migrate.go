@@ -120,6 +120,13 @@ func (d *DB) Migrate(ctx context.Context) ([]Migration, error) {
 	if _, err := provider.Up(ctx); err != nil {
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}
+	// 0002 丢弃了数据库里的文件草稿/历史正文，回收旧页占用的空间。
+	for _, m := range pending {
+		if m.Version == 2 {
+			_, _ = d.SQL.ExecContext(ctx, "VACUUM")
+			break
+		}
+	}
 	return pending, nil
 }
 

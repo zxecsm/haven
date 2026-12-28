@@ -57,6 +57,7 @@ type serverState struct {
 	passwordlessRequestLimiter *memoryRateLimiter
 	realtime                   *realtimeHub
 	fileEvents                 *fileChangeNotifier
+	fileContentLocks           keyedMutex
 	searchLocks                keyedMutex
 }
 

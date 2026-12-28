@@ -1019,14 +1019,31 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 					content = "测试内容"
 				}
 				draft := content + "\n\n// " + demoTag + "未保存草稿\n"
-				if _, err := tx.ExecContext(ctx, `INSERT INTO file_draft (user_id, path, content, size, updated_at) VALUES (?, ?, ?, ?, ?)
-					ON CONFLICT(user_id, path) DO UPDATE SET content = excluded.content, size = excluded.size, updated_at = excluded.updated_at`,
-					adminID, path, draft, len(draft), now-int64(i)*30*60_000); err != nil {
+				draftHash := library.FullHashBuffer([]byte(draft))
+				draftKey := library.FullHashBuffer([]byte(adminID + "\x00" + path))
+				draftTarget := filepath.Join(paths.FileDraftsDir, draftKey)
+				if err := os.MkdirAll(filepath.Dir(draftTarget), 0o700); err != nil {
+					return err
+				}
+				if err := os.WriteFile(draftTarget, []byte(draft), 0o600); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO file_draft (user_id, path, hash, size, updated_at) VALUES (?, ?, ?, ?, ?)
+					ON CONFLICT(user_id, path) DO UPDATE SET hash = excluded.hash, size = excluded.size, updated_at = excluded.updated_at`,
+					adminID, path, draftHash, len(draft), now-int64(i)*30*60_000); err != nil {
 					return err
 				}
 				rev := content + "\n// " + demoTag + "历史版本 v1\n"
-				if _, err := tx.ExecContext(ctx, `INSERT INTO file_revision (id, user_id, path, name, content, size, created_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?)`, id.New(), adminID, path, filepath.Base(name), rev, len(rev), now-int64(i+1)*3_600_000); err != nil {
+				revHash := library.FullHashBuffer([]byte(rev))
+				revTarget := filepath.Join(paths.FileRevisionsDir, revHash[:2], revHash)
+				if err := os.MkdirAll(filepath.Dir(revTarget), 0o700); err != nil {
+					return err
+				}
+				if err := os.WriteFile(revTarget, []byte(rev), 0o600); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO file_revision (id, user_id, path, name, hash, size, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?)`, id.New(), adminID, path, filepath.Base(name), revHash, len(rev), now-int64(i+1)*3_600_000); err != nil {
 					return err
 				}
 			}

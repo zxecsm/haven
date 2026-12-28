@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/zxecsm/haven/backend/internal/apperr"
 	"github.com/zxecsm/haven/backend/internal/utils/batch"
 )
 
@@ -389,7 +390,7 @@ func fileHistoryClear(ctx context.Context, s *serverState, userID string) (int64
 type fileDraftRow struct {
 	UserID    string
 	Path      string
-	Content   string
+	Hash      string
 	Size      int64
 	UpdatedAt int64
 }
@@ -400,8 +401,8 @@ func fileDraftFind(ctx context.Context, s *serverState, userID, path string) (*f
 	}
 	var row fileDraftRow
 	err := s.db.SQL.QueryRowContext(ctx,
-		`SELECT user_id, path, content, size, updated_at FROM file_draft WHERE user_id = ? AND path = ?`,
-		userID, path).Scan(&row.UserID, &row.Path, &row.Content, &row.Size, &row.UpdatedAt)
+		`SELECT user_id, path, hash, size, updated_at FROM file_draft WHERE user_id = ? AND path = ?`,
+		userID, path).Scan(&row.UserID, &row.Path, &row.Hash, &row.Size, &row.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -411,16 +412,16 @@ func fileDraftFind(ctx context.Context, s *serverState, userID, path string) (*f
 	return &row, nil
 }
 
-func fileDraftSave(ctx context.Context, s *serverState, row fileDraftRow) error {
+func fileDraftUpsert(ctx context.Context, s *serverState, row fileDraftRow) error {
 	if err := fileRequireDB(s); err != nil {
 		return err
 	}
 	_, err := s.db.SQL.ExecContext(ctx,
-		`INSERT INTO file_draft (user_id, path, content, size, updated_at)
+		`INSERT INTO file_draft (user_id, path, hash, size, updated_at)
 		 VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT (user_id, path)
-		 DO UPDATE SET content = excluded.content, size = excluded.size, updated_at = excluded.updated_at`,
-		row.UserID, row.Path, row.Content, row.Size, row.UpdatedAt)
+		 DO UPDATE SET hash = excluded.hash, size = excluded.size, updated_at = excluded.updated_at`,
+		row.UserID, row.Path, row.Hash, row.Size, row.UpdatedAt)
 	return err
 }
 
@@ -456,31 +457,164 @@ type fileRevisionRow struct {
 	UserID    string
 	Path      string
 	Name      string
-	Content   string
+	Hash      string
 	Size      int64
 	CreatedAt int64
 }
 
-func fileRevisionInsert(ctx context.Context, s *serverState, row fileRevisionRow) error {
+func fileUserContentBytesTx(ctx context.Context, tx *sql.Tx, userID string) (int64, error) {
+	var total int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT
+		   COALESCE((SELECT SUM(size) FROM file_draft WHERE user_id = ?), 0) +
+		   COALESCE((SELECT SUM(size) FROM file_revision WHERE user_id = ?), 0)`,
+		userID, userID).Scan(&total)
+	return total, err
+}
+
+func fileRevisionDeleteIDsTx(ctx context.Context, tx *sql.Tx, ids []string) error {
+	for _, idValue := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM file_revision WHERE id = ?`, idValue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fileRevisionPrunePathTx 按单文件保留数量与总字节数淘汰最旧版本。
+func fileRevisionPrunePathTx(ctx context.Context, tx *sql.Tx, userID, path string) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, size FROM file_revision WHERE user_id = ? AND path = ?
+		 ORDER BY created_at DESC, id DESC`, userID, path)
+	if err != nil {
+		return err
+	}
+	var remove []string
+	kept := 0
+	var keptBytes int64
+	for rows.Next() {
+		var idValue string
+		var size int64
+		if err := rows.Scan(&idValue, &size); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if kept < fileRevisionMaxCount && keptBytes+size <= fileRevisionMaxBytesPerFile {
+			kept++
+			keptBytes += size
+			continue
+		}
+		remove = append(remove, idValue)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return fileRevisionDeleteIDsTx(ctx, tx, remove)
+}
+
+// fileRevisionPruneUserTx 把单用户草稿 + 历史总占用压到配额以内；extra 表示尚未写入数据库的增量。
+func fileRevisionPruneUserTx(ctx context.Context, tx *sql.Tx, userID string, extra int64) error {
+	total, err := fileUserContentBytesTx(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	total += extra
+	if total <= fileRevisionMaxBytesPerUser {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, size FROM file_revision WHERE user_id = ?
+		 ORDER BY created_at ASC, id ASC`, userID)
+	if err != nil {
+		return err
+	}
+	var remove []string
+	for rows.Next() {
+		if total <= fileRevisionMaxBytesPerUser {
+			break
+		}
+		var idValue string
+		var size int64
+		if err := rows.Scan(&idValue, &size); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		remove = append(remove, idValue)
+		total -= size
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return fileRevisionDeleteIDsTx(ctx, tx, remove)
+}
+
+// fileDraftPrepareQuota 在写入草稿正文前淘汰旧历史版本，并确认单用户配额可容纳新草稿。
+func fileDraftPrepareQuota(ctx context.Context, s *serverState, userID, path string, newSize int64) error {
 	if err := fileRequireDB(s); err != nil {
 		return err
 	}
-	if _, err := s.db.SQL.ExecContext(ctx,
-		`INSERT INTO file_revision (id, user_id, path, name, content, size, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		row.ID, row.UserID, row.Path, row.Name, row.Content, row.Size, row.CreatedAt); err != nil {
-		return err
+	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var oldSize int64
+		err := tx.QueryRowContext(ctx,
+			`SELECT size FROM file_draft WHERE user_id = ? AND path = ?`, userID, path).Scan(&oldSize)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		delta := newSize - oldSize
+		if err := fileRevisionPruneUserTx(ctx, tx, userID, delta); err != nil {
+			return err
+		}
+		total, err := fileUserContentBytesTx(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if total+delta > fileRevisionMaxBytesPerUser {
+			return apperr.BadRequest("草稿和历史总空间已满，请先清理部分文件历史")
+		}
+		return nil
+	})
+}
+
+func fileRevisionInsert(ctx context.Context, s *serverState, row fileRevisionRow) (bool, error) {
+	if err := fileRequireDB(s); err != nil {
+		return false, err
 	}
-	_, err := s.db.SQL.ExecContext(ctx,
-		`DELETE FROM file_revision
-		 WHERE user_id = ? AND path = ?
-		   AND id NOT IN (
-		     SELECT id FROM file_revision
-		     WHERE user_id = ? AND path = ?
-		     ORDER BY created_at DESC, id DESC LIMIT 20
-		   )`,
-		row.UserID, row.Path, row.UserID, row.Path)
-	return err
+	if row.Size > fileRevisionMaxBytesPerFile || row.Size > fileRevisionMaxBytesPerUser {
+		return false, nil
+	}
+	stored := false
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO file_revision (id, user_id, path, name, hash, size, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			row.ID, row.UserID, row.Path, row.Name, row.Hash, row.Size, row.CreatedAt); err != nil {
+			return err
+		}
+		if err := fileRevisionPrunePathTx(ctx, tx, row.UserID, row.Path); err != nil {
+			return err
+		}
+		if err := fileRevisionPruneUserTx(ctx, tx, row.UserID, 0); err != nil {
+			return err
+		}
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM file_revision WHERE id = ?`, row.ID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			stored = false
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		stored = true
+		return nil
+	})
+	return stored, err
 }
 
 func fileRevisionList(ctx context.Context, s *serverState, userID, path string) ([]fileRevisionRow, error) {
@@ -488,7 +622,7 @@ func fileRevisionList(ctx context.Context, s *serverState, userID, path string) 
 		return nil, err
 	}
 	rows, err := s.db.SQL.QueryContext(ctx,
-		`SELECT id, user_id, path, name, '' AS content, size, created_at
+		`SELECT id, user_id, path, name, hash, size, created_at
 		 FROM file_revision WHERE user_id = ? AND path = ? ORDER BY created_at DESC, id DESC`,
 		userID, path)
 	if err != nil {
@@ -498,7 +632,7 @@ func fileRevisionList(ctx context.Context, s *serverState, userID, path string) 
 	out := make([]fileRevisionRow, 0)
 	for rows.Next() {
 		var row fileRevisionRow
-		if err := rows.Scan(&row.ID, &row.UserID, &row.Path, &row.Name, &row.Content, &row.Size, &row.CreatedAt); err != nil {
+		if err := rows.Scan(&row.ID, &row.UserID, &row.Path, &row.Name, &row.Hash, &row.Size, &row.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
@@ -512,9 +646,9 @@ func fileRevisionFindOwned(ctx context.Context, s *serverState, userID, idValue 
 	}
 	var row fileRevisionRow
 	err := s.db.SQL.QueryRowContext(ctx,
-		`SELECT id, user_id, path, name, content, size, created_at
+		`SELECT id, user_id, path, name, hash, size, created_at
 		 FROM file_revision WHERE user_id = ? AND id = ?`, userID, idValue).
-		Scan(&row.ID, &row.UserID, &row.Path, &row.Name, &row.Content, &row.Size, &row.CreatedAt)
+		Scan(&row.ID, &row.UserID, &row.Path, &row.Name, &row.Hash, &row.Size, &row.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -581,6 +715,8 @@ func fileRemoveExtrasForPath(ctx context.Context, s *serverState, userID, path s
 	if s == nil || s.db == nil {
 		return
 	}
+	unlock := s.fileContentLocks.lock("file-content:" + userID)
+	defer unlock()
 	_, _ = fileRevisionRemoveByPathTree(ctx, s, userID, path)
 	_, _ = fileDraftRemoveByPathTree(ctx, s, userID, path)
 }

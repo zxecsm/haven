@@ -51,10 +51,11 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 1 {
-		t.Fatalf("applied %d migrations, want 1", len(applied))
+	if len(applied) != 2 {
+		t.Fatalf("applied %d migrations, want 2", len(applied))
 	}
-	if applied[0].Version != 1 || applied[0].Name != "init" {
+	if applied[0].Version != 1 || applied[0].Name != "init" ||
+		applied[1].Version != 2 || applied[1].Name != "file-content-storage" {
 		t.Fatalf("unexpected migrations: %+v", applied)
 	}
 
@@ -71,6 +72,21 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 		t.Fatal(err)
 	} else if ok {
 		t.Fatal("legacy schema_version table should not be created")
+	}
+
+	for _, table := range []string{"file_draft", "file_revision"} {
+		var contentCols, hashCols int
+		if err := d.SQL.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'content'`, table).Scan(&contentCols); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SQL.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'hash'`, table).Scan(&hashCols); err != nil {
+			t.Fatal(err)
+		}
+		if contentCols != 0 || hashCols != 1 {
+			t.Fatalf("%s columns unexpected: content=%d hash=%d", table, contentCols, hashCols)
+		}
 	}
 }
 

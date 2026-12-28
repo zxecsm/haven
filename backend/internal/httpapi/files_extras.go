@@ -3,9 +3,11 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/library"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
@@ -160,7 +162,17 @@ func (s *serverState) fileDraftGet(ctx context.Context, userID, rel string) (*fi
 	if err != nil || row == nil {
 		return nil, err
 	}
-	return &fileDraftView{Content: row.Content, Size: row.Size, UpdatedAt: row.UpdatedAt}, nil
+	key := fileDraftContentKey(userID, normalized)
+	data, err := s.fileDraftReadContent(key)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		// 元数据还在但正文已丢失，清掉残留记录，避免编辑器反复提示无效草稿。
+		_, _ = fileDraftRemove(ctx, s, userID, normalized)
+		return nil, nil
+	}
+	return &fileDraftView{Content: string(data), Size: int64(len(data)), UpdatedAt: row.UpdatedAt}, nil
 }
 
 func (s *serverState) fileSaveDraft(ctx context.Context, userID, rel, content string) (map[string]any, error) {
@@ -172,12 +184,39 @@ func (s *serverState) fileSaveDraft(ctx context.Context, userID, rel, content st
 		return nil, apperr.BadRequest("不是文件")
 	}
 	size := int64(len(content))
-	if size > 2*1024*1024 {
-		return nil, apperr.BadRequest("草稿超过 2MB")
+	// 草稿上限跟随在线编辑大小上限，大文件也能正常自动保存草稿。
+	if size > s.fileTextMaxBytes() {
+		return nil, apperr.BadRequest("草稿超过可编辑大小上限")
+	}
+	hash := library.FullHashBuffer([]byte(content))
+	unlock := s.fileContentLocks.lock("file-content:" + userID)
+	defer unlock()
+
+	key := fileDraftContentKey(userID, resolved.Rel)
+	target := s.fileDraftContentPath(key)
+	existing, err := fileDraftFind(ctx, s, userID, resolved.Rel)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now().UnixMilli()
-	if err := fileDraftSave(ctx, s, fileDraftRow{
-		UserID: userID, Path: resolved.Rel, Content: content, Size: size, UpdatedAt: now,
+	if existing != nil && existing.Hash == hash {
+		if info, statErr := os.Stat(target); statErr == nil && !info.IsDir() && info.Size() == size {
+			if err := fileDraftUpsert(ctx, s, fileDraftRow{
+				UserID: userID, Path: resolved.Rel, Hash: hash, Size: size, UpdatedAt: now,
+			}); err != nil {
+				return nil, err
+			}
+			return map[string]any{"savedAt": now}, nil
+		}
+	}
+	if err := fileDraftPrepareQuota(ctx, s, userID, resolved.Rel, size); err != nil {
+		return nil, err
+	}
+	if err := fileContentWriteAtomic(target, []byte(content)); err != nil {
+		return nil, err
+	}
+	if err := fileDraftUpsert(ctx, s, fileDraftRow{
+		UserID: userID, Path: resolved.Rel, Hash: hash, Size: size, UpdatedAt: now,
 	}); err != nil {
 		return nil, err
 	}
@@ -189,8 +228,16 @@ func (s *serverState) fileRemoveDraft(ctx context.Context, userID, rel string) e
 	if err != nil {
 		return err
 	}
-	_, err = fileDraftRemove(ctx, s, userID, normalized)
-	return err
+	unlock := s.fileContentLocks.lock("file-content:" + userID)
+	defer unlock()
+	if _, err := fileDraftRemove(ctx, s, userID, normalized); err != nil {
+		return err
+	}
+	target := s.fileDraftContentPath(fileDraftContentKey(userID, normalized))
+	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func (s *serverState) fileRevisions(ctx context.Context, userID, rel string) ([]fileRevisionView, error) {
@@ -219,8 +266,12 @@ func (s *serverState) fileRevisionGet(ctx context.Context, userID, revisionID st
 	if row == nil {
 		return nil, apperr.NotFound("历史版本不存在")
 	}
+	data, err := s.fileRevisionReadBlob(row.Hash)
+	if err != nil {
+		return nil, err
+	}
 	return &fileRevisionDetail{
-		ID: row.ID, Path: row.Path, Name: row.Name, Content: row.Content,
+		ID: row.ID, Path: row.Path, Name: row.Name, Content: string(data),
 		Size: row.Size, CreatedAt: row.CreatedAt,
 	}, nil
 }
@@ -230,10 +281,14 @@ func (s *serverState) fileClearRevisions(ctx context.Context, userID, rel string
 	if err != nil {
 		return 0, err
 	}
+	unlock := s.fileContentLocks.lock("file-content:" + userID)
+	defer unlock()
 	return fileRevisionRemoveByPath(ctx, s, userID, normalized)
 }
 
 func (s *serverState) fileCleanupOrphanRevisions(ctx context.Context, userID string) (int, error) {
+	unlock := s.fileContentLocks.lock("file-content:" + userID)
+	defer unlock()
 	paths, err := fileRevisionPaths(ctx, s, userID)
 	if err != nil {
 		return 0, err

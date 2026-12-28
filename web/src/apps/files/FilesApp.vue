@@ -12,6 +12,7 @@ import { useFileConflict } from '@/composables/useFileConflict';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { filesApi, type FileConflict } from '@/api/files';
+import { ApiError } from '@/api/http';
 import CatEmpty from '@/components/CatEmpty.vue';
 import TrashIcon from '@/components/ui/TrashIcon.vue';
 import { useAuthStore } from '@/stores/auth';
@@ -189,6 +190,7 @@ async function runDraftSave(): Promise<boolean> {
       const controller = new AbortController();
       draftAbort = controller;
       let saved = false;
+      let fatal = false;
       try {
         const result = await filesApi.saveDraft(path, tab.content, { signal: controller.signal });
         saved = true;
@@ -196,16 +198,30 @@ async function runDraftSave(): Promise<boolean> {
         if (current?.kind === 'file' && current.path === path && editVersion === version) {
           current.draftSavedAt = result.savedAt;
         }
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted) {
           // 页面关闭/切后台时被 keepalive 请求接管，不再重试
           ok = false;
           break;
         }
-        // 草稿失败不打扰输入，保留 dirty 状态，稍后重试
+        // 超过大小/配额等确定性失败直接提示，避免静默无限重试；网络错误稍后重试
+        if (
+          error instanceof ApiError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408 &&
+          error.status !== 429
+        ) {
+          fatal = true;
+          message.error(error.message || '草稿保存失败');
+        }
       } finally {
         if (draftAbort === controller) draftAbort = null;
         tab.draftSaving = false;
+      }
+      if (fatal) {
+        ok = false;
+        break;
       }
       const latest = tabs.value.find((item) => item.id === tabId);
       if (latest?.kind !== 'file' || latest.path !== path) {

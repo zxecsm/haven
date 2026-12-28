@@ -185,46 +185,50 @@ func TrustProxyMode(value string) (int, []string) {
 
 // Paths 是所有磁盘路径的唯一来源；业务代码不得自行拼接保留目录。
 type Paths struct {
-	DataDir         string
-	HiddenDir       string
-	DBDir           string
-	DBFile          string
-	ConfigFile      string
-	UploadsDir      string
-	TmpDir          string
-	LibraryDir      string
-	BlobsDir        string
-	UsersDir        string
-	TrashDir        string
-	TrashLibraryDir string
-	TrashFilesDir   string
-	CacheDir        string
-	ThumbnailsDir   string
-	AvatarsThumbDir string
-	LogsDir         string
+	DataDir          string
+	HiddenDir        string
+	DBDir            string
+	DBFile           string
+	ConfigFile       string
+	UploadsDir       string
+	TmpDir           string
+	LibraryDir       string
+	BlobsDir         string
+	UsersDir         string
+	TrashDir         string
+	TrashLibraryDir  string
+	TrashFilesDir    string
+	FileDraftsDir    string
+	FileRevisionsDir string
+	CacheDir         string
+	ThumbnailsDir    string
+	AvatarsThumbDir  string
+	LogsDir          string
 }
 
 // NewPaths 基于数据根目录推导全部路径。
 func NewPaths(dataDir string) Paths {
 	hidden := filepath.Join(dataDir, HiddenDirName)
 	return Paths{
-		DataDir:         dataDir,
-		HiddenDir:       hidden,
-		DBDir:           filepath.Join(hidden, "db"),
-		DBFile:          filepath.Join(hidden, "db", "haven.db"),
-		ConfigFile:      filepath.Join(hidden, "config.json"),
-		UploadsDir:      filepath.Join(hidden, "uploads"),
-		TmpDir:          filepath.Join(hidden, "tmp"),
-		LibraryDir:      filepath.Join(hidden, "library"),
-		BlobsDir:        filepath.Join(hidden, "library", "blobs"),
-		UsersDir:        filepath.Join(hidden, "users"),
-		TrashDir:        filepath.Join(hidden, "trash"),
-		TrashLibraryDir: filepath.Join(hidden, "trash", "library"),
-		TrashFilesDir:   filepath.Join(hidden, "trash", "files"),
-		CacheDir:        filepath.Join(hidden, "cache"),
-		ThumbnailsDir:   filepath.Join(hidden, "cache", "thumbnails"),
-		AvatarsThumbDir: filepath.Join(hidden, "cache", "thumbnails", "avatars"),
-		LogsDir:         filepath.Join(hidden, "logs"),
+		DataDir:          dataDir,
+		HiddenDir:        hidden,
+		DBDir:            filepath.Join(hidden, "db"),
+		DBFile:           filepath.Join(hidden, "db", "haven.db"),
+		ConfigFile:       filepath.Join(hidden, "config.json"),
+		UploadsDir:       filepath.Join(hidden, "uploads"),
+		TmpDir:           filepath.Join(hidden, "tmp"),
+		LibraryDir:       filepath.Join(hidden, "library"),
+		BlobsDir:         filepath.Join(hidden, "library", "blobs"),
+		UsersDir:         filepath.Join(hidden, "users"),
+		TrashDir:         filepath.Join(hidden, "trash"),
+		TrashLibraryDir:  filepath.Join(hidden, "trash", "library"),
+		TrashFilesDir:    filepath.Join(hidden, "trash", "files"),
+		FileDraftsDir:    filepath.Join(hidden, "file-drafts"),
+		FileRevisionsDir: filepath.Join(hidden, "file-revisions"),
+		CacheDir:         filepath.Join(hidden, "cache"),
+		ThumbnailsDir:    filepath.Join(hidden, "cache", "thumbnails"),
+		AvatarsThumbDir:  filepath.Join(hidden, "cache", "thumbnails", "avatars"),
+		LogsDir:          filepath.Join(hidden, "logs"),
 	}
 }
 
@@ -245,6 +249,8 @@ func (p Paths) Ensure() error {
 		{p.TrashDir, 0o700},
 		{p.TrashLibraryDir, 0o700},
 		{p.TrashFilesDir, 0o700},
+		{p.FileDraftsDir, 0o700},
+		{p.FileRevisionsDir, 0o700},
 		{p.CacheDir, 0o700},
 		{p.ThumbnailsDir, 0o700},
 		{p.AvatarsThumbDir, 0o700},

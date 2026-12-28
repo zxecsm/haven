@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/library"
 	"github.com/zxecsm/haven/backend/internal/utils/cursor"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
@@ -841,6 +842,8 @@ func (s *serverState) fileReadText(ctx context.Context, userID, rel string) (map
 }
 
 func (s *serverState) fileWriteText(ctx context.Context, userID, rel, content string) (map[string]any, error) {
+	unlock := s.fileContentLocks.lock("file-content:" + userID)
+	defer unlock()
 	resolved, err := s.fileResolveExisting(ctx, userID, rel)
 	if err != nil {
 		return nil, err
@@ -863,12 +866,20 @@ func (s *serverState) fileWriteText(ctx context.Context, userID, rel, content st
 	previous := string(previousBytes)
 	revisionID := ""
 	if previous != content {
-		revisionID = id.New()
-		if err := fileRevisionInsert(ctx, s, fileRevisionRow{
-			ID: revisionID, UserID: userID, Path: resolved.Rel, Name: name,
-			Content: previous, Size: int64(len(previous)), CreatedAt: time.Now().UnixMilli(),
-		}); err != nil {
+		hash := library.FullHashBuffer(previousBytes)
+		if err := s.fileRevisionWriteBlob(hash, previousBytes); err != nil {
 			return nil, err
+		}
+		candidateID := id.New()
+		stored, err := fileRevisionInsert(ctx, s, fileRevisionRow{
+			ID: candidateID, UserID: userID, Path: resolved.Rel, Name: name,
+			Hash: hash, Size: int64(len(previousBytes)), CreatedAt: time.Now().UnixMilli(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if stored {
+			revisionID = candidateID
 		}
 	}
 	if err := s.fileAtomicWrite(userID, resolved.Real, content); err != nil {

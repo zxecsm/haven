@@ -70,7 +70,8 @@ services:
 启动后浏览器访问 `http://localhost:5555`。首次启动会自动创建数据目录、数据库、配置并生成初始管理员；密码打印在控制台（也可通过 `HAVEN_ADMIN_PASSWORD` 指定）。
 
 > 所有应用数据统一位于 `$HAVEN_DATA_DIR/.haven/`：数据库 `.haven/db/`、配置 `.haven/config.json`、
-> 日志 `.haven/logs/`、统一文件库 blobs `.haven/library/blobs/`、缓存/缩略图 `.haven/cache/`、
+> 日志 `.haven/logs/`、统一文件库 blobs `.haven/library/blobs/`、文件草稿与历史版本正文
+> `.haven/file-drafts/`、`.haven/file-revisions/`、缓存/缩略图 `.haven/cache/`、
 > 上传临时文件 `.haven/uploads/`、普通用户文件 `.haven/users/<userId>/`。
 >
 > 超级管理员的文件管理根目录就是 `$HAVEN_DATA_DIR`（默认 `/data`），普通用户只能访问自己的

@@ -1,0 +1,193 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zxecsm/haven/backend/internal/config"
+	"github.com/zxecsm/haven/backend/internal/utils/id"
+)
+
+const testFileContentMB = int64(1024 * 1024)
+
+func TestFileDraftStoredOutsideDatabaseAndFollowsTextLimit(t *testing.T) {
+	e := filesTestNewEnv(t)
+	e.createFile(e.adminCookie, "/", "draft-big.txt", "v1")
+
+	// 默认 10MB 上限下，3MB 草稿应可正常保存（旧实现固定在 2MB）。
+	big := strings.Repeat("a", int(3*testFileContentMB))
+	if res := e.jsonReq(http.MethodPut, "/api/files/draft", e.adminCookie, map[string]any{
+		"path": "/draft-big.txt", "content": big,
+	}); res.code != http.StatusOK {
+		t.Fatalf("save 3MB draft failed: %d %s", res.code, res.body)
+	}
+
+	draft := e.jsonReq(http.MethodGet, filesTestQuery("/api/files/draft", map[string]string{"path": "/draft-big.txt"}), e.adminCookie, nil).decode(t)
+	if draft["content"] != big {
+		t.Fatalf("draft content mismatch: size=%v", len(draft["content"].(string)))
+	}
+
+	var contentColumns int
+	if err := e.db.SQL.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('file_draft') WHERE name = 'content'`).Scan(&contentColumns); err != nil {
+		t.Fatal(err)
+	}
+	if contentColumns != 0 {
+		t.Fatal("file_draft.content should be dropped")
+	}
+	var hash string
+	var size int64
+	if err := e.db.SQL.QueryRow(`SELECT hash, size FROM file_draft WHERE user_id = ? AND path = ?`, e.adminID, "/draft-big.txt").Scan(&hash, &size); err != nil {
+		t.Fatal(err)
+	}
+	if size != 3*testFileContentMB {
+		t.Fatalf("draft metadata size = %d", size)
+	}
+	target := filepath.Join(e.paths.FileDraftsDir, fileDraftContentKey(e.adminID, "/draft-big.txt"))
+	info, err := os.Stat(target)
+	if err != nil || info.Size() != 3*testFileContentMB {
+		t.Fatalf("draft content file missing or wrong size: %v %v", info, err)
+	}
+
+	// 调小在线编辑上限后，草稿上限同步跟随。
+	if _, err := e.store.Update(func(c *config.FileConfig) error {
+		c.Limits.Files.TextFileMb = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.jsonReq(http.MethodPut, "/api/files/draft", e.adminCookie, map[string]any{
+		"path": "/draft-big.txt", "content": big + "x",
+	}); res.code != http.StatusBadRequest {
+		t.Fatalf("over-limit draft should be 400: %d %s", res.code, res.body)
+	}
+}
+
+func TestFileRevisionRetentionAndUserQuota(t *testing.T) {
+	e := filesTestNewEnv(t)
+	ctx := context.Background()
+	hash := strings.Repeat("a", 64)
+
+	// 单文件：20 个版本上限，且总大小不超过 100MB。12 个 10MB 版本只保留最新 10 个。
+	for i := 0; i < 12; i++ {
+		stored, err := fileRevisionInsert(ctx, e.state, fileRevisionRow{
+			ID: id.New(), UserID: e.adminID, Path: "/a.txt", Name: "a.txt",
+			Hash: hash, Size: 10 * testFileContentMB, CreatedAt: int64(i + 1),
+		})
+		if err != nil || !stored {
+			t.Fatalf("insert revision %d: stored=%v err=%v", i, stored, err)
+		}
+	}
+	var count int
+	var total int64
+	if err := e.db.SQL.QueryRow(`SELECT COUNT(*), COALESCE(SUM(size), 0) FROM file_revision WHERE user_id = ? AND path = ?`,
+		e.adminID, "/a.txt").Scan(&count, &total); err != nil {
+		t.Fatal(err)
+	}
+	if count != 10 || total != fileRevisionMaxBytesPerFile {
+		t.Fatalf("per-file retention count=%d total=%d", count, total)
+	}
+
+	// 单用户：多文件累计超过 500MB 时从最旧版本开始淘汰。
+	ts := int64(100)
+	for p := 0; p < 10; p++ {
+		for j := 0; j < 2; j++ {
+			ts++
+			stored, err := fileRevisionInsert(ctx, e.state, fileRevisionRow{
+				ID: id.New(), UserID: e.adminID, Path: "/p" + string(rune('a'+p)) + ".txt", Name: "p.txt",
+				Hash: hash, Size: 50 * testFileContentMB, CreatedAt: ts,
+			})
+			if err != nil || !stored {
+				t.Fatalf("insert revision: stored=%v err=%v", stored, err)
+			}
+		}
+	}
+	if err := e.db.SQL.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM file_revision WHERE user_id = ?`, e.adminID).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if total > fileRevisionMaxBytesPerUser {
+		t.Fatalf("user revisions exceed quota: %d", total)
+	}
+
+	// 保存草稿时如果总占用超限，先淘汰旧历史版本，再写入草稿。
+	e.createFile(e.adminCookie, "/", "quota.txt", "q")
+	if res := e.jsonReq(http.MethodPut, "/api/files/draft", e.adminCookie, map[string]any{
+		"path": "/quota.txt", "content": strings.Repeat("b", int(testFileContentMB)),
+	}); res.code != http.StatusOK {
+		t.Fatalf("save draft with quota pruning failed: %d %s", res.code, res.body)
+	}
+	var draftTotal int64
+	if err := e.db.SQL.QueryRow(`SELECT
+		COALESCE((SELECT SUM(size) FROM file_draft WHERE user_id = ?), 0) +
+		COALESCE((SELECT SUM(size) FROM file_revision WHERE user_id = ?), 0)`, e.adminID, e.adminID).Scan(&draftTotal); err != nil {
+		t.Fatal(err)
+	}
+	if draftTotal > fileRevisionMaxBytesPerUser {
+		t.Fatalf("draft + revisions exceed quota: %d", draftTotal)
+	}
+
+	// 其他草稿占满配额时拒绝新草稿，而不是删掉别人的草稿。
+	if err := fileDraftUpsert(ctx, e.state, fileDraftRow{
+		UserID: e.adminID, Path: "/other.txt", Hash: hash, Size: fileRevisionMaxBytesPerUser, UpdatedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.createFile(e.adminCookie, "/", "reject.txt", "r")
+	if res := e.jsonReq(http.MethodPut, "/api/files/draft", e.adminCookie, map[string]any{
+		"path": "/reject.txt", "content": "new draft",
+	}); res.code != http.StatusBadRequest {
+		t.Fatalf("quota-exhausted draft should be 400: %d %s", res.code, res.body)
+	}
+}
+
+func TestFileContentCleanupOrphans(t *testing.T) {
+	e := filesTestNewEnv(t)
+	ctx := context.Background()
+	e.createFile(e.adminCookie, "/", "history.txt", "v1")
+	if res := e.jsonReq(http.MethodPut, "/api/files/text", e.adminCookie, map[string]any{
+		"path": "/history.txt", "content": "v2",
+	}); res.code != http.StatusOK {
+		t.Fatalf("write text failed: %d %s", res.code, res.body)
+	}
+	var hash string
+	if err := e.db.SQL.QueryRow(`SELECT hash FROM file_revision WHERE user_id = ? AND path = ?`, e.adminID, "/history.txt").Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := e.state.fileRevisionContentPath(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(blob); err != nil || info.IsDir() {
+		t.Fatalf("revision blob missing: %v", err)
+	}
+
+	// 有引用且未过宽限期时保留。
+	removed, err := e.state.fileContentCleanupOrphans(ctx, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Fatalf("cleanup removed referenced blobs: %d", removed)
+	}
+	if _, err := os.Stat(blob); err != nil {
+		t.Fatalf("referenced blob should stay: %v", err)
+	}
+
+	if res := e.jsonReq(http.MethodDelete, filesTestQuery("/api/files/revisions", map[string]string{"path": "/history.txt"}), e.adminCookie, nil); res.code != http.StatusOK {
+		t.Fatalf("clear revisions failed: %d %s", res.code, res.body)
+	}
+	removed, err = e.state.fileContentCleanupOrphans(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Fatalf("cleanup removed %d, want 1", removed)
+	}
+	if _, err := os.Stat(blob); !os.IsNotExist(err) {
+		t.Fatalf("unreferenced blob should be removed: %v", err)
+	}
+}
