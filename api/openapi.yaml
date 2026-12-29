@@ -97,12 +97,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BootstrapResponse'
+  /api/auth/captcha:
+    get:
+      tags: [Auth]
+      operationId: getLoginCaptcha
+      summary: 获取点选文字验证码
+      description: 用于登录风控、注册、免密登录与分享密码输错风控的点选文字验证码；验证码一次性使用，有效期 2 分钟。按 IP 限流。
+      responses:
+        '200':
+          description: 点选文字验证码
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptchaChallengeResponse'
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/auth/login:
     post:
       tags: [Auth]
       operationId: login
       summary: 登录
-      description: 用户名密码登录，开启两步验证时需同时提交动态码。
+      description: 用户名密码登录，开启两步验证时需同时提交动态码；账号失败次数达到阈值时需先完成点选文字验证并提交 captchaId 与 captchaPoints。
       requestBody:
         required: false
         content:
@@ -125,7 +139,7 @@ paths:
       tags: [Auth]
       operationId: register
       summary: 注册
-      description: 仅在系统开放注册时可用；注册成功即登录。
+      description: 仅在系统开放注册时可用；注册成功即登录。图片验证码开启时始终需要先完成点选文字验证并提交 captchaId 与 captchaPoints。
       requestBody:
         required: false
         content:
@@ -140,6 +154,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthSessionResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -157,7 +172,7 @@ paths:
       tags: [Auth]
       operationId: requestPasswordlessLogin
       summary: 发起免密登录
-      description: 账号不存在、被禁用或未开启免密登录时也返回相同结构的占位响应，不推送审批。按 IP 限流且所有请求均计数。
+      description: 账号不存在、被禁用或未开启免密登录时也返回相同结构的占位响应，不推送审批。图片验证码开启时始终需要先完成点选文字验证并提交 captchaId 与 captchaPoints；按 IP 限流且所有请求均计数。
       requestBody:
         required: false
         content:
@@ -172,6 +187,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PasswordlessRequestResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/RateLimited' }
   /api/auth/passwordless/status:
     post:
@@ -5730,6 +5746,7 @@ paths:
       tags: [PublicShares]
       operationId: unlockPublicShare
       summary: 解锁公开分享
+      description: 提交分享访问密码；同一分享密码在窗口内输错达到阈值后，解锁时需同时完成点选文字验证并提交 captchaId 与 captchaPoints。
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -9231,6 +9248,42 @@ components:
       properties:
         ok:
           type: boolean
+    CaptchaChallengeResponse:
+      type: object
+      required: [captchaId, masterImage, thumbImage, count, width, height]
+      properties:
+        captchaId:
+          type: string
+        masterImage:
+          type: string
+          description: 点选主图（data:image/jpeg;base64 或 data:image/png;base64）
+        thumbImage:
+          type: string
+          description: 需要依次点击的文字提示图
+        count:
+          type: integer
+          minimum: 1
+          description: 需要按顺序点击的次数
+        width:
+          type: integer
+          minimum: 1
+          description: 主图原始宽度（像素），用于把点击位置换算为原图坐标
+        height:
+          type: integer
+          minimum: 1
+          description: 主图原始高度（像素）
+    CaptchaPoint:
+      type: object
+      required: [x, y]
+      properties:
+        x:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        y:
+          type: integer
+          minimum: 0
+          maximum: 10000
     LoginRequest:
       type: object
       required: [username, password]
@@ -9246,6 +9299,14 @@ components:
         code:
           type: string
           maxLength: 6
+        captchaId:
+          type: string
+          maxLength: 64
+        captchaPoints:
+          type: array
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/CaptchaPoint'
     RegisterRequest:
       type: object
       required: [username, password]
@@ -9254,6 +9315,14 @@ components:
           type: string
         password:
           type: string
+        captchaId:
+          type: string
+          maxLength: 64
+        captchaPoints:
+          type: array
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/CaptchaPoint'
     ProfilePatch:
       type: object
       properties:
@@ -9309,6 +9378,14 @@ components:
       properties:
         username:
           type: string
+        captchaId:
+          type: string
+          maxLength: 64
+        captchaPoints:
+          type: array
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/CaptchaPoint'
     PasswordlessRequestResponse:
       type: object
       required: [requestId, number, expiresAt]
@@ -10919,6 +10996,14 @@ components:
       required: [password]
       properties:
         password: { type: string }
+        captchaId:
+          type: string
+          maxLength: 64
+        captchaPoints:
+          type: array
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/CaptchaPoint'
     PublicShareSaveRequest:
       type: object
       properties:
@@ -12471,6 +12556,7 @@ components:
       required:
         - apiPerMinute
         - authPasswordlessPerMinute
+        - authCaptchaPerMinute
         - bookmarkMetadataPerMinute
         - bookmarkIconPerMinute
         - searchIconPerMinute
@@ -12480,6 +12566,7 @@ components:
       properties:
         apiPerMinute: { type: integer }
         authPasswordlessPerMinute: { type: integer }
+        authCaptchaPerMinute: { type: integer }
         bookmarkMetadataPerMinute: { type: integer }
         bookmarkIconPerMinute: { type: integer }
         searchIconPerMinute: { type: integer }
@@ -12527,10 +12614,14 @@ components:
             maxLifetimeDays: { type: integer }
         security:
           type: object
-          required: [loginWindowMinutes, loginMaxAttempts]
+          required: [loginWindowMinutes, loginMaxAttempts, loginCaptchaEnabled, loginCaptchaThreshold, loginCaptchaWindowMinutes, loginCaptchaDurationMinutes]
           properties:
             loginWindowMinutes: { type: integer }
             loginMaxAttempts: { type: integer }
+            loginCaptchaEnabled: { type: boolean }
+            loginCaptchaThreshold: { type: integer }
+            loginCaptchaWindowMinutes: { type: integer }
+            loginCaptchaDurationMinutes: { type: integer }
         shares:
           type: object
           required: [monthlyLimit]

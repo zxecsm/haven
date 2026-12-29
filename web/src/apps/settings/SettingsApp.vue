@@ -394,6 +394,7 @@ const DEFAULT_LIMITS: LimitsConfig = {
 const DEFAULT_RATE_LIMITS: RateLimitsConfig = {
   apiPerMinute: 600,
   authPasswordlessPerMinute: 20,
+  authCaptchaPerMinute: 30,
   bookmarkMetadataPerMinute: 20,
   bookmarkIconPerMinute: 60,
   searchIconPerMinute: 20,
@@ -483,6 +484,10 @@ const configForm = ref({
   sessionMaxLifetimeDays: 60,
   loginWindowMinutes: 30,
   loginMaxAttempts: 30,
+  loginCaptchaEnabled: true,
+  loginCaptchaThreshold: 5,
+  loginCaptchaWindowMinutes: 15,
+  loginCaptchaDurationMinutes: 30,
   shareMonthlyLimit: 100,
   logRetentionDays: 14,
   logMaxFileMb: 10,
@@ -499,6 +504,12 @@ const configForm = ref({
 const loginLimitHint = computed(
   () =>
     `同一个 IP 在 ${configForm.value.loginWindowMinutes} 分钟内登录或注册失败 ${configForm.value.loginMaxAttempts} 次后，会被暂停这些请求，直到这个时间段结束。只影响该 IP，不会锁死账号；免密登录请求另有按 IP 的每分钟限额。`,
+);
+
+const loginCaptchaHint = computed(() =>
+  configForm.value.loginCaptchaEnabled
+    ? `开启后：注册与免密登录始终需要点选文字验证码；同一账号在 ${configForm.value.loginCaptchaWindowMinutes} 分钟内密码错误达到 ${configForm.value.loginCaptchaThreshold} 次后，之后每次登录（无论 IP 是否变化）都需要先完成验证码；同一分享密码在 ${configForm.value.loginCaptchaWindowMinutes} 分钟内输错达到 ${configForm.value.loginCaptchaThreshold} 次后，解锁分享也需要验证码。登录或解锁成功后解除对应标记，标记在最后一次失败后保持 ${configForm.value.loginCaptchaDurationMinutes} 分钟。`
+    : '当前已关闭图片验证码：注册、免密登录、登录失败与分享密码输错都不会要求点选文字验证码。',
 );
 
 const taskStore = useTaskStore();
@@ -1396,6 +1407,10 @@ function applySessionsConfig(config: AdminConfig): void {
   configForm.value.sessionMaxLifetimeDays = config.sessions.maxLifetimeDays;
   configForm.value.loginWindowMinutes = config.security.loginWindowMinutes;
   configForm.value.loginMaxAttempts = config.security.loginMaxAttempts;
+  configForm.value.loginCaptchaEnabled = config.security.loginCaptchaEnabled;
+  configForm.value.loginCaptchaThreshold = config.security.loginCaptchaThreshold;
+  configForm.value.loginCaptchaWindowMinutes = config.security.loginCaptchaWindowMinutes;
+  configForm.value.loginCaptchaDurationMinutes = config.security.loginCaptchaDurationMinutes;
 }
 
 function applySharesConfig(config: AdminConfig): void {
@@ -1564,6 +1579,10 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
         security: {
           loginWindowMinutes: configForm.value.loginWindowMinutes,
           loginMaxAttempts: configForm.value.loginMaxAttempts,
+          loginCaptchaEnabled: configForm.value.loginCaptchaEnabled,
+          loginCaptchaThreshold: configForm.value.loginCaptchaThreshold,
+          loginCaptchaWindowMinutes: configForm.value.loginCaptchaWindowMinutes,
+          loginCaptchaDurationMinutes: configForm.value.loginCaptchaDurationMinutes,
         },
       };
     case 'shares':
@@ -2552,6 +2571,37 @@ function showAvatar(url: string | null | undefined): boolean {
               /></label>
             </div>
             <p class="block-tip">{{ loginLimitHint }}</p>
+            <div class="block-head">
+              <h3>图片验证码防护</h3>
+              <NSwitch v-model:value="configForm.loginCaptchaEnabled" />
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>触发阈值（次）</span
+                ><NInputNumber
+                  v-model:value="configForm.loginCaptchaThreshold"
+                  :min="1"
+                  :max="100"
+                  :disabled="!configForm.loginCaptchaEnabled"
+              /></label>
+              <label class="field"
+                ><span>统计时长（分钟）</span
+                ><NInputNumber
+                  v-model:value="configForm.loginCaptchaWindowMinutes"
+                  :min="1"
+                  :max="1440"
+                  :disabled="!configForm.loginCaptchaEnabled"
+              /></label>
+              <label class="field"
+                ><span>标记保持（分钟）</span
+                ><NInputNumber
+                  v-model:value="configForm.loginCaptchaDurationMinutes"
+                  :min="1"
+                  :max="1440"
+                  :disabled="!configForm.loginCaptchaEnabled"
+              /></label>
+            </div>
+            <p class="block-tip">{{ loginCaptchaHint }}</p>
           </article>
 
           <article class="block">
@@ -3227,6 +3277,13 @@ function showAvatar(url: string | null | undefined): boolean {
                   :max="100000"
               /></label>
               <label class="field"
+                ><span>验证码获取</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.authCaptchaPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
                 ><span>书签元数据抓取</span
                 ><NInputNumber
                   v-model:value="configForm.rateLimits.bookmarkMetadataPerMinute"
@@ -3271,7 +3328,7 @@ function showAvatar(url: string | null | undefined): boolean {
             </div>
             <p class="block-tip">
               全站 API 是兜底限流（公开 API 功能路由使用后台配置的独立限流，不再叠加）；其它接口在此基础上再单独限制。
-              免密登录请求按 IP 统计所有请求，状态查询只统计错误尝试。保存在下一次请求时生效。
+              验证码获取与免密登录请求按 IP 统计所有请求，状态查询只统计错误尝试。保存在下一次请求时生效。
             </p>
           </article>
 

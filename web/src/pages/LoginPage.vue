@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NButton, NInput, useMessage } from 'naive-ui';
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import IconKeyRound from '~icons/lucide/key-round';
@@ -8,11 +8,13 @@ import IconLock from '~icons/lucide/lock';
 import IconShieldCheck from '~icons/lucide/shield-check';
 import IconUser from '~icons/lucide/user-round';
 
-import { authApi } from '@/api/auth';
+import { authApi, type CaptchaAnswer } from '@/api/auth';
+import { ApiError } from '@/api/http';
 import leftClosed from '@/assets/images/left_close.png';
 import leftOpen from '@/assets/images/left_open.png';
 import rightClosed from '@/assets/images/right_close.png';
 import rightOpen from '@/assets/images/right_open.png';
+import CaptchaDialog from '@/components/CaptchaDialog.vue';
 import CodeRain from '@/components/CodeRain.vue';
 import HavenLogo from '@/components/HavenLogo.vue';
 import { useAuthStore } from '@/stores/auth';
@@ -25,6 +27,7 @@ const route = useRoute();
 const message = useMessage();
 
 type Mode = 'login' | 'register' | 'remote';
+type CaptchaScene = 'login' | 'register' | 'passwordless';
 
 const mode = ref<Mode>('login');
 const username = ref('');
@@ -36,6 +39,33 @@ const code = ref('');
 const allowRegister = ref(false);
 const busy = ref(false);
 const codeInput = ref<InstanceType<typeof NInput>>();
+const captchaOpen = ref(false);
+const captchaScene = ref<CaptchaScene>('login');
+const captchaSubmitting = ref(false);
+const captchaError = ref('');
+const captchaReloadKey = ref(0);
+
+const captchaDescription = computed(() => {
+  switch (captchaScene.value) {
+    case 'register':
+      return '注册需要安全验证，请按缩略图的顺序依次点击图中的文字';
+    case 'passwordless':
+      return '免密登录需要安全验证，请按缩略图的顺序依次点击图中的文字';
+    default:
+      return '该账号近期登录失败次数较多，请按缩略图的顺序依次点击图中的文字';
+  }
+});
+
+const captchaSubmitText = computed(() => {
+  switch (captchaScene.value) {
+    case 'register':
+      return '验证并注册';
+    case 'passwordless':
+      return '验证并发送';
+    default:
+      return '验证并登录';
+  }
+});
 
 const LAST_USERNAME_KEY = 'haven:last-username';
 
@@ -81,7 +111,109 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : '操作失败，请重试';
 }
 
+function finishLogin(): void {
+  rememberUsername(username.value.trim());
+  realtime.connect();
+  redirect();
+}
+
+function openCaptcha(scene: CaptchaScene): void {
+  captchaScene.value = scene;
+  captchaError.value = '';
+  if (captchaOpen.value) captchaReloadKey.value += 1;
+  captchaOpen.value = true;
+}
+
+async function submitLogin(captcha?: CaptchaAnswer): Promise<void> {
+  const captchaAttempt = captcha !== undefined;
+  if (captchaAttempt) {
+    captchaSubmitting.value = true;
+    captchaError.value = '';
+  } else {
+    busy.value = true;
+  }
+  try {
+    await auth.login(username.value.trim(), password.value, code.value || undefined, captcha);
+    if (captchaAttempt) {
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
+    message.success('登录成功');
+    finishLogin();
+  } catch (error) {
+    const errorCode = error instanceof ApiError ? error.code : '';
+    if (!captchaAttempt && errorCode === 'AUTH_CAPTCHA_REQUIRED') {
+      // 登录提交被风控拦截：单独弹出验证码窗口，不占用登录表单布局。
+      openCaptcha('login');
+      return;
+    }
+    if (captchaAttempt && errorCode === 'AUTH_CAPTCHA_INVALID') {
+      captchaError.value = errorText(error);
+      captchaReloadKey.value += 1;
+      return;
+    }
+    if (captchaAttempt) {
+      // 验证码已通过，后续步骤失败（密码错误、需要两步验证等）时关闭验证弹窗并正常提示。
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
+    const text = errorText(error);
+    message.error(text);
+    if (text.includes('两步验证') || errorCode === 'AUTH_2FA_INVALID') {
+      codeInput.value?.focus();
+    }
+  } finally {
+    if (captchaAttempt) {
+      captchaSubmitting.value = false;
+    } else {
+      busy.value = false;
+    }
+  }
+}
+
+async function submitRegister(captcha?: CaptchaAnswer): Promise<void> {
+  const captchaAttempt = captcha !== undefined;
+  if (captchaAttempt) {
+    captchaSubmitting.value = true;
+    captchaError.value = '';
+  } else {
+    busy.value = true;
+  }
+  try {
+    await auth.register(username.value.trim(), password.value, captcha);
+    if (captchaAttempt) {
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
+    message.success('注册成功，已自动登录');
+    finishLogin();
+  } catch (error) {
+    const errorCode = error instanceof ApiError ? error.code : '';
+    if (!captchaAttempt && errorCode === 'AUTH_CAPTCHA_REQUIRED') {
+      openCaptcha('register');
+      return;
+    }
+    if (captchaAttempt && errorCode === 'AUTH_CAPTCHA_INVALID') {
+      captchaError.value = errorText(error);
+      captchaReloadKey.value += 1;
+      return;
+    }
+    if (captchaAttempt) {
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
+    message.error(errorText(error));
+  } finally {
+    if (captchaAttempt) {
+      captchaSubmitting.value = false;
+    } else {
+      busy.value = false;
+    }
+  }
+}
+
 async function submit(): Promise<void> {
+  if (busy.value || captchaSubmitting.value) return;
   if (!username.value.trim()) {
     message.warning('请输入用户名');
     return;
@@ -107,28 +239,27 @@ async function submit(): Promise<void> {
     return;
   }
 
-  busy.value = true;
-  try {
-    if (mode.value === 'register') {
-      await auth.register(username.value.trim(), password.value);
-      message.success('注册成功，已自动登录');
-    } else {
-      await auth.login(username.value.trim(), password.value, code.value || undefined);
-      message.success('登录成功');
-    }
-
-    rememberUsername(username.value.trim());
-    realtime.connect();
-    redirect();
-  } catch (error) {
-    const text = errorText(error);
-    message.error(text);
-    if (text.includes('两步验证') || text.includes('验证码')) {
-      codeInput.value?.focus();
-    }
-  } finally {
-    busy.value = false;
+  if (mode.value === 'login') {
+    await submitLogin();
+    return;
   }
+
+  await submitRegister();
+}
+
+function onCaptchaSubmit(answer: CaptchaAnswer): void {
+  if (captchaSubmitting.value) return;
+  if (captchaScene.value === 'register') {
+    void submitRegister(answer);
+  } else if (captchaScene.value === 'passwordless') {
+    void startRemote(answer);
+  } else {
+    void submitLogin(answer);
+  }
+}
+
+function onCaptchaCancel(): void {
+  captchaError.value = '';
 }
 
 /* ------------------------------ 免密登录 ------------------------------ */
@@ -138,23 +269,52 @@ function stopPolling(): void {
   pollTimer = null;
 }
 
-async function startRemote(): Promise<void> {
+async function startRemote(captcha?: CaptchaAnswer): Promise<void> {
   if (!username.value.trim()) {
     message.warning('请输入用户名');
     return;
   }
+  if (busy.value || captchaSubmitting.value) return;
 
-  busy.value = true;
+  const captchaAttempt = captcha !== undefined;
+  if (captchaAttempt) {
+    captchaSubmitting.value = true;
+    captchaError.value = '';
+  } else {
+    busy.value = true;
+  }
   try {
-    const result = await authApi.requestPasswordless(username.value.trim());
+    const result = await authApi.requestPasswordless(username.value.trim(), captcha);
+    if (captchaAttempt) {
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
     remoteRequestId.value = result.requestId;
     remoteNumber.value = result.number;
     mode.value = 'remote';
     startPolling();
   } catch (error) {
+    const errorCode = error instanceof ApiError ? error.code : '';
+    if (!captchaAttempt && errorCode === 'AUTH_CAPTCHA_REQUIRED') {
+      openCaptcha('passwordless');
+      return;
+    }
+    if (captchaAttempt && errorCode === 'AUTH_CAPTCHA_INVALID') {
+      captchaError.value = errorText(error);
+      captchaReloadKey.value += 1;
+      return;
+    }
+    if (captchaAttempt) {
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
     message.error(errorText(error));
   } finally {
-    busy.value = false;
+    if (captchaAttempt) {
+      captchaSubmitting.value = false;
+    } else {
+      busy.value = false;
+    }
   }
 }
 
@@ -209,6 +369,8 @@ function switchMode(next: 'login' | 'register'): void {
   confirmPassword.value = '';
   passwordFocused.value = false;
   code.value = '';
+  captchaOpen.value = false;
+  captchaError.value = '';
 }
 </script>
 
@@ -260,10 +422,7 @@ function switchMode(next: 'login' | 'register'): void {
 
       <div v-if="mode !== 'remote' && allowRegister" class="tabs">
         <button :class="{ active: mode === 'login' }" @click="switchMode('login')">登录</button>
-        <button
-          :class="{ active: mode === 'register' }"
-          @click="switchMode('register')"
-        >
+        <button :class="{ active: mode === 'register' }" @click="switchMode('register')">
           注册
         </button>
       </div>
@@ -319,7 +478,9 @@ function switchMode(next: 'login' | 'register'): void {
         </NButton>
 
         <div class="extra">
-          <button type="button" class="link" @click="startRemote"><IconKeyRound /> 免密登录</button>
+          <button type="button" class="link" @click="startRemote()">
+            <IconKeyRound /> 免密登录
+          </button>
         </div>
       </form>
 
@@ -383,7 +544,7 @@ function switchMode(next: 'login' | 'register'): void {
         </p>
         <div class="remote-actions">
           <NButton size="small" @click="cancelRemote">取消</NButton>
-          <NButton size="small" type="primary" @click="startRemote">重新发送</NButton>
+          <NButton size="small" type="primary" @click="startRemote()">重新发送</NButton>
         </div>
       </div>
 
@@ -406,6 +567,18 @@ function switchMode(next: 'login' | 'register'): void {
         </button>
       </footer>
     </section>
+
+    <CaptchaDialog
+      v-model:show="captchaOpen"
+      :description="captchaDescription"
+      :submit-text="captchaSubmitText"
+      :loading="captchaSubmitting"
+      :error="captchaError"
+      :reload-key="captchaReloadKey"
+      @submit="onCaptchaSubmit"
+      @cancel="onCaptchaCancel"
+      @clear-error="captchaError = ''"
+    />
   </div>
 </template>
 

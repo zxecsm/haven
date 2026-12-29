@@ -1,7 +1,7 @@
 import { acceptHMRUpdate, defineStore } from 'pinia';
 import { computed, reactive, ref } from 'vue';
 
-import { authApi } from '@/api/auth';
+import { authApi, type CaptchaAnswer } from '@/api/auth';
 import { ApiError } from '@/api/http';
 import { userApi } from '@/api/user';
 import type { RuntimeLimits, User } from '@/types/api';
@@ -78,10 +78,15 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = next;
   }
 
-  async function login(username: string, password: string, code?: string): Promise<void> {
+  async function login(
+    username: string,
+    password: string,
+    code?: string,
+    captcha?: CaptchaAnswer,
+  ): Promise<void> {
     busy.value = true;
     try {
-      const result = await authApi.login(username, password, code);
+      const result = await authApi.login(username, password, code, captcha);
       user.value = result.user;
       await refreshLimits();
     } finally {
@@ -89,10 +94,14 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function register(username: string, password: string): Promise<void> {
+  async function register(
+    username: string,
+    password: string,
+    captcha?: CaptchaAnswer,
+  ): Promise<void> {
     busy.value = true;
     try {
-      const result = await authApi.register(username, password);
+      const result = await authApi.register(username, password, captcha);
       user.value = result.user;
       await refreshLimits();
     } finally {

@@ -409,7 +409,99 @@ func (e *shareTestEnv) countUserTracks(userID string) int {
 	return count
 }
 
+func (e *shareTestEnv) captchaAnswer() map[string]any {
+	e.t.Helper()
+	ch, err := e.state.captcha.issue()
+	if err != nil {
+		e.t.Fatalf("issue captcha: %v", err)
+	}
+	e.state.captcha.mu.Lock()
+	entry := e.state.captcha.entries[ch.CaptchaID]
+	var boxes []captchaDotBox
+	if entry != nil {
+		boxes = append(boxes, entry.boxes...)
+	}
+	e.state.captcha.mu.Unlock()
+	if entry == nil {
+		e.t.Fatalf("captcha %q not found", ch.CaptchaID)
+	}
+	points := make([]map[string]int, len(boxes))
+	for i, box := range boxes {
+		points[i] = map[string]int{"x": box.X + box.Width/2, "y": box.Y + box.Height/2}
+	}
+	return map[string]any{"captchaId": ch.CaptchaID, "captchaPoints": points}
+}
+
+func (e *shareTestEnv) withCaptcha(body map[string]any) map[string]any {
+	e.t.Helper()
+	out := make(map[string]any, len(body)+2)
+	for k, v := range body {
+		out[k] = v
+	}
+	for k, v := range e.captchaAnswer() {
+		out[k] = v
+	}
+	return out
+}
+
 /* ------------------------------ 测试用例 ------------------------------ */
+
+func TestSharesPasswordFailuresRequireCaptcha(t *testing.T) {
+	e := shareTestNewEnv(t, func(cfg *config.FileConfig) error {
+		cfg.Security.LoginCaptchaThreshold = 2
+		cfg.Security.LoginCaptchaWindowMinutes = 1
+		cfg.Security.LoginCaptchaDurationMinutes = 1
+		return nil
+	})
+	note := e.createNote(e.adminCookie, map[string]any{"title": "验证码测试", "content": "正文", "tags": []string{}})
+	share := e.createShare(e.adminCookie, map[string]any{
+		"kind": "note", "target": shareTestStr(note, "id"), "password": "open-sesame",
+	})
+	token := shareTestStr(share, "token")
+	unlockPath := "/api/public/shares/" + token + "/unlock"
+
+	for i := 0; i < 2; i++ {
+		res := e.jsonReq(http.MethodPost, unlockPath, "", map[string]any{"password": "wrong"})
+		if res.code != http.StatusUnauthorized || e.problemCode(res) != "SHARE_PASSWORD" {
+			t.Fatalf("wrong password %d status=%d body=%s", i, res.code, res.body)
+		}
+	}
+
+	required := e.jsonReq(http.MethodPost, unlockPath, "", map[string]any{"password": "open-sesame"})
+	if required.code != http.StatusUnauthorized || e.problemCode(required) != "SHARE_CAPTCHA_REQUIRED" {
+		t.Fatalf("expected SHARE_CAPTCHA_REQUIRED, status=%d body=%s", required.code, required.body)
+	}
+	invalid := e.jsonReq(http.MethodPost, unlockPath, "", map[string]any{
+		"password":      "open-sesame",
+		"captchaId":     "not-a-real-captcha",
+		"captchaPoints": []map[string]int{{"x": 0, "y": 0}, {"x": 0, "y": 0}, {"x": 0, "y": 0}},
+	})
+	if invalid.code != http.StatusUnauthorized || e.problemCode(invalid) != "SHARE_CAPTCHA_INVALID" {
+		t.Fatalf("expected SHARE_CAPTCHA_INVALID, status=%d body=%s", invalid.code, invalid.body)
+	}
+
+	// 标记期内通过请求头提交密码同样需要验证码，不能绕过。
+	headerAttempt := e.do(http.MethodGet, "/api/public/shares/"+token, "", nil, map[string]string{"X-Share-Password": "open-sesame"})
+	if headerAttempt.code != http.StatusUnauthorized || e.problemCode(headerAttempt) != "SHARE_CAPTCHA_REQUIRED" {
+		t.Fatalf("expected header SHARE_CAPTCHA_REQUIRED, status=%d body=%s", headerAttempt.code, headerAttempt.body)
+	}
+
+	// 通过验证码后密码仍错误：计失败并保持标记。
+	wrongWithCaptcha := e.jsonReq(http.MethodPost, unlockPath, "", e.withCaptcha(map[string]any{"password": "wrong"}))
+	if wrongWithCaptcha.code != http.StatusUnauthorized || e.problemCode(wrongWithCaptcha) != "SHARE_PASSWORD" {
+		t.Fatalf("wrong password with captcha status=%d body=%s", wrongWithCaptcha.code, wrongWithCaptcha.body)
+	}
+
+	// 正确密码 + 有效验证码解锁成功并清除标记，之后无需验证码。
+	ok := e.jsonReq(http.MethodPost, unlockPath, "", e.withCaptcha(map[string]any{"password": "open-sesame"}))
+	if ok.code != http.StatusOK {
+		t.Fatalf("unlock with captcha status=%d body=%s", ok.code, ok.body)
+	}
+	again := e.jsonReq(http.MethodPost, unlockPath, "", map[string]any{"password": "open-sesame"})
+	if again.code != http.StatusOK {
+		t.Fatalf("unlock after success status=%d body=%s", again.code, again.body)
+	}
+}
 
 func TestSharesNotePasswordUnlockCancelAndAvatar(t *testing.T) {
 	e := shareTestNewEnv(t, nil)

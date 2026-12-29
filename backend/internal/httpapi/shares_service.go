@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/config"
 	"github.com/zxecsm/haven/backend/internal/library"
 	"github.com/zxecsm/haven/backend/internal/utils/batch"
 	"github.com/zxecsm/haven/backend/internal/utils/cursor"
@@ -772,20 +773,32 @@ func (s *serverState) shareResolve(ctx context.Context, token string) (*shareRow
 	return row, nil
 }
 
-func (s *serverState) shareAssertPassword(row *shareRow, plain string, unlocked bool) error {
+func (s *serverState) shareAssertPassword(row *shareRow, plain string, unlocked bool, captcha *captchaAnswer) error {
 	if row.PasswordHash == "" || unlocked {
 		return nil
 	}
-	matched := false
-	if plain != "" {
-		ok, err := password.Verify(plain, row.PasswordHash)
-		if err == nil {
-			matched = ok
-		}
-	}
-	if !matched {
+	if plain == "" {
 		return sharePasswordError()
 	}
+	sec := config.SecurityConfig{}
+	if s.config != nil {
+		sec = s.config.Get().Security
+	}
+	if s.shareGuard.required(row.Token, sec) {
+		if err := s.requireCaptcha(captcha, "SHARE_CAPTCHA_REQUIRED", "SHARE_CAPTCHA_INVALID"); err != nil {
+			return err
+		}
+	}
+	matched := false
+	ok, err := password.Verify(plain, row.PasswordHash)
+	if err == nil {
+		matched = ok
+	}
+	if !matched {
+		s.shareGuard.fail(row.Token, sec)
+		return sharePasswordError()
+	}
+	s.shareGuard.success(row.Token)
 	return nil
 }
 
@@ -969,12 +982,12 @@ func (s *serverState) sharePublicDirListing(ctx context.Context, row *shareRow, 
 	}, nil
 }
 
-func (s *serverState) sharePublicView(ctx context.Context, token, plainPassword string, relPath *string, unlocked bool, page, pageSize int, cursorRaw string, showHidden bool, viewerID string) (map[string]any, error) {
+func (s *serverState) sharePublicView(ctx context.Context, token, plainPassword string, captcha *captchaAnswer, relPath *string, unlocked bool, page, pageSize int, cursorRaw string, showHidden bool, viewerID string) (map[string]any, error) {
 	row, err := s.shareResolve(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.shareAssertPassword(row, plainPassword, unlocked); err != nil {
+	if err := s.shareAssertPassword(row, plainPassword, unlocked, captcha); err != nil {
 		return nil, err
 	}
 	if row.Kind == shareKindFile {
@@ -1262,7 +1275,7 @@ func (s *serverState) sharePublicBookmarkPage(ctx context.Context, token string,
 	if err != nil {
 		return nil, err
 	}
-	if err := s.shareAssertPassword(row, plainPassword, unlocked); err != nil {
+	if err := s.shareAssertPassword(row, plainPassword, unlocked, nil); err != nil {
 		return nil, err
 	}
 	if row.Kind != shareKindBookmarkGroup {
@@ -1431,7 +1444,7 @@ func (s *serverState) sharePublicNotebookChildren(ctx context.Context, token str
 	if err != nil {
 		return nil, err
 	}
-	if err := s.shareAssertPassword(row, plainPassword, unlocked); err != nil {
+	if err := s.shareAssertPassword(row, plainPassword, unlocked, nil); err != nil {
 		return nil, err
 	}
 	if row.Kind != shareKindNotebook {
@@ -1538,7 +1551,7 @@ func (s *serverState) sharePublicNotebookNote(ctx context.Context, token, noteID
 /* ------------------------------ 公开下载 ------------------------------ */
 
 func (s *serverState) sharePublicDownload(ctx context.Context, row *shareRow, relPath *string, unlocked bool) (*shareDownloadTarget, error) {
-	if err := s.shareAssertPassword(row, "", unlocked); err != nil {
+	if err := s.shareAssertPassword(row, "", unlocked, nil); err != nil {
 		return nil, err
 	}
 	if row.Kind != shareKindFile && row.Kind != shareKindDir {
@@ -1610,7 +1623,7 @@ func (s *serverState) shareSaveShared(ctx context.Context, token, userID string,
 	if err != nil {
 		return nil, err
 	}
-	if err := s.shareAssertPassword(row, plainPassword, unlocked); err != nil {
+	if err := s.shareAssertPassword(row, plainPassword, unlocked, nil); err != nil {
 		return nil, err
 	}
 	if row.UserID == userID {

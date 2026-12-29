@@ -102,26 +102,28 @@ func (h *testHooks) snapshot() testHooks {
 }
 
 type testServer struct {
-	t      *testing.T
-	dir    string
-	paths  config.Paths
-	env    config.Env
-	store  *config.Store
-	db     *db.DB
-	lib    *library.Service
-	engine http.Handler
-	hooks  *testHooks
-	logs   *observer.ObservedLogs
-	web    http.Handler
+	t            *testing.T
+	dir          string
+	paths        config.Paths
+	env          config.Env
+	store        *config.Store
+	db           *db.DB
+	lib          *library.Service
+	engine       http.Handler
+	hooks        *testHooks
+	logs         *observer.ObservedLogs
+	web          http.Handler
+	solveCaptcha func(string) ([]httpapi.TestCaptchaPoint, bool)
 }
 
 type testServerOptions struct {
-	env          *config.Env
-	updateConfig func(*config.FileConfig) error
-	web          http.Handler
-	skipAdmin    bool
-	trustProxy   string
-	withObserver bool
+	env            *config.Env
+	updateConfig   func(*config.FileConfig) error
+	web            http.Handler
+	skipAdmin      bool
+	trustProxy     string
+	withObserver   bool
+	disableCaptcha bool
 }
 
 func newTestServer(t *testing.T, opts testServerOptions) *testServer {
@@ -141,6 +143,14 @@ func newTestServer(t *testing.T, opts testServerOptions) *testServer {
 	store, err := config.NewStore(paths, env)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if opts.disableCaptcha {
+		if _, err := store.Update(func(cfg *config.FileConfig) error {
+			cfg.Security.LoginCaptchaEnabled = false
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if opts.updateConfig != nil {
 		if _, err := store.Update(opts.updateConfig); err != nil {
@@ -177,7 +187,7 @@ func newTestServer(t *testing.T, opts testServerOptions) *testServer {
 			_, _ = w.Write([]byte("<html><head></head><body>spa</body></html>"))
 		})
 	}
-	engine := httpapi.New(httpapi.Deps{
+	engine, solveCaptcha := httpapi.NewForTest(httpapi.Deps{
 		Env:                        env,
 		Paths:                      paths,
 		Config:                     store,
@@ -193,17 +203,18 @@ func newTestServer(t *testing.T, opts testServerOptions) *testServer {
 		CloseOtherUserConnections:  hooks.closeOtherUser,
 	})
 	return &testServer{
-		t:      t,
-		dir:    dir,
-		paths:  paths,
-		env:    env,
-		store:  store,
-		db:     database,
-		lib:    lib,
-		engine: engine,
-		hooks:  hooks,
-		logs:   logs,
-		web:    webHandler,
+		t:            t,
+		dir:          dir,
+		paths:        paths,
+		env:          env,
+		store:        store,
+		db:           database,
+		lib:          lib,
+		engine:       engine,
+		hooks:        hooks,
+		logs:         logs,
+		web:          webHandler,
+		solveCaptcha: solveCaptcha,
 	}
 }
 
@@ -319,6 +330,35 @@ func (s *testServer) do(method, path string, opts requestOptions) *response {
 		body:    body,
 		cookies: res.Cookies(),
 	}
+}
+
+func (s *testServer) captchaAnswer() map[string]any {
+	s.t.Helper()
+	res := s.do(http.MethodGet, "/api/auth/captcha", requestOptions{})
+	if res.code != http.StatusOK {
+		s.t.Fatalf("captcha status=%d body=%s", res.code, res.body)
+	}
+	var challenge struct {
+		CaptchaID string `json:"captchaId"`
+	}
+	res.json(s.t, &challenge)
+	points, ok := s.solveCaptcha(challenge.CaptchaID)
+	if !ok {
+		s.t.Fatalf("captcha %q not found", challenge.CaptchaID)
+	}
+	return map[string]any{"captchaId": challenge.CaptchaID, "captchaPoints": points}
+}
+
+func (s *testServer) withCaptcha(body map[string]any) map[string]any {
+	s.t.Helper()
+	out := make(map[string]any, len(body)+2)
+	for k, v := range body {
+		out[k] = v
+	}
+	for k, v := range s.captchaAnswer() {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *testServer) login(username, passwordVal string) (string, *response) {

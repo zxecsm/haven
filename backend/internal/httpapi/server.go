@@ -50,10 +50,13 @@ type serverState struct {
 	lib                        *library.Service
 	trust                      *trustResolver
 	session                    *sessionService
-	loginGuard                 *loginGuard
+	accountGuard               *accountGuard
+	shareGuard                 *accountGuard
+	captcha                    *captchaService
 	passwordless               *passwordlessService
 	apiLimiter                 *memoryRateLimiter
 	loginLimiter               *memoryRateLimiter
+	captchaLimiter             *memoryRateLimiter
 	statusLimiter              *memoryRateLimiter
 	passwordlessRequestLimiter *memoryRateLimiter
 	realtime                   *realtimeHub
@@ -99,7 +102,9 @@ func newServerState(deps Deps) *serverState {
 		state.pushToUser(userID, "files", data)
 	}, getFilesRevision)
 	state.session = &sessionService{state: state}
-	state.loginGuard = newLoginGuard()
+	state.accountGuard = newAccountGuard()
+	state.shareGuard = newShareGuard()
+	state.captcha = newCaptchaService()
 	state.passwordless = newPasswordlessService(state)
 
 	state.apiLimiter = newMemoryRateLimiter(func() rateLimitConfig {
@@ -125,6 +130,17 @@ func newServerState(deps Deps) *serverState {
 	}, func(c *gin.Context) string {
 		return ipKeyGenerator(requestClientIP(c))
 	}, true)
+
+	state.captchaLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		cfg := state.config.Get()
+		return rateLimitConfig{
+			limit:    cfg.RateLimits.AuthCaptchaPerMinute,
+			windowMs: 60_000,
+			detail:   "验证码获取过于频繁，请稍后再试",
+		}
+	}, func(c *gin.Context) string {
+		return ipKeyGenerator(requestClientIP(c))
+	}, false)
 
 	state.statusLimiter = newMemoryRateLimiter(func() rateLimitConfig {
 		cfg := state.config.Get()
@@ -165,6 +181,11 @@ func apiPathLimiter(limiter *memoryRateLimiter) gin.HandlerFunc {
 
 // New 组装 Gin 引擎并注册全部路由。
 func New(deps Deps) *gin.Engine {
+	engine, _ := newEngine(deps)
+	return engine
+}
+
+func newEngine(deps Deps) (*gin.Engine, *serverState) {
 	state := newServerState(deps)
 	if deps.Logger == nil {
 		deps.Logger = state.logger
@@ -267,12 +288,13 @@ func New(deps Deps) *gin.Engine {
 		}
 		c.Status(http.StatusNotFound)
 	})
-	return engine
+	return engine, state
 }
 
 func (s *serverState) registerAuthRoutes(api *gin.RouterGroup) {
 	auth := api.Group("/auth")
 	auth.GET("/bootstrap", s.handleBootstrap)
+	auth.GET("/captcha", s.captchaLimiter.Middleware(), s.handleCaptcha)
 	auth.POST("/login", s.loginLimiter.Middleware(), s.handleLogin)
 	auth.POST("/register", s.loginLimiter.Middleware(), s.handleRegister)
 	auth.POST("/logout", s.handleLogout)

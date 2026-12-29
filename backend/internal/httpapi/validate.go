@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf16"
@@ -136,6 +137,7 @@ type loginInput struct {
 	Username string
 	Password string
 	Code     *string
+	Captcha  *captchaAnswer
 }
 
 func parseLoginInput(c *gin.Context) (*loginInput, error) {
@@ -170,12 +172,98 @@ func parseLoginInput(c *gin.Context) (*loginInput, error) {
 		}
 		code = &codeVal
 	}
-	return &loginInput{Username: username, Password: password, Code: code}, nil
+	captcha, err := parseCaptchaFields(obj)
+	if err != nil {
+		return nil, err
+	}
+	return &loginInput{
+		Username: username,
+		Password: password,
+		Code:     code,
+		Captcha:  captcha,
+	}, nil
+}
+
+// parseCaptchaFields 解析可选的 captchaId / captchaPoints 字段，供登录、注册、免密登录与分享解锁共用。
+func parseCaptchaFields(obj map[string]any) (*captchaAnswer, error) {
+	captchaID, _, err := zString(obj, "captchaId", false)
+	if err != nil {
+		return nil, err
+	}
+	captchaID = strings.TrimSpace(captchaID)
+	if err := checkStringRange(captchaID, "captchaId", 0, 64, "", "验证码标识过长"); err != nil {
+		return nil, err
+	}
+	points, err := parseCaptchaPoints(obj)
+	if err != nil {
+		return nil, err
+	}
+	if captchaID == "" && len(points) == 0 {
+		return nil, nil
+	}
+	return &captchaAnswer{ID: captchaID, Points: points}, nil
+}
+
+func parseCaptchaPoints(obj map[string]any) ([]captchaPoint, error) {
+	raw, present := obj["captchaPoints"]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	arr, ok := raw.([]any)
+	if !ok {
+		return nil, invalidTypeError("captchaPoints", "array", raw, true)
+	}
+	if len(arr) > 8 {
+		return nil, fieldError("captchaPoints", "点选位置过多")
+	}
+	out := make([]captchaPoint, 0, len(arr))
+	for i, item := range arr {
+		field := fmt.Sprintf("captchaPoints[%d]", i)
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, invalidTypeError(field, "object", item, true)
+		}
+		x, err := captchaCoordinate(m, field+".x", "x")
+		if err != nil {
+			return nil, err
+		}
+		y, err := captchaCoordinate(m, field+".y", "y")
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, captchaPoint{X: x, Y: y})
+	}
+	return out, nil
+}
+
+func captchaCoordinate(obj map[string]any, field, key string) (int, error) {
+	v, present := obj[key]
+	if !present {
+		return 0, invalidTypeError(field, "number", nil, false)
+	}
+	var value float64
+	switch n := v.(type) {
+	case json.Number:
+		parsed, err := n.Float64()
+		if err != nil {
+			return 0, invalidTypeError(field, "number", v, true)
+		}
+		value = parsed
+	case float64:
+		value = n
+	default:
+		return 0, invalidTypeError(field, "number", v, true)
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 10000 {
+		return 0, fieldError(field, "坐标超出范围")
+	}
+	return int(math.Round(value)), nil
 }
 
 type registerInput struct {
 	Username string
 	Password string
+	Captcha  *captchaAnswer
 }
 
 func parseRegisterInput(c *gin.Context) (*registerInput, error) {
@@ -201,23 +289,36 @@ func parseRegisterInput(c *gin.Context) (*registerInput, error) {
 	if err := checkStringRange(password, "password", 6, 128, "密码至少 6 位", "密码过长"); err != nil {
 		return nil, err
 	}
-	return &registerInput{Username: usernameVal, Password: password}, nil
+	captcha, err := parseCaptchaFields(obj)
+	if err != nil {
+		return nil, err
+	}
+	return &registerInput{Username: usernameVal, Password: password, Captcha: captcha}, nil
 }
 
-func parsePasswordlessRequest(c *gin.Context) (string, error) {
+type passwordlessRequestInput struct {
+	Username string
+	Captcha  *captchaAnswer
+}
+
+func parsePasswordlessRequest(c *gin.Context) (*passwordlessRequestInput, error) {
 	obj, err := readObject(c)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	raw, _, err := zString(obj, "username", true)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	usernameVal := strings.TrimSpace(raw)
 	if err := checkStringRange(usernameVal, "username", 1, 32, "", ""); err != nil {
-		return "", err
+		return nil, err
 	}
-	return usernameVal, nil
+	captcha, err := parseCaptchaFields(obj)
+	if err != nil {
+		return nil, err
+	}
+	return &passwordlessRequestInput{Username: usernameVal, Captcha: captcha}, nil
 }
 
 func parsePasswordlessStatus(c *gin.Context) (string, string, error) {

@@ -8,22 +8,43 @@ export type LoginResult = Schemas['AuthSessionResponse'];
 export type BootstrapConfig = Schemas['BootstrapResponse'];
 export type PasswordlessRequestResult = Schemas['PasswordlessRequestResponse'];
 export type PasswordlessStatusResult = Schemas['PasswordlessStatusResponse'];
+export type CaptchaChallenge = Schemas['CaptchaChallengeResponse'];
+export type CaptchaPoint = Schemas['CaptchaPoint'];
+
+export interface CaptchaAnswer {
+  captchaId: string;
+  captchaPoints: CaptchaPoint[];
+}
 
 export const authApi = {
   bootstrap(): Promise<BootstrapConfig> {
     return get<BootstrapConfig>('/auth/bootstrap');
   },
 
-  login(username: string, password: string, code?: string): Promise<LoginResult> {
+  captcha(): Promise<CaptchaChallenge> {
+    return get<CaptchaChallenge>('/auth/captcha', undefined, { silent: true });
+  },
+
+  login(
+    username: string,
+    password: string,
+    code?: string,
+    captcha?: CaptchaAnswer,
+  ): Promise<LoginResult> {
     return post<LoginResult>('/auth/login', {
       username,
       password,
       ...(code ? { code } : {}),
+      ...(captcha ? { captchaId: captcha.captchaId, captchaPoints: captcha.captchaPoints } : {}),
     });
   },
 
-  register(username: string, password: string): Promise<LoginResult> {
-    return post<LoginResult>('/auth/register', { username, password });
+  register(username: string, password: string, captcha?: CaptchaAnswer): Promise<LoginResult> {
+    return post<LoginResult>('/auth/register', {
+      username,
+      password,
+      ...(captcha ? { captchaId: captcha.captchaId, captchaPoints: captcha.captchaPoints } : {}),
+    });
   },
 
   logout(): Promise<void> {
@@ -34,9 +55,13 @@ export const authApi = {
     return get<User>('/users/me');
   },
 
-  requestPasswordless(username: string): Promise<PasswordlessRequestResult> {
+  requestPasswordless(
+    username: string,
+    captcha?: CaptchaAnswer,
+  ): Promise<PasswordlessRequestResult> {
     return post<PasswordlessRequestResult>('/auth/passwordless/request', {
       username,
+      ...(captcha ? { captchaId: captcha.captchaId, captchaPoints: captcha.captchaPoints } : {}),
     });
   },
 

@@ -105,7 +105,10 @@ type loginRequestPayload struct {
 	ExpiresAt int64    `json:"expiresAt"`
 }
 
-func (s *passwordlessService) request(usernameVal string, meta sessionMeta) (*passwordlessRequestResult, error) {
+func (s *passwordlessService) request(usernameVal string, captcha *captchaAnswer, meta sessionMeta) (*passwordlessRequestResult, error) {
+	if err := s.state.requireCaptcha(captcha, "AUTH_CAPTCHA_REQUIRED", "AUTH_CAPTCHA_INVALID"); err != nil {
+		return nil, err
+	}
 	now := timeutil.NowMs()
 	s.mu.Lock()
 	s.cleanupLocked(now)
@@ -292,12 +295,12 @@ func (s *passwordlessService) deny(userID, requestID string) {
 }
 
 func (s *serverState) handlePasswordlessRequest(c *gin.Context) {
-	usernameVal, err := parsePasswordlessRequest(c)
+	input, err := parsePasswordlessRequest(c)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	result, err := s.passwordless.request(usernameVal, s.requestMeta(c))
+	result, err := s.passwordless.request(input.Username, input.Captcha, s.requestMeta(c))
 	if err != nil {
 		abortWithError(c, err)
 		return

@@ -28,6 +28,29 @@
   - 移动端一次点按会触发 `touchend` 和补发的 `mouseup` 两次遮罩事件，`FormDialog`
     与 `useDirtyForm` 已内部去重；关闭弹窗统一调用 `closeNow()`，不要先手动改表单状态
 
+### CaptchaDialog
+
+可复用的点选文字验证弹窗（独立窗口，不嵌入业务表单布局）。登录被账号风控拦截（`AUTH_CAPTCHA_REQUIRED`）、注册与免密登录始终要求验证码，或分享密码输错达到阈值（`SHARE_CAPTCHA_REQUIRED`）时打开，用户在弹窗内按缩略图顺序点选文字后提交，父组件完成验证重试。
+
+```vue
+<CaptchaDialog
+  v-model:show="captchaOpen"
+  :description="captchaDescription"
+  :submit-text="captchaSubmitText"
+  :loading="captchaSubmitting"
+  :error="captchaError"
+  :reload-key="captchaReloadKey"
+  @submit="onCaptchaSubmit"
+  @clear-error="captchaError = ''"
+/>
+```
+
+- 默认从 `GET /api/auth/captcha` 拉取验证码；其它场景可通过 `loader` 传入自己的获取函数
+- `submit` 事件返回 `{ captchaId, captchaPoints }`；登录/注册/免密返回 `AUTH_CAPTCHA_INVALID` 或分享解锁返回 `SHARE_CAPTCHA_INVALID` 时，由父组件设置 `error` 并递增 `reloadKey` 刷新一张
+- 登录页用同一弹窗按 `captchaScene` 区分登录、注册与免密登录的说明和按钮文案；分享页在解锁表单提交被 `SHARE_CAPTCHA_REQUIRED` 拦截后打开同一弹窗
+- 内置「重选」「换一张」、加载/失败占位和点击顺序编号；底部有「取消 / 验证」，按约定不显示右上角关闭按钮
+- 提交中通过 `loading` 禁止关闭弹窗与重复点击
+
 ### 弹窗关闭按钮
 
 macOS 的红绿灯只属于桌面窗口标题栏（`WindowFrame.vue`）：只有桌面窗口能拖动、

@@ -197,6 +197,7 @@ func TestSessionBatchBulkLimitConfig(t *testing.T) {
 
 func TestDeleteAccountWithTwoFactorAndCleanup(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{
+		disableCaptcha: true,
 		updateConfig: func(cfg *config.FileConfig) error {
 			cfg.AllowRegister = true
 			return nil

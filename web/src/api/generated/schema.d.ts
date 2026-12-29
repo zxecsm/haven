@@ -44,6 +44,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/captcha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取点选文字验证码
+         * @description 用于登录风控、注册、免密登录与分享密码输错风控的点选文字验证码；验证码一次性使用，有效期 2 分钟。按 IP 限流。
+         */
+        get: operations["getLoginCaptcha"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/login": {
         parameters: {
             query?: never;
@@ -55,7 +75,7 @@ export interface paths {
         put?: never;
         /**
          * 登录
-         * @description 用户名密码登录，开启两步验证时需同时提交动态码。
+         * @description 用户名密码登录，开启两步验证时需同时提交动态码；账号失败次数达到阈值时需先完成点选文字验证并提交 captchaId 与 captchaPoints。
          */
         post: operations["login"];
         delete?: never;
@@ -75,7 +95,7 @@ export interface paths {
         put?: never;
         /**
          * 注册
-         * @description 仅在系统开放注册时可用；注册成功即登录。
+         * @description 仅在系统开放注册时可用；注册成功即登录。图片验证码开启时始终需要先完成点选文字验证并提交 captchaId 与 captchaPoints。
          */
         post: operations["register"];
         delete?: never;
@@ -115,7 +135,7 @@ export interface paths {
         put?: never;
         /**
          * 发起免密登录
-         * @description 账号不存在、被禁用或未开启免密登录时也返回相同结构的占位响应，不推送审批。按 IP 限流且所有请求均计数。
+         * @description 账号不存在、被禁用或未开启免密登录时也返回相同结构的占位响应，不推送审批。图片验证码开启时始终需要先完成点选文字验证并提交 captchaId 与 captchaPoints；按 IP 限流且所有请求均计数。
          */
         post: operations["requestPasswordlessLogin"];
         delete?: never;
@@ -3695,7 +3715,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 解锁公开分享 */
+        /**
+         * 解锁公开分享
+         * @description 提交分享访问密码；同一分享密码在窗口内输错达到阈值后，解锁时需同时完成点选文字验证并提交 captchaId 与 captchaPoints。
+         */
         post: operations["unlockPublicShare"];
         delete?: never;
         options?: never;
@@ -6127,14 +6150,35 @@ export interface components {
         OkResponse: {
             ok: boolean;
         };
+        CaptchaChallengeResponse: {
+            captchaId: string;
+            /** @description 点选主图（data:image/jpeg;base64 或 data:image/png;base64） */
+            masterImage: string;
+            /** @description 需要依次点击的文字提示图 */
+            thumbImage: string;
+            /** @description 需要按顺序点击的次数 */
+            count: number;
+            /** @description 主图原始宽度（像素），用于把点击位置换算为原图坐标 */
+            width: number;
+            /** @description 主图原始高度（像素） */
+            height: number;
+        };
+        CaptchaPoint: {
+            x: number;
+            y: number;
+        };
         LoginRequest: {
             username: string;
             password: string;
             code?: string;
+            captchaId?: string;
+            captchaPoints?: components["schemas"]["CaptchaPoint"][];
         };
         RegisterRequest: {
             username: string;
             password: string;
+            captchaId?: string;
+            captchaPoints?: components["schemas"]["CaptchaPoint"][];
         };
         ProfilePatch: {
             username?: string;
@@ -6163,6 +6207,8 @@ export interface components {
         };
         PasswordlessRequest: {
             username: string;
+            captchaId?: string;
+            captchaPoints?: components["schemas"]["CaptchaPoint"][];
         };
         PasswordlessRequestResponse: {
             requestId: string;
@@ -7254,6 +7300,8 @@ export interface components {
         };
         PublicShareUnlockRequest: {
             password: string;
+            captchaId?: string;
+            captchaPoints?: components["schemas"]["CaptchaPoint"][];
         };
         PublicShareSaveRequest: {
             name?: string;
@@ -8227,6 +8275,7 @@ export interface components {
         RateLimitsConfig: {
             apiPerMinute: number;
             authPasswordlessPerMinute: number;
+            authCaptchaPerMinute: number;
             bookmarkMetadataPerMinute: number;
             bookmarkIconPerMinute: number;
             searchIconPerMinute: number;
@@ -8251,6 +8300,10 @@ export interface components {
             security: {
                 loginWindowMinutes: number;
                 loginMaxAttempts: number;
+                loginCaptchaEnabled: boolean;
+                loginCaptchaThreshold: number;
+                loginCaptchaWindowMinutes: number;
+                loginCaptchaDurationMinutes: number;
             };
             shares: {
                 monthlyLimit: number;
@@ -8525,6 +8578,27 @@ export interface operations {
             };
         };
     };
+    getLoginCaptcha: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 点选文字验证码 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptchaChallengeResponse"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -8576,6 +8650,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             429: components["responses"]["RateLimited"];
@@ -8622,6 +8697,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["RateLimited"];
         };
     };

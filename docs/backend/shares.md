@@ -99,6 +99,10 @@
 - 解锁限流：按 `token:IP` 每分钟 `RateLimits.ShareUnlockPerMinute`（默认 10）次，**仅失败计数**（`skipSuccessful`）；GET 且无 `X-Share-Password` 请求头时跳过限流检查。
 - 密码校验：`shareResolve` 校验 token 存在、未过期、所属用户为 active 状态，否则 404；需要密码时依次接受 `X-Share-Password` 请求头或解锁 Cookie `haven_share_<token>`（HMAC-SHA256(secret, token + ":" + passwordHash) 编码，HttpOnly、SameSite=Lax、Path 限定到该分享路径、12 小时有效；未配置密钥时不签发也不认可 Cookie）。
 - 密码错误返回 401 `SHARE_PASSWORD`。成功以密码访问视图后服务端会种下解锁 Cookie。
+- 分享密码风控（`shareGuard`）：按分享 token（区分大小写）累计密码错误次数，与 `Security.LoginCaptchaEnabled` 总开关和登录验证码共用阈值/窗口/时长（默认 15 分钟内输错 5 次后标记，标记持续到最后一次失败后 30 分钟，解锁成功清除）。标记期内：
+  - `POST /:token/unlock` 请求体需额外携带 `captchaId`/`captchaPoints`；缺少 → 401 `SHARE_CAPTCHA_REQUIRED`，错误/过期/已用 → 401 `SHARE_CAPTCHA_INVALID`（验证码一次性消耗，不计密码失败）；
+  - 通过验证码后密码仍错误则继续累计失败并返回 `SHARE_PASSWORD`；正确则清除标记并种 Cookie；
+  - 通过 `X-Share-Password` 请求头访问其它公开接口时同样需要先完成验证码，但请求头无法携带验证码，因此返回 `SHARE_CAPTCHA_REQUIRED`，应改用 `unlock` 获取 Cookie。
 - 公开视图响应会记录 `views + 1` 与 `last_access_at`（目录仅在第 1 页无子路径无游标时计一次）；下载会记录 `downloads + 1`。
 - 媒体/头像缓存头：有密码 `private, no-store`，无密码 `private, no-cache`；公开文件下载无密码时允许 `Access-Control-Allow-Origin: *` 与 `public, max-age=60`，有密码则禁止跨域且不缓存。
 
@@ -107,7 +111,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/:token` | 分享主视图（按类型返回不同内容） |
-| POST | `/:token/unlock` | 提交 `{password}` 解锁并返回主视图、种 Cookie |
+| POST | `/:token/unlock` | 提交 `{password, captchaId?, captchaPoints?}` 解锁并返回主视图、种 Cookie |
 | GET | `/:token/owner/avatar` | 分享者头像缩略图 |
 | GET | `/:token/notebook/children` | 分享笔记分类下的懒加载树 |
 | GET | `/:token/notebook/notes/:noteId` | 分享分类内单篇笔记 |
@@ -129,7 +133,7 @@
 - 笔记分类：返回分类信息（`id/name/updatedAt`）。
 - 书签分组：返回分组本身、整棵子分组列表与书签总数（书签明细分页由 `/bookmarks` 提供）。
 - 歌单：返回歌单信息与曲目列表；若 `allowPrivateTracks` 为 false，则只列出 `visibility='public'` 的歌曲；为 true 时也列出歌单主的私有歌曲。
-- 解锁接口要求请求体 `password`（≤128），校验通过后以默认分页返回主视图并种解锁 Cookie。
+- 解锁接口要求请求体 `password`（≤128），触发分享密码风控时还需 `captchaId`/`captchaPoints`；校验通过后以默认分页返回主视图并种解锁 Cookie。前端在解锁被 `SHARE_CAPTCHA_REQUIRED` 拦截后弹出可复用的 `CaptchaDialog`，验证通过后携带验证码重试。
 - 响应基础字段：`share`（类型、实时标题、创建/过期时间、是否设密码）、`owner`（显示名、用户名、头像 URL）、`viewerIsOwner`。
 
 ### 笔记分类 / 书签分组 / 歌单子接口
@@ -204,3 +208,4 @@
 | 日期 | 改动 | 提交 |
 | --- | --- | --- |
 | 2026-12-29 | 初版：分享创建/更新/撤销、公开访问与解锁、五类内容保存、文件分享自动撤销与清理 | — |
+| 2026-12-29 | 分享密码解锁失败达到阈值后要求点选文字验证码（`shareGuard`、`SHARE_CAPTCHA_REQUIRED`/`SHARE_CAPTCHA_INVALID`） | — |

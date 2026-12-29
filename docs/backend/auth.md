@@ -1,8 +1,8 @@
 # 认证、用户与公共请求处理 · 后端逻辑
 
 对应源码：`backend/internal/httpapi/server.go`、`auth.go`、`user.go`、`session.go`、`passwordless.go`、
-`avatar.go`、`settings.go`、`middleware.go`、`body.go`、`validate.go`、`ratelimit.go`、`login_guard.go`、
-`trust.go`、`problem.go`、`config_runtime.go`，以及 `internal/apperr`、`internal/utils/*`。
+`avatar.go`、`settings.go`、`middleware.go`、`body.go`、`validate.go`、`ratelimit.go`、
+`login_captcha.go`、`trust.go`、`problem.go`、`config_runtime.go`，以及 `internal/apperr`、`internal/utils/*`。
 
 接口字段见 `docs/API.md`。这里记录登录注册、会话、用户资料、头像、系统设置，以及所有请求共用的处理规则。
 
@@ -34,7 +34,7 @@
 
 - 可配置为关闭、固定跳数、仅回环、IP/CIDR 列表。
 - 仅当直连对端属于可信代理时才采信 `X-Forwarded-For` / `X-Forwarded-Proto`；多级转发从右向左取第一个不受信地址。
-- 客户端 IP 用于限流/登录锁定的键（IPv6 按 /56 归一化）；协议用于判断 Cookie 是否加 `Secure`。
+- 客户端 IP 用于限流与验证码获取限制的键（IPv6 按 /56 归一化）；协议用于判断 Cookie 是否加 `Secure`。
 
 ### 错误与安全头
 
@@ -52,19 +52,36 @@
 
 返回前端初始化所需配置：`allowRegister`、自定义头部/尾部脚本等（取自 `config.Get()`）。
 
+### 点选验证码 `GET /api/auth/captcha`（公开）
+
+入口：`handleCaptcha` → `captchaService.issue`
+
+- 使用自托管 `go-captcha`（click 文字模式），不依赖外部网络；每次返回 `{ captchaId, masterImage, thumbImage, count, width, height }`，图片为 Base64 Data URL，`count` 为需按顺序点击的文字数（当前固定 3），`width/height` 为主图原始像素尺寸，前端据此把点击位置换算为原图坐标。
+- 视觉样式为 Haven 定制的浅色柔和渐变纸张背景（Go 程序化生成，替代高饱和图库照片）配深色墨系文字与轻角度旋转，主图为 JPEG；缩略图为透明底 PNG、无噪点装饰，仅显示深色提示文字，方便叠加在任意主题的弹窗中展示。
+- 状态仅存进程内存：`captchaId` → 有序目标框（点击顺序），有效期 2 分钟；**一次性使用**，无论校验成功、失败还是过期后再次提交都直接作废。
+- 按 IP 限流：`RateLimits.AuthCaptchaPerMinute`（默认 30 次 / 分钟）。
+- 响应带 `Cache-Control: no-store`；生成失败返回 500 `CAPTCHA_UNAVAILABLE`。
+- 验证码被登录风控、注册、免密登录发起与分享密码解锁共用；`Security.LoginCaptchaEnabled` 是总开关（默认开启），关闭后上述场景均不再要求验证码，相关失败计数也停止累计。
+
 ### 登录 `POST /api/auth/login`
 
 入口：`handleLogin` → `login`
 
-1. 校验：`username` 1-32 字符，`password` 1-128 字符，`code` 可选 0-6 位（2FA 验证码）。
-2. 登录锁定（`loginGuard`）：按“小写用户名 + 来源 IP”读取最近失败次数，按 `min(250ms × 2^(n-1), 3s)` 延迟响应（在 handler 层等待）。
+1. 校验：`username` 1-32 字符，`password` 1-128 字符，`code` 可选 0-6 位（2FA 验证码），`captchaId` 可选 0-64 字符，`captchaPoints` 可选 `[{x, y}]`（最多 8 项，坐标 0-10000，为主图原始像素坐标）。
+2. 账号维度验证码（`accountGuard`）：**只按小写去空白的用户名**计数（未知账号同样计数，防枚举），与 IP 无关。窗口内失败达到阈值后标记该账号，标记期内每次登录都必须在密码校验**之前**完成点选验证码：
+   - 缺少 `captchaId`/`captchaPoints` → 401 `AUTH_CAPTCHA_REQUIRED`（不计密码失败）；
+   - 验证码错误、过期或已使用 → 401 `AUTH_CAPTCHA_INVALID`（一次性消耗，不计密码失败、不延长标记）；
+   - 通过后继续后续校验，成功登录时清除标记。
+   - 参数每次从 `config.Get().Security` 实时读取：`loginCaptchaEnabled`（默认开启，全部验证码场景的总开关）、`loginCaptchaThreshold`（默认 5 次，同时用于分享密码失败阈值）、`loginCaptchaWindowMinutes`（默认 15 分钟窗口）、`loginCaptchaDurationMinutes`（默认标记持续到最后一次失败后 30 分钟）；不作用于 Subsonic。
+   - 前端交互：登录表单保持原样，首次提交被 `AUTH_CAPTCHA_REQUIRED` 拦截后弹出独立的可复用 `CaptchaDialog` 弹窗（不嵌入登录表单）；验证通过后携带 `captchaId` + `captchaPoints` 重试登录，`AUTH_CAPTCHA_INVALID` 在弹窗内提示并自动换一张，其它登录结果关闭弹窗并沿用原提示/2FA 聚焦逻辑。
 3. 按用户名查用户；查不到时也执行一次固定假哈希验算（耗时对齐，防账号枚举），记为失败并返回统一错误 `INVALID_CREDENTIALS`。
 4. 用户状态非 `active`：同样返回统一错误，不暴露账号被禁用。
 5. 校验密码（Argon2id）。错误则计失败并返回 401。
 6. 已开启 2FA：
    - 未传 `code` → 返回 `AUTH_2FA_REQUIRED`（不计失败），前端据此弹验证码框；
-   - 传了 `code` → 用 TOTP（SHA1、6 位、30 秒、窗口 ±1）校验一次；同一作用域验证码不可重放；失败计锁定并返回 `AUTH_2FA_INVALID`。
-7. 成功：清除该键的失败计数 → 创建会话（写 `session` 行、写 `sid` Cookie）→ 记录登录事件/通知在线推送 → 返回用户信息。
+   - 传了 `code` → 用 TOTP（SHA1、6 位、30 秒、窗口 ±1）校验一次；同一作用域验证码不可重放；失败计入账号失败次数并返回 `AUTH_2FA_INVALID`。
+   - 未知用户、密码错误、账号非活跃、2FA 校验失败等凭证失败只累计 `accountGuard`（纯用户名），不再叠加按 IP 的登录失败延迟。
+7. 成功：清除 `accountGuard` 账号标记 → 创建会话（写 `session` 行、写 `sid` Cookie）→ 记录登录事件/通知在线推送 → 返回用户信息。
    - 额外限流：`/api/auth/login` 与 `/api/auth/register` 共用按 IP 的登录限流器（`Security.LoginMaxAttempts / LoginWindowMinutes`，默认 30 次 / 30 分钟，成功请求不占额度）。
 
 ### 注册 `POST /api/auth/register`
@@ -72,10 +89,11 @@
 入口：`handleRegister` → `register`
 
 1. `allowRegister` 为 false → 403。
-2. 校验：`username` 去空白后 2-32 位，仅 `[A-Za-z0-9_]`；`password` 6-128 位。
-3. 用户名已存在 → 409；并发注册由数据库唯一约束兜底。
-4. 密码 Argon2id 哈希后插入用户：`role=member`、`status=active`、非超管、允许远程登录。
-5. 与登录成功一样创建会话、写 Cookie、触发登录通知，返回用户信息。
+2. 校验：`username` 去空白后 2-32 位，仅 `[A-Za-z0-9_]`；`password` 6-128 位；可选 `captchaId`/`captchaPoints` 按统一规则校验。
+3. 图片验证码总开关开启时**始终要求验证码**：缺少 → 401 `AUTH_CAPTCHA_REQUIRED`，无效/过期/已用 → 401 `AUTH_CAPTCHA_INVALID`；在查重与 Argon2 哈希之前完成，避免绕过与资源消耗。前端在注册提交被拦截后弹出同一个 `CaptchaDialog`，通过后携带验证码重试。
+4. 用户名已存在 → 409；并发注册由数据库唯一约束兜底。
+5. 密码 Argon2id 哈希后插入用户：`role=member`、`status=active`、非超管、允许远程登录。
+6. 与登录成功一样创建会话、写 Cookie、触发登录通知，返回用户信息。
 
 ### 登出 `POST /api/auth/logout`
 
@@ -175,11 +193,12 @@
 
 入口：`handlePasswordlessRequest` → `request`
 
-1. 校验 `username` 1-32；清理过期请求。
-2. 全局待处理数 ≥10000 → 429。
-3. 若用户不存在、非活跃或不允许远程登录：返回一个结构相同的“占位”请求（随机 requestId、候选数字、过期时间），但不入内存、不推送；之后用该 ID 查询一直保持 pending 直到过期（防账号枚举）。
-4. 有效用户：同一 IP+UA+账号已有未过期 pending 时复用；否则生成 1 个正确数字（混在 3 个候选中），保存请求并推送 `auth/login-request` 给该用户所有在线设备；单用户超过 3 个时淘汰最旧。
-5. 限流：按 IP 计数，成功请求也占额度。
+1. 校验 `username` 1-32；可选 `captchaId`/`captchaPoints` 按统一规则校验。
+2. 图片验证码总开关开启时**始终要求验证码**：缺少 → 401 `AUTH_CAPTCHA_REQUIRED`，无效/过期/已用 → 401 `AUTH_CAPTCHA_INVALID`；在查库与占位逻辑之前完成，未知账号同样需要验证码。前端点击免密登录被拦截后弹出 `CaptchaDialog`，通过后携带验证码重试。
+3. 清理过期请求；全局待处理数 ≥10000 → 429。
+4. 若用户不存在、非活跃或不允许远程登录：返回一个结构相同的“占位”请求（随机 requestId、候选数字、过期时间），但不入内存、不推送；之后用该 ID 查询一直保持 pending 直到过期（防账号枚举）。
+5. 有效用户：同一 IP+UA+账号已有未过期 pending 时复用；否则生成 1 个正确数字（混在 3 个候选中），保存请求并推送 `auth/login-request` 给该用户所有在线设备；单用户超过 3 个时淘汰最旧。
+6. 限流：按 IP 计数，成功请求也占额度。
 
 ### 轮询 `status`
 
@@ -246,11 +265,11 @@
 - 固定窗口、进程内分桶；桶数超过 10000 时顺带清理过期桶；配置变化时可重建。
 - 支持 `skipSuccessful`：响应状态 <400 时退回本次计数。
 - 响应超限统一 429，带 `RateLimit` / `RateLimit-Policy`（Draft-8）与 `Retry-After`。
-- 具体限流：全局 `/api` 按分钟；登录/注册按 IP；无密码发起按 IP、状态轮询按用户名+IP；各业务模块另有自己的限流（图标、分享解锁等）。
+- 具体限流：全局 `/api` 按分钟；登录/注册按 IP；验证码获取按 IP（`RateLimits.AuthCaptchaPerMinute`，默认 30 次/分钟）；无密码发起按 IP、状态轮询按用户名+IP；各业务模块另有自己的限流（图标、分享解锁等）。登录失败不再叠加按用户名+IP 的递增延迟，凭证防护统一由账号级验证码承担。
 
 ### 进程内状态（重启丢失）
 
-- 限流桶、登录锁定失败计数（最多 1 万条，30 分钟无失败重置）、无密码待批准请求、TOTP 已用验证码防重放缓存、指标样本、实时连接表、各模块并发锁/文件快照/上传哈希缓存。
+- 限流桶、账号级验证码失败记录与标记（按用户名，最多 1 万条，闲置 24 小时且标记过期后清理）、分享密码验证码失败记录与标记（按分享 token，最多 1 万条，同样清理）、登录/注册/免密/分享解锁共用的验证码签发记录（`captchaId` → 有序目标框，2 分钟过期，最多 5000 条）、无密码待批准请求、TOTP 已用验证码防重放缓存、指标样本、实时连接表、各模块并发锁/文件快照/上传哈希缓存。
 
 ### 主要配置（默认值）
 
@@ -258,7 +277,7 @@
 | --- | --- |
 | 注册 | `allowRegister=false` |
 | 会话 | TTL 7 天、每用户 100 个、最长 60 天 |
-| 安全 | 登录窗口 30 分钟、最多 30 次 |
+| 安全 | 登录窗口 30 分钟、最多 30 次；图片验证码总开关默认开启，注册与免密登录始终要求验证码；账号登录与分享密码解锁均在 15 分钟内失败 5 次后触发验证码，标记持续到最后一次失败后 30 分钟 |
 | 上传 | 头像 5MB；分块最小 4MB / 最大 50MB；单文件全局上限 10GB |
 | 保留期 | 文件库隔离区 7 天、回收站游离项 7 天、草稿/历史孤儿 60 分钟、过期上传 7 天、撤销分享 30 天 |
 | 运行时 | 日志级别、CookieSecure（auto/always/never）、TrustProxy |
@@ -278,3 +297,5 @@
 | 日期 | 改动 | 对应提交 |
 | --- | --- | --- |
 | 2026-12-29 | 初版：整理认证、会话、用户、头像、系统设置与公共请求处理 | — |
+| 2026-12-29 | 新增账号级点选文字验证码（`GET /api/auth/captcha`、`accountGuard`、登录接口 `captchaId/captchaPoints` 与后台动态配置） | — |
+| 2026-12-29 | 扩展验证码到注册（始终）、免密登录发起（始终）与分享密码解锁（失败达阈值），移除按用户名+IP 的登录失败延迟（`loginGuard`），保留各接口 IP 限流 | — |

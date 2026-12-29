@@ -17,7 +17,6 @@ import (
 	"github.com/zxecsm/haven/backend/internal/library"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/imageutil"
-	"github.com/zxecsm/haven/backend/internal/utils/password"
 )
 
 func (s *serverState) registerPublicShareRoutes(api *gin.RouterGroup) {
@@ -139,19 +138,18 @@ func (s *serverState) shareIsUnlocked(c *gin.Context, token, passwordHash string
 	return len(left) == len(right) && subtle.ConstantTimeCompare(left, right) == 1
 }
 
-func (s *serverState) shareHasUnlockedAccess(c *gin.Context, token string, row *shareRow) bool {
-	if s.shareIsUnlocked(c, token, row.PasswordHash) {
-		return true
-	}
-	if row.PasswordHash == "" {
-		return true
+func (s *serverState) shareAccess(c *gin.Context, token string, row *shareRow) (bool, error) {
+	if row.PasswordHash == "" || s.shareIsUnlocked(c, token, row.PasswordHash) {
+		return true, nil
 	}
 	plain := sharePasswordHeader(c)
 	if plain == "" {
-		return false
+		return false, nil
 	}
-	ok, err := password.Verify(plain, row.PasswordHash)
-	return err == nil && ok
+	if err := s.shareAssertPassword(row, plain, false, nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *serverState) shareSetUnlockCookie(c *gin.Context, token, passwordHash string) {
@@ -255,7 +253,7 @@ func (s *serverState) handlePublicShareView(c *gin.Context) {
 	}
 	unlocked := s.shareIsUnlocked(c, token, row.PasswordHash)
 	plainPassword := sharePasswordHeader(c)
-	payload, err := s.sharePublicView(ctx, token, plainPassword, relPath, unlocked, page, pageSize, cursorRaw, showHiddenInt == 1, shareViewerID(c))
+	payload, err := s.sharePublicView(ctx, token, plainPassword, nil, relPath, unlocked, page, pageSize, cursorRaw, showHiddenInt == 1, shareViewerID(c))
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -287,13 +285,18 @@ func (s *serverState) handlePublicShareUnlock(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	captcha, err := parseCaptchaFields(obj)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
 	ctx := c.Request.Context()
 	row, err := s.shareResolve(ctx, token)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	payload, err := s.sharePublicView(ctx, token, plainPassword, nil, false, 1, 100, "", false, shareViewerID(c))
+	payload, err := s.sharePublicView(ctx, token, plainPassword, captcha, nil, false, 1, 100, "", false, shareViewerID(c))
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -317,7 +320,12 @@ func (s *serverState) handlePublicShareOwnerAvatar(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	if row.PasswordHash != "" && !s.shareHasUnlockedAccess(c, token, row) {
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if !unlocked {
 		abortWithError(c, sharePasswordError())
 		return
 	}
@@ -561,8 +569,12 @@ func (s *serverState) handlePublicShareNotebookNote(c *gin.Context) {
 		abortWithError(c, apperr.NotFound("分享不是笔记分类"))
 		return
 	}
-	unlocked := s.shareHasUnlockedAccess(c, token, row)
-	if row.PasswordHash != "" && !unlocked {
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if !unlocked {
 		abortWithError(c, sharePasswordError())
 		return
 	}
@@ -602,7 +614,11 @@ func (s *serverState) handlePublicShareDownload(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	unlocked := s.shareHasUnlockedAccess(c, token, row)
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
 	file, err := s.sharePublicDownload(ctx, row, relPath, unlocked)
 	if err != nil {
 		abortWithError(c, err)
@@ -645,7 +661,12 @@ func (s *serverState) handlePublicShareLyrics(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	track, err := s.shareMusicPublicTrack(ctx, row, trackID, s.shareHasUnlockedAccess(c, token, row))
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	track, err := s.shareMusicPublicTrack(ctx, row, trackID, unlocked)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -671,7 +692,12 @@ func (s *serverState) handlePublicShareStream(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	abs, mime, err := s.shareMusicPublicAudio(ctx, row, trackID, s.shareHasUnlockedAccess(c, token, row))
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	abs, mime, err := s.shareMusicPublicAudio(ctx, row, trackID, unlocked)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -696,7 +722,12 @@ func (s *serverState) handlePublicShareVideo(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	abs, mime, err := s.shareMusicPublicVideo(ctx, row, trackID, s.shareHasUnlockedAccess(c, token, row))
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	abs, mime, err := s.shareMusicPublicVideo(ctx, row, trackID, unlocked)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -740,7 +771,11 @@ func (s *serverState) handlePublicShareCover(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	unlocked := s.shareHasUnlockedAccess(c, token, row)
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
 	if hasSize {
 		track, err := s.shareMusicPublicTrack(ctx, row, trackID, unlocked)
 		if err != nil {
@@ -798,7 +833,12 @@ func (s *serverState) handlePublicShareIcon(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	path, err := s.sharePublicBookmarkIcon(ctx, token, bookmarkID, s.shareHasUnlockedAccess(c, token, row))
+	unlocked, err := s.shareAccess(c, token, row)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	path, err := s.sharePublicBookmarkIcon(ctx, token, bookmarkID, unlocked)
 	if err != nil {
 		abortWithError(c, err)
 		return

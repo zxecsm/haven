@@ -128,7 +128,9 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if cfg.Sessions.TTLDays != 7 || cfg.Sessions.MaxPerUser != 100 || cfg.Sessions.MaxLifetimeDays != 60 {
 		t.Fatalf("unexpected session defaults: %+v", cfg.Sessions)
 	}
-	if cfg.Security.LoginWindowMinutes != 30 || cfg.Security.LoginMaxAttempts != 30 {
+	if cfg.Security.LoginWindowMinutes != 30 || cfg.Security.LoginMaxAttempts != 30 ||
+		!cfg.Security.LoginCaptchaEnabled || cfg.Security.LoginCaptchaThreshold != 5 ||
+		cfg.Security.LoginCaptchaWindowMinutes != 15 || cfg.Security.LoginCaptchaDurationMinutes != 30 {
 		t.Fatalf("unexpected security defaults: %+v", cfg.Security)
 	}
 	if cfg.Logs.RetentionDays != 14 || cfg.Logs.MaxFileMb != 10 {
@@ -137,7 +139,7 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if cfg.Limits.Bulk != 5000 || cfg.Limits.PageSize != 200 {
 		t.Fatalf("unexpected limit defaults: %+v", cfg.Limits)
 	}
-	if cfg.RateLimits.APIPerMinute != 600 || cfg.RateLimits.AuthPasswordlessPerMinute != 20 {
+	if cfg.RateLimits.APIPerMinute != 600 || cfg.RateLimits.AuthPasswordlessPerMinute != 20 || cfg.RateLimits.AuthCaptchaPerMinute != 30 {
 		t.Fatalf("unexpected rate defaults: %+v", cfg.RateLimits)
 	}
 	if cfg.Uploads.MaxFileSize != 10*GB || cfg.Uploads.ChunkMinSize != 4*MB || cfg.Uploads.ChunkMaxSize != 50*MB {
@@ -248,6 +250,10 @@ func TestConfigNewDynamicGroupsValidation(t *testing.T) {
 		{"bookmark timeout low", func(c *FileConfig) { c.Bookmarks.MetadataTimeoutMs = 100 }},
 		{"chat ttl zero", func(c *FileConfig) { c.Chat.FriendRequestTtlDays = 0 }},
 		{"chat retention below ttl", func(c *FileConfig) { c.Chat.FriendRequestRetentionDays = c.Chat.FriendRequestTtlDays - 1 }},
+		{"captcha threshold zero", func(c *FileConfig) { c.Security.LoginCaptchaThreshold = 0 }},
+		{"captcha window too large", func(c *FileConfig) { c.Security.LoginCaptchaWindowMinutes = 1441 }},
+		{"captcha duration zero", func(c *FileConfig) { c.Security.LoginCaptchaDurationMinutes = 0 }},
+		{"captcha rate zero", func(c *FileConfig) { c.RateLimits.AuthCaptchaPerMinute = 0 }},
 	}
 	for _, tc := range cases {
 		next := valid

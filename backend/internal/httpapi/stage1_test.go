@@ -135,7 +135,7 @@ func TestAuthLoginSessionAndLogout(t *testing.T) {
 }
 
 func TestBootstrapRegisterAndSystemSettings(t *testing.T) {
-	ts := newTestServer(t, testServerOptions{})
+	ts := newTestServer(t, testServerOptions{disableCaptcha: true})
 
 	boot := ts.do(http.MethodGet, "/api/auth/bootstrap", requestOptions{})
 	var bootBody map[string]any
@@ -244,6 +244,7 @@ func TestBootstrapRegisterAndSystemSettings(t *testing.T) {
 
 func TestProfileAvatarAndTwoFactor(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{
+		disableCaptcha: true,
 		updateConfig: func(cfg *config.FileConfig) error {
 			cfg.AllowRegister = true
 			return nil
@@ -517,6 +518,7 @@ func TestProfileAvatarAndTwoFactor(t *testing.T) {
 
 func TestPasswordPasswordlessAndSessions(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{
+		disableCaptcha: true,
 		updateConfig: func(cfg *config.FileConfig) error {
 			cfg.AllowRegister = true
 			return nil
@@ -1073,6 +1075,7 @@ func TestRateLimitsCSRFAndProblems(t *testing.T) {
 
 func TestPasswordlessStatusLimiterSkipSuccessful(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{
+		disableCaptcha: true,
 		updateConfig: func(cfg *config.FileConfig) error {
 			cfg.AllowRegister = true
 			cfg.RateLimits.AuthPasswordlessPerMinute = 2
@@ -1200,6 +1203,7 @@ func TestTrustProxyCookieSecureAndAccessLog(t *testing.T) {
 
 func TestPasswordlessRequestEvictsOldestPending(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{
+		disableCaptcha: true,
 		updateConfig: func(cfg *config.FileConfig) error {
 			cfg.AllowRegister = true
 			return nil
@@ -1255,6 +1259,7 @@ func TestPasswordlessRequestEvictsOldestPending(t *testing.T) {
 
 func TestPasswordlessRequestLimiterCountsSuccessful(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{
+		disableCaptcha: true,
 		updateConfig: func(cfg *config.FileConfig) error {
 			cfg.AllowRegister = true
 			cfg.RateLimits.AuthPasswordlessPerMinute = 2

@@ -53,6 +53,10 @@
 | `VALIDATION_FAILED` | 400  | Zod 参数校验失败         |
 | `BAD_REQUEST`       | 400  | 请求体格式错误等         |
 | `AUTH_REQUIRED`     | 401  | 未登录                   |
+| `AUTH_CAPTCHA_REQUIRED` | 401 | 登录风控已触发，或注册/免密登录需要点选文字验证码 |
+| `AUTH_CAPTCHA_INVALID`  | 401 | 图片验证码错误、过期或已使用（一次性） |
+| `SHARE_CAPTCHA_REQUIRED` | 401 | 该分享密码输错次数达到阈值，解锁需先完成点选文字验证码 |
+| `SHARE_CAPTCHA_INVALID`  | 401 | 分享解锁的图片验证码错误、过期或已使用（一次性） |
 | `CSRF_ORIGIN`       | 403  | 写操作来源不合法         |
 | `FORBIDDEN`         | 403  | 权限不足                 |
 | `NOT_FOUND`         | 404  | 资源不存在               |
@@ -69,7 +73,9 @@
 | ------------------------------------------- | -------------------------------------------- |
 | `/api` 全局（公开 API 功能路由除外）        | 600 次 / 分钟 / IP                           |
 | 登录 / 注册                                 | 可配置的尝试次数窗口（默认 30 次 / 30 分钟 / IP，仅失败计数） |
-| 登录失败（按账号 + 来源 IP）                | 递增延迟，最高约 3 秒；不锁定账号；未填写 2FA 验证码不计入 |
+| 图片验证码防护（总开关 `loginCaptchaEnabled`） | 默认开启：注册与免密登录始终需要点选文字验证码；同一账号 15 分钟内密码等凭证失败 5 次后，之后每次 Web 登录（无论 IP）都须先完成验证码，登录成功清除；同一分享密码 15 分钟内输错 5 次后，解锁分享也须先完成验证码，解锁成功清除。失败标记持续到最后一次失败后 30 分钟，阈值/窗口/时长可在管理后台动态调整或整体关闭 |
+| 验证码获取 `GET /auth/captcha`              | 按 IP 每分钟最多 30 次（可配置 `rateLimits.authCaptchaPerMinute`） |
+| 分享密码解锁                                | 按 `分享 token + IP` 每分钟最多 10 次失败尝试（可配置 `rateLimits.shareUnlockPerMinute`，成功不计） |
 | 免密登录请求 `POST /passwordless/request`   | 按 IP 每分钟最多 20 次（所有请求均计数）     |
 | 免密登录状态轮询（按账号 + IP）             | 每分钟最多 20 次错误尝试（成功/待批准不计）  |
 | 书签元信息抓取 `POST /bookmarks/fetch`      | 20 次 / 分钟 / 用户                          |
@@ -139,19 +145,21 @@
 | 方法 | 路径                    | 说明                                                                    | 认证 |
 | ---- | ----------------------- | ----------------------------------------------------------------------- | ---- |
 | GET  | `/bootstrap`            | 登录页公开配置：`allowRegister`、`siteName`、`customHead`、`customBody` | 公开 |
-| POST | `/login`                | 账号密码登录，可带两步验证码                                            | 公开 |
-| POST | `/register`             | 注册并直接登录                                                          | 公开 |
+| GET  | `/captcha`              | 获取自托管点选文字验证码（一次性，2 分钟有效，登录/注册/免密/分享解锁共用） | 公开 |
+| POST | `/login`                | 账号密码登录，可带两步验证码；账号被风控标记时需带图片验证码            | 公开 |
+| POST | `/register`             | 注册并直接登录；图片验证码开启时始终需要验证码                          | 公开 |
 | POST | `/logout`               | 退出当前会话（幂等，返回 204）                                          | 公开 |
-| POST | `/passwordless/request` | 发起免密登录，返回随机请求令牌和 2 位匹配数字                            | 公开 |
+| POST | `/passwordless/request` | 发起免密登录，返回随机请求令牌和 2 位匹配数字；图片验证码开启时始终需要验证码 | 公开 |
 | POST | `/passwordless/status`  | 轮询免密登录状态                                                        | 公开 |
 | POST | `/passwordless/approve` | 已登录设备选择匹配数字批准免密登录（仅一次机会）                        | 登录 |
 | POST | `/passwordless/deny`    | 已登录设备拒绝免密登录                                                  | 登录 |
 
 请求体：
 
-- `POST /login`：`{ "username": string, "password": string, "code"?: string }`（密码必填，长度 1-128；空密码统一返回参数校验错误）
-- `POST /register`：`{ "username": string, "password": string }`（用户名 2-32 位，密码 6-128 位）
-- `POST /passwordless/request`：`{ "username": string }`
+- `POST /login`：`{ "username": string, "password": string, "code"?: string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（密码必填，长度 1-128；空密码统一返回参数校验错误；`captchaPoints` 最多 8 个，按顺序对应提示文字，坐标为主图原始像素坐标）
+- `GET /captcha` 返回 `{ captchaId, masterImage, thumbImage, count, width, height }`：`masterImage`（JPEG data URL）为浅色柔和背景主图，`thumbImage`（透明底 PNG data URL）为按顺序点击的深色文字提示，`count` 为需依次点击的字数，`width/height` 为主图原始尺寸；验证码为一次性使用、2 分钟有效
+- `POST /register`：`{ "username": string, "password": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（用户名 2-32 位，密码 6-128 位；图片验证码开启时缺少验证码返回 `AUTH_CAPTCHA_REQUIRED`）
+- `POST /passwordless/request`：`{ "username": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（图片验证码开启时始终需要验证码）
 - `POST /passwordless/status`：`{ "username": string, "requestId": "<22 位随机令牌>" }`
 - `POST /passwordless/approve`：`{ "requestId": "<22 位随机令牌>", "number": "42" }`
 - `POST /passwordless/deny`：`{ "requestId": "<22 位随机令牌>" }`
@@ -433,7 +441,7 @@ GET /api/notes/stats
 | GET  | `/:token/cover/:trackId`         | 歌单封面                                                 |
 | GET  | `/:token/icon/:bookmarkId`       | 书签分组分享中的图标                                     |
 
-- 有密码的分享可带 `X-Share-Password`，或先调用 `unlock` 获取解锁 Cookie。
+- 有密码的分享可带 `X-Share-Password`，或先调用 `unlock` 获取解锁 Cookie。`POST /:token/unlock` 请求体为 `{ "password": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`；同一分享密码在窗口内输错达到阈值后，解锁需先完成点选文字验证码（返回 `SHARE_CAPTCHA_REQUIRED` / `SHARE_CAPTCHA_INVALID`），此时通过请求头提交密码也需先调用 `unlock` 获取 Cookie。
 - `POST /:token/save` 需要登录；歌单创建为自己的私有歌单，书签分组复制到自己的书签，笔记创建为新笔记，文件/文件夹保存到自己的文件库。请求体可带 `trackId` 保存单曲、`bookmarkId` 保存单个书签、`entryPath` 保存分享目录内的单个文件/目录。
 - 无密码的文件分享直链允许跨域引用并短时缓存（60 秒）；有密码的分享强制同源、不缓存。
 - 文件夹分享中的隐藏文件和目录也属于分享内容，访问者可通过 `showHidden=1` 查看和下载。

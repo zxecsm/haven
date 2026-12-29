@@ -1,5 +1,6 @@
 import { del, get, patch, post } from './http';
 import type { components } from './generated/schema';
+import type { CaptchaAnswer } from './auth';
 import type {
   NoteTreeChildrenResponse,
   PublicBookmarkPage,
@@ -82,8 +83,11 @@ export const publicShareApi = {
     });
   },
 
-  unlock(token: string, password: string): Promise<PublicShareInfo> {
-    return post<PublicShareInfo>(`/public/shares/${token}/unlock`, { password });
+  unlock(token: string, password: string, captcha?: CaptchaAnswer): Promise<PublicShareInfo> {
+    return post<PublicShareInfo>(`/public/shares/${token}/unlock`, {
+      password,
+      ...(captcha ? { captchaId: captcha.captchaId, captchaPoints: captcha.captchaPoints } : {}),
+    });
   },
 
   downloadUrl(token: string, relPath?: string, inline = false): string {

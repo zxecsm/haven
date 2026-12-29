@@ -18,6 +18,7 @@ import { NVirtualList, useMessage } from 'naive-ui';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import type { CaptchaAnswer } from '@/api/auth';
 import { bookmarksApi, hostOf } from '@/api/bookmarks';
 import { ApiError } from '@/api/http';
 import { musicApi } from '@/api/music';
@@ -35,6 +36,7 @@ import SharePlaylistPlayer from '@/apps/shares/SharePlaylistPlayer.vue';
 import PublicNoteTreeItem from '@/apps/shares/PublicNoteTreeItem.vue';
 import logoPaw from '@/assets/images/logo-paw.png';
 import BackToTop from '@/components/BackToTop.vue';
+import CaptchaDialog from '@/components/CaptchaDialog.vue';
 import CatEmpty from '@/components/CatEmpty.vue';
 import FolderSelect from '@/components/FolderSelect.vue';
 import { useVirtualScrollContainer } from '@/composables/useVirtualScrollContainer';
@@ -129,6 +131,10 @@ const error = ref('');
 const needPassword = ref(false);
 const password = ref('');
 const unlocking = ref(false);
+const captchaOpen = ref(false);
+const captchaSubmitting = ref(false);
+const captchaError = ref('');
+const captchaReloadKey = ref(0);
 const currentPath = ref('');
 const filePageSize = ref(100);
 const fileNextCursor = ref<string | null>(null);
@@ -623,12 +629,23 @@ async function loadMoreFiles(): Promise<void> {
   }
 }
 
-async function unlock(): Promise<void> {
+async function unlock(captcha?: CaptchaAnswer): Promise<void> {
   if (!password.value) return;
-  unlocking.value = true;
-  error.value = '';
+  const captchaAttempt = captcha !== undefined;
+  if (captchaAttempt) {
+    captchaSubmitting.value = true;
+    captchaError.value = '';
+  } else {
+    unlocking.value = true;
+    error.value = '';
+  }
   try {
-    info.value = await publicShareApi.unlock(token.value, password.value);
+    const next = await publicShareApi.unlock(token.value, password.value, captcha);
+    if (captchaAttempt) {
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
+    info.value = next;
     syncPlaylistFavorite();
     currentPath.value = fileShare.value?.path ?? '';
     fileNextCursor.value = fileShare.value?.nextCursor ?? null;
@@ -647,10 +664,35 @@ async function unlock(): Promise<void> {
       await loadBookmarkPage(true);
     }
   } catch (err) {
+    const errorCode = err instanceof ApiError ? err.code : '';
+    if (!captchaAttempt && errorCode === 'SHARE_CAPTCHA_REQUIRED') {
+      captchaError.value = '';
+      if (captchaOpen.value) captchaReloadKey.value += 1;
+      captchaOpen.value = true;
+      return;
+    }
+    if (captchaAttempt && errorCode === 'SHARE_CAPTCHA_INVALID') {
+      captchaError.value = (err as Error).message;
+      captchaReloadKey.value += 1;
+      return;
+    }
+    if (captchaAttempt) {
+      captchaError.value = '';
+      captchaOpen.value = false;
+    }
     error.value = (err as Error).message;
   } finally {
-    unlocking.value = false;
+    if (captchaAttempt) {
+      captchaSubmitting.value = false;
+    } else {
+      unlocking.value = false;
+    }
   }
+}
+
+function onCaptchaSubmit(answer: CaptchaAnswer): void {
+  if (captchaSubmitting.value) return;
+  void unlock(answer);
 }
 
 async function loadBookmarkPage(reset = false): Promise<void> {
@@ -872,7 +914,7 @@ onMounted(() => {
 
       <p v-if="loading" class="hint">加载中…</p>
 
-      <form v-else-if="needPassword" class="password" @submit.prevent="unlock">
+      <form v-else-if="needPassword" class="password" @submit.prevent="unlock()">
         <span class="lock"><IconLock /></span>
         <h2>这个分享需要密码</h2>
         <p class="hint">请输入分享者设置的访问密码。</p>
@@ -1375,6 +1417,18 @@ onMounted(() => {
       :images="imagePreviewImages"
       :start="imagePreviewStart"
       @close="imagePreviewOpen = false"
+    />
+
+    <CaptchaDialog
+      v-model:show="captchaOpen"
+      description="该分享密码近期输错次数较多，请按缩略图的顺序依次点击图中的文字"
+      submit-text="验证并进入"
+      :loading="captchaSubmitting"
+      :error="captchaError"
+      :reload-key="captchaReloadKey"
+      @submit="onCaptchaSubmit"
+      @cancel="captchaError = ''"
+      @clear-error="captchaError = ''"
     />
   </div>
 </template>
