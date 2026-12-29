@@ -45,17 +45,6 @@ const captchaSubmitting = ref(false);
 const captchaError = ref('');
 const captchaReloadKey = ref(0);
 
-const captchaDescription = computed(() => {
-  switch (captchaScene.value) {
-    case 'register':
-      return '注册需要安全验证，请按缩略图的顺序依次点击图中的文字';
-    case 'passwordless':
-      return '免密登录需要安全验证，请按缩略图的顺序依次点击图中的文字';
-    default:
-      return '该账号近期登录失败次数较多，请按缩略图的顺序依次点击图中的文字';
-  }
-});
-
 const captchaSubmitText = computed(() => {
   switch (captchaScene.value) {
     case 'register':
@@ -570,7 +559,6 @@ function switchMode(next: 'login' | 'register'): void {
 
     <CaptchaDialog
       v-model:show="captchaOpen"
-      :description="captchaDescription"
       :submit-text="captchaSubmitText"
       :loading="captchaSubmitting"
       :error="captchaError"

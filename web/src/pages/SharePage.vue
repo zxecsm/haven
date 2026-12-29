@@ -1421,7 +1421,6 @@ onMounted(() => {
 
     <CaptchaDialog
       v-model:show="captchaOpen"
-      description="该分享密码近期输错次数较多，请按缩略图的顺序依次点击图中的文字"
       submit-text="验证并进入"
       :loading="captchaSubmitting"
       :error="captchaError"

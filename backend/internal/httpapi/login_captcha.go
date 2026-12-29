@@ -1,15 +1,20 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
+	stddraw "image/draw"
+	"image/jpeg"
 	"math"
 	mrand "math/rand"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -249,7 +254,14 @@ const (
 	captchaBackgroundHeight = 260
 )
 
-var captchaChars = []string{"天", "地", "人", "和", "风", "雨", "山", "水", "云", "月", "花", "雪"}
+// 常用且结构差异较大的汉字池：扩大候选范围可降低穷举和小样本识别的命中率，
+// 同时避免过于生僻或笔画过密的字影响人眼辨认（每次随机不重复抽取 5-6 个）。
+var captchaChars = []string{
+	"天", "地", "人", "和", "风", "雨", "山", "水", "云", "月", "花", "雪",
+	"春", "夏", "秋", "冬", "日", "星", "辰", "光", "明", "海", "河", "湖", "江", "林", "森", "木", "火", "土", "金", "石",
+	"东", "南", "西", "北", "中", "国", "家", "园", "田", "禾", "竹", "松", "梅", "兰", "菊", "鸟", "鱼", "马", "牛", "羊", "龙", "虎", "鹿",
+	"福", "安", "康", "乐", "喜", "吉", "祥", "瑞", "书", "画", "诗", "茶", "香", "玉", "宝", "丰", "平", "顺", "兴", "旺",
+}
 
 const (
 	captchaThemeLight = "light"
@@ -428,6 +440,182 @@ func clampCaptchaByte(v int) uint8 {
 	return uint8(v)
 }
 
+const (
+	// 主图以中等 JPEG 质量输出，轻微压缩痕迹可削弱像素级模板匹配又不影响人眼识别。
+	captchaJPEGQuality       = 80
+	captchaInterferenceLines = 5
+	captchaInterferenceRings = 2
+	captchaInterferenceDots  = 140
+)
+
+// obfuscateCaptchaMaster 在已绘制文字的主图上叠加随机曲线、圆环与噪点，
+// 干扰自动识别；文字与点击坐标均不受影响，需保持人眼可辨认。
+func obfuscateCaptchaMaster(src image.Image, theme string, rng *mrand.Rand) *image.NRGBA {
+	bounds := src.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	stddraw.Draw(dst, dst.Bounds(), src, bounds.Min, stddraw.Src)
+	for i := 3; i < len(dst.Pix); i += 4 {
+		dst.Pix[i] = 255
+	}
+	colors := captchaInterferenceColors(theme)
+	if len(colors) == 0 {
+		return dst
+	}
+
+	// 随机贝塞尔曲线横纵交错穿过文字。
+	for i := 0; i < captchaInterferenceLines; i++ {
+		fx0 := -20 + rng.Float64()*float64(w)*0.3
+		fy0 := rng.Float64() * float64(h)
+		fx3 := float64(w) + 20 - rng.Float64()*float64(w)*0.3
+		fy3 := rng.Float64() * float64(h)
+		if i%2 == 1 {
+			fx0 = rng.Float64() * float64(w)
+			fy0 = -20 + rng.Float64()*float64(h)*0.3
+			fx3 = rng.Float64() * float64(w)
+			fy3 = float64(h) + 20 - rng.Float64()*float64(h)*0.3
+		}
+		pts := [4][2]float64{
+			{fx0, fy0},
+			{fx0 + (fx3-fx0)*(0.25+rng.Float64()*0.2), fy0 + (fy3-fy0)*(0.1+rng.Float64()*0.6) + (rng.Float64()-0.5)*float64(h)*0.5},
+			{fx0 + (fx3-fx0)*(0.55+rng.Float64()*0.2), fy3 + (fy0-fy3)*(0.1+rng.Float64()*0.6) + (rng.Float64()-0.5)*float64(h)*0.5},
+			{fx3, fy3},
+		}
+		c := colors[rng.Intn(len(colors))]
+		alpha := 0.28 + rng.Float64()*0.18
+		radius := 0.55 + rng.Float64()*0.35
+		drawCaptchaBezier(dst, pts, c, alpha, radius)
+	}
+
+	// 少量空心圆环，打断连续笔画轮廓。
+	for i := 0; i < captchaInterferenceRings; i++ {
+		cx := rng.Float64() * float64(w)
+		cy := rng.Float64() * float64(h)
+		rx := 18 + rng.Float64()*46
+		ry := 12 + rng.Float64()*34
+		rot := rng.Float64() * math.Pi
+		c := colors[rng.Intn(len(colors))]
+		alpha := 0.24 + rng.Float64()*0.16
+		radius := 0.6 + rng.Float64()*0.3
+		drawCaptchaRing(dst, cx, cy, rx, ry, rot, c, alpha, radius)
+	}
+
+	// 随机散点噪粒。
+	for i := 0; i < captchaInterferenceDots; i++ {
+		cx := rng.Float64() * float64(w)
+		cy := rng.Float64() * float64(h)
+		radius := 0.5 + rng.Float64()*1.1
+		c := colors[rng.Intn(len(colors))]
+		alpha := 0.16 + rng.Float64()*0.24
+		drawCaptchaDisc(dst, cx, cy, radius, c, alpha)
+	}
+	return dst
+}
+
+func captchaInterferenceColors(theme string) []color.NRGBA {
+	ink := captchaInkColors
+	if theme == captchaThemeDark {
+		ink = captchaDarkInkColors
+	}
+	out := make([]color.NRGBA, 0, len(ink))
+	for _, hex := range ink {
+		out = append(out, parseCaptchaHexColor(hex))
+	}
+	return out
+}
+
+func parseCaptchaHexColor(hex string) color.NRGBA {
+	hex = strings.TrimPrefix(hex, "#")
+	if len(hex) != 6 {
+		return color.NRGBA{R: 30, G: 41, B: 59, A: 255}
+	}
+	value, err := strconv.ParseUint(hex, 16, 32)
+	if err != nil {
+		return color.NRGBA{R: 30, G: 41, B: 59, A: 255}
+	}
+	return color.NRGBA{R: uint8(value >> 16), G: uint8(value >> 8), B: uint8(value), A: 255}
+}
+
+func newCaptchaNoiseRand() *mrand.Rand {
+	var seed [8]byte
+	if _, err := rand.Read(seed[:]); err == nil {
+		return mrand.New(mrand.NewSource(int64(binary.LittleEndian.Uint64(seed[:]))))
+	}
+	return mrand.New(mrand.NewSource(time.Now().UnixNano()))
+}
+
+func drawCaptchaBezier(img *image.NRGBA, pts [4][2]float64, c color.NRGBA, alpha, radius float64) {
+	const steps = 260
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / steps
+		mt := 1 - t
+		x := mt*mt*mt*pts[0][0] + 3*mt*mt*t*pts[1][0] + 3*mt*t*t*pts[2][0] + t*t*t*pts[3][0]
+		y := mt*mt*mt*pts[0][1] + 3*mt*mt*t*pts[1][1] + 3*mt*t*t*pts[2][1] + t*t*t*pts[3][1]
+		drawCaptchaDisc(img, x, y, radius, c, alpha)
+	}
+}
+
+func drawCaptchaRing(img *image.NRGBA, cx, cy, rx, ry, rot float64, c color.NRGBA, alpha, radius float64) {
+	steps := int(math.Max(72, (rx+ry)*1.8))
+	cosRot, sinRot := math.Cos(rot), math.Sin(rot)
+	for i := 0; i <= steps; i++ {
+		angle := 2 * math.Pi * float64(i) / float64(steps)
+		px := math.Cos(angle) * rx
+		py := math.Sin(angle) * ry
+		x := cx + px*cosRot - py*sinRot
+		y := cy + px*sinRot + py*cosRot
+		drawCaptchaDisc(img, x, y, radius, c, alpha)
+	}
+}
+
+func drawCaptchaDisc(img *image.NRGBA, cx, cy, radius float64, c color.NRGBA, alpha float64) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	minX := int(math.Floor(cx - radius - 1))
+	maxX := int(math.Ceil(cx + radius + 1))
+	minY := int(math.Floor(cy - radius - 1))
+	maxY := int(math.Ceil(cy + radius + 1))
+	for y := minY; y <= maxY; y++ {
+		if y < 0 || y >= h {
+			continue
+		}
+		for x := minX; x <= maxX; x++ {
+			if x < 0 || x >= w {
+				continue
+			}
+			d := math.Hypot(float64(x)+0.5-cx, float64(y)+0.5-cy)
+			coverage := radius + 0.5 - d
+			if coverage <= 0 {
+				continue
+			}
+			if coverage > 1 {
+				coverage = 1
+			}
+			blendCaptchaPixel(img, x, y, c, alpha*coverage)
+		}
+	}
+}
+
+func blendCaptchaPixel(img *image.NRGBA, x, y int, c color.NRGBA, t float64) {
+	if t <= 0 {
+		return
+	}
+	if t > 1 {
+		t = 1
+	}
+	off := img.PixOffset(x, y)
+	img.Pix[off] = clampCaptchaByte(int(float64(img.Pix[off]) + (float64(c.R)-float64(img.Pix[off]))*t))
+	img.Pix[off+1] = clampCaptchaByte(int(float64(img.Pix[off+1]) + (float64(c.G)-float64(img.Pix[off+1]))*t))
+	img.Pix[off+2] = clampCaptchaByte(int(float64(img.Pix[off+2]) + (float64(c.B)-float64(img.Pix[off+2]))*t))
+}
+
+func encodeCaptchaJPEG(img image.Image) (string, error) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: captchaJPEGQuality}); err != nil {
+		return "", err
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
 // captchaService 生成并校验自托管点选文字验证码，状态只保存在进程内存。
 type captchaService struct {
 	mu        sync.Mutex
@@ -476,16 +664,16 @@ func newCaptchaBuilder(font *truetype.Font, theme string) click.Builder {
 		click.WithRangeColors(spec.inkColors),
 		click.WithDisplayShadow(false),
 		click.WithRangeAnglePos([]option.RangeVal{
-			{Min: -22, Max: -7},
-			{Min: 7, Max: 22},
+			{Min: -30, Max: -12},
+			{Min: 12, Max: 30},
 		}),
 		click.WithRangeThumbImageSize(option.Size{Width: 150, Height: 44}),
 		click.WithRangeThumbSize(option.RangeVal{Min: 26, Max: 30}),
 		click.WithRangeThumbColors(spec.inkColors),
 		click.WithRangeThumbBgColors(spec.inkColors),
-		click.WithRangeThumbBgCirclesNum(0),
-		click.WithRangeThumbBgSlimLineNum(0),
-		click.WithThumbDisturbAlpha(0),
+		click.WithRangeThumbBgCirclesNum(3),
+		click.WithRangeThumbBgSlimLineNum(2),
+		click.WithThumbDisturbAlpha(0.32),
 	)
 	chars := append([]string(nil), captchaChars...)
 	builder.SetResources(
@@ -501,7 +689,8 @@ func (s *captchaService) issue(theme string) (*captchaChallenge, error) {
 	if err := s.init(); err != nil {
 		return nil, err
 	}
-	builder, ok := s.builders[normalizeCaptchaTheme(theme)]
+	themeKey := normalizeCaptchaTheme(theme)
+	builder, ok := s.builders[themeKey]
 	if !ok {
 		return nil, errors.New("验证码主题不可用")
 	}
@@ -528,7 +717,8 @@ func (s *captchaService) issue(theme string) (*captchaChallenge, error) {
 			Height: dot.Height,
 		})
 	}
-	masterImage, err := data.GetMasterImage().ToBase64()
+	masterSrc := data.GetMasterImage().Get()
+	masterImage, err := encodeCaptchaJPEG(obfuscateCaptchaMaster(masterSrc, themeKey, newCaptchaNoiseRand()))
 	if err != nil {
 		return nil, err
 	}
@@ -540,7 +730,7 @@ func (s *captchaService) issue(theme string) (*captchaChallenge, error) {
 	if err != nil {
 		return nil, err
 	}
-	bounds := data.GetMasterImage().Get().Bounds()
+	bounds := masterSrc.Bounds()
 	now := s.now()
 	expiresAt := now.Add(captchaTTL).UnixMilli()
 	s.mu.Lock()

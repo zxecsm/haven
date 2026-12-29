@@ -1,9 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image/jpeg"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wenlng/go-captcha-assets/resources/fonts/fzshengsksjw"
 
 	"github.com/zxecsm/haven/backend/internal/config"
 )
@@ -110,6 +116,28 @@ func TestAccountGuardDisabledAndNoPasswordCaseInsensitive(t *testing.T) {
 	}
 }
 
+func TestCaptchaCharacterPool(t *testing.T) {
+	if len(captchaChars) < 60 {
+		t.Fatalf("captcha char pool too small: %d", len(captchaChars))
+	}
+	font, err := fzshengsksjw.GetFont()
+	if err != nil {
+		t.Fatalf("load font: %v", err)
+	}
+	seen := make(map[string]struct{}, len(captchaChars))
+	for _, ch := range captchaChars {
+		if _, ok := seen[ch]; ok {
+			t.Fatalf("duplicate captcha char %q", ch)
+		}
+		seen[ch] = struct{}{}
+		for _, r := range ch {
+			if font.Index(r) == 0 {
+				t.Fatalf("font missing glyph for %q", ch)
+			}
+		}
+	}
+}
+
 func TestCaptchaServiceThemes(t *testing.T) {
 	s := newCaptchaService()
 	for _, theme := range []string{"dark", "DARK", " light ", "unknown", ""} {
@@ -117,8 +145,26 @@ func TestCaptchaServiceThemes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("issue theme=%q: %v", theme, err)
 		}
-		if ch.CaptchaID == "" || !strings.HasPrefix(ch.MasterImage, "data:image/") || !strings.HasPrefix(ch.ThumbImage, "data:image/") {
+		if ch.CaptchaID == "" || !strings.HasPrefix(ch.MasterImage, "data:image/jpeg;base64,") || !strings.HasPrefix(ch.ThumbImage, "data:image/png;base64,") {
 			t.Fatalf("unexpected challenge theme=%q: %+v", theme, ch)
+		}
+		rawMaster, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(ch.MasterImage, "data:image/jpeg;base64,"))
+		if err != nil {
+			t.Fatalf("theme=%q decode master base64: %v", theme, err)
+		}
+		master, err := jpeg.Decode(bytes.NewReader(rawMaster))
+		if err != nil {
+			t.Fatalf("theme=%q decode master jpeg: %v", theme, err)
+		}
+		if master.Bounds().Dx() != captchaImageWidth || master.Bounds().Dy() != captchaImageHeight {
+			t.Fatalf("theme=%q master bounds=%v", theme, master.Bounds())
+		}
+		rawThumb, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(ch.ThumbImage, "data:image/png;base64,"))
+		if err != nil {
+			t.Fatalf("theme=%q decode thumb base64: %v", theme, err)
+		}
+		if _, err := png.Decode(bytes.NewReader(rawThumb)); err != nil {
+			t.Fatalf("theme=%q decode thumb png: %v", theme, err)
 		}
 		if got := normalizeCaptchaTheme(theme); theme == "dark" || theme == "DARK" {
 			if got != captchaThemeDark {

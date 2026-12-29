@@ -5,7 +5,6 @@ import { computed, ref, watch } from 'vue';
 import IconAlertCircle from '~icons/lucide/alert-circle';
 import IconRefreshCw from '~icons/lucide/refresh-cw';
 import IconRotateCcw from '~icons/lucide/rotate-ccw';
-import IconShieldCheck from '~icons/lucide/shield-check';
 
 import { authApi, type CaptchaAnswer, type CaptchaChallenge, type CaptchaPoint } from '@/api/auth';
 import { useSettingsStore } from '@/stores/settings';
@@ -14,7 +13,6 @@ const props = withDefaults(
   defineProps<{
     show: boolean;
     title?: string;
-    description?: string;
     submitText?: string;
     /** 父组件提交验证答案中；为 true 时禁止关闭与重复操作 */
     loading?: boolean;
@@ -27,7 +25,6 @@ const props = withDefaults(
   }>(),
   {
     title: '安全验证',
-    description: '请按缩略图的顺序，依次点击图中的文字',
     submitText: '验证',
     loading: false,
     error: '',
@@ -178,11 +175,6 @@ function submit(): void {
     @update:show="onUpdateShow"
   >
     <div class="captcha-body">
-      <p class="captcha-tip">
-        <IconShieldCheck class="captcha-tip-icon" />
-        <span>{{ description }}</span>
-      </p>
-
       <div class="captcha-prompt">
         <div class="captcha-prompt-label">
           <span class="captcha-prompt-title">按顺序点击</span>
@@ -280,23 +272,6 @@ function submit(): void {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-}
-
-.captcha-tip {
-  display: flex;
-  gap: 0.4rem;
-  align-items: flex-start;
-  margin: 0;
-  font-size: 0.75rem;
-  line-height: 1.5;
-  color: var(--h-text-dim);
-}
-
-.captcha-tip-icon {
-  flex-shrink: 0;
-  margin-top: 0.125rem;
-  font-size: 0.875rem;
-  color: var(--h-primary);
 }
 
 .captcha-prompt {
