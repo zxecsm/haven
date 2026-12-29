@@ -222,12 +222,45 @@ const twofa = reactive<{
   password: string;
   code: string;
   busy: boolean;
+  recoveryCodes: string[];
+  remaining: number | null;
+  disablePassword: string;
+  disableCode: string;
+  regenOpen: boolean;
+  regenPassword: string;
+  regenCode: string;
+  regenBusy: boolean;
 }>({
   setup: null,
   password: '',
   code: '',
   busy: false,
+  recoveryCodes: [],
+  remaining: null,
+  disablePassword: '',
+  disableCode: '',
+  regenOpen: false,
+  regenPassword: '',
+  regenCode: '',
+  regenBusy: false,
 });
+
+watch(
+  () => auth.user?.twoFactorEnabled,
+  (enabled) => {
+    if (enabled) {
+      void loadRecoveryCodeStatus();
+      return;
+    }
+    twofa.recoveryCodes = [];
+    twofa.remaining = null;
+    twofa.disablePassword = '';
+    twofa.disableCode = '';
+    twofa.regenOpen = false;
+    twofa.regenPassword = '';
+    twofa.regenCode = '';
+  },
+);
 
 const subsonic = ref<SubsonicAccountStatus | null>(null);
 const subsonicLoading = ref(false);
@@ -577,6 +610,7 @@ onMounted(async () => {
   void loadNotifySettings();
   void loadSessions();
   void loadSubsonic();
+  if (auth.user?.twoFactorEnabled) void loadRecoveryCodeStatus();
   if (auth.user?.role === 'admin' || auth.user?.role === 'superadmin') {
     void loadAdminConfig();
     try {
@@ -905,13 +939,21 @@ async function setupTwoFactor(): Promise<void> {
 }
 
 async function enableTwoFactor(): Promise<void> {
+  const code = twofa.code.trim();
+  if (!code) {
+    message.warning('请输入 6 位验证码');
+    return;
+  }
   twofa.busy = true;
   try {
-    applyUser(await userApi.enableTwoFactor(twofa.code));
+    const result = await userApi.enableTwoFactor(code);
+    applyUser(result.user);
+    twofa.recoveryCodes = result.recoveryCodes;
+    twofa.remaining = result.recoveryCodes.length;
     twofa.setup = null;
     twofa.password = '';
     twofa.code = '';
-    message.success('两步验证已开启');
+    message.success('两步验证已开启，其它设备已退出登录，请保存恢复码');
   } catch (error) {
     message.error(errorText(error));
   } finally {
@@ -919,22 +961,89 @@ async function enableTwoFactor(): Promise<void> {
   }
 }
 
+async function loadRecoveryCodeStatus(): Promise<void> {
+  if (!auth.user?.twoFactorEnabled) return;
+  try {
+    twofa.remaining = (await userApi.recoveryCodesStatus()).remaining;
+  } catch {
+    twofa.remaining = null;
+  }
+}
+
 async function disableTwoFactor(): Promise<void> {
-  if (!twofa.password) {
+  if (!twofa.disablePassword) {
     message.warning('请输入当前密码');
+    return;
+  }
+  const code = twofa.disableCode.trim();
+  if (!code) {
+    message.warning('请输入 6 位动态码或恢复码');
     return;
   }
   twofa.busy = true;
   try {
-    applyUser(await userApi.disableTwoFactor(twofa.password));
-    twofa.password = '';
-    twofa.code = '';
-    message.success('两步验证已关闭');
+    applyUser(await userApi.disableTwoFactor(twofa.disablePassword, code));
+    twofa.disablePassword = '';
+    twofa.disableCode = '';
+    twofa.recoveryCodes = [];
+    twofa.remaining = null;
+    twofa.regenOpen = false;
+    twofa.regenPassword = '';
+    twofa.regenCode = '';
+    message.success('两步验证已关闭，其它设备已退出登录');
   } catch (error) {
     message.error(errorText(error));
   } finally {
     twofa.busy = false;
   }
+}
+
+function toggleRegenerateForm(): void {
+  twofa.regenOpen = !twofa.regenOpen;
+  if (!twofa.regenOpen) {
+    twofa.regenPassword = '';
+    twofa.regenCode = '';
+  }
+}
+
+async function regenerateRecoveryCodes(): Promise<void> {
+  if (!twofa.regenPassword) {
+    message.warning('请输入当前密码');
+    return;
+  }
+  const code = twofa.regenCode.trim();
+  if (!code) {
+    message.warning('请输入 6 位动态码或恢复码');
+    return;
+  }
+  twofa.regenBusy = true;
+  try {
+    const result = await userApi.regenerateRecoveryCodes(twofa.regenPassword, code);
+    twofa.recoveryCodes = result.recoveryCodes;
+    twofa.remaining = result.recoveryCodes.length;
+    twofa.regenOpen = false;
+    twofa.regenPassword = '';
+    twofa.regenCode = '';
+    message.success('恢复码已重新生成，旧恢复码全部失效');
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    twofa.regenBusy = false;
+  }
+}
+
+async function copyRecoveryCodes(): Promise<void> {
+  if (!twofa.recoveryCodes.length) return;
+  try {
+    await navigator.clipboard.writeText(twofa.recoveryCodes.join('\n'));
+    message.success('恢复码已复制');
+  } catch {
+    message.error('复制失败，请手动选择');
+  }
+}
+
+function dismissRecoveryCodes(): void {
+  twofa.recoveryCodes = [];
 }
 
 async function copySecret(): Promise<void> {
@@ -1944,17 +2053,73 @@ function showAvatar(url: string | null | undefined): boolean {
           </div>
 
           <template v-if="auth.user?.twoFactorEnabled">
-            <p class="block-tip">关闭只需要输入当前密码。</p>
+            <div v-if="twofa.recoveryCodes.length" class="twofa-codes">
+              <div class="twofa-codes-head">
+                <strong>恢复码（仅显示这一次）</strong>
+                <NButton size="tiny" @click="copyRecoveryCodes">
+                  <template #icon><IconCopy /></template>
+                  复制全部
+                </NButton>
+              </div>
+              <p>
+                请离线保存以下恢复码。每个恢复码只能使用一次，可在丢失验证器时用于登录或关闭两步验证。
+              </p>
+              <div class="twofa-codes-grid">
+                <code v-for="item in twofa.recoveryCodes" :key="item">{{ item }}</code>
+              </div>
+              <div>
+                <NButton size="tiny" @click="dismissRecoveryCodes">我已保存</NButton>
+              </div>
+            </div>
+
+            <p class="block-tip">
+              关闭需要同时验证当前密码与 6 位动态码或一个恢复码；开启或关闭后，其它设备会退出登录。
+            </p>
             <div class="inline">
               <NInput
-                v-model:value="twofa.password"
+                v-model:value="twofa.disablePassword"
                 type="password"
                 show-password-on="click"
                 placeholder="当前密码"
                 style="width: 10rem"
               />
+              <NInput
+                v-model:value="twofa.disableCode"
+                maxlength="32"
+                placeholder="6 位动态码或恢复码"
+                style="width: 12rem"
+              />
               <NButton size="small" type="error" :loading="twofa.busy" @click="disableTwoFactor">
                 关闭两步验证
+              </NButton>
+            </div>
+
+            <div class="twofa-recovery-status">
+              <span>剩余恢复码：{{ twofa.remaining ?? '—' }} 个</span>
+              <NButton size="tiny" @click="toggleRegenerateForm">
+                {{ twofa.regenOpen ? '收起' : '重新生成恢复码' }}
+              </NButton>
+            </div>
+            <div v-if="twofa.regenOpen" class="inline">
+              <NInput
+                v-model:value="twofa.regenPassword"
+                type="password"
+                show-password-on="click"
+                placeholder="当前密码"
+                style="width: 10rem"
+              />
+              <NInput
+                v-model:value="twofa.regenCode"
+                maxlength="32"
+                placeholder="6 位动态码或恢复码"
+                style="width: 12rem"
+              />
+              <NButton
+                size="small"
+                :loading="twofa.regenBusy"
+                @click="regenerateRecoveryCodes"
+              >
+                确认重新生成
               </NButton>
             </div>
           </template>
@@ -4293,6 +4458,56 @@ function showAvatar(url: string | null | undefined): boolean {
   background: var(--h-surface);
   border: 1px dashed var(--h-border);
   border-radius: 0.3125rem;
+}
+
+.twofa-codes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  margin-bottom: 0.625rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 0.5rem;
+}
+
+.twofa-codes p {
+  margin: 0;
+}
+
+.twofa-codes-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--h-text);
+}
+
+.twofa-codes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 0.375rem;
+}
+
+.twofa-codes-grid code {
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--h-text);
+  text-align: center;
+  background: var(--h-bg);
+  border-radius: 0.3125rem;
+  user-select: all;
+}
+
+.twofa-recovery-status {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.625rem;
+  font-size: 0.6875rem;
+  color: var(--h-text-dim);
 }
 
 /* 侧边栏跟随设置窗口宽度收缩：窗口窄了先隐藏文字，只剩图标 */

@@ -13,6 +13,7 @@ import (
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/password"
 	secretutil "github.com/zxecsm/haven/backend/internal/utils/secret"
+	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 )
 
 func prepareScriptDB(t *testing.T) (string, config.Paths) {
@@ -101,6 +102,71 @@ func TestScriptSetSuperadminSubcommand(t *testing.T) {
 	// 不允许转移
 	if code := runSetSuperadmin([]string{"bob"}); code != 1 {
 		t.Fatalf("transfer superadmin code=%d", code)
+	}
+}
+
+func TestScriptResetTwoFactorSubcommand(t *testing.T) {
+	_, paths := prepareScriptDB(t)
+	createTestUserInPaths(t, paths, "alice", "member", false, "active")
+	createTestUserInPaths(t, paths, "bob", "member", false, "active")
+
+	if code := runResetTwoFactor([]string{}); code != 1 {
+		t.Fatalf("missing username code=%d", code)
+	}
+	if code := runResetTwoFactor([]string{"--help"}); code != 0 {
+		t.Fatalf("help code=%d", code)
+	}
+	if code := runResetTwoFactor([]string{"nobody", "--yes"}); code != 1 {
+		t.Fatalf("missing user code=%d", code)
+	}
+
+	ctx := context.Background()
+	database, err := db.Open(paths.DBFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := database.Users.FindByUsername(ctx, "alice")
+	if err != nil || alice == nil {
+		t.Fatalf("find alice=%v err=%v", alice, err)
+	}
+	if _, err := database.Users.EnableTwoFactorWithRecoveryCodes(ctx, alice.ID, "SECRET", []string{"h1", "h2"}); err != nil {
+		t.Fatal(err)
+	}
+	now := timeutil.NowMs()
+	if _, err := database.SQL.ExecContext(ctx,
+		`INSERT INTO session (id, user_id, token_hash, created_at, last_seen_at, expires_at) VALUES ('s1', ?, 'th', ?, ?, ?)`,
+		alice.ID, now, now, now+60000); err != nil {
+		t.Fatal(err)
+	}
+	_ = database.Close()
+
+	if code := runResetTwoFactor([]string{"bob", "--yes"}); code != 0 {
+		t.Fatalf("no-2fa user code=%d", code)
+	}
+	if code := runResetTwoFactor([]string{"alice", "--yes"}); code != 0 {
+		t.Fatalf("reset 2fa code=%d", code)
+	}
+	database, err = db.Open(paths.DBFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	row, err := database.Users.FindByID(ctx, alice.ID)
+	if err != nil || row == nil {
+		t.Fatalf("reload alice=%v err=%v", row, err)
+	}
+	if row.TwoFAEnabled != 0 || row.TwoFASecret != "" {
+		t.Fatalf("2fa not reset: %+v", row)
+	}
+	if n, err := database.Users.CountTwoFactorRecoveryCodes(ctx, alice.ID); err != nil || n != 0 {
+		t.Fatalf("recovery codes remaining=%d err=%v", n, err)
+	}
+	var sessions int
+	if err := database.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM session WHERE user_id = ?`, alice.ID).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 {
+		t.Fatalf("sessions remaining=%d", sessions)
 	}
 }
 

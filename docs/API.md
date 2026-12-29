@@ -146,7 +146,7 @@
 | ---- | ----------------------- | ----------------------------------------------------------------------- | ---- |
 | GET  | `/bootstrap`            | 登录页公开配置：`allowRegister`、`siteName`、`customHead`、`customBody` | 公开 |
 | GET  | `/captcha`              | 获取自托管点选文字验证码（一次性，2 分钟有效，登录/注册/免密/分享解锁共用；`?theme=dark` 返回深色主题，缺省浅色） | 公开 |
-| POST | `/login`                | 账号密码登录，可带两步验证码；账号被风控标记时需带图片验证码            | 公开 |
+| POST | `/login`                | 账号密码登录，可带 6 位动态码或恢复码；账号被风控标记时需带图片验证码  | 公开 |
 | POST | `/register`             | 注册并直接登录；图片验证码开启时始终需要验证码                          | 公开 |
 | POST | `/logout`               | 退出当前会话（幂等，返回 204）                                          | 公开 |
 | POST | `/passwordless/request` | 发起免密登录，返回随机请求令牌和 2 位匹配数字；图片验证码开启时始终需要验证码 | 公开 |
@@ -156,7 +156,7 @@
 
 请求体：
 
-- `POST /login`：`{ "username": string, "password": string, "code"?: string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（密码必填，长度 1-128；空密码统一返回参数校验错误；`captchaPoints` 最多 8 个，按顺序对应提示文字，坐标为主图原始像素坐标）
+- `POST /login`：`{ "username": string, "password": string, "code"?: string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（密码必填，长度 1-128；`code` 为 6 位动态码或一次性恢复码，最长 32 字符；空密码统一返回参数校验错误；`captchaPoints` 最多 8 个，按顺序对应提示文字，坐标为主图原始像素坐标）
 - `GET /captcha` 返回 `{ captchaId, masterImage, thumbImage, count, width, height }`：支持可选查询参数 `theme=light|dark`（缺省或未知值按 `light` 处理），`masterImage`（JPEG data URL）为柔和渐变背景主图（浅色主题浅底深字，深色主题深底浅字），`thumbImage`（透明底 PNG data URL）为按顺序点击的对应主题文字提示，`count` 为需依次点击的字数，`width/height` 为主图原始尺寸；验证码为一次性使用、2 分钟有效
 - `POST /register`：`{ "username": string, "password": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（用户名 2-32 位，密码 6-128 位；图片验证码开启时缺少验证码返回 `AUTH_CAPTCHA_REQUIRED`）
 - `POST /passwordless/request`：`{ "username": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（图片验证码开启时始终需要验证码）
@@ -194,8 +194,10 @@
 | POST   | `/password`                 | 修改密码                                                         |
 | POST   | `/delete-account`           | 注销账号                                                         |
 | POST   | `/2fa/setup`                | 生成 TOTP 密钥与二维码，返回 `{ secret, otpauthUrl, qrDataUrl }` |
-| POST   | `/2fa/enable`               | 用验证码开启两步验证                                             |
-| POST   | `/2fa/disable`              | 验证密码关闭两步验证                                             |
+| POST   | `/2fa/enable`               | 用验证码开启两步验证，返回用户与一次性恢复码                     |
+| POST   | `/2fa/disable`              | 验证密码与动态码/恢复码关闭两步验证                              |
+| GET    | `/2fa/recovery-codes`       | 查询剩余恢复码数量，返回 `{ remaining }`                        |
+| POST   | `/2fa/recovery-codes/regenerate` | 验证密码与动态码/恢复码后重新生成恢复码（旧码全部失效）     |
 | GET    | `/sessions`                 | 当前账号的登录设备列表                                           |
 | DELETE | `/sessions?exceptCurrent=1` | 吊销其他设备会话                                                 |
 | DELETE | `/sessions/batch`           | 批量吊销会话                                                     |
@@ -209,8 +211,11 @@
 - `PATCH /me`：`{ username?, displayName?, stealth?, allowRemoteLogin? }`（转发配置请使用通知设置接口）
 - `POST /password`：`{ currentPassword, newPassword }`
 - `POST /delete-account`：`{ password, code? }`
-- `POST /2fa/enable`：`{ code }`
-- `POST /2fa/disable`：`{ password }`
+- `POST /2fa/enable`：`{ code }`，返回 `{ user, recoveryCodes }`；恢复码明文仅在此时返回一次，请立即保存
+- `POST /2fa/disable`：`{ password, code }`，`code` 可为 6 位动态码或一次性恢复码
+- `POST /2fa/recovery-codes/regenerate`：`{ password, code }`，返回 `{ recoveryCodes }`；旧恢复码全部失效
+- 开启或关闭两步验证会保留当前会话，并吊销该用户其它会话与长连接
+- 两步验证关闭（含管理员重置、批量重置）时恢复码同步清空
 - `DELETE /sessions/batch`：`{ ids: string[] }`
 - 头像上传：`multipart/form-data`，字段 `file`，默认上限 5 MB
 
@@ -1150,7 +1155,7 @@ GET /api/notes/stats
 | PATCH  | `/:id/status`              | 启用 / 停用 `{ status }`                               |
 | PATCH  | `/:id/role`                | 设置角色 `{ role: "admin"                              | "member" }` |
 | POST   | `/:id/password`            | 重置密码 `{ password }`                                |
-| POST   | `/:id/2fa/reset`           | 重置两步验证                                           |
+| POST   | `/:id/2fa/reset`           | 重置两步验证（同时清空恢复码）                         |
 | GET    | `/:id/sessions`            | 用户会话列表                                           |
 | DELETE | `/:id/sessions`            | 吊销用户全部会话                                       |
 | DELETE | `/:id/sessions/:sessionId` | 吊销指定会话                                           |

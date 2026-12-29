@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -94,6 +95,81 @@ func runSetSuperadmin(args []string) int {
 		return 1
 	}
 	fmt.Printf("已将 %s 设为超级管理员\n", target.Username)
+	return 0
+}
+
+func runResetTwoFactor(args []string) int {
+	assumeYes := false
+	var username string
+	for _, arg := range args {
+		switch arg {
+		case "--help", "-h", "help":
+			fmt.Println("用法：haven reset-2fa <username> [--yes]")
+			fmt.Println("清空指定用户的两步验证密钥与恢复码，并删除其全部会话；用于丢失验证器的兜底。")
+			return 0
+		case "--yes", "-y":
+			assumeYes = true
+		default:
+			if username == "" && !strings.HasPrefix(arg, "-") {
+				username = strings.TrimSpace(arg)
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "未知参数：%s\n", arg)
+			return 1
+		}
+	}
+	if username == "" {
+		fmt.Fprintln(os.Stderr, "用法：haven reset-2fa <username> [--yes]")
+		return 1
+	}
+	if !assumeYes {
+		fmt.Printf("将清空用户 %s 的两步验证密钥与恢复码，并删除其全部会话，确认继续？[y/N] ", username)
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		answer := strings.ToLower(strings.TrimSpace(line))
+		if answer != "y" && answer != "yes" {
+			fmt.Println("已取消")
+			return 1
+		}
+	}
+	env := config.LoadEnv()
+	paths := config.NewPaths(env.DataDir)
+	if err := paths.Ensure(); err != nil {
+		fmt.Fprintf(os.Stderr, "初始化数据目录失败: %v\n", err)
+		return 1
+	}
+	ctx := context.Background()
+	database, err := db.Open(paths.DBFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "打开数据库失败: %v\n", err)
+		return 1
+	}
+	defer func() { _ = database.Close() }()
+	if _, err := database.Migrate(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "数据库迁移失败: %v\n", err)
+		return 1
+	}
+	target, err := database.Users.FindByUsername(ctx, username)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "查询用户失败: %v\n", err)
+		return 1
+	}
+	if target == nil {
+		fmt.Fprintf(os.Stderr, "用户不存在：%s\n", username)
+		return 1
+	}
+	if target.TwoFAEnabled != 1 && target.TwoFASecret == "" {
+		fmt.Printf("%s 未开启两步验证\n", target.Username)
+		return 0
+	}
+	if _, err := database.Users.SetTwoFactor(ctx, target.ID, "", false); err != nil {
+		fmt.Fprintf(os.Stderr, "重置两步验证失败: %v\n", err)
+		return 1
+	}
+	if _, err := database.Sessions.DeleteByUser(ctx, target.ID); err != nil {
+		fmt.Fprintf(os.Stderr, "删除会话失败: %v\n", err)
+		return 1
+	}
+	fmt.Printf("已重置 %s 的两步验证（含恢复码）并删除其全部会话，请重新登录\n", target.Username)
 	return 0
 }
 

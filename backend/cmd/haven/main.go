@@ -51,6 +51,8 @@ func run(args []string) int {
 		return runSeedDemo(args[1:])
 	case "set-superadmin":
 		return runSetSuperadmin(args[1:])
+	case "reset-2fa":
+		return runResetTwoFactor(args[1:])
 	case "help", "--help", "-h":
 		printUsage(os.Stdout)
 		return 0
@@ -62,12 +64,13 @@ func run(args []string) int {
 }
 
 func printUsage(w *os.File) {
-	fmt.Fprintln(w, "用法: haven [serve|healthcheck|version|seed-demo|set-superadmin]")
+	fmt.Fprintln(w, "用法: haven [serve|healthcheck|version|seed-demo|set-superadmin|reset-2fa]")
 	fmt.Fprintln(w, "  serve [--...]                 启动服务")
 	fmt.Fprintln(w, "  healthcheck                   健康检查（TCP 探测）")
 	fmt.Fprintln(w, "  version                       显示版本")
 	fmt.Fprintln(w, "  seed-demo [--force]           生成演示测试数据（默认只执行一次）")
 	fmt.Fprintln(w, "  set-superadmin <username>     将指定启用用户设为超级管理员（仅当不存在超级管理员时）")
+	fmt.Fprintln(w, "  reset-2fa <username> [--yes]  清空指定用户的两步验证与恢复码并删除其全部会话")
 }
 
 func purgeExpiredSessions(ctx context.Context, d *db.DB, store *config.Store) {

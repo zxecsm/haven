@@ -70,7 +70,7 @@
 
 入口：`handleLogin` → `login`
 
-1. 校验：`username` 1-32 字符，`password` 1-128 字符，`code` 可选 0-6 位（2FA 验证码），`captchaId` 可选 0-64 字符，`captchaPoints` 可选 `[{x, y}]`（最多 8 项，坐标 0-10000，为主图原始像素坐标）。
+1. 校验：`username` 1-32 字符，`password` 1-128 字符，`code` 可选 0-32 字符（6 位 TOTP 动态码或一次性恢复码），`captchaId` 可选 0-64 字符，`captchaPoints` 可选 `[{x, y}]`（最多 8 项，坐标 0-10000，为主图原始像素坐标）。
 2. 账号维度验证码（`accountGuard`）：**只按小写去空白的用户名**计数（未知账号同样计数，防枚举），与 IP 无关。窗口内失败达到阈值后标记该账号，标记期内每次登录都必须在密码校验**之前**完成点选验证码：
    - 缺少 `captchaId`/`captchaPoints` → 401 `AUTH_CAPTCHA_REQUIRED`（不计密码失败）；
    - 验证码错误、过期或已使用 → 401 `AUTH_CAPTCHA_INVALID`（一次性消耗，不计密码失败、不延长标记）；
@@ -82,7 +82,7 @@
 5. 校验密码（Argon2id）。错误则计失败并返回 401。
 6. 已开启 2FA：
    - 未传 `code` → 返回 `AUTH_2FA_REQUIRED`（不计失败），前端据此弹验证码框；
-   - 传了 `code` → 用 TOTP（SHA1、6 位、30 秒、窗口 ±1）校验一次；同一作用域验证码不可重放；失败计入账号失败次数并返回 `AUTH_2FA_INVALID`。
+   - 传了 `code` → 6 位数字走 TOTP（SHA1、6 位、30 秒、窗口 ±1）校验一次，同一作用域验证码不可重放；非 6 位数字按恢复码格式校验，命中即消费（一次性）。失败计入账号失败次数并返回 `AUTH_2FA_INVALID`。
    - 未知用户、密码错误、账号非活跃、2FA 校验失败等凭证失败只累计 `accountGuard`（纯用户名），不再叠加按 IP 的登录失败延迟。
 7. 成功：清除 `accountGuard` 账号标记 → 创建会话（写 `session` 行、写 `sid` Cookie）→ 记录登录事件/通知在线推送 → 返回用户信息。
    - 额外限流：`/api/auth/login` 与 `/api/auth/register` 共用按 IP 的登录限流器（`Security.LoginMaxAttempts / LoginWindowMinutes`，默认 30 次 / 30 分钟，成功请求不占额度）。
@@ -158,11 +158,15 @@
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | POST | `/api/users/2fa/setup` | 校验当前未开启且密码正确；生成 20 字节随机 secret（Base32），以“未启用”状态落库；返回 secret、`otpauth://` 地址与二维码 Data URL |
-| POST | `/api/users/2fa/enable` | 要求已有未启用 secret；`code` 为 6 位数字；TOTP 校验一次（防重放）；成功后置为已启用，推送账号设置事件 |
-| POST | `/api/users/2fa/disable` | 要求当前已开启且密码正确（不要求 TOTP）；清空 secret 并关闭，推送账号设置事件 |
+| POST | `/api/users/2fa/enable` | 要求已有未启用 secret 且未开启；`code` 为 6 位数字并 TOTP 校验一次（防重放）；生成 10 个一次性恢复码（仅返回一次明文，数据库只存 SHA-256 哈希）；成功后置为已启用、保留当前会话并吊销其它会话与长连接，推送账号设置事件；返回 `{ user, recoveryCodes }` |
+| POST | `/api/users/2fa/disable` | 要求当前已开启、密码正确，且 `code` 为 6 位 TOTP 或一次性恢复码（恢复码通过即消费）；成功后清空 secret 与全部恢复码并关闭，保留当前会话并吊销其它会话与长连接，推送账号设置事件 |
+| GET | `/api/users/2fa/recovery-codes` | 要求已开启；返回剩余恢复码数量 `{ remaining }` |
+| POST | `/api/users/2fa/recovery-codes/regenerate` | 要求已开启、密码正确，且 `code` 为 6 位 TOTP 或旧恢复码（若是旧恢复码则先消费）；生成 10 个新恢复码并替换全部旧码，明文仅返回一次 `{ recoveryCodes }` |
 
-- 开启后登录必须带 `code`；关闭只需密码。
-- 验证码防重放按 `用户 + 作用域 + 验证码` 记录，登录、启用 2FA、注销账号各自独立作用域。
+- 开启后登录必须带 `code`，可为 6 位动态码或一次性恢复码；关闭需密码与动态码/恢复码。
+- 恢复码格式为 10 个、每个 16 位 Base32 字符（展示为 `XXXX-XXXX-XXXX-XXXX`），校验时忽略分隔符与大小写并计算 SHA-256 哈希；每个恢复码只能成功使用一次。
+- 管理员重置、批量 `reset2fa` 与 CLI `haven reset-2fa <username> [--yes]` 作为丢失验证器的兜底，关闭 2FA 时同步清理恢复码并删除全部会话。
+- 验证码防重放按 `用户 + 作用域 + 验证码` 记录；TOTP 作用域包括登录 `login`、开启 `2fa-enable`、关闭 `2fa-disable`、重新生成恢复码 `2fa-recovery-regenerate`、注销账号 `account-delete`。
 
 ### 注销账号 `POST /api/users/delete-account`
 

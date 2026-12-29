@@ -447,14 +447,14 @@ function switchMode(next: 'login' | 'register'): void {
         </label>
 
         <label class="field">
-          <span>两步验证码（未开启可留空）</span>
+          <span>两步验证（未开启可留空）</span>
           <NInput
             ref="codeInput"
             v-model:value="code"
-            placeholder="6 位动态验证码"
+            placeholder="6 位动态码或恢复码"
             size="large"
-            maxlength="6"
-            :input-props="{ autocomplete: 'one-time-code', inputmode: 'numeric' }"
+            maxlength="32"
+            :input-props="{ autocomplete: 'one-time-code' }"
             @focus="onPasswordFocus"
             @blur="onPasswordBlur"
           >

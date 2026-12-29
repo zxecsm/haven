@@ -281,6 +281,157 @@ func TestDeleteAccountWithTwoFactorAndCleanup(t *testing.T) {
 	}
 }
 
+func TestTwoFactorLifecycleHardening(t *testing.T) {
+	ts := newTestServer(t, testServerOptions{
+		disableCaptcha: true,
+		updateConfig: func(cfg *config.FileConfig) error {
+			cfg.AllowRegister = true
+			return nil
+		},
+	})
+	reg := ts.do(http.MethodPost, "/api/auth/register", requestOptions{
+		body: map[string]any{"username": "alice3", "password": "alice-pass-123"},
+	})
+	var authBody map[string]any
+	reg.json(t, &authBody)
+	userID := authBody["user"].(map[string]any)["id"].(string)
+	cookieA := sessionCookieFrom(reg)
+
+	loginB := ts.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body: map[string]any{"username": "alice3", "password": "alice-pass-123"},
+	})
+	if loginB.code != 200 {
+		t.Fatalf("login B=%d %s", loginB.code, loginB.body)
+	}
+	cookieB := sessionCookieFrom(loginB)
+
+	setup := ts.do(http.MethodPost, "/api/users/2fa/setup", requestOptions{
+		body:   map[string]any{"password": "alice-pass-123"},
+		cookie: cookieA,
+	})
+	if setup.code != 200 {
+		t.Fatalf("setup=%d %s", setup.code, setup.body)
+	}
+	var setupBody map[string]any
+	setup.json(t, &setupBody)
+	secret := setupBody["secret"].(string)
+	enable := ts.do(http.MethodPost, "/api/users/2fa/enable", requestOptions{
+		body:   map[string]any{"code": totp.CodeNow(secret)},
+		cookie: cookieA,
+	})
+	if enable.code != 200 {
+		t.Fatalf("enable 2fa=%d %s", enable.code, enable.body)
+	}
+	var enabled struct {
+		User          map[string]any `json:"user"`
+		RecoveryCodes []string       `json:"recoveryCodes"`
+	}
+	enable.json(t, &enabled)
+	if enabled.User["twoFactorEnabled"] != true || len(enabled.RecoveryCodes) != 10 {
+		t.Fatalf("enable body=%+v", enabled)
+	}
+	codes := enabled.RecoveryCodes
+
+	// 开启 2FA 后其他会话被吊销，长连接被断开
+	if res := ts.do(http.MethodGet, "/api/users/me", requestOptions{cookie: cookieB}); res.code != 401 {
+		t.Fatalf("old session after enable=%d %s", res.code, res.body)
+	}
+	if res := ts.do(http.MethodGet, "/api/users/me", requestOptions{cookie: cookieA}); res.code != 200 {
+		t.Fatalf("current session after enable=%d %s", res.code, res.body)
+	}
+	foundClose := false
+	for _, rec := range ts.hooks.snapshot().closeOtherUsers {
+		if rec.UserID == userID && rec.Reason == "2fa enabled" && rec.Keep != "" {
+			foundClose = true
+		}
+	}
+	if !foundClose {
+		t.Fatalf("missing closeOtherUserConnections on 2fa enable: %+v", ts.hooks.snapshot().closeOtherUsers)
+	}
+
+	countRes := ts.do(http.MethodGet, "/api/users/2fa/recovery-codes", requestOptions{cookie: cookieA})
+	if countRes.code != 200 {
+		t.Fatalf("recovery codes count=%d %s", countRes.code, countRes.body)
+	}
+	var countBody struct {
+		Remaining int `json:"remaining"`
+	}
+	countRes.json(t, &countBody)
+	if countBody.Remaining != 10 {
+		t.Fatalf("remaining=%d", countBody.Remaining)
+	}
+
+	// 恢复码可登录且只能使用一次
+	loginR := ts.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body: map[string]any{"username": "alice3", "password": "alice-pass-123", "code": codes[0]},
+	})
+	if loginR.code != 200 {
+		t.Fatalf("recovery login=%d %s", loginR.code, loginR.body)
+	}
+	cookieC := sessionCookieFrom(loginR)
+	replayR := ts.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body: map[string]any{"username": "alice3", "password": "alice-pass-123", "code": codes[0]},
+	})
+	if replayR.code != 401 || replayR.problem(t).Code != "AUTH_2FA_INVALID" {
+		t.Fatalf("replayed recovery login=%d %s", replayR.code, replayR.body)
+	}
+
+	// 重新生成恢复码：错误验证码拒绝，成功后旧码全部失效
+	regenBad := ts.do(http.MethodPost, "/api/users/2fa/recovery-codes/regenerate", requestOptions{
+		body:   map[string]any{"password": "alice-pass-123", "code": "000000"},
+		cookie: cookieA,
+	})
+	if regenBad.code != 400 {
+		t.Fatalf("regen bad=%d %s", regenBad.code, regenBad.body)
+	}
+	regen := ts.do(http.MethodPost, "/api/users/2fa/recovery-codes/regenerate", requestOptions{
+		body:   map[string]any{"password": "alice-pass-123", "code": totp.CodeNow(secret)},
+		cookie: cookieA,
+	})
+	if regen.code != 200 {
+		t.Fatalf("regen=%d %s", regen.code, regen.body)
+	}
+	var regenBody struct {
+		RecoveryCodes []string `json:"recoveryCodes"`
+	}
+	regen.json(t, &regenBody)
+	if len(regenBody.RecoveryCodes) != 10 || regenBody.RecoveryCodes[0] == codes[0] {
+		t.Fatalf("regen body=%+v", regenBody)
+	}
+	oldLogin := ts.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body: map[string]any{"username": "alice3", "password": "alice-pass-123", "code": codes[1]},
+	})
+	if oldLogin.code != 401 || oldLogin.problem(t).Code != "AUTH_2FA_INVALID" {
+		t.Fatalf("old recovery code login=%d %s", oldLogin.code, oldLogin.body)
+	}
+
+	// 用恢复码关闭 2FA，其他会话被吊销
+	disable := ts.do(http.MethodPost, "/api/users/2fa/disable", requestOptions{
+		body:   map[string]any{"password": "alice-pass-123", "code": regenBody.RecoveryCodes[0]},
+		cookie: cookieA,
+	})
+	if disable.code != 200 {
+		t.Fatalf("disable via recovery=%d %s", disable.code, disable.body)
+	}
+	var disabled map[string]any
+	disable.json(t, &disabled)
+	if disabled["twoFactorEnabled"] != false {
+		t.Fatalf("2fa still enabled: %+v", disabled)
+	}
+	if res := ts.do(http.MethodGet, "/api/users/me", requestOptions{cookie: cookieC}); res.code != 401 {
+		t.Fatalf("old session after disable=%d %s", res.code, res.body)
+	}
+	if res := ts.do(http.MethodGet, "/api/users/2fa/recovery-codes", requestOptions{cookie: cookieA}); res.code != 400 {
+		t.Fatalf("recovery codes after disable=%d %s", res.code, res.body)
+	}
+	loginAfter := ts.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body: map[string]any{"username": "alice3", "password": "alice-pass-123"},
+	})
+	if loginAfter.code != 200 {
+		t.Fatalf("login after disable=%d %s", loginAfter.code, loginAfter.body)
+	}
+}
+
 func TestLimitsAndAvatarErrors(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{})
 	cookie, _ := ts.login("admin", testAdminPassword)

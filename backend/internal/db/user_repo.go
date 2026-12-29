@@ -546,15 +546,98 @@ func (r *UserRepo) UpdateProfile(ctx context.Context, id string, patch UserPatch
 	return row, err
 }
 
-// SetTwoFactor 设置 TOTP 密钥与开关。
+// SetTwoFactor 设置 TOTP 密钥与开关；关闭时同时清理全部恢复码。
 func (r *UserRepo) SetTwoFactor(ctx context.Context, id, secret string, enabled bool) (*UserRow, error) {
-	row, err := scanUser(r.db.SQL.QueryRowContext(ctx,
-		`UPDATE user SET twofa_secret = ?, twofa_enabled = ?, updated_at = ? WHERE id = ? RETURNING `+userColumns,
-		secret, boolInt(enabled), timeutil.NowMs(), id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errors.New("更新两步验证失败")
+	var row *UserRow
+	err := r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		now := timeutil.NowMs()
+		var err error
+		row, err = scanUser(tx.QueryRowContext(ctx,
+			`UPDATE user SET twofa_secret = ?, twofa_enabled = ?, updated_at = ? WHERE id = ? RETURNING `+userColumns,
+			secret, boolInt(enabled), now, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("更新两步验证失败")
+		}
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM user_twofa_recovery_code WHERE user_id = ?`, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return row, err
+	return row, nil
+}
+
+// EnableTwoFactorWithRecoveryCodes 开启两步验证并在同一事务内替换恢复码。
+func (r *UserRepo) EnableTwoFactorWithRecoveryCodes(ctx context.Context, id, secret string, codeHashes []string) (*UserRow, error) {
+	var row *UserRow
+	err := r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		now := timeutil.NowMs()
+		var err error
+		row, err = scanUser(tx.QueryRowContext(ctx,
+			`UPDATE user SET twofa_secret = ?, twofa_enabled = 1, updated_at = ? WHERE id = ? RETURNING `+userColumns,
+			secret, now, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("更新两步验证失败")
+		}
+		if err != nil {
+			return err
+		}
+		return replaceRecoveryCodesTx(ctx, tx, id, codeHashes, now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+func replaceRecoveryCodesTx(ctx context.Context, tx *sql.Tx, userID string, codeHashes []string, now int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_twofa_recovery_code WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	for _, hash := range codeHashes {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO user_twofa_recovery_code (user_id, code_hash, created_at) VALUES (?, ?, ?)`,
+			userID, hash, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReplaceTwoFactorRecoveryCodes 重新生成恢复码，旧码全部作废。
+func (r *UserRepo) ReplaceTwoFactorRecoveryCodes(ctx context.Context, userID string, codeHashes []string) error {
+	return r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		return replaceRecoveryCodesTx(ctx, tx, userID, codeHashes, timeutil.NowMs())
+	})
+}
+
+// CountTwoFactorRecoveryCodes 返回用户尚未使用的恢复码数量。
+func (r *UserRepo) CountTwoFactorRecoveryCodes(ctx context.Context, userID string) (int, error) {
+	var count int
+	err := r.db.SQL.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM user_twofa_recovery_code WHERE user_id = ?`, userID).Scan(&count)
+	return count, err
+}
+
+// ConsumeTwoFactorRecoveryCode 一次性消费恢复码，命中并删除返回 true。
+func (r *UserRepo) ConsumeTwoFactorRecoveryCode(ctx context.Context, userID, codeHash string) (bool, error) {
+	res, err := r.db.SQL.ExecContext(ctx,
+		`DELETE FROM user_twofa_recovery_code WHERE user_id = ? AND code_hash = ?`, userID, codeHash)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 // UpdateAvatar 更新头像 blob 哈希。

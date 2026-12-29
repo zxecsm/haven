@@ -20,6 +20,7 @@ import (
 	"github.com/zxecsm/haven/backend/internal/utils/device"
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/password"
+	"github.com/zxecsm/haven/backend/internal/utils/recovery"
 	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
 	"github.com/zxecsm/haven/backend/internal/utils/totp"
 	"github.com/zxecsm/haven/backend/internal/utils/username"
@@ -159,7 +160,18 @@ func (s *serverState) setupTwoFactor(ctx context.Context, userID, passwordVal st
 	return &twoFactorSetupResponse{Secret: secret, OtpauthURL: url, QRDataURL: qrDataURL}, nil
 }
 
-func (s *serverState) enableTwoFactor(ctx context.Context, userID, code string) (*PublicUser, error) {
+// verifySecondFactor 校验 TOTP 动态码或一次性恢复码；恢复码验证通过即被消费。
+func (s *serverState) verifySecondFactor(ctx context.Context, userID, secret, code, totpScope string) (bool, error) {
+	if recovery.IsTOTP(code) {
+		return totp.VerifyOnce(userID, secret, code, totpScope, 1), nil
+	}
+	if !recovery.ValidFormat(code) {
+		return false, nil
+	}
+	return s.db.Users.ConsumeTwoFactorRecoveryCode(ctx, userID, recovery.Hash(code))
+}
+
+func (s *serverState) enableTwoFactor(ctx context.Context, userID, sessionID, code string) (*twoFactorEnableResponse, error) {
 	row, err := s.db.Users.FindByID(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -167,21 +179,37 @@ func (s *serverState) enableTwoFactor(ctx context.Context, userID, code string) 
 	if row == nil {
 		return nil, apperr.NotFound("用户不存在")
 	}
+	if row.TwoFAEnabled == 1 {
+		return nil, apperr.BadRequest("两步验证已开启")
+	}
 	if row.TwoFASecret == "" {
 		return nil, apperr.BadRequest("请先生成两步验证密钥")
 	}
 	if !totp.VerifyOnce(userID, row.TwoFASecret, code, "2fa-enable", 1) {
 		return nil, apperr.BadRequest("验证码不正确")
 	}
-	updated, err := s.db.Users.SetTwoFactor(ctx, userID, row.TwoFASecret, true)
+	codes, err := recovery.Generate(recovery.DefaultCodeCount)
 	if err != nil {
 		return nil, err
 	}
+	hashes := make([]string, len(codes))
+	for i, c := range codes {
+		hashes[i] = recovery.Hash(c)
+	}
+	updated, err := s.db.Users.EnableTwoFactorWithRecoveryCodes(ctx, userID, row.TwoFASecret, hashes)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.db.Sessions.DeleteByUserExcept(ctx, userID, sessionID); err != nil {
+		return nil, err
+	}
+	s.closeOtherUserConnections(userID, sessionID, "2fa enabled")
 	s.broadcastOwnSettings(updated)
-	return toPublicUser(updated), nil
+	s.logger.Warn("两步验证已开启", zap.String("userId", userID))
+	return &twoFactorEnableResponse{User: toPublicUser(updated), RecoveryCodes: codes}, nil
 }
 
-func (s *serverState) disableTwoFactor(ctx context.Context, userID, passwordVal string) (*PublicUser, error) {
+func (s *serverState) disableTwoFactor(ctx context.Context, userID, sessionID, passwordVal, codeVal string) (*PublicUser, error) {
 	row, err := s.db.Users.FindByID(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -196,12 +224,74 @@ func (s *serverState) disableTwoFactor(ctx context.Context, userID, passwordVal 
 	if verifyErr != nil || !matched {
 		return nil, apperr.BadRequest("当前密码不正确")
 	}
+	ok, err := s.verifySecondFactor(ctx, userID, row.TwoFASecret, codeVal, "2fa-disable")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, apperr.BadRequest("验证码或恢复码不正确")
+	}
 	updated, err := s.db.Users.SetTwoFactor(ctx, userID, "", false)
 	if err != nil {
 		return nil, err
 	}
+	if _, err := s.db.Sessions.DeleteByUserExcept(ctx, userID, sessionID); err != nil {
+		return nil, err
+	}
+	s.closeOtherUserConnections(userID, sessionID, "2fa disabled")
 	s.broadcastOwnSettings(updated)
+	s.logger.Warn("两步验证已关闭", zap.String("userId", userID))
 	return toPublicUser(updated), nil
+}
+
+func (s *serverState) twoFactorRecoveryCodeCount(ctx context.Context, userID string) (int, error) {
+	row, err := s.db.Users.FindByID(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	if row == nil {
+		return 0, apperr.NotFound("用户不存在")
+	}
+	if row.TwoFAEnabled != 1 {
+		return 0, apperr.BadRequest("尚未开启两步验证")
+	}
+	return s.db.Users.CountTwoFactorRecoveryCodes(ctx, userID)
+}
+
+func (s *serverState) regenerateTwoFactorRecoveryCodes(ctx context.Context, userID, passwordVal, codeVal string) ([]string, error) {
+	row, err := s.db.Users.FindByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apperr.NotFound("用户不存在")
+	}
+	if row.TwoFAEnabled != 1 {
+		return nil, apperr.BadRequest("尚未开启两步验证")
+	}
+	matched, verifyErr := password.Verify(passwordVal, row.PasswordHash)
+	if verifyErr != nil || !matched {
+		return nil, apperr.BadRequest("当前密码不正确")
+	}
+	ok, err := s.verifySecondFactor(ctx, userID, row.TwoFASecret, codeVal, "2fa-recovery-regenerate")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, apperr.BadRequest("验证码或恢复码不正确")
+	}
+	codes, err := recovery.Generate(recovery.DefaultCodeCount)
+	if err != nil {
+		return nil, err
+	}
+	hashes := make([]string, len(codes))
+	for i, c := range codes {
+		hashes[i] = recovery.Hash(c)
+	}
+	if err := s.db.Users.ReplaceTwoFactorRecoveryCodes(ctx, userID, hashes); err != nil {
+		return nil, err
+	}
+	return codes, nil
 }
 
 func (s *serverState) setAvatar(ctx context.Context, userID, avatarHash string) (*PublicUser, error) {
@@ -485,7 +575,22 @@ func (s *serverState) handleTwoFactorEnable(c *gin.Context) {
 		return
 	}
 	user := currentUserFrom(c)
-	updated, err := s.enableTwoFactor(c.Request.Context(), user.ID, code)
+	result, err := s.enableTwoFactor(c.Request.Context(), user.ID, currentSessionIDFrom(c), code)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+func (s *serverState) handleTwoFactorDisable(c *gin.Context) {
+	passwordVal, codeVal, err := parseTwoFactorPasswordAndCode(c)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	user := currentUserFrom(c)
+	updated, err := s.disableTwoFactor(c.Request.Context(), user.ID, currentSessionIDFrom(c), passwordVal, codeVal)
 	if err != nil {
 		abortWithError(c, err)
 		return
@@ -493,19 +598,29 @@ func (s *serverState) handleTwoFactorEnable(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-func (s *serverState) handleTwoFactorDisable(c *gin.Context) {
-	passwordVal, err := parseTwoFactorPassword(c)
+func (s *serverState) handleTwoFactorRecoveryCodes(c *gin.Context) {
+	user := currentUserFrom(c)
+	remaining, err := s.twoFactorRecoveryCodeCount(c.Request.Context(), user.ID)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, twoFactorRecoveryCodesResponse{Remaining: remaining})
+}
+
+func (s *serverState) handleTwoFactorRegenerateRecoveryCodes(c *gin.Context) {
+	passwordVal, codeVal, err := parseTwoFactorPasswordAndCode(c)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
 	user := currentUserFrom(c)
-	updated, err := s.disableTwoFactor(c.Request.Context(), user.ID, passwordVal)
+	codes, err := s.regenerateTwoFactorRecoveryCodes(c.Request.Context(), user.ID, passwordVal, codeVal)
 	if err != nil {
 		abortWithError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, updated)
+	c.JSON(http.StatusOK, twoFactorRecoveryCodesRegenerateResponse{RecoveryCodes: codes})
 }
 
 func (s *serverState) handleListSessions(c *gin.Context) {

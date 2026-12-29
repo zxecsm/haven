@@ -394,18 +394,18 @@ paths:
               $ref: '#/components/schemas/TwoFactorCodeRequest'
       responses:
         '200':
-          description: 更新后的用户
+          description: 开启结果与一次性恢复码
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/User'
+                $ref: '#/components/schemas/TwoFactorEnableResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/users/2fa/disable:
     post:
       tags: [Users]
       operationId: disableTwoFactor
-      summary: 关闭两步验证
+      summary: 关闭两步验证（需密码与动态码或恢复码）
       security:
         - cookieAuth: []
       requestBody:
@@ -413,7 +413,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TwoFactorPasswordRequest'
+              $ref: '#/components/schemas/TwoFactorPasswordAndCodeRequest'
       responses:
         '200':
           description: 更新后的用户
@@ -421,6 +421,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/users/2fa/recovery-codes:
+    get:
+      tags: [Users]
+      operationId: getTwoFactorRecoveryCodes
+      summary: 查询剩余恢复码数量
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 剩余恢复码数量
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TwoFactorRecoveryCodesResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/users/2fa/recovery-codes/regenerate:
+    post:
+      tags: [Users]
+      operationId: regenerateTwoFactorRecoveryCodes
+      summary: 重新生成恢复码（旧码全部作废）
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TwoFactorPasswordAndCodeRequest'
+      responses:
+        '200':
+          description: 新的恢复码列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TwoFactorRecoveryCodesRegenerateResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/users/sessions:
@@ -9306,7 +9344,7 @@ components:
           maxLength: 128
         code:
           type: string
-          maxLength: 6
+          maxLength: 32
         captchaId:
           type: string
           maxLength: 64
@@ -9370,6 +9408,39 @@ components:
       properties:
         code:
           type: string
+    TwoFactorPasswordAndCodeRequest:
+      type: object
+      required: [password, code]
+      properties:
+        password:
+          type: string
+        code:
+          type: string
+          description: 6 位动态验证码或一次性恢复码
+    TwoFactorEnableResponse:
+      type: object
+      required: [user, recoveryCodes]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        recoveryCodes:
+          type: array
+          items:
+            type: string
+    TwoFactorRecoveryCodesResponse:
+      type: object
+      required: [remaining]
+      properties:
+        remaining:
+          type: integer
+    TwoFactorRecoveryCodesRegenerateResponse:
+      type: object
+      required: [recoveryCodes]
+      properties:
+        recoveryCodes:
+          type: array
+          items:
+            type: string
     TwoFactorSetupResponse:
       type: object
       required: [secret, otpauthUrl, qrDataUrl]

@@ -7,6 +7,10 @@ type Schemas = components['schemas'];
 
 export type ProfilePatch = Schemas['ProfilePatch'];
 export type TwoFactorSetup = Schemas['TwoFactorSetupResponse'];
+export type TwoFactorEnableResponse = Schemas['TwoFactorEnableResponse'];
+export type TwoFactorRecoveryCodesResponse = Schemas['TwoFactorRecoveryCodesResponse'];
+export type TwoFactorRecoveryCodesRegenerateResponse =
+  Schemas['TwoFactorRecoveryCodesRegenerateResponse'];
 type UserSession = Schemas['UserSession'];
 type SystemSettings = Schemas['SystemSettings'];
 type SystemSettingsPatch = Schemas['SystemSettingsPatch'];
@@ -35,7 +39,6 @@ export const userApi = {
     return get<{ items: UserSession[] }>('/users/sessions');
   },
 
-
   revokeSession(id: string): Promise<void> {
     return del(`/users/sessions/${id}`);
   },
@@ -57,12 +60,26 @@ export const userApi = {
     return post<TwoFactorSetup>('/users/2fa/setup', { password });
   },
 
-  enableTwoFactor(code: string): Promise<User> {
-    return post<User>('/users/2fa/enable', { code });
+  enableTwoFactor(code: string): Promise<TwoFactorEnableResponse> {
+    return post<TwoFactorEnableResponse>('/users/2fa/enable', { code });
   },
 
-  disableTwoFactor(password: string): Promise<User> {
-    return post<User>('/users/2fa/disable', { password });
+  disableTwoFactor(password: string, code: string): Promise<User> {
+    return post<User>('/users/2fa/disable', { password, code });
+  },
+
+  recoveryCodesStatus(): Promise<TwoFactorRecoveryCodesResponse> {
+    return get<TwoFactorRecoveryCodesResponse>('/users/2fa/recovery-codes');
+  },
+
+  regenerateRecoveryCodes(
+    password: string,
+    code: string,
+  ): Promise<TwoFactorRecoveryCodesRegenerateResponse> {
+    return post<TwoFactorRecoveryCodesRegenerateResponse>('/users/2fa/recovery-codes/regenerate', {
+      password,
+      code,
+    });
   },
 
   uploadAvatar(

@@ -260,7 +260,7 @@
 ### 5. 重置两步验证 `POST /users/:id/2fa/reset`
 
 1. 读取操作者与目标用户并执行 `adminAssertCanManage`。
-2. 清空 TOTP secret 并关闭两步验证。
+2. 清空 TOTP secret 与恢复码并关闭两步验证（`SetTwoFactor` 关闭时同步清理恢复码；批量 `reset2fa` 行为相同）。
 3. 删除该用户全部登录会话，`closeAllUserConnections(target,"2fa reset")` 关闭长连接。
 4. 记录 `user.2fa.reset` 审计，返回 `{ ok: true }`。
 

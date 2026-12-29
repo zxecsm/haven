@@ -15,7 +15,6 @@ import (
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 	"github.com/zxecsm/haven/backend/internal/utils/password"
 	"github.com/zxecsm/haven/backend/internal/utils/timeutil"
-	"github.com/zxecsm/haven/backend/internal/utils/totp"
 	"github.com/zxecsm/haven/backend/internal/utils/username"
 )
 
@@ -93,9 +92,13 @@ func (s *serverState) login(ctx context.Context, usernameVal, passwordVal string
 			// 仅要求输入验证码不算凭证失败，不累计账号失败次数。
 			return nil, apperr.New("AUTH_2FA_REQUIRED", "需要两步验证", http.StatusUnauthorized, "请输入两步验证码")
 		}
-		if !totp.VerifyOnce(row.ID, row.TwoFASecret, *code, "login", 1) {
+		ok, err := s.verifySecondFactor(ctx, row.ID, row.TwoFASecret, *code, "login")
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			s.accountGuard.fail(usernameVal, sec)
-			return nil, apperr.New("AUTH_2FA_INVALID", "两步验证失败", http.StatusUnauthorized, "验证码不正确")
+			return nil, apperr.New("AUTH_2FA_INVALID", "两步验证失败", http.StatusUnauthorized, "验证码或恢复码不正确")
 		}
 	}
 	s.accountGuard.success(usernameVal)

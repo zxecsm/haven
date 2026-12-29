@@ -353,6 +353,8 @@ func (s *serverState) registerUserRoutes(api *gin.RouterGroup) {
 	users.POST("/2fa/setup", s.handleTwoFactorSetup)
 	users.POST("/2fa/enable", s.handleTwoFactorEnable)
 	users.POST("/2fa/disable", s.handleTwoFactorDisable)
+	users.GET("/2fa/recovery-codes", s.handleTwoFactorRecoveryCodes)
+	users.POST("/2fa/recovery-codes/regenerate", s.handleTwoFactorRegenerateRecoveryCodes)
 	users.GET("/sessions", s.handleListSessions)
 	users.DELETE("/sessions/batch", s.handleRevokeSessionsBatch)
 	users.DELETE("/sessions", s.handleRevokeSessions)

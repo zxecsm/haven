@@ -310,8 +310,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 关闭两步验证 */
+        /** 关闭两步验证（需密码与动态码或恢复码） */
         post: operations["disableTwoFactor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/2fa/recovery-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询剩余恢复码数量 */
+        get: operations["getTwoFactorRecoveryCodes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/2fa/recovery-codes/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 重新生成恢复码（旧码全部作废） */
+        post: operations["regenerateTwoFactorRecoveryCodes"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6200,6 +6234,21 @@ export interface components {
         TwoFactorCodeRequest: {
             code: string;
         };
+        TwoFactorPasswordAndCodeRequest: {
+            password: string;
+            /** @description 6 位动态验证码或一次性恢复码 */
+            code: string;
+        };
+        TwoFactorEnableResponse: {
+            user: components["schemas"]["User"];
+            recoveryCodes: string[];
+        };
+        TwoFactorRecoveryCodesResponse: {
+            remaining: number;
+        };
+        TwoFactorRecoveryCodesRegenerateResponse: {
+            recoveryCodes: string[];
+        };
         TwoFactorSetupResponse: {
             secret: string;
             otpauthUrl: string;
@@ -8947,13 +8996,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 更新后的用户 */
+            /** @description 开启结果与一次性恢复码 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["User"];
+                    "application/json": components["schemas"]["TwoFactorEnableResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -8969,7 +9018,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["TwoFactorPasswordRequest"];
+                "application/json": components["schemas"]["TwoFactorPasswordAndCodeRequest"];
             };
         };
         responses: {
@@ -8980,6 +9029,54 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    getTwoFactorRecoveryCodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 剩余恢复码数量 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorRecoveryCodesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    regenerateTwoFactorRecoveryCodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TwoFactorPasswordAndCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description 新的恢复码列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorRecoveryCodesRegenerateResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

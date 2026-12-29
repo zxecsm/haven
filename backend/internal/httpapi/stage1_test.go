@@ -462,10 +462,16 @@ func TestProfileAvatarAndTwoFactor(t *testing.T) {
 	if enable.code != 200 {
 		t.Fatalf("enable 2fa=%d %s", enable.code, enable.body)
 	}
-	var enabled map[string]any
-	enable.json(t, &enabled)
-	if enabled["twoFactorEnabled"] != true {
-		t.Fatalf("2fa not enabled: %+v", enabled)
+	var enableBody struct {
+		User          map[string]any `json:"user"`
+		RecoveryCodes []string       `json:"recoveryCodes"`
+	}
+	enable.json(t, &enableBody)
+	if enableBody.User["twoFactorEnabled"] != true {
+		t.Fatalf("2fa not enabled: %+v", enableBody.User)
+	}
+	if len(enableBody.RecoveryCodes) != 10 {
+		t.Fatalf("recovery codes=%d", len(enableBody.RecoveryCodes))
 	}
 	// 登录缺少验证码
 	missingCode := ts.do(http.MethodPost, "/api/auth/login", requestOptions{
@@ -494,16 +500,30 @@ func TestProfileAvatarAndTwoFactor(t *testing.T) {
 	if replayed.code != 401 || replayed.problem(t).Code != "AUTH_2FA_INVALID" {
 		t.Fatalf("replayed 2fa=%d %s", replayed.code, replayed.body)
 	}
-	// 关闭 2FA
+	// 关闭 2FA 必须同时提供密码与动态码/恢复码
+	disableNoCode := ts.do(http.MethodPost, "/api/users/2fa/disable", requestOptions{
+		body:   map[string]any{"password": "alice-pass-123"},
+		cookie: aliceCookie,
+	})
+	if disableNoCode.code != 400 {
+		t.Fatalf("disable without code=%d %s", disableNoCode.code, disableNoCode.body)
+	}
 	disableWrong := ts.do(http.MethodPost, "/api/users/2fa/disable", requestOptions{
-		body:   map[string]any{"password": "wrong-password"},
+		body:   map[string]any{"password": "wrong-password", "code": totp.CodeNow(secret)},
 		cookie: aliceCookie,
 	})
 	if disableWrong.code != 400 {
 		t.Fatalf("disable wrong=%d", disableWrong.code)
 	}
+	disableWrongCode := ts.do(http.MethodPost, "/api/users/2fa/disable", requestOptions{
+		body:   map[string]any{"password": "alice-pass-123", "code": "000000"},
+		cookie: aliceCookie,
+	})
+	if disableWrongCode.code != 400 {
+		t.Fatalf("disable wrong code=%d %s", disableWrongCode.code, disableWrongCode.body)
+	}
 	disable := ts.do(http.MethodPost, "/api/users/2fa/disable", requestOptions{
-		body:   map[string]any{"password": "alice-pass-123"},
+		body:   map[string]any{"password": "alice-pass-123", "code": totp.CodeNow(secret)},
 		cookie: aliceCookie,
 	})
 	if disable.code != 200 {

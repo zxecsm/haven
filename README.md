@@ -181,6 +181,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/haven ./cmd/haven
 ./bin/haven healthcheck
 ./bin/haven version
 ./bin/haven set-superadmin <username>
+./bin/haven reset-2fa <username> [--yes]   # 丢失验证器时清空该用户两步验证与恢复码，并删除其全部会话
 ./bin/haven seed-demo [--force]
 ```
 

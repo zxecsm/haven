@@ -167,7 +167,7 @@ func parseLoginInput(c *gin.Context) (*loginInput, error) {
 	}
 	if hasCode {
 		codeVal := strings.TrimSpace(codeRaw)
-		if err := checkStringRange(codeVal, "code", 0, 6, "", ""); err != nil {
+		if err := checkStringRange(codeVal, "code", 0, 32, "验证码过短", "验证码或恢复码过长"); err != nil {
 			return nil, err
 		}
 		code = &codeVal
@@ -520,6 +520,29 @@ func parseTwoFactorPassword(c *gin.Context) (string, error) {
 		return "", err
 	}
 	return passwordVal, nil
+}
+
+func parseTwoFactorPasswordAndCode(c *gin.Context) (string, string, error) {
+	obj, err := readObject(c)
+	if err != nil {
+		return "", "", err
+	}
+	passwordVal, _, err := zString(obj, "password", true)
+	if err != nil {
+		return "", "", err
+	}
+	if err := checkStringRange(passwordVal, "password", 1, 128, "", ""); err != nil {
+		return "", "", err
+	}
+	codeRaw, _, err := zString(obj, "code", true)
+	if err != nil {
+		return "", "", err
+	}
+	codeVal := strings.TrimSpace(codeRaw)
+	if err := checkStringRange(codeVal, "code", 6, 32, "请输入两步验证码或恢复码", "验证码或恢复码过长"); err != nil {
+		return "", "", err
+	}
+	return passwordVal, codeVal, nil
 }
 
 func parseTwoFactorCode(c *gin.Context) (string, error) {

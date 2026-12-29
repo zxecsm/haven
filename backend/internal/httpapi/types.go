@@ -60,6 +60,19 @@ type loginResponse struct {
 	ExpiresAt int64       `json:"expiresAt"`
 }
 
+type twoFactorEnableResponse struct {
+	User          *PublicUser `json:"user"`
+	RecoveryCodes []string    `json:"recoveryCodes"`
+}
+
+type twoFactorRecoveryCodesResponse struct {
+	Remaining int `json:"remaining"`
+}
+
+type twoFactorRecoveryCodesRegenerateResponse struct {
+	RecoveryCodes []string `json:"recoveryCodes"`
+}
+
 type bootstrapResponse struct {
 	AllowRegister bool   `json:"allowRegister"`
 	CustomHead    string `json:"customHead"`
