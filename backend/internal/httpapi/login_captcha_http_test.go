@@ -71,6 +71,27 @@ func TestAuthCaptchaEndpointAndAccountGuardFlow(t *testing.T) {
 		t.Fatalf("unexpected challenge: %+v", challenge)
 	}
 
+	// 主题参数：dark 返回深色主题验证码，未知值回退浅色且仍可正常出题。
+	for _, theme := range []string{"dark", "DARK", "light", "unknown"} {
+		themed := ts.do(http.MethodGet, "/api/auth/captcha?theme="+theme, requestOptions{remoteAddr: "198.51.100.13:1000"})
+		if themed.code != http.StatusOK {
+			t.Fatalf("captcha theme=%s status=%d body=%s", theme, themed.code, themed.body)
+		}
+		var tc struct {
+			CaptchaID   string `json:"captchaId"`
+			MasterImage string `json:"masterImage"`
+			ThumbImage  string `json:"thumbImage"`
+			Count       int    `json:"count"`
+		}
+		if err := json.Unmarshal(themed.body, &tc); err != nil {
+			t.Fatalf("decode themed challenge theme=%s: %v", theme, err)
+		}
+		if tc.CaptchaID == "" || !strings.HasPrefix(tc.MasterImage, "data:image/") ||
+			!strings.HasPrefix(tc.ThumbImage, "data:image/") || tc.Count < 1 {
+			t.Fatalf("unexpected themed challenge theme=%s: %+v", theme, tc)
+		}
+	}
+
 	// 缺少验证码仍返回 AUTH_CAPTCHA_REQUIRED，不视为密码失败。
 	res = ts.do(http.MethodPost, "/api/auth/login", requestOptions{
 		remoteAddr: "198.51.100.6:1000",

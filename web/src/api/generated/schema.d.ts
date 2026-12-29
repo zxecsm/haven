@@ -8580,7 +8580,10 @@ export interface operations {
     };
     getLoginCaptcha: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 验证码配色主题；dark 返回深色背景与浅色文字，缺省或其它值返回浅色主题。 */
+                theme?: "light" | "dark";
+            };
             header?: never;
             path?: never;
             cookie?: never;

@@ -8,6 +8,7 @@ import IconRotateCcw from '~icons/lucide/rotate-ccw';
 import IconShieldCheck from '~icons/lucide/shield-check';
 
 import { authApi, type CaptchaAnswer, type CaptchaChallenge, type CaptchaPoint } from '@/api/auth';
+import { useSettingsStore } from '@/stores/settings';
 
 const props = withDefaults(
   defineProps<{
@@ -42,6 +43,8 @@ const emit = defineEmits<{
   'clear-error': [];
 }>();
 
+const settings = useSettingsStore();
+
 const challenge = ref<CaptchaChallenge | null>(null);
 const points = ref<CaptchaPoint[]>([]);
 const loadingChallenge = ref(false);
@@ -65,7 +68,8 @@ async function loadChallenge(): Promise<void> {
   challenge.value = null;
   points.value = [];
   try {
-    const next = await (props.loader ?? authApi.captcha)();
+    const load = props.loader ?? (() => authApi.captcha(settings.isDark ? 'dark' : 'light'));
+    const next = await load();
     if (seq !== requestSeq) return;
     challenge.value = next;
   } catch (error) {
@@ -101,6 +105,14 @@ watch(
   () => props.reloadKey,
   () => {
     if (props.show) void loadChallenge();
+  },
+);
+
+// 验证码图片的明暗配色由服务端绘制，弹窗打开期间切换主题时重新拉取一张。
+watch(
+  () => settings.isDark,
+  () => {
+    if (props.show && !props.loader) void loadChallenge();
   },
 );
 
@@ -294,11 +306,11 @@ function submit(): void {
   justify-content: space-between;
   min-height: 3.5rem;
   padding: 0.5rem 0.75rem;
-  color: #334155;
-  background: #fff;
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: var(--h-text);
+  background: var(--h-surface-2);
+  border: 1px solid var(--h-border);
   border-radius: 0.625rem;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .captcha-prompt-label {
@@ -310,13 +322,13 @@ function submit(): void {
 
 .captcha-prompt-title {
   font-size: 0.6875rem;
-  color: #64748b;
+  color: var(--h-text-dim);
 }
 
 .captcha-progress {
   font-size: 0.75rem;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--h-text-strong);
   font-variant-numeric: tabular-nums;
 }
 
@@ -339,7 +351,7 @@ function submit(): void {
 
 .captcha-prompt-empty {
   font-size: 0.75rem;
-  color: #94a3b8;
+  color: var(--h-text-dim);
 }
 
 .captcha-stage {
@@ -348,10 +360,10 @@ function submit(): void {
   overflow: hidden;
   cursor: crosshair;
   user-select: none;
-  background: #f5f7fb;
+  background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.75rem;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }

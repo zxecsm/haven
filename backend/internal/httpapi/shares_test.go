@@ -411,7 +411,7 @@ func (e *shareTestEnv) countUserTracks(userID string) int {
 
 func (e *shareTestEnv) captchaAnswer() map[string]any {
 	e.t.Helper()
-	ch, err := e.state.captcha.issue()
+	ch, err := e.state.captcha.issue(captchaThemeLight)
 	if err != nil {
 		e.t.Fatalf("issue captcha: %v", err)
 	}

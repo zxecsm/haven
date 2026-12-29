@@ -182,7 +182,7 @@ func (s *serverState) handleLogin(c *gin.Context) {
 }
 
 func (s *serverState) handleCaptcha(c *gin.Context) {
-	challenge, err := s.captcha.issue()
+	challenge, err := s.captcha.issue(c.Query("theme"))
 	if err != nil {
 		s.logger.Warn("生成验证码失败", zap.Error(err))
 		abortWithError(c, apperr.New("CAPTCHA_UNAVAILABLE", "验证码不可用", http.StatusInternalServerError, "验证码生成失败，请稍后再试"))

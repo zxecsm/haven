@@ -145,7 +145,7 @@
 | 方法 | 路径                    | 说明                                                                    | 认证 |
 | ---- | ----------------------- | ----------------------------------------------------------------------- | ---- |
 | GET  | `/bootstrap`            | 登录页公开配置：`allowRegister`、`siteName`、`customHead`、`customBody` | 公开 |
-| GET  | `/captcha`              | 获取自托管点选文字验证码（一次性，2 分钟有效，登录/注册/免密/分享解锁共用） | 公开 |
+| GET  | `/captcha`              | 获取自托管点选文字验证码（一次性，2 分钟有效，登录/注册/免密/分享解锁共用；`?theme=dark` 返回深色主题，缺省浅色） | 公开 |
 | POST | `/login`                | 账号密码登录，可带两步验证码；账号被风控标记时需带图片验证码            | 公开 |
 | POST | `/register`             | 注册并直接登录；图片验证码开启时始终需要验证码                          | 公开 |
 | POST | `/logout`               | 退出当前会话（幂等，返回 204）                                          | 公开 |
@@ -157,7 +157,7 @@
 请求体：
 
 - `POST /login`：`{ "username": string, "password": string, "code"?: string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（密码必填，长度 1-128；空密码统一返回参数校验错误；`captchaPoints` 最多 8 个，按顺序对应提示文字，坐标为主图原始像素坐标）
-- `GET /captcha` 返回 `{ captchaId, masterImage, thumbImage, count, width, height }`：`masterImage`（JPEG data URL）为浅色柔和背景主图，`thumbImage`（透明底 PNG data URL）为按顺序点击的深色文字提示，`count` 为需依次点击的字数，`width/height` 为主图原始尺寸；验证码为一次性使用、2 分钟有效
+- `GET /captcha` 返回 `{ captchaId, masterImage, thumbImage, count, width, height }`：支持可选查询参数 `theme=light|dark`（缺省或未知值按 `light` 处理），`masterImage`（JPEG data URL）为柔和渐变背景主图（浅色主题浅底深字，深色主题深底浅字），`thumbImage`（透明底 PNG data URL）为按顺序点击的对应主题文字提示，`count` 为需依次点击的字数，`width/height` 为主图原始尺寸；验证码为一次性使用、2 分钟有效
 - `POST /register`：`{ "username": string, "password": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（用户名 2-32 位，密码 6-128 位；图片验证码开启时缺少验证码返回 `AUTH_CAPTCHA_REQUIRED`）
 - `POST /passwordless/request`：`{ "username": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`（图片验证码开启时始终需要验证码）
 - `POST /passwordless/status`：`{ "username": string, "requestId": "<22 位随机令牌>" }`

@@ -251,15 +251,24 @@ const (
 
 var captchaChars = []string{"天", "地", "人", "和", "风", "雨", "山", "水", "云", "月", "花", "雪"}
 
+const (
+	captchaThemeLight = "light"
+	captchaThemeDark  = "dark"
+)
+
 // 深色墨色系字色，适配浅色纸张背景，避免高饱和彩色字与强阴影造成杂乱观感。
 var captchaInkColors = []string{"#1e293b", "#1e3a8a", "#0f766e", "#7c3aed", "#9f1239", "#92400e", "#334155"}
 
-// captchaBackgroundSpec 描述一张浅色柔和渐变背景的基色与两团晕染色。
+// 浅色墨系字色，适配深色背景，保证夜间模式下的可读性。
+var captchaDarkInkColors = []string{"#e2e8f0", "#bfdbfe", "#99f6e4", "#ddd6fe", "#fecdd3", "#fde68a", "#cbd5e1"}
+
+// captchaBackgroundSpec 描述一张柔和渐变背景的基色、两团晕染色与主题标记。
 type captchaBackgroundSpec struct {
 	base    color.NRGBA
 	accent1 color.NRGBA
 	accent2 color.NRGBA
 	seed    int64
+	dark    bool
 }
 
 var captchaBackgroundSpecs = []captchaBackgroundSpec{
@@ -269,13 +278,32 @@ var captchaBackgroundSpecs = []captchaBackgroundSpec{
 	{base: color.NRGBA{R: 244, G: 247, B: 251, A: 255}, accent1: color.NRGBA{R: 196, G: 181, B: 253, A: 255}, accent2: color.NRGBA{R: 165, G: 243, B: 252, A: 255}, seed: 4},
 }
 
-// captchaBackgrounds 生成自托管的柔和渐变纸张背景，替代杂乱的高饱和图库照片。
-func captchaBackgrounds() []image.Image {
-	out := make([]image.Image, 0, len(captchaBackgroundSpecs))
-	for _, spec := range captchaBackgroundSpecs {
-		out = append(out, renderCaptchaBackground(spec))
+// 深色主题背景：深蓝墨底配低饱和光晕，整体观感与夜间界面一致。
+var captchaDarkBackgroundSpecs = []captchaBackgroundSpec{
+	{base: color.NRGBA{R: 15, G: 23, B: 42, A: 255}, accent1: color.NRGBA{R: 30, G: 64, B: 175, A: 255}, accent2: color.NRGBA{R: 76, G: 29, B: 149, A: 255}, seed: 11, dark: true},
+	{base: color.NRGBA{R: 10, G: 22, B: 28, A: 255}, accent1: color.NRGBA{R: 4, G: 120, B: 87, A: 255}, accent2: color.NRGBA{R: 21, G: 94, B: 117, A: 255}, seed: 12, dark: true},
+	{base: color.NRGBA{R: 26, G: 20, B: 18, A: 255}, accent1: color.NRGBA{R: 180, G: 83, B: 9, A: 255}, accent2: color.NRGBA{R: 157, G: 23, B: 77, A: 255}, seed: 13, dark: true},
+	{base: color.NRGBA{R: 17, G: 24, B: 39, A: 255}, accent1: color.NRGBA{R: 109, G: 40, B: 217, A: 255}, accent2: color.NRGBA{R: 14, G: 116, B: 144, A: 255}, seed: 14, dark: true},
+}
+
+// captchaThemeSpec 汇总一个主题下的字色与背景配置。
+type captchaThemeSpec struct {
+	inkColors       []string
+	backgroundSpecs []captchaBackgroundSpec
+}
+
+func captchaThemeSpecFor(theme string) captchaThemeSpec {
+	if theme == captchaThemeDark {
+		return captchaThemeSpec{inkColors: captchaDarkInkColors, backgroundSpecs: captchaDarkBackgroundSpecs}
 	}
-	return out
+	return captchaThemeSpec{inkColors: captchaInkColors, backgroundSpecs: captchaBackgroundSpecs}
+}
+
+func normalizeCaptchaTheme(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), captchaThemeDark) {
+		return captchaThemeDark
+	}
+	return captchaThemeLight
 }
 
 func renderCaptchaBackground(spec captchaBackgroundSpec) image.Image {
@@ -307,6 +335,12 @@ func renderCaptchaBackground(spec captchaBackgroundSpec) image.Image {
 		},
 	}
 	bandOffset := rng.Float64() * width
+	highlight := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	highlightAlpha := 0.22
+	if spec.dark {
+		highlight = color.NRGBA{R: 226, G: 232, B: 240, A: 255}
+		highlightAlpha = 0.06
+	}
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			c := spec.base
@@ -325,7 +359,7 @@ func renderCaptchaBackground(spec captchaBackgroundSpec) image.Image {
 			}
 			if band > 90 && band < 170 {
 				edge := math.Sin((band - 90) / 80 * math.Pi)
-				c = blendCaptchaColor(c, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, 0.22*edge)
+				c = blendCaptchaColor(c, highlight, highlightAlpha*edge)
 			}
 			noise := rng.Intn(5) - 2
 			c.R = clampCaptchaByte(int(c.R) + noise)
@@ -346,6 +380,14 @@ func renderCaptchaBackground(spec captchaBackgroundSpec) image.Image {
 			B: clampCaptchaByte(int(spec.base.B) - 25),
 		}
 		alpha := 0.08 + rng.Float64()*0.1
+		if spec.dark {
+			dot = color.NRGBA{
+				R: clampCaptchaByte(int(spec.base.R) + 80),
+				G: clampCaptchaByte(int(spec.base.G) + 84),
+				B: clampCaptchaByte(int(spec.base.B) + 90),
+			}
+			alpha *= 0.6
+		}
 		for yy := int(cy - dots - 1); yy <= int(cy+dots+1); yy++ {
 			for xx := int(cx - dots - 1); xx <= int(cx+dots+1); xx++ {
 				if xx < 0 || yy < 0 || xx >= width || yy >= height {
@@ -392,7 +434,7 @@ type captchaService struct {
 	entries   map[string]*captchaEntry
 	initOnce  sync.Once
 	initErr   error
-	builder   click.Builder
+	builders  map[string]click.Builder
 	now       func() time.Time
 	lastPrune int64
 }
@@ -411,43 +453,59 @@ func (s *captchaService) init() error {
 			s.initErr = err
 			return
 		}
-		backgrounds := captchaBackgrounds()
-		builder := click.NewBuilder(
-			click.WithImageSize(option.Size{Width: captchaImageWidth, Height: captchaImageHeight}),
-			click.WithRangeLen(option.RangeVal{Min: captchaLengthMin, Max: captchaLengthMax}),
-			click.WithRangeVerifyLen(option.RangeVal{Min: captchaVerifyLenMin, Max: captchaVerifyLenMax}),
-			click.WithRangeSize(option.RangeVal{Min: 30, Max: 36}),
-			click.WithRangeColors(captchaInkColors),
-			click.WithDisplayShadow(false),
-			click.WithRangeAnglePos([]option.RangeVal{
-				{Min: -22, Max: -7},
-				{Min: 7, Max: 22},
-			}),
-			click.WithRangeThumbImageSize(option.Size{Width: 150, Height: 44}),
-			click.WithRangeThumbSize(option.RangeVal{Min: 26, Max: 30}),
-			click.WithRangeThumbColors(captchaInkColors),
-			click.WithRangeThumbBgColors(captchaInkColors),
-			click.WithRangeThumbBgCirclesNum(0),
-			click.WithRangeThumbBgSlimLineNum(0),
-			click.WithThumbDisturbAlpha(0),
-		)
-		chars := append([]string(nil), captchaChars...)
-		builder.SetResources(
-			click.WithChars(chars),
-			click.WithFonts([]*truetype.Font{font}),
-			click.WithBackgrounds(backgrounds),
-		)
-		s.builder = builder
+		s.builders = map[string]click.Builder{
+			captchaThemeLight: newCaptchaBuilder(font, captchaThemeLight),
+			captchaThemeDark:  newCaptchaBuilder(font, captchaThemeDark),
+		}
 	})
 	return s.initErr
 }
 
-// issue 生成一张新的点选文字验证码，返回前端展示数据与一次性校验记录。
-func (s *captchaService) issue() (*captchaChallenge, error) {
+// newCaptchaBuilder 按主题构建点选验证码生成器：共用字形与几何参数，仅切换字色与背景。
+func newCaptchaBuilder(font *truetype.Font, theme string) click.Builder {
+	spec := captchaThemeSpecFor(theme)
+	backgrounds := make([]image.Image, 0, len(spec.backgroundSpecs))
+	for _, bg := range spec.backgroundSpecs {
+		backgrounds = append(backgrounds, renderCaptchaBackground(bg))
+	}
+	builder := click.NewBuilder(
+		click.WithImageSize(option.Size{Width: captchaImageWidth, Height: captchaImageHeight}),
+		click.WithRangeLen(option.RangeVal{Min: captchaLengthMin, Max: captchaLengthMax}),
+		click.WithRangeVerifyLen(option.RangeVal{Min: captchaVerifyLenMin, Max: captchaVerifyLenMax}),
+		click.WithRangeSize(option.RangeVal{Min: 30, Max: 36}),
+		click.WithRangeColors(spec.inkColors),
+		click.WithDisplayShadow(false),
+		click.WithRangeAnglePos([]option.RangeVal{
+			{Min: -22, Max: -7},
+			{Min: 7, Max: 22},
+		}),
+		click.WithRangeThumbImageSize(option.Size{Width: 150, Height: 44}),
+		click.WithRangeThumbSize(option.RangeVal{Min: 26, Max: 30}),
+		click.WithRangeThumbColors(spec.inkColors),
+		click.WithRangeThumbBgColors(spec.inkColors),
+		click.WithRangeThumbBgCirclesNum(0),
+		click.WithRangeThumbBgSlimLineNum(0),
+		click.WithThumbDisturbAlpha(0),
+	)
+	chars := append([]string(nil), captchaChars...)
+	builder.SetResources(
+		click.WithChars(chars),
+		click.WithFonts([]*truetype.Font{font}),
+		click.WithBackgrounds(backgrounds),
+	)
+	return builder
+}
+
+// issue 生成一张新的点选文字验证码，theme 指定配色主题（dark 为深色，其余回退浅色）。
+func (s *captchaService) issue(theme string) (*captchaChallenge, error) {
 	if err := s.init(); err != nil {
 		return nil, err
 	}
-	data, err := s.builder.Make().Generate()
+	builder, ok := s.builders[normalizeCaptchaTheme(theme)]
+	if !ok {
+		return nil, errors.New("验证码主题不可用")
+	}
+	data, err := builder.Make().Generate()
 	if err != nil {
 		return nil, err
 	}

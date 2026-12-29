@@ -110,6 +110,26 @@ func TestAccountGuardDisabledAndNoPasswordCaseInsensitive(t *testing.T) {
 	}
 }
 
+func TestCaptchaServiceThemes(t *testing.T) {
+	s := newCaptchaService()
+	for _, theme := range []string{"dark", "DARK", " light ", "unknown", ""} {
+		ch, err := s.issue(theme)
+		if err != nil {
+			t.Fatalf("issue theme=%q: %v", theme, err)
+		}
+		if ch.CaptchaID == "" || !strings.HasPrefix(ch.MasterImage, "data:image/") || !strings.HasPrefix(ch.ThumbImage, "data:image/") {
+			t.Fatalf("unexpected challenge theme=%q: %+v", theme, ch)
+		}
+		if got := normalizeCaptchaTheme(theme); theme == "dark" || theme == "DARK" {
+			if got != captchaThemeDark {
+				t.Fatalf("normalizeCaptchaTheme(%q)=%q, want dark", theme, got)
+			}
+		} else if got != captchaThemeLight {
+			t.Fatalf("normalizeCaptchaTheme(%q)=%q, want light", theme, got)
+		}
+	}
+}
+
 func testCaptchaBoxes(t *testing.T, s *captchaService, id string) []captchaDotBox {
 	t.Helper()
 	s.mu.Lock()
@@ -134,7 +154,7 @@ func TestCaptchaServiceIssueVerifySingleUseAndExpiry(t *testing.T) {
 	now := s.now()
 	s.now = func() time.Time { return now }
 
-	ch, err := s.issue()
+	ch, err := s.issue(captchaThemeLight)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -162,7 +182,7 @@ func TestCaptchaServiceIssueVerifySingleUseAndExpiry(t *testing.T) {
 	}
 
 	// 正确点位通过一次，重放失败。
-	ch2, err := s.issue()
+	ch2, err := s.issue(captchaThemeLight)
 	if err != nil {
 		t.Fatalf("issue second: %v", err)
 	}
@@ -175,7 +195,7 @@ func TestCaptchaServiceIssueVerifySingleUseAndExpiry(t *testing.T) {
 	}
 
 	// 顺序错误失败。
-	ch3, err := s.issue()
+	ch3, err := s.issue(captchaThemeLight)
 	if err != nil {
 		t.Fatalf("issue third: %v", err)
 	}
@@ -191,7 +211,7 @@ func TestCaptchaServiceIssueVerifySingleUseAndExpiry(t *testing.T) {
 	}
 
 	// 过期失败。
-	ch4, err := s.issue()
+	ch4, err := s.issue(captchaThemeLight)
 	if err != nil {
 		t.Fatalf("issue fourth: %v", err)
 	}

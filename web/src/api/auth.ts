@@ -10,6 +10,7 @@ export type PasswordlessRequestResult = Schemas['PasswordlessRequestResponse'];
 export type PasswordlessStatusResult = Schemas['PasswordlessStatusResponse'];
 export type CaptchaChallenge = Schemas['CaptchaChallengeResponse'];
 export type CaptchaPoint = Schemas['CaptchaPoint'];
+export type CaptchaTheme = 'light' | 'dark';
 
 export interface CaptchaAnswer {
   captchaId: string;
@@ -21,8 +22,8 @@ export const authApi = {
     return get<BootstrapConfig>('/auth/bootstrap');
   },
 
-  captcha(): Promise<CaptchaChallenge> {
-    return get<CaptchaChallenge>('/auth/captcha', undefined, { silent: true });
+  captcha(theme?: CaptchaTheme): Promise<CaptchaChallenge> {
+    return get<CaptchaChallenge>('/auth/captcha', theme ? { theme } : undefined, { silent: true });
   },
 
   login(

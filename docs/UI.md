@@ -45,7 +45,8 @@
 />
 ```
 
-- 默认从 `GET /api/auth/captcha` 拉取验证码；其它场景可通过 `loader` 传入自己的获取函数
+- 默认从 `GET /api/auth/captcha` 拉取验证码，并按设置里的当前明暗主题传 `theme=light|dark`；弹窗打开期间切换主题会自动换一张匹配配色的验证码；其它场景可通过 `loader` 传入自己的获取函数
+- 弹窗内的提示区、主图占位与边框使用主题 CSS 变量（`--h-surface-2`、`--h-border`、`--h-text-*` 等），图片由服务端按主题绘制，整体随深浅模式切换
 - `submit` 事件返回 `{ captchaId, captchaPoints }`；登录/注册/免密返回 `AUTH_CAPTCHA_INVALID` 或分享解锁返回 `SHARE_CAPTCHA_INVALID` 时，由父组件设置 `error` 并递增 `reloadKey` 刷新一张
 - 登录页用同一弹窗按 `captchaScene` 区分登录、注册与免密登录的说明和按钮文案；分享页在解锁表单提交被 `SHARE_CAPTCHA_REQUIRED` 拦截后打开同一弹窗
 - 内置「重选」「换一张」、加载/失败占位和点击顺序编号；底部有「取消 / 验证」，按约定不显示右上角关闭按钮
