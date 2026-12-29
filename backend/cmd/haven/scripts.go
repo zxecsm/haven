@@ -1258,10 +1258,10 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 				pinned = 1
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO reminder
-				(id, user_id, title, note, due_at, remind_at, done_at, notified_at, pinned, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+				(id, user_id, title, note, due_at, done_at, notified_at, pinned, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
 				id.New(), adminID, fmt.Sprintf("%s待办 %03d", demoTag, i), fmt.Sprintf("%s待办说明 %d", demoTag, i),
-				due, due-600_000, doneAt, pinned, at, at); err != nil {
+				due, doneAt, pinned, at, at); err != nil {
 				return err
 			}
 		}

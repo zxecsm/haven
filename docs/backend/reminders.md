@@ -9,8 +9,7 @@
 ## 一、通用约定
 
 - 所有路由前缀 `/api/reminders`，要求登录，数据按 `user_id` 隔离。
-- 时间均为 Unix 毫秒；`dueAt` 与旧兼容字段 `remindAt` 都可空。
-  生效时间 `effective = dueAt ?? remindAt`（`dueAt` 优先）。
+- 时间均为 Unix 毫秒；`dueAt` 可空，非空时即生效时间。
 - 状态字段：`doneAt` 非空表示已完成；`notifiedAt` 是内部防重复字段（不对外返回）。
 - 数量上限：未完成最多 `Limits.Reminders.Pending`（默认 5000），总数最多 `Limits.Reminders.Total`（默认 20000）。
 - 用户可见的列表与汇总都只统计本人数据。
@@ -54,7 +53,7 @@
 
 1. 校验：
    - `title` 必填，去空白后 1-200 字符；`note` 可选 0-2000 字符；
-   - `dueAt`/`remindAt` 可空，非空时为 0 到 9007199254740991 的整数；
+   - `dueAt` 可空，非空时为 0 到 9007199254740991 的整数；
    - `pinned` 可选布尔，默认 false。
 2. 在一个事务中：
    1. 统计该用户未完成数与总数；

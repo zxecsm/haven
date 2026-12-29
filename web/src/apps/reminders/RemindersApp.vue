@@ -180,14 +180,14 @@ function resolveAutoGroup(): void {
   autoGroup.value = dueCount.value > 0 || plainCount.value === 0 ? 'due' : 'plain';
 }
 
-/** 有截止时间（含提醒时间）的待办归入「有期限」 */
+/** 有截止时间的待办归入「有期限」 */
 function hasDue(item: Reminder): boolean {
-  return item.dueAt != null || item.remindAt != null;
+  return item.dueAt != null;
 }
 
-/** 实际生效时间与后端保持一致：截止时间优先，没有截止时间时使用提醒时间 */
+/** 实际截止时间 */
 function effectiveAt(item: Reminder): number | null {
-  return item.dueAt ?? item.remindAt;
+  return item.dueAt;
 }
 
 const dueCount = computed(() => counts.pendingDue);
@@ -961,12 +961,10 @@ async function saveEdit(): Promise<void> {
   savingEditId = item.id;
 
   try {
-    // 编辑弹窗只维护一个实际生效时间：保存时清掉旧的提醒时间，避免清除截止时间后又冒出来
     const updated = await remindersApi.update(item.id, {
       title,
       note,
       dueAt,
-      remindAt: null,
     });
     relocateReminder(updated);
     editing.value = updated;

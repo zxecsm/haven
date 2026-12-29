@@ -9,7 +9,7 @@ import (
 	"github.com/zxecsm/haven/backend/internal/utils/batch"
 )
 
-const reminderColumns = "id, user_id, title, note, due_at, remind_at, done_at, notified_at, pinned, created_at, updated_at"
+const reminderColumns = "id, user_id, title, note, due_at, done_at, notified_at, pinned, created_at, updated_at"
 
 type reminderRow struct {
 	ID         string
@@ -17,7 +17,6 @@ type reminderRow struct {
 	Title      string
 	Note       string
 	DueAt      *int64
-	RemindAt   *int64
 	DoneAt     *int64
 	NotifiedAt *int64
 	Pinned     int
@@ -52,17 +51,16 @@ func reminderOptArg(v *int64) any {
 
 func reminderScanRow(row reminderScanner) (*reminderRow, error) {
 	var r reminderRow
-	var dueAt, remindAt, doneAt, notifiedAt sql.NullInt64
+	var dueAt, doneAt, notifiedAt sql.NullInt64
 	err := row.Scan(
 		&r.ID, &r.UserID, &r.Title, &r.Note,
-		&dueAt, &remindAt, &doneAt, &notifiedAt,
+		&dueAt, &doneAt, &notifiedAt,
 		&r.Pinned, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	r.DueAt = reminderNullIntPtr(dueAt)
-	r.RemindAt = reminderNullIntPtr(remindAt)
 	r.DoneAt = reminderNullIntPtr(doneAt)
 	r.NotifiedAt = reminderNullIntPtr(notifiedAt)
 	return &r, nil
@@ -73,10 +71,9 @@ type reminderCreateRowInput struct {
 	UserID   string
 	Title    string
 	Note     string
-	DueAt    *int64
-	RemindAt *int64
-	Pinned   bool
-	Now      int64
+	DueAt  *int64
+	Pinned bool
+	Now    int64
 }
 
 func reminderCreateRow(ctx context.Context, q reminderQueryer, input reminderCreateRowInput) (*reminderRow, error) {
@@ -86,11 +83,11 @@ func reminderCreateRow(ctx context.Context, q reminderQueryer, input reminderCre
 	}
 	row, err := reminderScanRow(q.QueryRowContext(ctx, `
 		INSERT INTO reminder
-			(id, user_id, title, note, due_at, remind_at, pinned, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			(id, user_id, title, note, due_at, pinned, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING `+reminderColumns,
 		input.ID, input.UserID, input.Title, input.Note,
-		reminderOptArg(input.DueAt), reminderOptArg(input.RemindAt), pinned, input.Now, input.Now,
+		reminderOptArg(input.DueAt), pinned, input.Now, input.Now,
 	))
 	if err != nil {
 		return nil, err
@@ -103,8 +100,6 @@ type reminderRowPatch struct {
 	Note          *string
 	DueAt         *int64
 	DueAtSet      bool
-	RemindAt      *int64
-	RemindAtSet   bool
 	DoneAt        *int64
 	DoneAtSet     bool
 	NotifiedAt    *int64
@@ -126,10 +121,6 @@ func reminderUpdateRow(ctx context.Context, q reminderQueryer, userID, id string
 	if patch.DueAtSet {
 		sets = append(sets, "due_at = ?")
 		values = append(values, reminderOptArg(patch.DueAt))
-	}
-	if patch.RemindAtSet {
-		sets = append(sets, "remind_at = ?")
-		values = append(values, reminderOptArg(patch.RemindAt))
 	}
 	if patch.DoneAtSet {
 		sets = append(sets, "done_at = ?")
@@ -182,14 +173,14 @@ func reminderListPendingPage(ctx context.Context, q reminderQueryer, userID stri
 	var b strings.Builder
 	b.WriteString("WITH pending AS (SELECT ")
 	b.WriteString(reminderColumns)
-	b.WriteString(", COALESCE(due_at, remind_at, 9007199254740991) AS sort_at FROM reminder WHERE user_id = ? AND done_at IS NULL")
+	b.WriteString(", COALESCE(due_at, 9007199254740991) AS sort_at FROM reminder WHERE user_id = ? AND done_at IS NULL")
 	args := make([]any, 0, 12)
 	args = append(args, userID)
 	switch group {
 	case "due":
-		b.WriteString(" AND (due_at IS NOT NULL OR remind_at IS NOT NULL)")
+		b.WriteString(" AND due_at IS NOT NULL")
 	case "plain":
-		b.WriteString(" AND due_at IS NULL AND remind_at IS NULL")
+		b.WriteString(" AND due_at IS NULL")
 	}
 	b.WriteString(") SELECT ")
 	b.WriteString(reminderColumns)
@@ -268,11 +259,11 @@ func reminderLoadCounts(ctx context.Context, q reminderQueryer, userID string, n
 			COALESCE(SUM(CASE WHEN done_at IS NULL THEN 1 ELSE 0 END), 0) AS pending,
 			COALESCE(SUM(CASE WHEN done_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS done,
 			COALESCE(SUM(CASE WHEN done_at IS NULL
-				AND (due_at IS NOT NULL OR remind_at IS NOT NULL) THEN 1 ELSE 0 END), 0) AS pending_due,
+				AND due_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS pending_due,
 			COALESCE(SUM(CASE WHEN done_at IS NULL
-				AND due_at IS NULL AND remind_at IS NULL THEN 1 ELSE 0 END), 0) AS pending_plain,
+				AND due_at IS NULL THEN 1 ELSE 0 END), 0) AS pending_plain,
 			COALESCE(SUM(CASE WHEN done_at IS NULL
-				AND COALESCE(due_at, remind_at) < ? THEN 1 ELSE 0 END), 0) AS pending_soon
+				AND due_at < ? THEN 1 ELSE 0 END), 0) AS pending_soon
 		FROM reminder
 		WHERE user_id = ?`,
 		soonBefore, userID,
@@ -436,9 +427,9 @@ func reminderListDue(ctx context.Context, q reminderQueryer, now int64, limit in
 		"SELECT "+reminderColumns+` FROM reminder
 		 WHERE done_at IS NULL
 		   AND notified_at IS NULL
-		   AND COALESCE(due_at, remind_at) IS NOT NULL
-		   AND COALESCE(due_at, remind_at) <= ?
-		 ORDER BY COALESCE(due_at, remind_at) ASC
+		   AND due_at IS NOT NULL
+		   AND due_at <= ?
+		 ORDER BY due_at ASC
 		 LIMIT ?`,
 		now, limit,
 	)
@@ -451,7 +442,7 @@ func reminderClaimNotification(ctx context.Context, q reminderQueryer, id string
 	row, err := reminderScanRow(q.QueryRowContext(ctx, `
 		UPDATE reminder SET notified_at = ?
 		WHERE id = ? AND notified_at IS NULL AND done_at IS NULL
-		  AND COALESCE(due_at, remind_at) = ?
+		  AND due_at = ?
 		RETURNING `+reminderColumns,
 		now, id, effectiveAt,
 	))

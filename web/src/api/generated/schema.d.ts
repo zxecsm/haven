@@ -6493,7 +6493,6 @@ export interface components {
             title: string;
             note: string;
             dueAt: number | null;
-            remindAt: number | null;
             doneAt: number | null;
             pinned: boolean;
             createdAt: number;
@@ -6503,14 +6502,12 @@ export interface components {
             title: string;
             note?: string;
             dueAt?: number | null;
-            remindAt?: number | null;
             pinned?: boolean;
         };
         ReminderUpdateRequest: {
             title?: string;
             note?: string;
             dueAt?: number | null;
-            remindAt?: number | null;
             pinned?: boolean;
         };
         ReminderPage: {

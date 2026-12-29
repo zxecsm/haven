@@ -79,7 +79,7 @@ func TestStage2RemindersCRUDAndValidation(t *testing.T) {
 	if created["title"] != "写测试" || created["note"] != "备注" {
 		t.Fatalf("created not trimmed=%+v", created)
 	}
-	if cr2Num(t, created["dueAt"]) != due || created["remindAt"] != nil || created["doneAt"] != nil {
+	if cr2Num(t, created["dueAt"]) != due || created["doneAt"] != nil {
 		t.Fatalf("created times=%+v", created)
 	}
 	if created["pinned"] != true {
@@ -229,12 +229,12 @@ func TestStage2RemindersPaginationGroupsPage(t *testing.T) {
 	pinnedSoon := cr2CreateReminder(t, env, map[string]any{"title": "置顶", "dueAt": base + 1000, "pinned": true})
 	noDue := cr2CreateReminder(t, env, map[string]any{"title": "无时间"})
 	dueLatest := cr2CreateReminder(t, env, map[string]any{"title": "最晚", "dueAt": base + 3000})
-	remindOnly := cr2CreateReminder(t, env, map[string]any{"title": "仅提醒", "remindAt": base + 500})
+	earlier := cr2CreateReminder(t, env, map[string]any{"title": "更早", "dueAt": base + 500})
 	_ = dueLater
 	_ = pinnedSoon
 	_ = dueLatest
 	_ = noDue
-	_ = remindOnly
+	_ = earlier
 
 	first := env.do(http.MethodGet, "/api/reminders?scope=pending&limit=2", nil)
 	if first.Code != http.StatusOK {
@@ -245,7 +245,7 @@ func TestStage2RemindersPaginationGroupsPage(t *testing.T) {
 	if len(firstItems) != 2 {
 		t.Fatalf("first items=%+v", firstBody)
 	}
-	if firstItems[0].(map[string]any)["title"] != "置顶" || firstItems[1].(map[string]any)["title"] != "仅提醒" {
+	if firstItems[0].(map[string]any)["title"] != "置顶" || firstItems[1].(map[string]any)["title"] != "更早" {
 		t.Fatalf("first order=%+v", firstItems)
 	}
 	firstCursor, ok := firstBody["nextCursor"].(string)
@@ -315,7 +315,7 @@ func TestStage2RemindersPaginationGroupsPage(t *testing.T) {
 		t.Fatalf("plain items=%+v", plainItems)
 	}
 	plainItem := plainItems[0].(map[string]any)
-	if plainItem["dueAt"] != nil || plainItem["remindAt"] != nil {
+	if plainItem["dueAt"] != nil {
 		t.Fatalf("plain item has time=%+v", plainItem)
 	}
 	groupMismatch := env.do(http.MethodGet, "/api/reminders?scope=pending&group=plain&cursor="+dueCursor, nil)
@@ -585,15 +585,9 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 		"dueAt": now - 25*3600*1000,
 	})
 	staleID := cr2CreatedID(t, staleReminder)
-	dueWithFutureRemind := cr2CreateReminder(t, env, map[string]any{
-		"title":    "截止优先触发",
-		"dueAt":    now - 500,
-		"remindAt": now + 3_600_000,
-	})
-	dueFutureRemindPast := cr2CreateReminder(t, env, map[string]any{
-		"title":    "截止未到",
-		"dueAt":    now + 3_600_000,
-		"remindAt": now - 500,
+	futureReminder := cr2CreateReminder(t, env, map[string]any{
+		"title": "截止未到",
+		"dueAt": now + 3_600_000,
 	})
 	noTime := cr2CreateReminder(t, env, map[string]any{"title": "无时间"})
 	noNote := cr2CreateReminder(t, env, map[string]any{
@@ -605,8 +599,8 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	// 保证 noNote 也在 now 之前到期（now 捕获于创建之前，设置 dueAt=now-200 已经到期）
 	// 逾期超过 24 小时的待办也会补发一次到期通知，不再静默丢弃
 	sent := env.state.processDueReminders(now)
-	if sent != 4 {
-		t.Fatalf("first process sent=%d want 4", sent)
+	if sent != 3 {
+		t.Fatalf("first process sent=%d want 3", sent)
 	}
 	if again := env.state.processDueReminders(now); again != 0 {
 		t.Fatalf("second process sent=%d want 0", again)
@@ -618,9 +612,8 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	}{
 		{dueID, true},
 		{staleID, true},
-		{cr2CreatedID(t, dueWithFutureRemind), true},
-		{cr2CreatedID(t, dueFutureRemindPast), false},
 		{cr2CreatedID(t, noTime), false},
+		{cr2CreatedID(t, futureReminder), false},
 		{noNoteID, true},
 	} {
 		n := cr2ReminderNotifiedAt(t, env, c.id)
@@ -650,7 +643,7 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &payloadMap); err != nil {
 		t.Fatalf("payload json: %v (%s)", err, payload)
 	}
-	if payloadMap["reminderId"] != dueID || cr2Num(t, payloadMap["dueAt"]) != dueVal || payloadMap["remindAt"] != nil {
+	if payloadMap["reminderId"] != dueID || cr2Num(t, payloadMap["dueAt"]) != dueVal {
 		t.Fatalf("payload=%+v", payloadMap)
 	}
 
@@ -668,17 +661,17 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	if staleNoticeCount != 1 {
 		t.Fatalf("stale reminder should still create one notification: %d", staleNoticeCount)
 	}
-	var dueFutureCount int
-	if err := env.db.SQL.QueryRow("SELECT COUNT(*) FROM notification WHERE ref_id = ?", cr2CreatedID(t, dueFutureRemindPast)).Scan(&dueFutureCount); err != nil {
+	var futureCount int
+	if err := env.db.SQL.QueryRow("SELECT COUNT(*) FROM notification WHERE ref_id = ?", cr2CreatedID(t, futureReminder)).Scan(&futureCount); err != nil {
 		t.Fatal(err)
 	}
-	if dueFutureCount != 0 {
-		t.Fatalf("future due reminder should not notify: %d", dueFutureCount)
+	if futureCount != 0 {
+		t.Fatalf("future due reminder should not notify: %d", futureCount)
 	}
 
 	notifyPushes := env.pushesFor("notify")
-	if len(notifyPushes) != 4 {
-		t.Fatalf("notify pushes=%d want 4", len(notifyPushes))
+	if len(notifyPushes) != 3 {
+		t.Fatalf("notify pushes=%d want 3", len(notifyPushes))
 	}
 	foundDuePush := false
 	for _, push := range notifyPushes {
@@ -697,9 +690,8 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 
 	// 编辑：仅生效时间不变时保留 notified_at
 	unchanged := env.do(http.MethodPatch, "/api/reminders/"+dueID, map[string]any{
-		"dueAt":    dueVal,
-		"remindAt": nil,
-		"title":    "改名",
+		"dueAt": dueVal,
+		"title": "改名",
 	})
 	if unchanged.Code != http.StatusOK {
 		t.Fatalf("patch unchanged status=%d body=%s", unchanged.Code, unchanged.Body)

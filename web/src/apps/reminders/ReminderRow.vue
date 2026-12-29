@@ -31,9 +31,9 @@ const emit = defineEmits<{
 
 const now = inject<Ref<Date>>('reminderNow');
 
-/** 有效时间与后端保持一致：截止时间优先，没有截止时间时使用提醒时间 */
+/** 实际截止时间 */
 function effectiveAt(item: Reminder): number | null {
-  return item.dueAt ?? item.remindAt;
+  return item.dueAt;
 }
 
 const dueTitle = computed(() => {

@@ -2268,32 +2268,8 @@ function upsertConversation(conversation: ChatConversation): void {
   reorderContactsSoon();
 }
 
-/** 添加好友 / 对方同意申请时只改本地列表，不重新拉取联系人 */
-function upsertContact(user: ChatUser, conversation?: ChatConversation): void {
-  if (conversation) {
-    upsertConversation(conversation);
-    return;
-  }
-
-  // 没附带会话时（旧路径兜底），尝试按对方用户匹配已有单聊
-  const existing = contacts.value.find(
-    (contact) => contact.type === 'direct' && contact.peerId === user.id,
-  );
-  if (existing) {
-    patchContact(existing.id, {
-      username: user.username,
-      nickname: user.displayName,
-      displayName: existing.remark || existing.groupNickname || user.displayName,
-      avatar: user.avatar,
-      online: user.online,
-    });
-    return;
-  }
-  void refreshContactsInPlace();
-}
-
-async function onFriendsChanged(friend?: ChatUser, conversation?: ChatConversation): Promise<void> {
-  if (friend || conversation) upsertContact(friend ?? ({} as ChatUser), conversation);
+async function onFriendsChanged(_friend?: ChatUser, conversation?: ChatConversation): Promise<void> {
+  if (conversation) upsertConversation(conversation);
   await loadRequestCount();
 }
 
@@ -3684,7 +3660,6 @@ async function handleFriendEvent(data: {
     case 'friend-accepted':
       // 服务端已经推送了完整好友信息和单聊会话，本地插入即可，不重拉分页列表
       if (data.conversation) upsertConversation(data.conversation);
-      else if (data.friend) upsertContact(data.friend);
       await loadRequestCount();
       break;
     case 'friend-request-rejected':

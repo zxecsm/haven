@@ -382,12 +382,7 @@ func (s *serverState) fileCleanupUserArtifacts(ctx context.Context, userID strin
 // fileRecoverOverwriteBackup 处理用户目录内的覆盖备份目录，返回是否完成清理或恢复。
 func (s *serverState) fileRecoverOverwriteBackup(parentDir, backupName string) bool {
 	backupDir := filepath.Join(parentDir, backupName)
-	metaData, err := os.ReadFile(filepath.Join(backupDir, "meta"))
-	if err != nil {
-		// 兼容旧版本遗留的单文件备份
-		_ = os.RemoveAll(backupDir)
-		return true
-	}
+	metaData, _ := os.ReadFile(filepath.Join(backupDir, "meta"))
 	targetName := strings.TrimSpace(string(metaData))
 	if targetName == "" || strings.ContainsAny(targetName, `/\`) {
 		return os.RemoveAll(backupDir) == nil

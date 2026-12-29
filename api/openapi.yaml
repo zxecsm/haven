@@ -9852,13 +9852,12 @@ components:
         clientConnId: { type: string }
     Reminder:
       type: object
-      required: [id, title, note, dueAt, remindAt, doneAt, pinned, createdAt, updatedAt]
+      required: [id, title, note, dueAt, doneAt, pinned, createdAt, updatedAt]
       properties:
         id: { type: string }
         title: { type: string }
         note: { type: string }
         dueAt: { type: integer, nullable: true }
-        remindAt: { type: integer, nullable: true }
         doneAt: { type: integer, nullable: true }
         pinned: { type: boolean }
         createdAt: { type: integer }
@@ -9870,7 +9869,6 @@ components:
         title: { type: string }
         note: { type: string }
         dueAt: { type: integer, nullable: true }
-        remindAt: { type: integer, nullable: true }
         pinned: { type: boolean }
     ReminderUpdateRequest:
       type: object
@@ -9878,7 +9876,6 @@ components:
         title: { type: string }
         note: { type: string }
         dueAt: { type: integer, nullable: true }
-        remindAt: { type: integer, nullable: true }
         pinned: { type: boolean }
     ReminderPage:
       type: object

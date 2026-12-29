@@ -117,18 +117,6 @@ useEventListener(document, 'visibilitychange', () => {
   if (document.visibilityState === 'visible') scheduleResync();
 });
 
-function clearLegacyStorage(): void {
-  for (const key of [
-    'haven:search:engines',
-    'haven:search:engine',
-    'haven:search:history',
-    'haven:search:recent',
-    'haven:search:view',
-  ]) {
-    localStorage.removeItem(key);
-  }
-}
-
 async function loadEngines(): Promise<void> {
   const seq = ++enginesLoadSeq;
   try {
@@ -185,7 +173,6 @@ const realtime = useRealtimeStore();
 let realtimeHadOpened = realtime.status === 'open';
 
 onMounted(() => {
-  clearLegacyStorage();
   void reloadSearchData();
   void loadRecentBookmarks();
   if (shouldAutofocusSearch()) {

@@ -27,7 +27,6 @@ type reminderPublic struct {
 	Title     string `json:"title"`
 	Note      string `json:"note"`
 	DueAt     *int64 `json:"dueAt"`
-	RemindAt  *int64 `json:"remindAt"`
 	DoneAt    *int64 `json:"doneAt"`
 	Pinned    bool   `json:"pinned"`
 	CreatedAt int64  `json:"createdAt"`
@@ -58,9 +57,8 @@ type reminderClearResponse struct {
 type reminderCreateInput struct {
 	Title    string
 	Note     string
-	DueAt    *int64
-	RemindAt *int64
-	Pinned   bool
+	DueAt  *int64
+	Pinned bool
 }
 
 type reminderOptionalInt64 struct {
@@ -71,9 +69,8 @@ type reminderOptionalInt64 struct {
 type reminderUpdateInput struct {
 	Title    *string
 	Note     *string
-	DueAt    reminderOptionalInt64
-	RemindAt reminderOptionalInt64
-	Pinned   *bool
+	DueAt  reminderOptionalInt64
+	Pinned *bool
 }
 
 type reminderPageOptions struct {
@@ -137,7 +134,6 @@ func reminderToPublic(row *reminderRow) reminderPublic {
 		Title:     row.Title,
 		Note:      row.Note,
 		DueAt:     row.DueAt,
-		RemindAt:  row.RemindAt,
 		DoneAt:    row.DoneAt,
 		Pinned:    row.Pinned == 1,
 		CreatedAt: row.CreatedAt,
@@ -149,19 +145,7 @@ func reminderSortTime(row *reminderRow) int64 {
 	if row.DueAt != nil {
 		return *row.DueAt
 	}
-	if row.RemindAt != nil {
-		return *row.RemindAt
-	}
 	return reminderMaxSafeInt
-}
-
-// reminderEffectiveTime 返回统一生效时间：dueAt 优先，缺失时回退到兼容字段 remindAt。
-// 当前前端只维护 dueAt，编辑保存时会清空 remindAt。
-func reminderEffectiveTime(dueAt, remindAt *int64) *int64 {
-	if dueAt != nil {
-		return dueAt
-	}
-	return remindAt
 }
 
 func reminderOptionalIntEqual(a, b *int64) bool {
@@ -270,13 +254,6 @@ func reminderParseCreateInput(c *gin.Context) (*reminderCreateInput, error) {
 	if dueSet {
 		out.DueAt = dueVal
 	}
-	remindSet, remindVal, err := reminderReadOptionalDate(obj, "remindAt")
-	if err != nil {
-		return nil, err
-	}
-	if remindSet {
-		out.RemindAt = remindVal
-	}
 
 	pinned, hasPinned, err := zBool(obj, "pinned")
 	if err != nil {
@@ -325,13 +302,6 @@ func reminderParseUpdateInput(c *gin.Context) (*reminderUpdateInput, error) {
 	}
 	if dueSet {
 		out.DueAt = reminderOptionalInt64{Set: true, Value: dueVal}
-	}
-	remindSet, remindVal, err := reminderReadOptionalDate(obj, "remindAt")
-	if err != nil {
-		return nil, err
-	}
-	if remindSet {
-		out.RemindAt = reminderOptionalInt64{Set: true, Value: remindVal}
 	}
 
 	pinned, hasPinned, err := zBool(obj, "pinned")
@@ -770,10 +740,6 @@ func (s *serverState) reminderCreate(ctx context.Context, userID string, input *
 	if err != nil {
 		return nil, err
 	}
-	remindAt, err := reminderNormalizeDue(input.RemindAt)
-	if err != nil {
-		return nil, err
-	}
 	note := truncateString(strings.TrimSpace(input.Note), 2000)
 	pendingLimit := reminderPendingLimit(s)
 	totalLimit := reminderTotalLimit(s)
@@ -794,9 +760,8 @@ func (s *serverState) reminderCreate(ctx context.Context, userID string, input *
 			UserID:   userID,
 			Title:    title,
 			Note:     note,
-			DueAt:    dueAt,
-			RemindAt: remindAt,
-			Pinned:   input.Pinned,
+			DueAt:  dueAt,
+			Pinned: input.Pinned,
 			Now:      now,
 		})
 		return err
@@ -825,16 +790,6 @@ func (s *serverState) reminderUpdate(ctx context.Context, userID, reminderID str
 		}
 		dueAt = v
 	}
-	remindSet := input.RemindAt.Set
-	var remindAt *int64
-	if remindSet {
-		v, err := reminderNormalizeDue(input.RemindAt.Value)
-		if err != nil {
-			return nil, err
-		}
-		remindAt = v
-	}
-
 	now := timeutil.NowMs()
 	var (
 		row       *reminderRow
@@ -863,25 +818,18 @@ func (s *serverState) reminderUpdate(ctx context.Context, userID, reminderID str
 			note = &n
 		}
 
-		previousEffective := reminderEffectiveTime(existing.DueAt, existing.RemindAt)
 		nextDue := existing.DueAt
 		if dueSet {
 			nextDue = dueAt
 		}
-		nextRemind := existing.RemindAt
-		if remindSet {
-			nextRemind = remindAt
-		}
-		timeChanged := !reminderOptionalIntEqual(previousEffective, reminderEffectiveTime(nextDue, nextRemind))
+		timeChanged := !reminderOptionalIntEqual(existing.DueAt, nextDue)
 
 		patch := reminderRowPatch{
-			Title:       title,
-			Note:        note,
-			DueAt:       dueAt,
-			DueAtSet:    dueSet,
-			RemindAt:    remindAt,
-			RemindAtSet: remindSet,
-			Pinned:      input.Pinned,
+			Title:    title,
+			Note:     note,
+			DueAt:    dueAt,
+			DueAtSet: dueSet,
+			Pinned:   input.Pinned,
 		}
 		if timeChanged {
 			patch.NotifiedAtSet = true

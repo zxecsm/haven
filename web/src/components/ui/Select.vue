@@ -44,8 +44,6 @@ const props = withDefaults(
     /** 选项内容较长时，弹层至少达到的宽度（单位 rem） */
     minPanelWidth?: number;
     maxPanelWidth?: number;
-    /** 透传给下拉面板的额外 class，兼容旧样式里的定制入口 */
-    panelClass?: string;
   }>(),
   {
     size: 'small',
@@ -61,7 +59,6 @@ const props = withDefaults(
     remote: false,
     minPanelWidth: 0,
     maxPanelWidth: 24,
-    panelClass: '',
   },
 );
 
@@ -487,7 +484,7 @@ useEventListener(
       <div
         ref="panelRef"
         class="h-select-panel"
-        :class="[`h-select-panel--${size}`, panelClass]"
+        :class="`h-select-panel--${size}`"
         tabindex="-1"
         @keydown="onKeydown"
       >

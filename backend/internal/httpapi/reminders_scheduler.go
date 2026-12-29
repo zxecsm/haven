@@ -22,9 +22,6 @@ func reminderEffectiveMs(rem *reminderRow) (int64, bool) {
 	if rem.DueAt != nil {
 		return *rem.DueAt, true
 	}
-	if rem.RemindAt != nil {
-		return *rem.RemindAt, true
-	}
 	return 0, false
 }
 
@@ -43,14 +40,9 @@ func (s *serverState) pushReminderNotification(ctx context.Context, rem *reminde
 	if rem.DueAt != nil {
 		due = *rem.DueAt
 	}
-	var remind any
-	if rem.RemindAt != nil {
-		remind = *rem.RemindAt
-	}
 	payload := map[string]any{
 		"reminderId": rem.ID,
 		"dueAt":      due,
-		"remindAt":   remind,
 	}
 	_, err := s.notificationPushWithOptions(notificationPushInput{
 		UserID:    rem.UserID,
