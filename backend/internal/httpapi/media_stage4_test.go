@@ -388,11 +388,19 @@ func TestMediaStage4Images(t *testing.T) {
 	if !strings.Contains(public.header.Get("Content-Type"), "image/png") {
 		t.Fatalf("public content-type=%q", public.header.Get("Content-Type"))
 	}
-	if public.header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+	if public.header.Get("Cache-Control") != "public, max-age=300, stale-while-revalidate=60" {
 		t.Fatalf("public cache=%q", public.header.Get("Cache-Control"))
+	}
+	etag := public.header.Get("ETag")
+	if etag == "" {
+		t.Fatal("public etag empty")
 	}
 	if public.header.Get("Cross-Origin-Resource-Policy") != "cross-origin" {
 		t.Fatalf("public corp=%q", public.header.Get("Cross-Origin-Resource-Policy"))
+	}
+	notModified := e.doHeaders(http.MethodGet, "/i/"+imageID, "", map[string]string{"If-None-Match": etag})
+	if notModified.code != http.StatusNotModified {
+		t.Fatalf("public revalidate=%d", notModified.code)
 	}
 	if public.header.Get("Content-Security-Policy") != "default-src 'none'; style-src 'unsafe-inline'" {
 		t.Fatalf("public csp=%q", public.header.Get("Content-Security-Policy"))
@@ -1071,7 +1079,8 @@ func TestMediaStage4PublicAPIWallpapers(t *testing.T) {
 	fileRes := e.do(http.MethodGet, "/api/public/wallpapers/"+publicID+"/file", "", nil)
 	mediaTestMustStatus(t, fileRes, http.StatusOK, "public wallpaper file")
 	if !strings.Contains(fileRes.header.Get("Content-Type"), "image/png") ||
-		fileRes.header.Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		fileRes.header.Get("Cache-Control") != "public, max-age=300, stale-while-revalidate=60" ||
+		fileRes.header.Get("ETag") == "" ||
 		fileRes.header.Get("Cross-Origin-Resource-Policy") != "cross-origin" {
 		t.Fatalf("public file headers=%v", fileRes.header)
 	}
@@ -1103,7 +1112,7 @@ func TestMediaStage4PublicAPIWallpapers(t *testing.T) {
 	mediaTestMustStatus(t, withKey, http.StatusOK, "public x-api-key")
 	withBearer := e.doHeaders(http.MethodGet, "/api/public/wallpapers/"+publicID+"/file", "", map[string]string{"Authorization": "Bearer " + token})
 	mediaTestMustStatus(t, withBearer, http.StatusOK, "public bearer")
-	if cc := withBearer.header.Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+	if cc := withBearer.header.Get("Cache-Control"); cc != "private, max-age=300, stale-while-revalidate=60" {
 		t.Fatalf("token-protected wallpaper cache=%q", cc)
 	}
 

@@ -428,6 +428,12 @@ func (s *serverState) handleImageUpload(c *gin.Context) {
 
 /* ------------------------------- 公开图床 /i ------------------------------- */
 
+// 公开图片内容可能因删除、缩略图补全而变化，使用可重新验证的短缓存，不能标记 immutable。
+const (
+	mediaPublicImageCache         = "public, max-age=300, stale-while-revalidate=60"
+	mediaPublicImageFallbackCache = "public, max-age=60, stale-while-revalidate=30"
+)
+
 var mediaPublicImageLimiters sync.Map
 
 func (s *serverState) mediaPublicImageLimiter() *memoryRateLimiter {
@@ -465,15 +471,16 @@ func (s *serverState) registerPublicImageRoute(engine *gin.Engine) {
 func (s *serverState) handlePublicImageThumb(c *gin.Context) {
 	thumbPath, err := s.mediaImagePublicThumbnail(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		s.handlePublicImage(c)
+		s.handlePublicImageFallback(c)
 		return
 	}
 	f, info, err := mediaOpenFileWithInfo(thumbPath)
 	if err != nil {
-		s.handlePublicImage(c)
+		s.handlePublicImageFallback(c)
 		return
 	}
-	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.Header("Cache-Control", mediaPublicImageCache)
+	c.Header("ETag", fileWeakETag(info))
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cross-Origin-Resource-Policy", "cross-origin")
 	mediaServeOpened(c, f, info, filepath.Base(thumbPath), mediaMimeFromExt(thumbPath))
@@ -485,12 +492,27 @@ func (s *serverState) handlePublicImage(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	s.servePublicImageFile(c, filePath, mime, mediaPublicImageCache)
+}
+
+// 缩略图不可用时回退发送原图，使用更短的缓存，避免同一个缩略图 URL 长期缓存原图内容。
+func (s *serverState) handlePublicImageFallback(c *gin.Context) {
+	filePath, mime, err := s.mediaImagePublicFile(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	s.servePublicImageFile(c, filePath, mime, mediaPublicImageFallbackCache)
+}
+
+func (s *serverState) servePublicImageFile(c *gin.Context, filePath, mime, cacheControl string) {
 	f, info, err := mediaOpenFileWithInfo(filePath)
 	if err != nil {
 		abortWithError(c, apperr.NotFound("图片不存在"))
 		return
 	}
-	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.Header("Cache-Control", cacheControl)
+	c.Header("ETag", fileWeakETag(info))
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
 	c.Header("Cross-Origin-Resource-Policy", "cross-origin")

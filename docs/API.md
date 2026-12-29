@@ -1210,7 +1210,7 @@ X-API-Key: <token>
 公开 API 响应带 `Access-Control-Allow-Origin: *` 与 `Cross-Origin-Resource-Policy: cross-origin`，
 可以被其他站点直接以 `<img>`、`<audio>` 或 `fetch` 引用（helmet 默认的 `same-origin` 会被浏览器以
 `ERR_BLOCKED_BY_RESPONSE.NotSameOrigin` 拦掉），并按管理后台配置独立限流（不再叠加全局 `/api` 限流）。
-需要 Key 的图片响应标记为 `private`，避免共享缓存绕过鉴权；`/wallpapers/:id/file` 在匿名访问开启时为 `public, max-age=31536000, immutable`，需要 Key 时为 `private, max-age=31536000, immutable`。
+需要 Key 的图片响应标记为 `private`，避免共享缓存绕过鉴权；`/wallpapers/:id/file` 在匿名访问开启时为 `public, max-age=300, stale-while-revalidate=60`，需要 Key 时为 `private, max-age=300, stale-while-revalidate=60`，并带 `ETag` 以便改为私有或删除后重新验证失效。
 
 常见状态码：`401` 未提供 / Key 不正确（关闭匿名访问时）、`404` 功能未开启或没有可返回的图片、
 `429` 超过限流（响应头 `Retry-After` 给出建议等待秒数）、`400` 参数不正确。

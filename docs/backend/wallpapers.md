@@ -164,7 +164,8 @@
     - `format=json` 返回 id/标题/类型/尺寸/大小/文件地址等，`no-store`。
 - `GET /api/public/wallpapers/:id/file`：
   - 只允许公开且未删壁纸；ID 须 ULID、hash 合法；
-  - 返回原图，带长期不可变缓存（`public, max-age=31536000, immutable`）与跨域头；MIME 缺失回退 JPEG。
+  - 返回原图，带可重新验证的短缓存（`public, max-age=300, stale-while-revalidate=60`；需要 Key 时为 `private`）与 `ETag`、跨域头，
+    避免改为私有或删除后缓存长期残留；MIME 缺失回退 JPEG。
 
 ---
 

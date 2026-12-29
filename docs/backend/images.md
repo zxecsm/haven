@@ -17,8 +17,9 @@
 - 所有变更操作完成后推送 `images` 事件（`{type:"library"}`），通知前端刷新。
 - 缩略图：列表/缩略图接口使用固定尺寸 320px 的 WebP 智能缩略图，缓存在缩略图目录 `image-host/`；
   尺寸查询参数若提供必须等于 320，否则 400。
-- 访问控制响应：认证读取带 `private, immutable` 缓存；公开读取带 `public, immutable` 与跨域资源共享头；
-  均带 `nosniff` 与 Range 支持（`http.ServeContent`）。
+- 访问控制响应：认证读取带 `private, immutable` 缓存；公开读取带 `public, max-age=300, stale-while-revalidate=60`
+  （缩略图回退原图时为 `public, max-age=60, stale-while-revalidate=30`）、`ETag` 与跨域资源共享头，
+  以便删除或恢复后缓存可重新验证失效；均带 `nosniff` 与 Range 支持（`http.ServeContent`）。
 
 ---
 

@@ -10,6 +10,9 @@ import (
 	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
+// 公开壁纸可能被改为私有或删除，使用可重新验证的短缓存，不能标记 immutable。
+const publicAPIWallpaperCacheSuffix = ", max-age=300, stale-while-revalidate=60"
+
 func (s *serverState) registerPublicAPIWallpaperRoutes(group *gin.RouterGroup, limiter *publicAPILimiter) {
 	group.GET("/wallpapers/random", s.requirePublicAPIFeature(limiter, "randomWallpaper"), s.handlePublicAPIWallpaperRandom)
 	group.GET("/wallpapers/:id/file", s.requirePublicAPIFeature(limiter, "randomWallpaper"), s.handlePublicAPIWallpaperFile)
@@ -30,6 +33,7 @@ func (s *serverState) mediaSendPublicWallpaperFile(c *gin.Context, idValue, cach
 		return
 	}
 	c.Header("Cache-Control", cacheControl)
+	c.Header("ETag", fileWeakETag(info))
 	c.Header("X-Content-Type-Options", "nosniff")
 	mediaServeOpened(c, f, info, filepath.Base(filePath), mime)
 }
@@ -76,5 +80,5 @@ func (s *serverState) handlePublicAPIWallpaperFile(c *gin.Context) {
 		abortWithError(c, fieldError("", "壁纸 ID 不正确"))
 		return
 	}
-	s.mediaSendPublicWallpaperFile(c, idValue, s.publicAPICacheScope()+", max-age=31536000, immutable")
+	s.mediaSendPublicWallpaperFile(c, idValue, s.publicAPICacheScope()+publicAPIWallpaperCacheSuffix)
 }
