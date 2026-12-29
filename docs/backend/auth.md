@@ -16,7 +16,7 @@
 2. `AccessLog`：记录方法、脱敏 URL、状态码、耗时、IP、用户、设备等；静态资源小响应不记。
 3. `Trust`：根据配置解析客户端真实 IP 与协议（见“可信代理”）。
 4. `RequestMetrics`：记录请求指标（管理后台监控使用）。
-5. `SecurityHeaders`：附加 `X-Content-Type-Options`、`X-Frame-Options`、Referrer-Policy、CSP 等安全响应头。
+5. `SecurityHeaders`：附加 `X-Content-Type-Options`、`X-Frame-Options`、Referrer-Policy、CSP、HSTS 等安全响应头；其中全局 CSP 为 `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; frame-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`（保留内联脚本/样式以兼容 SPA 启动脚本与管理员自定义代码）。
 6. `Compression`：仅对可压缩类型且响应体超过 1KB 时启用 gzip；媒体流、WebSocket、已编码响应跳过。
 7. `Recovery`：捕获 panic，返回 problem+json 500 并记日志。
 8. `Error`：把业务错误渲染为 `application/problem+json`（含 `status/title/detail/code/requestId/instance`）；
@@ -40,6 +40,7 @@
 
 - 业务错误统一为 RFC 7807 风格 JSON，状态码与 `code` 由 `apperr` 决定；校验失败为 400 并带字段说明。
 - 可压缩响应延迟决策，避免小响应或不可压缩类型被包一层 gzip。
+- 全局 CSP 由 `SecurityHeaders` 统一设置并覆盖 SPA 主文档、API JSON 与静态资源；头像、图床、书签/搜索/分享图标、文件内联 SVG 等敏感内容端点在各自处理函数中用更严格的 CSP 覆盖（如 `default-src 'none'; sandbox` 或 `default-src 'none'; style-src 'unsafe-inline'`）。
 - WebSocket（实时通道与 SSH 终端）不走 `/api` 路由组，在 `server.go` 单独注册。
 
 ---

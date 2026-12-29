@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"go.uber.org/zap"
@@ -61,6 +62,19 @@ func TestHealth(t *testing.T) {
 	}
 	if body.Status != "ok" || body.Time <= 0 {
 		t.Fatalf("unexpected health body: %+v", body)
+	}
+}
+
+func TestGlobalSecurityHeadersIncludeCSP(t *testing.T) {
+	engine := newTestEngine(t)
+	for _, target := range []string{"/api/health", "/notes"} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		csp := rec.Header().Get("Content-Security-Policy")
+		if csp == "" || !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "object-src 'none'") {
+			t.Fatalf("%s missing global CSP: %q", target, csp)
+		}
 	}
 }
 

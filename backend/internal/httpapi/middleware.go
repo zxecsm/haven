@@ -185,10 +185,31 @@ func RecoveryMiddleware(logger *zap.Logger) gin.HandlerFunc {
 	}
 }
 
-// SecurityHeadersMiddleware 对齐 helmet 基础安全头（不开启 CSP 与 COEP）。
+// GlobalContentSecurityPolicy 是所有响应默认使用的 CSP。
+// SPA 入口包含主题初始化内联脚本、内联样式以及管理员自定义 head/body 代码，
+// 因此 script-src/style-src 需要保留 'unsafe-inline'；其余指令仍限制外部脚本、
+// eval、插件对象、base/form 劫持与跨站嵌入。敏感内容端点会在各自 handler 中
+// 用更严格的 CSP 覆盖本值（如 default-src 'none'; sandbox）。
+const GlobalContentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self' 'unsafe-inline'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob: https: http:; " +
+	"font-src 'self' data:; " +
+	"media-src 'self' blob:; " +
+	"connect-src 'self' ws: wss:; " +
+	"worker-src 'self' blob:; " +
+	"frame-src 'self' blob:; " +
+	"manifest-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'self'; " +
+	"form-action 'self'; " +
+	"frame-ancestors 'self'"
+
+// SecurityHeadersMiddleware 对齐 helmet 基础安全头（开启 CSP，不开启 COEP）。
 func SecurityHeadersMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.Writer.Header()
+		h.Set("Content-Security-Policy", GlobalContentSecurityPolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "no-referrer")
