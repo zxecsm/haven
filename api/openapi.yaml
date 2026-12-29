@@ -12405,6 +12405,11 @@ components:
         - maxFileSize
         - chunkMinSize
         - chunkMaxSize
+        - maxSessionsPerUser
+        - maxStagingBytesPerUser
+        - maxStagingBytesTotal
+        - minFreeDiskBytes
+        - maxSessionLifetimeHours
       properties:
         fileManager: { type: integer }
         chatImage: { type: integer }
@@ -12419,6 +12424,11 @@ components:
         maxFileSize: { type: integer }
         chunkMinSize: { type: integer }
         chunkMaxSize: { type: integer }
+        maxSessionsPerUser: { type: integer }
+        maxStagingBytesPerUser: { type: integer }
+        maxStagingBytesTotal: { type: integer }
+        minFreeDiskBytes: { type: integer }
+        maxSessionLifetimeHours: { type: integer }
     LimitsConfig:
       type: object
       required:

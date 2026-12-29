@@ -378,6 +378,7 @@ func (s *serverState) cleanupOrphanConversationsAfterUserDelete(ctx context.Cont
 }
 
 func (s *serverState) removeUserAccountFiles(userID string, dirs []string) {
+	s.uploadForgetUserQuota(userID)
 	for _, dir := range dirs {
 		if err := os.RemoveAll(dir); err != nil {
 			s.logger.Warn("删除用户目录失败", zap.String("path", dir), zap.Error(err))

@@ -979,3 +979,176 @@ func TestUploadTestCrossDeviceTaskOutcome(t *testing.T) {
 	}
 	uploadTestExpect(t, e.jsonReq(http.MethodGet, "/api/uploads/"+uid, e.adminCookie, nil), http.StatusNotFound)
 }
+
+func uploadTestSetUploadsConfig(t *testing.T, e *uploadTestEnv, mutate func(*config.UploadsConfig)) {
+	t.Helper()
+	if _, err := e.store.Update(func(c *config.FileConfig) error {
+		mutate(&c.Uploads)
+		return nil
+	}); err != nil {
+		t.Fatalf("update uploads config: %v", err)
+	}
+}
+
+func TestUploadTestQuotaSessionLimitAndRelease(t *testing.T) {
+	e := uploadTestNewEnv(t, "")
+	uploadTestSetUploadsConfig(t, e, func(u *config.UploadsConfig) {
+		u.MaxSessionsPerUser = 2
+		u.MaxStagingBytesPerUser = 1024 * 1024
+		u.MaxStagingBytesTotal = 2 * 1024 * 1024
+		u.MinFreeDiskBytes = 0
+	})
+	id1, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "one.bin", "size": 10,
+	})
+	id2, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "two.bin", "size": 10,
+	})
+	uploadTestExpectProblem(t,
+		e.jsonReq(http.MethodPost, "/api/uploads", e.adminCookie, map[string]any{
+			"purpose": "chat", "kind": "file", "name": "three.bin", "size": 10,
+		}),
+		http.StatusTooManyRequests, "UPLOAD_SESSION_LIMIT", "")
+	// 取消一个会话后应释放会话数与字节预留
+	uploadTestExpect(t, e.jsonReq(http.MethodDelete, "/api/uploads/"+id1, e.adminCookie, nil), http.StatusNoContent)
+	id3, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "three.bin", "size": 10,
+	})
+	uploadTestExpect(t, e.jsonReq(http.MethodDelete, "/api/uploads/"+id3, e.adminCookie, nil), http.StatusNoContent)
+	// 用户字节配额：1MB 配额下，再申请 1MB 应被拒绝
+	uploadTestExpectProblem(t,
+		e.jsonReq(http.MethodPost, "/api/uploads", e.adminCookie, map[string]any{
+			"purpose": "chat", "kind": "file", "name": "big.bin", "size": 1024 * 1024,
+		}),
+		http.StatusInsufficientStorage, "UPLOAD_QUOTA", "")
+	uploadTestExpect(t, e.jsonReq(http.MethodDelete, "/api/uploads/"+id2, e.adminCookie, nil), http.StatusNoContent)
+}
+
+func TestUploadTestQuotaUserBytesAndTotalBytes(t *testing.T) {
+	e := uploadTestNewEnv(t, "")
+	uploadTestSetUploadsConfig(t, e, func(u *config.UploadsConfig) {
+		u.MaxSessionsPerUser = 10
+		u.MaxStagingBytesPerUser = 1024 * 1024
+		u.MaxStagingBytesTotal = 1024 * 1024
+		u.MinFreeDiskBytes = 0
+	})
+	uid, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "a.bin", "size": 700 * 1024,
+	})
+	// 单用户超出配额
+	uploadTestExpectProblem(t,
+		e.jsonReq(http.MethodPost, "/api/uploads", e.adminCookie, map[string]any{
+			"purpose": "chat", "kind": "file", "name": "b.bin", "size": 700 * 1024,
+		}),
+		http.StatusInsufficientStorage, "UPLOAD_QUOTA", "")
+	// 全局配额：另一个用户也受总量限制
+	uploadTestExpectProblem(t,
+		e.jsonReq(http.MethodPost, "/api/uploads", e.memberCookie, map[string]any{
+			"purpose": "chat", "kind": "file", "name": "c.bin", "size": 700 * 1024,
+		}),
+		http.StatusInsufficientStorage, "UPLOAD_QUOTA", "")
+	uploadTestExpect(t, e.jsonReq(http.MethodDelete, "/api/uploads/"+uid, e.adminCookie, nil), http.StatusNoContent)
+	memberID, _ := uploadTestInit(t, e, e.memberCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "c.bin", "size": 700 * 1024,
+	})
+	uploadTestExpect(t, e.jsonReq(http.MethodDelete, "/api/uploads/"+memberID, e.memberCookie, nil), http.StatusNoContent)
+}
+
+func TestUploadTestQuotaDiskFreeThreshold(t *testing.T) {
+	e := uploadTestNewEnv(t, "")
+	uploadTestSetUploadsConfig(t, e, func(u *config.UploadsConfig) {
+		u.MinFreeDiskBytes = 1024 * 1024
+	})
+	oldFn := uploadDiskFreeFn
+	uploadDiskFreeFn = func(path string) (int64, bool) { return 512 * 1024, true }
+	defer func() { uploadDiskFreeFn = oldFn }()
+	uploadTestExpectProblem(t,
+		e.jsonReq(http.MethodPost, "/api/uploads", e.adminCookie, map[string]any{
+			"purpose": "chat", "kind": "file", "name": "disk.bin", "size": 10,
+		}),
+		http.StatusInsufficientStorage, "UPLOAD_DISK_FULL", "")
+	uploadDiskFreeFn = func(path string) (int64, bool) { return 100 * 1024 * 1024, true }
+	uid, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "disk.bin", "size": 10,
+	})
+	uploadTestExpect(t, e.jsonReq(http.MethodDelete, "/api/uploads/"+uid, e.adminCookie, nil), http.StatusNoContent)
+}
+
+func uploadTestWaitStaleCleanup(t *testing.T, e *uploadTestEnv, userID string) {
+	t.Helper()
+	for attempt := 0; attempt < 100; attempt++ {
+		key := e.paths.UploadsDir + "\x00" + userID
+		if _, running := uploadStaleCleanupRunning.Load(key); !running {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func uploadTestAgeMeta(t *testing.T, e *uploadTestEnv, userID, uploadID string, age time.Duration) {
+	t.Helper()
+	metaPath := filepath.Join(e.paths.UploadsDir, userID, uploadID+".json")
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta uploadMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	meta.CreatedAt = time.Now().Add(-age).UnixMilli()
+	raw, _ = json.Marshal(&meta)
+	if err := os.WriteFile(metaPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUploadTestAbsoluteLifetimeIgnoresFreshMtime(t *testing.T) {
+	e := uploadTestNewEnv(t, "")
+	uploadTestSetUploadsConfig(t, e, func(u *config.UploadsConfig) {
+		u.MaxSessionsPerUser = 2
+		u.MaxSessionLifetimeHours = 1
+		u.MinFreeDiskBytes = 0
+	})
+	uidStatus, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "expired-status.bin", "size": 10,
+	})
+	uidAppend, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "expired-append.bin", "size": 10,
+	})
+	uploadTestWaitStaleCleanup(t, e, e.adminID)
+	uploadTestExpect(t, uploadTestAppend(t, e, e.adminCookie, uidAppend, 0, []byte("ab")), http.StatusOK)
+	uploadTestAgeMeta(t, e, e.adminID, uidStatus, 2*time.Hour)
+	uploadTestAgeMeta(t, e, e.adminID, uidAppend, 2*time.Hour)
+	// 即使文件 mtime 是刚刚（持续 PATCH 续期），超过绝对寿命后 status/append 都必须拒绝
+	uploadTestExpectProblem(t,
+		e.jsonReq(http.MethodGet, "/api/uploads/"+uidStatus, e.adminCookie, nil),
+		http.StatusGone, "UPLOAD_EXPIRED", "")
+	uploadTestExpectProblem(t,
+		uploadTestAppend(t, e, e.adminCookie, uidAppend, 2, []byte("cd")),
+		http.StatusGone, "UPLOAD_EXPIRED", "")
+	// 清理后配额释放，可重新创建会话
+	uidAgain, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "again.bin", "size": 10,
+	})
+	uploadTestExpect(t, e.jsonReq(http.MethodDelete, "/api/uploads/"+uidAgain, e.adminCookie, nil), http.StatusNoContent)
+}
+
+func TestUploadTestCleanupUsesCreatedAtForExpiredSession(t *testing.T) {
+	e := uploadTestNewEnv(t, "")
+	uploadTestSetUploadsConfig(t, e, func(u *config.UploadsConfig) {
+		u.MaxSessionLifetimeHours = 1
+		u.MinFreeDiskBytes = 0
+	})
+	uid, _ := uploadTestInit(t, e, e.adminCookie, map[string]any{
+		"purpose": "chat", "kind": "file", "name": "stale.bin", "size": 10,
+	})
+	uploadTestWaitStaleCleanup(t, e, e.adminID)
+	uploadTestExpect(t, uploadTestAppend(t, e, e.adminCookie, uid, 0, []byte("ab")), http.StatusOK)
+	uploadTestAgeMeta(t, e, e.adminID, uid, 2*time.Hour)
+	// 文件 mtime 保持最新，仍应按 CreatedAt 清理
+	if removed := e.state.cleanupStaleUploads(); removed < 3 {
+		t.Fatalf("cleanupStaleUploads removed=%d want>=3", removed)
+	}
+	uploadTestExpect(t, e.jsonReq(http.MethodGet, "/api/uploads/"+uid, e.adminCookie, nil), http.StatusNotFound)
+}

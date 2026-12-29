@@ -983,18 +983,29 @@ func (s *serverState) uploadInit(ctx context.Context, userID string, input *uplo
 			meta.Conflict = "rename"
 		}
 	}
+	if err := s.uploadReserveQuota(userID, meta.Size); err != nil {
+		return nil, err
+	}
+	rollbackQuota := func() {
+		s.uploadReleaseQuota(userID, 1, meta.Size)
+	}
 	dir, err := s.uploadUserDir(userID)
 	if err != nil {
+		rollbackQuota()
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		rollbackQuota()
 		return nil, err
 	}
 	partPath := filepath.Join(dir, uploadID+".part")
 	if err := os.WriteFile(partPath, []byte{}, 0o600); err != nil {
+		rollbackQuota()
 		return nil, err
 	}
 	if err := s.uploadWriteMeta(userID, uploadID, meta); err != nil {
+		_ = os.Remove(partPath)
+		rollbackQuota()
 		return nil, err
 	}
 	return &uploadInitResponse{
@@ -1013,6 +1024,15 @@ func (s *serverState) uploadStatus(ctx context.Context, userID, uploadID string)
 	meta, err := s.uploadReadMeta(userID, uploadID)
 	if err != nil {
 		return nil, err
+	}
+	if s.uploadSessionExpired(meta, uploadNowMs()) {
+		if unlock, lockErr := s.uploadAcquireLock(userID, uploadID); lockErr == nil {
+			if current, readErr := s.uploadReadMeta(userID, uploadID); readErr == nil && s.uploadSessionExpired(current, uploadNowMs()) {
+				s.uploadDiscardSession(userID, uploadID)
+			}
+			unlock()
+		}
+		return nil, uploadExpiredError()
 	}
 	partPath, err := s.uploadPartPath(userID, uploadID)
 	if err != nil {
@@ -1043,6 +1063,10 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 	meta, err := s.uploadReadMeta(userID, uploadID)
 	if err != nil {
 		return 0, err
+	}
+	if s.uploadSessionExpired(meta, uploadNowMs()) {
+		s.uploadDiscardSession(userID, uploadID)
+		return 0, uploadExpiredError()
 	}
 	partPath, err := s.uploadPartPath(userID, uploadID)
 	if err != nil {
@@ -1083,6 +1107,20 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 		if declared > maxChunk {
 			_ = file.Close()
 			return 0, apperr.BadRequest("单次上传内容过大，请重试")
+		}
+	}
+	staging := s.uploadStagingLimits()
+	if staging.MinFreeDiskBytes > 0 {
+		estimate := remaining
+		if estimate > maxChunk {
+			estimate = maxChunk
+		}
+		if req.ContentLength >= 0 && req.ContentLength < estimate {
+			estimate = req.ContentLength
+		}
+		if free, ok := uploadDiskFreeFn(s.paths.UploadsDir); ok && free < staging.MinFreeDiskBytes+estimate {
+			_ = file.Close()
+			return 0, uploadDiskFullError()
 		}
 	}
 
@@ -1291,17 +1329,42 @@ var (
 	uploadActiveTasks   = map[string]*taskView{}
 )
 
-func (s *serverState) uploadDiscardSession(userID, uploadID string) {
-	if partPath, err := s.uploadPartPath(userID, uploadID); err == nil {
-		_ = os.Remove(partPath)
+// uploadDiscardSession 删除会话文件并释放其配额预留，返回实际删除的文件数。
+// 重复调用时文件已不存在，不会重复扣减配额。
+func (s *serverState) uploadDiscardSession(userID, uploadID string) int {
+	dir, err := s.uploadUserDir(userID)
+	if err != nil {
+		return 0
 	}
-	if metaPath, err := s.uploadMetaPath(userID, uploadID); err == nil {
-		_ = os.Remove(metaPath)
+	partPath := filepath.Join(dir, uploadID+".part")
+	metaPath := filepath.Join(dir, uploadID+".json")
+	hashPath := filepath.Join(dir, uploadID+".hash")
+	exists := false
+	for _, p := range []string{partPath, metaPath, hashPath} {
+		if _, err := os.Lstat(p); err == nil {
+			exists = true
+			break
+		}
 	}
-	if hashPath, err := s.uploadHashStatePath(userID, uploadID); err == nil {
-		_ = os.Remove(hashPath)
+	var bytes int64
+	if exists {
+		if meta, ok := uploadReadSessionMetaFile(dir, uploadID, userID); ok {
+			bytes = meta.Size
+		} else {
+			bytes = uploadSizeOf(partPath)
+		}
+	}
+	removed := 0
+	for _, p := range []string{partPath, metaPath, hashPath} {
+		if err := os.RemoveAll(p); err == nil {
+			removed++
+		}
 	}
 	uploadHashCacheDelete(userID + ":" + uploadID)
+	if exists {
+		s.uploadReleaseQuota(userID, 1, bytes)
+	}
+	return removed
 }
 
 func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID string, tc *taskRunContext) (any, error) {
@@ -1316,6 +1379,10 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 	meta, err := s.uploadReadMeta(userID, uploadID)
 	if err != nil {
 		return nil, err
+	}
+	if s.uploadSessionExpired(meta, uploadNowMs()) {
+		s.uploadDiscardSession(userID, uploadID)
+		return nil, uploadExpiredError()
 	}
 	partPath, err := s.uploadPartPath(userID, uploadID)
 	if err != nil {
@@ -1428,33 +1495,28 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 	if err != nil {
 		return 0
 	}
-	now := timeutil.NowMs()
+	now := uploadNowMs()
 	removed := 0
 	staleMs := s.uploadStaleRetentionMs()
-	// 按上传会话分组，用组内最新 mtime 判断是否过期，避免只删掉 json/hash 却留下 part。
-	sessions := map[string][]string{}
-	sessionLatest := map[string]int64{}
+	lifetimeMs := s.uploadStagingLimits().MaxSessionLifetimeMs
+	// 按上传会话分组：优先按 meta.CreatedAt 判断绝对过期（不受续传刷新 mtime 影响），
+	// 其次按组内最新 mtime 判断空闲过期，避免只删掉 json/hash 却留下 part。
+	sessions := uploadSessionGroups(entries)
 	for _, entry := range entries {
 		name := entry.Name()
-		base := ""
 		isSessionFile := false
 		for _, suffix := range []string{".part", ".json", ".hash"} {
-			if strings.HasSuffix(name, suffix) {
-				base = strings.TrimSuffix(name, suffix)
-				isSessionFile = id.IsUlid(base)
+			if strings.HasSuffix(name, suffix) && id.IsUlid(strings.TrimSuffix(name, suffix)) {
+				isSessionFile = true
 				break
 			}
+		}
+		if isSessionFile {
+			continue
 		}
 		file := filepath.Join(dir, name)
 		info, statErr := os.Lstat(file)
 		if statErr != nil {
-			continue
-		}
-		if isSessionFile {
-			sessions[base] = append(sessions[base], name)
-			if ts := info.ModTime().UnixMilli(); ts > sessionLatest[base] {
-				sessionLatest[base] = ts
-			}
 			continue
 		}
 		// 其它临时文件（如 file-copy-*.tmp / file-up-*.tmp / 原子写临时文件）与覆盖备份目录单独按 mtime 清理。
@@ -1467,30 +1529,16 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 			}
 		}
 	}
-	for base, names := range sessions {
-		if now-sessionLatest[base] < staleMs {
+	for base := range sessions {
+		if !uploadSessionStale(dir, userID, base, now, staleMs, lifetimeMs) {
 			continue
 		}
 		unlock, lockErr := s.uploadAcquireLock(userID, base)
 		if lockErr != nil {
 			continue
 		}
-		stillStale := true
-		for _, name := range names {
-			if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil {
-				if now-info.ModTime().UnixMilli() < staleMs {
-					stillStale = false
-					break
-				}
-			}
-		}
-		if stillStale {
-			for _, name := range names {
-				if os.RemoveAll(filepath.Join(dir, name)) == nil {
-					removed++
-				}
-			}
-			uploadHashCacheDelete(userID + ":" + base)
+		if uploadSessionStale(dir, userID, base, uploadNowMs(), staleMs, lifetimeMs) {
+			removed += s.uploadDiscardSession(userID, base)
 		}
 		unlock()
 	}

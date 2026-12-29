@@ -145,6 +145,9 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if cfg.Uploads.MaxFileSize != 10*GB || cfg.Uploads.ChunkMinSize != 4*MB || cfg.Uploads.ChunkMaxSize != 50*MB {
 		t.Fatalf("unexpected upload transfer defaults: %+v", cfg.Uploads)
 	}
+	if cfg.Uploads.MaxSessionsPerUser != 20 || cfg.Uploads.MaxStagingBytesPerUser != 20*GB || cfg.Uploads.MaxStagingBytesTotal != 100*GB || cfg.Uploads.MinFreeDiskBytes != 5*GB || cfg.Uploads.MaxSessionLifetimeHours != 24 {
+		t.Fatalf("unexpected upload staging defaults: %+v", cfg.Uploads)
+	}
 	if cfg.Files.RevisionMaxCount != 20 || cfg.Files.RevisionMaxFileMb != 100 || cfg.Files.RevisionMaxUserMb != 500 {
 		t.Fatalf("unexpected file revision defaults: %+v", cfg.Files)
 	}
@@ -244,6 +247,11 @@ func TestConfigNewDynamicGroupsValidation(t *testing.T) {
 		{"chunk min too small", func(c *FileConfig) { c.Uploads.ChunkMinSize = 1 }},
 		{"max file too large", func(c *FileConfig) { c.Uploads.MaxFileSize = 101 * GB }},
 		{"max file below chunk max", func(c *FileConfig) { c.Uploads.MaxFileSize = c.Uploads.ChunkMaxSize - 1 }},
+		{"upload sessions zero", func(c *FileConfig) { c.Uploads.MaxSessionsPerUser = 0 }},
+		{"upload user staging too small", func(c *FileConfig) { c.Uploads.MaxStagingBytesPerUser = 1 }},
+		{"upload total staging below user", func(c *FileConfig) { c.Uploads.MaxStagingBytesTotal = c.Uploads.MaxStagingBytesPerUser - 1 }},
+		{"upload min free disk negative", func(c *FileConfig) { c.Uploads.MinFreeDiskBytes = -1 }},
+		{"upload lifetime zero", func(c *FileConfig) { c.Uploads.MaxSessionLifetimeHours = 0 }},
 		{"revision user below file", func(c *FileConfig) { c.Files.RevisionMaxUserMb = c.Files.RevisionMaxFileMb - 1 }},
 		{"unzip ratio zero", func(c *FileConfig) { c.Limits.Files.UnzipMaxRatio = 0 }},
 		{"retention zero", func(c *FileConfig) { c.Retention.StaleUploadDays = 0 }},

@@ -305,6 +305,13 @@ type UploadsConfig struct {
 	MaxFileSize  int64 `json:"maxFileSize"`
 	ChunkMinSize int64 `json:"chunkMinSize"`
 	ChunkMaxSize int64 `json:"chunkMaxSize"`
+
+	// 暂存目录（未完成上传）配额与生命周期。
+	MaxSessionsPerUser      int   `json:"maxSessionsPerUser"`
+	MaxStagingBytesPerUser  int64 `json:"maxStagingBytesPerUser"`
+	MaxStagingBytesTotal    int64 `json:"maxStagingBytesTotal"`
+	MinFreeDiskBytes        int64 `json:"minFreeDiskBytes"`
+	MaxSessionLifetimeHours int   `json:"maxSessionLifetimeHours"`
 }
 
 // RetentionConfig 是各类自动清理与保留策略（天/分钟）。
@@ -622,6 +629,12 @@ func DefaultFileConfig(env Env) FileConfig {
 			MaxFileSize:  10 * GB,
 			ChunkMinSize: 4 * MB,
 			ChunkMaxSize: 50 * MB,
+
+			MaxSessionsPerUser:      20,
+			MaxStagingBytesPerUser:  20 * GB,
+			MaxStagingBytesTotal:    100 * GB,
+			MinFreeDiskBytes:        5 * GB,
+			MaxSessionLifetimeHours: 24,
 		},
 		Sessions: SessionsConfig{TTLDays: 7, MaxPerUser: 100, MaxLifetimeDays: 60},
 		Security: SecurityConfig{
@@ -729,6 +742,24 @@ func (c FileConfig) Validate() error {
 	}
 	if c.Uploads.MaxFileSize < c.Uploads.ChunkMaxSize {
 		return errors.New("uploads.maxFileSize 不能小于 uploads.chunkMaxSize")
+	}
+	if err := inRange("uploads.maxSessionsPerUser", c.Uploads.MaxSessionsPerUser, 1, 1000); err != nil {
+		return err
+	}
+	if err := inRange64("uploads.maxStagingBytesPerUser", c.Uploads.MaxStagingBytesPerUser, 1*MB, 100*GB); err != nil {
+		return err
+	}
+	if err := inRange64("uploads.maxStagingBytesTotal", c.Uploads.MaxStagingBytesTotal, 1*MB, 1024*GB); err != nil {
+		return err
+	}
+	if c.Uploads.MaxStagingBytesTotal < c.Uploads.MaxStagingBytesPerUser {
+		return errors.New("uploads.maxStagingBytesTotal 不能小于 uploads.maxStagingBytesPerUser")
+	}
+	if err := inRange64("uploads.minFreeDiskBytes", c.Uploads.MinFreeDiskBytes, 0, 1024*GB); err != nil {
+		return err
+	}
+	if err := inRange("uploads.maxSessionLifetimeHours", c.Uploads.MaxSessionLifetimeHours, 1, 720); err != nil {
+		return err
 	}
 	if err := inRange("files.revisionMaxCount", c.Files.RevisionMaxCount, 1, 1000); err != nil {
 		return err

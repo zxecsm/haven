@@ -56,6 +56,9 @@ func (s *serverState) startBackgroundMaintenance(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-hourly.C:
+				if removed := s.cleanupStaleUploads(); removed > 0 && s.logger != nil {
+					s.logger.Info("已清理过期上传分片", zap.Int("files", removed))
+				}
 				if cleaned, err := s.fileContentCleanupOrphans(ctx, s.fileDraftOrphanGrace(), nil); err != nil && s.logger != nil {
 					s.logger.Warn("清理文件草稿/历史正文失败", zap.Error(err))
 				} else if cleaned.Files() > 0 && s.logger != nil {

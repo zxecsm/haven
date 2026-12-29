@@ -8193,6 +8193,11 @@ export interface components {
             maxFileSize: number;
             chunkMinSize: number;
             chunkMaxSize: number;
+            maxSessionsPerUser: number;
+            maxStagingBytesPerUser: number;
+            maxStagingBytesTotal: number;
+            minFreeDiskBytes: number;
+            maxSessionLifetimeHours: number;
         };
         LimitsConfig: {
             pageSize: number;

@@ -115,7 +115,7 @@ async function initSession(
 async function getSession(id: string, signal?: AbortSignal): Promise<UploadSession | null> {
   throwIfAborted(signal);
   const response = await fetch(`/api/uploads/${id}`, { credentials: 'include', signal });
-  if (response.status === 404) return null;
+  if (response.status === 404 || response.status === 410) return null;
   if (!response.ok) throw await problemError(response);
   return (await response.json()) as UploadSession;
 }

@@ -452,9 +452,24 @@ type ConfigSectionKey =
   | 'files'
   | 'customCode';
 
-type UploadsKey = keyof AdminConfig['uploads'];
+const UPLOADS_SIZE_KEYS = [
+  'fileManager',
+  'chatImage',
+  'chatVoice',
+  'chatFile',
+  'imageHost',
+  'wallpaper',
+  'avatar',
+  'music',
+  'musicCover',
+  'musicVideo',
+  'maxFileSize',
+  'chunkMinSize',
+  'chunkMaxSize',
+] as const;
+type UploadsSizeKey = (typeof UPLOADS_SIZE_KEYS)[number];
 
-const uploadsRawBytes = ref<Partial<Record<UploadsKey, number>>>({});
+const uploadsRawBytes = ref<Partial<Record<UploadsSizeKey, number>>>({});
 const libraryTrashDays = computed(
   () => adminConfig.value?.retention.libraryTrashDays ?? DEFAULT_RETENTION.libraryTrashDays,
 );
@@ -478,6 +493,11 @@ const configForm = ref({
     maxFileSize: 10240,
     chunkMinSize: 4,
     chunkMaxSize: 50,
+    maxSessionsPerUser: 20,
+    maxStagingBytesPerUser: 20480,
+    maxStagingBytesTotal: 102400,
+    minFreeDiskBytes: 5120,
+    maxSessionLifetimeHours: 24,
   },
   sessionDays: 7,
   sessionMaxPerUser: 100,
@@ -1393,11 +1413,16 @@ function syncRuntimeLimits(config: AdminConfig): void {
 }
 
 function applyUploadsConfig(config: AdminConfig): void {
-  const raw: Partial<Record<UploadsKey, number>> = {};
-  for (const key of Object.keys(configForm.value.uploads) as UploadsKey[]) {
+  const raw: Partial<Record<UploadsSizeKey, number>> = {};
+  for (const key of UPLOADS_SIZE_KEYS) {
     raw[key] = config.uploads[key];
     configForm.value.uploads[key] = toMb(config.uploads[key]);
   }
+  configForm.value.uploads.maxSessionsPerUser = config.uploads.maxSessionsPerUser;
+  configForm.value.uploads.maxStagingBytesPerUser = toMb(config.uploads.maxStagingBytesPerUser);
+  configForm.value.uploads.maxStagingBytesTotal = toMb(config.uploads.maxStagingBytesTotal);
+  configForm.value.uploads.minFreeDiskBytes = toMb(config.uploads.minFreeDiskBytes);
+  configForm.value.uploads.maxSessionLifetimeHours = config.uploads.maxSessionLifetimeHours;
   uploadsRawBytes.value = raw;
 }
 
@@ -1555,9 +1580,16 @@ function applyConfigSection(config: AdminConfig, section: ConfigSectionKey): voi
 
 function uploadsPayload(): AdminConfig['uploads'] {
   const raw = uploadsRawBytes.value;
-  const out = {} as AdminConfig['uploads'];
-  for (const key of Object.keys(configForm.value.uploads) as UploadsKey[]) {
-    const value = configForm.value.uploads[key];
+  const src = configForm.value.uploads;
+  const out = {
+    maxSessionsPerUser: src.maxSessionsPerUser,
+    maxStagingBytesPerUser: toBytes(src.maxStagingBytesPerUser),
+    maxStagingBytesTotal: toBytes(src.maxStagingBytesTotal),
+    minFreeDiskBytes: toBytes(src.minFreeDiskBytes),
+    maxSessionLifetimeHours: src.maxSessionLifetimeHours,
+  } as AdminConfig['uploads'];
+  for (const key of UPLOADS_SIZE_KEYS) {
+    const value = src[key];
     const original = raw[key];
     // 未改动的字段沿用服务端原始字节数，避免 MB 显示取整后被再次保存时丢精度。
     out[key] = original !== undefined && toMb(original) === value ? original : toBytes(value);
@@ -2529,6 +2561,47 @@ function showAvatar(url: string | null | undefined): boolean {
             </div>
             <p class="block-tip">
               分片最大大小不能小于分片最小大小；单文件最大大小需不小于分片最大大小。
+            </p>
+            <h4 class="sub-title">暂存空间与上传会话</h4>
+            <div class="config-grid">
+              <label class="field"
+                ><span>单用户同时上传会话数</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.maxSessionsPerUser"
+                  :min="1"
+                  :max="1000"
+              /></label>
+              <label class="field"
+                ><span>单用户暂存上限（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.maxStagingBytesPerUser"
+                  :min="1"
+                  :max="102400"
+              /></label>
+              <label class="field"
+                ><span>全局暂存上限（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.maxStagingBytesTotal"
+                  :min="1"
+                  :max="1048576"
+              /></label>
+              <label class="field"
+                ><span>磁盘最低剩余空间（MB）</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.minFreeDiskBytes"
+                  :min="0"
+                  :max="1048576"
+              /></label>
+              <label class="field"
+                ><span>单会话最长寿命（小时）</span
+                ><NInputNumber
+                  v-model:value="configForm.uploads.maxSessionLifetimeHours"
+                  :min="1"
+                  :max="720"
+              /></label>
+            </div>
+            <p class="block-tip">
+              未完成上传按声明文件大小预留暂存额度；全局暂存上限不能小于单用户上限。磁盘剩余空间低于下限时会拒绝新建和继续写入上传；会话超过最长寿命后即使继续续传也会被清理。磁盘最低剩余空间设为 0 表示不检查。
             </p>
           </article>
 
