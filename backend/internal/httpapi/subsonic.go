@@ -400,6 +400,7 @@ func (s *serverState) registerSubsonicRoutes(engine *gin.Engine) {
 		}
 		c.Next()
 	})
+	group.Use(s.subsonicIPLimitMiddleware(), s.subsonicAnonCoverLimitMiddleware())
 	group.Any("/:method", s.handleSubsonic)
 }
 
@@ -441,6 +442,10 @@ func (s *serverState) handleSubsonic(c *gin.Context) {
 	if err != nil {
 		code, message := subsonicErrorPayload(err)
 		subsonicSendEnvelope(c, subsonicFailedEnvelope(code, message), format)
+		return
+	}
+	if !s.subsonicApplyUserLimit(c, session) {
+		s.subsonicRejectUserLimit(c, false)
 		return
 	}
 
@@ -551,6 +556,18 @@ func (s *serverState) subsonicHandleBinary(c *gin.Context, method string, params
 	if err != nil {
 		s.subsonicBinaryError(c, err)
 		return
+	}
+	if !s.subsonicApplyUserLimit(c, session) {
+		s.subsonicRejectUserLimit(c, true)
+		return
+	}
+	if method == "stream" || method == "download" {
+		release, ok := s.subsonicAcquireStream(c, session)
+		if !ok {
+			c.String(http.StatusTooManyRequests, "Too many concurrent streams")
+			return
+		}
+		defer release()
 	}
 
 	if method == "getavatar" {

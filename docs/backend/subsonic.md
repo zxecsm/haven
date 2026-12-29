@@ -38,8 +38,16 @@
    - `t` + `s`：`t = md5(真实密码 + salt)` 的小写十六进制。
    - 两者同时提供 → 错误码 43；都缺 → 错误码 10；`salt` 为空或超过 128 字符失败；比较使用常量时间。
 3. 用户须为活跃状态，且存在已启用的 Subsonic 账号。
-4. 防爆破：按“小写用户名 + 客户端 IP”统计 10 分钟窗口内失败次数，达到 20 次锁定并返回错误码 40；成功登录清空计数。
+4. 防爆破：进程内按 10 分钟窗口统计失败次数（成功登录清空对应计数，重启后清零），同时按两个维度锁定并返回错误码 40：
+   - 单 IP + 小写用户名：20 次；
+   - 账号维度（跨 IP 累计）：60 次，用于拦截分布式 IP 撞库。
 5. **匿名特例**：`getcoverart` 在未提供 `p`/`t` 时允许匿名，但只能取公开且未删除曲目的封面；其他方法必须认证。
+6. **限流与并发控制**（独立于全局 `/api` 限流，配置项在 `rateLimits`）：
+   - `/rest` 所有请求按客户端 IP 兜底限流：`subsonicPerIpPerMinute`（默认 600 次/分钟）；
+   - 匿名 `getcoverart` 额外按 IP 限流：`subsonicAnonymousCoverPerMinute`（默认 120 次/分钟），超限返回真实 HTTP 429 + `Retry-After`；
+   - 认证请求（含带认证参数的二进制端点）按用户限流：`subsonicAuthenticatedPerMinute`（默认 600 次/分钟），超限返回 HTTP 429；
+   - `stream` / `download` 限制同时传输的连接数：全局 `subsonicStreamConcurrency`（默认 32）、单用户 `subsonicStreamPerUserConcurrency`（默认 6）、单 IP `subsonicStreamPerIPConcurrency`（默认 6）；超限返回 HTTP 429；连接结束（含中断）后释放名额。
+   - 限流器与失败计数均在进程内，无需共享存储；单实例重启后计数清零。
 
 ---
 

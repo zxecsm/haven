@@ -471,7 +471,7 @@ type LimitsConfig struct {
 	Tasks         LimitsTasks         `json:"tasks"`
 }
 
-// RateLimitsConfig 是接口限流（次/分钟）。
+// RateLimitsConfig 是接口限流（次/分钟）与并发上限。
 type RateLimitsConfig struct {
 	APIPerMinute              int `json:"apiPerMinute"`
 	AuthPasswordlessPerMinute int `json:"authPasswordlessPerMinute"`
@@ -482,6 +482,13 @@ type RateLimitsConfig struct {
 	ShareUnlockPerMinute      int `json:"shareUnlockPerMinute"`
 	SSHTestPerMinute          int `json:"sshTestPerMinute"`
 	ForwardTestPerMinute      int `json:"forwardTestPerMinute"`
+
+	SubsonicAnonymousCoverPerMinute  int `json:"subsonicAnonymousCoverPerMinute"`
+	SubsonicAuthenticatedPerMinute   int `json:"subsonicAuthenticatedPerMinute"`
+	SubsonicPerIPPerMinute           int `json:"subsonicPerIpPerMinute"`
+	SubsonicStreamConcurrency        int `json:"subsonicStreamConcurrency"`
+	SubsonicStreamPerUserConcurrency int `json:"subsonicStreamPerUserConcurrency"`
+	SubsonicStreamPerIPConcurrency   int `json:"subsonicStreamPerIpConcurrency"`
 }
 
 // RuntimeConfig 是 config.json 中可热改的运行参数。
@@ -573,6 +580,13 @@ func defaultRateLimits() RateLimitsConfig {
 		ShareUnlockPerMinute:      10,
 		SSHTestPerMinute:          5,
 		ForwardTestPerMinute:      5,
+
+		SubsonicAnonymousCoverPerMinute:  120,
+		SubsonicAuthenticatedPerMinute:   600,
+		SubsonicPerIPPerMinute:           600,
+		SubsonicStreamConcurrency:        32,
+		SubsonicStreamPerUserConcurrency: 6,
+		SubsonicStreamPerIPConcurrency:   6,
 	}
 }
 
@@ -812,15 +826,21 @@ func (c FileConfig) Validate() error {
 		return errors.New("chat.friendRequestRetentionDays 不能小于 chat.friendRequestTtlDays")
 	}
 	for name, v := range map[string]int{
-		"rateLimits.apiPerMinute":              c.RateLimits.APIPerMinute,
-		"rateLimits.authPasswordlessPerMinute": c.RateLimits.AuthPasswordlessPerMinute,
-		"rateLimits.authCaptchaPerMinute":      c.RateLimits.AuthCaptchaPerMinute,
-		"rateLimits.bookmarkMetadataPerMinute": c.RateLimits.BookmarkMetadataPerMinute,
-		"rateLimits.bookmarkIconPerMinute":     c.RateLimits.BookmarkIconPerMinute,
-		"rateLimits.searchIconPerMinute":       c.RateLimits.SearchIconPerMinute,
-		"rateLimits.shareUnlockPerMinute":      c.RateLimits.ShareUnlockPerMinute,
-		"rateLimits.sshTestPerMinute":          c.RateLimits.SSHTestPerMinute,
-		"rateLimits.forwardTestPerMinute":      c.RateLimits.ForwardTestPerMinute,
+		"rateLimits.apiPerMinute":                     c.RateLimits.APIPerMinute,
+		"rateLimits.authPasswordlessPerMinute":        c.RateLimits.AuthPasswordlessPerMinute,
+		"rateLimits.authCaptchaPerMinute":             c.RateLimits.AuthCaptchaPerMinute,
+		"rateLimits.bookmarkMetadataPerMinute":        c.RateLimits.BookmarkMetadataPerMinute,
+		"rateLimits.bookmarkIconPerMinute":            c.RateLimits.BookmarkIconPerMinute,
+		"rateLimits.searchIconPerMinute":              c.RateLimits.SearchIconPerMinute,
+		"rateLimits.shareUnlockPerMinute":             c.RateLimits.ShareUnlockPerMinute,
+		"rateLimits.sshTestPerMinute":                 c.RateLimits.SSHTestPerMinute,
+		"rateLimits.forwardTestPerMinute":             c.RateLimits.ForwardTestPerMinute,
+		"rateLimits.subsonicAnonymousCoverPerMinute":  c.RateLimits.SubsonicAnonymousCoverPerMinute,
+		"rateLimits.subsonicAuthenticatedPerMinute":   c.RateLimits.SubsonicAuthenticatedPerMinute,
+		"rateLimits.subsonicPerIpPerMinute":           c.RateLimits.SubsonicPerIPPerMinute,
+		"rateLimits.subsonicStreamConcurrency":        c.RateLimits.SubsonicStreamConcurrency,
+		"rateLimits.subsonicStreamPerUserConcurrency": c.RateLimits.SubsonicStreamPerUserConcurrency,
+		"rateLimits.subsonicStreamPerIpConcurrency":   c.RateLimits.SubsonicStreamPerIPConcurrency,
 	} {
 		if err := inRange(name, v, 1, 100000); err != nil {
 			return err

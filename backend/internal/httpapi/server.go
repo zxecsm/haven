@@ -59,6 +59,11 @@ type serverState struct {
 	captchaLimiter             *memoryRateLimiter
 	statusLimiter              *memoryRateLimiter
 	passwordlessRequestLimiter *memoryRateLimiter
+	subsonicIPLimiter          *memoryRateLimiter
+	subsonicAnonCoverLimiter   *memoryRateLimiter
+	subsonicUserLimiter        *memoryRateLimiter
+	subsonicStreamGate         *streamConcurrencyGate
+	subsonicAuth               *subsonicAuthTracker
 	realtime                   *realtimeHub
 	fileEvents                 *fileChangeNotifier
 	fileContentLocks           keyedMutex
@@ -117,6 +122,39 @@ func newServerState(deps Deps) *serverState {
 	}, func(c *gin.Context) string {
 		return ipKeyGenerator(requestClientIP(c))
 	}, false)
+
+	state.subsonicIPLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		cfg := state.config.Get()
+		return rateLimitConfig{
+			limit:    cfg.RateLimits.SubsonicPerIPPerMinute,
+			windowMs: 60_000,
+			detail:   "Subsonic 请求过于频繁，请稍后再试",
+		}
+	}, func(c *gin.Context) string {
+		return ipKeyGenerator(requestClientIP(c))
+	}, false)
+
+	state.subsonicAnonCoverLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		cfg := state.config.Get()
+		return rateLimitConfig{
+			limit:    cfg.RateLimits.SubsonicAnonymousCoverPerMinute,
+			windowMs: 60_000,
+			detail:   "封面请求过于频繁，请稍后再试",
+		}
+	}, func(c *gin.Context) string {
+		return ipKeyGenerator(requestClientIP(c))
+	}, false)
+
+	state.subsonicUserLimiter = newMemoryRateLimiter(func() rateLimitConfig {
+		cfg := state.config.Get()
+		return rateLimitConfig{
+			limit:    cfg.RateLimits.SubsonicAuthenticatedPerMinute,
+			windowMs: 60_000,
+			detail:   "Subsonic 请求过于频繁，请稍后再试",
+		}
+	}, func(c *gin.Context) string { return "" }, false)
+	state.subsonicStreamGate = newStreamConcurrencyGate()
+	state.subsonicAuth = newSubsonicAuthTracker()
 
 	state.loginLimiter = newMemoryRateLimiter(func() rateLimitConfig {
 		sec := state.config.Get().Security
