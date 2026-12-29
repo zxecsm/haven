@@ -74,42 +74,6 @@ func uploadAsOffsetError(err error) (*uploadOffsetError, bool) {
 	return nil, false
 }
 
-type uploadLockEntry struct {
-	mu   sync.Mutex
-	refs int
-}
-
-var (
-	uploadLocksMu sync.Mutex
-	uploadLocks   = map[string]*uploadLockEntry{}
-)
-
-func uploadLockKey(uploadsDir, userID, uploadID string) string {
-	return uploadsDir + "\x00" + userID + ":" + uploadID
-}
-
-func uploadAcquireLock(key string) func() {
-	uploadLocksMu.Lock()
-	entry := uploadLocks[key]
-	if entry == nil {
-		entry = &uploadLockEntry{}
-		uploadLocks[key] = entry
-	}
-	entry.refs++
-	uploadLocksMu.Unlock()
-
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		uploadLocksMu.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(uploadLocks, key)
-		}
-		uploadLocksMu.Unlock()
-	}
-}
-
 func (s *serverState) uploadUserDir(userID string) (string, error) {
 	if !uploadUserIDPattern.MatchString(userID) {
 		return "", apperr.Forbidden("用户标识不合法")
@@ -1070,8 +1034,10 @@ func (s *serverState) uploadStatus(ctx context.Context, userID, uploadID string)
 
 func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string, offset int64, req *http.Request) (int64, error) {
 	_ = ctx
-	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
-	unlock := uploadAcquireLock(key)
+	unlock, err := s.uploadAcquireLock(userID, uploadID)
+	if err != nil {
+		return 0, err
+	}
 	defer unlock()
 
 	meta, err := s.uploadReadMeta(userID, uploadID)
@@ -1082,15 +1048,28 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 	if err != nil {
 		return 0, err
 	}
-	current := uploadSizeOf(partPath)
+	// 用同一个已打开的 fd 取大小并追加，避免 stat 与 open 之间文件被替换或移动。
+	file, err := os.OpenFile(partPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return 0, err
+	}
+	current := info.Size()
 	if offset != current {
+		_ = file.Close()
 		return 0, uploadNewOffsetError(current)
 	}
 	remaining := meta.Size - current
 	if remaining < 0 {
+		_ = file.Close()
 		return 0, uploadNewOffsetError(current)
 	}
 	if remaining == 0 {
+		_ = file.Close()
 		uploadDrainBody(req.Body)
 		return current, nil
 	}
@@ -1098,9 +1077,11 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 	if req.ContentLength >= 0 {
 		declared := req.ContentLength
 		if declared > remaining {
+			_ = file.Close()
 			return 0, apperr.BadRequest("上传内容与文件大小不一致，请重试")
 		}
 		if declared > maxChunk {
+			_ = file.Close()
 			return 0, apperr.BadRequest("单次上传内容过大，请重试")
 		}
 	}
@@ -1109,6 +1090,7 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 	if meta.Purpose == "chat" || meta.Purpose == "music-video" {
 		hashSession, err = uploadEnsureHashSession(s, userID, uploadID, partPath)
 		if err != nil {
+			_ = file.Close()
 			return 0, err
 		}
 	}
@@ -1119,11 +1101,6 @@ func (s *serverState) uploadAppend(ctx context.Context, userID, uploadID string,
 		}
 	}
 
-	file, err := os.OpenFile(partPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		discardCache()
-		return 0, err
-	}
 	var written int64
 	buf := make([]byte, 256*1024)
 	for {
@@ -1177,15 +1154,20 @@ type uploadCompleteOutcome struct {
 }
 
 func (s *serverState) uploadComplete(ctx context.Context, userID, uploadID string, tc *taskRunContext) (any, error) {
-	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
-	unlock := uploadAcquireLock(key)
+	unlock, err := s.uploadAcquireLock(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	return s.uploadCompleteLocked(ctx, userID, uploadID, tc)
 }
 
 func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadID string) (*uploadCompleteOutcome, error) {
 	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
-	unlock := uploadAcquireLock(key)
+	unlock, err := s.uploadAcquireLock(userID, uploadID)
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 
 	meta, metaErr := s.uploadReadMeta(userID, uploadID)
@@ -1248,7 +1230,10 @@ func (s *serverState) uploadCompleteRequest(ctx context.Context, userID, uploadI
 		taskStartOptions{App: taskApp, Type: "upload-complete", Title: "上传：" + meta.Name},
 		func(tc *taskRunContext) (any, error) {
 			lockKey := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
-			taskUnlock := uploadAcquireLock(lockKey)
+			taskUnlock, lockErr := s.uploadAcquireLock(userID, uploadID)
+			if lockErr != nil {
+				return nil, lockErr
+			}
 			defer taskUnlock()
 			defer func() {
 				uploadActiveTasksMu.Lock()
@@ -1422,8 +1407,10 @@ func (s *serverState) uploadCompleteLocked(ctx context.Context, userID, uploadID
 
 func (s *serverState) uploadAbort(ctx context.Context, userID, uploadID string) error {
 	_ = ctx
-	key := uploadLockKey(s.paths.UploadsDir, userID, uploadID)
-	unlock := uploadAcquireLock(key)
+	unlock, err := s.uploadAcquireLock(userID, uploadID)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	if _, err := s.uploadReadMeta(userID, uploadID); err != nil {
 		return err
@@ -1484,8 +1471,10 @@ func (s *serverState) uploadCleanupStaleUser(userID string) int {
 		if now-sessionLatest[base] < staleMs {
 			continue
 		}
-		key := uploadLockKey(s.paths.UploadsDir, userID, base)
-		unlock := uploadAcquireLock(key)
+		unlock, lockErr := s.uploadAcquireLock(userID, base)
+		if lockErr != nil {
+			continue
+		}
 		stillStale := true
 		for _, name := range names {
 			if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil {
