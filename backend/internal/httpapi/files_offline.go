@@ -82,7 +82,11 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 	request.Header.Set("User-Agent", "Mozilla/5.0 (compatible; haven-bot/2.0; +https://github.com/)")
 	request.Header.Set("Accept", "*/*")
 	request.Header.Set("Accept-Encoding", "identity")
-	client := bmkNewSafeClient(allowPrivate, 20*time.Second)
+	timeoutSeconds := 20
+	if s.config != nil {
+		timeoutSeconds = positiveInt(s.config.Get().Files.OfflineDownloadTimeoutSeconds, timeoutSeconds)
+	}
+	client := bmkNewSafeClient(allowPrivate, time.Duration(timeoutSeconds)*time.Second)
 	resp, err := client.Do(request)
 	if err != nil {
 		return nil, bmkMapNetworkError(err)

@@ -58,6 +58,26 @@ func TestAdminConfigRuntimeLimitsAndBulkBoundary(t *testing.T) {
 		ul["notificationsMax"].(float64) != 321 || ul["tasksHistory"].(float64) != 45 {
 		t.Fatalf("user limits=%+v", ul)
 	}
+	// SSH 终端运行参数同样通过运行时限制同步给前端
+	sshUpdated := ts.do(http.MethodPut, "/api/admin/config", requestOptions{
+		cookie: cookie,
+		body: map[string]any{
+			"ssh": map[string]any{
+				"terminalHeartbeatIntervalSeconds": 11,
+				"maxTerminalSessionsPerUser":       7,
+			},
+		},
+	})
+	if sshUpdated.code != 200 {
+		t.Fatalf("update ssh=%d %s", sshUpdated.code, sshUpdated.body)
+	}
+	userLimits = ts.do(http.MethodGet, "/api/users/limits", requestOptions{cookie: cookie})
+	ul = map[string]any{}
+	userLimits.json(t, &ul)
+	if ul["sshTerminalHeartbeatIntervalSeconds"].(float64) != 11 ||
+		ul["sshMaxTerminalSessionsPerUser"].(float64) != 7 {
+		t.Fatalf("user limits after ssh update=%+v", ul)
+	}
 
 	// 创建 3 篇笔记：bulk=2 时批量删除被拒绝
 	ids := make([]string, 0, 3)

@@ -686,6 +686,11 @@ func newCaptchaBuilder(font *truetype.Font, theme string) click.Builder {
 
 // issue 生成一张新的点选文字验证码，theme 指定配色主题（dark 为深色，其余回退浅色）。
 func (s *captchaService) issue(theme string) (*captchaChallenge, error) {
+	return s.issueWithTTL(theme, captchaTTL)
+}
+
+// issueWithTTL 生成指定有效期的点选验证码；ttl <= 0 时回退默认有效期。
+func (s *captchaService) issueWithTTL(theme string, ttl time.Duration) (*captchaChallenge, error) {
 	if err := s.init(); err != nil {
 		return nil, err
 	}
@@ -731,8 +736,11 @@ func (s *captchaService) issue(theme string) (*captchaChallenge, error) {
 		return nil, err
 	}
 	bounds := masterSrc.Bounds()
+	if ttl <= 0 {
+		ttl = captchaTTL
+	}
 	now := s.now()
-	expiresAt := now.Add(captchaTTL).UnixMilli()
+	expiresAt := now.Add(ttl).UnixMilli()
 	s.mu.Lock()
 	s.pruneLocked(now.UnixMilli())
 	for len(s.entries) >= captchaMaxEntries {

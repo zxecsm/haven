@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -185,7 +186,11 @@ func (s *serverState) handleLogin(c *gin.Context) {
 }
 
 func (s *serverState) handleCaptcha(c *gin.Context) {
-	challenge, err := s.captcha.issue(c.Query("theme"))
+	ttlSeconds := 120
+	if s.config != nil {
+		ttlSeconds = positiveInt(s.config.Get().Security.CaptchaTtlSeconds, ttlSeconds)
+	}
+	challenge, err := s.captcha.issueWithTTL(c.Query("theme"), time.Duration(ttlSeconds)*time.Second)
 	if err != nil {
 		s.logger.Warn("生成验证码失败", zap.Error(err))
 		abortWithError(c, apperr.New("CAPTCHA_UNAVAILABLE", "验证码不可用", http.StatusInternalServerError, "验证码生成失败，请稍后再试"))

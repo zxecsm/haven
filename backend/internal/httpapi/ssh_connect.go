@@ -66,7 +66,7 @@ func (s *serverState) sshConnectionForHostRow(userID string, row *sshHostRow) (*
 		Port:            row.Port,
 		Username:        row.Username,
 		AuthType:        row.AuthType,
-		Timeout:         9 * time.Second,
+		Timeout:         time.Duration(s.sshSettings().ConnectTimeoutSeconds) * time.Second,
 		RememberHostKey: true,
 	}
 	if row.AuthType == "password" {
@@ -295,7 +295,7 @@ func (s *serverState) sshDial(ctx context.Context, cfg *sshConnectConfig, timeou
 		timeout = cfg.Timeout
 	}
 	if timeout <= 0 {
-		timeout = 9 * time.Second
+		timeout = time.Duration(s.sshSettings().ConnectTimeoutSeconds) * time.Second
 	}
 	auth, err := sshAuthMethods(cfg)
 	if err != nil {
@@ -326,13 +326,20 @@ func (s *serverState) sshDial(ctx context.Context, cfg *sshConnectConfig, timeou
 	}
 	_ = conn.SetDeadline(time.Time{})
 	client := ssh.NewClient(sshConn, chans, reqs)
-	return &sshConnection{client: client, stopKeepalive: sshStartKeepalive(client)}, nil
+	sshCfg := s.sshSettings()
+	keepaliveInterval := time.Duration(sshCfg.KeepaliveIntervalSeconds) * time.Second
+	keepaliveTimeout := time.Duration(sshCfg.KeepaliveTimeoutSeconds) * time.Second
+	return &sshConnection{
+		client:        client,
+		stopKeepalive: sshStartKeepaliveWithOptions(client, keepaliveInterval, keepaliveTimeout, sshKeepaliveMaxFailures),
+	}, nil
 }
 
 func sshTestConnection(ctx context.Context, s *serverState, cfg *sshConnectConfig) error {
-	testCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	sshCfg := s.sshSettings()
+	testCtx, cancel := context.WithTimeout(ctx, time.Duration(sshCfg.TestTimeoutSeconds)*time.Second)
 	defer cancel()
-	conn, err := s.sshDial(testCtx, cfg, 9*time.Second)
+	conn, err := s.sshDial(testCtx, cfg, time.Duration(sshCfg.ConnectTimeoutSeconds)*time.Second)
 	if err != nil {
 		if errors.Is(testCtx.Err(), context.DeadlineExceeded) {
 			return apperr.BadRequest("连接失败：连接超时")
@@ -377,7 +384,8 @@ func (s *serverState) sshTestInput(ctx context.Context, userID string, p *sshHos
 	}
 	cfg := &sshConnectConfig{
 		UserID: userID, Host: address, OriginalHost: fields.Host, Port: fields.Port,
-		Username: fields.Username, AuthType: fields.AuthType, Timeout: 9 * time.Second,
+		Username: fields.Username, AuthType: fields.AuthType,
+		Timeout: time.Duration(s.sshSettings().ConnectTimeoutSeconds) * time.Second,
 	}
 	if fields.AuthType == "password" {
 		cfg.Password = normalized.Password

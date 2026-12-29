@@ -59,7 +59,7 @@
 
 ### 2. 修改配置 `PUT /config`
 
-1. 解析 JSON 对象，只收集已知顶层键：`allowRegister/files/uploads/sessions/security/shares/logs/notifications/limits/rateLimits/retention/bookmarks/chat/runtime/customHead/customBody/publicApi`；未知键被忽略，一个已知键都没有时返回 400「至少提供一个配置项」。
+1. 解析 JSON 对象，只收集已知顶层键：`allowRegister/files/uploads/sessions/security/shares/logs/notifications/limits/rateLimits/retention/bookmarks/chat/ssh/operations/runtime/customHead/customBody/publicApi`；未知键被忽略，一个已知键都没有时返回 400「至少提供一个配置项」。
 2. `publicApi` 中的 `tokenHash`、`tokenPrefix` 会被丢弃，Token 只能通过轮换接口生成。
 3. 将补丁深合并到当前配置的 JSON 表示后重新解码为 `FileConfig`；字段类型错误返回 400「参数：配置格式不正确」。
 4. 若补丁包含 `runtime.trustProxy`，额外校验其格式：预设词（`off/0/false/no/on/true/yes/all/proxy/loopback/linklocal/uniquelocal`）、0-100 的纯数字，或逗号分隔的 IP/CIDR 列表，不合法返回 400「Trust Proxy 配置不合法」。
@@ -159,7 +159,7 @@
 ### 6. 重启服务 `POST /server/restart`
 
 1. 检查 `restartAvailable()`：未开启 `AllowRestart` 或未注册处理器 → 403「当前部署未开启页面重启，请手动重启服务」。
-2. 检查全局冷却：距上次成功请求不足 30 秒 → 409「服务正在重启，请稍后再试」。
+2. 检查全局冷却：距上次成功请求不足 `Operations.RestartCooldownSeconds`（默认 30 秒，可在管理后台「后台与调度」动态修改）→ 409「服务正在重启，请稍后再试」。
 3. 记录当前时间到全局冷却计时，写 warn 日志「管理员请求重启服务」（`adminId`）。
 4. 调用已注册的重启处理器；默认处理器只安排约 800ms 后向进程发送重启信号，给 202 响应留出写回时间。
 5. 返回 202 `{ ok: true, restarting: true }`；实际进程退出与重新拉起由进程管理器完成。

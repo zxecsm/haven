@@ -141,6 +141,28 @@ func (m *sftpManager) closeSession(idValue string) {
 	}
 }
 
+func (m *sftpManager) idleTimeoutMs() int64 {
+	minutes := 30
+	if m != nil && m.state != nil {
+		minutes = m.state.sshSettings().SFTPIdleTimeoutMinutes
+	}
+	if minutes <= 0 {
+		minutes = 30
+	}
+	return int64(minutes) * 60_000
+}
+
+func (m *sftpManager) maxSessionsPerUser() int {
+	limit := sshSFTPMaxSessionsUser
+	if m != nil && m.state != nil {
+		limit = m.state.sshSettings().MaxSFTPSessionsPerUser
+	}
+	if limit <= 0 {
+		limit = sshSFTPMaxSessionsUser
+	}
+	return limit
+}
+
 func (m *sftpManager) touch(sess *sftpSession) {
 	m.mu.Lock()
 	if sess.closed {
@@ -151,7 +173,8 @@ func (m *sftpManager) touch(sess *sftpSession) {
 	if sess.idleTimer != nil {
 		sess.idleTimer.Stop()
 	}
-	sess.idleTimer = time.AfterFunc(sshSFTPIdleTimeout*time.Millisecond, func() {
+	timeout := m.idleTimeoutMs()
+	sess.idleTimer = time.AfterFunc(time.Duration(timeout)*time.Millisecond, func() {
 		m.idleExpired(sess)
 	})
 	m.mu.Unlock()
@@ -168,7 +191,8 @@ func (m *sftpManager) idleExpired(sess *sftpSession) {
 		if sess.idleTimer != nil {
 			sess.idleTimer.Stop()
 		}
-		sess.idleTimer = time.AfterFunc(sshSFTPIdleTimeout*time.Millisecond, func() {
+		timeout := m.idleTimeoutMs()
+		sess.idleTimer = time.AfterFunc(time.Duration(timeout)*time.Millisecond, func() {
 			m.idleExpired(sess)
 		})
 		m.mu.Unlock()
@@ -273,7 +297,7 @@ func (m *sftpManager) get(ctx context.Context, userID, idValue string) (*sftpSes
 func (m *sftpManager) createSession(ctx context.Context, userID, hostID, loginSessionID string) (string, error) {
 	m.mu.Lock()
 	var evict *sftpSession
-	if m.userCount[userID] >= sshSFTPMaxSessionsUser {
+	if m.userCount[userID] >= m.maxSessionsPerUser() {
 		// 页面异常关闭/网络中断可能遗留旧会话，淘汰空闲超过一段时间的会话，
 		// 避免同一用户在多端场景下被旧会话长期锁死；仍在活跃使用的会话不抢占。
 		now := timeutil.NowMs()
@@ -295,7 +319,7 @@ func (m *sftpManager) createSession(ctx context.Context, userID, hostID, loginSe
 		m.cleanup(evict)
 	}
 	m.mu.Lock()
-	if m.userCount[userID] >= sshSFTPMaxSessionsUser {
+	if m.userCount[userID] >= m.maxSessionsPerUser() {
 		m.mu.Unlock()
 		return "", apperr.BadRequest("SFTP 会话过多，请先关闭旧文件管理器")
 	}
@@ -325,9 +349,11 @@ func (m *sftpManager) createSession(ctx context.Context, userID, hostID, loginSe
 		return "", apperr.Unauthorized("登录状态已失效，请重新登录")
 	}
 
-	connectCtx, cancel := context.WithTimeout(ctx, sshSFTPConnectTimeout)
+	sshCfg := m.state.sshSettings()
+	connectTimeout := time.Duration(sshCfg.ConnectTimeoutSeconds) * time.Second
+	connectCtx, cancel := context.WithTimeout(ctx, connectTimeout+3*time.Second)
 	defer cancel()
-	conn, err := m.state.sshDial(connectCtx, cfg, sshSFTPDefaultReadyWait)
+	conn, err := m.state.sshDial(connectCtx, cfg, connectTimeout)
 	if err != nil {
 		return "", sshWrapConnectError(err)
 	}

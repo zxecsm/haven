@@ -497,15 +497,18 @@ func (s *serverState) handleMe(c *gin.Context) {
 
 func (s *serverState) handleLimits(c *gin.Context) {
 	cfg := s.config.Get()
+	sshCfg := s.sshSettings()
 	c.JSON(http.StatusOK, limitsResponse{
-		Bulk:               cfg.Limits.Bulk,
-		ClipboardMaxMb:     cfg.Limits.Clipboard.MaxMb,
-		NotificationsMax:   cfg.Limits.Notifications.Max,
-		TasksHistory:       cfg.Limits.Tasks.History,
-		SSHHosts:           cfg.Limits.SSH.Hosts,
-		SSHGroups:          cfg.Limits.SSH.Groups,
-		AvatarMaxBytes:     cfg.Uploads.Avatar,
-		MusicCoverMaxBytes: cfg.Uploads.MusicCover,
+		Bulk:                                cfg.Limits.Bulk,
+		ClipboardMaxMb:                      cfg.Limits.Clipboard.MaxMb,
+		NotificationsMax:                    cfg.Limits.Notifications.Max,
+		TasksHistory:                        cfg.Limits.Tasks.History,
+		SSHHosts:                            cfg.Limits.SSH.Hosts,
+		SSHGroups:                           cfg.Limits.SSH.Groups,
+		SSHMaxTerminalSessionsPerUser:       sshCfg.MaxTerminalSessionsPerUser,
+		SSHTerminalHeartbeatIntervalSeconds: sshCfg.TerminalHeartbeatIntervalSeconds,
+		AvatarMaxBytes:                      cfg.Uploads.Avatar,
+		MusicCoverMaxBytes:                  cfg.Uploads.MusicCover,
 	})
 }
 

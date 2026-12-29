@@ -448,6 +448,8 @@ func TestLimitsAndAvatarErrors(t *testing.T) {
 		int(body["tasksHistory"].(float64)) != cfg.Limits.Tasks.History ||
 		int(body["sshHosts"].(float64)) != cfg.Limits.SSH.Hosts ||
 		int(body["sshGroups"].(float64)) != cfg.Limits.SSH.Groups ||
+		int(body["sshMaxTerminalSessionsPerUser"].(float64)) != cfg.SSH.MaxTerminalSessionsPerUser ||
+		int(body["sshTerminalHeartbeatIntervalSeconds"].(float64)) != cfg.SSH.TerminalHeartbeatIntervalSeconds ||
 		int64(body["avatarMaxBytes"].(float64)) != cfg.Uploads.Avatar ||
 		int64(body["musicCoverMaxBytes"].(float64)) != cfg.Uploads.MusicCover {
 		t.Fatalf("limits body=%+v", body)

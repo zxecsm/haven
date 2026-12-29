@@ -9269,6 +9269,8 @@ components:
         - tasksHistory
         - sshHosts
         - sshGroups
+        - sshMaxTerminalSessionsPerUser
+        - sshTerminalHeartbeatIntervalSeconds
         - avatarMaxBytes
         - musicCoverMaxBytes
       properties:
@@ -9283,6 +9285,10 @@ components:
         sshHosts:
           type: integer
         sshGroups:
+          type: integer
+        sshMaxTerminalSessionsPerUser:
+          type: integer
+        sshTerminalHeartbeatIntervalSeconds:
           type: integer
         avatarMaxBytes:
           type: integer
@@ -12675,6 +12681,8 @@ components:
         - retention
         - bookmarks
         - chat
+        - ssh
+        - operations
         - runtime
         - customHead
         - customBody
@@ -12684,12 +12692,13 @@ components:
         allowRegister: { type: boolean }
         files:
           type: object
-          required: [allowConfigDir, revisionMaxCount, revisionMaxFileMb, revisionMaxUserMb]
+          required: [allowConfigDir, revisionMaxCount, revisionMaxFileMb, revisionMaxUserMb, offlineDownloadTimeoutSeconds]
           properties:
             allowConfigDir: { type: boolean }
             revisionMaxCount: { type: integer }
             revisionMaxFileMb: { type: integer }
             revisionMaxUserMb: { type: integer }
+            offlineDownloadTimeoutSeconds: { type: integer }
         uploads: { $ref: '#/components/schemas/UploadConfig' }
         sessions:
           type: object
@@ -12700,7 +12709,7 @@ components:
             maxLifetimeDays: { type: integer }
         security:
           type: object
-          required: [loginWindowMinutes, loginMaxAttempts, loginCaptchaEnabled, loginCaptchaThreshold, loginCaptchaWindowMinutes, loginCaptchaDurationMinutes]
+          required: [loginWindowMinutes, loginMaxAttempts, loginCaptchaEnabled, loginCaptchaThreshold, loginCaptchaWindowMinutes, loginCaptchaDurationMinutes, captchaTtlSeconds]
           properties:
             loginWindowMinutes: { type: integer }
             loginMaxAttempts: { type: integer }
@@ -12708,6 +12717,7 @@ components:
             loginCaptchaThreshold: { type: integer }
             loginCaptchaWindowMinutes: { type: integer }
             loginCaptchaDurationMinutes: { type: integer }
+            captchaTtlSeconds: { type: integer }
         shares:
           type: object
           required: [monthlyLimit]
@@ -12721,9 +12731,14 @@ components:
             maxFileMb: { type: integer }
         notifications:
           type: object
-          required: [forwardRetries]
+          required: [forwardRetries, forwardTimeoutSeconds, chatQuietMs, chatMaxWaitMs, maxActive, maxActivePerUser]
           properties:
             forwardRetries: { type: integer }
+            forwardTimeoutSeconds: { type: integer }
+            chatQuietMs: { type: integer }
+            chatMaxWaitMs: { type: integer }
+            maxActive: { type: integer }
+            maxActivePerUser: { type: integer }
         limits: { $ref: '#/components/schemas/LimitsConfig' }
         rateLimits: { $ref: '#/components/schemas/RateLimitsConfig' }
         retention:
@@ -12770,6 +12785,36 @@ components:
             friendRequestRetentionDays: { type: integer }
             nudgeCooldownSeconds: { type: integer }
             presenceOfflineDelaySeconds: { type: integer }
+        ssh:
+          type: object
+          required:
+            - connectTimeoutSeconds
+            - testTimeoutSeconds
+            - keepaliveIntervalSeconds
+            - keepaliveTimeoutSeconds
+            - terminalHeartbeatIntervalSeconds
+            - terminalHeartbeatTimeoutSeconds
+            - sftpIdleTimeoutMinutes
+            - maxTerminalSessionsPerUser
+            - maxSftpSessionsPerUser
+          properties:
+            connectTimeoutSeconds: { type: integer }
+            testTimeoutSeconds: { type: integer }
+            keepaliveIntervalSeconds: { type: integer }
+            keepaliveTimeoutSeconds: { type: integer }
+            terminalHeartbeatIntervalSeconds: { type: integer }
+            terminalHeartbeatTimeoutSeconds: { type: integer }
+            sftpIdleTimeoutMinutes: { type: integer }
+            maxTerminalSessionsPerUser: { type: integer }
+            maxSftpSessionsPerUser: { type: integer }
+        operations:
+          type: object
+          required:
+            - restartCooldownSeconds
+            - reminderSchedulerIntervalSeconds
+          properties:
+            restartCooldownSeconds: { type: integer }
+            reminderSchedulerIntervalSeconds: { type: integer }
         runtime:
           type: object
           required: [logLevel, cookieSecure, trustProxy]

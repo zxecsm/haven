@@ -909,8 +909,10 @@ interface Session {
   everReady: boolean;
 }
 
-/** 心跳间隔：服务端每 25s 也会发 ping，这里再补一份主动探活 */
-const TERMINAL_PING_MS = 25_000;
+/** 主动探活间隔跟随管理后台的 SSH 终端心跳配置 */
+const terminalPingIntervalMs = computed(
+  () => Math.max(1, auth.runtimeLimits.sshTerminalHeartbeatIntervalSeconds) * 1000,
+);
 /** 常规探活等待时长 */
 const TERMINAL_PING_TIMEOUT_MS = 15_000;
 /** 页面恢复前台时的快速探活时长，超时立即重建连接 */
@@ -954,7 +956,9 @@ const termEls = new Map<string, HTMLElement>();
 
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null);
 
-const MAX_TERMINAL_TABS = 20;
+const maxTerminalTabs = computed(() =>
+  Math.max(1, auth.runtimeLimits.sshMaxTerminalSessionsPerUser),
+);
 const tabsScroller = ref<HTMLElement>();
 const tabMetrics = ref<Array<{ id: string; width: number }>>([]);
 const visibleTabIds = ref<string[]>([]);
@@ -1678,8 +1682,8 @@ function openHost(host: SshHost): void {
     return;
   }
 
-  if (tabs.value.length >= MAX_TERMINAL_TABS) {
-    message.warning(`最多同时打开 ${MAX_TERMINAL_TABS} 个终端`);
+  if (tabs.value.length >= maxTerminalTabs.value) {
+    message.warning(`最多同时打开 ${maxTerminalTabs.value} 个终端`);
     return;
   }
 
@@ -1973,13 +1977,19 @@ function startTerminalPing(): void {
       if (!ws || ws.readyState !== WebSocket.OPEN) continue;
       sendPing(session);
     }
-  }, TERMINAL_PING_MS);
+  }, terminalPingIntervalMs.value);
 }
 
 function stopTerminalPing(): void {
   if (terminalPingTimer) clearInterval(terminalPingTimer);
   terminalPingTimer = null;
 }
+
+watch(terminalPingIntervalMs, () => {
+  if (!terminalPingTimer) return;
+  stopTerminalPing();
+  startTerminalPing();
+});
 
 /** 页面回到前台 / 网络恢复时立刻探活或重连；连接还活着时不打断会话 */
 function resumeTerminals(): void {
@@ -2629,7 +2639,7 @@ watch(
           {{ hosts.length }}/{{ sshHostLimit }} 台主机 · {{ groups.length }}/{{
             sshGroupLimit
           }}
-          个分组 · 终端 {{ tabs.length }}/{{ MAX_TERMINAL_TABS }}
+          个分组 · 终端 {{ tabs.length }}/{{ maxTerminalTabs }}
         </span>
       </footer>
     </aside>

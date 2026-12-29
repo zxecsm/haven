@@ -6178,6 +6178,8 @@ export interface components {
             tasksHistory: number;
             sshHosts: number;
             sshGroups: number;
+            sshMaxTerminalSessionsPerUser: number;
+            sshTerminalHeartbeatIntervalSeconds: number;
             avatarMaxBytes: number;
             musicCoverMaxBytes: number;
         };
@@ -8341,6 +8343,7 @@ export interface components {
                 revisionMaxCount: number;
                 revisionMaxFileMb: number;
                 revisionMaxUserMb: number;
+                offlineDownloadTimeoutSeconds: number;
             };
             uploads: components["schemas"]["UploadConfig"];
             sessions: {
@@ -8355,6 +8358,7 @@ export interface components {
                 loginCaptchaThreshold: number;
                 loginCaptchaWindowMinutes: number;
                 loginCaptchaDurationMinutes: number;
+                captchaTtlSeconds: number;
             };
             shares: {
                 monthlyLimit: number;
@@ -8365,6 +8369,11 @@ export interface components {
             };
             notifications: {
                 forwardRetries: number;
+                forwardTimeoutSeconds: number;
+                chatQuietMs: number;
+                chatMaxWaitMs: number;
+                maxActive: number;
+                maxActivePerUser: number;
             };
             limits: components["schemas"]["LimitsConfig"];
             rateLimits: components["schemas"]["RateLimitsConfig"];
@@ -8389,6 +8398,21 @@ export interface components {
                 friendRequestRetentionDays: number;
                 nudgeCooldownSeconds: number;
                 presenceOfflineDelaySeconds: number;
+            };
+            ssh: {
+                connectTimeoutSeconds: number;
+                testTimeoutSeconds: number;
+                keepaliveIntervalSeconds: number;
+                keepaliveTimeoutSeconds: number;
+                terminalHeartbeatIntervalSeconds: number;
+                terminalHeartbeatTimeoutSeconds: number;
+                sftpIdleTimeoutMinutes: number;
+                maxTerminalSessionsPerUser: number;
+                maxSftpSessionsPerUser: number;
+            };
+            operations: {
+                restartCooldownSeconds: number;
+                reminderSchedulerIntervalSeconds: number;
             };
             runtime: {
                 /** @enum {string} */

@@ -284,10 +284,11 @@ const (
 
 // FilesConfig 是文件管理器行为。
 type FilesConfig struct {
-	AllowConfigDir    bool `json:"allowConfigDir"`
-	RevisionMaxCount  int  `json:"revisionMaxCount"`
-	RevisionMaxFileMb int  `json:"revisionMaxFileMb"`
-	RevisionMaxUserMb int  `json:"revisionMaxUserMb"`
+	AllowConfigDir                bool `json:"allowConfigDir"`
+	RevisionMaxCount              int  `json:"revisionMaxCount"`
+	RevisionMaxFileMb             int  `json:"revisionMaxFileMb"`
+	RevisionMaxUserMb             int  `json:"revisionMaxUserMb"`
+	OfflineDownloadTimeoutSeconds int  `json:"offlineDownloadTimeoutSeconds"`
 }
 
 // UploadsConfig 是各上传用途大小上限（字节）。
@@ -357,6 +358,7 @@ type SecurityConfig struct {
 	LoginCaptchaThreshold       int  `json:"loginCaptchaThreshold"`
 	LoginCaptchaWindowMinutes   int  `json:"loginCaptchaWindowMinutes"`
 	LoginCaptchaDurationMinutes int  `json:"loginCaptchaDurationMinutes"`
+	CaptchaTtlSeconds           int  `json:"captchaTtlSeconds"`
 }
 
 type SharesConfig struct {
@@ -369,7 +371,31 @@ type LogsConfig struct {
 }
 
 type NotificationsConfig struct {
-	ForwardRetries int `json:"forwardRetries"`
+	ForwardRetries        int `json:"forwardRetries"`
+	ForwardTimeoutSeconds int `json:"forwardTimeoutSeconds"`
+	ChatQuietMs           int `json:"chatQuietMs"`
+	ChatMaxWaitMs         int `json:"chatMaxWaitMs"`
+	MaxActive             int `json:"maxActive"`
+	MaxActivePerUser      int `json:"maxActivePerUser"`
+}
+
+// SSHConfig 是 SSH 终端、SFTP 与保活相关的运行参数。
+type SSHConfig struct {
+	ConnectTimeoutSeconds            int `json:"connectTimeoutSeconds"`
+	TestTimeoutSeconds               int `json:"testTimeoutSeconds"`
+	KeepaliveIntervalSeconds         int `json:"keepaliveIntervalSeconds"`
+	KeepaliveTimeoutSeconds          int `json:"keepaliveTimeoutSeconds"`
+	TerminalHeartbeatIntervalSeconds int `json:"terminalHeartbeatIntervalSeconds"`
+	TerminalHeartbeatTimeoutSeconds  int `json:"terminalHeartbeatTimeoutSeconds"`
+	SFTPIdleTimeoutMinutes           int `json:"sftpIdleTimeoutMinutes"`
+	MaxTerminalSessionsPerUser       int `json:"maxTerminalSessionsPerUser"`
+	MaxSFTPSessionsPerUser           int `json:"maxSftpSessionsPerUser"`
+}
+
+// OperationsConfig 是后台运维与调度相关参数。
+type OperationsConfig struct {
+	RestartCooldownSeconds           int `json:"restartCooldownSeconds"`
+	ReminderSchedulerIntervalSeconds int `json:"reminderSchedulerIntervalSeconds"`
 }
 
 type LimitsNotes struct {
@@ -537,6 +563,8 @@ type FileConfig struct {
 	Retention         RetentionConfig     `json:"retention"`
 	Bookmarks         BookmarksConfig     `json:"bookmarks"`
 	Chat              ChatConfig          `json:"chat"`
+	SSH               SSHConfig           `json:"ssh"`
+	Operations        OperationsConfig    `json:"operations"`
 	Runtime           RuntimeConfig       `json:"runtime"`
 	CustomHead        string              `json:"customHead"`
 	CustomBody        string              `json:"customBody"`
@@ -611,10 +639,11 @@ func DefaultFileConfig(env Env) FileConfig {
 	return FileConfig{
 		AllowRegister: false,
 		Files: FilesConfig{
-			AllowConfigDir:    false,
-			RevisionMaxCount:  20,
-			RevisionMaxFileMb: 100,
-			RevisionMaxUserMb: 500,
+			AllowConfigDir:                false,
+			RevisionMaxCount:              20,
+			RevisionMaxFileMb:             100,
+			RevisionMaxUserMb:             500,
+			OfflineDownloadTimeoutSeconds: 20,
 		},
 		Uploads: UploadsConfig{
 			FileManager:  10 * GB,
@@ -645,12 +674,20 @@ func DefaultFileConfig(env Env) FileConfig {
 			LoginCaptchaThreshold:       5,
 			LoginCaptchaWindowMinutes:   15,
 			LoginCaptchaDurationMinutes: 30,
+			CaptchaTtlSeconds:           120,
 		},
-		Shares:        SharesConfig{MonthlyLimit: 100},
-		Logs:          LogsConfig{RetentionDays: 14, MaxFileMb: 10},
-		Notifications: NotificationsConfig{ForwardRetries: 1},
-		Limits:        defaultLimits(),
-		RateLimits:    defaultRateLimits(),
+		Shares: SharesConfig{MonthlyLimit: 100},
+		Logs:   LogsConfig{RetentionDays: 14, MaxFileMb: 10},
+		Notifications: NotificationsConfig{
+			ForwardRetries:        1,
+			ForwardTimeoutSeconds: 10,
+			ChatQuietMs:           1000,
+			ChatMaxWaitMs:         10000,
+			MaxActive:             20,
+			MaxActivePerUser:      3,
+		},
+		Limits:     defaultLimits(),
+		RateLimits: defaultRateLimits(),
 		Retention: RetentionConfig{
 			LibraryTrashDays:        7,
 			FileTrashOrphanDays:     7,
@@ -672,6 +709,21 @@ func DefaultFileConfig(env Env) FileConfig {
 			FriendRequestRetentionDays:  90,
 			NudgeCooldownSeconds:        30,
 			PresenceOfflineDelaySeconds: 15,
+		},
+		SSH: SSHConfig{
+			ConnectTimeoutSeconds:            9,
+			TestTimeoutSeconds:               12,
+			KeepaliveIntervalSeconds:         15,
+			KeepaliveTimeoutSeconds:          10,
+			TerminalHeartbeatIntervalSeconds: 25,
+			TerminalHeartbeatTimeoutSeconds:  100,
+			SFTPIdleTimeoutMinutes:           30,
+			MaxTerminalSessionsPerUser:       20,
+			MaxSFTPSessionsPerUser:           4,
+		},
+		Operations: OperationsConfig{
+			RestartCooldownSeconds:           30,
+			ReminderSchedulerIntervalSeconds: 30,
 		},
 		Runtime: RuntimeConfig{
 			LogLevel:     env.LogLevel,
@@ -775,81 +827,101 @@ func (c FileConfig) Validate() error {
 	if c.Files.RevisionMaxUserMb < c.Files.RevisionMaxFileMb {
 		return errors.New("files.revisionMaxUserMb 不能小于 files.revisionMaxFileMb")
 	}
+	if err := inRange("files.offlineDownloadTimeoutSeconds", c.Files.OfflineDownloadTimeoutSeconds, 5, 600); err != nil {
+		return err
+	}
 	for name, pair := range map[string][3]int{
-		"sessions.ttlDays":                     {c.Sessions.TTLDays, 1, 365},
-		"sessions.maxPerUser":                  {c.Sessions.MaxPerUser, 1, 1000},
-		"sessions.maxLifetimeDays":             {c.Sessions.MaxLifetimeDays, 1, 365},
-		"security.loginWindowMinutes":          {c.Security.LoginWindowMinutes, 1, 1440},
-		"security.loginMaxAttempts":            {c.Security.LoginMaxAttempts, 1, 1000},
-		"security.loginCaptchaThreshold":       {c.Security.LoginCaptchaThreshold, 1, 100},
-		"security.loginCaptchaWindowMinutes":   {c.Security.LoginCaptchaWindowMinutes, 1, 1440},
-		"security.loginCaptchaDurationMinutes": {c.Security.LoginCaptchaDurationMinutes, 1, 1440},
-		"shares.monthlyLimit":                  {c.Shares.MonthlyLimit, 0, 10000},
-		"logs.retentionDays":                   {c.Logs.RetentionDays, 1, 365},
-		"logs.maxFileMb":                       {c.Logs.MaxFileMb, 1, 1024},
-		"notifications.forwardRetries":         {c.Notifications.ForwardRetries, 0, 5},
-		"limits.pageSize":                      {c.Limits.PageSize, 1, 500},
-		"limits.bulk":                          {c.Limits.Bulk, 1, 1000000},
-		"limits.notes.count":                   {c.Limits.Notes.Count, 1, 1000000},
-		"limits.notes.folders":                 {c.Limits.Notes.Folders, 1, 100000},
-		"limits.notes.depth":                   {c.Limits.Notes.Depth, 1, 32},
-		"limits.notes.direct":                  {c.Limits.Notes.Direct, 1, 100000},
-		"limits.bookmarks.count":               {c.Limits.Bookmarks.Count, 1, 1000000},
-		"limits.bookmarks.groups":              {c.Limits.Bookmarks.Groups, 1, 100000},
-		"limits.bookmarks.depth":               {c.Limits.Bookmarks.Depth, 1, 32},
-		"limits.images.count":                  {c.Limits.Images.Count, 1, 1000000},
-		"limits.wallpapers.count":              {c.Limits.Wallpapers.Count, 1, 1000000},
-		"limits.music.tracks":                  {c.Limits.Music.Tracks, 1, 1000000},
-		"limits.music.playlists":               {c.Limits.Music.Playlists, 1, 100000},
-		"limits.music.playlistTracks":          {c.Limits.Music.PlaylistTracks, 1, 100000},
-		"limits.music.favorites":               {c.Limits.Music.Favorites, 1, 100000},
-		"limits.music.favoritePlaylists":       {c.Limits.Music.FavoritePlaylists, 1, 100000},
-		"limits.reminders.pending":             {c.Limits.Reminders.Pending, 1, 100000},
-		"limits.reminders.total":               {c.Limits.Reminders.Total, 1, 1000000},
-		"limits.ssh.hosts":                     {c.Limits.SSH.Hosts, 1, 100000},
-		"limits.ssh.groups":                    {c.Limits.SSH.Groups, 1, 10000},
-		"limits.ssh.groupDepth":                {c.Limits.SSH.GroupDepth, 1, 32},
-		"limits.ssh.quickGroups":               {c.Limits.SSH.QuickGroups, 1, 10000},
-		"limits.ssh.quickCommandsPerGroup":     {c.Limits.SSH.QuickCommandsPerGroup, 1, 10000},
-		"limits.ssh.quickCommandsTotal":        {c.Limits.SSH.QuickCommandsTotal, 1, 100000},
-		"limits.friends.max":                   {c.Limits.Friends.Max, 1, 100000},
-		"limits.chat.groupMembers":             {c.Limits.Chat.GroupMembers, 1, 10000},
-		"limits.chat.groups":                   {c.Limits.Chat.Groups, 0, 100000},
-		"limits.search.engines":                {c.Limits.Search.Engines, 1, 1000},
-		"limits.search.history":                {c.Limits.Search.History, 1, 10000},
-		"limits.files.favorites":               {c.Limits.Files.Favorites, 1, 100000},
-		"limits.files.history":                 {c.Limits.Files.History, 1, 10000},
-		"limits.files.textFileMb":              {c.Limits.Files.TextFileMb, 1, 100},
-		"limits.files.offlineDownloadGb":       {c.Limits.Files.OfflineDownloadGb, 1, 10240},
-		"limits.files.scanFiles":               {c.Limits.Files.ScanFiles, 1, 100000},
-		"limits.files.scanErrors":              {c.Limits.Files.ScanErrors, 1, 1000},
-		"limits.files.searchEntries":           {c.Limits.Files.SearchEntries, 0, 10000000},
-		"limits.files.searchDepth":             {c.Limits.Files.SearchDepth, 0, 1024},
-		"limits.files.searchSnapshotTtlSec":    {c.Limits.Files.SearchSnapshotTtlSec, 30, 86400},
-		"limits.files.searchSnapshotsPerUser":  {c.Limits.Files.SearchSnapshotsPerUser, 1, 32},
-		"limits.files.unzipMaxFiles":           {c.Limits.Files.UnzipMaxFiles, 1, 1000000},
-		"limits.files.unzipMaxGb":              {c.Limits.Files.UnzipMaxGb, 1, 1024},
-		"limits.files.unzipMaxRatio":           {c.Limits.Files.UnzipMaxRatio, 1, 10000},
-		"limits.shares.maxExpireDays":          {c.Limits.Shares.MaxExpireDays, 1, 3650},
-		"limits.clipboard.maxMb":               {c.Limits.Clipboard.MaxMb, 1, 100},
-		"limits.notifications.max":             {c.Limits.Notifications.Max, 1, 100000},
-		"limits.tasks.history":                 {c.Limits.Tasks.History, 1, 10000},
-		"retention.libraryTrashDays":           {c.Retention.LibraryTrashDays, 1, 3650},
-		"retention.fileTrashOrphanDays":        {c.Retention.FileTrashOrphanDays, 1, 3650},
-		"retention.draftOrphanGraceMinutes":    {c.Retention.DraftOrphanGraceMinutes, 1, 1440},
-		"retention.staleUploadDays":            {c.Retention.StaleUploadDays, 1, 3650},
-		"retention.revokedShareDays":           {c.Retention.RevokedShareDays, 1, 3650},
-		"bookmarks.metadataTimeoutMs":          {c.Bookmarks.MetadataTimeoutMs, 500, 60000},
-		"bookmarks.iconTimeoutMs":              {c.Bookmarks.IconTimeoutMs, 500, 60000},
-		"bookmarks.maxPageKb":                  {c.Bookmarks.MaxPageKb, 16, 10240},
-		"bookmarks.maxIconKb":                  {c.Bookmarks.MaxIconKb, 16, 10240},
-		"bookmarks.iconCacheSuccessMinutes":    {c.Bookmarks.IconCacheSuccessMinutes, 1, 1440},
-		"bookmarks.iconCacheFailureMinutes":    {c.Bookmarks.IconCacheFailureMinutes, 1, 1440},
-		"bookmarks.faviconCacheDays":           {c.Bookmarks.FaviconCacheDays, 1, 365},
-		"chat.friendRequestTtlDays":            {c.Chat.FriendRequestTtlDays, 1, 365},
-		"chat.friendRequestRetentionDays":      {c.Chat.FriendRequestRetentionDays, 1, 3650},
-		"chat.nudgeCooldownSeconds":            {c.Chat.NudgeCooldownSeconds, 1, 3600},
-		"chat.presenceOfflineDelaySeconds":     {c.Chat.PresenceOfflineDelaySeconds, 1, 300},
+		"sessions.ttlDays":                            {c.Sessions.TTLDays, 1, 365},
+		"sessions.maxPerUser":                         {c.Sessions.MaxPerUser, 1, 1000},
+		"sessions.maxLifetimeDays":                    {c.Sessions.MaxLifetimeDays, 1, 365},
+		"security.loginWindowMinutes":                 {c.Security.LoginWindowMinutes, 1, 1440},
+		"security.loginMaxAttempts":                   {c.Security.LoginMaxAttempts, 1, 1000},
+		"security.loginCaptchaThreshold":              {c.Security.LoginCaptchaThreshold, 1, 100},
+		"security.loginCaptchaWindowMinutes":          {c.Security.LoginCaptchaWindowMinutes, 1, 1440},
+		"security.loginCaptchaDurationMinutes":        {c.Security.LoginCaptchaDurationMinutes, 1, 1440},
+		"security.captchaTtlSeconds":                  {c.Security.CaptchaTtlSeconds, 30, 1800},
+		"shares.monthlyLimit":                         {c.Shares.MonthlyLimit, 0, 10000},
+		"logs.retentionDays":                          {c.Logs.RetentionDays, 1, 365},
+		"logs.maxFileMb":                              {c.Logs.MaxFileMb, 1, 1024},
+		"notifications.forwardRetries":                {c.Notifications.ForwardRetries, 0, 5},
+		"notifications.forwardTimeoutSeconds":         {c.Notifications.ForwardTimeoutSeconds, 1, 120},
+		"notifications.chatQuietMs":                   {c.Notifications.ChatQuietMs, 100, 60000},
+		"notifications.chatMaxWaitMs":                 {c.Notifications.ChatMaxWaitMs, 1000, 600000},
+		"notifications.maxActive":                     {c.Notifications.MaxActive, 1, 200},
+		"notifications.maxActivePerUser":              {c.Notifications.MaxActivePerUser, 1, 50},
+		"limits.pageSize":                             {c.Limits.PageSize, 1, 500},
+		"limits.bulk":                                 {c.Limits.Bulk, 1, 1000000},
+		"limits.notes.count":                          {c.Limits.Notes.Count, 1, 1000000},
+		"limits.notes.folders":                        {c.Limits.Notes.Folders, 1, 100000},
+		"limits.notes.depth":                          {c.Limits.Notes.Depth, 1, 32},
+		"limits.notes.direct":                         {c.Limits.Notes.Direct, 1, 100000},
+		"limits.bookmarks.count":                      {c.Limits.Bookmarks.Count, 1, 1000000},
+		"limits.bookmarks.groups":                     {c.Limits.Bookmarks.Groups, 1, 100000},
+		"limits.bookmarks.depth":                      {c.Limits.Bookmarks.Depth, 1, 32},
+		"limits.images.count":                         {c.Limits.Images.Count, 1, 1000000},
+		"limits.wallpapers.count":                     {c.Limits.Wallpapers.Count, 1, 1000000},
+		"limits.music.tracks":                         {c.Limits.Music.Tracks, 1, 1000000},
+		"limits.music.playlists":                      {c.Limits.Music.Playlists, 1, 100000},
+		"limits.music.playlistTracks":                 {c.Limits.Music.PlaylistTracks, 1, 100000},
+		"limits.music.favorites":                      {c.Limits.Music.Favorites, 1, 100000},
+		"limits.music.favoritePlaylists":              {c.Limits.Music.FavoritePlaylists, 1, 100000},
+		"limits.reminders.pending":                    {c.Limits.Reminders.Pending, 1, 100000},
+		"limits.reminders.total":                      {c.Limits.Reminders.Total, 1, 1000000},
+		"limits.ssh.hosts":                            {c.Limits.SSH.Hosts, 1, 100000},
+		"limits.ssh.groups":                           {c.Limits.SSH.Groups, 1, 10000},
+		"limits.ssh.groupDepth":                       {c.Limits.SSH.GroupDepth, 1, 32},
+		"limits.ssh.quickGroups":                      {c.Limits.SSH.QuickGroups, 1, 10000},
+		"limits.ssh.quickCommandsPerGroup":            {c.Limits.SSH.QuickCommandsPerGroup, 1, 10000},
+		"limits.ssh.quickCommandsTotal":               {c.Limits.SSH.QuickCommandsTotal, 1, 100000},
+		"limits.friends.max":                          {c.Limits.Friends.Max, 1, 100000},
+		"limits.chat.groupMembers":                    {c.Limits.Chat.GroupMembers, 1, 10000},
+		"limits.chat.groups":                          {c.Limits.Chat.Groups, 0, 100000},
+		"limits.search.engines":                       {c.Limits.Search.Engines, 1, 1000},
+		"limits.search.history":                       {c.Limits.Search.History, 1, 10000},
+		"limits.files.favorites":                      {c.Limits.Files.Favorites, 1, 100000},
+		"limits.files.history":                        {c.Limits.Files.History, 1, 10000},
+		"limits.files.textFileMb":                     {c.Limits.Files.TextFileMb, 1, 100},
+		"limits.files.offlineDownloadGb":              {c.Limits.Files.OfflineDownloadGb, 1, 10240},
+		"limits.files.scanFiles":                      {c.Limits.Files.ScanFiles, 1, 100000},
+		"limits.files.scanErrors":                     {c.Limits.Files.ScanErrors, 1, 1000},
+		"limits.files.searchEntries":                  {c.Limits.Files.SearchEntries, 0, 10000000},
+		"limits.files.searchDepth":                    {c.Limits.Files.SearchDepth, 0, 1024},
+		"limits.files.searchSnapshotTtlSec":           {c.Limits.Files.SearchSnapshotTtlSec, 30, 86400},
+		"limits.files.searchSnapshotsPerUser":         {c.Limits.Files.SearchSnapshotsPerUser, 1, 32},
+		"limits.files.unzipMaxFiles":                  {c.Limits.Files.UnzipMaxFiles, 1, 1000000},
+		"limits.files.unzipMaxGb":                     {c.Limits.Files.UnzipMaxGb, 1, 1024},
+		"limits.files.unzipMaxRatio":                  {c.Limits.Files.UnzipMaxRatio, 1, 10000},
+		"limits.shares.maxExpireDays":                 {c.Limits.Shares.MaxExpireDays, 1, 3650},
+		"limits.clipboard.maxMb":                      {c.Limits.Clipboard.MaxMb, 1, 100},
+		"limits.notifications.max":                    {c.Limits.Notifications.Max, 1, 100000},
+		"limits.tasks.history":                        {c.Limits.Tasks.History, 1, 10000},
+		"retention.libraryTrashDays":                  {c.Retention.LibraryTrashDays, 1, 3650},
+		"retention.fileTrashOrphanDays":               {c.Retention.FileTrashOrphanDays, 1, 3650},
+		"retention.draftOrphanGraceMinutes":           {c.Retention.DraftOrphanGraceMinutes, 1, 1440},
+		"retention.staleUploadDays":                   {c.Retention.StaleUploadDays, 1, 3650},
+		"retention.revokedShareDays":                  {c.Retention.RevokedShareDays, 1, 3650},
+		"bookmarks.metadataTimeoutMs":                 {c.Bookmarks.MetadataTimeoutMs, 500, 60000},
+		"bookmarks.iconTimeoutMs":                     {c.Bookmarks.IconTimeoutMs, 500, 60000},
+		"bookmarks.maxPageKb":                         {c.Bookmarks.MaxPageKb, 16, 10240},
+		"bookmarks.maxIconKb":                         {c.Bookmarks.MaxIconKb, 16, 10240},
+		"bookmarks.iconCacheSuccessMinutes":           {c.Bookmarks.IconCacheSuccessMinutes, 1, 1440},
+		"bookmarks.iconCacheFailureMinutes":           {c.Bookmarks.IconCacheFailureMinutes, 1, 1440},
+		"bookmarks.faviconCacheDays":                  {c.Bookmarks.FaviconCacheDays, 1, 365},
+		"chat.friendRequestTtlDays":                   {c.Chat.FriendRequestTtlDays, 1, 365},
+		"chat.friendRequestRetentionDays":             {c.Chat.FriendRequestRetentionDays, 1, 3650},
+		"chat.nudgeCooldownSeconds":                   {c.Chat.NudgeCooldownSeconds, 1, 3600},
+		"chat.presenceOfflineDelaySeconds":            {c.Chat.PresenceOfflineDelaySeconds, 1, 300},
+		"ssh.connectTimeoutSeconds":                   {c.SSH.ConnectTimeoutSeconds, 1, 60},
+		"ssh.testTimeoutSeconds":                      {c.SSH.TestTimeoutSeconds, 1, 120},
+		"ssh.keepaliveIntervalSeconds":                {c.SSH.KeepaliveIntervalSeconds, 5, 300},
+		"ssh.keepaliveTimeoutSeconds":                 {c.SSH.KeepaliveTimeoutSeconds, 1, 300},
+		"ssh.terminalHeartbeatIntervalSeconds":        {c.SSH.TerminalHeartbeatIntervalSeconds, 5, 300},
+		"ssh.terminalHeartbeatTimeoutSeconds":         {c.SSH.TerminalHeartbeatTimeoutSeconds, 10, 3600},
+		"ssh.sftpIdleTimeoutMinutes":                  {c.SSH.SFTPIdleTimeoutMinutes, 1, 1440},
+		"ssh.maxTerminalSessionsPerUser":              {c.SSH.MaxTerminalSessionsPerUser, 1, 100},
+		"ssh.maxSftpSessionsPerUser":                  {c.SSH.MaxSFTPSessionsPerUser, 1, 20},
+		"operations.restartCooldownSeconds":           {c.Operations.RestartCooldownSeconds, 1, 3600},
+		"operations.reminderSchedulerIntervalSeconds": {c.Operations.ReminderSchedulerIntervalSeconds, 5, 3600},
 	} {
 		if err := inRange(name, pair[0], pair[1], pair[2]); err != nil {
 			return err
@@ -857,6 +929,15 @@ func (c FileConfig) Validate() error {
 	}
 	if c.Chat.FriendRequestRetentionDays < c.Chat.FriendRequestTtlDays {
 		return errors.New("chat.friendRequestRetentionDays 不能小于 chat.friendRequestTtlDays")
+	}
+	if c.Notifications.ChatMaxWaitMs < c.Notifications.ChatQuietMs {
+		return errors.New("notifications.chatMaxWaitMs 不能小于 notifications.chatQuietMs")
+	}
+	if c.Notifications.MaxActive < c.Notifications.MaxActivePerUser {
+		return errors.New("notifications.maxActive 不能小于 notifications.maxActivePerUser")
+	}
+	if c.SSH.TerminalHeartbeatTimeoutSeconds <= c.SSH.TerminalHeartbeatIntervalSeconds {
+		return errors.New("ssh.terminalHeartbeatTimeoutSeconds 必须大于 ssh.terminalHeartbeatIntervalSeconds")
 	}
 	for name, v := range map[string]int{
 		"rateLimits.apiPerMinute":                     c.RateLimits.APIPerMinute,
@@ -973,6 +1054,10 @@ func loadFileConfig(path string, env Env) (FileConfig, error) {
 	}
 	if cfg.SecretKeys.Keys == nil {
 		cfg.SecretKeys.Keys = map[string]string{}
+	}
+	// 旧配置里该字段可能缺失或被写成空字符串，视为未设置并补发新密钥。
+	if strings.TrimSpace(cfg.ShareUnlockSecret) == "" {
+		cfg.ShareUnlockSecret = randomSecret()
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, fmt.Errorf("config.json 校验失败：%w", err)

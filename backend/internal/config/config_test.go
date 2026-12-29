@@ -107,6 +107,33 @@ func TestConfigUnknownFieldDroppedAndPersisted(t *testing.T) {
 	}
 }
 
+func TestConfigEmptyShareUnlockSecretBackfilled(t *testing.T) {
+	root := t.TempDir()
+	paths := NewPaths(root)
+	if err := paths.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigFile, []byte(`{"shareUnlockSecret":""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{LogLevel: "info", CookieSecure: "auto", TrustProxy: "off"}
+	store, err := NewStore(paths, env)
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	secret := store.Get().ShareUnlockSecret
+	if len(secret) < 32 {
+		t.Fatalf("shareUnlockSecret length = %d, want >= 32", len(secret))
+	}
+	reloaded, err := NewStore(paths, env)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.Get().ShareUnlockSecret != secret {
+		t.Fatal("shareUnlockSecret should be persisted after backfill")
+	}
+}
+
 func TestConfigDefaultsAndValidation(t *testing.T) {
 	root := t.TempDir()
 	paths := NewPaths(root)

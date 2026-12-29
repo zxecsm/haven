@@ -84,14 +84,16 @@ type okResponse struct {
 }
 
 type limitsResponse struct {
-	Bulk               int   `json:"bulk"`
-	ClipboardMaxMb     int   `json:"clipboardMaxMb"`
-	NotificationsMax   int   `json:"notificationsMax"`
-	TasksHistory       int   `json:"tasksHistory"`
-	SSHHosts           int   `json:"sshHosts"`
-	SSHGroups          int   `json:"sshGroups"`
-	AvatarMaxBytes     int64 `json:"avatarMaxBytes"`
-	MusicCoverMaxBytes int64 `json:"musicCoverMaxBytes"`
+	Bulk                                int   `json:"bulk"`
+	ClipboardMaxMb                      int   `json:"clipboardMaxMb"`
+	NotificationsMax                    int   `json:"notificationsMax"`
+	TasksHistory                        int   `json:"tasksHistory"`
+	SSHHosts                            int   `json:"sshHosts"`
+	SSHGroups                           int   `json:"sshGroups"`
+	SSHMaxTerminalSessionsPerUser       int   `json:"sshMaxTerminalSessionsPerUser"`
+	SSHTerminalHeartbeatIntervalSeconds int   `json:"sshTerminalHeartbeatIntervalSeconds"`
+	AvatarMaxBytes                      int64 `json:"avatarMaxBytes"`
+	MusicCoverMaxBytes                  int64 `json:"musicCoverMaxBytes"`
 }
 
 type sessionItem struct {

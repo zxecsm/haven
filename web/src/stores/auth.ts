@@ -14,6 +14,8 @@ export const DEFAULT_RUNTIME_LIMITS: RuntimeLimits = {
   tasksHistory: 100,
   sshHosts: 1000,
   sshGroups: 200,
+  sshMaxTerminalSessionsPerUser: 20,
+  sshTerminalHeartbeatIntervalSeconds: 25,
   avatarMaxBytes: 5 * 1024 * 1024,
   musicCoverMaxBytes: 5 * 1024 * 1024,
 };
@@ -32,6 +34,14 @@ function normalizeRuntimeLimits(input: Partial<RuntimeLimits>): RuntimeLimits {
     tasksHistory: positiveInt(input.tasksHistory, fallback.tasksHistory),
     sshHosts: positiveInt(input.sshHosts, fallback.sshHosts),
     sshGroups: positiveInt(input.sshGroups, fallback.sshGroups),
+    sshMaxTerminalSessionsPerUser: positiveInt(
+      input.sshMaxTerminalSessionsPerUser,
+      fallback.sshMaxTerminalSessionsPerUser,
+    ),
+    sshTerminalHeartbeatIntervalSeconds: positiveInt(
+      input.sshTerminalHeartbeatIntervalSeconds,
+      fallback.sshTerminalHeartbeatIntervalSeconds,
+    ),
     avatarMaxBytes: positiveInt(input.avatarMaxBytes, fallback.avatarMaxBytes),
     musicCoverMaxBytes: positiveInt(input.musicCoverMaxBytes, fallback.musicCoverMaxBytes),
   };

@@ -21,6 +21,8 @@
   - 状态同步：`{kind:"notify-read"|"notify-remove"|"notify-clear", ids?, unread?}`；`notify-read` 且 `ids` 为空表示全部已读。
 - 外部转发仅影响外部请求，失败只记日志，不影响站内通知写入。
 
+- 外部转发运行参数实时读取 `Notifications`（管理后台「通知转发」动态配置）：重试次数 `forwardRetries`（默认 1）、单次请求超时 `forwardTimeoutSeconds`（默认 10 秒）、聊天合并静默窗口 `chatQuietMs`（默认 1000 毫秒）、最长等待 `chatMaxWaitMs`（默认 10000 毫秒，须不小于静默窗口）、全局并发 `maxActive`（默认 20）、单用户并发 `maxActivePerUser`（默认 3，须不大于全局上限）。
+
 ### 2. 用户设置存储
 
 通知设置保存在用户记录上（`forward_enabled`、`forward_url`、`forward_method`、`forward_headers`、`forward_body`、`forward_content_type`、`forward_kinds`、`receive_enabled`、`receive_token`）。

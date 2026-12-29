@@ -76,7 +76,7 @@
    - 缺少 `captchaId`/`captchaPoints` → 401 `AUTH_CAPTCHA_REQUIRED`（不计密码失败）；
    - 验证码错误、过期或已使用 → 401 `AUTH_CAPTCHA_INVALID`（一次性消耗，不计密码失败、不延长标记）；
    - 通过后继续后续校验，成功登录时清除标记。
-   - 参数每次从 `config.Get().Security` 实时读取：`loginCaptchaEnabled`（默认开启，全部验证码场景的总开关）、`loginCaptchaThreshold`（默认 5 次，同时用于分享密码失败阈值）、`loginCaptchaWindowMinutes`（默认 15 分钟窗口）、`loginCaptchaDurationMinutes`（默认标记持续到最后一次失败后 30 分钟）；不作用于 Subsonic。
+   - 参数每次从 `config.Get().Security` 实时读取：`loginCaptchaEnabled`（默认开启，全部验证码场景的总开关）、`loginCaptchaThreshold`（默认 5 次，同时用于分享密码失败阈值）、`loginCaptchaWindowMinutes`（默认 15 分钟窗口）、`loginCaptchaDurationMinutes`（默认标记持续到最后一次失败后 30 分钟）、`captchaTtlSeconds`（默认 120 秒，点选验证码有效期）；不作用于 Subsonic。
    - 前端交互：登录表单保持原样，首次提交被 `AUTH_CAPTCHA_REQUIRED` 拦截后弹出独立的可复用 `CaptchaDialog` 弹窗（不嵌入登录表单）；验证通过后携带 `captchaId` + `captchaPoints` 重试登录，`AUTH_CAPTCHA_INVALID` 在弹窗内提示并自动换一张，其它登录结果关闭弹窗并沿用原提示/2FA 聚焦逻辑。
 3. 按用户名查用户；查不到时也执行一次固定假哈希验算（耗时对齐，防账号枚举），记为失败并返回统一错误 `INVALID_CREDENTIALS`。
 4. 用户状态非 `active`：同样返回统一错误，不暴露账号被禁用。

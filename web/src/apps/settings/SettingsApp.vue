@@ -482,6 +482,8 @@ type ConfigSectionKey =
   | 'rateLimits'
   | 'bookmarks'
   | 'chat'
+  | 'ssh'
+  | 'operations'
   | 'files'
   | 'customCode';
 
@@ -541,15 +543,37 @@ const configForm = ref({
   loginCaptchaThreshold: 5,
   loginCaptchaWindowMinutes: 15,
   loginCaptchaDurationMinutes: 30,
+  captchaTtlSeconds: 120,
   shareMonthlyLimit: 100,
   logRetentionDays: 14,
   logMaxFileMb: 10,
   forwardRetries: 1,
+  forwardTimeoutSeconds: 10,
+  chatQuietMs: 1000,
+  chatMaxWaitMs: 10000,
+  forwardMaxActive: 20,
+  forwardMaxActivePerUser: 3,
+  offlineDownloadTimeoutSeconds: 20,
   limits: structuredClone(DEFAULT_LIMITS),
   rateLimits: structuredClone(DEFAULT_RATE_LIMITS),
   retention: structuredClone(DEFAULT_RETENTION),
   bookmarks: structuredClone(DEFAULT_BOOKMARKS),
   chat: structuredClone(DEFAULT_CHAT),
+  ssh: {
+    connectTimeoutSeconds: 9,
+    testTimeoutSeconds: 12,
+    keepaliveIntervalSeconds: 15,
+    keepaliveTimeoutSeconds: 10,
+    terminalHeartbeatIntervalSeconds: 25,
+    terminalHeartbeatTimeoutSeconds: 100,
+    sftpIdleTimeoutMinutes: 30,
+    maxTerminalSessionsPerUser: 20,
+    maxSftpSessionsPerUser: 4,
+  },
+  operations: {
+    restartCooldownSeconds: 30,
+    reminderSchedulerIntervalSeconds: 30,
+  },
   customHead: '',
   customBody: '',
 });
@@ -1516,6 +1540,8 @@ function syncRuntimeLimits(config: AdminConfig): void {
     tasksHistory: config.limits.tasks.history,
     sshHosts: config.limits.ssh.hosts,
     sshGroups: config.limits.ssh.groups,
+    sshMaxTerminalSessionsPerUser: config.ssh.maxTerminalSessionsPerUser,
+    sshTerminalHeartbeatIntervalSeconds: config.ssh.terminalHeartbeatIntervalSeconds,
     avatarMaxBytes: config.uploads.avatar,
     musicCoverMaxBytes: config.uploads.musicCover,
   });
@@ -1545,6 +1571,7 @@ function applySessionsConfig(config: AdminConfig): void {
   configForm.value.loginCaptchaThreshold = config.security.loginCaptchaThreshold;
   configForm.value.loginCaptchaWindowMinutes = config.security.loginCaptchaWindowMinutes;
   configForm.value.loginCaptchaDurationMinutes = config.security.loginCaptchaDurationMinutes;
+  configForm.value.captchaTtlSeconds = config.security.captchaTtlSeconds;
 }
 
 function applySharesConfig(config: AdminConfig): void {
@@ -1558,6 +1585,19 @@ function applyLogsConfig(config: AdminConfig): void {
 
 function applyForwardConfig(config: AdminConfig): void {
   configForm.value.forwardRetries = config.notifications.forwardRetries;
+  configForm.value.forwardTimeoutSeconds = config.notifications.forwardTimeoutSeconds;
+  configForm.value.chatQuietMs = config.notifications.chatQuietMs;
+  configForm.value.chatMaxWaitMs = config.notifications.chatMaxWaitMs;
+  configForm.value.forwardMaxActive = config.notifications.maxActive;
+  configForm.value.forwardMaxActivePerUser = config.notifications.maxActivePerUser;
+}
+
+function applySSHConfig(config: AdminConfig): void {
+  configForm.value.ssh = structuredClone(config.ssh);
+}
+
+function applyOperationsConfig(config: AdminConfig): void {
+  configForm.value.operations = structuredClone(config.operations);
 }
 
 function applyFilesConfig(config: AdminConfig): void {
@@ -1565,6 +1605,7 @@ function applyFilesConfig(config: AdminConfig): void {
   configForm.value.filesRevisionMaxCount = config.files.revisionMaxCount;
   configForm.value.filesRevisionMaxFileMb = config.files.revisionMaxFileMb;
   configForm.value.filesRevisionMaxUserMb = config.files.revisionMaxUserMb;
+  configForm.value.offlineDownloadTimeoutSeconds = config.files.offlineDownloadTimeoutSeconds;
 }
 
 function applyCustomCodeConfig(config: AdminConfig): void {
@@ -1628,6 +1669,8 @@ function applyAdminConfig(config: AdminConfig): void {
   configForm.value.retention = structuredClone(config.retention);
   configForm.value.bookmarks = structuredClone(config.bookmarks);
   configForm.value.chat = structuredClone(config.chat);
+  applySSHConfig(config);
+  applyOperationsConfig(config);
   configForm.value.limits = structuredClone(config.limits);
   configForm.value.rateLimits = structuredClone(config.rateLimits);
   applyCustomCodeConfig(config);
@@ -1677,6 +1720,12 @@ function applyConfigSection(config: AdminConfig, section: ConfigSectionKey): voi
     case 'chat':
       configForm.value.chat = structuredClone(config.chat);
       break;
+    case 'ssh':
+      applySSHConfig(config);
+      break;
+    case 'operations':
+      applyOperationsConfig(config);
+      break;
     case 'files':
       applyFilesConfig(config);
       break;
@@ -1724,6 +1773,7 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
           loginCaptchaThreshold: configForm.value.loginCaptchaThreshold,
           loginCaptchaWindowMinutes: configForm.value.loginCaptchaWindowMinutes,
           loginCaptchaDurationMinutes: configForm.value.loginCaptchaDurationMinutes,
+          captchaTtlSeconds: configForm.value.captchaTtlSeconds,
         },
       };
     case 'shares':
@@ -1736,7 +1786,16 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
         },
       };
     case 'forward':
-      return { notifications: { forwardRetries: configForm.value.forwardRetries } };
+      return {
+        notifications: {
+          forwardRetries: configForm.value.forwardRetries,
+          forwardTimeoutSeconds: configForm.value.forwardTimeoutSeconds,
+          chatQuietMs: configForm.value.chatQuietMs,
+          chatMaxWaitMs: configForm.value.chatMaxWaitMs,
+          maxActive: configForm.value.forwardMaxActive,
+          maxActivePerUser: configForm.value.forwardMaxActivePerUser,
+        },
+      };
     case 'retention':
       return { retention: structuredClone(configForm.value.retention) };
     case 'limitsNotes':
@@ -1793,6 +1852,10 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
       return { bookmarks: structuredClone(configForm.value.bookmarks) };
     case 'chat':
       return { chat: structuredClone(configForm.value.chat) };
+    case 'ssh':
+      return { ssh: structuredClone(configForm.value.ssh) };
+    case 'operations':
+      return { operations: structuredClone(configForm.value.operations) };
     case 'files':
       return {
         files: {
@@ -1800,6 +1863,7 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
           revisionMaxCount: configForm.value.filesRevisionMaxCount,
           revisionMaxFileMb: configForm.value.filesRevisionMaxFileMb,
           revisionMaxUserMb: configForm.value.filesRevisionMaxUserMb,
+          offlineDownloadTimeoutSeconds: configForm.value.offlineDownloadTimeoutSeconds,
         },
       };
     case 'customCode':
@@ -2838,6 +2902,14 @@ function showAvatar(url: string | null | undefined): boolean {
                   :max="1440"
                   :disabled="!configForm.loginCaptchaEnabled"
               /></label>
+              <label class="field"
+                ><span>验证码有效期（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.captchaTtlSeconds"
+                  :min="30"
+                  :max="1800"
+                  :disabled="!configForm.loginCaptchaEnabled"
+              /></label>
             </div>
             <p class="block-tip">{{ loginCaptchaHint }}</p>
           </article>
@@ -2912,9 +2984,43 @@ function showAvatar(url: string | null | undefined): boolean {
                 ><span>外部转发失败重试次数</span
                 ><NInputNumber v-model:value="configForm.forwardRetries" :min="0" :max="5"
               /></label>
+              <label class="field"
+                ><span>转发请求超时（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.forwardTimeoutSeconds"
+                  :min="1"
+                  :max="120"
+              /></label>
+              <label class="field"
+                ><span>聊天合并静默窗口（毫秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.chatQuietMs"
+                  :min="100"
+                  :max="60000"
+                  :step="100"
+              /></label>
+              <label class="field"
+                ><span>聊天合并最长等待（毫秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.chatMaxWaitMs"
+                  :min="1000"
+                  :max="600000"
+                  :step="1000"
+              /></label>
+              <label class="field"
+                ><span>全局并发上限</span
+                ><NInputNumber v-model:value="configForm.forwardMaxActive" :min="1" :max="200"
+              /></label>
+              <label class="field"
+                ><span>单用户并发上限</span
+                ><NInputNumber
+                  v-model:value="configForm.forwardMaxActivePerUser"
+                  :min="1"
+                  :max="50"
+              /></label>
             </div>
             <p class="block-tip">
-              外部转发重试对全站生效：网络错误、429 和 5xx 会重试，4xx 不重试。
+              外部转发重试对全站生效：网络错误、429 和 5xx 会重试，4xx 不重试。并发上限控制同时进行的外部转发数量，全局上限不能小于单用户上限；聊天消息按静默窗口合并后转发，最长等待避免持续刷屏导致延迟过长。
             </p>
           </article>
 
@@ -3731,9 +3837,127 @@ function showAvatar(url: string | null | undefined): boolean {
                   :min="1"
                   :max="102400"
               /></label>
+              <label class="field"
+                ><span>离线下载超时（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.offlineDownloadTimeoutSeconds"
+                  :min="5"
+                  :max="600"
+              /></label>
             </div>
             <p class="block-tip">
               超出数量或大小限制时会淘汰最旧的历史版本；单用户总大小不能小于单文件版本总大小。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>SSH 连接与会话</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('ssh')"
+                :disabled="configSectionDisabled('ssh')"
+                @click="saveConfigSection('ssh', 'SSH 连接与会话配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>连接超时（秒）</span
+                ><NInputNumber v-model:value="configForm.ssh.connectTimeoutSeconds" :min="1" :max="60"
+              /></label>
+              <label class="field"
+                ><span>测试连接超时（秒）</span
+                ><NInputNumber v-model:value="configForm.ssh.testTimeoutSeconds" :min="1" :max="120"
+              /></label>
+              <label class="field"
+                ><span>保活间隔（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.ssh.keepaliveIntervalSeconds"
+                  :min="5"
+                  :max="300"
+              /></label>
+              <label class="field"
+                ><span>保活超时（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.ssh.keepaliveTimeoutSeconds"
+                  :min="1"
+                  :max="300"
+              /></label>
+              <label class="field"
+                ><span>终端心跳间隔（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.ssh.terminalHeartbeatIntervalSeconds"
+                  :min="5"
+                  :max="300"
+              /></label>
+              <label class="field"
+                ><span>终端心跳超时（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.ssh.terminalHeartbeatTimeoutSeconds"
+                  :min="10"
+                  :max="3600"
+              /></label>
+              <label class="field"
+                ><span>SFTP 空闲超时（分钟）</span
+                ><NInputNumber
+                  v-model:value="configForm.ssh.sftpIdleTimeoutMinutes"
+                  :min="1"
+                  :max="1440"
+              /></label>
+              <label class="field"
+                ><span>单用户终端会话上限</span
+                ><NInputNumber
+                  v-model:value="configForm.ssh.maxTerminalSessionsPerUser"
+                  :min="1"
+                  :max="100"
+              /></label>
+              <label class="field"
+                ><span>单用户 SFTP 会话上限</span
+                ><NInputNumber
+                  v-model:value="configForm.ssh.maxSftpSessionsPerUser"
+                  :min="1"
+                  :max="20"
+              /></label>
+            </div>
+            <p class="block-tip">
+              保存后立即生效：连接与保活参数用于新建立的 SSH 连接；会话上限对之后新建的终端和 SFTP 会话生效；终端心跳超时必须大于心跳间隔。
+            </p>
+          </article>
+
+          <article v-if="isSuper" class="block">
+            <div class="block-head">
+              <h3>后台与调度</h3>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="isConfigSectionSaving('operations')"
+                :disabled="configSectionDisabled('operations')"
+                @click="saveConfigSection('operations', '后台与调度配置')"
+              >
+                保存
+              </NButton>
+            </div>
+            <div class="config-grid">
+              <label class="field"
+                ><span>服务重启冷却（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.operations.restartCooldownSeconds"
+                  :min="1"
+                  :max="3600"
+              /></label>
+              <label class="field"
+                ><span>待办调度间隔（秒）</span
+                ><NInputNumber
+                  v-model:value="configForm.operations.reminderSchedulerIntervalSeconds"
+                  :min="5"
+                  :max="3600"
+              /></label>
+            </div>
+            <p class="block-tip">
+              重启冷却用于限制两次服务重启操作的最小间隔；待办调度间隔在下一轮调度时按新值执行。
             </p>
           </article>
 

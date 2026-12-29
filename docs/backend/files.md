@@ -372,7 +372,7 @@
 ### 离线下载 `POST /api/files/offline`（后台任务）
 请求 `url`、`path`（默认 `/`）、`name`（可选）。
 1. 目标目录必须存在。
-2. 校验 URL（仅 http/https；默认禁止内网/私有地址，超级管理员可访问）；使用安全 HTTP 客户端，超时 20 秒。
+2. 校验 URL（仅 http/https；默认禁止内网/私有地址，超级管理员可访问）；使用安全 HTTP 客户端，超时读取 `Files.OfflineDownloadTimeoutSeconds`（默认 20 秒，可在管理后台「文件与版本」动态修改）。
 3. 响应状态 >=400 报错。
 4. 文件名：优先 `name`，否则从 `Content-Disposition` 或最终 URL 推导；通过严格名称校验。
 5. 目标已存在 → 409（不支持覆盖）。

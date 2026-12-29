@@ -105,10 +105,21 @@ func terminalKeyOf(userID, key string) string {
 	return userID + "\x00" + key
 }
 
+func (m *terminalManager) maxSessionsPerUser() int {
+	limit := terminalMaxSessionsPerUser
+	if m != nil && m.state != nil {
+		limit = m.state.sshSettings().MaxTerminalSessionsPerUser
+	}
+	if limit <= 0 {
+		limit = terminalMaxSessionsPerUser
+	}
+	return limit
+}
+
 func (m *terminalManager) reserveSlot(userID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.userCount[userID] >= terminalMaxSessionsPerUser {
+	if m.userCount[userID] >= m.maxSessionsPerUser() {
 		return false
 	}
 	m.userCount[userID]++
@@ -123,11 +134,12 @@ func (m *terminalManager) reserveSlotForKey(userID, key string) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.userCount[userID] >= terminalMaxSessionsPerUser {
+	limit := m.maxSessionsPerUser()
+	if m.userCount[userID] >= limit {
 		if _, ok := m.sessionKeys[terminalKeyOf(userID, key)]; !ok {
 			return false
 		}
-		if m.userCount[userID] > terminalMaxSessionsPerUser {
+		if m.userCount[userID] > limit {
 			return false
 		}
 	}
@@ -452,13 +464,20 @@ func (m *terminalManager) startHeartbeat() {
 	m.heartbeatStop = stop
 	m.mu.Unlock()
 	go func() {
-		ticker := time.NewTicker(terminalHeartbeatInterval)
-		defer ticker.Stop()
 		for {
+			intervalSec := 25
+			if m.state != nil {
+				intervalSec = m.state.sshSettings().TerminalHeartbeatIntervalSeconds
+			}
+			if intervalSec <= 0 {
+				intervalSec = 25
+			}
+			timer := time.NewTimer(time.Duration(intervalSec) * time.Second)
 			select {
 			case <-stop:
+				timer.Stop()
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				m.heartbeatTick()
 			}
 		}
@@ -482,7 +501,14 @@ func (m *terminalManager) heartbeatTick() {
 		}
 		lastSeen := sess.lastSeenAt
 		sess.mu.Unlock()
-		if now-lastSeen > terminalHeartbeatTimeout.Milliseconds() {
+		timeoutSec := 100
+		if m.state != nil {
+			timeoutSec = m.state.sshSettings().TerminalHeartbeatTimeoutSeconds
+		}
+		if timeoutSec <= 0 {
+			timeoutSec = 100
+		}
+		if now-lastSeen > int64(timeoutSec)*1000 {
 			m.closeAbruptly(sess)
 			continue
 		}
@@ -600,7 +626,7 @@ func (s *serverState) handleTerminalWS(c *gin.Context) {
 
 	if !mgr.reserveSlotForKey(user.ID, key) {
 		mgr.failUpgrade(c, terminalCloseTooMany, "too many sessions",
-			fmt.Sprintf("最多同时打开 %d 个终端", terminalMaxSessionsPerUser), true)
+			fmt.Sprintf("最多同时打开 %d 个终端", mgr.maxSessionsPerUser()), true)
 		return
 	}
 	slotHeld := true

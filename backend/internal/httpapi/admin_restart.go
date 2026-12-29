@@ -61,7 +61,8 @@ func (s *serverState) requestRestart(actorID string) error {
 	restartState.mu.Lock()
 	handler := restartState.handler
 	now := time.Now().UnixMilli()
-	if now-restartState.lastRequestAt < adminRestartCooldownMs {
+	cooldownMs := int64(s.operationsSettings().RestartCooldownSeconds) * 1000
+	if now-restartState.lastRequestAt < cooldownMs {
 		restartState.mu.Unlock()
 		return apperr.Conflict("服务正在重启，请稍后再试")
 	}

@@ -16,6 +16,7 @@
   `QuickCommandsPerGroup=200`、`QuickCommandsTotal=2000`。
 - 批量操作单次最多 `Limits.Bulk`（默认 5000）项。
 - 连接测试限流 `RateLimits.SSHTestPerMinute`（默认 5 次/分钟/用户），作用于 `/hosts/:id/test` 与 `/test`。
+- 运行参数 `SSH`（管理后台「SSH 连接与会话」动态配置）：`ConnectTimeoutSeconds=9`、`TestTimeoutSeconds=12`、`KeepaliveIntervalSeconds=15`、`KeepaliveTimeoutSeconds=10`、`TerminalHeartbeatIntervalSeconds=25`、`TerminalHeartbeatTimeoutSeconds=100`（须大于心跳间隔）、`SFTPIdleTimeoutMinutes=30`、`MaxTerminalSessionsPerUser=20`、`MaxSftpSessionsPerUser=4`；保存后对新建立的连接/会话生效。其中 `terminalHeartbeatIntervalSeconds`、`maxTerminalSessionsPerUser` 通过 `GET /api/users/limits` 同步给前端，用于终端主动探活间隔与终端标签页上限。
 - 凭据字段限制：密码/口令 ≤10000 字符，私钥 ≤50000 字符；主机名 ≤255；用户名 ≤100；分组名 ≤64；主标题截断到 100；
   快捷分组/命令标题 ≤64（清理后 1-64）；快捷命令 ≤2000；终端/管理器路径 ≤4096，文件名 ≤255。
 

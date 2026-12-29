@@ -106,6 +106,82 @@ func (s *serverState) chatSettings() config.ChatConfig {
 	return out
 }
 
+func (s *serverState) notificationSettings() config.NotificationsConfig {
+	out := config.NotificationsConfig{
+		ForwardRetries:        1,
+		ForwardTimeoutSeconds: 10,
+		ChatQuietMs:           1000,
+		ChatMaxWaitMs:         10000,
+		MaxActive:             20,
+		MaxActivePerUser:      3,
+	}
+	if s == nil || s.config == nil {
+		return out
+	}
+	cur := s.config.Get().Notifications
+	out.ForwardRetries = cur.ForwardRetries
+	if out.ForwardRetries < 0 {
+		out.ForwardRetries = 0
+	}
+	out.ForwardTimeoutSeconds = positiveInt(cur.ForwardTimeoutSeconds, out.ForwardTimeoutSeconds)
+	out.ChatQuietMs = positiveInt(cur.ChatQuietMs, out.ChatQuietMs)
+	out.ChatMaxWaitMs = positiveInt(cur.ChatMaxWaitMs, out.ChatMaxWaitMs)
+	if out.ChatMaxWaitMs < out.ChatQuietMs {
+		out.ChatMaxWaitMs = out.ChatQuietMs
+	}
+	out.MaxActive = positiveInt(cur.MaxActive, out.MaxActive)
+	out.MaxActivePerUser = positiveInt(cur.MaxActivePerUser, out.MaxActivePerUser)
+	if out.MaxActivePerUser > out.MaxActive {
+		out.MaxActivePerUser = out.MaxActive
+	}
+	return out
+}
+
+func (s *serverState) sshSettings() config.SSHConfig {
+	out := config.SSHConfig{
+		ConnectTimeoutSeconds:            9,
+		TestTimeoutSeconds:               12,
+		KeepaliveIntervalSeconds:         15,
+		KeepaliveTimeoutSeconds:          10,
+		TerminalHeartbeatIntervalSeconds: 25,
+		TerminalHeartbeatTimeoutSeconds:  100,
+		SFTPIdleTimeoutMinutes:           30,
+		MaxTerminalSessionsPerUser:       20,
+		MaxSFTPSessionsPerUser:           4,
+	}
+	if s == nil || s.config == nil {
+		return out
+	}
+	cur := s.config.Get().SSH
+	out.ConnectTimeoutSeconds = positiveInt(cur.ConnectTimeoutSeconds, out.ConnectTimeoutSeconds)
+	out.TestTimeoutSeconds = positiveInt(cur.TestTimeoutSeconds, out.TestTimeoutSeconds)
+	out.KeepaliveIntervalSeconds = positiveInt(cur.KeepaliveIntervalSeconds, out.KeepaliveIntervalSeconds)
+	out.KeepaliveTimeoutSeconds = positiveInt(cur.KeepaliveTimeoutSeconds, out.KeepaliveTimeoutSeconds)
+	out.TerminalHeartbeatIntervalSeconds = positiveInt(cur.TerminalHeartbeatIntervalSeconds, out.TerminalHeartbeatIntervalSeconds)
+	out.TerminalHeartbeatTimeoutSeconds = positiveInt(cur.TerminalHeartbeatTimeoutSeconds, out.TerminalHeartbeatTimeoutSeconds)
+	if out.TerminalHeartbeatTimeoutSeconds <= out.TerminalHeartbeatIntervalSeconds {
+		out.TerminalHeartbeatTimeoutSeconds = out.TerminalHeartbeatIntervalSeconds * 2
+	}
+	out.SFTPIdleTimeoutMinutes = positiveInt(cur.SFTPIdleTimeoutMinutes, out.SFTPIdleTimeoutMinutes)
+	out.MaxTerminalSessionsPerUser = positiveInt(cur.MaxTerminalSessionsPerUser, out.MaxTerminalSessionsPerUser)
+	out.MaxSFTPSessionsPerUser = positiveInt(cur.MaxSFTPSessionsPerUser, out.MaxSFTPSessionsPerUser)
+	return out
+}
+
+func (s *serverState) operationsSettings() config.OperationsConfig {
+	out := config.OperationsConfig{
+		RestartCooldownSeconds:           30,
+		ReminderSchedulerIntervalSeconds: 30,
+	}
+	if s == nil || s.config == nil {
+		return out
+	}
+	cur := s.config.Get().Operations
+	out.RestartCooldownSeconds = positiveInt(cur.RestartCooldownSeconds, out.RestartCooldownSeconds)
+	out.ReminderSchedulerIntervalSeconds = positiveInt(cur.ReminderSchedulerIntervalSeconds, out.ReminderSchedulerIntervalSeconds)
+	return out
+}
+
 func (s *serverState) fileRevisionLimits() (maxCount int, maxFileBytes, maxUserBytes int64) {
 	maxCount = fileRevisionMaxCount
 	maxFileBytes = fileRevisionMaxBytesPerFile

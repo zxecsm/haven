@@ -146,6 +146,7 @@
   - `Limits.Reminders.Pending`（默认 5000）、`Limits.Reminders.Total`（默认 20000）；
   - `Limits.Bulk`（默认 5000）；
   - `Limits.Notifications.Max`（默认 1000，统一通知上限）；
+  - `Operations.ReminderSchedulerIntervalSeconds`（默认 30 秒，管理后台「后台与调度」动态配置，下一轮调度按新值执行）；
   - 提醒相关外部转发默认开启（转发类型默认包含 reminder）。
 - 调度器每轮逐条推送，失败只还原状态等下一轮，不阻塞其他提醒。
 

@@ -129,7 +129,51 @@ func (s *serverState) runReminderSchedulerTick(ctx context.Context) {
 }
 
 func (s *serverState) startReminderScheduler(ctx context.Context) (stop func()) {
-	return s.startReminderSchedulerWithInterval(ctx, reminderSchedulerTickMs, reminderSchedulerFirstMs)
+	return s.startReminderSchedulerDynamic(ctx)
+}
+
+// startReminderSchedulerDynamic 每轮按当前配置重新计算调度间隔，保存新配置后无需重启即可生效。
+func (s *serverState) startReminderSchedulerDynamic(ctx context.Context) (stop func()) {
+	if s == nil || s.db == nil || s.db.SQL == nil {
+		return func() {}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			close(stopCh)
+			<-done
+		})
+	}
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(reminderSchedulerFirstMs)
+		defer timer.Stop()
+		first := true
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-timer.C:
+				if first {
+					first = false
+				}
+				s.runReminderSchedulerTick(ctx)
+				sec := s.operationsSettings().ReminderSchedulerIntervalSeconds
+				if sec <= 0 {
+					sec = 30
+				}
+				timer.Reset(time.Duration(sec) * time.Second)
+			}
+		}
+	}()
+	return stop
 }
 
 // startReminderSchedulerWithInterval is a test-friendly variant allowing a custom

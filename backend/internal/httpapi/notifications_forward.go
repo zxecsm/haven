@@ -913,6 +913,7 @@ func (s *serverState) sendForward(reqCtx context.Context, config forwardConfig, 
 	if attempts > forwardMaxRetries+1 {
 		attempts = forwardMaxRetries + 1
 	}
+	notifCfg := s.notificationSettings()
 	started := timeutil.NowMs()
 	var last *forwardResult
 	var lastErr error
@@ -923,7 +924,7 @@ func (s *serverState) sendForward(reqCtx context.Context, config forwardConfig, 
 			Body:             request.Body,
 			HasBody:          request.HasBody,
 			Headers:          request.Headers,
-			TimeoutMs:        10_000,
+			TimeoutMs:        notifCfg.ForwardTimeoutSeconds * 1000,
 			MaxRedirects:     3,
 			Accept:           "*/*",
 			AllowPrivate:     allowPrivate,
@@ -1028,13 +1029,13 @@ func notifForwardFor(s *serverState) *notifForwardRuntime {
 	return rt
 }
 
-func (rt *notifForwardRuntime) claimSlot(userID string) bool {
+func (rt *notifForwardRuntime) claimSlot(userID string, maxActive, maxPerUser int) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.active >= maxActiveForwards {
+	if rt.active >= maxActive {
 		return false
 	}
-	if rt.activeByUser[userID] >= maxActivePerUser {
+	if rt.activeByUser[userID] >= maxPerUser {
 		return false
 	}
 	rt.active++
@@ -1097,7 +1098,8 @@ func (s *serverState) dispatchForward(notification notificationLike, user *db.Us
 	if notification.ForwardHop >= maxForwardHops {
 		return
 	}
-	if !rt.claimSlot(user.ID) {
+	notifCfg := s.notificationSettings()
+	if !rt.claimSlot(user.ID, notifCfg.MaxActive, notifCfg.MaxActivePerUser) {
 		s.notifDebug("外部通知转发并发已达上限，跳过本次转发",
 			zap.String("userId", user.ID), zap.String("kind", notification.Kind))
 		return
@@ -1105,10 +1107,7 @@ func (s *serverState) dispatchForward(notification notificationLike, user *db.Us
 	ctx := buildForwardContext(notification)
 	allowPrivate := userRowIsSuperadmin(user)
 	selfToken := user.ReceiveToken
-	retries := 1
-	if s != nil && s.config != nil {
-		retries = s.config.Get().Notifications.ForwardRetries
-	}
+	retries := notifCfg.ForwardRetries
 	reqCtx := rt.ctx
 	go func() {
 		defer rt.releaseSlot(user.ID)
@@ -1220,6 +1219,7 @@ func (s *serverState) enqueueChatForward(notification notificationLike, user *db
 	if rt.closed {
 		return
 	}
+	notifCfg := s.notificationSettings()
 	existing := rt.pending[key]
 	if existing != nil {
 		existing.total++
@@ -1227,9 +1227,9 @@ func (s *serverState) enqueueChatForward(notification notificationLike, user *db
 		if len(existing.recent) > chatForwardMaxLine {
 			existing.recent = existing.recent[len(existing.recent)-chatForwardMaxLine:]
 		}
-		remaining := int64(chatForwardMaxWait) - (now - existing.firstAt)
+		remaining := int64(notifCfg.ChatMaxWaitMs) - (now - existing.firstAt)
 		if remaining > 0 {
-			delay := int64(chatForwardQuietMs)
+			delay := int64(notifCfg.ChatQuietMs)
 			if remaining < delay {
 				delay = remaining
 			}
@@ -1244,7 +1244,7 @@ func (s *serverState) enqueueChatForward(notification notificationLike, user *db
 		total:          1,
 		recent:         []notificationLike{notification},
 	}
-	pending.timer = time.AfterFunc(time.Duration(chatForwardQuietMs)*time.Millisecond, func() {
+	pending.timer = time.AfterFunc(time.Duration(notifCfg.ChatQuietMs)*time.Millisecond, func() {
 		s.flushChatForward(key)
 	})
 	rt.pending[key] = pending
