@@ -1735,3 +1735,41 @@ func TestSharesDirectoryHiddenSubpathsAccessible(t *testing.T) {
 		}
 	}
 }
+
+func TestSharesUnlockCookieSurvivesSecretKeyRotation(t *testing.T) {
+	e := shareTestNewEnv(t, nil)
+	note := e.createNote(e.adminCookie, map[string]any{"title": "rotation", "content": "body", "tags": []string{}})
+	share := e.createShare(e.adminCookie, map[string]any{
+		"kind": "note", "target": shareTestStr(note, "id"), "password": "open-sesame",
+	})
+	token := shareTestStr(share, "token")
+	unlocked := e.jsonReq(http.MethodPost, "/api/public/shares/"+token+"/unlock", "", map[string]any{"password": "open-sesame"})
+	if unlocked.code != http.StatusOK {
+		t.Fatalf("unlock=%d %s", unlocked.code, unlocked.body)
+	}
+	cookie := shareTestFindCookie(unlocked.cookies, "haven_share_"+token)
+	if cookie == nil {
+		t.Fatalf("missing unlock cookie")
+	}
+	before := e.store.Get().ShareUnlockSecret
+	if before == "" {
+		t.Fatal("missing share unlock secret")
+	}
+	rotated, err := e.store.Update(func(cfg *config.FileConfig) error {
+		cfg.SecretKeys = config.SecretKeysConfig{
+			Current: "rotated",
+			Keys:    map[string]string{"rotated": strings.Repeat("r", 43)},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.ShareUnlockSecret != before {
+		t.Fatalf("share unlock secret changed after secret key rotation")
+	}
+	again := e.jsonReq(http.MethodGet, "/api/public/shares/"+token, shareTestCookieHeader(cookie), nil)
+	if again.code != http.StatusOK {
+		t.Fatalf("unlock cookie rejected after rotation: %d %s", again.code, again.body)
+	}
+}

@@ -96,19 +96,36 @@ func shareUnlockCookieName(token string) string {
 	return "haven_share_" + token
 }
 
-func (s *serverState) shareUnlockSecret() string {
+// shareUnlockSigningSecret 返回签发分享解锁 Cookie 的独立密钥。
+// 该密钥不随 secretKeys 加密密钥环轮换，避免轮换后访客被要求重新输入分享密码。
+func (s *serverState) shareUnlockSigningSecret() string {
 	if s.config == nil {
 		return ""
 	}
-	cfg := s.config.Get()
-	if cfg.SecretKeys.Keys == nil {
-		return ""
-	}
-	return cfg.SecretKeys.Keys[cfg.SecretKeys.Current]
+	return s.config.Get().ShareUnlockSecret
 }
 
-func (s *serverState) shareUnlockValue(token, passwordHash string) string {
-	secret := s.shareUnlockSecret()
+// shareUnlockVerifySecrets 返回校验解锁 Cookie 时可接受的密钥列表：
+// 首项为独立的解锁签名密钥，其余为旧版本使用加密密钥环签发的 Cookie 兼容密钥。
+func (s *serverState) shareUnlockVerifySecrets() []string {
+	if s.config == nil {
+		return nil
+	}
+	cfg := s.config.Get()
+	secrets := make([]string, 0, 1+len(cfg.SecretKeys.Keys))
+	if cfg.ShareUnlockSecret != "" {
+		secrets = append(secrets, cfg.ShareUnlockSecret)
+	}
+	for _, key := range cfg.SecretKeys.Keys {
+		if key == "" || key == cfg.ShareUnlockSecret {
+			continue
+		}
+		secrets = append(secrets, key)
+	}
+	return secrets
+}
+
+func shareUnlockValueWithSecret(secret, token, passwordHash string) string {
 	if secret == "" {
 		// 未配置密钥时拒绝签发/校验解锁 cookie，避免退化为空密钥 HMAC。
 		return ""
@@ -116,6 +133,10 @@ func (s *serverState) shareUnlockValue(token, passwordHash string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(token + ":" + passwordHash))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *serverState) shareUnlockValue(token, passwordHash string) string {
+	return shareUnlockValueWithSecret(s.shareUnlockSigningSecret(), token, passwordHash)
 }
 
 func (s *serverState) shareIsUnlocked(c *gin.Context, token, passwordHash string) bool {
@@ -129,13 +150,18 @@ func (s *serverState) shareIsUnlocked(c *gin.Context, token, passwordHash string
 	if err != nil || cookie == nil {
 		return false
 	}
-	expected := s.shareUnlockValue(token, passwordHash)
-	if expected == "" {
-		return false
-	}
 	left := []byte(cookie.Value)
-	right := []byte(expected)
-	return len(left) == len(right) && subtle.ConstantTimeCompare(left, right) == 1
+	for _, secret := range s.shareUnlockVerifySecrets() {
+		expected := shareUnlockValueWithSecret(secret, token, passwordHash)
+		if expected == "" {
+			continue
+		}
+		right := []byte(expected)
+		if len(left) == len(right) && subtle.ConstantTimeCompare(left, right) == 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *serverState) shareAccess(c *gin.Context, token string, row *shareRow) (bool, error) {
