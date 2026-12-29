@@ -371,6 +371,10 @@ func validateForwardConfig(input forwardConfigInput, receiveToken string, allowP
 		if !forwardHeaderNameRe.MatchString(key) {
 			return forwardConfig{}, apperr.BadRequest(fmt.Sprintf("请求头名称不合法：%s", key))
 		}
+		// Go 的 http.Transport 不会用 Header 中的 Host 改写请求主机，直接拒绝以避免误用。
+		if strings.EqualFold(key, "Host") {
+			return forwardConfig{}, apperr.BadRequest("请求头 Host 不能自定义")
+		}
 		text := headers[key]
 		if jsLength(text) > 2000 || strings.ContainsAny(text, "\r\n") {
 			return forwardConfig{}, apperr.BadRequest(fmt.Sprintf("请求头 %s 内容不合法", key))
@@ -736,6 +740,25 @@ type notifSafeResponse struct {
 	FinalURL   *url.URL
 }
 
+// notifURLOrigin 返回 URL 的规范化来源（scheme://host:port），用于判断重定向是否同源。
+func notifURLOrigin(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + host + ":" + port
+}
+
 func notifSafeRequest(parent context.Context, rawURL string, opts notifSafeOptions) (*notifSafeResponse, error) {
 	current, err := bmkParseHTTPURL(rawURL, true, opts.AllowPrivate)
 	if err != nil {
@@ -770,6 +793,7 @@ func notifSafeRequest(parent context.Context, rawURL string, opts notifSafeOptio
 		maxRedirects = 0
 	}
 
+	origin := notifURLOrigin(current)
 	for hop := 0; hop <= maxRedirects; hop++ {
 		var bodyReader io.Reader
 		if hasBody {
@@ -787,8 +811,12 @@ func notifSafeRequest(parent context.Context, rawURL string, opts notifSafeOptio
 		req.Header.Set("Accept", accept)
 		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.5")
 		req.Header.Set("Accept-Encoding", "identity")
-		for key, value := range opts.Headers {
-			req.Header.Set(key, value)
+		// 自定义请求头（可能包含 Authorization/Cookie/API Key 等凭据）只在同源请求中发送，
+		// 跨主机或跨协议重定向时不得继续携带。
+		if notifURLOrigin(current) == origin {
+			for key, value := range opts.Headers {
+				req.Header.Set(key, value)
+			}
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -803,23 +831,33 @@ func notifSafeRequest(parent context.Context, rawURL string, opts notifSafeOptio
 		if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
 			location := resp.Header.Get("Location")
 			if location != "" {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
-				_ = resp.Body.Close()
 				nextURL, parseErr := current.Parse(location)
 				if parseErr != nil {
+					_ = resp.Body.Close()
 					return nil, apperr.BadRequest("URL 格式不正确")
 				}
 				next, parseErr := bmkParseHTTPURL(nextURL.String(), true, opts.AllowPrivate)
 				if parseErr != nil {
+					_ = resp.Body.Close()
 					return nil, parseErr
 				}
-				current = next
-				if status == 301 || status == 302 || status == 303 {
-					method = http.MethodGet
-					body = ""
-					hasBody = false
+				crossOrigin := notifURLOrigin(next) != origin
+				// 307/308 会保留请求方法和请求体：跨源时不再跟随，避免把请求体带到第三方主机。
+				// 301/302/303 会转为 GET 并丢弃请求体，且自定义请求头已在下一跳被过滤，可以继续跟随。
+				if crossOrigin && (status == http.StatusTemporaryRedirect || status == http.StatusPermanentRedirect) &&
+					method != http.MethodGet && method != http.MethodHead {
+					// 不跟随，按 3xx 响应原样返回。
+				} else {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+					_ = resp.Body.Close()
+					current = next
+					if status == 301 || status == 302 || status == 303 {
+						method = http.MethodGet
+						body = ""
+						hasBody = false
+					}
+					continue
 				}
-				continue
 			}
 		}
 
