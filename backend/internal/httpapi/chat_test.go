@@ -225,6 +225,7 @@ func (e *chatTestEnv) req(method, target, cookie string, body any) *chatTestResp
 	}
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	return e.serve(req)
 }
@@ -234,6 +235,7 @@ func (e *chatTestEnv) rawReq(method, target, cookie string, headers map[string]s
 	req := httptest.NewRequest(method, target, bytes.NewReader(body))
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)

@@ -168,6 +168,9 @@ func rtHubDialResponse(env *rtHubTestEnv, cookie, origin string) (*websocket.Con
 
 func rtHubDial(t *testing.T, env *rtHubTestEnv, cookie, origin string) *rtHubWS {
 	t.Helper()
+	if origin == "" {
+		origin = env.server.URL
+	}
 	conn, resp, err := rtHubDialResponse(env, cookie, origin)
 	if err != nil {
 		status := 0
@@ -419,11 +422,11 @@ func TestRealtimeHubHandshakeAuthOriginAndBuildID(t *testing.T) {
 	env := rtHubNewEnv(t)
 	user, _, cookie := rtHubNewUserWithSession(t, env, "rt_hs_user")
 
-	_, resp, err := rtHubDialResponse(env, "", "")
+	_, resp, err := rtHubDialResponse(env, "", env.server.URL)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauth dial err=%v resp=%v", err, resp)
 	}
-	_, resp, err = rtHubDialResponse(env, "sid=not-a-session", "")
+	_, resp, err = rtHubDialResponse(env, "sid=not-a-session", env.server.URL)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("bad cookie dial err=%v resp=%v", err, resp)
 	}
@@ -466,11 +469,15 @@ func TestRealtimeHubHandshakeAuthOriginAndBuildID(t *testing.T) {
 		t.Fatal("isUserConnection should be false for unknown conn")
 	}
 
-	// 非浏览器客户端不带 Origin 也允许连接。
-	sock2 := rtHubDial(t, env, cookie, "")
-	haven2 := sock2.next(2 * time.Second)
-	if haven2["t"] != "haven" {
-		t.Fatalf("expected haven without origin, got %v", haven2)
+	// 缺少 Origin 的 WebSocket 握手一律拒绝（非浏览器客户端需显式携带 Origin）。
+	_, resp, err = rtHubDialResponse(env, cookie, "")
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("missing origin dial err=%v resp=%v", err, resp)
+	}
+	// 协议不一致（Host 相同但 scheme 不同）也不允许。
+	_, resp, err = rtHubDialResponse(env, cookie, "https://"+originHost)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("scheme-mismatch dial err=%v resp=%v", err, resp)
 	}
 }
 
@@ -1055,6 +1062,7 @@ func TestRealtimeHubClipboardConnectionExclusion(t *testing.T) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Origin", env.server.URL)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -1094,7 +1102,7 @@ func TestRealtimeHubClipboardConnectionExclusion(t *testing.T) {
 
 func rtHubDialRaw(t *testing.T, env *rtHubTestEnv, cookie string) (*websocket.Conn, string) {
 	t.Helper()
-	conn, resp, err := rtHubDialResponse(env, cookie, "")
+	conn, resp, err := rtHubDialResponse(env, cookie, env.server.URL)
 	if err != nil {
 		status := 0
 		if resp != nil {

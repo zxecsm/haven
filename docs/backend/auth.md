@@ -24,7 +24,7 @@
 9. `BodyParser`：限制请求体大小（JSON 16MB、表单 5MB、文本 64KB）；JSON 必须以 `{`/`[` 开头、使用 `UseNumber`、拒绝尾随内容；multipart 不预解析。
 10. `session.attachUser`：解析 `sid` Cookie，把当前用户与会话挂到请求上下文；失败不中断（公开路由仍可访问）。
 11. `apiPathLimiter`：对 `/api` 下的请求做全局限流（公开 API 白名单除外），超限返回带 `Retry-After` 的 429。
-12. `VerifyOrigin`：对 `/api` 下非 GET/HEAD/OPTIONS 请求校验 `Origin` 与 `Host` 同源；缺少 `Origin` 放行；`/api/s/` 豁免；不匹配返回 403 `CSRF_ORIGIN`。
+12. `VerifyOrigin`：对 `/api` 下非 GET/HEAD/OPTIONS 请求校验 `Origin` 与请求来源（协议、主机、端口）完整同源；协议按 TLS / 可信代理的 `X-Forwarded-Proto` 解析。携带会话 Cookie 时缺少 `Origin` 直接拒绝，无 Cookie 的客户端仍可省略；`/api/s/:token` 按精确路由豁免；不匹配返回 403 `CSRF_ORIGIN`。
 13. `PublicAPIHeaders`：为 `/api/public*` 设置公开 API 的 CORS 与响应头，`OPTIONS` 直接 204。
 
 - `/api` 未匹配路由统一返回 problem+json 404；非 `/api` 路由交给前端静态资源处理。

@@ -39,9 +39,10 @@ func terminalTestDial(env *sshTestEnv, cookie, hostID, key, origin string) (*web
 	if cookie != "" {
 		headers.Set("Cookie", cookie)
 	}
-	if origin != "" {
-		headers.Set("Origin", origin)
+	if origin == "" {
+		origin = env.server.URL
 	}
+	headers.Set("Origin", origin)
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 5 * time.Second
 	return dialer.Dial(wsURL, headers)
@@ -169,6 +170,46 @@ func TestTerminalWebSocket(t *testing.T) {
 			t.Fatalf("expected 403, got status=%d err=%v", status, err)
 		}
 		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+	})
+
+	t.Run("missing origin upgrade rejected with 403", func(t *testing.T) {
+		wsURL := "ws" + strings.TrimPrefix(env.server.URL, "http") + "/ws/terminal?hostId=" + hostID
+		headers := http.Header{}
+		headers.Set("Cookie", cookie)
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("missing origin should not upgrade")
+		}
+		if resp == nil || resp.StatusCode != http.StatusForbidden {
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+			}
+			t.Fatalf("expected 403, got status=%d err=%v", status, err)
+		}
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+	})
+
+	t.Run("scheme mismatch upgrade rejected with 403", func(t *testing.T) {
+		httpsOrigin := strings.Replace(env.server.URL, "http://", "https://", 1)
+		conn, resp, err := terminalTestDial(env, cookie, hostID, "scheme-origin", httpsOrigin)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("scheme mismatch origin should not upgrade")
+		}
+		if resp == nil || resp.StatusCode != http.StatusForbidden {
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+			}
+			t.Fatalf("expected 403, got status=%d err=%v", status, err)
+		}
+		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
 	})

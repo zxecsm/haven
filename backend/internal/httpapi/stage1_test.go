@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -1047,6 +1048,57 @@ func TestRateLimitsCSRFAndProblems(t *testing.T) {
 	})
 	if same.code != 200 {
 		t.Fatalf("same-origin login status=%d body=%s", same.code, same.body)
+	}
+	// 协议不同（Host 相同）也应拒绝
+	schemeMismatch := csrfTS.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body:    map[string]any{"username": "admin", "password": testAdminPassword},
+		headers: map[string]string{"Origin": "https://example.com", "Host": "example.com"},
+	})
+	if schemeMismatch.code != 403 || schemeMismatch.problem(t).Code != "CSRF_ORIGIN" {
+		t.Fatalf("scheme mismatch status=%d body=%s", schemeMismatch.code, schemeMismatch.body)
+	}
+	// 反代终止 HTTPS 时按可信的 X-Forwarded-Proto 判断协议
+	trustedProxy := newTestServer(t, testServerOptions{trustProxy: "1"})
+	proxied := trustedProxy.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body:       map[string]any{"username": "admin", "password": testAdminPassword},
+		remoteAddr: "10.0.0.1:1234",
+		headers: map[string]string{
+			"Origin":            "https://example.com",
+			"Host":              "example.com",
+			"X-Forwarded-Proto": "https",
+		},
+	})
+	if proxied.code != 200 {
+		t.Fatalf("trusted proxy https login status=%d body=%s", proxied.code, proxied.body)
+	}
+	untrustedProxy := newTestServer(t, testServerOptions{})
+	untrusted := untrustedProxy.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body:       map[string]any{"username": "admin", "password": testAdminPassword},
+		remoteAddr: "10.0.0.1:1234",
+		headers: map[string]string{
+			"Origin":            "https://example.com",
+			"Host":              "example.com",
+			"X-Forwarded-Proto": "https",
+		},
+	})
+	if untrusted.code != 403 || untrusted.problem(t).Code != "CSRF_ORIGIN" {
+		t.Fatalf("untrusted proxy https status=%d body=%s", untrusted.code, untrusted.body)
+	}
+	// 带会话 Cookie 的写请求缺少 Origin 时拒绝
+	csrfCookie, _ := csrfTS.login("admin", testAdminPassword)
+	missingOriginReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	missingOriginReq.Header.Set("Cookie", csrfCookie)
+	missingOriginRec := httptest.NewRecorder()
+	csrfTS.engine.ServeHTTP(missingOriginRec, missingOriginReq)
+	if missingOriginRec.Code != 403 {
+		t.Fatalf("cookie request without origin status=%d body=%s", missingOriginRec.Code, missingOriginRec.Body.String())
+	}
+	// 无 Cookie 的非浏览器客户端仍可不带 Origin（例如登录）
+	noOriginLogin := csrfTS.do(http.MethodPost, "/api/auth/login", requestOptions{
+		body: map[string]any{"username": "admin", "password": testAdminPassword},
+	})
+	if noOriginLogin.code != 200 {
+		t.Fatalf("cookie-less no-origin login status=%d body=%s", noOriginLogin.code, noOriginLogin.body)
 	}
 	// GET 不受 Origin 限制
 	getEvil := csrfTS.do(http.MethodGet, "/api/auth/bootstrap", requestOptions{

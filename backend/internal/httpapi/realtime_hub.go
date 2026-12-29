@@ -214,19 +214,15 @@ func realtimeNormalizeTopics(raw any) []string {
 	return out
 }
 
-func realtimeOriginAllowed(r *http.Request) bool {
+func realtimeOriginAllowed(r *http.Request, scheme string) bool {
 	if r == nil {
 		return false
 	}
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	host := strings.ToLower(strings.TrimSpace(r.Host))
-	if host == "" {
+	values := r.Header.Values("Origin")
+	if len(values) != 1 {
 		return false
 	}
-	return originHostMatches(origin, host)
+	return originMatchesRequest(values[0], r, scheme)
 }
 
 func realtimeSanitizeCloseReason(reason string) string {
@@ -1208,7 +1204,7 @@ func (s *serverState) handleRealtimeWS(c *gin.Context) {
 		return
 	}
 	r := c.Request
-	if !realtimeOriginAllowed(r) {
+	if !realtimeOriginAllowed(r, requestProtocol(c)) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}

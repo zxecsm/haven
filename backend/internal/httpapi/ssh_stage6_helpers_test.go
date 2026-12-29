@@ -169,6 +169,7 @@ func (e *sshTestEnv) doRaw(method, path, contentType string, body io.Reader, coo
 	}
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)

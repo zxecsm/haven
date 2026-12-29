@@ -26,9 +26,10 @@
 
 ### 1.2 写操作与 CSRF
 
-- `POST` / `PUT` / `PATCH` / `DELETE` 如果带 `Origin` 请求头，必须与当前 `Host` 同源，否则返回 `403 CSRF_ORIGIN`。
-- 没有 `Origin` 的请求（curl、服务端调用）会放行。
-- 公开收信接口 `/api/s/:token` 不受 Cookie / Origin 限制，挂载在 CSRF 校验之前。
+- `POST` / `PUT` / `PATCH` / `DELETE` 带 `Origin` 请求头时，必须与当前请求来源（协议、主机、端口）完整同源，否则返回 `403 CSRF_ORIGIN`；协议依据 TLS 与 `TRUST_PROXY` 解析的 `X-Forwarded-Proto` 判断。
+- 携带会话 Cookie 的写请求必须提供同源 `Origin`；没有 Cookie 的请求（curl、服务端调用等）仍可省略 `Origin`。
+- 公开收信接口 `/api/s/:token` 仅依赖 token，不受 Cookie / Origin 限制。
+- WebSocket（`/ws`、`/ws/terminal`）握手必须携带与请求来源完整同源的 `Origin`，非浏览器客户端需显式设置。
 
 ### 1.3 错误格式
 
@@ -1228,7 +1229,7 @@ X-API-Key: <token>
 
 - 地址：`ws(s)://<host>/ws`
 - 使用与 HTTP 相同的 `sid` Cookie 认证
-- 浏览器连接会校验 `Origin` 与 `Host` 同源
+- 浏览器连接会校验 `Origin` 与请求来源（协议、主机、端口）完整同源，且 `Origin` 不可缺失
 - 每个用户最多 10 个连接，单条消息最大 64 KB
 - 服务端每 30 秒心跳检测
 

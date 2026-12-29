@@ -314,6 +314,7 @@ func (s *testServer) do(method, path string, opts requestOptions) *response {
 	}
 	if opts.cookie != "" {
 		req.Header.Set("Cookie", opts.cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	for k, v := range opts.headers {
 		req.Header.Set(k, v)

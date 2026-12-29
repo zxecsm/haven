@@ -175,6 +175,7 @@ func (e *shareTestEnv) do(method, path, cookie string, body any, headers map[str
 	}
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)

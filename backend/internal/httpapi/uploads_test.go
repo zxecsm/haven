@@ -156,6 +156,7 @@ func (e *uploadTestEnv) jsonReq(method, target, cookie string, body any) *upload
 	}
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	return e.serve(req)
 }
@@ -166,6 +167,7 @@ func (e *uploadTestEnv) rawReq(method, target, cookie string, data []byte) *uplo
 	req.Header.Set("Content-Type", "application/octet-stream")
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	return e.serve(req)
 }
@@ -624,6 +626,7 @@ func TestUploadTestLargeMultiChunkConcurrentAndLimits(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPatch, "/api/uploads/"+uidBig+"?offset=0", bytes.NewReader([]byte("x")))
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Cookie", e.adminCookie)
+	req.Header.Set("Origin", "http://example.com")
 	req.ContentLength = 51 * 1024 * 1024
 	declaredBig := e.serve(req)
 	uploadTestExpectProblem(t, declaredBig, http.StatusBadRequest, "BAD_REQUEST", "单次上传内容过大，请重试")

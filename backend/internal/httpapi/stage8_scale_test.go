@@ -43,6 +43,7 @@ func TestStage8HundredWSConnectionsBroadcast(t *testing.T) {
 		groups = append(groups, group)
 		header := http.Header{}
 		header.Set("Cookie", cookie)
+		header.Set("Origin", srv.URL)
 		for i := 0; i < perUser; i++ {
 			c, _, err := websocket.DefaultDialer.Dial(wsURL, header)
 			if err != nil {

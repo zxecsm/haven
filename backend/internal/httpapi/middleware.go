@@ -283,51 +283,89 @@ func NotFoundAPIMiddleware() gin.HandlerFunc {
 	}
 }
 
-// VerifyOriginMiddleware 校验 /api 写请求的 Origin 与 Host 同源。
+// VerifyOriginMiddleware 校验 /api 写请求的 Origin 与请求来源（协议、主机、端口）同源。
 func VerifyOriginMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request == nil || !pathIsAPI(c.Request.URL.Path) {
 			return
 		}
-		// 外部收信接口 /api/s/:token 不受 Cookie / CSRF Origin 校验限制（与原 Node 中间件顺序一致）
-		if strings.HasPrefix(c.Request.URL.Path, "/api/s/") {
+		// 外部收信接口 /api/s/:token 仅依赖不可猜测 token，不使用会话 Cookie，按精确路由豁免。
+		if c.FullPath() == "/api/s/:token" && strings.HasPrefix(c.Request.URL.Path, "/api/s/") {
 			return
 		}
 		if isReadMethod(c.Request.Method) {
 			return
 		}
-		origin := c.GetHeader("Origin")
-		if origin == "" {
+		originValues := c.Request.Header.Values("Origin")
+		if len(originValues) == 0 {
+			// 浏览器写请求必带 Origin；携带会话 Cookie 时不允许缺失，非浏览器无 Cookie 客户端仍放行。
+			if sessionCookieToken(c) == "" {
+				return
+			}
+			abortWithError(c, apperr.New("CSRF_ORIGIN", "请求来源不合法", http.StatusForbidden, ""))
 			return
 		}
-		if originHostMatches(origin, c.Request.Host) {
+		if len(originValues) == 1 && originMatchesRequest(originValues[0], c.Request, requestProtocol(c)) {
 			return
 		}
 		abortWithError(c, apperr.New("CSRF_ORIGIN", "请求来源不合法", http.StatusForbidden, ""))
 	}
 }
 
-func originHostMatches(origin, requestHost string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return false
+type originParts struct {
+	scheme string
+	host   string
+	port   string
+}
+
+// parseOriginValue 解析 origin 头或 scheme://host 形式，返回规范化后的协议、主机与端口。
+// 严格拒绝路径、查询、片段、用户信息、多值与非 http(s) 协议。
+func parseOriginValue(raw string) (originParts, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.Contains(raw, ",") {
+		return originParts{}, false
 	}
-	hostname := strings.ToLower(u.Hostname())
-	if hostname == "" {
-		return false
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil {
+		return originParts{}, false
+	}
+	if u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return originParts{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return originParts{}, false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return originParts{}, false
 	}
 	port := u.Port()
-	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
-		port = ""
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
 	}
-	if strings.Contains(hostname, ":") {
-		hostname = "[" + hostname + "]"
+	return originParts{scheme: scheme, host: host, port: port}, true
+}
+
+// originMatchesRequest 比较 Origin 头与请求的协议（由可信代理/TLS 解析）和 Host。
+func originMatchesRequest(origin string, r *http.Request, scheme string) bool {
+	if r == nil {
+		return false
 	}
-	originHost := hostname
-	if port != "" {
-		originHost += ":" + port
+	scheme = strings.ToLower(strings.TrimSpace(scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
 	}
-	return originHost == strings.TrimSpace(requestHost)
+	want, ok := parseOriginValue(scheme + "://" + strings.TrimSpace(r.Host))
+	if !ok {
+		return false
+	}
+	got, ok := parseOriginValue(origin)
+	return ok && got == want
 }
 
 // ---------------- 压缩（gzip，跳过媒体流与 WebSocket 升级） ----------------

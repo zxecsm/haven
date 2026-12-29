@@ -504,12 +504,15 @@ func (s *serverState) registerTerminalWS(engine *gin.Engine) {
 	engine.GET("/ws/terminal", s.handleTerminalWS)
 }
 
-func terminalSameOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
+func terminalSameOrigin(r *http.Request, scheme string) bool {
+	if r == nil {
+		return false
 	}
-	return originHostMatches(origin, r.Host)
+	values := r.Header.Values("Origin")
+	if len(values) != 1 {
+		return false
+	}
+	return originMatchesRequest(values[0], r, scheme)
 }
 
 func (m *terminalManager) failUpgrade(c *gin.Context, code int, reason, message string, retryable bool) {
@@ -560,7 +563,7 @@ func (s *serverState) handleTerminalWS(c *gin.Context) {
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
-	if !terminalSameOrigin(req) {
+	if !terminalSameOrigin(req, requestProtocol(c)) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
