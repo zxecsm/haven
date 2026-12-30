@@ -128,7 +128,7 @@
    4. 删除数据库记录（外键阻止则跳过），删除关联缩略图。
 4. **清理磁盘孤儿**：清理 blob 目录中没有数据库记录且超过 10 分钟的残留文件（移入隔离区）。
 5. **剪枝空目录**：删除超过宽限期的空目录（跳过符号链接，不删根）。
-6. 返回清理统计（删除引用数、blob 数、释放字节、孤儿文件数、缺失文件数等）；
+6. 返回清理统计（`removedRefs`、`removedBlobs`、`movedBytes`（移入隔离区、尚未真正释放的字节，真正释放要等 `/cleanup-trash`）、`orphanFiles`、`missingFiles`、`removedDirs` 等）；
    任务完成后继续调用 `fileContentCleanupOrphans` 清理无引用的文件草稿/历史版本正文，并合并结果。
 
 ### 清空隔离区 `POST /api/library/cleanup-trash`（后台任务）
@@ -149,11 +149,11 @@
 
 ## 四、后台任务与配置
 
-- 维护任务在启动与定时维护中周期执行（清理过期引用、隔离区、空目录）；挑战清理每分钟执行。
+- 自动维护：`CleanupOrphanRefs` 在启动与每小时执行；`ReconcileLibraryTrash`、`PruneLibraryTrash` 在启动与每天执行；空目录剪枝与无引用 blob 移入隔离区只在超级管理员手动 `POST /api/library/cleanup` 中执行；挑战清理每分钟执行。
 - 配置项：
   - 各模块 `Uploads.*` 上限；
   - `Retention.LibraryTrashDays`（隔离区保留天数，默认 7）；
-  - 清理统一受 `LibraryMaintenance` 互斥锁保护；
+  - 清理统一受 `libraryMaintenanceMu` 互斥锁保护；
   - 秒传上限由各上传上限的最大值决定（无配置时路由硬上限 100GB；probe 自身硬上限 100GB）。
 
 ---

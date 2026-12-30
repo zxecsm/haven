@@ -13,15 +13,15 @@
 ### 中间件链（按执行顺序）
 
 1. `RequestID`：校验或生成请求 ID（ULID），回写到响应头、日志与错误响应。
-2. `AccessLog`：记录方法、脱敏 URL、状态码、耗时、IP、用户、设备等；静态资源小响应不记。
+2. `AccessLog`：记录方法、脱敏 URL、状态码、耗时、IP、用户、设备等；静态资源路径且状态码 < 500 的响应不记。
 3. `Trust`：根据配置解析客户端真实 IP 与协议（见“可信代理”）。
 4. `RequestMetrics`：记录请求指标（管理后台监控使用）。
 5. `SecurityHeaders`：附加 `X-Content-Type-Options`、`X-Frame-Options`、Referrer-Policy、CSP、HSTS 等安全响应头；其中全局 CSP 为 `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; frame-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`（保留内联脚本/样式以兼容 SPA 启动脚本与管理员自定义代码）。
-6. `Compression`：仅对可压缩类型且响应体超过 1KB 时启用 gzip；媒体流、WebSocket、已编码响应跳过。
+6. `Compression`：仅对可压缩类型且响应体达到 1KB 时启用 gzip；媒体流路径、WebSocket 升级请求、不可压缩类型与 1xx/204/304 响应跳过。
 7. `Recovery`：捕获 panic，返回 problem+json 500 并记日志。
 8. `Error`：把业务错误渲染为 `application/problem+json`（含 `status/title/detail/code/requestId/instance`）；
    框架错误按 413/415/400 映射；未识别错误记日志并返回 500，不泄露内部细节。
-9. `BodyParser`：限制请求体大小（JSON 16MB、表单 5MB、文本 64KB）；JSON 必须以 `{`/`[` 开头、使用 `UseNumber`、拒绝尾随内容；multipart 不预解析。
+9. `BodyParser`：限制请求体大小（JSON 16MB、表单 5MB、文本 64KB）；JSON 必须以 `{`/`[` 开头、使用 `UseNumber`、拒绝尾随内容；multipart 不预解析。例外：`/api/notes*` 跳过全局解析，由笔记模块自带的 JSON 解析器处理（默认 16MB、导入 48MB）；`/api/bookmarks/import` 额外接受 `text/html`、`text/plain` 与 JSON 字符串，限额为 `bmkMaxImportBytes`。
 10. `session.attachUser`：解析 `sid` Cookie，把当前用户与会话挂到请求上下文；失败不中断（公开路由仍可访问）。
 11. `apiPathLimiter`：对 `/api` 下的请求做全局限流（公开 API 白名单除外），超限返回带 `Retry-After` 的 429。
 12. `VerifyOrigin`：对 `/api` 下非 GET/HEAD/OPTIONS 请求校验 `Origin` 与请求来源（协议、主机、端口）完整同源；协议按 TLS / 可信代理的 `X-Forwarded-Proto` 解析。携带会话 Cookie 时缺少 `Origin` 直接拒绝，无 Cookie 的客户端仍可省略；`/api/s/:token` 按精确路由豁免；不匹配返回 403 `CSRF_ORIGIN`。
@@ -55,13 +55,13 @@
 
 ### 点选验证码 `GET /api/auth/captcha`（公开）
 
-入口：`handleCaptcha` → `captchaService.issue`
+入口：`handleCaptcha` → `captchaService.issueWithTTL`（TTL 取 `Security.CaptchaTtlSeconds`，默认 120 秒）
 
 - 使用自托管 `go-captcha`（click 文字模式），不依赖外部网络；每次返回 `{ captchaId, masterImage, thumbImage, count, width, height }`，图片为 Base64 Data URL，`count` 为需按顺序点击的文字数（当前固定 3），`width/height` 为主图原始像素尺寸，前端据此把点击位置换算为原图坐标。
-- 支持随主题切换的明暗两套配色：查询参数 `theme=dark` 时返回深色渐变背景配浅色文字，缺省、`theme=light` 或其它未知值回退浅色主题（保留原兼容行为）；两套生成器共用字体、字形尺寸与点击校验逻辑，仅字色与背景不同，启动时各自预渲染背景。
+- 支持随主题切换的明暗两套配色：查询参数 `theme=dark` 时返回深色渐变背景配浅色文字，缺省、`theme=light` 或其它未知值回退浅色主题（保留原兼容行为）；两套生成器共用字体、字形尺寸与点击校验逻辑，仅字色与背景不同；首次请求时（`sync.Once`）才初始化构建器并预渲染背景。
 - 视觉样式为 Haven 定制的柔和渐变背景（Go 程序化生成，替代高饱和图库照片）配墨系文字与轻角度旋转，浅色为浅底深字、深色为深底浅字；主图为 JPEG（质量 80），缩略图为透明底 PNG，仅显示当前主题的提示文字，方便叠加在对应主题的弹窗中展示。
-- 字池为 76 个常用且结构差异较大的汉字，每次随机不重复抽取 5-6 个，其中 3 个作为点击目标。
-- 防机器识别干扰：文字旋转角度扩大至 ±12°~30°；主图在绘制文字后叠加每次随机的贝塞尔曲线、空心圆环与散点噪粒（颜色取自当前主题字色、低透明度叠加，不改变文字位置与点击校验坐标）；缩略图叠加浅色圆与细线背景干扰（数量 3/2，透明度 0.32）。这些干扰只提高简单 OCR 与模板匹配的成本，不能替代限流、失败阈值与短有效期等风控措施。
+- 字池为 75 个常用且结构差异较大的汉字，每次随机不重复抽取 5-6 个，其中 3 个作为点击目标。
+- 防机器识别干扰：文字旋转角度扩大至 ±12°~30°；主图在绘制文字后叠加每次随机的贝塞尔曲线、空心圆环与散点噪粒（颜色取自当前主题字色、低透明度叠加，不改变文字位置与点击校验坐标）；缩略图以当前主题字色（`spec.inkColors`）叠加圆与细线背景干扰（数量 3/2，透明度 0.32）。这些干扰只提高简单 OCR 与模板匹配的成本，不能替代限流、失败阈值与短有效期等风控措施。
 - 状态仅存进程内存：`captchaId` → 有序目标框（点击顺序），有效期 2 分钟；**一次性使用**，无论校验成功、失败还是过期后再次提交都直接作废。
 - 按 IP 限流：`RateLimits.AuthCaptchaPerMinute`（默认 30 次 / 分钟）。
 - 响应带 `Cache-Control: no-store`；生成失败返回 500 `CAPTCHA_UNAVAILABLE`。
@@ -101,7 +101,7 @@
 
 ### 登出 `POST /api/auth/logout`
 
-读取 `sid` Cookie → 按 token 哈希删除会话行 → 清除 Cookie；无需已登录，无会话也返回成功。
+读取 `sid` Cookie → 按 token 哈希删除会话行并关闭该会话的实时/SSH 长连接 → 清除 Cookie，返回 204；无需已登录，无会话也返回成功。
 
 ### 密码哈希
 
@@ -178,8 +178,8 @@
    2. 删除该用户全部会话并断开长连接；
    3. 清理该用户的上传哈希缓存等内存状态；
    4. 取消该用户的后台任务，最多等待 3 秒；
-   5. 删除用户行（关联 SSH known hosts 等随外键级联）；
-   6. 清理因删除用户而失去全部成员的会话及其附件引用；
+   5. 删除用户行，再显式删除该用户的 SSH known hosts（清理失败仅记 warn）；
+   6. 清理因删除用户而失去全部成员的会话及其附件引用（自助注销时失败仅记 warn；管理员删除时失败会返回错误）；
    7. 删除该用户的账号文件目录（上传、回收站、文件管理器用户目录等）；
    8. 清除 Cookie，记录警告日志。
 4. 返回 204。
@@ -204,7 +204,7 @@
 1. 校验 `username` 1-32；可选 `captchaId`/`captchaPoints` 按统一规则校验。
 2. 图片验证码总开关开启时**始终要求验证码**：缺少 → 401 `AUTH_CAPTCHA_REQUIRED`，无效/过期/已用 → 401 `AUTH_CAPTCHA_INVALID`；在查库与占位逻辑之前完成，未知账号同样需要验证码。前端点击免密登录被拦截后弹出 `CaptchaDialog`，通过后携带验证码重试。
 3. 清理过期请求；全局待处理数 ≥10000 → 429。
-4. 若用户不存在、非活跃或不允许远程登录：返回一个结构相同的“占位”请求（随机 requestId、候选数字、过期时间），但不入内存、不占用全局配额、不推送；之后用该 ID 查询过期前返回 pending、过期后返回 expired（防账号枚举）。
+4. 若用户不存在、非活跃或不允许远程登录：返回一个结构相同的“占位”请求（由到期时间与 HMAC 生成的无状态 22 位 requestId、随机数字、过期时间），但不入内存、不占用全局配额、不推送；之后用该 ID 查询过期前返回 pending、过期后返回 expired（防账号枚举）。
 5. 有效用户：同一 IP+UA+账号已有未过期 pending 时复用；否则生成 1 个正确数字（混在 3 个候选中），保存请求并推送 `auth/login-request` 给该用户所有在线设备；单用户超过 3 个时淘汰最旧。
 6. 限流：按 IP 计数，成功请求也占额度。
 

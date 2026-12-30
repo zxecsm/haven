@@ -149,7 +149,7 @@
 
 | 方法 | 路径                    | 说明                                                                    | 认证 |
 | ---- | ----------------------- | ----------------------------------------------------------------------- | ---- |
-| GET  | `/bootstrap`            | 登录页公开配置：`allowRegister`、`siteName`、`customHead`、`customBody` | 公开 |
+| GET  | `/bootstrap`            | 登录页公开配置：`allowRegister`、`customHead`、`customBody` | 公开 |
 | GET  | `/captcha`              | 获取自托管点选文字验证码（一次性，2 分钟有效，登录/注册/免密/分享解锁共用；`?theme=dark` 返回深色主题，缺省浅色） | 公开 |
 | POST | `/login`                | 账号密码登录，可带 6 位动态码或恢复码；账号被风控标记时需带图片验证码  | 公开 |
 | POST | `/register`             | 注册并直接登录；图片验证码开启时始终需要验证码                          | 公开 |
@@ -210,7 +210,7 @@
 | DELETE | `/sessions/:id`             | 吊销指定会话                                                     |
 | POST   | `/avatar`                   | 上传头像（multipart `file`）                                     |
 | DELETE | `/avatar`                   | 删除头像                                                         |
-| GET    | `/avatar/:userId`           | 读取指定用户头像（`size=64                                       | 128 | 256`，`original=1`） |
+| GET    | `/avatar/:userId`           | 读取指定用户头像（默认固定 128px 缩略图，`original=1` 返回原图） |
 
 请求要点：
 
@@ -268,7 +268,7 @@ GET /api/notes?q=关键词&notebookId=01J...&tag=标签&cursor=...&limit=20
 ```
 
 - 不带 `q`：按手动顺序 / 更新时间游标分页，返回 `{ items: NoteSummary[], nextCursor }`
-- 带 `q`：FTS5 全文搜索（1-2 字回退 LIKE），返回 `{ items, nextCursor: null }`
+- 带 `q`：FTS5 全文搜索（1-2 字回退 LIKE），返回 `{ items, nextCursor }`（使用偏移游标 `search:<offset>` 分页，`nextCursor` 为 `null` 表示没有更多）
 
 树查询：
 
@@ -299,7 +299,7 @@ GET /api/notes/stats
 }
 ```
 
-- `PATCH /:id` 支持 `baseUpdatedAt`（乐观锁）；冲突时返回 `409`，错误码 `NOTE_CONFLICT`。
+- `PATCH /:id` 不支持 `baseUpdatedAt` 乐观锁（该字段会被忽略）。
 - `PATCH /:id/position`：`{ notebookId?, parentNoteId?, beforeId?, afterId? }`，`beforeId` 与 `afterId` 不能同时传。
 - `POST /batch/move`：`{ ids, notebookId }`，返回 `{ moved, notes: NoteSummary[] }`。
 - 导入：`{ files: [{ name, content }], notebookId? }`，单次上限由 `limits.bulk` 动态控制（默认 5000）。
@@ -400,7 +400,7 @@ GET /api/notes/stats
 - `POST /unzip`：`{ path, dest? }`
 - `POST /offline`：`{ url, path, name? }`
 - `POST /search/scan`：`{ path?, deep?, force? }`（默认 `path="/"`、`deep=true`、`force=false`）；命中缓存直接返回 `200 { snapshot }`，否则 `202 { task }`，任务完成后用 `snapshot.id` 分页查询
-- `GET /search/page`：`snapshotId`、`q`（必填），`offset?`、`limit?`（1-200）、`sort=name|size|mtime|ctime`、`dir=asc|desc`、`showHidden=0|1`，返回 `{ items, total, offset, limit, hasMore, snapshot }`
+- `GET /search/page`：`snapshotId`、`q`（必填），`offset?`、`limit?`（1-500，超出按 500 处理）、`sort=name|size|mtime|ctime`、`dir=asc|desc`、`showHidden=0|1`，返回 `{ items, total, offset, limit, hasMore, snapshot }`
 - `POST /favorites/batch/delete`：`{ ids }`，返回 `{ removed }`
 - `DELETE /favorites`：清空收藏，返回 `{ removed }`
 - `POST /history/batch/delete`：`{ ids }`，返回 `{ removed }`
@@ -746,7 +746,7 @@ GET /api/notes/stats
 
 - 创建：`{ name, memberIds?, avatar? }`；创建者为群主；每个用户作为群主拥有的群数量受管理后台 `limits.chat.groups` 限制（默认 0 表示不限制），达到上限时返回 400
 - 修改：`{ name?, announcement?, avatar? }`（仅群主可改名称 / 公告 / 头像）
-- 邀请：`{ userIds }`（单次最多 10000，且受群成员上限限制）；任意在群成员都可邀请，不要求是好友，新成员可看全部历史消息；群成员上限由管理后台 `limits.chat.groupMembers` 动态配置（默认 200，含群主）
+- 邀请：`{ userIds }`（单次最多 10000，且受群成员上限限制）；仅群主可邀请，且只能邀请群主的好友；新成员只能看到加入之后的消息；群成员上限由管理后台 `limits.chat.groupMembers` 动态配置（默认 200，含群主）
 - 群昵称：`{ nickname }`（去除首尾空白后最多 32 个字符，留空清除）；活跃成员可改自己的群昵称，群主 / 管理员可改其他成员的群昵称；成员对象含原始 `nickname` 和按查看者解析后的 `displayName`，修改后推 `group-members-changed` 事件
 - 转让：`{ userId }`；群主退出前必须先转让或解散
 - 详情：`{ conversation, members, maxMembers }`；成员含 `role: "owner" | "admin" | "member"`、`nickname`、`displayName`
@@ -1140,6 +1140,8 @@ GET /api/notes/stats
 `removed` / `purged` 是条目数，`files` / `bytes` 是实际释放量，`failed` 是删除失败
 的文件数（失败项不会中断任务，残留由启动时的隔离区清理兜底）。
 
+`DELETE /api/files/trash`（清空回收站）同样返回任务，但任务结果只有 `{ "ok": true }`。
+
 跨挂载点（`EXDEV`）改名失败时不做复制，直接原地删除。
 
 ---
@@ -1152,8 +1154,8 @@ GET /api/notes/stats
 
 | 方法  | 路径        | 说明                                 |
 | ----- | ----------- | ------------------------------------ |
-| GET   | `/settings` | 读取 `{ allowRegister, siteName }`   |
-| PATCH | `/settings` | 修改 `{ allowRegister?, siteName? }` |
+| GET   | `/settings` | 读取 `{ allowRegister }`   |
+| PATCH | `/settings` | 修改 `{ allowRegister? }`（仅超级管理员） |
 
 ### 21.2 管理后台 `/api/admin`
 

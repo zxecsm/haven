@@ -57,7 +57,7 @@
 
 - `ping`：认证通过返回空 envelope。
 - `getlicense`：返回静态有效许可。
-- `getmusicfolders`：返回单个音乐库目录（id `ROOT`）。
+- `getmusicfolders`：返回单个音乐库目录（id `-1`）。
 - `getscanstatus` / `startscan`：固定返回 `scanning=false` 和当前可见曲目数；**不实际扫描文件系统**。
 - `getuser` / `getusers`：返回当前用户；`adminRole` 与 `settingsRole` 按实际角色计算（管理员/超级管理员为 true，普通用户为 false）；下载/上传/管理歌单/取封面权限为 true，其余写权限与 scrobble 为 false。
 - `getopensubsonicextensions`：仅声明歌词扩展（`songLyrics` v1）。
@@ -68,7 +68,7 @@
 - `getartist?id=ar-...`：返回歌手及其专辑（最多 10000 个）。
 - `getalbum?id=al-...`：返回专辑及其歌曲（按创建时间升序，只含查看者可见曲目）。
 - `getmusicdirectory?id=`：
-  - 缺省或 `ROOT`/`1` → 歌手列表；
+  - 缺省、空值或 `-1`/`1` → 歌手列表；
   - `ar-` → 该歌手的专辑；
   - `al-` → 该专辑的曲目；
   - 其他 → 70。
@@ -92,8 +92,8 @@
 - `getplaylists`：只返回本人歌单，按排序值/创建时间。
 - `getplaylist?id=pl-...`：歌单须本人或公开；只返回查看者可见曲目；数量与总时长按可见曲目计算。
 - `getlyrics`：参数需至少含 `id` 或 `artist+title`；最多在 200 首候选中找歌词；无歌词返回 70；
-  支持 LRC 解析（时间标签与 `offset`），有同步行时返回同步结构。
-- `getlyricsbysongid`：按曲目 ID 取歌词，解析规则同上。
+  只返回歌词原文（不解析 LRC、无同步结构）。
+- `getlyricsbysongid`：按曲目 ID 取歌词，解析 LRC（时间标签与 `offset`），`lyricsList.structuredLyrics` 带 `synced` 与每行 `start`。
 - 曲目响应字段：标题/歌手/专辑（缺省补默认文案）、时长秒、大小、相对路径 `歌手/专辑/标题.扩展名`、类型 music、封面 ID（有封面用曲目 ID，否则用专辑 ID）、码率估算、创建/收藏时间、编码后的专辑/歌手 ID。
 
 ### 可见性与过滤
@@ -123,7 +123,7 @@
   - 支持 Range；带 `nosniff` 与长期私有缓存头；
   - `download` 带附件下载头，文件名为标题 + 扩展名；`stream` 为内联。
 - `getcoverart`：可传曲目/专辑/歌手/歌单 ID，内部找到对应首个有封面的曲目；
-  封面不存在返回 70；匿名访问时仅允许公开曲目的封面。
+  封面不存在时按二进制端点错误返回真实 HTTP 404（响应体为错误消息文本，而非 HTTP 200 的 envelope）；匿名访问时仅允许公开曲目的封面。
 - `getavatar`：只能读取当前认证用户自己的头像（用户名大小写不敏感匹配）；无头像返回错误。
 
 ---

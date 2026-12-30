@@ -22,9 +22,9 @@
 ### 2. 字段校验
 
 - URL：去空白后 1-2048 字符，仅允许 `http://` / `https://`；拒绝 URL 内嵌账号密码。
-- 标题：可选，去空白后最多 200 字符；为空时回退为域名（去掉 `www.` 前缀）。更新 URL 时若标题为空会同步重算回退标题。
+- 标题：可选，去空白后最多 200 字符；为空时回退为域名（去掉 `www.` 前缀）。只有请求显式携带 `title`（含空串）时才会重算回退标题（优先用本次的 `url`，否则用原 URL）；只传 `url` 不会改标题。
 - 描述：可选，最多 2000 字符。
-- 标签：按空白拆词、去重，每个截断到 32 字符，最多 20 个。
+- 标签：数组最多 20 项、每项去空白后 1-32 字符（超限直接 400）；通过校验后再按空白拆词、去重（拆分后的数量不再限制）。
 - 分组名：去空白后 1-64 字符。
 - 图标：客户端传入的是 blob hash；必须指向图片 MIME 且已存在（由图标上传/抓取产生的图标预览引用或已有书签引用）。
 - ID 均为 ULID；路径 ID 非 ULID 返回 400。
@@ -90,7 +90,7 @@
 
 入口：`handleBmkList` → `bmkList`
 
-1. 参数：`scope=all|ungrouped|group`（默认 `all`）；`group` 需 `groupId`；`q` ≤100；`page`/`pageSize` 二选一（`pageSize`/`limit` 1-200，默认 60）；`cursor` 与 `page` 互斥。
+1. 参数：`scope=all|ungrouped|group`（默认 `all`）；`group` 需 `groupId`；`q` ≤100；`page`/`pageSize`（`pageSize`/`limit` 1-200，默认 60）；`cursor` 与 `page` 可同时传，同时存在时以 `cursor` 为准。
 2. 只返回未删除书签（分组删除时书签会进回收站）；`scope=group` 按分组精确过滤。
 3. 游标与 `scope` 绑定并编码排序键；无效/不匹配返回 400。
 4. 返回 `items`、`total`、`page`、`pageSize`、`nextCursor` 以及全量计数 `counts`；页码超过总页数时钳到末页。
@@ -150,7 +150,7 @@
 ### 移动 / 重排 / 定位
 
 - `POST /api/bookmarks/move`：`ids` 与目标 `groupId`（可空=未分组）；要求全部存在且分组有效；更新分组并追加到目标组末尾排序；推送 `bookmark-moved`。
-- `POST /api/bookmarks/reorder`：按提交的 `ids` 顺序重写同级排序；要求全部存在；推送 `bookmark-reordered`。
+- `POST /api/bookmarks/reorder`：按提交的 `ids` 顺序重写排序（`sort_order` 写入 `index`，从 0 起）；可带 `groupId` 把书签改归到目标分组；要求全部存在；推送 `bookmark-reordered`。
 - `PATCH /api/bookmarks/:id/position`：用 `beforeId` 或 `afterId` 锚点把书签放到目标分组中；以自己为锚点直接返回当前书签；锚点不存在返回 404，锚点不在目标分组返回 400；若同级间隙不足则整体重排为 `(i+1)*1024`；返回更新后的书签并推送 `bookmark-reordered`。
 
 ---
@@ -177,7 +177,7 @@
    1. 子树下所有书签软删除（进回收站，**不移除图标引用**）；
    2. 删除分组记录；
    3. 调用 `bmkRevokeShareTargetsTx` 撤销 `kind=bookmark_group` 且目标在子树内的公开分享。
-3. 提交后推送 `group-removed`、`bookmark-trashed`；若有分享被撤销再推 `shares` 主题。
+3. 提交后推送 `group-removed`；仅当确有书签被软删时再推 `bookmark-trashed`；若有分享被撤销再推 `shares` 主题。
 
 ### 重排 `POST /api/bookmark-groups/reorder`
 
@@ -202,9 +202,9 @@
 入口：`handleBmkFetch`（元数据限流：按用户/IP，每分钟 `RateLimits.BookmarkMetadataPerMinute`）
 
 1. 校验 URL 并做 SSRF 防护：仅 http/https；解析 DNS 后拒绝私有、回环、链路本地、组播及保留网段；禁用代理；重定向最多 5 次且逐跳校验目标地址；仅超级管理员允许私网地址。
-2. 以 9s 总超时抓取页面，页面上限 1MB；要求响应为 HTML 类型（或内容明显为 HTML），否则拒绝。
+2. 抓取页面（超时取 `Bookmarks.MetadataTimeoutMs`，默认 9000ms；页面上限取 `Bookmarks.MaxPageKb`，默认 1024KB）；要求响应为 HTML 类型（或内容明显为 HTML），否则拒绝。
 3. 解析 `<title>`、`og:title`、`og:description`、`twitter:description`、`og:site_name` 及图标候选（`apple-touch-icon`、`icon`、`fluid-icon`、`mask-icon` 等按评分排序），并以 `/favicon.ico` 兜底。
-4. 图标抓取超时 6s、大小上限 `MaxIconKb`；嗅探为图片（排除 SVG 直接存储）后存入 blob，登记为预览引用，返回元数据与图标 hash。
+4. 图标抓取超时取 `Bookmarks.IconTimeoutMs`（默认 6000ms）、大小上限 `Bookmarks.MaxIconKb`（默认 512KB）；嗅探为图片（排除 SVG 直接存储）后存入 blob，登记为预览引用，返回元数据与图标 hash。
 5. 主机级抓取缓存（按 host + 是否允许私网区分）：成功 30 分钟、失败 60 分钟，最多 2000 条；并发信号量 6，同主机请求合并为单飞；TTL 可配置。
    - 边界：返回的图标只是预览，未绑定书签；未使用的预览引用由文件库延迟清理。
 

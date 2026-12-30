@@ -57,7 +57,7 @@
      - `url` ≤2000；`body` ≤20000；`headers` 对象值均为字符串；`kinds` ≤20 项且 ∈ `chat|reminder|friend|presence|task|external`，自动去重；
      - 字段在已保存配置上合并后整体校验；
      - 开启转发时要求：至少 1 个类型、URL 非空、URL 合法（HTTP/HTTPS，非超管拒绝私网/回环等地址）、不能指向自己的收信地址 `/api/s/<自己的收信token>`；
-     - 请求头最多 32 个，名称需符合 HTTP token 规则，值 ≤2000 且不得含 CR/LF；
+     - 请求头最多 32 个，名称需符合 HTTP token 规则且不能是 `Host`（会直接 400），值 ≤2000 且不得含 CR/LF；
      - 非 GET 请求体不能为空白；`contentType=application/json` 时请求体必须是合法 JSON。
    - `receive.enabled=true` 时若尚无 token 会自动生成（随机 Token，24 字节级别随机串并校验全局唯一）；`false` 不删除 token。
 3. 更新用户记录并广播 `user` 主题 `account-settings`，随后返回最新设置。
@@ -70,7 +70,7 @@
 
 入口：`handleNotifForwardTest`（限流：按用户/IP 每分钟 `RateLimits.ForwardTestPerMinute`，默认 5）
 
-1. 请求体按未嵌套的转发配置字段解析（必须显式启用）；在传入值上直接校验（不与已保存配置合并）。
+1. 请求体按未嵌套的转发配置字段解析，测试时无条件按启用处理（覆盖为 `enabled=true`）；在传入值上直接校验（不与已保存配置合并）。
 2. 构造固定的测试通知（`kind=test`，标题「测试通知」，正文「猫从 Haven 探出头：这是一条测试消息」，`payload.test=true`）。
 3. 同步调用转发逻辑，重试次数取 `Notifications.ForwardRetries`（默认 1），返回 `{ok,status,durationMs,response,attempts}`；网络错误也作为失败结果返回而非 500。
    - 测试不会写入通知中心，也不会被打包成聊天合批。
@@ -121,7 +121,7 @@
 5. 跳数：从 `x-haven-forward-hop` 解析当前跳数；`>= maxForwardHops`（3）时返回 `{ok:true, ignored:true}`。
 6. 解析正文：
    - 字符串：直接作为文本；
-   - JSON 对象：依次取第一个非空的 `text`/`message`/`body`/`content`，以及 `title`、`silent`（布尔）；
+   - JSON 对象：按 JS `??` 语义取第一个「存在且非 null」的 `text`/`message`/`body`/`content`（即使为空串或非字符串也会停止回退，再转成字符串），以及 `title`、`silent`（布尔）；
    - 空时回退查询参数 `text`/`message`/`body`，标题回退 `title`，`silent=1|true`。
 7. 文本去空白后不能为空，截断到 4000；标题默认「外部通知」，截断到 200。
 8. 以 `kind=external`、`app=""`、`payload={external:true, source:"api"}`（静默时附加 `silent:true`）、`refType=external` 写入通知（携带当前 forwardHop，供后续转发继续累加）。
@@ -151,7 +151,7 @@
 
 ### 3. 发送与重试
 
-- 超时 10 秒，最多跟随 3 次重定向（307/308 保留方法与请求体，301/302/303 转 GET）；响应最多读取 1000 字节（支持 gzip）。
+- 超时 10 秒，最多跟随 3 次重定向（307/308 保留方法与请求体，301/302/303 转 GET）；跨源的 307/308 且方法非 GET/HEAD 时不跟随，直接按 3xx 结果返回；响应最多读取 1000 字节（支持 gzip）。
 - 重试次数取 `Notifications.ForwardRetries`（默认 1），总尝试次数最多 6（1+5）；仅对网络错误、HTTP 429、5xx 重试，间隔 400ms×第几次；其他 4xx/3xx/2xx 立即结束。
 - 成功判定：2xx。结果对象含 `ok/status/durationMs/response/attempts`；网络错误映射为 `status=0` 与响应文本。
 - 关闭服务时会取消未触发的聊天合批与进行中的转发上下文。

@@ -109,7 +109,7 @@
 2. 读取进程 `runtime.MemStats`，进程 RSS 优先取最新指标采样，缺失时尝试 OS 进程内存，仍失败则用 `Sys`。
 3. 采集主机信息（主机名、平台/发行版、内核、架构、CPU 型号、核数、load）与进程信息。
 4. 查询应用数据库：文件大小、WAL 大小及 `PRAGMA page_count/page_size/freelist_count`。
-5. 汇总用户总数/启用/停用/管理员数、在线用户（实时 Hub 与兼容 provider 合并去重）、连接数（Hub 与 provider 取较大值）、会话数、各模块条目与回收站计数、任务状态计数、文件库 blob 数与总字节数、可回收 blob 数与字节数。
+5. 汇总用户总数/启用/停用/管理员数、在线用户（实时 Hub 去重）、连接数、会话数、各模块条目与回收站计数、任务状态计数、文件库 blob 数与总字节数、可回收 blob 数与字节数。
 6. 附带请求快照、指标序列与日志统计（`adminLogStatsForDir`）。
 7. 非超级管理员会被裁剪：`server.dataDir` 置空，`disk.path` 置空（磁盘容量仍返回）。
 8. 只读；可选探测失败时相应字段回退为 0 或默认值，核心 SQL 查询失败则返回错误。
@@ -121,7 +121,7 @@
 
 1. 读取版本、Go 版本、环境名（`NodeEnv` → 环境变量 `NODE_ENV` → `development`）、监听主机/端口、PID。
 2. 计算 `uptime`（模块加载至今秒数，向下钳为 0）与 `startedAt`。
-3. `restartEnabled` 仅在进程环境开启 `AllowRestart` 且已注册重启处理函数时为 true。
+3. `restartEnabled` 仅在进程环境开启 `AllowRestart`（存在 `/.dockerenv` 时自动开启）且已注册重启处理函数时为 true。
 4. 仅超级管理员响应包含 `dataDir`（优先环境变量，否则使用实际数据目录）。
 5. 无副作用。
 
@@ -201,7 +201,7 @@
 ### 2. 日志统计 `GET /logs/stats`
 
 1. 统计 `LogsDir` 下全部 `.log` 文件数量与总大小（不论修改时间）。
-2. 仅扫描 mtime 在最近 24 小时内且总量不超过 16MB 的文件。
+2. 仅扫描 mtime 在最近 24 小时内的文件；每个文件读取前检查累计已扫描字节是否已达 16MB 预算，达到即停止（单文件可能使累计略超预算）。
 3. 归一化后级别为 `error` 或 `fatal` 的条目，按时间分别计入最近 1 小时与最近 24 小时错误数。
 4. 返回 `{ files, size, errors1h, errors24h }`；只读。
 
@@ -224,7 +224,7 @@
    - `page` ≥1 默认 1；`pageSize` 1-100 默认 20；`limit` 1-100，存在时覆盖 `pageSize`；
    - `cursor` ≤4096 字符。
 2. 计算总数与全库汇总 `summary`（总数/启用/停用/管理员数/在线数）；`summary` 不受筛选条件影响。
-3. 在线用户 ID 合并实时 Hub 与兼容 provider 并去重，用于每个条目的 `online`。
+3. 在线用户 ID 取自实时 Hub 并去重，用于每个条目的 `online`。
 4. 非游标模式按创建时间倒序、ID 倒序分页查询，条目附带 `sessionCount` 与最近会话 `lastSeenAt`；若 `page*limit < total` 且结果非空，则基于最后一条的 `(createdAt,id)` 生成 `nextCursor`。
 5. 游标模式先解码游标，scope 必须匹配 `admin:users:<q>:<status>:<role>` 且内容有效，否则 400 `CURSOR_INVALID`「分页游标无效」；按 `(createdAt,id)` 游标之后取 `limit+1` 条，多出时截断并生成下一游标，返回的 `page` 固定为 1。
 6. 返回 `{ items, total, page, pageSize, nextCursor, summary }`。

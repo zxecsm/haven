@@ -28,7 +28,7 @@
   - 引用必须归属当前用户（`chatRef` 校验）；
   - 大小受 `Uploads.ChatImage`（默认 20MB）、`ChatVoice`（10MB）、`ChatFile`（10GB）限制；
   - 图片仅 `image/png|jpeg|gif|webp|avif`，语音仅 `audio/webm|ogg|mpeg|wav|mp4`；
-  - `name` ≤100；`duration` 0-3600 秒，越界归零。
+  - `name` ≤200（服务端落库时截断到 120 字符）；`duration` 0-3600 秒，越界归零。
 - 草稿 0-4000 字符，空草稿等价于删除。
 - 好友数量上限 `Limits.Friends.Max`（默认 5000）；好友申请 TTL `Chat.FriendRequestTtlDays`（默认 30 天），终态保留 `Chat.FriendRequestRetentionDays`（默认 90 天）。
 - 群成员上限 `Limits.Chat.GroupMembers`（默认 200）；建群数量上限 `Limits.Chat.Groups`（0 不限）；群名 1-30 字符；群公告 ≤500；群昵称 ≤32；群头像须为本人上传的常见图片 blob（`<=100` 字段长度）。
@@ -58,9 +58,9 @@
 | POST | `/conversations/batch/pin` | 批量置顶 |
 | POST | `/conversations/batch/mute` | 批量免打扰（好友/群成员分别处理） |
 
-- **列表**：参数 `page`（≥1）、`pageSize`（1-200，默认 200）或 `limit` 覆盖、`q`（≤64，匹配名称/备注/昵称/最后消息）、`cursor`。首次调用会为当前用户确保「文件传输助手」会话存在；排序按置顶优先、最后消息时间降序、会话 ID 升序；游标绑定 `chat:conversations:<q>`。
+- **列表**：参数 `page`（≥1）、`pageSize`（1-200，默认 200）或 `limit` 覆盖、`q`（≤64，匹配群名/用户名/显示名/备注/群昵称，不含最后消息）、`cursor`。首次调用会为当前用户确保「文件传输助手」会话存在；排序按文件传输助手固定最前、置顶优先、最后消息时间降序、会话 ID 升序；游标绑定 `chat:conversations:<q>`。
 - **摘要**：校验成员身份；无线程时自动补建；返回草稿、未读数、最后消息、显示名（备注 > 群昵称 > 显示名 > 用户名）与在线状态（隐身或非好友不显示）。
-- **标记已读**：单条返回切换前未读数并推 `conversation-read`；批量只处理本人仍有效的会话，返回 `{read, conversations}` 并推 `conversationIds`；全部已读汇总当前未读并推 `all-read`。
+- **标记已读**：单条返回切换前未读数并推 `conversation-read`；批量只统计本人仍有效的会话并返回 `{read, conversations}`，但推送的 `conversationIds` 是去重后的全部请求 ID（含不存在/非成员的会话）；全部已读汇总当前未读并推 `all-read`。
 - **置顶**：文件传输助手不可置顶；单条/批量推 `conversation-pinned`。
 - **批量免打扰**：按会话类型分派，群聊更新成员静音、单聊更新好友静音（仅好友）；分别推送 `friend-muted` 与 `group-muted`；返回 `updated` 数量。
 
@@ -77,7 +77,7 @@
 
 - **消息列表**：参数 `before`/`beforeId`、`after`/`afterId`、`limit`（1-200，默认 50）、`q`（≤200，仅匹配文本）、`from`/`to`（毫秒时间戳）；带 `after` 时按时间正序返回增量，否则按时间倒序取最近一页再反转为正序。结果始终按加入水位与清空水位过滤。
 - **发送**：校验成员身份、单聊好友关系、回复目标与内容/附件，事务内插入消息、删除发送者草稿、更新所有成员线程（他人未读 +1）与会话更新时间。成功后向每位成员推送消息事件，并向其他成员写 `chat` 类站内通知（`dedupeKey=\"chat:<会话ID>\"`，静音或免打扰的接收者附 `payload.silent=true`）。
-- **撤回**：仅能撤回本人发送的非系统消息且在自己加入之后；事务内把消息改写为 `type=text`、正文「<名称> 撤回了一条消息」（不保留原附件），重算所有成员线程并返回被撤回消息及回复它们的最新消息；推送 `messages-recalled` 给每位成员；回收不再引用的附件。
+- **撤回**：仅能撤回本人发送的非系统消息且在自己加入之后；事务内把消息改写为 `type=system`、正文「<名称> 撤回了一条消息」（不保留原附件），重算所有成员线程并返回被撤回消息及回复它们的最新消息；推送 `messages-recalled` 给每位成员；回收不再引用的附件。
 - **删除**：仅文件传输助手中可用；删除本人发送的非系统消息并重算线程，返回被删 ID 与更新后的引用回复；推送 `messages-deleted` 并回收附件。
 - **清空**：
   - 普通会话：以当前最新可见消息为水位写入线程的 `cleared_at/cleared_id`，预览「聊天记录已清空」，仅清除对本人可见的历史；推送 `conversation-cleared`，并异步清理已被全员清空的消息。
@@ -139,7 +139,7 @@
 | POST | `/friends/batch-delete` | 批量删除好友（`friendIds`） |
 | POST | `/friends/batch-mute` | 批量设置免打扰（`friendIds` + `muted`） |
 
-- **申请**：不能加自己；双方任一方达到好友上限报错；已是好友 409；若对方已向自己发出未过期申请则直接转为同意（返回 `accepted:true`）；否则创建 `pending` 申请，向目标写 `friend` 站内通知（`dedupeKey=friend-request:<发送者ID>`，会原地覆盖未读）并推 `chat` `friend-request`。
+- **申请**：不能加自己；发起时只检查发送方好友数是否达到上限；已是好友 409；若对方已向自己发出未过期申请则直接转为同意（返回 `accepted:true`）；否则创建 `pending` 申请，向目标写 `friend` 站内通知（`dedupeKey=friend-request:<发送者ID>`，会原地覆盖未读）并推 `chat` `friend-request`。
 - **同意**：仅收件人可处理且申请未过期；双方均检查好友上限；事务内置申请为 `accepted`、建立双向好友、关闭双方其它待处理申请、创建或复用单聊会话；把申请相关未读通知标为已读；向双方推 `friend-accepted` 并提供会话摘要，向申请人写 `friend-accepted` 通知。
 - **拒绝/撤回**：仅收件人/发件人可处理；过期申请会先被置为 `cancelled` 并返回 404；成功后更新状态、写对应 `friend` 通知（`friend-rejected` / `friend-cancelled`），推 `friend-request-rejected` / `friend-request-cancelled`。
 - **备注/免打扰**：必须先为好友；备注截断到 32 字符；推送 `friend-remark` / `friend-muted` 给自己。
@@ -159,7 +159,7 @@
 - 访问权限实时从数据库校验：
   - `/file`、`/thumb`：当前用户仍为某会话成员，且存在一条未撤回的该附件消息在其加入水位与清空水位之后；否则 404。
   - `/avatar`：当前用户仍为使用该头像的群成员；群头像不受个人清空记录影响。
-- 响应头：`Cache-Control: private, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`；头像/图片附加 CSP 沙箱；缩略图首次访问时生成（不超过列表尺寸），失败则直接返回原图。
+- 响应头：`Cache-Control: private, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`；群头像 `/avatar` 附加 CSP 沙箱，`/thumb` 不附加，`/file` 仅在内联 SVG 时附加 `Content-Security-Policy: sandbox`；缩略图首次访问时生成（不超过列表尺寸），失败则直接返回原图。
 
 ---
 

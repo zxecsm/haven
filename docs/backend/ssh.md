@@ -16,7 +16,7 @@
   `QuickCommandsPerGroup=200`、`QuickCommandsTotal=2000`。
 - 批量操作单次最多 `Limits.Bulk`（默认 5000）项。
 - 连接测试限流 `RateLimits.SSHTestPerMinute`（默认 5 次/分钟/用户），作用于 `/hosts/:id/test` 与 `/test`。
-- 运行参数 `SSH`（管理后台「SSH 连接与会话」动态配置）：`ConnectTimeoutSeconds=9`、`TestTimeoutSeconds=12`、`KeepaliveIntervalSeconds=15`、`KeepaliveTimeoutSeconds=10`、`TerminalHeartbeatIntervalSeconds=25`、`TerminalHeartbeatTimeoutSeconds=100`（须大于心跳间隔）、`SFTPIdleTimeoutMinutes=30`、`MaxTerminalSessionsPerUser=20`、`MaxSftpSessionsPerUser=4`；保存后对新建立的连接/会话生效。其中 `terminalHeartbeatIntervalSeconds`、`maxTerminalSessionsPerUser` 通过 `GET /api/users/limits` 同步给前端，用于终端主动探活间隔与终端标签页上限。
+- 运行参数 `SSH`（管理后台「SSH 连接与会话」动态配置）：`ConnectTimeoutSeconds=9`、`TestTimeoutSeconds=12`、`KeepaliveIntervalSeconds=15`、`KeepaliveTimeoutSeconds=10`、`TerminalHeartbeatIntervalSeconds=25`、`TerminalHeartbeatTimeoutSeconds=100`（须大于心跳间隔）、`SFTPIdleTimeoutMinutes=30`、`MaxTerminalSessionsPerUser=20`、`MaxSftpSessionsPerUser=4`；保存后对新建立的连接/会话生效。其中 `sshTerminalHeartbeatIntervalSeconds`、`sshMaxTerminalSessionsPerUser` 通过 `GET /api/users/limits` 同步给前端，用于终端主动探活间隔与终端标签页上限。
 - 凭据字段限制：密码/口令 ≤10000 字符，私钥 ≤50000 字符；主机名 ≤255；用户名 ≤100；分组名 ≤64；主标题截断到 100；
   快捷分组/命令标题 ≤64（清理后 1-64）；快捷命令 ≤10000；终端/管理器路径 ≤4096，文件名 ≤255。
 
@@ -78,8 +78,9 @@
 
 ### 3. 步骤与副作用
 
-- **新建/更新主机**：校验字段与分组 → 检查上限/乐观锁 → 必要时解密旧凭据、合并新凭据并重新加密 → 写入并更新 `sortOrder`
+- **新建主机**：校验字段与分组 → 检查上限/乐观锁 → 必要时解密旧凭据、合并新凭据并重新加密 → 写入并设置 `sortOrder`
   （追加到组末尾）→ 若连接相关字段变化，清理旧地址指纹（无引用时）并关闭该主机已有连接 → 返回公开主机并推 `ssh:{type:"hosts"}`。
+- **更新主机**：流程同上，但不重设 `sortOrder`（仅当补丁显式带 `sortOrder` 时才更新，改分组不会自动移到组末尾）。
 - **读取树/详情**：树直接按用户列出分组+主机（按各自排序）；详情解密凭据失败返回 400「SSH 凭据解密失败，请重新保存」。
 - **删除主机（单/批）**：单条校验存在后删除并清理无引用指纹；批量在事务中要求全部存在（任一不存在回滚并 404），
   删除后逐项清理指纹，提交成功后关闭各主机全部连接；批量返回 `removed` 数。
@@ -164,11 +165,9 @@
 - 入口位于根引擎（非 `/api` 组），无鉴权中间件；`registerTerminalWS` 启动心跳协程。
 - 建连顺序：
   1. 服务关闭中直接 503；`Origin` 必须存在且协议、主机、端口与请求来源完整一致，否则 403。
-  2. URL 参数：`hostId` 必填（缺失以 WS 失败帧返回 4004「缺少主机参数」）；`key`（可选，`^[A-Za-z0-9_-]{1,128}$`）用于
-     同一客户端槽位的重连替换，不合法则忽略。
-  3. 读取会话 Cookie 并解析登录会话（超时 10 秒）；无效则升级后发送失败帧并以代码 4001 `session invalid` 关闭。
-  4. 每用户每分钟最多 240 次升级尝试，超出以 4029 `too many requests` 关闭；每用户最多同时 20 个终端，超出 4029
-     `too many sessions`（提示重试）；同一 `key` 允许短暂占用第 21 槽等新会话就绪后再替换旧会话，若新会话失败旧会话不受影响。
+  2. 读取会话 Cookie 并解析登录会话（超时 10 秒）；无效则升级后发送失败帧并以代码 4001 `session invalid` 关闭。
+  3. 每用户每分钟最多 240 次升级尝试，超出以 4029 `too many requests` 关闭；之后才读取 URL 参数：`hostId` 必填（缺失以 WS 失败帧返回 4004「缺少主机参数」），`key`（可选，`^[A-Za-z0-9_-]{1,128}$`）用于同一客户端槽位的重连替换，不合法则忽略。
+  4. 每用户最多同时 20 个终端，超出 4029 `too many sessions`（提示重试）；同一 `key` 允许短暂占用第 21 槽等新会话就绪后再替换旧会话，若新会话失败旧会话不受影响。
   5. 解析本人主机连接配置（校验私网策略）并再次确认登录会话仍有效；失败发送各自错误帧（4004 host not found / 4001 session invalid）。
   6. 升级 WebSocket（单消息上限 256KB），注册会话并按登录会话当前截止时间设置过期定时器。
   7. 并发拨号 SSH：9 秒超时，打开会话、请求 `xterm-256color` PTY（初始 80×24）并启动 Shell；成功后发送 `{t:"ready"}`，

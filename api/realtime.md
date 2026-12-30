@@ -14,7 +14,7 @@
 - 握手复用 HTTP 会话 Cookie `sid`（`sessionCookieToken` → `session.resolve`）。
 - 升级前检查：
   - 服务正在关闭或 hub 未初始化：返回 `503`。
-  - `Origin` 存在时必须是同源（`Origin` 的 host 与请求 `Host` 匹配，不区分大小写）；不存在 `Origin` 时允许。失败返回 `403`。
+  - 请求必须携带且仅携带一个 `Origin` 请求头，且与请求来源同源（协议、主机、端口与请求一致）；缺失、多值或不同源返回 `403`。
   - 未登录 / 会话无效：返回 `401`。
   - 会话查询内部错误：返回 `500`。
 - 升级后读取上限：单条消息 **64 KiB**（`conn.SetReadLimit(64*1024)`）；接受文本帧与二进制帧，非 JSON 或无法解析为对象的消息静默忽略。
@@ -83,7 +83,7 @@
   - 新消息：`{"conversationId":"...","message": ChatMessage}`（`message.mine` 按接收者计算）。
   - `messages-recalled`：`{"kind":"messages-recalled","conversationId":"...","ids":[...],"messages":[...ChatMessage]}`。
   - `messages-deleted`：`{"kind":"messages-deleted","conversationId":"...","ids":[...],"messages":[...ChatMessage],"conversation": ChatConversation}`（仅文件传输助手，`messages` 为引用被删消息的回复更新）。
-  - `conversation-cleared`：`{"kind":"conversation-cleared","conversationId":"..."}`。
+  - `conversation-cleared`：`{"kind":"conversation-cleared","conversationId":"...","clearedAt":123,"clearedId":"..."}`（`clearedId` 为清空边界消息 ID，清空全部时不带或为空串）。
   - `conversation-read`：`{"kind":"conversation-read","conversationId":"..."}` 或 `{"kind":"conversation-read","conversationIds":[...]}`。
   - `all-read`：`{"kind":"all-read"}`。
   - `conversation-pinned`：`{"kind":"conversation-pinned","conversationId"?:...,"conversationIds":[...],"pinned":bool}`。
@@ -134,7 +134,7 @@
 ### 2.1 连接与鉴权
 
 - 端点：`GET /ws/terminal?hostId=<ULID>&key=<可选>`。
-- 必须同源：`Origin` 缺失时允许；存在时其 host 必须与请求 `Host` 相同，否则在升级前返回 `403`。
+- 必须同源：请求必须携带且仅携带一个 `Origin` 请求头，且与请求来源同源；缺失、多值或不同源在升级前返回 `403`。
 - 鉴权复用 Cookie `sid`；未登录/会话无效时**仍会完成 WebSocket 升级**，随后发送错误帧并以 **4001** 关闭。服务停机中在升级前返回 `503`。
 - `hostId` 缺失或主机配置解析失败：升级后发送错误帧并以 **4004** 关闭。
 - `key` 可选，格式 `^[A-Za-z0-9_-]{1,128}$`（不匹配则忽略）。同一用户使用相同 `key` 再次连接会立即关闭旧终端连接（不发送 `bye`）。

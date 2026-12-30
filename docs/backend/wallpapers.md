@@ -75,15 +75,15 @@
   - `scope=mine`（默认）返回本人未删壁纸；`public` 返回公开且未删壁纸；`favorites` 返回本人收藏且当前仍可见的壁纸；
   - `type` 可选过滤；`page/pageSize` 或游标分页，上限受 `Limits.PageSize` 约束。
   - 收藏列表按收藏时间倒序。
-- `GET /api/wallpapers/counts`：返回对应 scope 的数量（回收站记录仍计入本人配额）。
+- `GET /api/wallpapers/counts`：只返回回收站数量 `{ trash }`（回收站记录仍计入本人配额）。
 
 ### 随机 `GET /api/wallpapers/random`
 
-在“本人可见或公开”的未删壁纸中按 `type` 随机取一条；无记录返回 404。
+只从**本人**未删壁纸中按 `type` 随机取一条（不包含他人的公开壁纸）；无记录返回 `200 null`。
 
 ### 槽位
 
-- `GET /api/wallpapers/slots`：读取用户当前桌面/移动壁纸槽位；若引用的壁纸已不可见、已删除或类型不符，自动清空对应槽位并推送 `user` 的槽位变更事件。
+- `GET /api/wallpapers/slots`：读取用户当前桌面/移动壁纸槽位；若引用的壁纸已不存在、不可见或类型不符，自动清空对应槽位（该查询本身不推送槽位事件）。
 - `PUT /api/wallpapers/slots/:type`：
   1. `type` 只能 `desktop/mobile`；`wallpaperId` 为空表示清除槽位。
   2. 非空时壁纸必须存在、对当前用户可见且类型与槽位一致。
@@ -144,10 +144,10 @@
 
 - **列表** `GET /api/wallpapers/trash`：本人已软删记录，按删除时间倒序游标分页。
 - **恢复** `POST /api/wallpapers/trash/restore`：
-  - `ids` 去重并限批量；必须全部存在、属于本人且处于删除状态，否则整批 404 不生效；
+  - `ids` 去重并限批量；必须全部存在且属于本人（不存在/非本人整批 404）；活跃记录会被忽略（只恢复已删记录，不报错）；
   - 清空 `deleted_at`，推送库与槽位相关通知。
 - **彻底删除** `POST /api/wallpapers/trash/purge`：
-  - 只处理本人已删记录；全部合法才执行（否则整批 404）；
+  - 只处理本人已删记录；不存在、非本人或活跃项直接跳过，其余照常删除并返回数量；
   - 删除业务记录并移除 `wallpaper` 引用，blob 由 blob 清理任务回收；推送事件。
 - **清空** `DELETE /api/wallpapers/trash`：删除本人全部已删记录并移除引用。
 

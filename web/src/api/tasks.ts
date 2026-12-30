@@ -42,6 +42,6 @@ export const tasksApi = {
   },
 
   cleanupThumbnails(scope: ThumbnailScope[]): Promise<{ task: TaskView }> {
-    return post<{ task: TaskView }>('/library/cleanup-thumbnails', { scope });
+    return post<{ task: TaskView }>('/library/cleanup-thumbnails', { scopes: scope });
   },
 };

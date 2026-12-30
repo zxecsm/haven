@@ -16,7 +16,7 @@
 - 数据模型：`id`（ULID）、`user_id`、`title`、`path`（blob 哈希）、`mime`、`width`、`height`、`size`、`created_at`、`deleted_at`。
 - 所有变更操作完成后推送 `images` 事件（`{type:"library"}`），通知前端刷新。
 - 缩略图：列表/缩略图接口使用固定尺寸 320px 的 WebP 智能缩略图，缓存在缩略图目录 `image-host/`；
-  尺寸查询参数若提供必须等于 320，否则 400。
+  `/thumb/:id` 不读取 `size` 查询参数。
 - 访问控制响应：认证读取带 `private, immutable` 缓存；公开读取带 `public, max-age=300, stale-while-revalidate=60`
   （缩略图回退原图时为 `public, max-age=60, stale-while-revalidate=30`）、`ETag` 与跨域资源共享头，
   以便删除或恢复后缓存可重新验证失效；均带 `nosniff` 与 Range 支持（`http.ServeContent`）。
@@ -66,7 +66,7 @@
    2. 生成图片 ULID，建立 `image` 引用；
    3. 再次做配额检查（并发保护，失败移除引用）；
    4. 插入 `image_host`；插入失败则移除引用；若因并发唯一冲突失败则再查一次活跃重复并返回它。
-6. 标题：去空白后按 120 字符截断；为空则由 ULID 后缀加扩展名生成。
+6. 标题：去空白后按 120 字符截断；HTTP 上传时为空则使用原始文件名（服务层直接收到空标题时才由 ULID 后缀加扩展名兜底）。
 7. 推送 `images` 事件，返回 201 及图片信息（含 `id/title/width/height/size/mime/createdAt/url/thumbUrl/markdown/html`）。
    Markdown/HTML 中的标题会做转义。
 

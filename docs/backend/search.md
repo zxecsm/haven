@@ -31,7 +31,7 @@
 2. 懒初始化：如果一个引擎都没有，创建一个默认引擎 Bing
    （字母 `B`、颜色 `#0aa1e0`、地址 `https://www.bing.com/search?q={query}`），并设为当前。
 3. 读取当前引擎偏好；为空或指向已不存在的引擎时，回退为列表中第一个并写回偏好。
-4. 返回引擎列表与 `currentEngineId`。
+4. 返回引擎列表、`currentEngineId` 与 `limits: { engines, history }`。
    - 副作用：仅首次访问或偏好失效时写库；不推送事件。
 
 ### 新建 `POST /api/search/engines`
@@ -39,10 +39,10 @@
 入口：`handleSearchCreateEngine` → `searchCreateEngine`
 
 1. 校验：
-   - `name` 必填，去首尾空白后 1-40 字符；
-   - `letter` 可选，去空白后 0-3 字符；`color` 可选，`#RRGGBB` 格式；`url` 必填 1-2048 字符；`icon` 可选 ≤80 字符。
+   - `name` 必填，去首尾空白后 1-40 字符（超过 40 直接 400「名称过长」）；
+   - `letter` 可选，去空白后 0-3 字符（超过直接 400）；`color` 可选，`#RRGGBB` 格式；`url` 必填 1-2048 字符；`icon` 可选 ≤80 字符。
 2. 地址校验：把模板中的 `{query}` / `%s` 替换成示例词 `haven` 后按 HTTP(S) URL 解析，不合法则报错；保存原始模板。
-3. 规范化：`letter` 为空取名称首字符（仍为空用 `?`，最多 3 字符）；`color` 非法回退默认色；名称按 40 字符截断。
+3. 规范化：`letter` 为空取名称首字符（仍为空用 `?`）；`color` 非法回退默认色。
 4. 在用户锁中开事务：
    1. 数量检查：已有引擎数 ≥ `Engines` 上限（最少按 1）返回 400。
    2. 插入引擎，`sort_order = 当前最大值 + 1024`。

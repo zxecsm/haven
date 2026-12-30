@@ -16,7 +16,7 @@ Subsonic 兼容 API 单独见 `subsonic.md`。
 - 可见规则：本人，或 `public` 且未删除；本人已删除歌曲仅本人可访问封面/元数据（不可流式播放）。
 - 内容（音频、封面、MV）存 blob 库，分别建立 `music`、`music_cover`、`music_video` 引用；回收站中的歌曲仍占引用与配额，彻底删除后才释放。
 - 列表使用游标分页；`pageSize` 默认/上限受配置约束（曲目列表上限 200，`limit` 可覆盖 `pageSize`）；批量 ID 去重后不超过 `Limits.Bulk`（默认 5000）。
-- 实时事件主题：`music`（库/播放/远程控制）、`playlists`、`shares`、`favorites` 等。
+- 实时事件主题：`music`（库/播放/远程控制，以及 `type: "playlists"` 的歌单事件、`type: "favorite"` 的收藏事件）、`shares` 等。
 
 ---
 
@@ -28,27 +28,27 @@ Subsonic 兼容 API 单独见 `subsonic.md`。
 | GET | `/api/music/tracks/counts` | `musicHandleTrackCounts` → `musicCounts` | 计数 |
 | POST | `/api/music/upload` | `musicHandleUpload` → `musicSaveUpload` | multipart 上传 |
 | GET | `/api/music/tracks/:id` | `musicHandleTrackGet` → `musicGet` | 详情（含歌词） |
-| PATCH | `/api/music/tracks/:id` | `musicHandleTrackUpdate` → `musicUpdate` | 修改元数据 |
+| PATCH | `/api/music/tracks/:id` | `musicHandleTrackPatch` → `musicUpdate` | 修改元数据 |
 | POST | `/api/music/tracks/:id/edit` | `musicHandleTrackEdit` → `musicUpdateWithCover` | multipart 改元数据/封面 |
 | PATCH | `/api/music/tracks/:id/favorite` | `musicHandleTrackFavorite` → `musicSetFavorite` | 收藏/取消 |
-| DELETE | `/api/music/tracks/:id` | `musicHandleTrackRemove` → `musicRemove` | 软删除 |
-| DELETE | `/api/music/tracks/:id/video` | `musicHandleTrackVideoRemove` → `musicRemoveVideo` | 移除 MV |
+| DELETE | `/api/music/tracks/:id` | `musicHandleTrackDelete` → `musicRemove` | 软删除 |
+| DELETE | `/api/music/tracks/:id/video` | `musicHandleTrackVideoDelete` → `musicRemoveVideo` | 移除 MV |
 | POST | `/api/music/tracks/:id/save` | `musicHandleTrackSave` → `musicSavePublicTrack` | 保存公开歌曲到本人库 |
-| POST | `/api/music/tracks/batch/favorite` | `musicHandleTracksFavorite` → `musicSetTracksFavorite` | 批量收藏 |
-| POST | `/api/music/tracks/batch/visibility` | `musicHandleTracksVisibility` → `musicSetTracksVisibility` | 批量改可见性 |
-| POST | `/api/music/tracks/batch/delete` | `musicHandleTracksRemove` → `musicRemoveTracks` | 批量软删除 |
-| GET | `/api/music/tracks/trash` | `musicHandleTrashTracks` → `musicTrashTracks` | 回收站列表 |
-| POST | `/api/music/tracks/trash/restore` | `musicHandleTrashRestore` → `musicRestoreTracks` | 恢复 |
-| POST | `/api/music/tracks/trash/purge` | `musicHandleTrashPurge` → `musicPurgeTracks` | 彻底删除 |
-| DELETE | `/api/music/tracks/trash` | `musicHandleTrashEmpty` → `musicEmptyTrackTrash` | 清空回收站 |
-| GET | `/api/music/stream/:id` | `musicHandleStream` → `musicAudioFile` | 音频流（支持 Range） |
-| GET | `/api/music/cover/:id` | `musicHandleCover` → `musicCoverFile` / `musicCoverThumbnail` | 封面/320 缩略图 |
-| GET | `/api/music/video/:id` | `musicHandleVideo` → `musicVideoFile` | MV 文件 |
+| POST | `/api/music/tracks/batch/favorite` | `musicHandleTrackBatchFavorite` → `musicSetTracksFavorite` | 批量收藏 |
+| POST | `/api/music/tracks/batch/visibility` | `musicHandleTrackBatchVisibility` → `musicSetTracksVisibility` | 批量改可见性 |
+| POST | `/api/music/tracks/batch/delete` | `musicHandleTrackBatchDelete` → `musicRemoveTracks` | 批量软删除 |
+| GET | `/api/music/tracks/trash` | `musicHandleTrackTrash` → `musicTrashTracks` | 回收站列表 |
+| POST | `/api/music/tracks/trash/restore` | `musicHandleTrackTrashRestore` → `musicRestoreTracks` | 恢复 |
+| POST | `/api/music/tracks/trash/purge` | `musicHandleTrackTrashPurge` → `musicPurgeTracks` | 彻底删除 |
+| DELETE | `/api/music/tracks/trash` | `musicHandleTrackTrashEmpty` → `musicEmptyTrackTrash` | 清空回收站 |
+| GET | `/api/music/stream/:id` | `musicHandleStreamGet` → `musicAudioFile` | 音频流（支持 Range） |
+| GET | `/api/music/cover/:id` | `musicHandleCoverGet` → `musicCoverFile` / `musicCoverThumbnail` | 封面/320 缩略图 |
+| GET | `/api/music/video/:id` | `musicHandleVideoGet` → `musicVideoFile` | MV 文件 |
 | GET | `/api/music/video-limit` | `musicHandleVideoLimit` → `musicVideoLimit` | MV 大小上限 |
-| GET/PUT | `/api/music/playback` | `musicHandlePlayback` / `musicHandleSetPlayback` | 读取/更新播放状态 |
+| GET/PUT | `/api/music/playback` | `musicHandlePlaybackGet` / `musicHandlePlaybackPut` | 读取/更新播放状态 |
 | GET | `/api/music/devices` | `musicHandleDevices` → `musicDevices` | 在线播放设备 |
 | POST | `/api/music/remote` | `musicHandleRemote` → `musicRemote` | 远程控制其他设备 |
-| GET/POST/PATCH/DELETE | `/api/music/subsonic` | `musicSubsonicStatus/Rotate/SetEnabled/Remove` | Subsonic 账号管理 |
+| GET/POST/PATCH/DELETE | `/api/music/subsonic` | `musicHandleSubsonicStatus/Rotate/SetEnabled/Remove` | Subsonic 账号管理 |
 
 另：`POST /api/files/import-media`（文件管理器，`kind=music`）可批量把目录下音频导入音乐库，详见 `files.md`。
 
@@ -62,8 +62,8 @@ Subsonic 兼容 API 单独见 `subsonic.md`。
 
 1. 校验：
    - 非空，大小不超过 `Uploads.Music`（默认 50MB）；
-   - 扩展名支持 mp3/flac/wav/ogg/m4a/aac/opus/webm，声明 MIME 应为 `audio/*`（缺省按扩展名）；
-   - `visibility` 默认 `private`，仅 `public/private`；
+   - 扩展名支持 mp3/flac/wav/ogg/m4a/aac/opus/webm，声明的 MIME 必须为 `audio/*`（为空或其它类型直接返回 400）；
+   - `visibility` 默认 `private`，仅识别 `public/private`，其它值静默回退为 `private`；
    - `playlistId` 若提供须为 ULID 且歌单属于本人，否则 404。
 2. 存入 blob 库后调用 `musicCreateTrackFromBlob`：
    1. 解析音频标签/内嵌封面/内嵌歌词与时长（支持 WAV/FLAC/MP3/M4A/MP4/OGG/WebM/AAC；解析失败不阻断，时长记 0）；
@@ -93,8 +93,8 @@ Subsonic 兼容 API 单独见 `subsonic.md`。
   - 仅白名单音频 MIME 返回原 MIME，否则回退 `application/octet-stream`；
   - 带 `private, no-cache`、`nosniff`，支持 Range。
 - `GET /api/music/video/:id`：
-  - 曲目须可见且有 MV；仅 `video/mp4` / `video/webm` 否则回退二进制；
-  - 下载文件名为标题 + 扩展名，支持 Range 与 `nosniff`。
+  - 曲目须可见且有 MV；blob MIME 为 `video/webm` 时按 `video/webm` 返回，其余统一按 `video/mp4` 返回（不回退 `application/octet-stream`）；
+  - 下载文件名为标题 + 扩展名（`.webm` / `.mp4`），支持 Range 与 `nosniff`。
 - `GET /api/music/cover/:id`：
   - 曲目可见，或为本人已删曲目（回收站封面可预览）；
   - `size` 参数若提供只允许 320（否则 400），返回 cover 模式 320px WebP 缩略图，失败回退原图；
@@ -106,7 +106,7 @@ Subsonic 兼容 API 单独见 `subsonic.md`。
 
 ### 修改元数据 `PATCH /api/music/tracks/:id`
 
-1. 仅本人可改（否则 403）；至少提供一个字段：标题、歌手、专辑、歌词、可见性、收藏等。
+1. 仅本人可改（否则 403）；至少提供一个字段：标题、歌手、专辑、歌词、封面、可见性（收藏走 `/tracks/:id/favorite`）。
 2. 长度校验同上；重算排序字段；可见性变化会影响其他用户的播放队列并可访问性，推送更新。
 3. 封面替换走 `cover` 字段（须是本人已有 `music_cover` 引用的合法 blob 哈希）。
 
@@ -133,7 +133,7 @@ multipart：可同时改元数据并上传新封面；封面 ≤ `Uploads.MusicC
 - `DELETE /api/music/tracks/:id`：仅本人，软删除（`deleted_at`）；同时从所有用户播放队列移除并推送播放状态变化。
 - 批量删除：去重、限数量；**所有 ID** 必须存在且属于本人，否则整批失败（不跳过）。
 - 回收站：
-  - 列表只含本人已删且未处于播放状态的曲目；
+  - 列表只含本人已删的曲目；
   - 恢复要求全部 ID 存在且为本人已删，否则 404；
   - 彻底删除/清空：删除记录，移除 `music/music_cover/music_video` 引用，并清理各用户播放队列中的引用；blob 由清理任务回收。
 - 移除 MV `DELETE /api/music/tracks/:id/video`：仅本人且当前有 MV；清空 MV 字段并移除 `music_video` 引用。
@@ -150,7 +150,7 @@ multipart：可同时改元数据并上传新封面；封面 ≤ `Uploads.MusicC
 - `GET /api/music/playlists/public`：公开且非自己的歌单，支持 `q`；按收藏数/收藏标志/更新时间排序；默认 20/上限 100。
 - `GET /api/music/playlists/favorites`：本人收藏且当前仍可见（公开或本人）的歌单，上限 500。
 - `GET /api/music/playlists/trash`：本人已删歌单。
-- 歌单的曲目数与总时长按当前查看者可见的曲目统计，因此同一歌单不同用户看到的数量可能不同；
+- 歌单的曲目数按当前查看者可见的曲目统计，因此同一歌单不同用户看到的数量可能不同；
   歌单封面取首曲封面。
 
 ### 创建与修改
@@ -189,7 +189,7 @@ multipart：可同时改元数据并上传新封面；封面 ≤ `Uploads.MusicC
 
 - 每用户一条播放状态：当前设备、当前曲目、播放队列、进度、是否播放、随机/循环模式、更新时间。
 - `PUT` 校验：
-  - `deviceId`、`deviceName` 必填且 ≤64 字符；
+  - `deviceId` 必填且 1-64 字符；`deviceName` 可选且 ≤64 字符（省略时沿用旧值或为空）；
   - `trackId` 若给出必须当前可访问；
   - `queue` 每项为 ULID，去重后只保留当前用户可访问的曲目，数量不超过 `Limits.Music.PlaylistTracks`（默认 2000）；
   - `position` 在 0-86400 秒；`repeat` 为 `off/all/one`（默认 `all`）；`shuffle` 布尔；无当前曲目时 `playing` 无效。
