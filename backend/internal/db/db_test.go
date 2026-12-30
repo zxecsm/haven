@@ -51,19 +51,10 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 4 {
-		t.Fatalf("applied %d migrations, want 4", len(applied))
+	if len(applied) != 1 {
+		t.Fatalf("applied %d migrations, want 1", len(applied))
 	}
 	if applied[0].Version != 1 || applied[0].Name != "init" {
-		t.Fatalf("unexpected migrations: %+v", applied)
-	}
-	if applied[1].Version != 2 || applied[1].Name != "twofa-recovery-code" {
-		t.Fatalf("unexpected migrations: %+v", applied)
-	}
-	if applied[2].Version != 3 || applied[2].Name != "reminder-drop-legacy-remind-at" {
-		t.Fatalf("unexpected migrations: %+v", applied)
-	}
-	if applied[3].Version != 4 || applied[3].Name != "notification-unread-dedupe-unique" {
 		t.Fatalf("unexpected migrations: %+v", applied)
 	}
 

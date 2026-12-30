@@ -29,6 +29,16 @@ CREATE TABLE user (
   updated_at         INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE user_twofa_recovery_code (
+  id         INTEGER PRIMARY KEY,
+  user_id    TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  code_hash  TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (user_id, code_hash)
+) STRICT;
+
+CREATE INDEX idx_user_twofa_recovery_code_user ON user_twofa_recovery_code (user_id);
+
 CREATE TABLE session (
   id           TEXT    PRIMARY KEY,           -- ULID
   user_id      TEXT    NOT NULL REFERENCES user (id) ON DELETE CASCADE,
@@ -183,7 +193,6 @@ CREATE TABLE reminder (
   title       TEXT    NOT NULL,
   note        TEXT    NOT NULL DEFAULT '',
   due_at      INTEGER,
-  remind_at   INTEGER,
   done_at     INTEGER,
   notified_at INTEGER,
   pinned      INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
@@ -686,14 +695,14 @@ CREATE INDEX idx_chat_message_content
   ON chat_message (content);
 
 CREATE INDEX idx_reminder_user
-  ON reminder (user_id, done_at, due_at, remind_at);
+  ON reminder (user_id, done_at, due_at);
 
 CREATE INDEX idx_reminder_pending
-  ON reminder (done_at, notified_at, remind_at, due_at);
+  ON reminder (done_at, notified_at, due_at);
 
 CREATE INDEX idx_reminder_pending_page
   ON reminder (user_id, pinned DESC,
-               (COALESCE(due_at, remind_at, 9007199254740991)) ASC,
+               (COALESCE(due_at, 9007199254740991)) ASC,
                created_at DESC, id ASC)
   WHERE done_at IS NULL;
 
@@ -859,8 +868,8 @@ CREATE INDEX idx_bookmark_icon ON bookmark (icon);
 
 CREATE INDEX idx_search_engine_icon ON search_engine (icon);
 
-CREATE INDEX idx_notification_unread_dedupe
-  ON notification (user_id, dedupe_key) WHERE read_at IS NULL;
+CREATE UNIQUE INDEX idx_notification_unread_dedupe_unique
+  ON notification (user_id, dedupe_key) WHERE read_at IS NULL AND dedupe_key <> '';
 
 CREATE INDEX idx_notification_unread_ref
   ON notification (user_id, kind, ref_id) WHERE read_at IS NULL;
@@ -882,7 +891,7 @@ CREATE INDEX idx_friend_request_status_updated
   ON friend_request (status, updated_at);
 
 CREATE INDEX idx_reminder_due_expression
-  ON reminder (COALESCE(due_at, remind_at))
+  ON reminder (due_at)
   WHERE done_at IS NULL AND notified_at IS NULL;
 
 -- +goose StatementBegin
