@@ -55,8 +55,8 @@ type reminderClearResponse struct {
 }
 
 type reminderCreateInput struct {
-	Title    string
-	Note     string
+	Title  string
+	Note   string
 	DueAt  *int64
 	Pinned bool
 }
@@ -67,8 +67,8 @@ type reminderOptionalInt64 struct {
 }
 
 type reminderUpdateInput struct {
-	Title    *string
-	Note     *string
+	Title  *string
+	Note   *string
 	DueAt  reminderOptionalInt64
 	Pinned *bool
 }
@@ -756,13 +756,13 @@ func (s *serverState) reminderCreate(ctx context.Context, userID string, input *
 			return apperr.BadRequest(fmt.Sprintf("待办总数已达上限（%d 条），请先清空已完成待办", totalLimit))
 		}
 		row, err = reminderCreateRow(ctx, tx, reminderCreateRowInput{
-			ID:       id.New(),
-			UserID:   userID,
-			Title:    title,
-			Note:     note,
+			ID:     id.New(),
+			UserID: userID,
+			Title:  title,
+			Note:   note,
 			DueAt:  dueAt,
 			Pinned: input.Pinned,
-			Now:      now,
+			Now:    now,
 		})
 		return err
 	})

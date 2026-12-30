@@ -67,10 +67,10 @@ func reminderScanRow(row reminderScanner) (*reminderRow, error) {
 }
 
 type reminderCreateRowInput struct {
-	ID       string
-	UserID   string
-	Title    string
-	Note     string
+	ID     string
+	UserID string
+	Title  string
+	Note   string
 	DueAt  *int64
 	Pinned bool
 	Now    int64
