@@ -131,7 +131,7 @@
   3. 再次校验抢占到的提醒有效时间仍 ≤ 当前时间，否则把 `notified_at` 还原并跳过；
   4. 生成通知（失败则还原 `notified_at` 记日志，下轮重试；成功则置已通知）。
 - 通知内容：`kind=reminder`，标题为提醒标题，正文为备注（空则“待办已到期”），
-  `payload` 带提醒 ID 与两个时间字段，`dedupeKey = reminder:<提醒ID>:<有效时间>`；
+  `payload` 带提醒 ID 与时间字段（`reminderId`、`dueAt`、`createdAt`），`dedupeKey = reminder:<提醒ID>:<有效时间>`；
   - 统一通知路径：按用户 + 去重键合并未读、推送实时 `notify` 事件、按上限裁剪、按设置外部转发；
 - 不提供周期/重复规则：每条提醒只触发一次；改期会清 `notified_at` 从而可再次触发；
   时区换算完全由前端负责，后端只比较毫秒时间戳。

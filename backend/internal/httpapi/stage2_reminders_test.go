@@ -643,7 +643,11 @@ func TestStage2RemindersSchedulerProcessAndReset(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &payloadMap); err != nil {
 		t.Fatalf("payload json: %v (%s)", err, payload)
 	}
-	if payloadMap["reminderId"] != dueID || cr2Num(t, payloadMap["dueAt"]) != dueVal {
+	var dueCreatedAt int64
+	if err := env.db.SQL.QueryRow("SELECT created_at FROM reminder WHERE id = ?", dueID).Scan(&dueCreatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if payloadMap["reminderId"] != dueID || cr2Num(t, payloadMap["dueAt"]) != dueVal || cr2Num(t, payloadMap["createdAt"]) != dueCreatedAt {
 		t.Fatalf("payload=%+v", payloadMap)
 	}
 
@@ -923,5 +927,47 @@ func TestStage2ReminderNotificationCleanupAndSync(t *testing.T) {
 	}
 	if sync := lastNotifySync(); sync["kind"] != "notify-remove" {
 		t.Fatalf("delete sync=%+v", sync)
+	}
+}
+
+func TestStage2ReminderSchedulerClaimNotificationAtomic(t *testing.T) {
+	env := cr2NewEnv(t, nil)
+	now := time.Now().UnixMilli()
+	created := cr2CreateReminder(t, env, map[string]any{"title": "原子通知", "dueAt": now - 1000})
+	reminderID := cr2CreatedID(t, created)
+	if _, err := env.db.SQL.Exec(`CREATE TRIGGER fail_notification_insert
+		BEFORE INSERT ON notification
+		BEGIN
+			SELECT RAISE(FAIL, 'notification insert failed');
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	if sent := env.state.processDueReminders(now); sent != 0 {
+		t.Fatalf("failed notification insert should not count as sent: %d", sent)
+	}
+	if n := cr2ReminderNotifiedAt(t, env, reminderID); n.Valid {
+		t.Fatalf("claim must roll back when notification write fails: %+v", n)
+	}
+	var count int
+	if err := env.db.SQL.QueryRow("SELECT COUNT(*) FROM notification WHERE ref_id = ?", reminderID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("notification rows=%d want 0", count)
+	}
+	if _, err := env.db.SQL.Exec("DROP TRIGGER fail_notification_insert"); err != nil {
+		t.Fatal(err)
+	}
+	if sent := env.state.processDueReminders(now); sent != 1 {
+		t.Fatalf("retry sent=%d want 1", sent)
+	}
+	if n := cr2ReminderNotifiedAt(t, env, reminderID); !n.Valid {
+		t.Fatalf("retry should persist notified_at: %+v", n)
+	}
+	if err := env.db.SQL.QueryRow("SELECT COUNT(*) FROM notification WHERE ref_id = ?", reminderID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("notification rows=%d want 1", count)
 	}
 }

@@ -1163,6 +1163,14 @@ func noteRestoreSubtree(ctx context.Context, q noteQuerier, id, userID string, n
 	return changes, nil
 }
 
+func noteRestoreRootPlacement(ctx context.Context, q noteQuerier, id, userID string, notebookID, parentNoteID *string) error {
+	_, err := q.ExecContext(ctx,
+		`UPDATE note SET notebook_id = ?, parent_note_id = ?
+		 WHERE id = ? AND user_id = ? AND status = 'active'`,
+		noteNullableArgString(notebookID), noteNullableArgString(parentNoteID), id, userID)
+	return err
+}
+
 func notePurge(ctx context.Context, q noteQuerier, id, userID string) (int64, error) {
 	res, err := q.ExecContext(ctx,
 		`DELETE FROM note WHERE id = ? AND user_id = ? AND status = 'trashed'`, id, userID)
@@ -1649,17 +1657,17 @@ func noteDraftFind(ctx context.Context, q noteQuerier, userID, noteID string) (*
 	return &row, nil
 }
 
-func noteDraftSave(ctx context.Context, q noteQuerier, userID, noteID, title, content, tagsText string, now int64) error {
+func noteDraftSave(ctx context.Context, q noteQuerier, userID, noteID, title, content, tagsText string, titlePresent, contentPresent, tagsPresent bool, now int64) error {
 	_, err := q.ExecContext(ctx,
 		`INSERT INTO note_draft (user_id, note_id, title, content, tags_text, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (user_id, note_id)
 		 DO UPDATE SET
-		   title = excluded.title,
-		   content = excluded.content,
-		   tags_text = excluded.tags_text,
+		   title = CASE WHEN ? THEN excluded.title ELSE note_draft.title END,
+		   content = CASE WHEN ? THEN excluded.content ELSE note_draft.content END,
+		   tags_text = CASE WHEN ? THEN excluded.tags_text ELSE note_draft.tags_text END,
 		   updated_at = excluded.updated_at`,
-		userID, noteID, title, content, tagsText, now)
+		userID, noteID, title, content, tagsText, now, titlePresent, contentPresent, tagsPresent)
 	return err
 }
 

@@ -111,6 +111,12 @@ type notifScanner interface {
 	Scan(dest ...any) error
 }
 
+type notifQueryer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 func notifScanNotificationRow(sc notifScanner) (*notificationRow, error) {
 	var n notificationRow
 	var readAt sql.NullInt64
@@ -202,6 +208,17 @@ func (s *serverState) notificationPushWithOptions(input notificationPushInput, f
 	}
 	ctx := context.Background()
 	now := timeutil.NowMs()
+	payloadJSON := s.notifPayloadJSON(input)
+	row, created, err := notifWrite(ctx, s.db.SQL, input, payloadJSON, now)
+	if err != nil {
+		return notificationPublic{Payload: map[string]any{}}, err
+	}
+	pub := notifToPublic(row)
+	s.notifAfterWrite(ctx, input.UserID, pub, created, forwardHop)
+	return pub, nil
+}
+
+func (s *serverState) notifPayloadJSON(input notificationPushInput) string {
 	payloadJSON := "{}"
 	if input.Payload != nil {
 		if data, err := notifJSONMarshal(input.Payload); err == nil {
@@ -210,33 +227,20 @@ func (s *serverState) notificationPushWithOptions(input notificationPushInput, f
 			s.notifDebug("通知载荷序列化失败", zap.Error(err), zap.String("userId", input.UserID))
 		}
 	}
-	dedupeKey := input.DedupeKey
-	existing, err := notifFindUnreadByDedupe(ctx, s.db.SQL, input.UserID, dedupeKey)
-	if err != nil {
-		return notificationPublic{Payload: map[string]any{}}, err
-	}
+	return payloadJSON
+}
 
-	var row *notificationRow
-	if existing != nil {
-		row, err = notifUpdateUnread(ctx, s.db.SQL, existing.ID,
-			input.Kind, input.Title, input.Body, input.App, payloadJSON,
-			input.RefType, input.RefID, now)
-	} else {
-		row, err = notifInsert(ctx, s.db.SQL, id.New(), input.UserID,
-			input.Kind, input.Title, input.Body, input.App, payloadJSON, dedupeKey,
-			input.RefType, input.RefID, now)
+// notifAfterWrite 执行通知写入事务提交后的副作用：实时推送、裁剪与外部转发。
+func (s *serverState) notifAfterWrite(ctx context.Context, userID string, pub notificationPublic, created bool, forwardHop int) {
+	if s == nil || !s.notifDBReady() {
+		return
 	}
-	if err != nil {
-		return notificationPublic{Payload: map[string]any{}}, err
-	}
+	s.pushToUser(userID, "notify", notificationNotifyEvent{Notification: pub})
 
-	pub := notifToPublic(row)
-	s.pushToUser(input.UserID, "notify", notificationNotifyEvent{Notification: pub})
-
-	if existing == nil {
+	if created {
 		if keep := s.notifLimit(); keep > 0 {
-			if trimErr := notifTrim(ctx, s.db.SQL, input.UserID, keep); trimErr != nil {
-				s.notifWarn("通知裁剪失败", zap.String("userId", input.UserID), zap.Error(trimErr))
+			if trimErr := notifTrim(ctx, s.db.SQL, userID, keep); trimErr != nil {
+				s.notifWarn("通知裁剪失败", zap.String("userId", userID), zap.Error(trimErr))
 			}
 		}
 	}
@@ -254,34 +258,56 @@ func (s *serverState) notificationPushWithOptions(input notificationPushInput, f
 		UpdatedAt:  pub.UpdatedAt,
 		ForwardHop: forwardHop,
 	}
-	target, userErr := s.db.Users.FindByID(ctx, input.UserID)
+	target, userErr := s.db.Users.FindByID(ctx, userID)
 	if userErr != nil {
-		s.notifDebug("外部通知转发准备失败", zap.String("userId", input.UserID), zap.Error(userErr))
+		s.notifDebug("外部通知转发准备失败", zap.String("userId", userID), zap.Error(userErr))
 	} else if target != nil {
 		s.forwardNotification(notif, target)
 	}
-	return pub, nil
 }
 
-func notifFindUnreadByDedupe(ctx context.Context, q *sql.DB, userID, dedupeKey string) (*notificationRow, error) {
-	if dedupeKey == "" {
-		return nil, nil
+// notifWrite 在给定查询器（*sql.DB 或 *sql.Tx）中写入通知，返回记录与是否新建。
+// dedupeKey 非空时先原地合并同用户的未读通知；并发插入由唯一部分索引兜底，
+// 遇到唯一冲突后重试更新，保证不会产生重复未读记录。
+func notifWrite(ctx context.Context, q notifQueryer, input notificationPushInput, payloadJSON string, now int64) (*notificationRow, bool, error) {
+	attempts := 1
+	if input.DedupeKey != "" {
+		attempts = 3
 	}
-	row, err := notifScanNotificationRow(q.QueryRowContext(ctx,
-		`SELECT `+notificationColumns+` FROM notification
-		 WHERE user_id = ? AND dedupe_key = ? AND read_at IS NULL
-		 ORDER BY updated_at DESC
-		 LIMIT 1`, userID, dedupeKey))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+	for i := 0; i < attempts; i++ {
+		if input.DedupeKey != "" {
+			row, err := notifUpdateUnreadByDedupe(ctx, q, input.UserID, input.DedupeKey,
+				input.Kind, input.Title, input.Body, input.App, payloadJSON,
+				input.RefType, input.RefID, now)
+			if err != nil {
+				return nil, false, err
+			}
+			if row != nil {
+				return row, false, nil
+			}
+		}
+		row, err := notifInsert(ctx, q, id.New(), input.UserID,
+			input.Kind, input.Title, input.Body, input.App, payloadJSON, input.DedupeKey,
+			input.RefType, input.RefID, now)
+		if err == nil {
+			return row, true, nil
+		}
+		if input.DedupeKey == "" || !notifIsUniqueConstraintErr(err) {
+			return nil, false, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return row, nil
+	return nil, false, errors.New("notification dedupe conflict")
 }
 
-func notifInsert(ctx context.Context, q *sql.DB, notifID, userID, kind, title, body, app, payload, dedupeKey, refType, refID string, now int64) (*notificationRow, error) {
+func notifIsUniqueConstraintErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint failed") || strings.Contains(msg, "constraint failed: unique")
+}
+
+func notifInsert(ctx context.Context, q notifQueryer, notifID, userID, kind, title, body, app, payload, dedupeKey, refType, refID string, now int64) (*notificationRow, error) {
 	row, err := notifScanNotificationRow(q.QueryRowContext(ctx,
 		`INSERT INTO notification
 			(id, user_id, kind, title, body, app, payload, dedupe_key, ref_type, ref_id, read_at, created_at, updated_at)
@@ -295,15 +321,18 @@ func notifInsert(ctx context.Context, q *sql.DB, notifID, userID, kind, title, b
 	return row, nil
 }
 
-func notifUpdateUnread(ctx context.Context, q *sql.DB, notifID, kind, title, body, app, payload, refType, refID string, now int64) (*notificationRow, error) {
+func notifUpdateUnreadByDedupe(ctx context.Context, q notifQueryer, userID, dedupeKey, kind, title, body, app, payload, refType, refID string, now int64) (*notificationRow, error) {
 	row, err := notifScanNotificationRow(q.QueryRowContext(ctx,
 		`UPDATE notification
 		 SET kind = ?, title = ?, body = ?, app = ?, payload = ?,
 		     ref_type = ?, ref_id = ?, updated_at = ?
-		 WHERE id = ? AND read_at IS NULL
+		 WHERE user_id = ? AND dedupe_key = ? AND read_at IS NULL
 		 RETURNING `+notificationColumns,
-		kind, title, body, app, payload, refType, refID, now, notifID,
+		kind, title, body, app, payload, refType, refID, now, userID, dedupeKey,
 	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +340,7 @@ func notifUpdateUnread(ctx context.Context, q *sql.DB, notifID, kind, title, bod
 }
 
 // notifTrim 每用户最多保留 keep 条：先删最旧的已读，再删最旧的未读。
-func notifTrim(ctx context.Context, q *sql.DB, userID string, keep int) error {
+func notifTrim(ctx context.Context, q notifQueryer, userID string, keep int) error {
 	if keep <= 0 {
 		return nil
 	}

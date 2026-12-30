@@ -188,7 +188,7 @@
 读取与翻页：
 
 1. 列出所有 `.log` 文件并按 mtime 降序处理。
-2. 存在 `after` 视为实时尾部模式：每个文件最多读最后 512KB（跳过截断产生的首行残片）；无 `after` 且无 `before` 时每个文件最多读最后 1MB；指定了 `before` 且非实时模式时整文件读取。
+2. 存在 `after` 视为实时尾部模式：每个文件最多读最后 512KB（跳过截断产生的首行残片）；无 `after` 且无 `before` 时每个文件最多读最后 1MB；指定了 `before` 且非实时模式时在剩余 16MB 扫描预算内读取文件，单文件超过剩余预算时只读文件头部并把 `hasMore` 置为 true。
 3. 累计扫描字节达到 16MB 时停止并把 `hasMore` 置为 true；尾部读取因文件超过读取上限被截断时也置 `hasMore`。
 4. 逐行解析 JSON：忽略空行、非 JSON、无有效时间的行；时间支持毫秒数字、数字字符串及若干 ISO8601/RFC3339 格式。
 5. 归一化字段：级别数字/字符串映射为 `trace/debug/info/warn/error/fatal/silent`（`warning→warn`、`dpanic/panic→error`，未知值回退 `info`）；请求 ID/方法/URL/状态码/耗时优先取顶层，缺失时回退 `req`/`res` 内字段。

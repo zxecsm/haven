@@ -435,11 +435,9 @@ func (s *serverState) handleSSHSFTPDelete(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	for _, raw := range paths {
-		if sshSFTPNormalizePath(raw) == "/" {
-			abortWithError(c, apperr.BadRequest("不能删除根目录"))
-			return
-		}
+	if err := sshSFTPRejectRootPaths(paths, "不能删除根目录"); err != nil {
+		abortWithError(c, err)
+		return
 	}
 	user := currentUserFrom(c)
 	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
@@ -480,8 +478,29 @@ func (s *serverState) handleSSHSFTPZip(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	if err := sshSFTPRejectRootPaths(paths, "不能压缩根目录"); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	cleanName, err := sshSFTPSanitizeName(name)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if !strings.HasSuffix(strings.ToLower(cleanName), ".zip") {
+		cleanName += ".zip"
+	}
+	if _, err := sshSFTPSanitizeName(cleanName); err != nil {
+		abortWithError(c, apperr.BadRequest("压缩包名称过长"))
+		return
+	}
 	user := currentUserFrom(c)
-	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+	sess, err := s.sshSFTPRequireSession(c, user.ID, sessionID)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if err := s.sshSFTPValidateTargetDir(sess, dest); err != nil {
 		abortWithError(c, err)
 		return
 	}
@@ -514,8 +533,58 @@ func (s *serverState) handleSSHSFTPUnzip(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	source := sshSFTPNormalizePath(pathValue)
+	if source == "/" || !strings.HasSuffix(strings.ToLower(source), ".zip") {
+		abortWithError(c, apperr.BadRequest("只能解压 zip 文件"))
+		return
+	}
 	user := currentUserFrom(c)
-	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+	sess, err := s.sshSFTPRequireSession(c, user.ID, sessionID)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	info, err := sess.sftp.Stat(source)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			abortWithError(c, apperr.NotFound("压缩包不存在"))
+			return
+		}
+		abortWithError(c, err)
+		return
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		abortWithError(c, apperr.BadRequest("只能解压文件"))
+		return
+	}
+	var parentDir, folder string
+	if dest != nil && strings.TrimSpace(*dest) != "" {
+		normalized := sshSFTPNormalizePath(strings.TrimSpace(*dest))
+		if normalized == "/" {
+			abortWithError(c, apperr.BadRequest("目标路径无效"))
+			return
+		}
+		parentDir = sshSFTPNormalizePath(path.Dir(normalized))
+		folder = path.Base(strings.TrimSuffix(normalized, "/"))
+		if folder == "" || folder == "." || folder == "/" || folder == ".." {
+			abortWithError(c, apperr.BadRequest("目标路径无效"))
+			return
+		}
+	} else {
+		parentDir = sshSFTPNormalizePath(path.Dir(source))
+		folder = path.Base(source)
+		if len(folder) >= 4 && strings.EqualFold(folder[len(folder)-4:], ".zip") {
+			folder = folder[:len(folder)-4]
+		}
+		if folder == "" {
+			folder = "解压文件"
+		}
+	}
+	if clean, err := sshSFTPSanitizeName(folder); err != nil || clean != folder {
+		abortWithError(c, apperr.BadRequest("目标路径无效"))
+		return
+	}
+	if err := s.sshSFTPValidateTargetDir(sess, parentDir); err != nil {
 		abortWithError(c, err)
 		return
 	}
@@ -785,9 +854,37 @@ func sshSFTPBodyPaths(s *serverState, obj map[string]any) ([]string, error) {
 	return paths, nil
 }
 
+func (s *serverState) sshSFTPRequireSession(c *gin.Context, userID, sessionID string) (*sftpSession, error) {
+	return s.sshRuntime().sftp.get(c.Request.Context(), userID, sessionID)
+}
+
 func (s *serverState) sshSFTPValidateSession(c *gin.Context, userID, sessionID string) error {
-	_, err := s.sshRuntime().sftp.get(c.Request.Context(), userID, sessionID)
+	_, err := s.sshSFTPRequireSession(c, userID, sessionID)
 	return err
+}
+
+func sshSFTPRejectRootPaths(paths []string, message string) error {
+	for _, raw := range paths {
+		if sshSFTPNormalizePath(raw) == "/" {
+			return apperr.BadRequest(message)
+		}
+	}
+	return nil
+}
+
+func (s *serverState) sshSFTPValidateTargetDir(sess *sftpSession, raw string) error {
+	dir := sshSFTPNormalizePath(raw)
+	info, err := sess.sftp.Stat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return apperr.BadRequest("目标目录不存在")
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return apperr.BadRequest("目标不是目录")
+	}
+	return nil
 }
 
 func (s *serverState) handleSSHSFTPCopy(c *gin.Context) {
@@ -816,8 +913,17 @@ func (s *serverState) handleSSHSFTPCopy(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	if err := sshSFTPRejectRootPaths(paths, "不能复制根目录"); err != nil {
+		abortWithError(c, err)
+		return
+	}
 	user := currentUserFrom(c)
-	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+	sess, err := s.sshSFTPRequireSession(c, user.ID, sessionID)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if err := s.sshSFTPValidateTargetDir(sess, targetDir); err != nil {
 		abortWithError(c, err)
 		return
 	}
@@ -855,8 +961,17 @@ func (s *serverState) handleSSHSFTPMove(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	if err := sshSFTPRejectRootPaths(paths, "不能移动根目录"); err != nil {
+		abortWithError(c, err)
+		return
+	}
 	user := currentUserFrom(c)
-	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
+	sess, err := s.sshSFTPRequireSession(c, user.ID, sessionID)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	if err := s.sshSFTPValidateTargetDir(sess, targetDir); err != nil {
 		abortWithError(c, err)
 		return
 	}
@@ -903,6 +1018,12 @@ func (s *serverState) handleSSHSFTPMode(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
+	for _, raw := range paths {
+		if sshSFTPNormalizePath(raw) == "/" {
+			abortWithError(c, apperr.Forbidden("不能修改根目录权限"))
+			return
+		}
+	}
 	user := currentUserFrom(c)
 	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {
 		abortWithError(c, err)
@@ -946,6 +1067,12 @@ func (s *serverState) handleSSHSFTPChown(c *gin.Context) {
 	if err != nil {
 		abortWithError(c, err)
 		return
+	}
+	for _, raw := range paths {
+		if sshSFTPNormalizePath(raw) == "/" {
+			abortWithError(c, apperr.Forbidden("不能修改根目录所属用户"))
+			return
+		}
 	}
 	user := currentUserFrom(c)
 	if err := s.sshSFTPValidateSession(c, user.ID, sessionID); err != nil {

@@ -15,7 +15,7 @@
 - 每条通知记录归属一个用户，字段包括 `kind`、`title`、`body`、`app`、`payload`（JSON 对象）、`dedupe_key`、`ref_type`、`ref_id`、`read_at`、`created_at`、`updated_at`。
 - 通知类型（`kind`）：`chat`、`reminder`、`friend`、`presence`、`task`、`external`，以及各业务模块自行定义的类型（如 `share`、系统通知等）。
 - 每用户最多保留 `Limits.Notifications.Max`（默认 1000）条；超出时先删最旧的已读通知，不足再删最旧的未读通知。
-- `dedupeKey` 非空时：若存在同用户、同 `dedupeKey` 且未读的通知，则原地更新其内容与 `updated_at`（不新增记录）；否则插入新记录。
+- `dedupeKey` 非空时：若存在同用户、同 `dedupeKey` 且未读的通知，则原地更新其内容与 `updated_at`（不新增记录）；否则插入新记录。并发写入由唯一部分索引 `idx_notification_unread_dedupe_unique`（排除空 `dedupeKey`）兜底，冲突后重试合并，保证同一用户同一非空 `dedupeKey` 最多一条未读通知。
 - 实时事件主题 `notify`：
   - 新/更新通知：`{notification}`；
   - 状态同步：`{kind:"notify-read"|"notify-remove"|"notify-clear", ids?, unread?}`；`notify-read` 且 `ids` 为空表示全部已读。

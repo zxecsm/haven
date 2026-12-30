@@ -321,10 +321,11 @@ func TestSearchEnginesCRUDAndDefaultBing(t *testing.T) {
 		t.Fatalf("delete last engine=%d %s", delLast.code, delLast.body)
 	}
 
-	// 新增引擎（默认 color/letter 回落）
+	// 新增引擎（默认 letter 回落，非法 color 回退默认色）
 	created := searchTestCreateEngine(t, e, map[string]any{
-		"name": "  搜索  ",
-		"url":  "  https://example.com/search?q={query}  ",
+		"name":  "  搜索  ",
+		"color": "#123",
+		"url":   "  https://example.com/search?q={query}  ",
 	})
 	createdID := searchTestStr(created["id"])
 	if created["name"] != "搜索" || created["letter"] != "搜" || created["color"] != "#0aa1e0" ||
@@ -355,7 +356,6 @@ func TestSearchEnginesCRUDAndDefaultBing(t *testing.T) {
 		{map[string]any{"url": "https://example.com/?q={query}"}, "name：无效输入：期望 string，实际接收 undefined"},
 		{map[string]any{"name": " ", "url": "https://example.com/"}, "name：请输入名称"},
 		{map[string]any{"name": strings.Repeat("a", 41), "url": "https://example.com/"}, "name：名称过长"},
-		{map[string]any{"name": "x", "url": "https://example.com/", "color": "#123"}, "color：颜色格式不正确"},
 		{map[string]any{"name": "x", "url": " "}, "url：请输入搜索地址"},
 		{map[string]any{"name": "x", "url": "ftp://example.com/?q={query}"}, "只支持 http/https 地址"},
 		{map[string]any{"name": "x", "url": "https://example.com/?q={query}", "letter": "ABCD"}, "letter：数值过大：期望 string <=3 字符"},
@@ -392,8 +392,8 @@ func TestSearchEnginesCRUDAndDefaultBing(t *testing.T) {
 	if afterCur["currentEngineId"] != created2ID {
 		t.Fatalf("current engine not persisted: %v", afterCur)
 	}
-	if bad := e.jsonReq(http.MethodPut, "/api/search/current-engine", e.adminCookie, map[string]any{"engineId": "bad"}); bad.code != http.StatusBadRequest ||
-		searchTestProblem(t, bad).Detail != "engineId：ID 格式不正确" {
+	if bad := e.jsonReq(http.MethodPut, "/api/search/current-engine", e.adminCookie, map[string]any{"engineId": "bad"}); bad.code != http.StatusNotFound ||
+		searchTestProblem(t, bad).Detail != "搜索引擎不存在" {
 		t.Fatalf("bad current engine id=%d %s", bad.code, bad.body)
 	}
 	missingID := id.New()
@@ -424,6 +424,10 @@ func TestSearchEnginesCRUDAndDefaultBing(t *testing.T) {
 	patched3Body := searchTestDecode(t, patched3)
 	if patched3Body["color"] != "#AABBCC" || patched3Body["url"] != "https://other.example/?q=%s" {
 		t.Fatalf("unexpected patch3: %s", patched3.body)
+	}
+	if patchedBadColor := e.jsonReq(http.MethodPatch, "/api/search/engines/"+created2ID, e.adminCookie, map[string]any{"color": "not-a-color"}); patchedBadColor.code != http.StatusOK ||
+		searchTestDecode(t, patchedBadColor)["color"] != "#0aa1e0" {
+		t.Fatalf("invalid patch color should fallback default: %d %s", patchedBadColor.code, patchedBadColor.body)
 	}
 	if res := e.jsonReq(http.MethodPatch, "/api/search/engines/"+created2ID, e.adminCookie, map[string]any{"unknown": 1}); res.code != http.StatusBadRequest ||
 		searchTestProblem(t, res).Detail != "参数：至少提供一个字段" {
@@ -789,6 +793,17 @@ func TestSearchHistory(t *testing.T) {
 		t.Fatalf("unexpected latest history: %v", first)
 	}
 
+	// kind=search 超长关键词按 200 字符截断
+	longQuery := strings.Repeat("关", 250)
+	if res := e.jsonReq(http.MethodPost, "/api/search/history", e.adminCookie, map[string]any{"query": longQuery}); res.code != http.StatusNoContent {
+		t.Fatalf("record truncated history=%d %s", res.code, res.body)
+	}
+	truncatedItems := searchTestDecode(t, e.jsonReq(http.MethodGet, "/api/search/history", e.adminCookie, nil))["items"].([]any)
+	gotTruncated := searchTestStr(truncatedItems[0].(map[string]any)["query"])
+	if gotTruncated != strings.Repeat("关", 200) || len([]rune(gotTruncated)) != 200 {
+		t.Fatalf("history query should truncate to 200 chars, got len=%d", len([]rune(gotTruncated)))
+	}
+
 	// 显式 engineId 覆盖当前引擎；无效 engineId 回落到当前引擎
 	custom := searchTestCreateEngine(t, e, map[string]any{
 		"name": "自定义", "url": "https://custom.example/?q={query}",
@@ -855,7 +870,7 @@ func TestSearchHistory(t *testing.T) {
 		detail string
 	}{
 		{map[string]any{"query": "   "}, "query：请输入关键词"},
-		{map[string]any{"query": strings.Repeat("关", 201)}, "query：关键词过长"},
+		{map[string]any{"query": strings.Repeat("关", 2049)}, "query：关键词过长"},
 		{map[string]any{"query": strings.Repeat("关", 2049), "kind": "url"}, "query：关键词过长"},
 		{map[string]any{"query": "ok", "kind": "bad"}, `kind：无效选项：期望以下之一 "search"|"url"`},
 		{map[string]any{"query": "ok", "engineId": "bad"}, "engineId：ID 格式不正确"},

@@ -139,6 +139,10 @@
 
 通过 `GET /api/tasks`、`GET /api/tasks/:id` 查询，或订阅 WebSocket 的 `tasks` 主题。
 
+### 1.8 健康检查
+
+- `GET /api/health`（公开，无需登录）：返回 `{ status: "ok", time }`，用于容器健康检查与可用性探测。
+
 ---
 
 ## 2. 认证 `/api/auth`
@@ -174,13 +178,13 @@
 }
 ```
 
-`passwordless/request` 返回 `{ requestId, number, expiresAt }`，其中 `requestId` 是 22 位随机请求令牌，用于轮询和审批且不在登录页展示；`number` 显示在登录页。账号不存在、被禁用或未开启免密登录时也返回相同结构的 200 占位响应（不会推送审批，`passwordless/status` 始终返回 `pending` 直到过期），避免泄露账号状态。同一设备（IP + User-Agent）重复发起会复用已有请求；单个账号最多保留 3 个待批准请求，超限时淘汰最旧的在途请求而不是拒绝新请求。
+`passwordless/request` 返回 `{ requestId, number, expiresAt }`，其中 `requestId` 是 22 位随机请求令牌，用于轮询和审批且不在登录页展示；`number` 显示在登录页。账号不存在、被禁用或未开启免密登录时也返回相同结构的 200 占位响应（不入内存、不占用全局配额、不会推送审批，过期前 `passwordless/status` 返回 `pending`，过期后返回 `expired`），避免泄露账号状态。同一设备（IP + User-Agent）重复发起会复用已有请求；单个账号最多保留 3 个待批准请求，超限时淘汰最旧的在途请求而不是拒绝新请求。
 
 开启免密登录的账号，其已登录设备通过 `auth` 主题收到 `{ kind: "login-request", requestId, choices, ip, userAgent, expiresAt }`，从 `choices` 的 3 个数字中选择后调用 `approve`。选错一次会返回 400（`code: "PASSWORDLESS_MISMATCH"`）并立即作废该请求，需要重新发起。
 
 任一登录方式成功创建会话（密码登录、注册自动登录、免密登录 `passwordless/status` 下发会话）后，同一账号的其他在线连接会在 `auth` 主题收到新设备登录提醒：`{ kind: "login", sessionId, method: "password" | "passwordless" | "register", device: { browser, os, mobile, label }, ip, at }`。新创建的会话本身会被排除；该事件仅实时推送，不写入通知中心。
 
-`passwordless/status` 返回 `{ status: "pending" }` 或 `{ status: "approved", user, expiresAt }`。
+`passwordless/status` 返回 `{ status: "pending" }`、`{ status: "approved", user, expiresAt }`、`{ status: "expired" }` 或 `{ status: "denied" }`。
 
 ---
 
@@ -191,6 +195,7 @@
 | 方法   | 路径                        | 说明                                                             |
 | ------ | --------------------------- | ---------------------------------------------------------------- |
 | GET    | `/me`                       | 当前用户信息                                                     |
+| GET    | `/limits`                   | 当前运行时限制（批量、SSH、通知、任务、上传等上限）              |
 | PATCH  | `/me`                       | 修改资料                                                         |
 | POST   | `/password`                 | 修改密码                                                         |
 | POST   | `/delete-account`           | 注销账号                                                         |
@@ -932,6 +937,7 @@ GET /api/notes/stats
 
 - `probe`：`{ size, quickHash }`
 - `challenge/verify`：`{ challengeId, responses: [{ index, hash }] }`
+- `cleanup-thumbnails`：`{ scopes: string[] }`，1-6 项，取值 `image-host|chat|music|wallpapers|avatars|files`（兼容旧字段 `scope`）
 - `instant-upload`：`{ challengeId, fullHash, purpose, meta? }`
   - `purpose`：`file`、`chat`、`music`、`music-video`、`wallpaper`、`image`、`avatar`、`bookmark-icon`
   - `meta` 随 purpose 变化（如文件为 `{ path, name, conflict? }`，音乐为 `{ filename, visibility?, playlistId? }`，音乐 MV 为 `{ trackId, name, mime }`）
@@ -1022,6 +1028,8 @@ GET /api/notes/stats
 | POST   | `/sftp/chown`        | 批量修改所属任务 `{ sessionId, paths, uid, gid, recursive? }`    |
 | POST   | `/sftp/exists`       | 批量检查同名项 `{ sessionId, path, names }`                      |
 | POST   | `/sftp/delete`       | 批量删除任务 `{ sessionId, paths }`                             |
+| POST   | `/sftp/zip`          | 压缩任务 `{ sessionId, paths, dest?, name }`                    |
+| POST   | `/sftp/unzip`        | 解压任务 `{ sessionId, path, dest? }`                           |
 | GET    | `/sftp/download`     | 下载（`sessionId`、`path`）                                     |
 | POST   | `/sftp/upload`       | 上传（`sessionId`、`path`、`name`、`conflict?` 查询参数 + multipart `file`，先写临时文件再原子替换） |
 
@@ -1137,6 +1145,8 @@ GET /api/notes/stats
 | 方法 | 路径                 | 说明                                    | 角色       |
 | ---- | -------------------- | --------------------------------------- | ---------- |
 | GET  | `/overview`          | 系统总览（CPU、内存、磁盘、请求统计等） | 管理员     |
+| GET  | `/metrics`           | 请求与资源指标时间序列                  | 管理员     |
+| GET  | `/resources`         | 实时资源快照                            | 管理员     |
 | GET  | `/config`            | 读取完整配置                            | 管理员     |
 | PUT  | `/config`            | 修改配置                                | 管理员     |
 | GET  | `/runtime`           | 运行时信息                              | 管理员     |
@@ -1154,6 +1164,7 @@ GET /api/notes/stats
 | POST   | `/batch`                   | 批量操作 `{ action: "disable"                          | "enable"    | "reset2fa" | "delete", ids }` |
 | PATCH  | `/:id/status`              | 启用 / 停用 `{ status }`                               |
 | PATCH  | `/:id/role`                | 设置角色 `{ role: "admin"                              | "member" }` |
+| POST   | `/:id/transfer-superadmin` | 转让超级管理员（当前实现固定返回 403，不允许转移）     |
 | POST   | `/:id/password`            | 重置密码 `{ password }`                                |
 | POST   | `/:id/2fa/reset`           | 重置两步验证（同时清空恢复码）                         |
 | GET    | `/:id/sessions`            | 用户会话列表                                           |
@@ -1201,7 +1212,7 @@ X-API-Key: <token>
     - `image`：直接返回图片文件（`Content-Type: image/*`，`Cache-Control: no-store`）。
     - `json`：返回 `{ id, title, type, width, height, size, url }`，`url` 指向图片地址。
 - `GET /wallpapers/:id/file`：路径参数 `id` 为公开壁纸 ID（ULID），只允许读取公开壁纸；
-  图片长缓存（`max-age=31536000, immutable`）。
+  图片使用可重新验证的短缓存（`max-age=300, stale-while-revalidate=60`，并带 `ETag`）。
 - `GET /favicon`：
   - `url`（必填）：网址或域名，例如 `https://example.com` 或 `example.com`，最长 2048 字符，仅接受 http / https。
   - `format=image|json`，默认 `image`。

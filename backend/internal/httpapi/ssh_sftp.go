@@ -60,10 +60,31 @@ func sshSessionDeadline(ctx context.Context, s *serverState, sessionID string) *
 /* --------------------------------- 会话管理 -------------------------------- */
 
 type sftpManager struct {
-	state     *serverState
-	mu        sync.Mutex
-	sessions  map[string]*sftpSession
-	userCount map[string]int
+	state           *serverState
+	mu              sync.Mutex
+	sessions        map[string]*sftpSession
+	userCount       map[string]int
+	hostGenerations map[string]uint64
+}
+
+func sshSFTPHostKey(userID, hostID string) string {
+	return userID + "\x00" + hostID
+}
+
+func (m *sftpManager) hostGeneration(userID, hostID string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hostGenerations[sshSFTPHostKey(userID, hostID)]
+}
+
+func (m *sftpManager) registerSession(sess *sftpSession, generation uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hostGenerations[sshSFTPHostKey(sess.userID, sess.hostID)] != generation {
+		return false
+	}
+	m.sessions[sess.id] = sess
+	return true
 }
 
 type sftpSession struct {
@@ -84,9 +105,10 @@ type sftpSession struct {
 
 func newSFTPManager(s *serverState) *sftpManager {
 	return &sftpManager{
-		state:     s,
-		sessions:  make(map[string]*sftpSession),
-		userCount: make(map[string]int),
+		state:           s,
+		sessions:        make(map[string]*sftpSession),
+		userCount:       make(map[string]int),
+		hostGenerations: make(map[string]uint64),
 	}
 }
 
@@ -340,6 +362,7 @@ func (m *sftpManager) createSession(ctx context.Context, userID, hostID, loginSe
 			releaseSlot()
 		}
 	}()
+	generation := m.hostGeneration(userID, hostID)
 
 	cfg, err := m.state.sshResolveConnectConfig(ctx, userID, hostID)
 	if err != nil {
@@ -387,14 +410,11 @@ func (m *sftpManager) createSession(ctx context.Context, userID, hostID, loginSe
 		id: id.New(), userID: userID, sessionID: loginSessionID, hostID: hostID,
 		conn: conn, sftp: client,
 	}
-	m.mu.Lock()
-	if sess.closed {
-		m.mu.Unlock()
+	if !m.registerSession(sess, generation) {
+		_ = client.Close()
 		conn.Close()
-		return "", apperr.BadRequest("SFTP 会话已关闭")
+		return "", apperr.BadRequest("SSH 配置已变更，请重新打开 SFTP")
 	}
-	m.sessions[sess.id] = sess
-	m.mu.Unlock()
 	reserved = false
 	m.touch(sess)
 	m.scheduleExpiry(sess)
@@ -468,6 +488,7 @@ func (m *sftpManager) closeHost(userID, hostID string) {
 		return
 	}
 	m.mu.Lock()
+	m.hostGenerations[sshSFTPHostKey(userID, hostID)]++
 	list := make([]*sftpSession, 0)
 	for _, sess := range m.sessions {
 		if sess.userID == userID && sess.hostID == hostID {

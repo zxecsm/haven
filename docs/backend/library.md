@@ -82,7 +82,7 @@
 | `image` | 读 blob，`size ≤ Uploads.ImageHost`；`meta.title` 可选 ≤120 | 调用图床保存（内容已存在时去重）；推 `images` 事件 |
 | `avatar` | 读 blob，`size ≤ Uploads.Avatar` 且非空 | 保存为当前用户头像（写引用、更新用户头像、清旧头像缩略图、广播资料） |
 | `wallpaper` | `meta.type` 必填 `desktop/mobile`；`title ≤100`；`visibility` 默认 `private`；`size ≤ Uploads.Wallpaper` | 保存壁纸；推壁纸库事件 |
-| `bookmark-icon` | blob MIME 必须 `image/`；大小 ≤512KB；图片嗅探合法（SVG 例外允许） | 建立图标预览引用，返回 `{file}` |
+| `bookmark-icon` | blob MIME 必须 `image/`；大小 ≤512KB；图片嗅探合法且明确拒绝 SVG | 建立图标预览引用，返回 `{file}` |
 | `chat` | `meta.kind` 为 `image/voice/file`；名称必填；可带 `conversationId`、`replyToId`、`duration`；按 kind 校大小与格式 | 建立聊天附件引用与附件描述；带会话 ID 时直接调用发消息，发消息失败则移除引用 |
 | `music` | `meta.filename` 必填 1-255；体积非空且 ≤ `Uploads.Music`；`visibility`、`playlistId` 可选 | 创建音乐曲目（可同时加入歌单/公开发布） |
 | `music-video` | `meta.trackId` 必填 ULID 且属于本人；`name` 必填；校验 MV 体积；服务端探测内容 MIME，与扩展名推导类型不一致报错 | 给指定曲目挂载 MV |
@@ -96,7 +96,7 @@
    - `rename` → 自动取唯一名 `名 (n)`；
    - `overwrite` → 目标是目录则 409，否则走备份式覆盖。
 3. 小文件（<64MiB）同步落盘：从 blob 写入用户临时文件再独占放置（覆盖时走隐藏备份+回滚）；
-   成功时若覆盖则先撤销目标旧分享，再标文件变更（`files-changed`）。
+   成功时若覆盖则先撤销目标旧分享、删除目标旧元数据，再标文件变更（`files-changed`）。
 4. 大文件（≥64MiB）：再建一个后台复制 pin，立即返回 `{pending:true, path, name, size, taskId?}`；
    在后台任务（无法建任务则 goroutine）中重新检查冲突并流式复制，带进度；
    完成推 `files` 的 `file-ready`，失败推 `file-copy-failed`；结束后移除后台 pin。

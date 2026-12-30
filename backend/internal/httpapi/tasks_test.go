@@ -606,6 +606,46 @@ func TestTaskProgressPersistenceAndRoutes(t *testing.T) {
 	}
 }
 
+func TestTaskProgressDetailCanBeCleared(t *testing.T) {
+	env := taskTestNewEnv(t, nil)
+	m := env.state.taskManager()
+	m.progressEmitInterval = 15 * time.Millisecond
+	m.progressPersistInterval = 15 * time.Millisecond
+
+	detailSet := make(chan struct{})
+	clearNow := make(chan struct{})
+	release := make(chan struct{})
+	view := env.state.taskStart(env.user.ID, taskStartOptions{App: "files", Type: "copy", Title: "清空说明"}, func(ctx *taskRunContext) (any, error) {
+		ctx.Set(taskProgressUpdate{Detail: taskStrPtr("处理中")})
+		close(detailSet)
+		<-clearNow
+		ctx.Set(taskProgressUpdate{Detail: taskStrPtr("")})
+		<-release
+		return nil, nil
+	})
+	if view == nil {
+		t.Fatal("taskStart nil")
+	}
+	<-detailSet
+	taskTestWait(t, 2*time.Second, func() bool {
+		row, err := taskRepoFind(env.db, env.user.ID, view.ID)
+		return err == nil && row != nil && row.Status == taskStatusRunning && row.Detail == "处理中"
+	}, "initial progress detail should persist")
+
+	close(clearNow)
+	taskTestWait(t, 2*time.Second, func() bool {
+		detail := env.state.getTaskDetail(env.user.ID, view.ID)
+		return detail != nil && detail.Status == taskStatusRunning && detail.Detail == ""
+	}, "empty detail should clear in-memory task detail")
+	taskTestWait(t, 2*time.Second, func() bool {
+		row, err := taskRepoFind(env.db, env.user.ID, view.ID)
+		return err == nil && row != nil && row.Status == taskStatusRunning && row.Detail == ""
+	}, "empty detail should persist")
+
+	close(release)
+	env.waitStatus(env.user.ID, view.ID, taskStatusDone)
+}
+
 func TestTaskProgressThrottle(t *testing.T) {
 	env := taskTestNewEnv(t, nil)
 	m := env.state.taskManager()
@@ -1090,6 +1130,50 @@ func TestTaskEphemeralAndMemoryRetention(t *testing.T) {
 	if _, ok := fromDB.Result.(map[string]any); !ok {
 		t.Fatalf("persisted result type=%T want map", fromDB.Result)
 	}
+}
+
+func TestTaskQueuedEphemeralCancelUsesEphemeralRetention(t *testing.T) {
+	env := taskTestNewEnv(t, nil)
+	m := env.state.taskManager()
+	m.ephemeralRetention = 40 * time.Millisecond
+	m.memoryRetention = 800 * time.Millisecond
+
+	gates := make([]*taskTestGate, taskMaxConcurrent)
+	for i := range gates {
+		gates[i] = taskTestNewGate()
+		defer gates[i].close()
+		gate := gates[i]
+		view := env.state.taskStart(env.user.ID, taskStartOptions{
+			App: "files", Type: "copy", Title: fmt.Sprintf("占用-%d", i),
+		}, func(ctx *taskRunContext) (any, error) {
+			if err := gate.wait(ctx); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		})
+		if view == nil || view.Status != taskStatusRunning {
+			t.Fatalf("blocking task %d not running: %+v", i, view)
+		}
+	}
+
+	queued := env.state.taskStart(env.user.ID, taskStartOptions{
+		App: "files", Type: "copy", Title: "排队临时任务", Ephemeral: true,
+	}, func(ctx *taskRunContext) (any, error) {
+		return nil, nil
+	})
+	if queued == nil || queued.Status != taskStatusQueued {
+		t.Fatalf("ephemeral task should be queued: %+v", queued)
+	}
+	cancelRes := env.do(http.MethodPost, "/api/tasks/"+queued.ID+"/cancel", nil)
+	if cancelRes.Code != http.StatusOK {
+		t.Fatalf("cancel queued ephemeral status=%d body=%s", cancelRes.Code, cancelRes.Body)
+	}
+	if body := cancelRes.mapBody(t); body["status"] != taskStatusCancelled {
+		t.Fatalf("cancel queued ephemeral body unexpected: %+v", body)
+	}
+	taskTestWait(t, 500*time.Millisecond, func() bool {
+		return !env.hasMemoryTask(queued.ID)
+	}, "cancelled queued ephemeral task should expire with ephemeral retention")
 }
 
 func TestTaskWaitCancelUserAndShutdown(t *testing.T) {

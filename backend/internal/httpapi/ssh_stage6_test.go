@@ -858,6 +858,27 @@ func TestSSHValidationLimitsAndRateLimit(t *testing.T) {
 		t.Fatalf("long history should fail: %d %s", res.code, res.body)
 	}
 
+	// 导入分组路径深度必须跟随动态 GroupDepth（此处为 2）。
+	if res := env.do(http.MethodPost, "/api/ssh/import", map[string]any{
+		"format": "haven-ssh", "version": 1,
+		"hosts": map[string]any{"groups": []any{
+			map[string]any{"name": "超深", "path": []string{"a", "b", "c"}},
+		}},
+	}, cookie); res.code != http.StatusBadRequest {
+		t.Fatalf("import group path depth should use dynamic GroupDepth: %d %s", res.code, res.body)
+	}
+	// 导入快捷命令拒绝纯空白命令。
+	if res := env.do(http.MethodPost, "/api/ssh/import", map[string]any{
+		"format": "haven-ssh", "version": 1,
+		"quickCommands": map[string]any{"groups": []any{
+			map[string]any{"title": "导入组", "commands": []any{
+				map[string]any{"title": "空白命令", "command": "   "},
+			}},
+		}},
+	}, cookie); res.code != http.StatusBadRequest {
+		t.Fatalf("import blank quick command should fail: %d %s", res.code, res.body)
+	}
+
 	// SSH 测试限流（普通用户 + 内网地址，直接 400 且计入限流）
 	_, memberCookie := env.createUser("ssh_rate_member", "member-pass-123", false)
 	testBody := map[string]any{

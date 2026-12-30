@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"testing"
@@ -64,6 +66,21 @@ func TestSSHSFTPAtomicMoveCopyChmodTasksAndConflict(t *testing.T) {
 		"title": "改名", "expectedUpdatedAt": createdAt + 1,
 	}, cookie); res.code != http.StatusConflict {
 		t.Fatalf("stale host update should conflict: %d %s", res.code, res.body)
+	}
+	// 仓库层乐观锁：并发携带同一旧 updatedAt 的更新只能成功一次。
+	firstTitle := "原子更新1"
+	if _, err := sshHostUpdate(context.Background(), env.state.db.SQL, userID, hostID, sshHostPatch{
+		Title: &firstTitle, ExpectedUpdatedAt: &createdAt,
+	}, createdAt+10); err != nil {
+		t.Fatalf("first atomic host update: %v", err)
+	}
+	secondTitle := "原子更新2"
+	_, err := sshHostUpdate(context.Background(), env.state.db.SQL, userID, hostID, sshHostPatch{
+		Title: &secondTitle, ExpectedUpdatedAt: &createdAt,
+	}, createdAt+20)
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Code != "CONFLICT" {
+		t.Fatalf("stale atomic host update should conflict, got %v", err)
 	}
 	if res := env.do(http.MethodPost, "/api/ssh/hosts/"+hostID+"/known-host/reset", nil, cookie); res.code != http.StatusOK {
 		t.Fatalf("reset known host: %d %s", res.code, res.body)

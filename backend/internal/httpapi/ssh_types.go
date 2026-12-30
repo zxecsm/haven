@@ -735,7 +735,7 @@ func (s *serverState) sshParseImportConfig(c *gin.Context) (*sshImportConfig, er
 					return nil, sshPrefixFieldErr(err, prefix)
 				}
 				group.Name = name
-				if path, err := sshParseImportStringArray(entry, "path", 4); err != nil {
+				if path, err := sshParseImportStringArray(entry, "path", s.sshLimits().GroupDepth); err != nil {
 					return nil, sshPrefixFieldErr(err, prefix)
 				} else {
 					group.Path = path
@@ -761,7 +761,7 @@ func (s *serverState) sshParseImportConfig(c *gin.Context) (*sshImportConfig, er
 				if !ok {
 					return nil, invalidTypeError(prefix, "object", item, true)
 				}
-				host, err := sshParseImportHost(entry)
+				host, err := sshParseImportHost(entry, s.sshLimits().GroupDepth)
 				if err != nil {
 					return nil, sshPrefixFieldErr(err, prefix)
 				}
@@ -827,7 +827,11 @@ func (s *serverState) sshParseImportConfig(c *gin.Context) (*sshImportConfig, er
 						if err := checkStringRange(command, "command", 1, 10000, "", ""); err != nil {
 							return nil, sshPrefixFieldErr(err, cprefix)
 						}
-						cmd.Command = command
+						cleaned, err := sshCleanQuickCommand(command)
+						if err != nil {
+							return nil, sshPrefixFieldErr(err, cprefix)
+						}
+						cmd.Command = cleaned
 						if v, err := sshParseBoolField(centry, "enter"); err != nil {
 							return nil, sshPrefixFieldErr(err, cprefix)
 						} else {
@@ -862,7 +866,7 @@ func sshPrefixFieldErr(err error, prefix string) error {
 	return err
 }
 
-func sshParseImportHost(entry map[string]any) (sshImportHost, error) {
+func sshParseImportHost(entry map[string]any, maxPathDepth int) (sshImportHost, error) {
 	out := sshImportHost{}
 	title, err := sshParseRequiredStringField(entry, "title", 1, 100, true)
 	if err != nil {
@@ -905,7 +909,7 @@ func sshParseImportHost(entry map[string]any) (sshImportHost, error) {
 	} else {
 		out.Passphrase = v
 	}
-	if path, err := sshParseImportStringArray(entry, "groupPath", 4); err != nil {
+	if path, err := sshParseImportStringArray(entry, "groupPath", maxPathDepth); err != nil {
 		return out, err
 	} else {
 		out.GroupPath = path

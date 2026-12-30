@@ -106,15 +106,23 @@ func (s *serverState) bmkExportBookmarks(ctx context.Context, userID string) (st
 		"<DL><p>",
 	}
 	iconCache := make(map[string]string)
+	iconTotal := 0
 	iconFor := func(file string) string {
 		if file == "" {
 			return ""
 		}
-		if value, ok := iconCache[file]; ok {
-			return value
+		value, ok := iconCache[file]
+		if !ok {
+			value = s.bmkExportIcon(ctx, file)
+			iconCache[file] = value
 		}
-		value := s.bmkExportIcon(ctx, file)
-		iconCache[file] = value
+		if value == "" {
+			return ""
+		}
+		if iconTotal+len(value) > bmkMaxExportIconTotal {
+			return ""
+		}
+		iconTotal += len(value)
 		return value
 	}
 	renderBookmarks := func(groupID *string, depth int) {
@@ -600,11 +608,26 @@ func (s *serverState) bmkImportBookmarks(ctx context.Context, userID, html strin
 	}, nil
 }
 
+func bmkImportHTMLFromBody(body any) string {
+	switch value := body.(type) {
+	case string:
+		return value
+	case map[string]any:
+		for _, field := range []string{"html", "content", "data", "text"} {
+			if text, ok := value[field].(string); ok {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
 func (s *serverState) handleBmkImport(c *gin.Context) {
 	var html string
-	if text, ok := parsedBody(c).(string); ok {
-		html = text
-	} else if contentMediaType(c.Request) == "text/html" {
+	body := parsedBody(c)
+	if body != nil {
+		html = bmkImportHTMLFromBody(body)
+	} else if mediaType := contentMediaType(c.Request); mediaType == "text/html" || mediaType == "text/plain" {
 		if c.Request.ContentLength > bmkMaxImportBytes {
 			c.Error(&statusError{status: http.StatusRequestEntityTooLarge})
 			return

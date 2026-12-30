@@ -51,8 +51,8 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 3 {
-		t.Fatalf("applied %d migrations, want 3", len(applied))
+	if len(applied) != 4 {
+		t.Fatalf("applied %d migrations, want 4", len(applied))
 	}
 	if applied[0].Version != 1 || applied[0].Name != "init" {
 		t.Fatalf("unexpected migrations: %+v", applied)
@@ -61,6 +61,9 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 		t.Fatalf("unexpected migrations: %+v", applied)
 	}
 	if applied[2].Version != 3 || applied[2].Name != "reminder-drop-legacy-remind-at" {
+		t.Fatalf("unexpected migrations: %+v", applied)
+	}
+	if applied[3].Version != 4 || applied[3].Name != "notification-unread-dedupe-unique" {
 		t.Fatalf("unexpected migrations: %+v", applied)
 	}
 
@@ -92,6 +95,45 @@ func TestOpenPragmasAndMigrate(t *testing.T) {
 		if contentCols != 0 || hashCols != 1 {
 			t.Fatalf("%s columns unexpected: content=%d hash=%d", table, contentCols, hashCols)
 		}
+	}
+}
+
+func TestNotificationUnreadDedupeUniqueIndex(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	now := int64(1700000000000)
+	if _, err := d.SQL.ExecContext(ctx,
+		`INSERT INTO user (id, username, display_name, password_hash, role, is_superadmin, created_at, updated_at)
+		 VALUES ('u1', 'alice', 'Alice', 'x', 'member', 0, ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id, dedupe string, readAt any, updatedAt int64) error {
+		_, err := d.SQL.ExecContext(ctx,
+			`INSERT INTO notification (id, user_id, kind, title, dedupe_key, read_at, created_at, updated_at)
+			 VALUES (?, 'u1', 'system', 't', ?, ?, ?, ?)`,
+			id, dedupe, readAt, updatedAt, updatedAt)
+		return err
+	}
+	if err := insert("n1", "k", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("n2", "k", nil, now+1); err == nil {
+		t.Fatal("expected duplicate unread dedupe_key to violate unique index")
+	}
+	if err := insert("n3", "", nil, now); err != nil {
+		t.Fatalf("empty dedupe_key should not be constrained: %v", err)
+	}
+	if err := insert("n4", "", nil, now+1); err != nil {
+		t.Fatalf("empty dedupe_key duplicate should be allowed: %v", err)
+	}
+	if _, err := d.SQL.ExecContext(ctx, "UPDATE notification SET read_at = ? WHERE id = 'n1'", now+2); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("n5", "k", now+2, now+2); err != nil {
+		t.Fatalf("read row with same dedupe_key should be allowed: %v", err)
+	}
+	if err := insert("n6", "k", nil, now+3); err != nil {
+		t.Fatalf("new unread row after previous read should be allowed: %v", err)
 	}
 }
 

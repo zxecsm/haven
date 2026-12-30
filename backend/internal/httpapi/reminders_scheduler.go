@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sync"
 	"time"
@@ -32,30 +33,41 @@ func reminderDueBody(note string) string {
 	return note
 }
 
-func (s *serverState) pushReminderNotification(ctx context.Context, rem *reminderRow, target int64) error {
-	if !s.notifDBReady() {
-		return nil
-	}
+func reminderNotificationInput(rem *reminderRow, target int64) notificationPushInput {
 	var due any
 	if rem.DueAt != nil {
 		due = *rem.DueAt
 	}
-	payload := map[string]any{
-		"reminderId": rem.ID,
-		"dueAt":      due,
-	}
-	_, err := s.notificationPushWithOptions(notificationPushInput{
-		UserID:    rem.UserID,
-		Kind:      "reminder",
-		Title:     rem.Title,
-		Body:      reminderDueBody(rem.Note),
-		App:       "reminders",
-		Payload:   payload,
+	return notificationPushInput{
+		UserID: rem.UserID,
+		Kind:   "reminder",
+		Title:  rem.Title,
+		Body:   reminderDueBody(rem.Note),
+		App:    "reminders",
+		Payload: map[string]any{
+			"reminderId": rem.ID,
+			"dueAt":      due,
+			"createdAt":  rem.CreatedAt,
+		},
 		DedupeKey: fmt.Sprintf("reminder:%s:%d", rem.ID, target),
 		RefType:   "reminder",
 		RefID:     rem.ID,
-	}, 0)
-	return err
+	}
+}
+
+// pushReminderNotificationTx 在调度器抢占事务内写入通知；实时推送、裁剪与外部转发
+// 等副作用由事务提交后的 notifAfterWrite 执行。
+func (s *serverState) pushReminderNotificationTx(ctx context.Context, tx *sql.Tx, rem *reminderRow, target, now int64) (notificationPublic, bool, error) {
+	if !s.notifDBReady() {
+		return notificationPublic{Payload: map[string]any{}}, false, nil
+	}
+	input := reminderNotificationInput(rem, target)
+	payloadJSON := s.notifPayloadJSON(input)
+	row, created, err := notifWrite(ctx, tx, input, payloadJSON, now)
+	if err != nil {
+		return notificationPublic{Payload: map[string]any{}}, false, err
+	}
+	return notifToPublic(row), created, nil
 }
 
 func (s *serverState) processDueRemindersAt(ctx context.Context, now int64) (int, error) {
@@ -77,28 +89,54 @@ func (s *serverState) processDueRemindersAt(ctx context.Context, now int64) (int
 			if !ok {
 				continue
 			}
-			claimed, err := reminderClaimNotification(ctx, q, row.ID, effectiveAt, now)
-			if err != nil {
-				return sent, err
-			}
-			if claimed == nil {
-				// 期间被完成、已通知或改期，交由下一轮重新判断
-				continue
-			}
-			target, ok := reminderEffectiveMs(claimed)
-			if !ok || target > now {
-				// 理论上不会发生（claim 已校验生效时间一致且列表只取已到期行），
-				// 保守回滚占用，避免新时间被误标为已通知。
-				_ = reminderReleaseNotification(ctx, q, claimed.ID, now)
-				continue
-			}
-			if err := s.pushReminderNotification(ctx, claimed, target); err != nil {
-				_ = reminderReleaseNotification(ctx, q, claimed.ID, now)
+			var (
+				claimed  *reminderRow
+				pub      notificationPublic
+				created  bool
+				notified bool
+			)
+			txErr := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+				c, err := reminderClaimNotification(ctx, tx, row.ID, effectiveAt, now)
+				if err != nil {
+					return err
+				}
+				if c == nil {
+					return nil
+				}
+				claimed = c
+				target, ok := reminderEffectiveMs(c)
+				if !ok || target > now {
+					// 理论上不会发生（claim 已校验生效时间一致且列表只取已到期行），
+					// 保守回滚占用，避免新时间被误标为已通知。
+					if err := reminderReleaseNotification(ctx, tx, c.ID, now); err != nil {
+						return err
+					}
+					claimed = nil
+					return nil
+				}
+				p, isNew, err := s.pushReminderNotificationTx(ctx, tx, c, target, now)
+				if err != nil {
+					return err
+				}
+				pub, created = p, isNew
+				notified = true
+				return nil
+			})
+			if txErr != nil {
+				if claimed == nil {
+					return sent, txErr
+				}
 				if s.logger != nil {
-					s.logger.Error("待办通知发送失败", zap.String("reminderId", claimed.ID), zap.Error(err))
+					s.logger.Error("待办通知发送失败", zap.String("reminderId", row.ID), zap.Error(txErr))
 				}
 				continue
 			}
+			if !notified {
+				// 期间被完成、已通知或改期，交由下一轮重新判断
+				continue
+			}
+			// 抢占与通知写入已在同一事务提交，随后执行实时推送、裁剪与外部转发。
+			s.notifAfterWrite(ctx, claimed.UserID, pub, created, 0)
 			sent++
 		}
 		if len(rows) < reminderSchedulerBatch {

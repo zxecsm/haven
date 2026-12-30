@@ -31,7 +31,7 @@
 
 ### 3. 排序与并发
 
-- 书签/分组在所属位置使用整数 `sort_order`，新建取当前最大 `sort_order + 1024`（分组为 `max(now, max+1)`）。
+- 书签/分组在所属位置使用整数 `sort_order`，新建取当前最大 `sort_order + 1024`（分组为 `max(now, 同级最大+1)`）。
 - 更新书签可带 `baseUpdatedAt` 乐观锁；与服务端 `updated_at` 不一致返回 409 `BOOKMARK_CONFLICT`。
 - 移动/重排/定位后如有必要会重排同级 `sort_order`（间隔或顺序不满足时按 `(i+1)*1024` 重写）。
 
@@ -98,14 +98,14 @@
 ### 搜索 `GET /api/bookmarks/search`
 
 1. `q` 去空白后 1-100 字符；`limit` 默认 50、上限 200。
-2. 在本人未删除书签中匹配标题、URL、描述、标签，按相关度与时间排序返回。
+2. 在本人未删除书签中匹配标题、URL、描述、标签，按更新时间倒序、ID 倒序返回。
 
 ### 导出 `GET /api/bookmarks/export`
 
 入口：`handleBmkExport` → `bmkExportBookmarks`
 
 1. 读取全部未删除分组与书签，按现有顺序生成 Netscape HTML 书签文件。
-2. 图标若存在则读 blob 并以 data URI 嵌入（单图标 ≤128KB，且 data URI 总长度受限，否则省略）。
+2. 图标若存在则读 blob 并以 data URI 嵌入（单图标 ≤128KB，且累计 data URI 长度 ≤8MB，超出部分省略）。
 3. 响应为 `bookmarks.html` 附件；不导出回收站内容。
 
 ---
@@ -142,7 +142,7 @@
 
 ### 恢复 / 彻底删除 / 清空
 
-- `POST /api/bookmarks/trash/restore`：`ids` 全部必须在回收站，否则 404；可指定 `groupId` 作为恢复目标（须有效），未指定则回到原分组；清空 `deleted_at` 并更新排序；推送 `bookmark-restored`（带 `groupId`）。
+- `POST /api/bookmarks/trash/restore`：`ids` 全部必须在回收站，否则 404；可指定 `groupId` 作为恢复目标（须有效），未指定则恢复为未分组；清空 `deleted_at` 并更新排序；推送 `bookmark-restored`（带 `groupId`）。
 - `POST /api/bookmarks/trash/purge`：`ids` 全部必须在回收站，否则 404；事务内逐条 `RemoveRefTx` 移除图标引用并物理删除记录；推送 `bookmark-purged`。
 - `DELETE /api/bookmarks/trash/:id`：彻底删除单条，移除图标引用并推送 `bookmark-purged`。
 - `DELETE /api/bookmarks/trash`：清空本人回收站，逐条移除图标引用后物理删除；推送 `bookmark-purged`。
@@ -151,7 +151,7 @@
 
 - `POST /api/bookmarks/move`：`ids` 与目标 `groupId`（可空=未分组）；要求全部存在且分组有效；更新分组并追加到目标组末尾排序；推送 `bookmark-moved`。
 - `POST /api/bookmarks/reorder`：按提交的 `ids` 顺序重写同级排序；要求全部存在；推送 `bookmark-reordered`。
-- `PATCH /api/bookmarks/:id/position`：用 `beforeId` 或 `afterId` 锚点把书签放到目标分组中；若同级间隙不足则整体重排为 `(i+1)*1024`；返回更新后的书签并推送 `bookmark-reordered`。
+- `PATCH /api/bookmarks/:id/position`：用 `beforeId` 或 `afterId` 锚点把书签放到目标分组中；以自己为锚点直接返回当前书签；锚点不存在返回 404，锚点不在目标分组返回 400；若同级间隙不足则整体重排为 `(i+1)*1024`；返回更新后的书签并推送 `bookmark-reordered`。
 
 ---
 
@@ -226,7 +226,7 @@
 
 入口：`handleBmkImport`（请求体上限 20MB）
 
-1. 接受 JSON 字符串或 `text/html` 请求体（也兼容 JSON 对象字段）；解析 Netscape HTML 书签格式。
+1. 接受 JSON 字符串或 `text/html` 请求体（也兼容 JSON 对象字段 `html`/`content`/`data`/`text` 及 `text/plain`）；解析 Netscape HTML 书签格式。
 2. 解析分组层级；超过 `Depth` 的层级被压平/截断到允许深度；非法 URL 跳过并计入 `skipped`。
 3. 复用已存在的同名同父分组；同一分组内 URL 去重；创建新分组与书签。解析 HTML 内的 data URI 图标（校验大小与图片类型）存 blob 并在事务内建立引用。
 4. 配额预检（书签数、分组数），不足则拒绝；事务内插入并建引用；提交后推送 `bookmarks-imported`。

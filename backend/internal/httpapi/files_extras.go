@@ -312,11 +312,21 @@ func (s *serverState) fileCleanupOrphanRevisions(ctx context.Context, userID str
 	}
 	removed := 0
 	for _, path := range paths {
-		if _, err := s.fileResolveExisting(ctx, userID, path); err != nil {
-			_, _ = fileRevisionRemoveByPath(ctx, s, userID, path)
-			_ = s.fileDraftDeleteLocked(ctx, userID, path)
-			removed++
+		_, resolveErr := s.fileResolveExisting(ctx, userID, path)
+		if resolveErr == nil {
+			continue
 		}
+		ae, ok := resolveErr.(*apperr.Error)
+		if !ok || ae.Code != "NOT_FOUND" {
+			// 只有确认源文件不存在时才清理；其它解析错误保留历史版本与草稿。
+			if s != nil && s.logger != nil {
+				s.logger.Warn("检查历史版本源文件失败，已保留历史与草稿")
+			}
+			continue
+		}
+		_, _ = fileRevisionRemoveByPath(ctx, s, userID, path)
+		_ = s.fileDraftDeleteLocked(ctx, userID, path)
+		removed++
 	}
 	return removed, nil
 }

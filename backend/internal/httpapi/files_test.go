@@ -1282,6 +1282,68 @@ func (filesTestZeroReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestFilesStage3OfflineDownloadTimeoutCoversBody(t *testing.T) {
+	e := filesTestNewEnv(t)
+	if _, err := e.store.Update(func(c *config.FileConfig) error {
+		c.Files.OfflineDownloadTimeoutSeconds = 5
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial"))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(15 * time.Second):
+		}
+	}))
+	defer server.Close()
+
+	offline := e.jsonReq(http.MethodPost, "/api/files/offline", e.adminCookie, map[string]any{
+		"url": server.URL + "/slow.bin", "path": "/", "name": "slow.bin",
+	})
+	taskID := filesTestStartTask(t, offline)
+
+	start := time.Now()
+	var done map[string]any
+	for {
+		res := e.jsonReq(http.MethodGet, "/api/tasks/"+taskID, e.adminCookie, nil)
+		if res.code == http.StatusOK {
+			done = res.decode(t)
+			status, _ := done["status"].(string)
+			if status != "queued" && status != "running" {
+				break
+			}
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("offline slow body did not time out within 10s: %+v", done)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if done["status"] != "error" {
+		t.Fatalf("offline slow body should fail: %+v", done)
+	}
+	if errText, _ := done["error"].(string); !strings.Contains(errText, "请求超时") {
+		t.Fatalf("offline timeout error unexpected: %+v", done)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "slow.bin")); !os.IsNotExist(err) {
+		t.Fatalf("timed out offline download should not leave target file: %v", err)
+	}
+	tempFiles, err := filepath.Glob(filepath.Join(e.paths.UploadsDir, e.adminID, "file-offline-*.tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tempFiles) != 0 {
+		t.Fatalf("timed out offline download left temp files: %v", tempFiles)
+	}
+}
+
 func TestFilesStage3OfflineServeThumbAndUpload(t *testing.T) {
 	e := filesTestNewEnv(t)
 	adminRoot := e.dir

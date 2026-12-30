@@ -486,6 +486,13 @@ func TestLimitsAndAvatarErrors(t *testing.T) {
 	if svg.code != 400 || svg.problem(t).Code != "UNSUPPORTED_IMAGE_FORMAT" {
 		t.Fatalf("svg avatar=%d %s", svg.code, svg.body)
 	}
+	mismatch := ts.do(http.MethodPost, "/api/users/avatar", requestOptions{
+		cookie:    cookie,
+		multipart: &multipartPayload{field: "file", filename: "a.gif", mime: "image/gif", data: decodePNG(t)},
+	})
+	if mismatch.code != 400 || mismatch.problem(t).Code != "UNSUPPORTED_IMAGE_FORMAT" {
+		t.Fatalf("mismatch avatar=%d %s", mismatch.code, mismatch.body)
+	}
 	// 超过配置上限
 	if _, err := ts.store.Update(func(c *config.FileConfig) error {
 		c.Uploads.Avatar = 100

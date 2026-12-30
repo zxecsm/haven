@@ -408,7 +408,7 @@ func (s *serverState) musicUpdatePlaylist(ctx context.Context, userID, playlistI
 	}
 	row.FirstTrackID = stats.FirstTrackID
 	s.musicPublishPlaylists(userID)
-	if row.Name != playlist.Name {
+	if row.Name != playlist.Name || row.Visibility != playlist.Visibility {
 		s.sharePublish(userID)
 	}
 	out := s.musicPlaylistPublic(ctx, row, stats.TrackCount, &favorite, &favCount)
@@ -597,6 +597,7 @@ func (s *serverState) musicSetPlaylistsVisibility(ctx context.Context, userID st
 	}
 	now := timeutil.NowMs()
 	var updated, skipped int
+	visibilityChanged := false
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		txm := &musicDB{q: tx}
 		for _, playlistID := range unique {
@@ -607,6 +608,9 @@ func (s *serverState) musicSetPlaylistsVisibility(ctx context.Context, userID st
 			if playlist == nil {
 				skipped++
 				continue
+			}
+			if playlist.Visibility != visibility {
+				visibilityChanged = true
 			}
 			value := visibility
 			if err := txm.musicUpdatePlaylist(ctx, playlistID, musicPlaylistPatch{Visibility: &value}, now); err != nil {
@@ -621,6 +625,9 @@ func (s *serverState) musicSetPlaylistsVisibility(ctx context.Context, userID st
 	}
 	if updated > 0 {
 		s.musicPublishPlaylists(userID)
+	}
+	if visibilityChanged {
+		s.sharePublish(userID)
 	}
 	return map[string]any{"updated": updated, "skipped": skipped}, nil
 }
@@ -750,7 +757,7 @@ func (s *serverState) musicRestorePlaylists(ctx context.Context, userID string, 
 				return err
 			}
 			if row == nil || !row.DeletedAt.Valid || row.UserID != userID {
-				continue
+				return apperr.NotFound("歌单不存在")
 			}
 			changed, err := txm.musicRestorePlaylist(ctx, row.UserID, playlistID, now)
 			if err != nil {

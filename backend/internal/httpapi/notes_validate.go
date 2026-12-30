@@ -621,9 +621,6 @@ func parseNoteDraftInput(c *gin.Context) (*noteDraftInput, error) {
 	}
 	if present {
 		title = noteTrimSpace(title)
-		if err := checkStringRange(title, "title", 0, 200, "", ""); err != nil {
-			return nil, err
-		}
 		out.Title = title
 		out.TitlePresent = true
 	}

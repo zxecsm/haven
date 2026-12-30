@@ -140,29 +140,40 @@ func (s *serverState) bmkCreateGroup(ctx context.Context, userID, name string, p
 	if trimmed == "" {
 		return nil, apperr.BadRequest("分组名称不能为空")
 	}
-	q := s.db.SQL
-	if parentID != nil {
-		parent, err := bmkGroupFindOwned(ctx, q, userID, *parentID)
+	var row *bmkGroupRow
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if parentID != nil {
+			parent, err := bmkGroupFindOwned(ctx, tx, userID, *parentID)
+			if err != nil {
+				return err
+			}
+			if parent == nil {
+				return apperr.BadRequest("父分组不存在")
+			}
+		}
+		if err := s.bmkAssertCanCreateGroup(ctx, tx, userID, parentID); err != nil {
+			return err
+		}
+		now := bmkNow()
+		sortOrder := now
+		var maxOrder int64
+		var parentArg any
+		if parentID != nil {
+			parentArg = *parentID
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sort_order), 0) FROM bmk_group WHERE user_id = ? AND parent_id IS ?", userID, parentArg).Scan(&maxOrder); err != nil {
+			return err
+		}
+		if sortOrder <= maxOrder {
+			sortOrder = maxOrder + 1
+		}
+		created, err := bmkGroupCreate(ctx, tx, bmkNewID(), userID, parentID, trimmed, sortOrder, now)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if parent == nil {
-			return nil, apperr.BadRequest("父分组不存在")
-		}
-	}
-	if err := s.bmkAssertCanCreateGroup(ctx, q, userID, parentID); err != nil {
-		return nil, err
-	}
-	now := bmkNow()
-	sortOrder := now
-	var maxOrder int64
-	if err := q.QueryRowContext(ctx, "SELECT COALESCE(MAX(sort_order), 0) FROM bmk_group WHERE user_id = ?", userID).Scan(&maxOrder); err != nil {
-		return nil, err
-	}
-	if sortOrder <= maxOrder {
-		sortOrder = maxOrder + 1
-	}
-	row, err := bmkGroupCreate(ctx, q, bmkNewID(), userID, parentID, trimmed, sortOrder, now)
+		row = created
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -199,52 +210,61 @@ func (s *serverState) bmkAssertGroupParent(ctx context.Context, q bmkSQL, userID
 }
 
 func (s *serverState) bmkUpdateGroup(ctx context.Context, userID, idValue string, patch *bmkGroupUpdateInput) (*bmkPublicGroup, error) {
-	q := s.db.SQL
-	existing, err := bmkGroupFindOwned(ctx, q, userID, idValue)
-	if err != nil {
-		return nil, err
-	}
-	if existing == nil {
-		return nil, apperr.NotFound("分组不存在")
-	}
-	if patch.ParentIDSet && patch.ParentID != nil {
-		if err := s.bmkAssertGroupParent(ctx, q, userID, idValue, *patch.ParentID); err != nil {
-			return nil, err
+	var row *bmkGroupRow
+	var previousParent any
+	nameChanged := false
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := bmkGroupFindOwned(ctx, tx, userID, idValue)
+		if err != nil {
+			return err
 		}
-		if err := s.bmkAssertCanMoveGroup(ctx, q, userID, idValue, patch.ParentID); err != nil {
-			return nil, err
+		if existing == nil {
+			return apperr.NotFound("分组不存在")
 		}
-	}
-	var namePtr *string
-	if patch.Name != nil {
-		name := bmkSliceJS(strings.TrimSpace(*patch.Name), 64)
-		if name == "" {
-			name = existing.Name
+		if patch.ParentIDSet && patch.ParentID != nil {
+			if err := s.bmkAssertGroupParent(ctx, tx, userID, idValue, *patch.ParentID); err != nil {
+				return err
+			}
+			if err := s.bmkAssertCanMoveGroup(ctx, tx, userID, idValue, patch.ParentID); err != nil {
+				return err
+			}
 		}
-		if name == "" {
-			return nil, apperr.BadRequest("分组名称不能为空")
+		var namePtr *string
+		if patch.Name != nil {
+			name := bmkSliceJS(strings.TrimSpace(*patch.Name), 64)
+			if name == "" {
+				name = existing.Name
+			}
+			if name == "" {
+				return apperr.BadRequest("分组名称不能为空")
+			}
+			namePtr = &name
 		}
-		namePtr = &name
-	}
-	row, err := bmkGroupUpdate(ctx, q, idValue, bmkGroupPatch{
-		Name:      namePtr,
-		ParentID:  patch.ParentID,
-		ParentSet: patch.ParentIDSet,
-	}, bmkNow())
+		updated, err := bmkGroupUpdate(ctx, tx, idValue, bmkGroupPatch{
+			Name:      namePtr,
+			ParentID:  patch.ParentID,
+			ParentSet: patch.ParentIDSet,
+		}, bmkNow())
+		if err != nil {
+			return err
+		}
+		row = updated
+		if existing.ParentID.Valid {
+			previousParent = existing.ParentID.String
+		}
+		nameChanged = row.Name != existing.Name
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
 	group := bmkToPublicGroup(row)
-	var previousParent any
-	if existing.ParentID.Valid {
-		previousParent = existing.ParentID.String
-	}
 	s.bmkEmit(userID, map[string]any{
 		"kind":             "group-updated",
 		"group":            group,
 		"previousParentId": previousParent,
 	})
-	if row.Name != existing.Name {
+	if nameChanged {
 		s.sharePublish(userID)
 	}
 	return &group, nil
@@ -309,37 +329,36 @@ func (s *serverState) bmkRemoveGroup(ctx context.Context, userID, idValue string
 }
 
 func (s *serverState) bmkReorderGroups(ctx context.Context, userID string, ids []string, parentID *string) (int, error) {
-	q := s.db.SQL
-	if parentID != nil {
-		parent, err := bmkGroupFindOwned(ctx, q, userID, *parentID)
-		if err != nil {
-			return 0, err
-		}
-		if parent == nil {
-			return 0, apperr.BadRequest("父分组不存在")
-		}
-	}
 	unique := bmkUniqueStrings(ids)
-	for _, idValue := range unique {
-		row, err := bmkGroupFindOwned(ctx, q, userID, idValue)
-		if err != nil {
-			return 0, err
-		}
-		if row == nil {
-			return 0, apperr.NotFound("分组不存在")
-		}
-		if parentID != nil {
-			if err := s.bmkAssertGroupParent(ctx, q, userID, idValue, *parentID); err != nil {
-				return 0, err
-			}
-		}
-		if err := s.bmkAssertCanMoveGroup(ctx, q, userID, idValue, parentID); err != nil {
-			return 0, err
-		}
-	}
 	var moved int
 	now := bmkNow()
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if parentID != nil {
+			parent, err := bmkGroupFindOwned(ctx, tx, userID, *parentID)
+			if err != nil {
+				return err
+			}
+			if parent == nil {
+				return apperr.BadRequest("父分组不存在")
+			}
+		}
+		for _, idValue := range unique {
+			row, err := bmkGroupFindOwned(ctx, tx, userID, idValue)
+			if err != nil {
+				return err
+			}
+			if row == nil {
+				return apperr.NotFound("分组不存在")
+			}
+			if parentID != nil {
+				if err := s.bmkAssertGroupParent(ctx, tx, userID, idValue, *parentID); err != nil {
+					return err
+				}
+			}
+			if err := s.bmkAssertCanMoveGroup(ctx, tx, userID, idValue, parentID); err != nil {
+				return err
+			}
+		}
 		var txErr error
 		moved, txErr = bmkGroupReorder(ctx, tx, userID, unique, parentID, now)
 		return txErr

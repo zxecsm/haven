@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -479,6 +480,16 @@ func TestBmkStage2CRUDAndGroups(t *testing.T) {
 	}
 	if strings.Join(childrenOfTarget, ",") != strings.Join(fullOrder, ",") {
 		t.Fatalf("full reorder order mismatch: %v", childrenOfTarget)
+	}
+
+	// 新建分组的排序值只看同级，不受其他层级很大的 sort_order 影响
+	hugeOrder := int64(1 << 50)
+	if _, err := e.db.SQL.Exec("UPDATE bmk_group SET sort_order = ? WHERE id = ?", hugeOrder, existingA); err != nil {
+		t.Fatal(err)
+	}
+	freshGroup := bmkTestDecode(t, e.jsonReq(http.MethodPost, "/api/bookmark-groups", e.adminCookie, map[string]any{"name": "同级排序测试"}))
+	if bmkTestNum(freshGroup["sortOrder"]) >= hugeOrder {
+		t.Fatalf("new group sortOrder should ignore other parent max: %v", freshGroup)
 	}
 
 	e.mu.Lock()
@@ -1103,11 +1114,17 @@ func TestBmkStage2LimitsPaginationAndTrash(t *testing.T) {
 	if got := strings.Join(listTitles(ga), ","); got != "C,A,B" {
 		t.Fatalf("self place should be no-op, got %s", got)
 	}
-	if res := e.jsonReq(http.MethodPatch, "/api/bookmarks/"+orderIDs[0]+"/position", e.adminCookie, map[string]any{"groupId": ga, "afterId": external}); res.code != http.StatusOK {
-		t.Fatalf("invalid anchor place failed %d", res.code)
+	if res := e.jsonReq(http.MethodPatch, "/api/bookmarks/"+orderIDs[0]+"/position", e.adminCookie, map[string]any{"groupId": ga, "afterId": external}); res.code != http.StatusBadRequest {
+		t.Fatalf("cross-group anchor place should be 400 got %d %s", res.code, res.body)
 	}
-	if got := strings.Join(listTitles(ga), ","); got != "C,B,A" {
-		t.Fatalf("invalid anchor should append to end, got %s", got)
+	if got := strings.Join(listTitles(ga), ","); got != "C,A,B" {
+		t.Fatalf("cross-group anchor should not change order, got %s", got)
+	}
+	if res := e.jsonReq(http.MethodPatch, "/api/bookmarks/"+orderIDs[0]+"/position", e.adminCookie, map[string]any{"groupId": ga, "afterId": id.New()}); res.code != http.StatusNotFound {
+		t.Fatalf("missing anchor place should be 404 got %d %s", res.code, res.body)
+	}
+	if got := strings.Join(listTitles(ga), ","); got != "C,A,B" {
+		t.Fatalf("missing anchor should not change order, got %s", got)
 	}
 	moveRes := e.jsonReq(http.MethodPost, "/api/bookmarks/move", e.adminCookie, map[string]any{"ids": []string{orderIDs[0]}, "groupId": gb})
 	if moveRes.code != http.StatusOK || bmkTestNum(bmkTestDecode(t, moveRes)["moved"]) != 1 {
@@ -1195,6 +1212,33 @@ func TestBmkStage2ImportExport(t *testing.T) {
 		t.Fatalf("unexpected re-import result: %s", again.body)
 	}
 
+	// JSON 顶层字符串与对象字段导入
+	jsonStringHTML := `<DL><p>
+<DT><A HREF="https://import-json.example/string">JSON String</A>
+</DL><p>`
+	jsonStrRes := e.jsonReq(http.MethodPost, "/api/bookmarks/import", e.adminCookie, jsonStringHTML)
+	if jsonStrRes.code != http.StatusOK || bmkTestNum(bmkTestDecode(t, jsonStrRes)["bookmarks"]) != 1 {
+		t.Fatalf("json string import failed %d %s", jsonStrRes.code, jsonStrRes.body)
+	}
+	for _, field := range []string{"html", "content", "data", "text"} {
+		fieldHTML := fmt.Sprintf(`<DL><p>
+<DT><A HREF="https://import-json.example/%s">JSON %s</A>
+</DL><p>`, field, field)
+		res := e.jsonReq(http.MethodPost, "/api/bookmarks/import", e.adminCookie, map[string]any{field: fieldHTML})
+		if res.code != http.StatusOK || bmkTestNum(bmkTestDecode(t, res)["bookmarks"]) != 1 {
+			t.Fatalf("json object field %s import failed %d %s", field, res.code, res.body)
+		}
+	}
+	// 超过原 JSON 16MB 限制但未超 20MB 的导入应成功
+	bigJSONHTML := strings.Repeat(" ", 17*1024*1024) + `
+<DL><p>
+<DT><A HREF="https://import-json.example/big">Big JSON</A>
+</DL><p>`
+	bigJSONRes := e.jsonReq(http.MethodPost, "/api/bookmarks/import", e.adminCookie, bigJSONHTML)
+	if bigJSONRes.code != http.StatusOK || bmkTestNum(bmkTestDecode(t, bigJSONRes)["bookmarks"]) != 1 {
+		t.Fatalf("large json import failed %d %s", bigJSONRes.code, bigJSONRes.body)
+	}
+
 	exportRes := e.jsonReq(http.MethodGet, "/api/bookmarks/export", e.adminCookie, nil)
 	if exportRes.code != http.StatusOK {
 		t.Fatalf("export failed %d %s", exportRes.code, exportRes.body)
@@ -1275,6 +1319,49 @@ func TestBmkStage2ImportExport(t *testing.T) {
 	}
 	if len(flattened.Groups[0].Groups[0].Bookmarks) != 3 {
 		t.Fatalf("deeper bookmarks should flatten into level 2: %+v", flattened.Groups[0].Groups[0].Bookmarks)
+	}
+}
+
+func TestBmkStage2ExportIconTotalLimit(t *testing.T) {
+	e := bmkTestNewEnv(t)
+	bigIcon := append(append([]byte{}, bmkTestPNG...), make([]byte, bmkMaxExportIcon-len(bmkTestPNG))...)
+	hash, err := e.state.bmkSaveIconBuffer(context.Background(), bigIcon, "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := bmkNow()
+	const total = 60
+	for i := 0; i < total; i++ {
+		if _, err := bmkBookmarkCreate(context.Background(), e.db.SQL, bmkCreateRowInput{
+			ID:        bmkNewID(),
+			UserID:    e.adminID,
+			Title:     fmt.Sprintf("ExportCap %d", i),
+			URL:       fmt.Sprintf("https://export-cap.example/%d", i),
+			Icon:      hash,
+			SortOrder: now + int64(i),
+			Now:       now + int64(i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	html, err := e.state.bmkExportBookmarks(context.Background(), e.adminID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := regexp.MustCompile(`ICON="(data:[^"]+)"`).FindAllStringSubmatch(html, -1)
+	if len(matches) == 0 || len(matches) >= total {
+		t.Fatalf("expected icon embedding to be capped, got %d of %d", len(matches), total)
+	}
+	totalLen := 0
+	for _, match := range matches {
+		totalLen += len(match[1])
+	}
+	if totalLen > bmkMaxExportIconTotal {
+		t.Fatalf("icon data uri total %d exceeds limit %d", totalLen, bmkMaxExportIconTotal)
+	}
+	expected := bmkMaxExportIconTotal / len(matches[0][1])
+	if len(matches) != expected {
+		t.Fatalf("expected %d embedded icons, got %d", expected, len(matches))
 	}
 }
 

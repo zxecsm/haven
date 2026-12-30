@@ -41,6 +41,7 @@
 | `error` | 目标已存在则报 409 |
 | `overwrite` | 覆盖目标（先用隐藏备份目录 `.haven-ow-<id>` 移走旧目标，再放入新内容；失败回滚旧目标；成功后删除备份） |
 | `rename` | 自动改名，格式 `原名 (1).ext`、`原名 (2).ext` |
+| `skip` | 仅文件上传支持：初始化时接受该策略，完成时若目标已存在则丢弃临时文件并返回既有条目（`wasSkipped=true`） |
 
 默认值：移动/复制/单个恢复为 `error`，批量恢复为 `rename`，文件上传为 `rename`。
 
@@ -214,11 +215,20 @@
 入口：`uploads.go` 路由 → `uploads_service.go`
 会话文件存放在 `<dataDir>/.haven/uploads/<userId>/`：`<uploadId>.part`（内容）+ `<uploadId>.json`（元信息）+ 可选的 `.hash`（哈希状态）。
 
+### 暂存配额与会话限制
+
+- 配置项（`config.json` 的 `uploads`）：`maxSessionsPerUser`（默认 20）、`maxStagingBytesPerUser`（默认 20GB）、
+  `maxStagingBytesTotal`（默认 100GB）、`minFreeDiskBytes`（默认 5GB）、`maxSessionLifetimeHours`（默认 24）。
+- 配额以共享上传目录中的未完成会话为准：创建会话前获取跨进程配额文件锁（`.locks/quota.lock`），扫描全部用户目录统计会话数与声明字节数，
+  再校验单用户会话数、单用户/全局暂存字节、磁盘剩余空间；多实例共享上传目录时看到同一份额度，取消/完成/过期清理后自动释放。
+- 超限错误：会话数达上限返回 429 `UPLOAD_SESSION_LIMIT`；单用户/全局暂存字节超限返回 507 `UPLOAD_QUOTA`；
+  磁盘余量不足返回 507 `UPLOAD_DISK_FULL`；会话超过最长保留时间返回 410 `UPLOAD_EXPIRED`。
+
 ### 初始化 `POST /api/uploads`
 1. 校验大小：不小于 0，不超过全局单文件上限。
 2. 按 `purpose` 分支：
    - `file`（文件管理器）：不超过文件管理器上传上限；校验文件名与目标目录；确定目标路径；
-     同名冲突：`error` 直接 409；`rename`（默认）立即算出唯一名称；`overwrite` 时若目标是目录则 409。
+     同名冲突：`error` 直接 409；`rename`（默认）立即算出唯一名称；`overwrite` 时若目标是目录则 409；`skip` 接受该策略并在完成时按目标是否存在跳过。
    - `chat` / `music-video`：属于聊天和音乐模块，文件管理器不处理后续落盘（见对应模块文档）。
 3. 顺带触发一次该用户的过期上传清理（异步）。
 4. 计算分块大小，生成 ULID，创建空 `.part` 和 meta，返回 `id/offset=0/size/chunkSize` 等。

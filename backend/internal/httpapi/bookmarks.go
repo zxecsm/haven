@@ -887,16 +887,16 @@ func (s *serverState) bmkRemove(ctx context.Context, userID, idValue string) err
 
 func (s *serverState) bmkTrash(ctx context.Context, userID string, ids []string) (int, error) {
 	unique := bmkUniqueStrings(ids)
-	found, err := bmkBookmarkFindOwnedMany(ctx, s.db.SQL, userID, unique)
-	if err != nil {
-		return 0, err
-	}
-	if len(found) != len(unique) {
-		return 0, apperr.NotFound("书签不存在")
-	}
 	var count int
 	now := bmkNow()
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		found, err := bmkBookmarkFindOwnedMany(ctx, tx, userID, unique)
+		if err != nil {
+			return err
+		}
+		if len(found) != len(unique) {
+			return apperr.NotFound("书签不存在")
+		}
 		var txErr error
 		count, txErr = bmkBookmarkTrash(ctx, tx, userID, unique, now)
 		return txErr
@@ -1004,23 +1004,22 @@ func (s *serverState) bmkEmptyTrash(ctx context.Context, userID string) (int, er
 }
 
 func (s *serverState) bmkMove(ctx context.Context, userID string, ids []string, groupID *string) (int, error) {
-	q := s.db.SQL
-	if err := s.bmkAssertGroup(ctx, q, userID, groupID); err != nil {
-		return 0, err
-	}
 	unique := bmkUniqueStrings(ids)
-	for _, idValue := range unique {
-		row, err := bmkBookmarkFindOwned(ctx, q, userID, idValue)
-		if err != nil {
-			return 0, err
-		}
-		if row == nil {
-			return 0, apperr.NotFound("书签不存在")
-		}
-	}
 	var moved int
 	now := bmkNow()
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := s.bmkAssertGroup(ctx, tx, userID, groupID); err != nil {
+			return err
+		}
+		for _, idValue := range unique {
+			row, err := bmkBookmarkFindOwned(ctx, tx, userID, idValue)
+			if err != nil {
+				return err
+			}
+			if row == nil {
+				return apperr.NotFound("书签不存在")
+			}
+		}
 		var txErr error
 		moved, txErr = bmkBookmarkMove(ctx, tx, unique, groupID, userID, now)
 		return txErr
@@ -1037,23 +1036,22 @@ func (s *serverState) bmkMove(ctx context.Context, userID string, ids []string, 
 }
 
 func (s *serverState) bmkReorder(ctx context.Context, userID string, ids []string, groupID *string) (int, error) {
-	q := s.db.SQL
-	if err := s.bmkAssertGroup(ctx, q, userID, groupID); err != nil {
-		return 0, err
-	}
 	unique := bmkUniqueStrings(ids)
-	for _, idValue := range unique {
-		row, err := bmkBookmarkFindOwned(ctx, q, userID, idValue)
-		if err != nil {
-			return 0, err
-		}
-		if row == nil {
-			return 0, apperr.NotFound("书签不存在")
-		}
-	}
 	var moved int
 	now := bmkNow()
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := s.bmkAssertGroup(ctx, tx, userID, groupID); err != nil {
+			return err
+		}
+		for _, idValue := range unique {
+			row, err := bmkBookmarkFindOwned(ctx, tx, userID, idValue)
+			if err != nil {
+				return err
+			}
+			if row == nil {
+				return apperr.NotFound("书签不存在")
+			}
+		}
 		var txErr error
 		moved, txErr = bmkBookmarkReorder(ctx, tx, unique, groupID, userID, now)
 		return txErr
@@ -1101,13 +1099,19 @@ func (s *serverState) bmkPlace(ctx context.Context, userID, idValue string, inpu
 			if err != nil {
 				return err
 			}
+			if anchor == nil {
+				return apperr.NotFound("锚点书签不存在")
+			}
+			if !bmkNullableStringEqual(bmkStringPtr(anchor.GroupID), targetGroup) {
+				return apperr.BadRequest("锚点不在目标分组中")
+			}
 		}
 		order, err := bmkBookmarkOrderInGroup(ctx, q, userID, targetGroup)
 		if err != nil {
 			return err
 		}
 		anchorIndex := -1
-		if anchor != nil && bmkNullableStringEqual(bmkStringPtr(anchor.GroupID), targetGroup) && anchor.ID != idValue {
+		if anchor != nil && anchor.ID != idValue {
 			for i, item := range order {
 				if item.ID == anchor.ID {
 					anchorIndex = i

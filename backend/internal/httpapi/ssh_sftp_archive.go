@@ -424,6 +424,7 @@ func (s *serverState) sshSFTPUnzipTask(userID, sessionID, archivePath string, de
 	}
 
 	var processed, totalBytes int64
+	seenEntries := make(map[string]bool, len(files))
 	for _, fh := range files {
 		if err := tctx.ThrowIfAborted(); err != nil {
 			return nil, err
@@ -435,6 +436,11 @@ func (s *serverState) sshSFTPUnzipTask(userID, sessionID, archivePath string, de
 		if len(segments) == 0 {
 			continue
 		}
+		entryKey := strings.Join(segments, "/")
+		if seenEntries[entryKey] {
+			return nil, apperr.Conflict("压缩包内存在重复条目")
+		}
+		seenEntries[entryKey] = true
 		if fileZipEntryIsSpecial(&fh.FileHeader) {
 			return nil, apperr.BadRequest("压缩包包含不支持的文件类型（如设备、管道等特殊文件）")
 		}

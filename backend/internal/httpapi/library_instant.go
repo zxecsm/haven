@@ -302,6 +302,7 @@ func (s *serverState) libraryInstantFileTarget(ctx context.Context, userID strin
 func (s *serverState) libraryInstantAfterFileWrite(ctx context.Context, userID, targetRel string, overwritten bool) {
 	if overwritten {
 		s.fileRevokeShares(ctx, userID, targetRel)
+		s.fileRemoveMetadataForPath(ctx, userID, targetRel)
 	}
 	s.fileMarkChanged(userID, targetRel)
 }

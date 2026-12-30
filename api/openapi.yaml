@@ -210,7 +210,7 @@ paths:
               $ref: '#/components/schemas/PasswordlessStatusRequest'
       responses:
         '200':
-          description: 等待批准或已批准（批准时同时下发会话 Cookie）
+          description: 待批准、已拒绝、已过期或已批准（批准时同时下发会话 Cookie）
           content:
             application/json:
               schema:
@@ -9495,7 +9495,7 @@ components:
       properties:
         status:
           type: string
-          const: pending
+          enum: [pending, expired, denied]
     PasswordlessApprovedResponse:
       type: object
       required: [status, expiresAt, user]
@@ -10229,9 +10229,18 @@ components:
         playlistId: { type: string }
     LibraryCleanupThumbnailsRequest:
       type: object
-      required: [scope]
+      required: [scopes]
       properties:
+        scopes:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            type: string
+            enum: [image-host, chat, music, wallpapers, avatars, files]
         scope:
+          deprecated: true
+          description: 兼容旧客户端的字段别名，等价于 scopes
           type: array
           minItems: 1
           maxItems: 6
@@ -12045,7 +12054,7 @@ components:
       type: object
       required: [command]
       properties:
-        command: { type: string, maxLength: 2000 }
+        command: { type: string, maxLength: 10000 }
     SshQuickGroupInput:
       type: object
       required: [title]
@@ -12062,14 +12071,14 @@ components:
       properties:
         groupId: { type: string }
         title: { type: string, maxLength: 64 }
-        command: { type: string, maxLength: 2000 }
+        command: { type: string, maxLength: 10000 }
         enter: { type: boolean }
     SshQuickCommandPatchRequest:
       type: object
       properties:
         groupId: { type: string }
         title: { type: string, maxLength: 64 }
-        command: { type: string, maxLength: 2000 }
+        command: { type: string, maxLength: 10000 }
         enter: { type: boolean }
     SshQuickCommandReorderRequest:
       type: object

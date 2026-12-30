@@ -717,7 +717,7 @@ func (s *serverState) subsonicListPlaylistTracks(playlistID, viewerID string) ([
 		 JOIN music_track t ON t.id = item.track_id
 		 WHERE item.playlist_id = ? AND t.deleted_at IS NULL
 		   AND (t.visibility = 'public' OR t.user_id = ?)
-		 ORDER BY item.sort_order, t.created_at`, playlistID, viewerID)
+		 ORDER BY item.sort_order, t.created_at, t.id`, playlistID, viewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -856,13 +856,14 @@ func (s *serverState) subsonicPlaylistDetail(row *subsonicPlaylistRow, tracks []
 	return payload, nil
 }
 
-func (s *serverState) subsonicPlaylistItemOrder(playlistID string) ([]string, error) {
+func (s *serverState) subsonicPlaylistItemOrder(playlistID, viewerID string) ([]string, error) {
 	rows, err := s.db.SQL.QueryContext(context.Background(),
 		`SELECT i.track_id
 		 FROM music_playlist_item i
 		 JOIN music_track t ON t.id = i.track_id
 		 WHERE i.playlist_id = ? AND t.deleted_at IS NULL
-		 ORDER BY i.sort_order, i.track_id`, playlistID)
+		   AND (t.visibility = 'public' OR t.user_id = ?)
+		 ORDER BY i.sort_order, t.created_at, t.id`, playlistID, viewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -920,7 +921,7 @@ func (s *serverState) subsonicAddPlaylistTracks(userID, playlistID string, ids [
 		}
 	}
 	existing := make(map[string]bool)
-	order, err := s.subsonicPlaylistItemOrder(playlistID)
+	order, err := s.subsonicPlaylistItemOrder(playlistID, userID)
 	if err != nil {
 		return err
 	}
@@ -1024,7 +1025,7 @@ func (s *serverState) subsonicCreatePlaylist(userID, name, visibility string) (*
 	}
 	var count int
 	if err := s.db.SQL.QueryRowContext(context.Background(),
-		"SELECT COUNT(*) FROM music_playlist WHERE user_id = ? AND deleted_at IS NULL", userID).Scan(&count); err != nil {
+		"SELECT COUNT(*) FROM music_playlist WHERE user_id = ?", userID).Scan(&count); err != nil {
 		return nil, err
 	}
 	if count >= limit {
@@ -2199,7 +2200,7 @@ func (s *serverState) subsonicUpdatePlaylistHandler(session *subsonicSession, pa
 	}
 	if len(removeIndexes) > 0 {
 		sort.Sort(sort.Reverse(sort.IntSlice(removeIndexes)))
-		order, err := s.subsonicPlaylistItemOrder(row.ID)
+		order, err := s.subsonicPlaylistItemOrder(row.ID, viewer.id)
 		if err != nil {
 			return nil, err
 		}
@@ -2255,8 +2256,8 @@ func (s *serverState) subsonicGetLyrics(session *subsonicSession, params *subson
 	} else {
 		artist := params.getOrEmpty("artist")
 		title := params.getOrEmpty("title")
-		if artist == "" && title == "" {
-			return nil, subsonicMissingParam("artist or title")
+		if artist == "" || title == "" {
+			return nil, subsonicMissingParam("id or artist and title")
 		}
 		query := subsonicTrackQuery{includeAll: viewer.includeAll, limit: 200}
 		if artist != "" {

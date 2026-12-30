@@ -245,6 +245,14 @@ func TestSSHSFTPZipUnzipAutoRenameAndSecurity(t *testing.T) {
 			},
 			expect: "重复条目",
 		},
+		{
+			name: "dupdir.zip",
+			entries: []sshTestZipEntry{
+				{name: "same/"},
+				{name: "same/"},
+			},
+			expect: "重复条目",
+		},
 	}
 	for _, item := range badCases {
 		uploadBytes("/work", item.name, sshTestBuildZip(t, item.entries))
@@ -257,7 +265,7 @@ func TestSSHSFTPZipUnzipAutoRenameAndSecurity(t *testing.T) {
 	}
 	// 失败解压后不应残留目标目录
 	workNames := listNames("/work")
-	for _, name := range []string{"trav", "abs", "fifo", "dup"} {
+	for _, name := range []string{"trav", "abs", "fifo", "dup", "dupdir"} {
 		if _, ok := workNames[name]; ok {
 			t.Fatalf("failed unzip left target directory %q", name)
 		}

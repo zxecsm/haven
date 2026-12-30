@@ -80,7 +80,14 @@ func BodyParserMiddleware() gin.HandlerFunc {
 			limit int64
 			kind  string
 		)
+		isImport := path == "/api/bookmarks/import"
 		switch {
+		case isImport && (isJSONMediaType(mediaType) || mediaType == "text/html" || mediaType == "text/plain"):
+			if isJSONMediaType(mediaType) {
+				limit, kind = bmkMaxImportBytes, "json"
+			} else {
+				limit, kind = bmkMaxImportBytes, "text"
+			}
 		case isJSONMediaType(mediaType) && !isNotesPath(path):
 			limit, kind = jsonBodyLimit, "json"
 		case mediaType == "application/x-www-form-urlencoded":
@@ -122,7 +129,8 @@ func BodyParserMiddleware() gin.HandlerFunc {
 				c.Next()
 				return
 			}
-			if trimmed[0] != '{' && trimmed[0] != '[' {
+			allowString := path == "/api/bookmarks/import"
+			if trimmed[0] != '{' && trimmed[0] != '[' && !(allowString && trimmed[0] == '"') {
 				c.Error(&statusError{status: http.StatusBadRequest})
 				c.Abort()
 				return

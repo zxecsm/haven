@@ -69,7 +69,6 @@ type serverState struct {
 	fileContentLocks           keyedMutex
 	fileContentGate            sync.RWMutex
 	searchLocks                keyedMutex
-	uploadQuota                uploadQuotaLedger
 }
 
 func newServerState(deps Deps) *serverState {

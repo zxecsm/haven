@@ -27,7 +27,7 @@
 
 - `GET`：返回是否启用、是否已有密码、用户名、服务路径（不返回密码）。
 - `POST`：生成随机密码（18 字节随机值的 36 位 hex），加密存库并启用；明文只在此次响应返回。
-- `PATCH`：启停账号；没有密码时启用返回 404（先设置密码）。
+- `PATCH`：启停账号；未生成过密码时，启用与禁用均返回 404（先设置密码）。
 - `DELETE`：删除 Subsonic 账号。
 
 ### 请求认证
@@ -59,7 +59,7 @@
 - `getlicense`：返回静态有效许可。
 - `getmusicfolders`：返回单个音乐库目录（id `ROOT`）。
 - `getscanstatus` / `startscan`：固定返回 `scanning=false` 和当前可见曲目数；**不实际扫描文件系统**。
-- `getuser` / `getusers`：返回当前用户；权限固定为 admin，可下载/上传/管理歌单/取封面，但不可 scrobble。
+- `getuser` / `getusers`：返回当前用户；`adminRole` 与 `settingsRole` 按实际角色计算（管理员/超级管理员为 true，普通用户为 false）；下载/上传/管理歌单/取封面权限为 true，其余写权限与 scrobble 为 false。
 - `getopensubsonicextensions`：仅声明歌词扩展（`songLyrics` v1）。
 
 ### 索引与浏览

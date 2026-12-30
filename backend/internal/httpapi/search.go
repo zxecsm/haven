@@ -101,9 +101,6 @@ func searchParseEngineInput(c *gin.Context) (searchEngineInput, error) {
 	if raw, present, err := zString(obj, "color", false); err != nil {
 		return input, err
 	} else if present {
-		if !searchColorPattern.MatchString(raw) {
-			return input, fieldError("color", "颜色格式不正确")
-		}
 		color := raw
 		input.Color = &color
 	}
@@ -164,9 +161,6 @@ func searchParseEngineUpdateInput(c *gin.Context) (searchEngineUpdateInput, erro
 		return input, err
 	} else if present {
 		hasAny = true
-		if !searchColorPattern.MatchString(raw) {
-			return input, fieldError("color", "颜色格式不正确")
-		}
 		color := raw
 		input.Color = &color
 	}
@@ -254,8 +248,11 @@ func searchParseHistoryInput(c *gin.Context) (searchHistoryInput, error) {
 		input.Kind = kind
 	}
 
-	if input.Kind != "url" && jsLength(input.Query) > 200 {
-		return input, fieldError("query", "关键词过长")
+	if input.Kind != "url" {
+		input.Query = bmkSliceJS(input.Query, 200)
+		if input.Query == "" {
+			return input, fieldError("query", "请输入关键词")
+		}
 	}
 	return input, nil
 }
@@ -357,10 +354,6 @@ func (s *serverState) handleSearchSetCurrentEngine(c *gin.Context) {
 	engineID, _, err := zString(obj, "engineId", true)
 	if err != nil {
 		abortWithError(c, err)
-		return
-	}
-	if !id.IsUlid(engineID) {
-		abortWithError(c, fieldError("engineId", "ID 格式不正确"))
 		return
 	}
 	user := currentUserFrom(c)

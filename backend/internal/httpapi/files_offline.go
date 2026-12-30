@@ -75,17 +75,24 @@ func (s *serverState) fileOfflineDownload(ctx context.Context, userID, rawURL, d
 	if err != nil {
 		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	timeoutSeconds := 20
+	if s.config != nil {
+		timeoutSeconds = positiveInt(s.config.Get().Files.OfflineDownloadTimeoutSeconds, timeoutSeconds)
+	}
+	// 总超时同时覆盖拨号/TLS/响应头与响应体读取，避免慢速服务端无限占用任务与临时文件。
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if timeoutSeconds > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
+		defer cancel()
+	}
+	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, apperr.BadRequest("URL 格式不正确")
 	}
 	request.Header.Set("User-Agent", "Mozilla/5.0 (compatible; haven-bot/2.0; +https://github.com/)")
 	request.Header.Set("Accept", "*/*")
 	request.Header.Set("Accept-Encoding", "identity")
-	timeoutSeconds := 20
-	if s.config != nil {
-		timeoutSeconds = positiveInt(s.config.Get().Files.OfflineDownloadTimeoutSeconds, timeoutSeconds)
-	}
 	client := bmkNewSafeClient(allowPrivate, time.Duration(timeoutSeconds)*time.Second)
 	resp, err := client.Do(request)
 	if err != nil {

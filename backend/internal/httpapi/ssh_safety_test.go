@@ -140,13 +140,40 @@ func TestSSHSFTPDangerousOverwriteBatchAndRootSafety(t *testing.T) {
 		t.Fatalf("copied nested file mismatch: %q", got)
 	}
 
-	// 根目录权限/所属禁止修改
-	sshTestSubmitTask(t, env, cookie, userID, "/api/ssh/sftp/mode", body(map[string]any{
+	// 根目录权限/所属禁止修改（同步返回 403，不创建后台任务）
+	if res := env.do(http.MethodPost, "/api/ssh/sftp/mode", body(map[string]any{
 		"paths": []string{"/", "/"}, "mode": "644", "recursive": false,
-	}), "error")
-	sshTestSubmitTask(t, env, cookie, userID, "/api/ssh/sftp/chown", body(map[string]any{
+	}), cookie); res.code != http.StatusForbidden {
+		t.Fatalf("mode root should be rejected synchronously: %d %s", res.code, res.body)
+	}
+	if res := env.do(http.MethodPost, "/api/ssh/sftp/chown", body(map[string]any{
 		"paths": []string{"/"}, "uid": 0, "gid": 0, "recursive": false,
-	}), "error")
+	}), cookie); res.code != http.StatusForbidden {
+		t.Fatalf("chown root should be rejected synchronously: %d %s", res.code, res.body)
+	}
+	// 批量任务的根目录与目标目录校验同步返回 4xx，而不是先返回 202 再在任务内失败。
+	for _, action := range []string{"move", "copy"} {
+		if res := env.do(http.MethodPost, "/api/ssh/sftp/"+action, body(map[string]any{
+			"paths": []string{"/"}, "targetDir": "/", "conflict": "error",
+		}), cookie); res.code != http.StatusBadRequest {
+			t.Fatalf("%s root path should be rejected synchronously: %d %s", action, res.code, res.body)
+		}
+		if res := env.do(http.MethodPost, "/api/ssh/sftp/"+action, body(map[string]any{
+			"paths": []string{"/dest/a.txt"}, "targetDir": "/missing-target-dir", "conflict": "error",
+		}), cookie); res.code != http.StatusBadRequest {
+			t.Fatalf("%s missing target dir should be rejected synchronously: %d %s", action, res.code, res.body)
+		}
+	}
+	if res := env.do(http.MethodPost, "/api/ssh/sftp/zip", body(map[string]any{
+		"paths": []string{"/"}, "dest": "/out", "name": "root",
+	}), cookie); res.code != http.StatusBadRequest {
+		t.Fatalf("zip root path should be rejected synchronously: %d %s", res.code, res.body)
+	}
+	if res := env.do(http.MethodPost, "/api/ssh/sftp/zip", body(map[string]any{
+		"paths": []string{"/dest/a.txt"}, "dest": "/missing-zip-dest", "name": "missing",
+	}), cookie); res.code != http.StatusBadRequest {
+		t.Fatalf("zip missing dest should be rejected synchronously: %d %s", res.code, res.body)
+	}
 
 	// Haven 隐藏备份/临时产物名称禁止用户创建
 	if res := env.do(http.MethodPost, "/api/ssh/sftp/mkdir", body(map[string]any{

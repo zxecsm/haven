@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/zxecsm/haven/backend/internal/apperr"
+	"github.com/zxecsm/haven/backend/internal/utils/id"
 )
 
 var (
@@ -114,6 +116,22 @@ func noteNormalizeTags(names []string) []string {
 		out = append(out, truncateString(name, 32))
 	}
 	return out
+}
+
+func noteTagsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	left := append([]string(nil), a...)
+	right := append([]string(nil), b...)
+	sort.Strings(left)
+	sort.Strings(right)
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func noteJSONString(v any) string {
@@ -296,15 +314,15 @@ func noteDecodeCursor(raw string) (*noteCursor, error) {
 		return nil, apperr.BadRequest("分页游标无效")
 	}
 	parts := strings.Split(string(bytesValue), ".")
-	if len(parts) < 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 		return nil, apperr.BadRequest("分页游标无效")
 	}
-	sortOrder, err1 := strconv.ParseFloat(parts[0], 64)
-	updatedAt, err2 := strconv.ParseFloat(parts[1], 64)
-	if err1 != nil || err2 != nil || math.IsNaN(sortOrder) || math.IsInf(sortOrder, 0) || math.IsNaN(updatedAt) || math.IsInf(updatedAt, 0) {
+	sortOrder, err1 := strconv.ParseInt(parts[0], 10, 64)
+	updatedAt, err2 := strconv.ParseInt(parts[1], 10, 64)
+	if err1 != nil || err2 != nil || !id.IsUlid(parts[2]) {
 		return nil, apperr.BadRequest("分页游标无效")
 	}
-	return &noteCursor{SortOrder: sortOrder, UpdatedAt: updatedAt, ID: parts[2]}, nil
+	return &noteCursor{SortOrder: float64(sortOrder), UpdatedAt: float64(updatedAt), ID: parts[2]}, nil
 }
 
 func noteEncodeSearchCursor(offset int64) string {

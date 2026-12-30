@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/shirou/gopsutil/v4/disk"
 
@@ -35,15 +34,6 @@ type uploadStagingLimits struct {
 type uploadQuotaUser struct {
 	sessions int
 	bytes    int64
-}
-
-// uploadQuotaLedger 记录当前进程内所有未完成上传会话的预留额度。
-// 每个会话在 uploadInit 时按声明大小预留，完成、取消、过期清理或删除用户时释放。
-type uploadQuotaLedger struct {
-	mu         sync.Mutex
-	loaded     bool
-	users      map[string]*uploadQuotaUser
-	totalBytes int64
 }
 
 // uploadDiskFreeFn 可在测试中替换以模拟磁盘剩余空间。
@@ -101,19 +91,13 @@ func uploadDiskFullError() error {
 	return apperr.New("UPLOAD_DISK_FULL", "磁盘空间不足", http.StatusInsufficientStorage, "服务器磁盘剩余空间不足，请稍后再试")
 }
 
-func (s *serverState) uploadQuotaEnsureLoadedLocked() {
-	q := &s.uploadQuota
-	if q.loaded {
-		return
-	}
-	q.loaded = true
-	if q.users == nil {
-		q.users = map[string]*uploadQuotaUser{}
-	}
-	q.totalBytes = 0
+// uploadQuotaScan 扫描上传目录汇总所有实例的未完成会话数与声明字节数。
+func (s *serverState) uploadQuotaScan() (map[string]*uploadQuotaUser, int64) {
+	users := map[string]*uploadQuotaUser{}
+	var totalBytes int64
 	entries, err := os.ReadDir(s.paths.UploadsDir)
 	if err != nil {
-		return
+		return users, 0
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -127,113 +111,69 @@ func (s *serverState) uploadQuotaEnsureLoadedLocked() {
 		if sessions == 0 && bytes == 0 {
 			continue
 		}
-		q.users[userID] = &uploadQuotaUser{sessions: sessions, bytes: bytes}
-		q.totalBytes += bytes
+		users[userID] = &uploadQuotaUser{sessions: sessions, bytes: bytes}
+		totalBytes += bytes
 	}
+	return users, totalBytes
 }
 
-// uploadReserveQuota 在创建会话前原子检查并预留单用户会话数、用户/全局字节配额与磁盘余量。
-func (s *serverState) uploadReserveQuota(userID string, size int64) error {
+// uploadCheckQuota 检查单用户会话数、用户/全局字节配额与磁盘余量。
+func (s *serverState) uploadCheckQuota(userID string, size int64, users map[string]*uploadQuotaUser, totalBytes int64, lim uploadStagingLimits) error {
 	if size < 0 {
 		size = 0
 	}
-	lim := s.uploadStagingLimits()
-	q := &s.uploadQuota
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	s.uploadQuotaEnsureLoadedLocked()
-	if q.users == nil {
-		q.users = map[string]*uploadQuotaUser{}
+	var sessions int
+	var bytes int64
+	if u := users[userID]; u != nil {
+		sessions = u.sessions
+		bytes = u.bytes
 	}
-	u := q.users[userID]
-	if u == nil {
-		u = &uploadQuotaUser{}
-		q.users[userID] = u
-	}
-	if lim.MaxSessionsPerUser > 0 && u.sessions >= lim.MaxSessionsPerUser {
-		if u.sessions == 0 && u.bytes == 0 {
-			delete(q.users, userID)
-		}
+	if lim.MaxSessionsPerUser > 0 && sessions >= lim.MaxSessionsPerUser {
 		return apperr.New("UPLOAD_SESSION_LIMIT", "上传会话数已达上限", http.StatusTooManyRequests,
 			fmt.Sprintf("同时进行的上传不能超过 %d 个，请等待现有上传完成或取消", lim.MaxSessionsPerUser))
 	}
-	if lim.MaxStagingBytesPerUser > 0 && u.bytes+size > lim.MaxStagingBytesPerUser {
-		if u.sessions == 0 && u.bytes == 0 {
-			delete(q.users, userID)
-		}
+	if lim.MaxStagingBytesPerUser > 0 && bytes+size > lim.MaxStagingBytesPerUser {
 		return uploadQuotaError(fmt.Sprintf("未完成的上传占用空间不能超过 %s，请完成或取消已有上传", uploadFormatBytes(lim.MaxStagingBytesPerUser)))
 	}
-	if lim.MaxStagingBytesTotal > 0 && q.totalBytes+size > lim.MaxStagingBytesTotal {
-		if u.sessions == 0 && u.bytes == 0 {
-			delete(q.users, userID)
-		}
+	if lim.MaxStagingBytesTotal > 0 && totalBytes+size > lim.MaxStagingBytesTotal {
 		return uploadQuotaError("服务器暂存空间不足，请稍后再试")
 	}
 	if lim.MinFreeDiskBytes > 0 {
 		if free, ok := uploadDiskFreeFn(s.paths.UploadsDir); ok && free < lim.MinFreeDiskBytes+size {
-			if u.sessions == 0 && u.bytes == 0 {
-				delete(q.users, userID)
-			}
 			return uploadDiskFullError()
 		}
 	}
-	u.sessions++
-	u.bytes += size
-	q.totalBytes += size
 	return nil
 }
 
-func (s *serverState) uploadReleaseQuota(userID string, sessions int, bytes int64) {
-	if sessions <= 0 && bytes <= 0 {
-		return
+// uploadCreateSession 在跨进程配额锁内扫描上传目录并校验配额，再创建会话文件。
+// 配额以共享上传目录的磁盘状态为准：多实例看到同一份额度，取消/完成/过期清理/删除用户后自动释放。
+func (s *serverState) uploadCreateSession(userID string, meta *uploadMeta) error {
+	unlock, err := s.uploadAcquireQuotaLock()
+	if err != nil {
+		return err
 	}
-	q := &s.uploadQuota
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if !q.loaded {
-		return
+	defer unlock()
+	users, totalBytes := s.uploadQuotaScan()
+	if err := s.uploadCheckQuota(userID, meta.Size, users, totalBytes, s.uploadStagingLimits()); err != nil {
+		return err
 	}
-	u := q.users[userID]
-	if u == nil {
-		return
+	dir, err := s.uploadUserDir(userID)
+	if err != nil {
+		return err
 	}
-	if sessions > 0 {
-		u.sessions -= sessions
-		if u.sessions < 0 {
-			u.sessions = 0
-		}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	if bytes > 0 {
-		u.bytes -= bytes
-		if u.bytes < 0 {
-			u.bytes = 0
-		}
-		q.totalBytes -= bytes
-		if q.totalBytes < 0 {
-			q.totalBytes = 0
-		}
+	partPath := filepath.Join(dir, meta.ID+".part")
+	if err := os.WriteFile(partPath, []byte{}, 0o600); err != nil {
+		return err
 	}
-	if u.sessions == 0 && u.bytes == 0 {
-		delete(q.users, userID)
+	if err := s.uploadWriteMeta(userID, meta.ID, meta); err != nil {
+		_ = os.Remove(partPath)
+		return err
 	}
-}
-
-func (s *serverState) uploadForgetUserQuota(userID string) {
-	q := &s.uploadQuota
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if !q.loaded || q.users == nil {
-		return
-	}
-	u := q.users[userID]
-	if u == nil {
-		return
-	}
-	q.totalBytes -= u.bytes
-	if q.totalBytes < 0 {
-		q.totalBytes = 0
-	}
-	delete(q.users, userID)
+	return nil
 }
 
 func uploadSessionGroups(entries []os.DirEntry) map[string][]string {

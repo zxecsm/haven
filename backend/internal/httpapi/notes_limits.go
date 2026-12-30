@@ -183,30 +183,30 @@ func (s *serverState) assertCanMoveNotes(ctx context.Context, q noteQuerier, use
 	return nil
 }
 
-func (s *serverState) assertCanRestoreNote(ctx context.Context, q noteQuerier, userID, noteID string, preloaded *noteRow) error {
+func (s *serverState) assertCanRestoreNote(ctx context.Context, q noteQuerier, userID, noteID string, preloaded *noteRow) (*string, *string, error) {
 	row := preloaded
 	if row == nil {
 		found, err := noteFindAnyByID(ctx, q, userID, noteID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		row = found
 	}
 	if row == nil || row.Status != "trashed" {
-		return nil
+		return nil, nil, nil
 	}
 	var targetNotebookID, targetParentNoteID *string
 	if row.ParentNoteID != nil {
 		parentAny, err := noteFindAnyByID(ctx, q, userID, *row.ParentNoteID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if parentAny != nil && parentAny.Status == "trashed" {
-			return apperr.BadRequest("父笔记仍在回收站，请先恢复父笔记")
+			return nil, nil, apperr.BadRequest("父笔记仍在回收站，请先恢复父笔记")
 		}
 		parent, err := noteFindByID(ctx, q, userID, *row.ParentNoteID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if parent != nil {
 			targetNotebookID = parent.NotebookID
@@ -216,7 +216,7 @@ func (s *serverState) assertCanRestoreNote(ctx context.Context, q noteQuerier, u
 	if targetParentNoteID == nil && targetNotebookID == nil && row.NotebookID != nil {
 		owner, err := notebookFindOwned(ctx, q, userID, *row.NotebookID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if owner != nil {
 			targetNotebookID = row.NotebookID
@@ -224,24 +224,24 @@ func (s *serverState) assertCanRestoreNote(ctx context.Context, q noteQuerier, u
 	}
 	depth, err := s.noteTargetDepth(ctx, q, userID, targetNotebookID, targetParentNoteID)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	height, err := noteSubtreeHeight(ctx, q, userID, noteID)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := s.noteAssertDepth(depth + height); err != nil {
-		return err
+		return nil, nil, err
 	}
 	_, _, _, directLimit := s.noteLimits()
 	direct, err := noteCountDirectActive(ctx, q, userID, targetNotebookID, targetParentNoteID)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if direct+1 > int64(directLimit) {
-		return apperr.BadRequest(fmt.Sprintf("目标位置下笔记数量已达上限（%d 篇）", directLimit))
+		return nil, nil, apperr.BadRequest(fmt.Sprintf("目标位置下笔记数量已达上限（%d 篇）", directLimit))
 	}
-	return nil
+	return targetNotebookID, targetParentNoteID, nil
 }
 
 func (s *serverState) assertCanRestoreFolder(ctx context.Context, q noteQuerier, userID, folderID string, preloaded *notebookRow) error {

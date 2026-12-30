@@ -547,7 +547,7 @@ func sshParseQuickCommandCreate(c *gin.Context) (groupID, title, command string,
 	if err != nil {
 		return "", "", "", false, err
 	}
-	if err := checkStringRange(command, "command", 1, 2000, "", ""); err != nil {
+	if err := checkStringRange(command, "command", 1, 10000, "", ""); err != nil {
 		return "", "", "", false, err
 	}
 	enterValue, present, err := zBool(obj, "enter")
@@ -621,7 +621,7 @@ func (s *serverState) handleSSHQuickCommandUpdate(c *gin.Context) {
 			abortWithError(c, err)
 			return
 		}
-		if err := checkStringRange(command, "command", 1, 2000, "", ""); err != nil {
+		if err := checkStringRange(command, "command", 1, 10000, "", ""); err != nil {
 			abortWithError(c, err)
 			return
 		}

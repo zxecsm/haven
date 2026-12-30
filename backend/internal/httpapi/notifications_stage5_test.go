@@ -1370,3 +1370,81 @@ func TestNotifyStage5SyncPushes(t *testing.T) {
 	}
 	_ = chatID
 }
+
+func TestNotifyStage5UnreadDedupeUniqueAndConcurrentPush(t *testing.T) {
+	env := newNotifTestEnv(t, notifTestEnvOptions{})
+	admin, adminCookie := env.newUser("notif_dedupe_admin", "去重管理员", "admin", true)
+
+	var idxCount int
+	if err := env.db.SQL.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_notification_unread_dedupe_unique'`,
+	).Scan(&idxCount); err != nil {
+		t.Fatal(err)
+	}
+	if idxCount != 1 {
+		t.Fatalf("unique partial index missing: %d", idxCount)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			env.state.notificationPush(notificationPushInput{
+				UserID: admin.ID, Kind: "chat", Title: "并发合并", Body: fmt.Sprintf("消息 %d", i),
+				App: "chat", DedupeKey: "chat:concurrent", RefType: "chat", RefID: "concurrent",
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	var rows, unread int
+	if err := env.db.SQL.QueryRow(
+		`SELECT COUNT(*), SUM(CASE WHEN read_at IS NULL THEN 1 ELSE 0 END)
+		 FROM notification WHERE user_id = ? AND dedupe_key = 'chat:concurrent'`, admin.ID,
+	).Scan(&rows, &unread); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || unread != 1 {
+		t.Fatalf("dedupe rows=%d unread=%d want 1/1", rows, unread)
+	}
+	list := env.listNotifications(t, adminCookie)
+	if notifNum(t, list["unread"]) != 1 {
+		t.Fatalf("unread=%+v", list)
+	}
+	items := notifTestItems(t, list)
+	if len(items) != 1 {
+		t.Fatalf("items=%+v", items)
+	}
+	firstID := items[0]["id"].(string)
+
+	if res := env.doJSON(http.MethodPost, "/api/notifications/"+firstID+"/read", adminCookie, nil); res.Code != http.StatusOK {
+		t.Fatalf("mark read=%d %s", res.Code, res.Body)
+	}
+	env.state.notificationPush(notificationPushInput{
+		UserID: admin.ID, Kind: "chat", Title: "并发合并", Body: "已读后新消息",
+		App: "chat", DedupeKey: "chat:concurrent", RefType: "chat", RefID: "concurrent",
+	})
+	if err := env.db.SQL.QueryRow(
+		`SELECT COUNT(*), SUM(CASE WHEN read_at IS NULL THEN 1 ELSE 0 END)
+		 FROM notification WHERE user_id = ? AND dedupe_key = 'chat:concurrent'`, admin.ID,
+	).Scan(&rows, &unread); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || unread != 1 {
+		t.Fatalf("after read rows=%d unread=%d want 2/1", rows, unread)
+	}
+
+	// 空 dedupeKey 不参与合并
+	env.state.notificationPush(notificationPushInput{UserID: admin.ID, Kind: "system", Title: "无去重 1"})
+	env.state.notificationPush(notificationPushInput{UserID: admin.ID, Kind: "system", Title: "无去重 2"})
+	var noDedupe int
+	if err := env.db.SQL.QueryRow(
+		`SELECT COUNT(*) FROM notification WHERE user_id = ? AND dedupe_key = ''`, admin.ID,
+	).Scan(&noDedupe); err != nil {
+		t.Fatal(err)
+	}
+	if noDedupe != 2 {
+		t.Fatalf("empty dedupe rows=%d want 2", noDedupe)
+	}
+}

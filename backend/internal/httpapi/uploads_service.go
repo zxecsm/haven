@@ -983,29 +983,7 @@ func (s *serverState) uploadInit(ctx context.Context, userID string, input *uplo
 			meta.Conflict = "rename"
 		}
 	}
-	if err := s.uploadReserveQuota(userID, meta.Size); err != nil {
-		return nil, err
-	}
-	rollbackQuota := func() {
-		s.uploadReleaseQuota(userID, 1, meta.Size)
-	}
-	dir, err := s.uploadUserDir(userID)
-	if err != nil {
-		rollbackQuota()
-		return nil, err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		rollbackQuota()
-		return nil, err
-	}
-	partPath := filepath.Join(dir, uploadID+".part")
-	if err := os.WriteFile(partPath, []byte{}, 0o600); err != nil {
-		rollbackQuota()
-		return nil, err
-	}
-	if err := s.uploadWriteMeta(userID, uploadID, meta); err != nil {
-		_ = os.Remove(partPath)
-		rollbackQuota()
+	if err := s.uploadCreateSession(userID, meta); err != nil {
 		return nil, err
 	}
 	return &uploadInitResponse{
@@ -1339,21 +1317,6 @@ func (s *serverState) uploadDiscardSession(userID, uploadID string) int {
 	partPath := filepath.Join(dir, uploadID+".part")
 	metaPath := filepath.Join(dir, uploadID+".json")
 	hashPath := filepath.Join(dir, uploadID+".hash")
-	exists := false
-	for _, p := range []string{partPath, metaPath, hashPath} {
-		if _, err := os.Lstat(p); err == nil {
-			exists = true
-			break
-		}
-	}
-	var bytes int64
-	if exists {
-		if meta, ok := uploadReadSessionMetaFile(dir, uploadID, userID); ok {
-			bytes = meta.Size
-		} else {
-			bytes = uploadSizeOf(partPath)
-		}
-	}
 	removed := 0
 	for _, p := range []string{partPath, metaPath, hashPath} {
 		if err := os.RemoveAll(p); err == nil {
@@ -1361,9 +1324,6 @@ func (s *serverState) uploadDiscardSession(userID, uploadID string) int {
 		}
 	}
 	uploadHashCacheDelete(userID + ":" + uploadID)
-	if exists {
-		s.uploadReleaseQuota(userID, 1, bytes)
-	}
 	return removed
 }
 

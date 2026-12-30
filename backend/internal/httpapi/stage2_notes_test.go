@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -1119,5 +1120,100 @@ func TestStage2NotesPositionInvariantDraftPartialAndRestoreGuard(t *testing.T) {
 	childAfter := e.expect(e.do(http.MethodGet, "/api/notes/"+child2ID, admin, nil), http.StatusOK).mapData(t)
 	if stage2Str(childAfter, "parentNoteId") != parent2ID {
 		t.Fatalf("child not restored under parent: %v", childAfter)
+	}
+}
+
+func TestStage2NotesAuditRegressions(t *testing.T) {
+	e := stage2NewNotesEnv(t)
+	admin := e.adminCookie
+
+	// 分类列表无 q 时按 sort_order、拼音名称键、名称、ID 排序。
+	zhang := e.createNotebook(admin, "张分类", nil)
+	a := e.createNotebook(admin, "阿分类", nil)
+	zhangID, aID := stage2Str(zhang, "id"), stage2Str(a, "id")
+	e.expect(e.do(http.MethodPatch, "/api/notebooks/"+zhangID, admin, map[string]any{"sortOrder": 10}), http.StatusOK)
+	e.expect(e.do(http.MethodPatch, "/api/notebooks/"+aID, admin, map[string]any{"sortOrder": 10}), http.StatusOK)
+	folders := e.expect(e.do(http.MethodGet, "/api/notebooks", admin, nil), http.StatusOK)
+	var folderList []map[string]any
+	folders.json(t, &folderList)
+	if len(folderList) != 2 || stage2Str(folderList[0], "id") != aID || stage2Str(folderList[1], "id") != zhangID {
+		t.Fatalf("notebook pinyin order wrong: %s", folders.body)
+	}
+
+	// 草稿标题超过 200 应截断保存而不是拒绝。
+	note := e.createNote(admin, map[string]any{"title": "草稿截断", "content": "body"})
+	noteID := stage2Str(note, "id")
+	longTitle := strings.Repeat("长", 250)
+	e.expect(e.do(http.MethodPut, "/api/notes/"+noteID+"/draft", admin, map[string]any{"title": longTitle}), http.StatusOK)
+	draft := e.expect(e.do(http.MethodGet, "/api/notes/"+noteID+"/draft", admin, nil), http.StatusOK).mapData(t)
+	if got := stage2Str(draft, "title"); got != strings.Repeat("长", 200) {
+		t.Fatalf("draft title should be truncated to 200, got len=%d", len(got))
+	}
+
+	// 笔记列表游标必须严格为整数 sortOrder/updatedAt + ULID，且不能有多余分段。
+	for _, raw := range []string{
+		"1.2.not-a-ulid",
+		"1.5.2." + noteID,
+		"1.2." + noteID + ".extra",
+	} {
+		cursor := base64.RawURLEncoding.EncodeToString([]byte(raw))
+		bad := e.do(http.MethodGet, "/api/notes?cursor="+cursor, admin, nil)
+		if bad.code != http.StatusBadRequest || stage2Detail(bad.problemData(t)) != "分页游标无效" {
+			t.Fatalf("invalid note cursor %q accepted: %d %s", raw, bad.code, bad.body)
+		}
+	}
+
+	// 恢复子笔记时若父笔记可见，应跟随父笔记所在分类而不是保留自身旧分类。
+	folderA := e.createNotebook(admin, "恢复跟随分类 A", nil)
+	folderB := e.createNotebook(admin, "恢复跟随分类 B", nil)
+	folderAID, folderBID := stage2Str(folderA, "id"), stage2Str(folderB, "id")
+	parent := e.createNote(admin, map[string]any{"title": "恢复跟随父笔记", "content": "p", "notebookId": folderAID})
+	parentID := stage2Str(parent, "id")
+	child := e.createNote(admin, map[string]any{"title": "恢复跟随子笔记", "content": "c", "parentNoteId": parentID})
+	childID := stage2Str(child, "id")
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+childID, admin, nil), http.StatusNoContent)
+	if _, err := e.db.SQL.Exec(`UPDATE note SET notebook_id = ? WHERE id = ?`, folderBID, childID); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(e.do(http.MethodPost, "/api/notes/trash/restore", admin, map[string]any{"id": childID}), http.StatusOK)
+	after := e.expect(e.do(http.MethodGet, "/api/notes/"+childID, admin, nil), http.StatusOK).mapData(t)
+	if stage2Str(after, "notebookId") != folderAID || stage2Str(after, "parentNoteId") != parentID {
+		t.Fatalf("restored child should follow visible parent: %v", after)
+	}
+
+	// 标签含空格时不能仅按空格拼接文本比较而跳过 note_tag 同步。
+	tagNote := e.createNote(admin, map[string]any{"title": "标签同步", "tags": []string{"a", "b"}})
+	tagNoteID := stage2Str(tagNote, "id")
+	e.expect(e.do(http.MethodPatch, "/api/notes/"+tagNoteID, admin, map[string]any{"tags": []string{"a b"}}), http.StatusOK)
+	tagAfter := e.expect(e.do(http.MethodGet, "/api/notes/"+tagNoteID, admin, nil), http.StatusOK).mapData(t)
+	tags := stage2Arr(tagAfter, "tags")
+	if len(tags) != 1 || tags[0] != "a b" {
+		t.Fatalf("tags with spaces should sync note_tag, got %v", tags)
+	}
+
+	// 批量恢复父子笔记时，父节点已恢复子树后子项不应重复计入 restored。
+	restoreParent := e.createNote(admin, map[string]any{"title": "批量恢复父", "content": "p"})
+	restoreParentID := stage2Str(restoreParent, "id")
+	restoreChild := e.createNote(admin, map[string]any{"title": "批量恢复子", "content": "c", "parentNoteId": restoreParentID})
+	restoreChildID := stage2Str(restoreChild, "id")
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+restoreParentID, admin, nil), http.StatusNoContent)
+	noteBatch := e.expect(e.do(http.MethodPost, "/api/notes/trash/restore-batch", admin, map[string]any{
+		"ids": []string{restoreParentID, restoreChildID},
+	}), http.StatusOK).mapData(t)
+	if stage2Num(noteBatch, "restored") != 1 || stage2Num(noteBatch, "skipped") != 1 {
+		t.Fatalf("note batch restore should not double count subtree: %v", noteBatch)
+	}
+
+	// 分类批量恢复同样不重复计入子树项。
+	restoreFolder := e.createNotebook(admin, "批量恢复父分类", nil)
+	restoreFolderID := stage2Str(restoreFolder, "id")
+	restoreSub := e.createNotebook(admin, "批量恢复子分类", &restoreFolderID)
+	restoreSubID := stage2Str(restoreSub, "id")
+	e.expect(e.do(http.MethodDelete, "/api/notebooks/"+restoreFolderID, admin, nil), http.StatusNoContent)
+	folderBatch := e.expect(e.do(http.MethodPost, "/api/notebooks/restore-batch", admin, map[string]any{
+		"ids": []string{restoreFolderID, restoreSubID},
+	}), http.StatusOK).mapData(t)
+	if stage2Num(folderBatch, "restored") != 1 || stage2Num(folderBatch, "skipped") != 1 {
+		t.Fatalf("notebook batch restore should not double count subtree: %v", folderBatch)
 	}
 }

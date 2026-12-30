@@ -437,6 +437,12 @@ func (s *serverState) fileCollectQuarantineGarbage(ctx context.Context, userID s
 							_ = os.RemoveAll(full)
 							removed++
 							continue
+						} else {
+							// 恢复失败时保留隔离目录，避免删除唯一副本；留待人工处理或下次清理重试。
+							if s != nil && s.logger != nil {
+								s.logger.Warn("恢复隔离区残留失败，已保留隔离目录")
+							}
+							continue
 						}
 					}
 				}

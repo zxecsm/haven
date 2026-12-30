@@ -78,7 +78,7 @@
    - 通过后继续后续校验，成功登录时清除标记。
    - 参数每次从 `config.Get().Security` 实时读取：`loginCaptchaEnabled`（默认开启，全部验证码场景的总开关）、`loginCaptchaThreshold`（默认 5 次，同时用于分享密码失败阈值）、`loginCaptchaWindowMinutes`（默认 15 分钟窗口）、`loginCaptchaDurationMinutes`（默认标记持续到最后一次失败后 30 分钟）、`captchaTtlSeconds`（默认 120 秒，点选验证码有效期）；不作用于 Subsonic。
    - 前端交互：登录表单保持原样，首次提交被 `AUTH_CAPTCHA_REQUIRED` 拦截后弹出独立的可复用 `CaptchaDialog` 弹窗（不嵌入登录表单）；验证通过后携带 `captchaId` + `captchaPoints` 重试登录，`AUTH_CAPTCHA_INVALID` 在弹窗内提示并自动换一张，其它登录结果关闭弹窗并沿用原提示/2FA 聚焦逻辑。
-3. 按用户名查用户；查不到时也执行一次固定假哈希验算（耗时对齐，防账号枚举），记为失败并返回统一错误 `INVALID_CREDENTIALS`。
+3. 按用户名查用户；查不到时也执行一次固定假哈希验算（耗时对齐，防账号枚举），记为失败并返回统一错误 `AUTH_INVALID`。
 4. 用户状态非 `active`：同样返回统一错误，不暴露账号被禁用。
 5. 校验密码（Argon2id）。错误则计失败并返回 401。
 6. 已开启 2FA：
@@ -204,7 +204,7 @@
 1. 校验 `username` 1-32；可选 `captchaId`/`captchaPoints` 按统一规则校验。
 2. 图片验证码总开关开启时**始终要求验证码**：缺少 → 401 `AUTH_CAPTCHA_REQUIRED`，无效/过期/已用 → 401 `AUTH_CAPTCHA_INVALID`；在查库与占位逻辑之前完成，未知账号同样需要验证码。前端点击免密登录被拦截后弹出 `CaptchaDialog`，通过后携带验证码重试。
 3. 清理过期请求；全局待处理数 ≥10000 → 429。
-4. 若用户不存在、非活跃或不允许远程登录：返回一个结构相同的“占位”请求（随机 requestId、候选数字、过期时间），但不入内存、不推送；之后用该 ID 查询一直保持 pending 直到过期（防账号枚举）。
+4. 若用户不存在、非活跃或不允许远程登录：返回一个结构相同的“占位”请求（随机 requestId、候选数字、过期时间），但不入内存、不占用全局配额、不推送；之后用该 ID 查询过期前返回 pending、过期后返回 expired（防账号枚举）。
 5. 有效用户：同一 IP+UA+账号已有未过期 pending 时复用；否则生成 1 个正确数字（混在 3 个候选中），保存请求并推送 `auth/login-request` 给该用户所有在线设备；单用户超过 3 个时淘汰最旧。
 6. 限流：按 IP 计数，成功请求也占额度。
 
@@ -239,7 +239,7 @@
 
 1. 大小不超过 `Uploads.Avatar`（默认 5MB），空文件拒绝。
 2. 拒绝 AVIF、ICO、SVG、HEIC 等不支持的格式；读取图片元信息，宽高必须为正，像素总数不超过 4000 万（防解压炸弹）。
-3. 通过 MIME/嗅探白名单（PNG/JPG/GIF/WebP/BMP）确定扩展名；存入 blob 库并建立 `avatar` 引用。
+3. 通过 MIME/嗅探白名单（PNG/JPG/GIF/WebP/BMP）确定扩展名；声明 MIME 若提供须与内容嗅探结果一致（`application/octet-stream` 或缺省按嗅探结果），存入 blob 库并建立 `avatar` 引用。
 4. 更新用户头像哈希；清理该用户旧的缩略图缓存（按用户目录）；广播资料更新。
 
 ### 删除

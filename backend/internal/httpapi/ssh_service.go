@@ -544,12 +544,17 @@ func (s *serverState) sshUpdateHost(ctx context.Context, userID, idValue string,
 	patch := sshHostPatch{
 		Title: &fields.Title, Host: &fields.Host, Port: &fields.Port,
 		Username: &fields.Username, AuthType: &fields.AuthType, Secret: &secretValue,
+		ExpectedUpdatedAt: p.ExpectedUpdatedAt,
 	}
 	if p.GroupID.Present {
 		patch.GroupIDSet = true
 		patch.GroupID = p.GroupID.Value
 	}
-	row, err := sshHostUpdate(ctx, q, userID, idValue, patch, timeutil.NowMs())
+	now := timeutil.NowMs()
+	if now <= existing.UpdatedAt {
+		now = existing.UpdatedAt + 1
+	}
+	row, err := sshHostUpdate(ctx, q, userID, idValue, patch, now)
 	if err != nil {
 		return nil, err
 	}

@@ -604,6 +604,10 @@ func TestSubsonicLibraryHierarchyAndSearch(t *testing.T) {
 	if lyricsByArtist["lyrics"].(map[string]any)["title"] != "First Song" {
 		t.Fatalf("getLyrics by artist/title failed: %v", lyricsByArtist)
 	}
+	subsonicTestFailed(t, e.do(http.MethodGet, "/rest/getLyrics",
+		e.auth(map[string]string{"artist": "Test Artist"}), nil), 10)
+	subsonicTestFailed(t, e.do(http.MethodGet, "/rest/getLyrics",
+		e.auth(map[string]string{"title": "First Song"}), nil), 10)
 
 	// Search and random songs.
 	search := subsonicTestOK(t, e.do(http.MethodGet, "/rest/search3",
@@ -880,6 +884,107 @@ func TestSubsonicFavoritesAndPlaylistCRUD(t *testing.T) {
 	_ = missing
 }
 
+func TestSubsonicCreatePlaylistQuotaCountsDeleted(t *testing.T) {
+	e := subsonicTestNewEnv(t)
+	if _, err := e.store.Update(func(c *config.FileConfig) error {
+		c.Limits.Music.Playlists = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	created := subsonicTestOK(t, e.do(http.MethodGet, "/rest/createPlaylist", e.auth(map[string]string{
+		"name": "First List",
+	}), nil))
+	playlistID := created["playlist"].(map[string]any)["id"].(string)
+	subsonicTestOK(t, e.do(http.MethodGet, "/rest/deletePlaylist", e.auth(map[string]string{"id": playlistID}), nil))
+
+	failed := subsonicTestFailed(t, e.do(http.MethodGet, "/rest/createPlaylist", e.auth(map[string]string{
+		"name": "Second List",
+	}), nil), 0)
+	errObj, _ := failed["error"].(map[string]any)
+	if message, _ := errObj["message"].(string); !strings.Contains(message, "上限") {
+		t.Fatalf("expected playlist quota error, got %v", failed)
+	}
+}
+
+func TestSubsonicUpdatePlaylistRemoveUsesVisibleOrder(t *testing.T) {
+	e := subsonicTestNewEnv(t)
+	member := e.createUser("member_order", false)
+
+	firstTrack, _ := e.addTrack(e.adminID, "Track One", "Order Artist", "Order Album", "", "private", 1, "")
+	secondTrack, _ := e.addTrack(e.adminID, "Track Two", "Order Artist", "Order Album", "", "private", 1, "")
+	lexSmall, lexLarge := firstTrack, secondTrack
+	if lexSmall > lexLarge {
+		lexSmall, lexLarge = lexLarge, lexSmall
+	}
+	// 让可见顺序按 created_at 排列为 lexLarge、lexSmall，与旧实现的 track_id 次级排序相反。
+	if _, err := e.db.SQL.Exec("UPDATE music_track SET created_at = ? WHERE id = ?", int64(1000), lexLarge); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.SQL.Exec("UPDATE music_track SET created_at = ? WHERE id = ?", int64(2000), lexSmall); err != nil {
+		t.Fatal(err)
+	}
+	hiddenTrack, _ := e.addTrack(member.ID, "Hidden Track", "Order Artist", "Order Album", "", "private", 1, "")
+
+	created := subsonicTestOK(t, e.do(http.MethodGet, "/rest/createPlaylist", e.auth(map[string]string{
+		"name": "Visible Order List",
+	}), nil))
+	playlistID := created["playlist"].(map[string]any)["id"].(string)
+	rawPlaylistID, ok := subsonicParsePlaylistID(playlistID)
+	if !ok {
+		t.Fatalf("invalid playlist id: %s", playlistID)
+	}
+	for _, item := range []struct {
+		trackID   string
+		sortOrder int64
+	}{
+		{lexSmall, 1024},
+		{lexLarge, 1024},
+		{hiddenTrack, 2048},
+	} {
+		if _, err := e.db.SQL.Exec(
+			"INSERT INTO music_playlist_item (playlist_id, track_id, sort_order) VALUES (?, ?, ?)",
+			rawPlaylistID, item.trackID, item.sortOrder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	detail := subsonicTestOK(t, e.do(http.MethodGet, "/rest/getPlaylist", e.auth(map[string]string{"id": playlistID}), nil))
+	entries := subsonicTestList(t, detail["playlist"].(map[string]any)["entry"])
+	if len(entries) != 2 {
+		t.Fatalf("expected two visible entries: %v", entries)
+	}
+	if entries[0].(map[string]any)["id"] != "tr-"+lexLarge || entries[1].(map[string]any)["id"] != "tr-"+lexSmall {
+		t.Fatalf("unexpected visible order: %v", entries)
+	}
+
+	// 越界索引不应删除不可见曲目。
+	subsonicTestOK(t, e.do(http.MethodGet, "/rest/updatePlaylist", e.auth(map[string]string{
+		"playlistId":        playlistID,
+		"songIndexToRemove": "2",
+	}), nil))
+	var hiddenItems int
+	if err := e.db.SQL.QueryRow(
+		"SELECT COUNT(*) FROM music_playlist_item WHERE playlist_id = ? AND track_id = ?",
+		rawPlaylistID, hiddenTrack).Scan(&hiddenItems); err != nil {
+		t.Fatal(err)
+	}
+	if hiddenItems != 1 {
+		t.Fatalf("out-of-range visible index removed hidden track")
+	}
+
+	// 索引 0 应删除当前可见顺序中的首曲 lexLarge，而不是旧排序下的 lexSmall。
+	subsonicTestOK(t, e.do(http.MethodGet, "/rest/updatePlaylist", e.auth(map[string]string{
+		"playlistId":        playlistID,
+		"songIndexToRemove": "0",
+	}), nil))
+	after := subsonicTestOK(t, e.do(http.MethodGet, "/rest/getPlaylist", e.auth(map[string]string{"id": playlistID}), nil))
+	afterEntries := subsonicTestList(t, after["playlist"].(map[string]any)["entry"])
+	if len(afterEntries) != 1 || afterEntries[0].(map[string]any)["id"] != "tr-"+lexSmall {
+		t.Fatalf("removed wrong track by visible index: %v", afterEntries)
+	}
+}
+
 func TestSubsonicVisibilityAndOwnerRules(t *testing.T) {
 	e := subsonicTestNewEnv(t)
 	member := e.createUser("member1", false)
@@ -892,6 +997,10 @@ func TestSubsonicVisibilityAndOwnerRules(t *testing.T) {
 	_ = memberTrack
 
 	memberAuth := map[string]string{"u": "member1", "p": "member-subsonic-pass", "f": "json"}
+	memberUser := subsonicTestOK(t, e.do(http.MethodGet, "/rest/getUser", memberAuth, nil))["user"].(map[string]any)
+	if memberUser["adminRole"] != false || memberUser["settingsRole"] != false {
+		t.Fatalf("regular member should not have admin roles: %v", memberUser)
+	}
 	subsonicTestFailed(t, e.do(http.MethodGet, "/rest/getSong", memberAuthVal(memberAuth, "id", "tr-"+privateID), nil), 70)
 	subsonicTestOK(t, e.do(http.MethodGet, "/rest/getSong", memberAuthVal(memberAuth, "id", "tr-"+publicID), nil))
 	subsonicTestOK(t, e.do(http.MethodGet, "/rest/getSong", memberAuthVal(memberAuth, "id", "tr-"+memberTrack), nil))

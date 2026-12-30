@@ -662,7 +662,10 @@ func (s *serverState) fileWalk(ctx context.Context, userID, rel string, opts fil
 				finalStat = nil
 				break
 			}
-			return nil, apperr.NotFound("文件或目录不存在")
+			if errors.Is(lerr, os.ErrNotExist) {
+				return nil, apperr.NotFound("文件或目录不存在")
+			}
+			return nil, apperr.New("FILE_ACCESS_FAILED", "无法访问文件", 500, "读取文件信息失败，请稍后重试")
 		}
 
 		resolvedReal, rerr := fileResolveRealPath(current, 0)

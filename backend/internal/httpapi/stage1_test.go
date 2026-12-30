@@ -371,6 +371,9 @@ func TestProfileAvatarAndTwoFactor(t *testing.T) {
 	if thumb.header.Get("Cache-Control") != "private, max-age=86400" || thumb.header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("thumb headers=%v", thumb.header)
 	}
+	if csp := thumb.header.Get("Content-Security-Policy"); csp != "default-src 'none'; sandbox" {
+		t.Fatalf("thumb csp=%q", csp)
+	}
 	if !bytes.HasPrefix(thumb.body, []byte{0x89, 0x50, 0x4e, 0x47}) {
 		t.Fatalf("thumb is not PNG")
 	}
@@ -657,7 +660,9 @@ func TestPasswordPasswordlessAndSessions(t *testing.T) {
 	statusGone := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
 		body: map[string]any{"username": "alice", "requestId": requestID},
 	})
-	if statusGone.code != 404 || statusGone.problem(t).Detail != "登录请求已过期，请重新发起" {
+	var statusGoneBody map[string]any
+	statusGone.json(t, &statusGoneBody)
+	if statusGone.code != 200 || statusGoneBody["status"] != "expired" {
 		t.Fatalf("status after void=%d %s", statusGone.code, statusGone.body)
 	}
 
@@ -721,6 +726,29 @@ func TestPasswordPasswordlessAndSessions(t *testing.T) {
 	}
 	if !foundPasswordlessNotice {
 		t.Fatalf("missing passwordless login notice")
+	}
+
+	// 拒绝后状态查询返回 denied
+	denyReq := ts.do(http.MethodPost, "/api/auth/passwordless/request", requestOptions{
+		body:       map[string]any{"username": "alice"},
+		remoteAddr: "10.0.0.21:1234",
+	})
+	var denyReqBody map[string]any
+	denyReq.json(t, &denyReqBody)
+	denyID := denyReqBody["requestId"].(string)
+	if res := ts.do(http.MethodPost, "/api/auth/passwordless/deny", requestOptions{
+		body:   map[string]any{"requestId": denyID},
+		cookie: aliceCookie,
+	}); res.code != 200 {
+		t.Fatalf("deny=%d %s", res.code, res.body)
+	}
+	denyStatus := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
+		body: map[string]any{"username": "alice", "requestId": denyID},
+	})
+	var denyStatusBody map[string]any
+	denyStatus.json(t, &denyStatusBody)
+	if denyStatus.code != 200 || denyStatusBody["status"] != "denied" {
+		t.Fatalf("status after deny=%d %s", denyStatus.code, denyStatus.body)
 	}
 
 	// 会话列表
@@ -1177,17 +1205,17 @@ func TestPasswordlessStatusLimiterSkipSuccessful(t *testing.T) {
 			t.Fatalf("status pending %d=%d %s", i, res.code, res.body)
 		}
 	}
-	// 错误尝试计数，超过 2 次返回 429
+	// 非法参数计数，超过 2 次返回 429
 	for i := 0; i < 2; i++ {
 		res := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
-			body: map[string]any{"username": "alice", "requestId": "AAAAAAAAAAAAAAAAAAAAAA"},
+			body: map[string]any{"username": "alice", "requestId": "bad"},
 		})
-		if res.code != 404 {
+		if res.code != 400 {
 			t.Fatalf("bad status %d=%d %s", i, res.code, res.body)
 		}
 	}
 	limited := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
-		body: map[string]any{"username": "alice", "requestId": "AAAAAAAAAAAAAAAAAAAAAA"},
+		body: map[string]any{"username": "alice", "requestId": "bad"},
 	})
 	if limited.code != 429 || limited.problem(t).Detail != "免密登录请求尝试次数过多，请稍后再试" {
 		t.Fatalf("passwordless status limit=%d %s", limited.code, limited.body)
@@ -1316,7 +1344,9 @@ func TestPasswordlessRequestEvictsOldestPending(t *testing.T) {
 	evicted := ts.do(http.MethodPost, "/api/auth/passwordless/status", requestOptions{
 		body: map[string]any{"username": "alice", "requestId": ids[0]},
 	})
-	if evicted.code != 404 || evicted.problem(t).Detail != "登录请求已过期，请重新发起" {
+	var evictedBody map[string]any
+	evicted.json(t, &evictedBody)
+	if evicted.code != 200 || evictedBody["status"] != "expired" {
 		t.Fatalf("oldest pending should be evicted: %d %s", evicted.code, evicted.body)
 	}
 	for _, rid := range []string{ids[1], ids[2], fourthID} {

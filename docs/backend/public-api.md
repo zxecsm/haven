@@ -139,7 +139,7 @@
 2. 按 ID 查询 `deleted_at IS NULL` 的壁纸；不存在、`visibility` 不是 `public`，或 `path` 不是合法 blob 哈希时统一返回 404「壁纸不存在」。
 3. 解析 blob 路径并按内容嗅探 MIME；嗅探失败依次回退到 `library_blob` 记录的 MIME，仍为空时使用 `image/jpeg`。
 4. 打开文件失败返回 404「壁纸不存在」。
-5. 设置 `Cache-Control: <cacheScope>, max-age=31536000, immutable` 与 `X-Content-Type-Options: nosniff`，通过 `http.ServeContent` 流式返回文件（支持 Range 与基于修改时间的条件请求）。
+5. 设置 `Cache-Control: <cacheScope>, max-age=300, stale-while-revalidate=60`、`ETag` 与 `X-Content-Type-Options: nosniff`，通过 `http.ServeContent` 流式返回文件（支持 Range 与基于修改时间的条件请求）。壁纸可能被改为私有或删除，因此使用可重新验证的短缓存而不是 `immutable`。
 6. 只允许读取公开且未删除的壁纸；私有壁纸即使知道 ID 也返回 404。
 
 ---

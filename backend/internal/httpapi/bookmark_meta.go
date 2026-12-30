@@ -25,11 +25,12 @@ import (
 )
 
 const (
-	bmkMaxIconBytes    = 512 * 1024
-	bmkMaxPageBytes    = 1024 * 1024
-	bmkMaxExportIcon   = 128 * 1024
-	bmkDefaultPageTOMs = 9000
-	bmkDefaultIconTOMs = 6000
+	bmkMaxIconBytes       = 512 * 1024
+	bmkMaxPageBytes       = 1024 * 1024
+	bmkMaxExportIcon      = 128 * 1024
+	bmkMaxExportIconTotal = 8 * 1024 * 1024
+	bmkDefaultPageTOMs    = 9000
+	bmkDefaultIconTOMs    = 6000
 )
 
 var bmkHTMLContentTypes = map[string]bool{

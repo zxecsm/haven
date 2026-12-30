@@ -731,8 +731,15 @@ func TestMediaStage4Wallpapers(t *testing.T) {
 	if peerWallID == wallID {
 		t.Fatal("favorite should copy to peer")
 	}
-	if len(e.do(http.MethodGet, "/api/wallpapers?scope=favorites", e.memberCookie, nil).mapData(t)["items"].([]any)) != 1 {
+	favoriteItems := e.do(http.MethodGet, "/api/wallpapers?scope=favorites", e.memberCookie, nil).mapData(t)["items"].([]any)
+	if len(favoriteItems) != 1 {
 		t.Fatal("expected favorite list entry")
+	}
+	if favoriteItems[0].(map[string]any)["id"] != peerWallID {
+		t.Fatalf("favorite should point to peer copy: %+v", favoriteItems[0])
+	}
+	if favBody["wallpaper"].(map[string]any)["id"] != peerWallID {
+		t.Fatalf("favorite response should return peer copy: %s", fav.body)
 	}
 	copied := e.do(http.MethodPost, "/api/wallpapers/"+wallID+"/copy", e.memberCookie, map[string]any{})
 	mediaTestMustStatus(t, copied, http.StatusOK, "copy public wallpaper")

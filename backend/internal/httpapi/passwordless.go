@@ -2,6 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,14 +39,17 @@ type pendingLogin struct {
 }
 
 type passwordlessService struct {
-	state   *serverState
-	mu      sync.Mutex
-	pending map[string]*pendingLogin // key 为 requestId
-	seq     int64
+	state          *serverState
+	mu             sync.Mutex
+	pending        map[string]*pendingLogin // key 为 requestId
+	seq            int64
+	placeholderKey []byte
 }
 
 func newPasswordlessService(state *serverState) *passwordlessService {
-	return &passwordlessService{state: state, pending: make(map[string]*pendingLogin)}
+	seed := token.NewRequestID() + token.NewRequestID()
+	sum := sha256.Sum256([]byte(seed))
+	return &passwordlessService{state: state, pending: make(map[string]*pendingLogin), placeholderKey: sum[:]}
 }
 
 func passwordlessUsernameKey(username string) string {
@@ -65,6 +72,34 @@ func (s *passwordlessService) newRequestIDLocked() (string, error) {
 		}
 	}
 	return "", apperr.BadRequest("登录请求生成失败，请重试")
+}
+
+// placeholderRequestID 生成无状态的占位请求 ID：前 8 字节为过期时间，
+// 后 8 字节为用户名与过期时间的 HMAC，长度仍为 22 位 base64url。
+func (s *passwordlessService) placeholderRequestID(usernameKey string, expiresAt int64) string {
+	payload := make([]byte, 16)
+	binary.BigEndian.PutUint64(payload[:8], uint64(expiresAt))
+	mac := hmac.New(sha256.New, s.placeholderKey)
+	mac.Write([]byte(usernameKey))
+	mac.Write([]byte{0})
+	mac.Write(payload[:8])
+	copy(payload[8:], mac.Sum(nil)[:8])
+	return base64.RawURLEncoding.EncodeToString(payload)
+}
+
+func (s *passwordlessService) parsePlaceholderRequestID(usernameKey, requestID string) (int64, bool) {
+	payload, err := base64.RawURLEncoding.DecodeString(requestID)
+	if err != nil || len(payload) != 16 {
+		return 0, false
+	}
+	mac := hmac.New(sha256.New, s.placeholderKey)
+	mac.Write([]byte(usernameKey))
+	mac.Write([]byte{0})
+	mac.Write(payload[:8])
+	if !hmac.Equal(payload[8:], mac.Sum(nil)[:8]) {
+		return 0, false
+	}
+	return int64(binary.BigEndian.Uint64(payload[:8])), true
 }
 
 func passwordlessChallenge() (string, []string) {
@@ -128,6 +163,13 @@ func (s *passwordlessService) request(usernameVal string, captcha *captchaAnswer
 		userID = row.ID
 		usernameKey = passwordlessUsernameKey(row.Username)
 	}
+	expiresAt := now + passwordlessTTLMs
+	if !realUser {
+		// 占位请求不写入 pending、不占全局配额，仅返回可离线验证的占位令牌。
+		number, _ := passwordlessChallenge()
+		requestID := s.placeholderRequestID(usernameKey, expiresAt)
+		return &passwordlessRequestResult{RequestID: requestID, Number: number, ExpiresAt: expiresAt}, nil
+	}
 
 	s.mu.Lock()
 	s.cleanupLocked(now)
@@ -173,7 +215,6 @@ func (s *passwordlessService) request(usernameVal string, captcha *captchaAnswer
 		s.mu.Unlock()
 		return nil, err
 	}
-	expiresAt := now + passwordlessTTLMs
 	number, choices := passwordlessChallenge()
 	s.seq++
 	s.pending[requestID] = &pendingLogin{
@@ -220,17 +261,17 @@ func (s *passwordlessService) status(usernameVal, requestID string) (*passwordle
 	usernameKey := passwordlessUsernameKey(usernameVal)
 	item := s.pending[requestID]
 	if item == nil || item.Username != usernameKey {
-		return nil, apperr.NotFound("登录请求已过期，请重新发起")
-	}
-	// 占位请求始终返回 pending，直到过期，避免通过状态接口区分账号是否存在。
-	if item.UserID == "" {
-		if item.Status == "pending" {
+		if exp, ok := s.parsePlaceholderRequestID(usernameKey, requestID); ok && exp > now {
 			return &passwordlessStatusResult{Status: "pending"}, nil
 		}
-		return nil, apperr.NotFound("登录请求已过期，请重新发起")
+		return &passwordlessStatusResult{Status: "expired"}, nil
 	}
 	if item.Status == "pending" {
 		return &passwordlessStatusResult{Status: "pending"}, nil
+	}
+	if item.Status == "denied" {
+		delete(s.pending, requestID)
+		return &passwordlessStatusResult{Status: "denied"}, nil
 	}
 	row, err := s.state.db.Users.FindByID(context.Background(), item.UserID)
 	if err != nil {
@@ -238,7 +279,7 @@ func (s *passwordlessService) status(usernameVal, requestID string) (*passwordle
 	}
 	if row == nil || row.Status != "active" || row.AllowRemoteLogin != 1 {
 		delete(s.pending, requestID)
-		return nil, apperr.NotFound("登录请求已过期，请重新发起")
+		return &passwordlessStatusResult{Status: "expired"}, nil
 	}
 	meta := sessionMeta{IP: item.IP, UserAgent: item.UserAgent}
 	sess, err := s.state.session.create(context.Background(), row.ID, meta)
@@ -291,7 +332,7 @@ func (s *passwordlessService) deny(userID, requestID string) {
 	if item == nil || item.UserID == "" || item.UserID != userID {
 		return
 	}
-	delete(s.pending, requestID)
+	item.Status = "denied"
 }
 
 func (s *serverState) handlePasswordlessRequest(c *gin.Context) {
@@ -338,7 +379,7 @@ func (s *serverState) handlePasswordlessStatus(c *gin.Context) {
 		})
 		return
 	}
-	c.JSON(http.StatusOK, passwordlessPendingResponse{Status: "pending"})
+	c.JSON(http.StatusOK, passwordlessPendingResponse{Status: result.Status})
 }
 
 func (s *serverState) handlePasswordlessApprove(c *gin.Context) {

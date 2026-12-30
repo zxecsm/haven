@@ -42,7 +42,7 @@ func sshCleanQuickTitle(value string) (string, error) {
 }
 
 func sshCleanQuickCommand(value string) (string, error) {
-	command := truncateString(value, 2000)
+	command := truncateString(value, 10000)
 	if noteTrimSpace(command) == "" {
 		return "", apperr.BadRequest("命令不能为空")
 	}
@@ -549,7 +549,7 @@ func (s *serverState) sshQuickMoveCommands(ctx context.Context, userID string, i
 		if group == nil {
 			return apperr.BadRequest("快捷命令分组不存在")
 		}
-		add := 0
+		moving := make([]string, 0, len(unique))
 		for _, idValue := range unique {
 			row, err := sshQuickCommandFindOwned(ctx, tx, userID, idValue)
 			if err != nil {
@@ -559,13 +559,13 @@ func (s *serverState) sshQuickMoveCommands(ctx context.Context, userID string, i
 				return apperr.NotFound("快捷命令不存在")
 			}
 			if row.GroupID != group.ID {
-				add++
+				moving = append(moving, idValue)
 			}
 		}
-		if err := s.sshQuickAssertGroupCapacity(ctx, tx, userID, group.ID, "", add); err != nil {
+		if err := s.sshQuickAssertGroupCapacity(ctx, tx, userID, group.ID, "", len(moving)); err != nil {
 			return err
 		}
-		for _, idValue := range unique {
+		for _, idValue := range moving {
 			sortOrder, err := sshQuickCommandNextSortOrder(ctx, tx, group.ID)
 			if err != nil {
 				return err
@@ -574,7 +574,7 @@ func (s *serverState) sshQuickMoveCommands(ctx context.Context, userID string, i
 				return err
 			}
 		}
-		moved = len(unique)
+		moved = len(moving)
 		return nil
 	})
 	return moved, toGroupID, err

@@ -3,8 +3,11 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/zxecsm/haven/backend/internal/apperr"
 )
 
 type sshSQL interface {
@@ -211,15 +214,16 @@ func sshHostCreate(ctx context.Context, q sshSQL, row *sshHostRow) (*sshHostRow,
 }
 
 type sshHostPatch struct {
-	GroupID    *string
-	GroupIDSet bool
-	Title      *string
-	Host       *string
-	Port       *int
-	Username   *string
-	AuthType   *string
-	Secret     *string
-	SortOrder  *int64
+	GroupID           *string
+	GroupIDSet        bool
+	Title             *string
+	Host              *string
+	Port              *int
+	Username          *string
+	AuthType          *string
+	Secret            *string
+	SortOrder         *int64
+	ExpectedUpdatedAt *int64
 }
 
 func sshHostUpdate(ctx context.Context, q sshSQL, userID, idValue string, patch sshHostPatch, now int64) (*sshHostRow, error) {
@@ -260,10 +264,17 @@ func sshHostUpdate(ctx context.Context, q sshSQL, userID, idValue string, patch 
 	sets = append(sets, "updated_at = ?")
 	values = append(values, now)
 	values = append(values, idValue, userID)
-	out, err := sshScanHost(q.QueryRowContext(ctx,
-		"UPDATE ssh_host SET "+strings.Join(sets, ", ")+" WHERE id = ? AND user_id = ? RETURNING "+sshHostColumns,
-		values...))
+	query := "UPDATE ssh_host SET " + strings.Join(sets, ", ") + " WHERE id = ? AND user_id = ?"
+	if patch.ExpectedUpdatedAt != nil {
+		query += " AND updated_at = ?"
+		values = append(values, *patch.ExpectedUpdatedAt)
+	}
+	query += " RETURNING " + sshHostColumns
+	out, err := sshScanHost(q.QueryRowContext(ctx, query, values...))
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) && patch.ExpectedUpdatedAt != nil {
+			return nil, apperr.Conflict("主机已被其他设备修改，请刷新后重试")
+		}
 		return nil, fmt.Errorf("更新 SSH 配置失败: %w", err)
 	}
 	return out, nil

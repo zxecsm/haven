@@ -62,6 +62,35 @@ func uploadOpenShardLockFile(uploadsDir, key string) (*os.File, error) {
 	return os.OpenFile(filepath.Join(lockDir, name), os.O_CREATE|os.O_RDWR, 0o600)
 }
 
+func uploadOpenQuotaLockFile(uploadsDir string) (*os.File, error) {
+	lockDir := filepath.Join(uploadsDir, ".locks")
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(lockDir, "quota.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+}
+
+// uploadAcquireQuotaLock 获取上传配额账本的全局跨进程锁，多实例共享上传目录时串行校验与创建会话。
+func (s *serverState) uploadAcquireQuotaLock() (func(), error) {
+	key := "quota\x00" + s.paths.UploadsDir
+	releaseLocal := uploadAcquireLocalLock(key)
+	file, err := uploadOpenQuotaLockFile(s.paths.UploadsDir)
+	if err != nil {
+		releaseLocal()
+		return nil, err
+	}
+	if err := uploadLockFile(file); err != nil {
+		_ = file.Close()
+		releaseLocal()
+		return nil, err
+	}
+	return func() {
+		_ = uploadUnlockFile(file)
+		_ = file.Close()
+		releaseLocal()
+	}, nil
+}
+
 // uploadAcquireLock 获取上传会话的跨进程排他锁。
 // 返回的释放函数必须调用，且同一会话的追加、完成、取消、过期清理必须共用这把锁。
 func (s *serverState) uploadAcquireLock(userID, uploadID string) (func(), error) {

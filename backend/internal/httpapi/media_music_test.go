@@ -1315,8 +1315,7 @@ func TestMusicPlaylistsCursorOrderingTrashAndCopy(t *testing.T) {
 	if len(musicTestItems(t, trashPLList)) == 0 {
 		t.Fatalf("playlist trash empty")
 	}
-	if r := e.jsonReq(http.MethodPost, "/api/music/playlists/trash/restore", e.peerCookie, map[string]any{"ids": []string{trashPLID}}); r.code != 200 ||
-		musicTestInt(r.jsonMap(t), "restored") != 0 {
+	if r := e.jsonReq(http.MethodPost, "/api/music/playlists/trash/restore", e.peerCookie, map[string]any{"ids": []string{trashPLID}}); r.code != http.StatusNotFound {
 		t.Fatalf("peer restore admin playlist=%d %s", r.code, r.body)
 	}
 	if r := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/restore", e.adminCookie, map[string]any{"ids": []string{trashTrackID}}); r.code != 200 ||
@@ -1433,7 +1432,7 @@ func TestMusicSuperadminCannotManageOtherUsersContent(t *testing.T) {
 		t.Fatalf("peer delete own track=%d %s", del.code, del.body)
 	}
 	restore := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/restore", e.adminCookie, map[string]any{"ids": []string{privateID}})
-	if restore.code != http.StatusOK || musicTestInt(restore.jsonMap(t), "restored") != 0 {
+	if restore.code != http.StatusNotFound {
 		t.Fatalf("superadmin restore other track=%d %s", restore.code, restore.body)
 	}
 	purge := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/purge", e.adminCookie, map[string]any{"ids": []string{privateID}})
@@ -1559,6 +1558,162 @@ func TestMusicBulkOrderingVisibilityAndDynamicBulkLimit(t *testing.T) {
 	}
 }
 
+func TestMusicPlaylistVisibilityRefreshesShares(t *testing.T) {
+	e := musicTestNewEnv(t)
+	countShares := func() int {
+		e.pushMu.Lock()
+		defer e.pushMu.Unlock()
+		count := 0
+		for _, push := range e.pushes {
+			if push.UserID == e.admin.ID && push.Topic == "shares" {
+				count++
+			}
+		}
+		return count
+	}
+	createPlaylist := func(name string) string {
+		t.Helper()
+		res := e.jsonReq(http.MethodPost, "/api/music/playlists", e.adminCookie, map[string]any{"name": name})
+		if res.code != http.StatusCreated {
+			t.Fatalf("create playlist=%d %s", res.code, res.body)
+		}
+		return fmt.Sprint(res.jsonMap(t)["id"])
+	}
+
+	p1 := createPlaylist("分享刷新一")
+	beforeVisibility := countShares()
+	if res := e.jsonReq(http.MethodPatch, "/api/music/playlists/"+p1, e.adminCookie, map[string]any{"visibility": "public"}); res.code != http.StatusOK {
+		t.Fatalf("publish playlist=%d %s", res.code, res.body)
+	}
+	if got := countShares(); got != beforeVisibility+1 {
+		t.Fatalf("single visibility change should publish shares event: before=%d after=%d", beforeVisibility, got)
+	}
+
+	beforeSame := countShares()
+	if res := e.jsonReq(http.MethodPatch, "/api/music/playlists/"+p1, e.adminCookie, map[string]any{"visibility": "public"}); res.code != http.StatusOK {
+		t.Fatalf("same visibility patch=%d %s", res.code, res.body)
+	}
+	if got := countShares(); got != beforeSame {
+		t.Fatalf("unchanged visibility should not publish shares event: before=%d after=%d", beforeSame, got)
+	}
+
+	p2 := createPlaylist("分享刷新二")
+	_ = createPlaylist("分享刷新三")
+	beforeBatch := countShares()
+	batch := e.jsonReq(http.MethodPost, "/api/music/playlists/batch/visibility", e.adminCookie, map[string]any{
+		"ids": []string{p1, p2}, "visibility": "public",
+	})
+	if batch.code != http.StatusOK || musicTestInt(batch.jsonMap(t), "updated") != 2 {
+		t.Fatalf("batch visibility=%d %s", batch.code, batch.body)
+	}
+	if got := countShares(); got != beforeBatch+1 {
+		t.Fatalf("batch visibility change should publish shares event once: before=%d after=%d", beforeBatch, got)
+	}
+
+	beforeBatchSame := countShares()
+	batchSame := e.jsonReq(http.MethodPost, "/api/music/playlists/batch/visibility", e.adminCookie, map[string]any{
+		"ids": []string{p1, p2}, "visibility": "public",
+	})
+	if batchSame.code != http.StatusOK {
+		t.Fatalf("batch same visibility=%d %s", batchSame.code, batchSame.body)
+	}
+	if got := countShares(); got != beforeBatchSame {
+		t.Fatalf("unchanged batch visibility should not publish shares event: before=%d after=%d", beforeBatchSame, got)
+	}
+
+	beforeRename := countShares()
+	if res := e.jsonReq(http.MethodPatch, "/api/music/playlists/"+p2, e.adminCookie, map[string]any{"name": "分享刷新二改名"}); res.code != http.StatusOK {
+		t.Fatalf("rename playlist=%d %s", res.code, res.body)
+	}
+	if got := countShares(); got != beforeRename+1 {
+		t.Fatalf("rename should still publish shares event: before=%d after=%d", beforeRename, got)
+	}
+}
+
+func TestMusicTrashRestoreBatchRequiresAllDeletedOwned(t *testing.T) {
+	e := musicTestNewEnv(t)
+	trashHasID := func(target, idValue string) bool {
+		t.Helper()
+		res := e.jsonReq(http.MethodGet, target, e.adminCookie, nil)
+		if res.code != http.StatusOK {
+			t.Fatalf("list trash %s=%d %s", target, res.code, res.body)
+		}
+		for _, item := range musicTestItems(t, res.jsonMap(t)) {
+			if fmt.Sprint(item["id"]) == idValue {
+				return true
+			}
+		}
+		return false
+	}
+
+	tracks := make([]string, 0, 3)
+	for i, seed := range []uint32{0xe101, 0xe102, 0xe103} {
+		track := e.uploadTrack(e.adminCookie, 1, seed, fmt.Sprintf("restore-%d.wav", i), nil)
+		tracks = append(tracks, fmt.Sprint(track["id"]))
+	}
+	for _, trackID := range tracks[:2] {
+		if res := e.jsonReq(http.MethodDelete, "/api/music/tracks/"+trackID, e.adminCookie, nil); res.code != http.StatusNoContent {
+			t.Fatalf("delete track=%d %s", res.code, res.body)
+		}
+	}
+	badMissing := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{tracks[0], id.New()},
+	})
+	musicTestExpectProblem(t, badMissing, http.StatusNotFound, "歌曲不存在")
+	if !trashHasID("/api/music/tracks/trash", tracks[0]) || !trashHasID("/api/music/tracks/trash", tracks[1]) {
+		t.Fatalf("track restore with missing id should roll back batch")
+	}
+	badActive := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{tracks[0], tracks[2]},
+	})
+	musicTestExpectProblem(t, badActive, http.StatusNotFound, "歌曲不存在")
+	if !trashHasID("/api/music/tracks/trash", tracks[0]) {
+		t.Fatalf("track restore with non-deleted id should roll back batch")
+	}
+	goodTracks := e.jsonReq(http.MethodPost, "/api/music/tracks/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{tracks[0]},
+	})
+	if goodTracks.code != http.StatusOK || musicTestInt(goodTracks.jsonMap(t), "restored") != 1 {
+		t.Fatalf("valid track restore=%d %s", goodTracks.code, goodTracks.body)
+	}
+
+	playlists := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		res := e.jsonReq(http.MethodPost, "/api/music/playlists", e.adminCookie, map[string]any{
+			"name": fmt.Sprintf("恢复测试歌单 %d", i),
+		})
+		if res.code != http.StatusCreated {
+			t.Fatalf("create playlist=%d %s", res.code, res.body)
+		}
+		playlists = append(playlists, fmt.Sprint(res.jsonMap(t)["id"]))
+	}
+	for _, playlistID := range playlists[:2] {
+		if res := e.jsonReq(http.MethodDelete, "/api/music/playlists/"+playlistID, e.adminCookie, nil); res.code != http.StatusNoContent {
+			t.Fatalf("delete playlist=%d %s", res.code, res.body)
+		}
+	}
+	badMissingPL := e.jsonReq(http.MethodPost, "/api/music/playlists/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{playlists[0], id.New()},
+	})
+	musicTestExpectProblem(t, badMissingPL, http.StatusNotFound, "歌单不存在")
+	if !trashHasID("/api/music/playlists/trash", playlists[0]) || !trashHasID("/api/music/playlists/trash", playlists[1]) {
+		t.Fatalf("playlist restore with missing id should roll back batch")
+	}
+	badActivePL := e.jsonReq(http.MethodPost, "/api/music/playlists/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{playlists[0], playlists[2]},
+	})
+	musicTestExpectProblem(t, badActivePL, http.StatusNotFound, "歌单不存在")
+	if !trashHasID("/api/music/playlists/trash", playlists[0]) {
+		t.Fatalf("playlist restore with non-deleted id should roll back batch")
+	}
+	goodPlaylists := e.jsonReq(http.MethodPost, "/api/music/playlists/trash/restore", e.adminCookie, map[string]any{
+		"ids": []string{playlists[0]},
+	})
+	if goodPlaylists.code != http.StatusOK || musicTestInt(goodPlaylists.jsonMap(t), "restored") != 1 {
+		t.Fatalf("valid playlist restore=%d %s", goodPlaylists.code, goodPlaylists.body)
+	}
+}
+
 func TestMusicSubsonicAccount(t *testing.T) {
 	e := musicTestNewEnv(t)
 	status := e.jsonReq(http.MethodGet, "/api/music/subsonic", e.adminCookie, nil)
@@ -1574,6 +1729,8 @@ func TestMusicSubsonicAccount(t *testing.T) {
 	}
 	badEnable := e.jsonReq(http.MethodPatch, "/api/music/subsonic", e.adminCookie, map[string]any{"enabled": true})
 	musicTestExpectProblem(t, badEnable, http.StatusNotFound, "请先生成 Subsonic 密码")
+	badDisable := e.jsonReq(http.MethodPatch, "/api/music/subsonic", e.adminCookie, map[string]any{"enabled": false})
+	musicTestExpectProblem(t, badDisable, http.StatusNotFound, "请先生成 Subsonic 密码")
 	rotate := e.jsonReq(http.MethodPost, "/api/music/subsonic", e.adminCookie, nil)
 	if rotate.code != 200 {
 		t.Fatalf("rotate=%d %s", rotate.code, rotate.body)

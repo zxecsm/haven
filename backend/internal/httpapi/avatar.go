@@ -19,14 +19,6 @@ import (
 
 const maxAvatarPixels = 40_000_000
 
-var avatarMimeExt = map[string]string{
-	"image/png":  "png",
-	"image/jpeg": "jpg",
-	"image/gif":  "gif",
-	"image/webp": "webp",
-	"image/bmp":  "bmp",
-}
-
 func isUnsupportedImage(buf []byte) bool {
 	if sniffed := imageutil.Sniff(buf); sniffed != nil {
 		switch sniffed.Mime {
@@ -69,15 +61,11 @@ func (s *serverState) avatarSave(ctx context.Context, userID string, buffer []by
 	if detected == "jpeg" {
 		detected = "jpg"
 	}
-	ext := avatarMimeExt[declared]
-	if ext == "" {
-		if hosted, ok := imageutil.HostedMime(detected); ok {
-			ext = hosted.Ext
-		} else {
-			ext = ""
-		}
+	format, ok := imageutil.HostedMime(detected)
+	if !ok {
+		return nil, apperr.BadRequestCode("只支持 PNG/JPG/GIF/WebP/BMP", "UNSUPPORTED_IMAGE_FORMAT")
 	}
-	if ext == "" {
+	if declared != "" && declared != "application/octet-stream" && declared != format.Mime {
 		return nil, apperr.BadRequestCode("只支持 PNG/JPG/GIF/WebP/BMP", "UNSUPPORTED_IMAGE_FORMAT")
 	}
 	row, err := s.db.Users.FindByID(ctx, userID)
@@ -87,14 +75,7 @@ func (s *serverState) avatarSave(ctx context.Context, userID string, buffer []by
 	if row == nil {
 		return nil, apperr.NotFound("用户不存在")
 	}
-	mimeType := ""
-	if _, ok := avatarMimeExt[declared]; ok {
-		mimeType = declared
-	} else if ext == "jpg" {
-		mimeType = "image/jpeg"
-	} else {
-		mimeType = "image/" + ext
-	}
+	mimeType := format.Mime
 	stored, err := s.lib.StoreBuffer(ctx, buffer, mimeType)
 	if err != nil {
 		return nil, err
@@ -198,6 +179,7 @@ func (s *serverState) handleGetAvatar(c *gin.Context) {
 		if data, readErr := os.ReadFile(thumbPath); readErr == nil {
 			c.Header("Cache-Control", "private, max-age=86400")
 			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
 			c.Header("Content-Type", mediaMimeFromExt(thumbPath))
 			c.Status(http.StatusOK)
 			_, _ = c.Writer.Write(data)

@@ -1279,8 +1279,15 @@ func (s *serverState) mediaWallpaperFavoriteTx(ctx context.Context, tx *sql.Tx, 
 		if row == nil {
 			return nil, false, apperr.NotFound("壁纸不存在")
 		}
+		// 收藏记录指向本人的副本；同时兼容旧调用仍用原壁纸 ID 取消收藏，
+		// 因此一并清理该内容对应本人副本的收藏记录。
 		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM wallpaper_favorite WHERE user_id = ? AND wallpaper_id = ?", userID, idValue); err != nil {
+			`DELETE FROM wallpaper_favorite
+			 WHERE user_id = ?
+			   AND (wallpaper_id = ? OR wallpaper_id IN (
+			       SELECT id FROM wallpaper WHERE user_id = ? AND path = ?
+			   ))`,
+			userID, idValue, userID, row.Path); err != nil {
 			return nil, false, err
 		}
 		full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, row)
@@ -1294,20 +1301,22 @@ func (s *serverState) mediaWallpaperFavoriteTx(ctx context.Context, tx *sql.Tx, 
 		return nil, false, err
 	}
 	copied := false
+	favoriteRow := row
 	if row.UserID != userID {
 		res, err := s.mediaWallpaperCopyToOwnTx(ctx, tx, userID, row)
 		if err != nil {
 			return nil, false, err
 		}
 		copied = !res.Duplicate
+		favoriteRow = res.Row
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO wallpaper_favorite (user_id, wallpaper_id, created_at)
 		 VALUES (?, ?, ?) ON CONFLICT (user_id, wallpaper_id) DO NOTHING`,
-		userID, idValue, timeutil.NowMs()); err != nil {
+		userID, favoriteRow.ID, timeutil.NowMs()); err != nil {
 		return nil, false, err
 	}
-	full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, row)
+	full, err := s.mediaWallpaperFullFallback(ctx, tx, userID, favoriteRow)
 	if err != nil {
 		return nil, false, err
 	}

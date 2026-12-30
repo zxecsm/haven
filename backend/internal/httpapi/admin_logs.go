@@ -221,6 +221,22 @@ func adminReadLogTail(path string, maxBytes int64) string {
 	return text
 }
 
+func adminReadLogHead(path string, maxBytes int64) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
 func adminAsMap(value any) map[string]any {
 	if m, ok := value.(map[string]any); ok {
 		return m
@@ -545,18 +561,24 @@ func queryAdminLogs(dir string, query adminLogQuery) adminLogResult {
 				hasMore = true
 			}
 		} else {
-			raw, err := os.ReadFile(file.path)
-			if err != nil {
-				continue
+			remaining := int64(adminLogMaxStatsBytes) - scanned
+			if remaining <= 0 {
+				hasMore = true
+				break
 			}
-			text = string(raw)
+			if file.size > remaining {
+				text = adminReadLogHead(file.path, remaining)
+				hasMore = true
+			} else {
+				raw, err := os.ReadFile(file.path)
+				if err != nil {
+					continue
+				}
+				text = string(raw)
+			}
 		}
 		scanned += int64(len(text))
 		entries = append(entries, adminParseLogText(text, file.name, 0)...)
-		if !live && query.Before == nil && scanned >= adminLogInitialTailLen {
-			hasMore = true
-			break
-		}
 		if scanned >= adminLogMaxStatsBytes {
 			hasMore = true
 			break

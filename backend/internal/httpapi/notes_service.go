@@ -459,64 +459,74 @@ func (s *serverState) noteTreePath(ctx context.Context, userID, noteID string) (
 // Create / update / position
 // ---------------------------------------------------------------------------
 
-func (s *serverState) noteCreate(ctx context.Context, userID string, input *noteCreateInput, notify, enforceLimits bool) (*noteDetail, error) {
+func (s *serverState) noteCreateInTx(ctx context.Context, tx *sql.Tx, userID string, input *noteCreateInput, enforceLimits bool) (*noteRow, []string, error) {
 	notebookID := input.NotebookID
 	parentNoteID := input.ParentNoteID
 	if parentNoteID != nil {
-		parent, err := s.assertNoteParent(ctx, s.db.SQL, userID, nil, *parentNoteID)
+		parent, err := s.assertNoteParent(ctx, tx, userID, nil, *parentNoteID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		notebookID = parent.NotebookID
 		parentNoteID = noteStrPtr(parent.ID)
 	}
-	if err := s.assertNoteNotebook(ctx, s.db.SQL, userID, notebookID); err != nil {
-		return nil, err
+	if err := s.assertNoteNotebook(ctx, tx, userID, notebookID); err != nil {
+		return nil, nil, err
 	}
 	if enforceLimits {
-		if err := s.assertCanCreateNote(ctx, s.db.SQL, userID, notebookID, parentNoteID); err != nil {
-			return nil, err
+		if err := s.assertCanCreateNote(ctx, tx, userID, notebookID, parentNoteID); err != nil {
+			return nil, nil, err
 		}
 	}
 	noteID := id.New()
 	tags := noteNormalizeTags(input.Tags)
 	now := timeutil.NowMs()
+	maxOrder, err := noteMaxSortOrder(ctx, tx, userID, notebookID, parentNoteID)
+	if err != nil {
+		return nil, nil, err
+	}
+	row, err := noteCreate(ctx, tx, struct {
+		ID           string
+		UserID       string
+		NotebookID   *string
+		ParentNoteID *string
+		Title        string
+		Content      string
+		Excerpt      string
+		TagsText     string
+		SortOrder    int64
+		Now          int64
+	}{
+		ID:           noteID,
+		UserID:       userID,
+		NotebookID:   notebookID,
+		ParentNoteID: parentNoteID,
+		Title:        input.Title,
+		Content:      input.Content,
+		Excerpt:      noteToExcerpt(input.Content, 180),
+		TagsText:     strings.Join(tags, " "),
+		SortOrder:    maxOrder + 1024,
+		Now:          now,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := noteSyncTags(ctx, tx, noteID, userID, tags); err != nil {
+		return nil, nil, err
+	}
+	return row, tags, nil
+}
+
+func (s *serverState) noteCreate(ctx context.Context, userID string, input *noteCreateInput, notify, enforceLimits bool) (*noteDetail, error) {
 	var created *noteRow
+	var tags []string
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		maxOrder, err := noteMaxSortOrder(ctx, tx, userID, notebookID, parentNoteID)
+		row, normalized, err := s.noteCreateInTx(ctx, tx, userID, input, enforceLimits)
 		if err != nil {
-			return err
-		}
-		row, err := noteCreate(ctx, tx, struct {
-			ID           string
-			UserID       string
-			NotebookID   *string
-			ParentNoteID *string
-			Title        string
-			Content      string
-			Excerpt      string
-			TagsText     string
-			SortOrder    int64
-			Now          int64
-		}{
-			ID:           noteID,
-			UserID:       userID,
-			NotebookID:   notebookID,
-			ParentNoteID: parentNoteID,
-			Title:        input.Title,
-			Content:      input.Content,
-			Excerpt:      noteToExcerpt(input.Content, 180),
-			TagsText:     strings.Join(tags, " "),
-			SortOrder:    maxOrder + 1024,
-			Now:          now,
-		})
-		if err != nil {
-			return err
-		}
-		if _, err := noteSyncTags(ctx, tx, noteID, userID, tags); err != nil {
 			return err
 		}
 		created = row
+		tags = normalized
 		return nil
 	})
 	if err != nil {
@@ -578,9 +588,15 @@ func (s *serverState) noteUpdate(ctx context.Context, userID, noteID string, inp
 		var tags []string
 		hasTags := input.TagsPresent
 		tagsText := ""
+		var existingTags []string
 		if hasTags {
 			tags = noteNormalizeTags(input.Tags)
 			tagsText = strings.Join(tags, " ")
+			tagMap, err := noteTagsByNoteIDs(ctx, tx, []string{noteID})
+			if err != nil {
+				return err
+			}
+			existingTags = notesTagsOrEmpty(tagMap, noteID)
 		}
 		now := timeutil.NowMs()
 		if now <= existing.UpdatedAt {
@@ -588,7 +604,7 @@ func (s *serverState) noteUpdate(ctx context.Context, userID, noteID string, inp
 		}
 		contentChanged := input.Content != nil && *input.Content != existing.Content
 		titleChanged := input.Title != nil && *input.Title != existing.Title
-		tagsChanged := hasTags && tagsText != existing.TagsText
+		tagsChanged := hasTags && !noteTagsEqual(existingTags, tags)
 
 		if contentChanged || titleChanged {
 			if err := noteRevisionInsert(ctx, tx, id.New(), userID, existing.ID, existing.Title, existing.Content, int64(len(existing.Content)), now); err != nil {
@@ -890,25 +906,9 @@ func (s *serverState) noteDraft(ctx context.Context, userID, noteID string) (*no
 }
 
 func (s *serverState) noteSaveDraft(ctx context.Context, userID, noteID string, input *noteDraftInput) (int64, error) {
-	note, err := noteFindByID(ctx, s.db.SQL, userID, noteID)
-	if err != nil {
-		return 0, err
-	}
-	if note == nil {
-		return 0, apperr.NotFound("笔记不存在")
-	}
-	existing, err := noteDraftFind(ctx, s.db.SQL, userID, noteID)
-	if err != nil {
-		return 0, err
-	}
 	title := ""
 	content := ""
 	tagsText := noteEncodeDraftTags(nil)
-	if existing != nil {
-		title = existing.Title
-		content = existing.Content
-		tagsText = existing.TagsText
-	}
 	if input.TitlePresent {
 		title = truncateString(input.Title, 200)
 	}
@@ -919,7 +919,18 @@ func (s *serverState) noteSaveDraft(ctx context.Context, userID, noteID string, 
 		tagsText = noteEncodeDraftTags(input.Tags)
 	}
 	now := timeutil.NowMs()
-	if err := noteDraftSave(ctx, s.db.SQL, userID, noteID, title, content, tagsText, now); err != nil {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		note, err := noteFindByID(ctx, tx, userID, noteID)
+		if err != nil {
+			return err
+		}
+		if note == nil {
+			return apperr.NotFound("笔记不存在")
+		}
+		return noteDraftSave(ctx, tx, userID, noteID, title, content, tagsText,
+			input.TitlePresent, input.ContentPresent, input.TagsPresent, now)
+	})
+	if err != nil {
 		return 0, err
 	}
 	return now, nil
@@ -1015,14 +1026,13 @@ func (s *serverState) noteExportMarkdown(ctx context.Context, userID string, ids
 }
 
 func (s *serverState) noteImportMarkdown(ctx context.Context, userID string, files []noteImportFile, notebookID *string) (*noteImportResponse, error) {
-	if err := s.assertNoteNotebook(ctx, s.db.SQL, userID, notebookID); err != nil {
-		return nil, err
+	type preparedNoteImport struct {
+		name    string
+		title   string
+		content string
+		tags    []string
 	}
-	if err := s.assertCanImportNotes(ctx, s.db.SQL, userID, notebookID, len(files)); err != nil {
-		return nil, err
-	}
-	imported := 0
-	failed := make([]noteImportFailure, 0)
+	prepared := make([]preparedNoteImport, 0, len(files))
 	for _, file := range files {
 		parsed := noteParseMarkdownFile(file.Content)
 		fallback := noteExtractMarkdownFallback(file.Name)
@@ -1038,15 +1048,32 @@ func (s *serverState) noteImportMarkdown(ctx context.Context, userID string, fil
 		if len(tags) > 20 {
 			tags = tags[:20]
 		}
-		_, err := s.noteCreate(ctx, userID, &noteCreateInput{
-			Title: title, Content: parsed.Content, NotebookID: notebookID,
-			ParentNoteID: nil, Tags: tags,
-		}, false, false)
-		if err != nil {
-			failed = append(failed, noteImportFailure{Name: file.Name, Error: err.Error()})
-			continue
+		prepared = append(prepared, preparedNoteImport{name: file.Name, title: title, content: parsed.Content, tags: tags})
+	}
+	imported := 0
+	failed := make([]noteImportFailure, 0)
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := s.assertNoteNotebook(ctx, tx, userID, notebookID); err != nil {
+			return err
 		}
-		imported++
+		if err := s.assertCanImportNotes(ctx, tx, userID, notebookID, len(files)); err != nil {
+			return err
+		}
+		for _, item := range prepared {
+			_, _, err := s.noteCreateInTx(ctx, tx, userID, &noteCreateInput{
+				Title: item.title, Content: item.content, NotebookID: notebookID,
+				ParentNoteID: nil, Tags: item.tags,
+			}, false)
+			if err != nil {
+				failed = append(failed, noteImportFailure{Name: item.name, Error: err.Error()})
+				continue
+			}
+			imported++
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if imported > 0 {
 		s.pushToUser(userID, "notes", notesImportedEvent{Kind: "notes-imported", NotebookID: notebookID, Count: imported})
@@ -1059,30 +1086,32 @@ func (s *serverState) noteImportMarkdown(ctx context.Context, userID string, fil
 // ---------------------------------------------------------------------------
 
 func (s *serverState) noteRemove(ctx context.Context, userID, noteID string) error {
-	existing, err := noteFindByID(ctx, s.db.SQL, userID, noteID)
-	if err != nil {
-		return err
-	}
-	if existing == nil {
-		return apperr.NotFound("笔记不存在")
-	}
 	now := timeutil.NowMs()
-	subtreeIDs, err := noteSubtreeIDs(ctx, s.db.SQL, userID, noteID)
-	if err != nil {
-		return err
-	}
+	var subtreeIDs []string
 	var sharesRevoked int64
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := noteSoftDelete(ctx, tx, noteID, userID, now); err != nil {
-			return err
-		}
-		if _, err := noteDraftRemoveByNotes(ctx, tx, userID, subtreeIDs); err != nil {
-			return err
-		}
-		removed, err := noteShareRevokeByTargets(ctx, tx, userID, "note", subtreeIDs, now)
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := noteFindByID(ctx, tx, userID, noteID)
 		if err != nil {
 			return err
 		}
+		if existing == nil {
+			return apperr.NotFound("笔记不存在")
+		}
+		ids, err := noteSubtreeIDs(ctx, tx, userID, noteID)
+		if err != nil {
+			return err
+		}
+		if err := noteSoftDelete(ctx, tx, noteID, userID, now); err != nil {
+			return err
+		}
+		if _, err := noteDraftRemoveByNotes(ctx, tx, userID, ids); err != nil {
+			return err
+		}
+		removed, err := noteShareRevokeByTargets(ctx, tx, userID, "note", ids, now)
+		if err != nil {
+			return err
+		}
+		subtreeIDs = ids
 		sharesRevoked = removed
 		return nil
 	})
@@ -1099,26 +1128,27 @@ func (s *serverState) noteRemove(ctx context.Context, userID, noteID string) err
 func (s *serverState) noteRemoveMany(ctx context.Context, userID string, ids []string) (*noteRemoveManyResponse, error) {
 	now := timeutil.NowMs()
 	ordered := noteUniqueStrings(ids)
-	activeRows, err := noteFindActiveByIDs(ctx, s.db.SQL, userID, ordered)
-	if err != nil {
-		return nil, err
-	}
-	activeSet := make(map[string]bool, len(activeRows))
-	for _, row := range activeRows {
-		activeSet[row.ID] = true
-	}
-	removedIDs := make([]string, 0, len(ordered))
-	for _, noteID := range ordered {
-		if activeSet[noteID] {
-			removedIDs = append(removedIDs, noteID)
-		}
-	}
-	affectedIDs, err := noteSubtreeIDsMany(ctx, s.db.SQL, userID, removedIDs)
-	if err != nil {
-		return nil, err
-	}
+	var removedIDs, affectedIDs []string
 	var sharesRevoked int64
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		activeRows, err := noteFindActiveByIDs(ctx, tx, userID, ordered)
+		if err != nil {
+			return err
+		}
+		activeSet := make(map[string]bool, len(activeRows))
+		for _, row := range activeRows {
+			activeSet[row.ID] = true
+		}
+		removedIDs = make([]string, 0, len(ordered))
+		for _, noteID := range ordered {
+			if activeSet[noteID] {
+				removedIDs = append(removedIDs, noteID)
+			}
+		}
+		affectedIDs, err = noteSubtreeIDsMany(ctx, tx, userID, removedIDs)
+		if err != nil {
+			return err
+		}
 		if len(removedIDs) > 0 {
 			if err := noteSoftDeleteMany(ctx, tx, userID, removedIDs, now); err != nil {
 				return err
@@ -1324,7 +1354,8 @@ func (s *serverState) noteRestore(ctx context.Context, userID, noteID string) (i
 	var restored int64
 	var eventIDs []string
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := s.assertCanRestoreNote(ctx, tx, userID, noteID, row); err != nil {
+		targetNotebookID, targetParentNoteID, err := s.assertCanRestoreNote(ctx, tx, userID, noteID, row)
+		if err != nil {
 			return err
 		}
 		ids, err := noteSubtreeIDs(ctx, tx, userID, noteID)
@@ -1333,6 +1364,9 @@ func (s *serverState) noteRestore(ctx context.Context, userID, noteID string) (i
 		}
 		value, err := noteRestoreSubtree(ctx, tx, noteID, userID, now)
 		if err != nil {
+			return err
+		}
+		if err := noteRestoreRootPlacement(ctx, tx, noteID, userID, targetNotebookID, targetParentNoteID); err != nil {
 			return err
 		}
 		restored = value
@@ -1354,22 +1388,18 @@ func (s *serverState) noteRestoreMany(ctx context.Context, userID string, ids []
 	skipped := 0
 	restoredIDs := make([]string, 0)
 	ordered := noteUniqueStrings(ids)
-	rows, err := noteFindAnyByIDs(ctx, s.db.SQL, userID, ordered)
-	if err != nil {
-		return nil, err
-	}
-	rowsByID := make(map[string]*noteRow, len(rows))
-	for i := range rows {
-		rowsByID[rows[i].ID] = &rows[i]
-	}
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		for _, noteID := range ordered {
-			row := rowsByID[noteID]
+			row, err := noteFindAnyByID(ctx, tx, userID, noteID)
+			if err != nil {
+				return err
+			}
 			if row == nil || row.Status != "trashed" {
 				skipped++
 				continue
 			}
-			if err := s.assertCanRestoreNote(ctx, tx, userID, noteID, row); err != nil {
+			targetNotebookID, targetParentNoteID, err := s.assertCanRestoreNote(ctx, tx, userID, noteID, row)
+			if err != nil {
 				if noteIsAppErrorStatus(err, 400) {
 					skipped++
 					continue
@@ -1380,11 +1410,19 @@ func (s *serverState) noteRestoreMany(ctx context.Context, userID string, ids []
 			if err != nil {
 				return err
 			}
-			if _, err := noteRestoreSubtree(ctx, tx, noteID, userID, timeutil.NowMs()); err != nil {
+			changes, err := noteRestoreSubtree(ctx, tx, noteID, userID, timeutil.NowMs())
+			if err != nil {
 				if noteIsAppErrorStatus(err, 400) {
 					skipped++
 					continue
 				}
+				return err
+			}
+			if changes == 0 {
+				skipped++
+				continue
+			}
+			if err := noteRestoreRootPlacement(ctx, tx, noteID, userID, targetNotebookID, targetParentNoteID); err != nil {
 				return err
 			}
 			restored++

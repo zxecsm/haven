@@ -432,7 +432,7 @@ func (m *taskManager) applyUpdateLocked(t *taskRecord, update taskProgressUpdate
 	if update.ItemsTotal != nil {
 		t.itemsTotal = taskCloneI64(update.ItemsTotal)
 	}
-	if update.Detail != nil && *update.Detail != "" {
+	if update.Detail != nil {
 		t.detail = truncateString(*update.Detail, 500)
 	}
 }
@@ -564,12 +564,15 @@ func (m *taskManager) finalizeLocked(t *taskRecord) ([]string, taskDBWrite) {
 	}
 	launch := m.scheduleLocked(t.userID)
 
-	wait := m.memoryRetention
-	if t.ephemeral {
-		wait = m.ephemeralRetention
-	}
-	m.armRetentionLocked(t, wait)
+	m.armRetentionLocked(t, m.retentionDelay(t))
 	return launch, write
+}
+
+func (m *taskManager) retentionDelay(t *taskRecord) time.Duration {
+	if t != nil && t.ephemeral {
+		return m.ephemeralRetention
+	}
+	return m.memoryRetention
 }
 
 func (m *taskManager) persistWrite(w taskDBWrite) {
@@ -705,7 +708,7 @@ func (m *taskManager) cancelTaskLocked(userID, taskID string) (*taskView, *taskD
 		m.flushEmitLocked(t)
 		taskStopTimer(&t.persistTimer)
 		write := m.writeRowLocked(t)
-		m.armRetentionLocked(t, m.memoryRetention)
+		m.armRetentionLocked(t, m.retentionDelay(t))
 		view := taskToView(t)
 		return &view, &write
 	case taskStatusRunning:

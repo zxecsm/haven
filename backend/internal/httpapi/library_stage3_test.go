@@ -431,6 +431,26 @@ func TestLibHTTPInstantTargets(t *testing.T) {
 	if secondBody.Result["name"] == "instant-file.txt" || !strings.HasPrefix(secondBody.Result["name"].(string), "instant-file") {
 		t.Fatalf("rename conflict body=%s", secondResp.body)
 	}
+	// 覆盖秒传会清理目标旧元数据（如收藏）
+	if _, err := e.db.SQL.Exec(
+		`INSERT INTO file_favorite (id, user_id, path, name, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		id.New(), e.admin.ID, "/instant-file.txt", "instant-file.txt", "file", time.Now().UnixMilli(),
+	); err != nil {
+		t.Fatal(err)
+	}
+	overwriteResp := e.doInstant(e.adminCookie, []byte("overwritten payload"), "text/plain", "file", map[string]any{
+		"path": "/", "name": "instant-file.txt", "conflict": "overwrite",
+	})
+	if overwriteResp.code != 200 {
+		t.Fatalf("overwrite file instant=%d %s", overwriteResp.code, overwriteResp.body)
+	}
+	var favoriteCount int
+	if err := e.db.SQL.QueryRow(`SELECT COUNT(*) FROM file_favorite WHERE user_id = ? AND path = ?`, e.admin.ID, "/instant-file.txt").Scan(&favoriteCount); err != nil {
+		t.Fatal(err)
+	}
+	if favoriteCount != 0 {
+		t.Fatalf("overwrite should remove old metadata, favorites=%d", favoriteCount)
+	}
 	skipResp := e.doInstant(e.adminCookie, fileContent, "text/plain", "file", map[string]any{
 		"path": "/", "name": "instant-file.txt", "conflict": "skip",
 	})
@@ -782,7 +802,7 @@ func TestLibHTTPCleanupRoutesAndTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	startedThumb := e.request(http.MethodPost, "/api/library/cleanup-thumbnails", e.adminCookie, map[string]any{
-		"scope": []string{"image-host"},
+		"scopes": []string{"image-host"},
 	})
 	if startedThumb.code != 202 {
 		t.Fatalf("cleanup thumbs start=%d %s", startedThumb.code, startedThumb.body)

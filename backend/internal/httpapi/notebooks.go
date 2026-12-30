@@ -223,6 +223,7 @@ func (s *serverState) handleNotebookList(c *gin.Context) {
 			abortWithError(c, err)
 			return
 		}
+		sort.SliceStable(rows, func(i, j int) bool { return notebookCompareRows(&rows[i], &rows[j]) })
 		out := make([]notebookPublic, 0, len(rows))
 		for i := range rows {
 			out = append(out, notebookToPublic(&rows[i]))
@@ -302,36 +303,40 @@ func (s *serverState) handleNotebookCreate(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	user := currentUserFrom(c)
-	if input.ParentID != nil {
-		parent, err := notebookFindOwned(ctx, s.db.SQL, user.ID, *input.ParentID)
+	var row *notebookRow
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if input.ParentID != nil {
+			parent, err := notebookFindOwned(ctx, tx, user.ID, *input.ParentID)
+			if err != nil {
+				return err
+			}
+			if parent == nil {
+				return apperr.BadRequest("父文件夹不存在")
+			}
+		}
+		if err := s.assertCanCreateFolder(ctx, tx, user.ID, input.ParentID); err != nil {
+			return err
+		}
+		maxOrder, err := notebookMaxSortOrder(ctx, tx, user.ID, input.ParentID)
 		if err != nil {
-			abortWithError(c, err)
-			return
+			return err
 		}
-		if parent == nil {
-			abortWithError(c, apperr.BadRequest("父文件夹不存在"))
-			return
+		created, err := notebookCreate(ctx, tx, struct {
+			ID        string
+			UserID    string
+			ParentID  *string
+			Name      string
+			SortOrder int64
+			Now       int64
+		}{
+			ID: id.New(), UserID: user.ID, ParentID: input.ParentID, Name: input.Name,
+			SortOrder: maxOrder + 1024, Now: timeutil.NowMs(),
+		})
+		if err != nil {
+			return err
 		}
-	}
-	if err := s.assertCanCreateFolder(ctx, s.db.SQL, user.ID, input.ParentID); err != nil {
-		abortWithError(c, err)
-		return
-	}
-	maxOrder, err := notebookMaxSortOrder(ctx, s.db.SQL, user.ID, input.ParentID)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	row, err := notebookCreate(ctx, s.db.SQL, struct {
-		ID        string
-		UserID    string
-		ParentID  *string
-		Name      string
-		SortOrder int64
-		Now       int64
-	}{
-		ID: id.New(), UserID: user.ID, ParentID: input.ParentID, Name: input.Name,
-		SortOrder: maxOrder + 1024, Now: timeutil.NowMs(),
+		row = created
+		return nil
 	})
 	if err != nil {
 		abortWithError(c, err)
@@ -559,18 +564,12 @@ func (s *serverState) handleNotebookRestoreBatch(c *gin.Context) {
 	skipped := 0
 	restoredIDs := make([]string, 0)
 	ordered := noteUniqueStrings(ids)
-	rows, err := notebookFindAnyOwnedByIDs(ctx, s.db.SQL, user.ID, ordered)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	rowsByID := make(map[string]*notebookRow, len(rows))
-	for i := range rows {
-		rowsByID[rows[i].ID] = &rows[i]
-	}
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		for _, folderID := range ordered {
-			row := rowsByID[folderID]
+			row, err := notebookFindAnyOwned(ctx, tx, user.ID, folderID)
+			if err != nil {
+				return err
+			}
 			if row == nil || row.DeletedAt == nil {
 				skipped++
 				continue
@@ -586,12 +585,17 @@ func (s *serverState) handleNotebookRestoreBatch(c *gin.Context) {
 			if err != nil {
 				return err
 			}
-			if _, err := notebookRestoreSubtree(ctx, tx, folderID, user.ID, timeutil.NowMs()); err != nil {
+			changes, err := notebookRestoreSubtree(ctx, tx, folderID, user.ID, timeutil.NowMs())
+			if err != nil {
 				if noteIsAppErrorStatus(err, 400) {
 					skipped++
 					continue
 				}
 				return err
+			}
+			if changes == 0 {
+				skipped++
+				continue
 			}
 			restored++
 			restoredIDs = append(restoredIDs, subtreeIDs...)
@@ -652,35 +656,33 @@ func (s *serverState) handleNotebookDelete(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	user := currentUserFrom(c)
-	existing, err := notebookFindOwned(ctx, s.db.SQL, user.ID, folderID)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	if existing == nil {
-		abortWithError(c, apperr.NotFound("文件夹不存在"))
-		return
-	}
-	subtreeIDs, err := notebookSubtreeIDs(ctx, s.db.SQL, user.ID, folderID)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
-	noteIDs, err := noteIDsByNotebookIDs(ctx, s.db.SQL, user.ID, subtreeIDs)
-	if err != nil {
-		abortWithError(c, err)
-		return
-	}
+	var subtreeIDs []string
 	var sharesRevoked int64
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := notebookFindOwned(ctx, tx, user.ID, folderID)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return apperr.NotFound("文件夹不存在")
+		}
+		ids, err := notebookSubtreeIDs(ctx, tx, user.ID, folderID)
+		if err != nil {
+			return err
+		}
+		noteIDs, err := noteIDsByNotebookIDs(ctx, tx, user.ID, ids)
+		if err != nil {
+			return err
+		}
 		now := timeutil.NowMs()
 		if _, err := notebookSoftDeleteSubtree(ctx, tx, folderID, user.ID, now); err != nil {
 			return err
 		}
-		removedNotebooks, err := noteShareRevokeByTargets(ctx, tx, user.ID, "notebook", subtreeIDs, now)
+		removedNotebooks, err := noteShareRevokeByTargets(ctx, tx, user.ID, "notebook", ids, now)
 		if err != nil {
 			return err
 		}
+		subtreeIDs = ids
 		removedNotes, err := noteShareRevokeByTargets(ctx, tx, user.ID, "note", noteIDs, now)
 		if err != nil {
 			return err

@@ -290,19 +290,25 @@ func parseLibraryThumbnailScopes(c *gin.Context) ([]library.ThumbnailScope, erro
 	if err != nil {
 		return nil, err
 	}
-	raw, present := obj["scope"]
+	field := "scopes"
+	raw, present := obj["scopes"]
 	if !present {
-		return nil, invalidTypeError("scope", "数组", nil, false)
+		// 兼容旧客户端提交的 scope 字段。
+		field = "scope"
+		raw, present = obj["scope"]
+	}
+	if !present {
+		return nil, invalidTypeError("scopes", "数组", nil, false)
 	}
 	items, ok := raw.([]any)
 	if !ok {
-		return nil, invalidTypeError("scope", "数组", raw, true)
+		return nil, invalidTypeError(field, "数组", raw, true)
 	}
 	if len(items) < 1 {
-		return nil, fieldError("scope", "数值过小：期望 array >=1 项")
+		return nil, fieldError(field, "数值过小：期望 array >=1 项")
 	}
 	if len(items) > 6 {
-		return nil, fieldError("scope", "数值过大：期望 array <=6 项")
+		return nil, fieldError(field, "数值过大：期望 array <=6 项")
 	}
 	allowed := map[string]bool{}
 	for _, scope := range library.ThumbnailScopes {
@@ -312,10 +318,10 @@ func parseLibraryThumbnailScopes(c *gin.Context) ([]library.ThumbnailScope, erro
 	for i, item := range items {
 		value, ok := item.(string)
 		if !ok {
-			return nil, invalidTypeError(fmt.Sprintf("scope.%d", i), "string", item, true)
+			return nil, invalidTypeError(fmt.Sprintf("%s.%d", field, i), "string", item, true)
 		}
 		if !allowed[value] {
-			return nil, fieldError(fmt.Sprintf("scope.%d", i), libraryThumbnailScopeMessages)
+			return nil, fieldError(fmt.Sprintf("%s.%d", field, i), libraryThumbnailScopeMessages)
 		}
 		scopes = append(scopes, library.ThumbnailScope(value))
 	}

@@ -1247,7 +1247,7 @@ func (s *serverState) musicRestoreTracks(ctx context.Context, userID string, ids
 				return err
 			}
 			if row == nil || !row.DeletedAt.Valid || row.UserID != userID {
-				continue
+				return apperr.NotFound("歌曲不存在")
 			}
 			changed, err := txm.musicRestoreTrack(ctx, trackID, now)
 			if err != nil {
