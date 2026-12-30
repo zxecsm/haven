@@ -98,8 +98,8 @@
 - 所有公开分享路由移除 CORS 响应头并设置 `Cross-Origin-Resource-Policy: same-origin`；JSON 响应设置 `Cache-Control: no-store`、`X-Robots-Tag: noindex`。
 - 解锁限流：按 `token:IP` 每分钟 `RateLimits.ShareUnlockPerMinute`（默认 10）次，**仅失败计数**（`skipSuccessful`）；GET 且无 `X-Share-Password` 请求头时跳过限流检查。
 - 密码校验：`shareResolve` 校验 token 存在、未过期、所属用户为 active 状态，否则 404；需要密码时依次接受 `X-Share-Password` 请求头或解锁 Cookie `haven_share_<token>`（HMAC-SHA256(secret, token + ":" + passwordHash) 编码，HttpOnly、SameSite=Lax、Path 限定到该分享路径、12 小时有效；未配置密钥时不签发也不认可 Cookie）。
-  - 解锁 Cookie 使用独立配置项 `shareUnlockSecret`（32-256 字符，默认随机生成，空值启动时自动补齐）签名，不随 `secretKeys.keys` 加密密钥环轮换，避免轮换加密主密钥后访客被要求重新输入分享密码。
-  - 校验解锁 Cookie 时依次尝试 `shareUnlockSecret` 与旧版本使用过的 `secretKeys.keys` 兼容密钥列表，命中任一即视为有效；新签发的 Cookie 始终只使用 `shareUnlockSecret`。
+  - 解锁 Cookie 使用 `secretKeys.keys` 中 `secretKeys.current` 对应的密钥签名；校验时依次尝试当前密钥与密钥环中的历史密钥，命中任一即视为有效。
+  - 轮换敏感字段加密密钥后，由旧密钥签发的解锁 Cookie 会失效，访客需要重新输入分享密码。
 - 密码错误返回 401 `SHARE_PASSWORD`。成功以密码访问视图后服务端会种下解锁 Cookie。
 - 分享密码风控（`shareGuard`）：按分享 token（区分大小写）累计密码错误次数，与 `Security.LoginCaptchaEnabled` 总开关和登录验证码共用阈值/窗口/时长（默认 15 分钟内输错 5 次后标记，标记持续到最后一次失败后 30 分钟，解锁成功清除）。标记期内：
   - `POST /:token/unlock` 请求体需额外携带 `captchaId`/`captchaPoints`；缺少 → 401 `SHARE_CAPTCHA_REQUIRED`，错误/过期/已用 → 401 `SHARE_CAPTCHA_INVALID`（验证码一次性消耗，不计密码失败）；

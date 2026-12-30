@@ -1736,7 +1736,7 @@ func TestSharesDirectoryHiddenSubpathsAccessible(t *testing.T) {
 	}
 }
 
-func TestSharesUnlockCookieSurvivesSecretKeyRotation(t *testing.T) {
+func TestSharesUnlockCookieInvalidatedBySecretKeyRotation(t *testing.T) {
 	e := shareTestNewEnv(t, nil)
 	note := e.createNote(e.adminCookie, map[string]any{"title": "rotation", "content": "body", "tags": []string{}})
 	share := e.createShare(e.adminCookie, map[string]any{
@@ -1751,10 +1751,6 @@ func TestSharesUnlockCookieSurvivesSecretKeyRotation(t *testing.T) {
 	if cookie == nil {
 		t.Fatalf("missing unlock cookie")
 	}
-	before := e.store.Get().ShareUnlockSecret
-	if before == "" {
-		t.Fatal("missing share unlock secret")
-	}
 	rotated, err := e.store.Update(func(cfg *config.FileConfig) error {
 		cfg.SecretKeys = config.SecretKeysConfig{
 			Current: "rotated",
@@ -1765,11 +1761,23 @@ func TestSharesUnlockCookieSurvivesSecretKeyRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rotated.ShareUnlockSecret != before {
-		t.Fatalf("share unlock secret changed after secret key rotation")
+	if rotated.SecretKeys.Current != "rotated" {
+		t.Fatalf("secret key did not rotate")
 	}
 	again := e.jsonReq(http.MethodGet, "/api/public/shares/"+token, shareTestCookieHeader(cookie), nil)
-	if again.code != http.StatusOK {
-		t.Fatalf("unlock cookie rejected after rotation: %d %s", again.code, again.body)
+	if again.code != http.StatusUnauthorized {
+		t.Fatalf("old unlock cookie should be rejected after rotation: %d %s", again.code, again.body)
+	}
+	relocked := e.jsonReq(http.MethodPost, "/api/public/shares/"+token+"/unlock", "", map[string]any{"password": "open-sesame"})
+	if relocked.code != http.StatusOK {
+		t.Fatalf("re-unlock=%d %s", relocked.code, relocked.body)
+	}
+	newCookie := shareTestFindCookie(relocked.cookies, "haven_share_"+token)
+	if newCookie == nil {
+		t.Fatalf("missing new unlock cookie")
+	}
+	reopened := e.jsonReq(http.MethodGet, "/api/public/shares/"+token, shareTestCookieHeader(newCookie), nil)
+	if reopened.code != http.StatusOK {
+		t.Fatalf("new unlock cookie rejected: %d %s", reopened.code, reopened.body)
 	}
 }

@@ -550,27 +550,26 @@ type SecretKeysConfig struct {
 
 // FileConfig 是 config.json 的完整结构（对齐旧 ConfigFileSchema）。
 type FileConfig struct {
-	AllowRegister     bool                `json:"allowRegister"`
-	Files             FilesConfig         `json:"files"`
-	Uploads           UploadsConfig       `json:"uploads"`
-	Sessions          SessionsConfig      `json:"sessions"`
-	Security          SecurityConfig      `json:"security"`
-	Shares            SharesConfig        `json:"shares"`
-	Logs              LogsConfig          `json:"logs"`
-	Notifications     NotificationsConfig `json:"notifications"`
-	Limits            LimitsConfig        `json:"limits"`
-	RateLimits        RateLimitsConfig    `json:"rateLimits"`
-	Retention         RetentionConfig     `json:"retention"`
-	Bookmarks         BookmarksConfig     `json:"bookmarks"`
-	Chat              ChatConfig          `json:"chat"`
-	SSH               SSHConfig           `json:"ssh"`
-	Operations        OperationsConfig    `json:"operations"`
-	Runtime           RuntimeConfig       `json:"runtime"`
-	CustomHead        string              `json:"customHead"`
-	CustomBody        string              `json:"customBody"`
-	PublicAPI         PublicAPIConfig     `json:"publicApi"`
-	SecretKeys        SecretKeysConfig    `json:"secretKeys"`
-	ShareUnlockSecret string              `json:"shareUnlockSecret"`
+	AllowRegister bool                `json:"allowRegister"`
+	Files         FilesConfig         `json:"files"`
+	Uploads       UploadsConfig       `json:"uploads"`
+	Sessions      SessionsConfig      `json:"sessions"`
+	Security      SecurityConfig      `json:"security"`
+	Shares        SharesConfig        `json:"shares"`
+	Logs          LogsConfig          `json:"logs"`
+	Notifications NotificationsConfig `json:"notifications"`
+	Limits        LimitsConfig        `json:"limits"`
+	RateLimits    RateLimitsConfig    `json:"rateLimits"`
+	Retention     RetentionConfig     `json:"retention"`
+	Bookmarks     BookmarksConfig     `json:"bookmarks"`
+	Chat          ChatConfig          `json:"chat"`
+	SSH           SSHConfig           `json:"ssh"`
+	Operations    OperationsConfig    `json:"operations"`
+	Runtime       RuntimeConfig       `json:"runtime"`
+	CustomHead    string              `json:"customHead"`
+	CustomBody    string              `json:"customBody"`
+	PublicAPI     PublicAPIConfig     `json:"publicApi"`
+	SecretKeys    SecretKeysConfig    `json:"secretKeys"`
 }
 
 func defaultLimits() LimitsConfig {
@@ -740,7 +739,6 @@ func DefaultFileConfig(env Env) FileConfig {
 			Current: "default",
 			Keys:    map[string]string{"default": randomSecret()},
 		},
-		ShareUnlockSecret: randomSecret(),
 	}
 }
 
@@ -1000,9 +998,6 @@ func (c FileConfig) Validate() error {
 			return fmt.Errorf("secretKeys.keys.%s 长度需为 32-256", id)
 		}
 	}
-	if n := utf8.RuneCountInString(c.ShareUnlockSecret); n < 32 || n > 256 {
-		return errors.New("shareUnlockSecret 长度需为 32-256")
-	}
 	return nil
 }
 
@@ -1054,10 +1049,6 @@ func loadFileConfig(path string, env Env) (FileConfig, error) {
 	}
 	if cfg.SecretKeys.Keys == nil {
 		cfg.SecretKeys.Keys = map[string]string{}
-	}
-	// 旧配置里该字段可能缺失或被写成空字符串，视为未设置并补发新密钥。
-	if strings.TrimSpace(cfg.ShareUnlockSecret) == "" {
-		cfg.ShareUnlockSecret = randomSecret()
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, fmt.Errorf("config.json 校验失败：%w", err)

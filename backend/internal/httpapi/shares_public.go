@@ -96,28 +96,28 @@ func shareUnlockCookieName(token string) string {
 	return "haven_share_" + token
 }
 
-// shareUnlockSigningSecret 返回签发分享解锁 Cookie 的独立密钥。
-// 该密钥不随 secretKeys 加密密钥环轮换，避免轮换后访客被要求重新输入分享密码。
+// shareUnlockSigningSecret 返回签发分享解锁 Cookie 的当前密钥。
 func (s *serverState) shareUnlockSigningSecret() string {
 	if s.config == nil {
 		return ""
 	}
-	return s.config.Get().ShareUnlockSecret
+	cfg := s.config.Get()
+	return cfg.SecretKeys.Keys[cfg.SecretKeys.Current]
 }
 
 // shareUnlockVerifySecrets 返回校验解锁 Cookie 时可接受的密钥列表：
-// 首项为独立的解锁签名密钥，其余为旧版本使用加密密钥环签发的 Cookie 兼容密钥。
+// 优先使用当前密钥，同时兼容密钥环中的历史密钥。
 func (s *serverState) shareUnlockVerifySecrets() []string {
 	if s.config == nil {
 		return nil
 	}
 	cfg := s.config.Get()
-	secrets := make([]string, 0, 1+len(cfg.SecretKeys.Keys))
-	if cfg.ShareUnlockSecret != "" {
-		secrets = append(secrets, cfg.ShareUnlockSecret)
+	secrets := make([]string, 0, len(cfg.SecretKeys.Keys))
+	if current := cfg.SecretKeys.Keys[cfg.SecretKeys.Current]; current != "" {
+		secrets = append(secrets, current)
 	}
-	for _, key := range cfg.SecretKeys.Keys {
-		if key == "" || key == cfg.ShareUnlockSecret {
+	for id, key := range cfg.SecretKeys.Keys {
+		if key == "" || id == cfg.SecretKeys.Current {
 			continue
 		}
 		secrets = append(secrets, key)
