@@ -311,17 +311,20 @@ GET /api/notes/stats
 
 全部需要登录。
 
-| 方法   | 路径             | 说明                     |
-| ------ | ---------------- | ------------------------ |
-| GET    | `/`              | 分类列表（扁平）         |
-| POST   | `/`              | 新建分类                 |
-| PATCH  | `/:id`           | 重命名 / 移动分类        |
-| DELETE | `/:id`           | 移入回收站               |
-| POST   | `/restore-batch` | 批量恢复已删除分类       |
-| POST   | `/purge`         | 批量彻底删除分类及其笔记 |
+| 方法   | 路径                                      | 说明                     |
+| ------ | ----------------------------------------- | ------------------------ |
+| GET    | `/`                                       | 分类列表（扁平）         |
+| GET    | `/count`                                  | 分类总数，返回 `{ total }` |
+| POST   | `/`                                       | 新建分类                 |
+| PATCH  | `/:id/position`                           | 拖拽定位分类             |
+| PATCH  | `/:id`                                    | 重命名 / 移动分类        |
+| DELETE | `/:id`                                    | 移入回收站               |
+| POST   | `/restore-batch`                          | 批量恢复已删除分类       |
+| POST   | `/purge`                                  | 批量彻底删除分类及其笔记 |
 
 - 新建：`{ name, parentId? }`
 - 更新：`{ name?, parentId?, sortOrder? }`
+- `position`：`{ parentId?, beforeId?, afterId? }`，返回 `{ folder, siblings }`（`siblings` 为 `[{ id, sortOrder }]`）
 - `restore-batch`：`{ ids }`
 - `purge`：`{ ids }`，返回 `{ folders, notes }`
 
@@ -338,8 +341,8 @@ GET /api/notes/stats
 | GET    | `/tree`                | 目录树                           |
 | GET    | `/complete`            | 路径补全                         |
 | GET    | `/stat`                | 单文件信息                       |
-| GET    | `/search`              | 同步搜索                         |
-| POST   | `/search`              | 搜索任务（202）                  |
+| GET    | `/search/page`         | 分页查询搜索快照                 |
+| POST   | `/search/scan`         | 扫描文件搜索快照（命中缓存 200，否则 202 返回任务） |
 | GET    | `/text`                | 读取文本                         |
 | PUT    | `/text`                | 写入文本                         |
 | POST   | `/dir`                 | 新建目录                         |
@@ -354,6 +357,7 @@ GET /api/notes/stats
 | POST   | `/trash`               | 移入回收站（任务）               |
 | DELETE | `/`                    | 直接删除（任务）                 |
 | GET    | `/trash`               | 回收站列表                       |
+| GET    | `/trash/count`         | 回收站数量（`{ total }`）        |
 | POST   | `/trash/restore`       | 恢复单个                         |
 | POST   | `/trash/restore-batch` | 批量恢复（任务）                 |
 | POST   | `/trash/purge`         | 批量彻底删除（任务）             |
@@ -364,9 +368,12 @@ GET /api/notes/stats
 | POST   | `/offline`             | 离线下载（任务，默认拦截内网，超级管理员除外） |
 | GET    | `/favorites`           | 收藏列表                         |
 | POST   | `/favorites`           | 切换收藏                         |
+| DELETE | `/favorites`           | 清空收藏                         |
+| POST   | `/favorites/batch/delete` | 批量删除收藏                  |
 | GET    | `/history`             | 最近打开                         |
 | POST   | `/history`             | 记录打开                         |
 | DELETE | `/history`             | 清空最近打开                     |
+| POST   | `/history/batch/delete` | 批量删除最近打开                |
 | GET    | `/draft`               | 读取编辑器草稿                   |
 | PUT    | `/draft`               | 保存编辑器草稿                   |
 | DELETE | `/draft`               | 删除草稿                         |
@@ -392,9 +399,15 @@ GET /api/notes/stats
 - `POST /zip`：`{ paths, dest, name }`
 - `POST /unzip`：`{ path, dest? }`
 - `POST /offline`：`{ url, path, name? }`
+- `POST /search/scan`：`{ path?, deep?, force? }`（默认 `path="/"`、`deep=true`、`force=false`）；命中缓存直接返回 `200 { snapshot }`，否则 `202 { task }`，任务完成后用 `snapshot.id` 分页查询
+- `GET /search/page`：`snapshotId`、`q`（必填），`offset?`、`limit?`（1-200）、`sort=name|size|mtime|ctime`、`dir=asc|desc`、`showHidden=0|1`，返回 `{ items, total, offset, limit, hasMore, snapshot }`
+- `POST /favorites/batch/delete`：`{ ids }`，返回 `{ removed }`
+- `DELETE /favorites`：清空收藏，返回 `{ removed }`
+- `POST /history/batch/delete`：`{ ids }`，返回 `{ removed }`
+- `GET /trash/count`：返回 `{ total }`（文件回收站条目数）
 - `POST /import-media`：`{ path, kind: "music" | "wallpaper", recursive, visibility: "private" | "public", wallpaperType: "auto" | "desktop" | "mobile", playlistId?, keepOriginal? }`
 - `PUT /text`：`{ path, content }`，文本大小受服务端上限约束
-- `GET /thumb?path=...&v=mtime`，`GET /raw?path=...&download=1`，`GET /download?path=...`
+- `GET /thumb?path=...&v=mtime`，`GET /raw?path=...&download=1`，`GET /download?path=...`；三者同时支持 `HEAD`（只返回响应头）
 
 文本读取返回 `{ path, content, mtime, size }`。目录列表返回 `FileListResult`（`path`、`parent`、`entries`、`total`、`page`、`pageSize`、`rev`）。
 
@@ -410,6 +423,7 @@ GET /api/notes/stats
 | 方法   | 路径     | 说明                |
 | ------ | -------- | ------------------- |
 | GET    | `/`      | 分享列表            |
+| GET    | `/limits` | 分享限制（`maxExpireDays`、`monthlyUsed`、`monthlyLimit`、`passwordMinLength`） |
 | POST   | `/`      | 创建分享            |
 | DELETE | `/batch` | 批量撤销            |
 | PATCH  | `/:id`   | 修改过期时间 / 密码 |
@@ -449,8 +463,10 @@ GET /api/notes/stats
 | GET  | `/:token/notebook/notes/:noteId` | 公开笔记正文                                             |
 | GET  | `/:token/download`               | 下载文件（`path`、`inline=1`、`v`）                      |
 | GET  | `/:token/stream/:trackId`        | 歌单音频流                                               |
+| GET  | `/:token/video/:trackId`         | 公开歌单中的 MV 流（支持 Range）                         |
 | GET  | `/:token/cover/:trackId`         | 歌单封面                                                 |
 | GET  | `/:token/icon/:bookmarkId`       | 书签分组分享中的图标                                     |
+| GET  | `/:token/owner/avatar`           | 分享者头像（`v` 为版本参数）                             |
 
 - 有密码的分享可带 `X-Share-Password`，或先调用 `unlock` 获取解锁 Cookie。`POST /:token/unlock` 请求体为 `{ "password": string, "captchaId"?: string, "captchaPoints"?: [{ "x": number, "y": number }] }`；同一分享密码在窗口内输错达到阈值后，解锁需先完成点选文字验证码（返回 `SHARE_CAPTCHA_REQUIRED` / `SHARE_CAPTCHA_INVALID`），此时通过请求头提交密码也需先调用 `unlock` 获取 Cookie。
 - `POST /:token/save` 需要登录；歌单创建为自己的私有歌单，书签分组复制到自己的书签，笔记创建为新笔记，文件/文件夹保存到自己的文件库。请求体可带 `trackId` 保存单曲、`bookmarkId` 保存单个书签、`entryPath` 保存分享目录内的单个文件/目录。
@@ -574,6 +590,7 @@ GET /api/notes/stats
 | GET    | `/stream/:id`              | 音频流                             |
 | GET    | `/cover/:id`               | 封面                               |
 | GET    | `/video/:id`               | MV 流（支持 Range）                |
+| GET    | `/video-limit`             | MV 上传大小上限，返回 `{ maxBytes }` |
 | DELETE | `/tracks/:id/video`        | 删除 MV                            |
 | POST   | `/tracks/:id/edit`         | 编辑元信息 + 上传封面（multipart） |
 | POST   | `/upload`                  | 上传音频（multipart）              |
@@ -915,7 +932,7 @@ GET /api/notes/stats
 - 列表：`page`、`pageSize`
 - `/counts` 返回 `{ active, trash }`：当前用户活跃图片与回收站图片数量
 - 上传：`multipart/form-data`，字段 `file`、`title?`
-- 公开访问：`GET /i/:id`，无需登录，长缓存
+- 公开访问：`GET /i/:id` 与 `GET /i/:id/thumb`（缩略图），无需登录，长缓存
 
 ---
 
@@ -1248,7 +1265,7 @@ X-API-Key: <token>
 ```json
 { "t": "sub", "topics": ["notes", "chat"], "seq": 123 }
 { "t": "unsub", "topics": ["notes"] }
-{ "t": "device", "deviceId": "xxx", "deviceName": "客厅音箱", "volume": 0.8 }
+{ "t": "device", "deviceId": "xxx", "deviceName": "客厅音箱", "volume": 0.8, "rate": 1 }
 { "t": "ping", "id": 1 }
 ```
 
@@ -1293,6 +1310,7 @@ X-API-Key: <token>
 | `reminders`  | 待办变更                                                                                    |
 | `ssh`        | 主机、分组、快捷命令、命令历史变更                                                          |
 | `clipboard`  | 剪贴板内容同步                                                                              |
+| `search`     | 搜索引擎、当前引擎、搜索历史与书签历史变更                                                  |
 
 ---
 
