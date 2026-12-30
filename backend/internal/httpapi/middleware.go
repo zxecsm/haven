@@ -187,11 +187,12 @@ func RecoveryMiddleware(logger *zap.Logger) gin.HandlerFunc {
 
 // GlobalContentSecurityPolicy 是所有响应默认使用的 CSP。
 // SPA 入口包含主题初始化内联脚本、内联样式以及管理员自定义 head/body 代码，
-// 因此 script-src/style-src 需要保留 'unsafe-inline'；其余指令仍限制外部脚本、
-// eval、插件对象、base/form 劫持与跨站嵌入。敏感内容端点会在各自 handler 中
+// 因此 script-src/style-src 需要保留 'unsafe-inline'；上传秒传哈希使用 hash-wasm
+// 编译 WebAssembly，需要 'wasm-unsafe-eval'（仅允许 wasm，不放宽 JS eval）；其余指令仍限制外部脚本、
+// 插件对象、base/form 劫持与跨站嵌入。敏感内容端点会在各自 handler 中
 // 用更严格的 CSP 覆盖本值（如 default-src 'none'; sandbox）。
 const GlobalContentSecurityPolicy = "default-src 'self'; " +
-	"script-src 'self' 'unsafe-inline'; " +
+	"script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: blob: https: http:; " +
 	"font-src 'self' data:; " +
