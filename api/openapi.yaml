@@ -12668,6 +12668,12 @@ components:
         - shareUnlockPerMinute
         - sshTestPerMinute
         - forwardTestPerMinute
+        - subsonicAnonymousCoverPerMinute
+        - subsonicAuthenticatedPerMinute
+        - subsonicPerIpPerMinute
+        - subsonicStreamConcurrency
+        - subsonicStreamPerUserConcurrency
+        - subsonicStreamPerIpConcurrency
       properties:
         apiPerMinute: { type: integer }
         authPasswordlessPerMinute: { type: integer }
@@ -12678,6 +12684,12 @@ components:
         shareUnlockPerMinute: { type: integer }
         sshTestPerMinute: { type: integer }
         forwardTestPerMinute: { type: integer }
+        subsonicAnonymousCoverPerMinute: { type: integer }
+        subsonicAuthenticatedPerMinute: { type: integer }
+        subsonicPerIpPerMinute: { type: integer }
+        subsonicStreamConcurrency: { type: integer }
+        subsonicStreamPerUserConcurrency: { type: integer }
+        subsonicStreamPerIpConcurrency: { type: integer }
     AdminConfig:
       type: object
       required:

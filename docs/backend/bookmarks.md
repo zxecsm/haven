@@ -204,7 +204,7 @@
 1. 校验 URL 并做 SSRF 防护：仅 http/https；解析 DNS 后拒绝私有、回环、链路本地、组播及保留网段；禁用代理；重定向最多 5 次且逐跳校验目标地址；仅超级管理员允许私网地址。
 2. 抓取页面（超时取 `Bookmarks.MetadataTimeoutMs`，默认 9000ms；页面上限取 `Bookmarks.MaxPageKb`，默认 1024KB）；要求响应为 HTML 类型（或内容明显为 HTML），否则拒绝。
 3. 解析 `<title>`、`og:title`、`og:description`、`twitter:description`、`og:site_name` 及图标候选（`apple-touch-icon`、`icon`、`fluid-icon`、`mask-icon` 等按评分排序），并以 `/favicon.ico` 兜底。
-4. 图标抓取超时取 `Bookmarks.IconTimeoutMs`（默认 6000ms）、大小上限 `Bookmarks.MaxIconKb`（默认 512KB）；嗅探为图片（排除 SVG 直接存储）后存入 blob，登记为预览引用，返回元数据与图标 hash。
+4. 图标抓取超时取 `Bookmarks.IconTimeoutMs`（默认 6000ms）、大小上限 `Bookmarks.MaxIconKb`（默认 512KB）；嗅探为图片（含 SVG，读取端点以严格 CSP 输出）后存入 blob，登记为预览引用，返回元数据与图标 hash。
 5. 主机级抓取缓存（按 host + 是否允许私网区分）：成功 30 分钟、失败 60 分钟，最多 2000 条；并发信号量 6，同主机请求合并为单飞；TTL 可配置。
    - 边界：返回的图标只是预览，未绑定书签；未使用的预览引用由文件库延迟清理。
 

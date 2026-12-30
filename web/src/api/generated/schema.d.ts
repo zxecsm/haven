@@ -8342,6 +8342,12 @@ export interface components {
             shareUnlockPerMinute: number;
             sshTestPerMinute: number;
             forwardTestPerMinute: number;
+            subsonicAnonymousCoverPerMinute: number;
+            subsonicAuthenticatedPerMinute: number;
+            subsonicPerIpPerMinute: number;
+            subsonicStreamConcurrency: number;
+            subsonicStreamPerUserConcurrency: number;
+            subsonicStreamPerIpConcurrency: number;
         };
         AdminConfig: {
             allowRegister: boolean;

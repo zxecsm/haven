@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NButton, NInput, NInputNumber, NSwitch, useMessage } from 'naive-ui';
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 
 import IconCopy from '~icons/lucide/copy';
 import IconKey from '~icons/lucide/key-round';
@@ -9,6 +9,7 @@ import IconRefresh from '~icons/lucide/refresh-cw';
 import { adminApi } from '@/api/admin';
 import type { AdminConfig } from '@/types/api';
 import { writeClipboardText } from '@/utils/clipboard';
+import { formatLimitSize } from '@/utils/limits';
 
 const message = useMessage();
 const loading = ref(true);
@@ -27,6 +28,9 @@ const form = reactive({
 });
 
 const origin = location.origin;
+const bookmarkLimits = reactive({ maxPageKb: 1024, maxIconKb: 512 });
+const maxPageText = computed(() => formatLimitSize(bookmarkLimits.maxPageKb * 1024));
+const maxIconText = computed(() => formatLimitSize(bookmarkLimits.maxIconKb * 1024));
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -48,6 +52,8 @@ function apply(config: AdminConfig): void {
   form.rateLimitPerMinute = config.publicApi.rateLimitPerMinute;
   form.randomWallpaper = config.publicApi.randomWallpaper;
   form.favicon = config.publicApi.favicon;
+  bookmarkLimits.maxPageKb = config.bookmarks.maxPageKb;
+  bookmarkLimits.maxIconKb = config.bookmarks.maxIconKb;
 }
 
 async function save(): Promise<void> {
@@ -290,8 +296,10 @@ onMounted(() => void load());
           </table>
           <div class="responses">
             <p>
-              直接返回图片文件，<code>Cache-Control: public, max-age=31536000, immutable</code>，可放心交给 CDN
-              或浏览器长期缓存。
+              直接返回图片文件，<code
+                >Cache-Control: {{ form.allowAnonymous ? 'public' : 'private' }}, max-age=300,
+                stale-while-revalidate=60</code
+              >（5 分钟短缓存，壁纸改为私有或删除后可重新验证）。
             </p>
           </div>
           <div class="examples">
@@ -343,12 +351,15 @@ onMounted(() => void load());
           </table>
           <div class="responses">
             <p>
-              <b>图片响应</b>：<code>Cache-Control: public, max-age=604800</code>（7 天）。
-              <b>JSON 响应</b>：<code>{ mime, dataUrl }</code>，<code>Cache-Control: public, max-age=3600</code>。
+              <b>图片响应</b>：<code
+                >Cache-Control: {{ form.allowAnonymous ? 'public' : 'private' }}, max-age=604800</code
+              >（7 天）。 <b>JSON 响应</b>：<code>{ mime, dataUrl }</code>，<code
+                >Cache-Control: {{ form.allowAnonymous ? 'public' : 'private' }}, max-age=3600</code
+              >。
             </p>
             <p>
-              抓取限制：页面最大 1MB、图标最大 512KB；图标必须是 png / jpg / gif / webp / avif / ico / bmp。
-              出于安全考虑不支持 SVG 图标。找不到图标时返回 404。
+              抓取限制：页面最大 {{ maxPageText }}、图标最大 {{ maxIconText }}；图标必须是 png / jpg / gif /
+              webp / avif / ico / bmp。出于安全考虑不支持 SVG 图标。找不到图标时返回 404。
             </p>
           </div>
           <div class="examples">

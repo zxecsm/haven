@@ -69,7 +69,7 @@ const videoInput = ref<HTMLInputElement>();
 const videoLimit = ref(0);
 const videoHint = computed(
   () =>
-    `支持 MP4 / WebM${videoLimit.value > 0 ? `，最大 ${formatMusicVideoSize(videoLimit.value)}` : ''}；建议 MP4（H.264 + AAC）。上传会进入后台队列，可以关闭弹窗继续传。`,
+    `支持 MP4 / M4V / WebM${videoLimit.value > 0 ? `，最大 ${formatMusicVideoSize(videoLimit.value)}` : ''}；建议 MP4（H.264 + AAC）。上传会进入后台队列，可以关闭弹窗继续传。`,
 );
 const videoBusy = computed(() =>
   uploads.tasks.some(

@@ -6,7 +6,9 @@ import { computed, ref, watch } from 'vue';
 import { bookmarksApi } from '@/api/bookmarks';
 import { ApiError } from '@/api/http';
 import { useDirtyForm } from '@/composables/useDirtyForm';
+import { useAuthStore } from '@/stores/auth';
 import type { Bookmark } from '@/types/api';
+import { formatLimitSize } from '@/utils/limits';
 import { useUploadStore } from '@/uploads/queue';
 import FormActions from '@/components/ui/FormActions.vue';
 import FormDialog from '@/components/ui/FormDialog.vue';
@@ -31,6 +33,8 @@ const emit = defineEmits<{
 
 const message = useMessage();
 const uploads = useUploadStore();
+const auth = useAuthStore();
+const iconLimitText = computed(() => formatLimitSize(auth.runtimeLimits.bookmarkIconMaxBytes));
 
 const url = ref('');
 const title = ref('');
@@ -306,7 +310,10 @@ async function save(): Promise<void> {
         </div>
       </FormField>
 
-      <FormField label="图标" hint="支持 png / jpg / gif / webp / svg / ico，最大 512KB">
+      <FormField
+        label="图标"
+        :hint="`支持 png / jpg / gif / webp / avif / svg / ico / bmp，最大 ${iconLimitText}`"
+      >
         <div class="icon-row">
           <Favicon :bookmark-id="bookmark?.id" :icon="icon" :title="title" :url="url" />
           <NButton size="small" secondary :loading="iconUploading" @click="iconInput?.click()">
@@ -355,7 +362,7 @@ async function save(): Promise<void> {
   <input
     ref="iconInput"
     type="file"
-    accept=".png,.jpg,.jpeg,.gif,.webp,.avif,.svg,.ico,image/*"
+    accept=".png,.jpg,.jpeg,.gif,.webp,.avif,.svg,.ico,.bmp,image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml,image/x-icon,image/bmp"
     hidden
     @change="onIconChange"
   />

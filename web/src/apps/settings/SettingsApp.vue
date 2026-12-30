@@ -434,6 +434,12 @@ const DEFAULT_RATE_LIMITS: RateLimitsConfig = {
   shareUnlockPerMinute: 10,
   sshTestPerMinute: 5,
   forwardTestPerMinute: 5,
+  subsonicAnonymousCoverPerMinute: 120,
+  subsonicAuthenticatedPerMinute: 600,
+  subsonicPerIpPerMinute: 600,
+  subsonicStreamConcurrency: 32,
+  subsonicStreamPerUserConcurrency: 6,
+  subsonicStreamPerIpConcurrency: 6,
 };
 
 const DEFAULT_RETENTION: AdminConfig['retention'] = {
@@ -2047,7 +2053,7 @@ function showAvatar(url: string | null | undefined): boolean {
                 删除头像
               </NButton>
             </div>
-            <p class="tip">支持 PNG / JPG / WebP / GIF，最大 {{ avatarLimitText }}</p>
+            <p class="tip">支持 PNG / JPG / WebP / GIF / BMP，最大 {{ avatarLimitText }}</p>
           </div>
           <input ref="avatarInput" type="file" accept="image/*" hidden @change="onAvatarChange" />
         </div>
@@ -3594,7 +3600,7 @@ function showAvatar(url: string | null | undefined): boolean {
 
           <article v-if="isSuper" class="block">
             <div class="block-head">
-              <h3>接口限流（次 / 分钟）</h3>
+              <h3>接口限流与并发</h3>
               <NButton
                 size="small"
                 type="primary"
@@ -3669,10 +3675,54 @@ function showAvatar(url: string | null | undefined): boolean {
                   :min="1"
                   :max="100000"
               /></label>
+              <label class="field"
+                ><span>Subsonic 匿名封面 / 分钟</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.subsonicAnonymousCoverPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>Subsonic 认证请求 / 分钟</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.subsonicAuthenticatedPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>Subsonic 单 IP 请求 / 分钟</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.subsonicPerIpPerMinute"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>Subsonic 流并发（全局）</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.subsonicStreamConcurrency"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>Subsonic 流并发（单用户）</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.subsonicStreamPerUserConcurrency"
+                  :min="1"
+                  :max="100000"
+              /></label>
+              <label class="field"
+                ><span>Subsonic 流并发（单 IP）</span
+                ><NInputNumber
+                  v-model:value="configForm.rateLimits.subsonicStreamPerIpConcurrency"
+                  :min="1"
+                  :max="100000"
+              /></label>
             </div>
             <p class="block-tip">
               全站 API 是兜底限流（公开 API 功能路由使用后台配置的独立限流，不再叠加）；其它接口在此基础上再单独限制。
-              验证码获取与免密登录请求按 IP 统计所有请求，状态查询只统计错误尝试。保存在下一次请求时生效。
+              验证码获取与免密登录请求按 IP 统计所有请求，状态查询只统计错误尝试。Subsonic
+              的 /rest 接口使用独立限流：按 IP 兜底、匿名封面按 IP、认证请求按用户分别限流；stream 与
+              download 同时限制全局、单用户、单 IP 并发连接数。保存在下一次请求时生效。
             </p>
           </article>
 

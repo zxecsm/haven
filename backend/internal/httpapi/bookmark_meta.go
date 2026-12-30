@@ -611,7 +611,7 @@ func (s *serverState) bmkSaveIconBuffer(ctx context.Context, buffer []byte, cont
 		return "", apperr.BadRequest(fmt.Sprintf("图标不能超过 %dKB", maxIconKb))
 	}
 	sniffed := imageutil.Sniff(buffer)
-	if sniffed == nil || sniffed.Mime == "image/svg+xml" {
+	if sniffed == nil {
 		declared := imageutil.NormalizeImageMime(contentType)
 		if strings.HasPrefix(declared, "image/") {
 			return "", apperr.BadRequest("图标内容不是图片")

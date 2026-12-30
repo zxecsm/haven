@@ -20,6 +20,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { bookmarksApi, hostOf } from '@/api/bookmarks';
 import { searchApi } from '@/api/search';
+import { useAuthStore } from '@/stores/auth';
 import { useRealtimeStore } from '@/stores/realtime';
 import type { Bookmark, BookmarkHistoryEntry, SearchEngine, SearchHistoryEntry } from '@/types/api';
 import { displayAddress, resolveAddress } from '@/utils/addressInput';
@@ -40,6 +41,7 @@ const RECENT_BOOKMARKS = 8;
 
 const message = useMessage();
 const dialog = useSafeDialog();
+const auth = useAuthStore();
 
 const engines = ref<SearchEngine[]>([]);
 const engineLimit = ref(20);
@@ -623,7 +625,6 @@ const iconRemoved = ref(false);
 const originalIcon = ref('');
 const draftPreview = ref('');
 const IMPORT_FILE_MAX_BYTES = 2 * 1024 * 1024;
-const IMPORT_ICON_MAX_CHARS = 720 * 1024;
 let iconFetchSeq = 0;
 let iconFetchTask: { url: string; promise: Promise<void> } | null = null;
 let originalEngine: SearchEngine | null = null;
@@ -784,7 +785,7 @@ async function engineIconDataUrl(icon: string): Promise<string> {
     const response = await fetch(engineIconUrl(icon));
     if (!response.ok) return '';
     const blob = await response.blob();
-    if (blob.size > 512 * 1024) return '';
+    if (blob.size > auth.runtimeLimits.bookmarkIconMaxBytes) return '';
     return await blobToDataUrl(blob);
   } catch {
     return '';
@@ -841,12 +842,13 @@ function sanitizeImportedEngine(raw: unknown): EngineExportItem | null {
   const url = typeof item.url === 'string' ? item.url.trim().slice(0, 2048) : '';
   if (!name || !validSearchUrl(url)) return null;
   const rawIcon = typeof item.icon === 'string' ? item.icon : '';
+  const maxIconChars = Math.ceil((auth.runtimeLimits.bookmarkIconMaxBytes * 4) / 3) + 1024;
   return {
     name,
     letter: typeof item.letter === 'string' ? item.letter.trim().slice(0, 3) : '',
     color: colorOrFallback(item.color),
     url,
-    icon: rawIcon.length <= IMPORT_ICON_MAX_CHARS ? rawIcon : '',
+    icon: rawIcon.length <= maxIconChars ? rawIcon : '',
   };
 }
 
@@ -857,7 +859,7 @@ function dataUrlToFile(dataUrl: string, filename: string): File | null {
   const payload = match[3] ?? '';
   try {
     const binary = match[2] ? atob(payload) : decodeURIComponent(payload);
-    if (binary.length > 512 * 1024) return null;
+    if (binary.length > auth.runtimeLimits.bookmarkIconMaxBytes) return null;
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index += 1) {
       bytes[index] = binary.charCodeAt(index);
@@ -1587,7 +1589,7 @@ function openManager(): void {
           <input
             ref="iconInput"
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/x-icon"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/svg+xml,image/x-icon,image/bmp"
             hidden
             @change="onIconChange"
           />
