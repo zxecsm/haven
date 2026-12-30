@@ -180,7 +180,7 @@ export default function register(suite) {
       // 头像：上传 -> 预览 -> 删除
       if (!me0.avatar) {
         assert((await panel.locator('.avatar img').count()) === 0, 'no avatar initially');
-        await panel.locator('input[type=file][accept="image/*"]').setInputFiles(fixtures.jpgPath);
+        await panel.locator('input[type=file][accept="image/*"]').setInputFiles(fixtures.pngPath);
         await waitToast(page, '头像已更新', 10000);
         await until(async () => Boolean((await t.api.get('/api/users/me')).data.avatar), {
           label: 'avatar uploaded',
@@ -499,7 +499,7 @@ export default function register(suite) {
       await usernameInput.fill(username);
 
       // 上传头像 -> 预览 -> 删除
-      await panel.locator('input[type=file][accept="image/*"]').setInputFiles(fixtures.jpgPath);
+      await panel.locator('input[type=file][accept="image/*"]').setInputFiles(fixtures.pngPath);
       await waitToast(page, '头像已更新', 10000);
       await until(async () => Boolean((await uapi.get('/api/users/me')).data.avatar), {
         label: 'user avatar uploaded',
@@ -737,8 +737,9 @@ export default function register(suite) {
         label: 'disable 2fa button shown',
       });
       await twofaBlock.locator('input[placeholder="当前密码"]').fill(pass);
+      await twofaBlock.locator('input[placeholder="6 位动态码或恢复码"]').fill(totpCode(secret1));
       await twofaBlock.getByRole('button', { name: '关闭两步验证', exact: true }).click();
-      await waitToast(page, '两步验证已关闭');
+      await waitToast(page, '两步验证已关闭，其它设备已退出登录');
       await until(async () => (await badge.innerText()).includes('未开启'), { label: '2fa badge off' });
       await until(async () => (await t.api.get(`/api/admin/users?q=${username}`)).data.items[0]?.twoFactorEnabled === false, {
         label: '2fa disabled on server',
@@ -1095,9 +1096,13 @@ export default function register(suite) {
       /* ---------------- 系统设置 ---------------- */
       await app.locator('.admin-tabs button').filter({ hasText: '系统设置' }).click();
       const adminPanel = app.locator('.admin-panel');
-      const saveCfgBtn = adminPanel.getByRole('button', { name: '保存动态配置', exact: true });
-      await saveCfgBtn.waitFor({ state: 'visible', timeout: 6000 });
-      await until(async () => !(await saveCfgBtn.isDisabled()), { label: 'admin config loaded' });
+      const sharesBlock = adminPanel
+        .locator('article.block')
+        .filter({ has: page.locator('h3', { hasText: /^分享$/ }) })
+        .first();
+      const sharesSave = sharesBlock.getByRole('button', { name: '保存', exact: true });
+      await sharesSave.waitFor({ state: 'visible', timeout: 6000 });
+      await until(async () => !(await sharesSave.isDisabled()), { label: 'admin config loaded' });
       const sysText = await adminPanel.innerText();
       for (const word of ['系统设置', '开放注册', '动态配置', '允许文件管理器访问配置目录（.haven）', '敏感字段加密密钥']) {
         assert(sysText.includes(word), `system settings shows ${word}`);
@@ -1121,20 +1126,21 @@ export default function register(suite) {
       });
 
       // 动态配置保存与恢复（每月分享上限）
-      const shareLabel = adminPanel.locator('label.field').filter({ hasText: '每月分享上限（条）' }).first();
+      const shareLabel = sharesBlock.locator('label.field').filter({ hasText: '每月分享上限（条）' }).first();
       const shareInput = shareLabel.locator('input');
       const share0 = cfg0.shares.monthlyLimit;
       const shareNew = share0 === 100 ? 101 : 100;
       await shareInput.fill(String(shareNew));
       await shareInput.press('Tab');
-      await saveCfgBtn.click();
-      await waitToast(page, '系统配置已保存');
+      await sharesSave.click();
+      await waitToast(page, '分享配置已保存');
       await until(async () => (await t.api.get('/api/admin/config')).data.shares.monthlyLimit === shareNew, {
         label: 'shares monthly limit saved',
       });
       await shareInput.fill(String(share0));
       await shareInput.press('Tab');
-      await saveCfgBtn.click();
+      await sharesSave.click();
+      await waitToast(page, '分享配置已保存');
       await until(async () => (await t.api.get('/api/admin/config')).data.shares.monthlyLimit === share0, {
         label: 'shares monthly limit restored',
       });

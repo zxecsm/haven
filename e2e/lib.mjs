@@ -135,6 +135,8 @@ export class Api {
   async req(method, p, body, opts = {}) {
     const headers = { ...(opts.headers || {}) };
     if (this.cookie) headers.Cookie = this.cookie;
+    // 带会话 Cookie 的写请求需要与请求地址同源的 Origin（后端 CSRF 校验）
+    if (!headers.Origin) headers.Origin = this.base;
     let payload;
     if (body instanceof FormData) payload = body;
     else if (body !== undefined) {

@@ -870,7 +870,7 @@ export default function register(suite) {
         .first()
         .locator('button.action.accept')
         .click();
-      await waitToast(admin2Page, '你和 管理员 已经是朋友了', 8000);
+      await waitToast(admin2Page, '已经是朋友了', 8000);
       await until(
         async () => (await admin2Panel.locator('.user-row').filter({ hasText: '管理员' }).count()) === 0,
         { label: 'incoming request removed after accept', timeout: 6000 },
