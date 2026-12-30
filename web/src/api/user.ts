@@ -12,6 +12,10 @@ export type TwoFactorRecoveryCodesResponse = Schemas['TwoFactorRecoveryCodesResp
 export type TwoFactorRecoveryCodesRegenerateResponse =
   Schemas['TwoFactorRecoveryCodesRegenerateResponse'];
 type UserSession = Schemas['UserSession'];
+type APIToken = Schemas['APIToken'];
+type APITokenList = Schemas['APITokenList'];
+type APITokenCreateRequest = Schemas['APITokenCreateRequest'];
+type APITokenCreateResponse = Schemas['APITokenCreateResponse'];
 type SystemSettings = Schemas['SystemSettings'];
 type SystemSettingsPatch = Schemas['SystemSettingsPatch'];
 
@@ -52,6 +56,31 @@ export const userApi = {
 
   revokeOtherSessions(): Promise<{ revoked: number }> {
     return rawClient<{ revoked: number }>('/users/sessions?exceptCurrent=1', {
+      method: 'DELETE',
+    });
+  },
+
+  tokens(): Promise<APITokenList> {
+    return get<APITokenList>('/users/tokens');
+  },
+
+  createToken(input: APITokenCreateRequest): Promise<APITokenCreateResponse> {
+    return post<APITokenCreateResponse>('/users/tokens', input as Record<string, unknown>);
+  },
+
+  revokeToken(id: string): Promise<void> {
+    return del(`/users/tokens/${id}`);
+  },
+
+  revokeTokens(ids: string[]): Promise<{ revoked: number }> {
+    return rawClient<{ revoked: number }>('/users/tokens/batch', {
+      method: 'DELETE',
+      body: { ids },
+    });
+  },
+
+  revokeAllTokens(): Promise<{ revoked: number }> {
+    return rawClient<{ revoked: number }>('/users/tokens', {
       method: 'DELETE',
     });
   },

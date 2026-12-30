@@ -263,6 +263,9 @@ export type AppNotification = Schemas['Notification'];
 export type NotificationList = Schemas['NotificationList'];
 
 export type UserSession = Schemas['UserSession'];
+export type APIToken = Schemas['APIToken'];
+export type APITokenCreateRequest = Schemas['APITokenCreateRequest'];
+export type APITokenCreateResponse = Schemas['APITokenCreateResponse'];
 
 /* ------------------------------ 管理后台 ------------------------------ */
 

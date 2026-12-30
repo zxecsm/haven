@@ -227,6 +227,23 @@ func sessionCookieToken(c *gin.Context) string {
 
 func (s *sessionService) attachUser() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if tokenValue := requestAPIToken(c); tokenValue != "" {
+			resolved, err := s.state.resolveAPIToken(c.Request.Context(), tokenValue)
+			if err != nil {
+				abortWithError(c, err)
+				return
+			}
+			if resolved == nil {
+				abortWithError(c, apperr.New("AUTH_REQUIRED", "需要登录", http.StatusUnauthorized, "访问 Token 无效或已过期"))
+				return
+			}
+			c.Set(userContextKey, resolved.User)
+			c.Set(userIDContextKey, resolved.User.ID)
+			c.Set(authKindContextKey, authKindToken)
+			c.Set(apiTokenScopesContextKey, resolved.Scopes)
+			c.Set(apiTokenIDContextKey, resolved.TokenID)
+			return
+		}
 		tokenValue := sessionCookieToken(c)
 		if tokenValue == "" {
 			return

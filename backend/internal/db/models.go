@@ -42,3 +42,16 @@ type SessionRow struct {
 	UserAgent  string
 	IP         string
 }
+
+// APITokenRow 对应 api_token 表一行。
+type APITokenRow struct {
+	ID          string
+	UserID      string
+	Name        string
+	TokenHash   string
+	TokenPrefix string
+	Scopes      string
+	CreatedAt   int64
+	LastUsedAt  int64
+	ExpiresAt   int64
+}

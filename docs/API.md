@@ -23,6 +23,7 @@
 - 管理员接口还需要 `admin` 或 `superadmin` 角色。
 - 浏览器端不需要手动携带 Token，`fetch` 使用 `credentials: 'include'` 即可。
 - 部署在 HTTPS 反向代理后面时，请设置 `TRUST_PROXY=1`（单级代理）或直接设置 `COOKIE_SECURE=always`，否则会话 Cookie 可能缺少 `Secure` 标记。
+- 脚本 / AI 客户端可以使用个人访问 Token：请求头 `Authorization: Bearer hvn_...`（或 `X-API-Token: hvn_...`）。Token 与浏览器 Cookie 完全独立，不需要 `Origin`，仅可调用白名单内的查询与新增接口（笔记、书签、待办），默认有效期自定义，可在「设置 → 安全 → 访问 Token」管理。配套 Skill 见 [`skills/haven/README.md`](../skills/haven/README.md)。
 
 ### 1.2 写操作与 CSRF
 
@@ -208,6 +209,11 @@
 | DELETE | `/sessions?exceptCurrent=1` | 吊销其他设备会话                                                 |
 | DELETE | `/sessions/batch`           | 批量吊销会话                                                     |
 | DELETE | `/sessions/:id`             | 吊销指定会话                                                     |
+| GET    | `/tokens`                   | 访问 Token 列表（含上限 `max`）                                  |
+| POST   | `/tokens`                   | 创建访问 Token，返回一次性明文                                    |
+| DELETE | `/tokens`                   | 清空全部访问 Token                                               |
+| DELETE | `/tokens/batch`             | 批量撤销访问 Token                                               |
+| DELETE | `/tokens/:id`               | 撤销指定访问 Token                                               |
 | POST   | `/avatar`                   | 上传头像（multipart `file`）                                     |
 | DELETE | `/avatar`                   | 删除头像                                                         |
 | GET    | `/avatar/:userId`           | 读取指定用户头像（默认固定 128px 缩略图，`original=1` 返回原图） |
@@ -223,6 +229,9 @@
 - 开启或关闭两步验证会保留当前会话，并吊销该用户其它会话与长连接
 - 两步验证关闭（含管理员重置、批量重置）时恢复码同步清空
 - `DELETE /sessions/batch`：`{ ids: string[] }`
+- `POST /tokens`：`{ name, expiresAt? }`（`expiresAt` 为 Unix 毫秒，省略或 `null` 表示永不过期，最多可设 10 年后）；明文 Token 仅在创建响应中返回一次，每个账号默认最多 50 个（`sessions.tokenMaxPerUser` 可动态配置）
+- 访问 Token 仅允许调用：笔记 `GET /api/notes*`、`POST /api/notes`、分类 `GET /api/notebooks*`、`POST /api/notebooks`，书签 `GET /api/bookmarks/tree|list|search|/:id`、`POST /api/bookmarks`、`POST /api/bookmark-groups`，待办 `GET /api/reminders`、`GET /api/reminders/summary`、`POST /api/reminders`，以及 `GET /api/users/me`；其余接口返回 403
+- `DELETE /tokens/batch`：`{ ids: string[] }`
 - 头像上传：`multipart/form-data`，字段 `file`，默认上限 5 MB
 
 ---

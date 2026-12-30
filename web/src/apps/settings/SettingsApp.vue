@@ -18,6 +18,7 @@ import { useRouter } from 'vue-router';
 import IconBell from '~icons/lucide/bell';
 import IconCheck from '~icons/lucide/check';
 import IconCopy from '~icons/lucide/copy';
+import IconKey from '~icons/lucide/key';
 import IconMonitor from '~icons/lucide/monitor';
 import IconMusic from '~icons/lucide/music';
 import IconSettings from '~icons/lucide/settings';
@@ -41,6 +42,7 @@ import { useWindowStore } from '@/stores/window';
 import { appRegistry, type AppKey } from '@/desktop/registry';
 import type {
   AdminConfig,
+  APIToken,
   ForwardContentType,
   ForwardKind,
   ForwardMethod,
@@ -118,7 +120,38 @@ const sessionsLoading = ref(false);
 const sessionsBusy = ref(false);
 const selectedSessionIds = ref<Set<string>>(new Set());
 const sessionSelectionAnchor = ref<string | null>(null);
+
+const tokens = ref<APIToken[]>([]);
+const tokensLoading = ref(false);
+const tokensBusy = ref(false);
+const tokensMax = ref(50);
+const selectedTokenIds = ref<Set<string>>(new Set());
+const tokenSelectionAnchor = ref<string | null>(null);
+const tokenCreateOpen = ref(false);
+const tokenCreateBusy = ref(false);
+const tokenCreateForm = reactive({ name: '', expiry: '30', customDays: 30 });
+const tokenCreatedOpen = ref(false);
+const tokenCreatedValue = ref('');
 const rootRef = ref<HTMLElement | null>(null);
+
+const tokenCreateGuard = useDirtyForm(
+  () => [tokenCreateForm.name, tokenCreateForm.expiry, tokenCreateForm.customDays],
+  () => {
+    tokenCreateOpen.value = false;
+  },
+  'Token 信息已经填写，关闭后不会保留。',
+);
+const { markClean: markTokenCreateClean, closeNow: closeTokenCreateNow, confirmMaskClose: confirmTokenCreateMask } =
+  tokenCreateGuard;
+
+const tokenExpiryOptions = [
+  { label: '7 天', value: '7' },
+  { label: '30 天', value: '30' },
+  { label: '90 天', value: '90' },
+  { label: '1 年', value: '365' },
+  { label: '自定义天数', value: 'custom' },
+  { label: '永不过期', value: 'never' },
+];
 
 const TABS: Array<{ key: Tab; label: string; icon: typeof IconUser }> = [
   { key: 'profile', label: '资料', icon: IconUser },
@@ -290,6 +323,22 @@ const allSessionsSelected = computed(
   () =>
     selectableSessions.value.length > 0 &&
     selectableSessions.value.every((item) => selectedSessionIds.value.has(item.id)),
+);
+
+const tokenRowSize = computed(() => Math.round(3.25 * BASE_FONT_SIZE * uiSettings.scale));
+const TOKEN_LIST_PADDING = 6;
+const tokenListMaxHeight = computed(() => Math.round(22 * BASE_FONT_SIZE * uiSettings.scale));
+const tokenListMinHeight = computed(() => tokenRowSize.value + TOKEN_LIST_PADDING);
+const tokenListHeight = computed(() =>
+  Math.min(
+    Math.max(1, tokens.value.length) * tokenRowSize.value + TOKEN_LIST_PADDING,
+    tokenListMaxHeight.value,
+  ),
+);
+const allTokensSelected = computed(
+  () =>
+    tokens.value.length > 0 &&
+    tokens.value.every((item) => selectedTokenIds.value.has(item.id)),
 );
 
 const notifyLoading = ref(false);
@@ -543,6 +592,7 @@ const configForm = ref({
   sessionDays: 7,
   sessionMaxPerUser: 100,
   sessionMaxLifetimeDays: 60,
+  sessionTokenMaxPerUser: 50,
   loginWindowMinutes: 30,
   loginMaxAttempts: 30,
   loginCaptchaEnabled: true,
@@ -639,6 +689,7 @@ watch(
 onMounted(async () => {
   void loadNotifySettings();
   void loadSessions();
+  void loadTokens();
   void loadSubsonic();
   if (auth.user?.twoFactorEnabled) void loadRecoveryCodeStatus();
   if (auth.user?.role === 'admin' || auth.user?.role === 'superadmin') {
@@ -920,6 +971,259 @@ function revokeOtherSessions(): void {
       }
     },
   });
+}
+
+async function loadTokens(): Promise<void> {
+  tokensLoading.value = true;
+  try {
+    const result = await userApi.tokens();
+    tokens.value = result.items;
+    tokensMax.value = result.max;
+    selectedTokenIds.value = new Set();
+    tokenSelectionAnchor.value = null;
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    tokensLoading.value = false;
+  }
+}
+
+function clearTokenSelection(): void {
+  selectedTokenIds.value = new Set();
+  tokenSelectionAnchor.value = null;
+}
+
+function toggleToken(id: string): void {
+  const next = new Set(selectedTokenIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedTokenIds.value = next;
+  tokenSelectionAnchor.value = id;
+}
+
+function selectTokenRange(id: string): void {
+  const list = tokens.value.map((item) => item.id);
+  const to = list.indexOf(id);
+  if (to < 0) return;
+  const anchor = tokenSelectionAnchor.value;
+  const from = anchor ? list.indexOf(anchor) : -1;
+  if (from < 0) {
+    selectedTokenIds.value = new Set([id]);
+    tokenSelectionAnchor.value = id;
+    return;
+  }
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  selectedTokenIds.value = new Set(list.slice(start, end + 1));
+  tokenSelectionAnchor.value = id;
+}
+
+function onTokenCheckClick(id: string, event: MouseEvent): void {
+  if (!event.shiftKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectTokenRange(id);
+}
+
+function onTokenRowClick(item: APIToken, event: MouseEvent): void {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('button, a, input, .session-check-wrap')) return;
+  if (event.shiftKey) {
+    event.preventDefault();
+    selectTokenRange(item.id);
+    return;
+  }
+  if (selectedTokenIds.value.size > 0 && isTouchPointer()) {
+    event.preventDefault();
+    toggleToken(item.id);
+  }
+}
+
+function onTokenLongPress(item: APIToken): void {
+  const selected = selectedTokenIds.value.has(item.id);
+  const action = resolveLongPressSelectAction({
+    hasSelection: selectedTokenIds.value.size > 0,
+    hasAnchor: Boolean(tokenSelectionAnchor.value),
+    selected,
+  });
+  if (action === 'enter') {
+    if (!selected) toggleToken(item.id);
+    else tokenSelectionAnchor.value = item.id;
+    return;
+  }
+  if (action === 'reanchor') {
+    tokenSelectionAnchor.value = item.id;
+    return;
+  }
+  selectTokenRange(item.id);
+}
+
+function toggleAllTokens(): void {
+  tokenSelectionAnchor.value = null;
+  if (allTokensSelected.value) {
+    clearTokenSelection();
+    return;
+  }
+  selectedTokenIds.value = new Set(tokens.value.map((item) => item.id));
+}
+
+function openCreateToken(): void {
+  tokenCreateForm.name = '';
+  tokenCreateForm.expiry = '30';
+  tokenCreateForm.customDays = 30;
+  tokenCreateOpen.value = true;
+  markTokenCreateClean();
+}
+
+function closeCreateToken(): void {
+  if (tokenCreateBusy.value) return;
+  closeTokenCreateNow();
+}
+
+async function submitCreateToken(): Promise<void> {
+  const name = tokenCreateForm.name.trim();
+  if (!name) {
+    message.warning('请输入 Token 名称');
+    return;
+  }
+  if (name.length > 64) {
+    message.warning('名称不能超过 64 个字符');
+    return;
+  }
+  let expiresAt: number | null = null;
+  if (tokenCreateForm.expiry === 'custom') {
+    const days = Math.floor(Number(tokenCreateForm.customDays));
+    if (!Number.isFinite(days) || days < 1 || days > 3650) {
+      message.warning('自定义有效期需为 1-3650 天');
+      return;
+    }
+    expiresAt = Date.now() + days * 86_400_000;
+  } else if (tokenCreateForm.expiry !== 'never') {
+    expiresAt = Date.now() + Number(tokenCreateForm.expiry) * 86_400_000;
+  }
+  tokenCreateBusy.value = true;
+  try {
+    const result = await userApi.createToken({ name, expiresAt });
+    tokenCreatedValue.value = result.token;
+    closeTokenCreateNow();
+    tokenCreatedOpen.value = true;
+    await loadTokens();
+  } catch (error) {
+    message.error(errorText(error));
+  } finally {
+    tokenCreateBusy.value = false;
+  }
+}
+
+async function copyCreatedToken(): Promise<void> {
+  if (!tokenCreatedValue.value) return;
+  try {
+    await navigator.clipboard.writeText(tokenCreatedValue.value);
+    message.success('Token 已复制');
+  } catch {
+    message.error('复制失败，请手动选择');
+  }
+}
+
+function revokeToken(item: APIToken): void {
+  dialog.warning({
+    title: '撤销访问 Token',
+    content: `确定撤销「${item.name}」吗？使用该 Token 的请求会立即失效。`,
+    positiveText: '撤销',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      tokensBusy.value = true;
+      try {
+        await userApi.revokeToken(item.id);
+        message.success('Token 已撤销');
+        tokens.value = tokens.value.filter((token) => token.id !== item.id);
+        selectedTokenIds.value = new Set(
+          [...selectedTokenIds.value].filter((id) => id !== item.id),
+        );
+        if (tokenSelectionAnchor.value === item.id) tokenSelectionAnchor.value = null;
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        tokensBusy.value = false;
+      }
+    },
+  });
+}
+
+function revokeSelectedTokens(): void {
+  const ids = [...selectedTokenIds.value];
+  if (ids.length === 0) return;
+  dialog.warning({
+    title: '撤销访问 Token',
+    content: `确定撤销选中的 ${ids.length} 个 Token 吗？使用它们的请求会立即失效。`,
+    positiveText: '撤销',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      tokensBusy.value = true;
+      try {
+        const result = await userApi.revokeTokens(ids);
+        message.success(`已撤销 ${result.revoked} 个 Token`);
+        const revoked = new Set(ids);
+        tokens.value = tokens.value.filter((item) => !revoked.has(item.id));
+        clearTokenSelection();
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        tokensBusy.value = false;
+      }
+    },
+  });
+}
+
+function revokeAllTokens(): void {
+  if (tokens.value.length === 0) return;
+  dialog.warning({
+    title: '清空访问 Token',
+    content: `确定撤销全部 ${tokens.value.length} 个访问 Token 吗？使用它们的请求会立即失效。`,
+    positiveText: '全部撤销',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      tokensBusy.value = true;
+      try {
+        const result = await userApi.revokeAllTokens();
+        message.success(`已撤销 ${result.revoked} 个 Token`);
+        tokens.value = [];
+        clearTokenSelection();
+      } catch (error) {
+        message.error(errorText(error));
+      } finally {
+        tokensBusy.value = false;
+      }
+    },
+  });
+}
+
+function formatTokenExpiry(expiresAt: number): string {
+  if (!expiresAt) return '永不过期';
+  const date = new Date(expiresAt);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate(),
+  ).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(
+    date.getMinutes(),
+  ).padStart(2, '0')}`;
+}
+
+function formatTokenLastUsed(lastUsedAt: number): string {
+  if (!lastUsedAt) return '从未使用';
+  return formatSessionTime(lastUsedAt);
+}
+
+function tokenScopeSummary(scopes: string[]): string {
+  const areas = new Set<string>();
+  for (const scope of scopes) {
+    const [area, action] = scope.split(':');
+    if (area && action) {
+      const areaLabel = area === 'notes' ? '笔记' : area === 'bookmarks' ? '书签' : '待办';
+      const actionLabel = action === 'read' ? '查询' : '新增';
+      areas.add(`${areaLabel}${actionLabel}`);
+    }
+  }
+  return [...areas].join(' / ') || '无权限';
 }
 
 async function changePassword(): Promise<void> {
@@ -1571,6 +1875,7 @@ function applySessionsConfig(config: AdminConfig): void {
   configForm.value.sessionDays = config.sessions.ttlDays;
   configForm.value.sessionMaxPerUser = config.sessions.maxPerUser;
   configForm.value.sessionMaxLifetimeDays = config.sessions.maxLifetimeDays;
+  configForm.value.sessionTokenMaxPerUser = config.sessions.tokenMaxPerUser;
   configForm.value.loginWindowMinutes = config.security.loginWindowMinutes;
   configForm.value.loginMaxAttempts = config.security.loginMaxAttempts;
   configForm.value.loginCaptchaEnabled = config.security.loginCaptchaEnabled;
@@ -1771,6 +2076,7 @@ function configSectionPatch(section: ConfigSectionKey): AdminConfigPatch {
           ttlDays: configForm.value.sessionDays,
           maxPerUser: configForm.value.sessionMaxPerUser,
           maxLifetimeDays: configForm.value.sessionMaxLifetimeDays,
+          tokenMaxPerUser: configForm.value.sessionTokenMaxPerUser,
         },
         security: {
           loginWindowMinutes: configForm.value.loginWindowMinutes,
@@ -2413,6 +2719,114 @@ function showAvatar(url: string | null | undefined): boolean {
           </div>
         </article>
 
+        <article class="block">
+          <div class="block-head">
+            <h3><IconKey class="block-icon" />访问 Token</h3>
+            <span class="badge">{{ tokens.length }} / {{ tokensMax }} 个</span>
+          </div>
+          <p class="block-tip">
+            供 AI 或脚本调用 Haven 接口，独立于浏览器登录状态；Token
+            仅可查询和新增笔记、书签与待办，不能修改或删除数据。明文只在创建时显示一次。
+          </p>
+
+          <p v-if="tokensLoading" class="block-tip">加载中…</p>
+          <template v-else>
+            <p v-if="tokens.length === 0" class="block-tip">还没有访问 Token。</p>
+            <template v-else>
+              <SelectionBar
+                v-if="selectedTokenIds.size > 0"
+                :count="selectedTokenIds.size"
+                unit="个"
+                :all-selected="allTokensSelected"
+                @toggle-all="toggleAllTokens"
+                @clear="clearTokenSelection"
+              >
+                <NButton size="tiny" :loading="tokensBusy" @click="revokeSelectedTokens">
+                  撤销
+                </NButton>
+              </SelectionBar>
+
+              <VirtualList
+                class="session-list"
+                data-long-press-always
+                :data-long-press-select="selectedTokenIds.size > 0 ? '' : undefined"
+                padding-right="0.75rem"
+                :items="tokens"
+                :item-size="tokenRowSize"
+                item-resizable
+                :height="tokenListHeight"
+                :min-height="tokenListMinHeight"
+                :max-height="tokenListMaxHeight"
+                key-field="id"
+                :padding-bottom="TOKEN_LIST_PADDING"
+              >
+                <template #default="{ item }">
+                  <div
+                    class="session-row"
+                    :class="{ expired: item.expired, selected: selectedTokenIds.has(item.id) }"
+                    v-long-press="() => onTokenLongPress(item)"
+                    @click="onTokenRowClick(item, $event)"
+                  >
+                    <span
+                      class="session-check-wrap"
+                      @click.capture="onTokenCheckClick(item.id, $event)"
+                    >
+                      <NCheckbox
+                        :checked="selectedTokenIds.has(item.id)"
+                        @update:checked="toggleToken(item.id)"
+                      />
+                    </span>
+                    <span class="session-icon"><IconKey /></span>
+                    <div class="session-main">
+                      <div class="session-title">
+                        <span>{{ item.name }}</span>
+                        <span v-if="item.expired" class="badge">已过期</span>
+                      </div>
+                      <span class="session-meta">
+                        <code class="token-prefix">{{ item.prefix }}…</code>
+                        · {{ tokenScopeSummary(item.scopes) }}
+                      </span>
+                      <span class="session-meta">
+                        创建：{{ formatTokenExpiry(item.createdAt) }} · 最近使用：{{
+                          formatTokenLastUsed(item.lastUsedAt)
+                        }}
+                        · 过期：{{ formatTokenExpiry(item.expiresAt) }}
+                      </span>
+                    </div>
+                    <NButton size="tiny" :loading="tokensBusy" @click="revokeToken(item)">
+                      撤销
+                    </NButton>
+                  </div>
+                </template>
+              </VirtualList>
+            </template>
+          </template>
+
+          <div class="actions">
+            <NButton
+              size="small"
+              type="primary"
+              :disabled="tokens.length >= tokensMax"
+              @click="openCreateToken"
+            >
+              新建 Token
+            </NButton>
+            <NButton size="small" quaternary :loading="tokensLoading" @click="loadTokens">
+              刷新
+            </NButton>
+            <NButton
+              v-if="tokens.length > 0"
+              size="small"
+              type="error"
+              quaternary
+              :loading="tokensBusy"
+              @click="revokeAllTokens"
+            >
+              清空全部
+            </NButton>
+          </div>
+        </article>
+
         <article class="block danger-zone">
           <div class="block-head">
             <h3>注销账号</h3>
@@ -2868,6 +3282,13 @@ function showAvatar(url: string | null | undefined): boolean {
                   v-model:value="configForm.sessionMaxLifetimeDays"
                   :min="1"
                   :max="365"
+              /></label>
+              <label class="field"
+                ><span>访问 Token 上限（个）</span
+                ><NInputNumber
+                  v-model:value="configForm.sessionTokenMaxPerUser"
+                  :min="1"
+                  :max="1000"
               /></label>
               <label class="field"
                 ><span>统计时长（分钟）</span
@@ -4135,6 +4556,67 @@ function showAvatar(url: string | null | undefined): boolean {
       </section>
 
       <FormDialog
+        :show="tokenCreateOpen"
+        title="新建访问 Token"
+        width="sm"
+        @mask-click="confirmTokenCreateMask"
+        @esc="closeCreateToken"
+        @update:show="(value) => !value && closeCreateToken()"
+      >
+        <NForm label-placement="top" size="small">
+          <FormField label="名称" hint="用于区分用途，例如：AI 笔记助手">
+            <NInput
+              v-model:value="tokenCreateForm.name"
+              maxlength="64"
+              placeholder="Token 名称"
+            />
+          </FormField>
+          <FormField label="有效期">
+            <Select v-model:value="tokenCreateForm.expiry" :options="tokenExpiryOptions" />
+          </FormField>
+          <FormField v-if="tokenCreateForm.expiry === 'custom'" label="自定义天数">
+            <NInputNumber
+              v-model:value="tokenCreateForm.customDays"
+              :min="1"
+              :max="3650"
+              style="width: 100%"
+            />
+          </FormField>
+        </NForm>
+        <template #footer>
+          <FormActions
+            submit-text="创建 Token"
+            :loading="tokenCreateBusy"
+            @cancel="closeCreateToken()"
+            @submit="submitCreateToken"
+          />
+        </template>
+      </FormDialog>
+
+      <FormDialog
+        :show="tokenCreatedOpen"
+        title="访问 Token 已创建"
+        width="sm"
+        @update:show="(value) => !value && (tokenCreatedOpen = false)"
+      >
+        <p class="block-tip">明文 Token 只显示这一次，请立即复制并妥善保存。</p>
+        <div class="inline">
+          <NInput :value="tokenCreatedValue" readonly style="max-width: 22rem" />
+          <NButton size="small" @click="copyCreatedToken">
+            <template #icon><IconCopy /></template>
+            复制
+          </NButton>
+        </div>
+        <template #footer>
+          <div class="token-created-actions">
+            <NButton size="small" type="primary" @click="tokenCreatedOpen = false">
+              我已保存
+            </NButton>
+          </div>
+        </template>
+      </FormDialog>
+
+      <FormDialog
         :show="deleteAccountOpen"
         title="注销账号"
         width="sm"
@@ -4654,6 +5136,19 @@ function showAvatar(url: string | null | undefined): boolean {
 .session-row.selected {
   border-color: var(--h-primary);
   box-shadow: 0 0 0 1px var(--h-primary-border);
+}
+
+.session-row.expired {
+  opacity: 0.62;
+}
+
+.token-prefix {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.token-created-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .session-icon {

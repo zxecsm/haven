@@ -250,6 +250,7 @@ func newEngine(deps Deps) (*gin.Engine, *serverState) {
 		state.session.attachUser(),
 		apiPathLimiter(state.apiLimiter),
 		VerifyOriginMiddleware(),
+		state.tokenPolicyMiddleware(),
 		PublicAPIHeadersMiddleware(),
 	)
 
@@ -358,6 +359,11 @@ func (s *serverState) registerUserRoutes(api *gin.RouterGroup) {
 	users.DELETE("/sessions/batch", s.handleRevokeSessionsBatch)
 	users.DELETE("/sessions", s.handleRevokeSessions)
 	users.DELETE("/sessions/:id", s.handleRevokeSession)
+	users.GET("/tokens", s.handleListAPITokens)
+	users.POST("/tokens", s.handleCreateAPIToken)
+	users.DELETE("/tokens/batch", s.handleRevokeAPITokensBatch)
+	users.DELETE("/tokens", s.handleRevokeAllAPITokens)
+	users.DELETE("/tokens/:id", s.handleRevokeAPIToken)
 	users.POST("/avatar", s.handleUploadAvatar)
 	users.DELETE("/avatar", s.handleRemoveAvatar)
 	users.GET("/avatar/:userId", s.handleGetAvatar)

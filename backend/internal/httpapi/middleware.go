@@ -317,6 +317,10 @@ func VerifyOriginMiddleware() gin.HandlerFunc {
 		if isReadMethod(c.Request.Method) {
 			return
 		}
+		// 访问 Token 通过请求头显式携带，不会被浏览器自动附带，无需 CSRF Origin 校验。
+		if authKindFrom(c) == authKindToken {
+			return
+		}
 		originValues := c.Request.Header.Values("Origin")
 		if len(originValues) == 0 {
 			// 浏览器写请求必带 Origin；携带会话 Cookie 时不允许缺失，非浏览器无 Cookie 客户端仍放行。

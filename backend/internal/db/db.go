@@ -13,10 +13,11 @@ import (
 
 // DB 持有 SQLite 连接与仓储；单连接以保持 PRAGMA 对所有查询生效。
 type DB struct {
-	SQL      *sql.DB
-	path     string
-	Users    *UserRepo
-	Sessions *SessionRepo
+	SQL       *sql.DB
+	path      string
+	Users     *UserRepo
+	Sessions  *SessionRepo
+	APITokens *APITokenRepo
 }
 
 // Open 打开（必要时创建）SQLite 数据库并应用调优 PRAGMA。
@@ -53,6 +54,7 @@ func Open(path string) (*DB, error) {
 	d := &DB{SQL: raw, path: path}
 	d.Users = &UserRepo{db: d}
 	d.Sessions = &SessionRepo{db: d}
+	d.APITokens = &APITokenRepo{db: d}
 	return d, nil
 }
 

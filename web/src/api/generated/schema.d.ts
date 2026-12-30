@@ -407,6 +407,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 访问 Token 列表 */
+        get: operations["listAPITokens"];
+        put?: never;
+        /**
+         * 创建访问 Token
+         * @description 仅允许查询与新增笔记、书签、待办；明文 Token 只在创建响应中返回一次。
+         */
+        post: operations["createAPIToken"];
+        /** 清空访问 Token */
+        delete: operations["revokeAllAPITokens"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/tokens/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 批量撤销访问 Token */
+        delete: operations["revokeAPITokensBatch"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 撤销单个访问 Token */
+        delete: operations["revokeAPIToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/avatar": {
         parameters: {
             query?: never;
@@ -6308,6 +6364,31 @@ export interface components {
         SessionBatchRequest: {
             ids: string[];
         };
+        APIToken: {
+            id: string;
+            name: string;
+            prefix: string;
+            scopes: string[];
+            createdAt: number;
+            lastUsedAt: number;
+            /** @description Unix 毫秒；0 表示永不过期 */
+            expiresAt: number;
+            expired: boolean;
+        };
+        APITokenList: {
+            items: components["schemas"]["APIToken"][];
+            max: number;
+        };
+        APITokenCreateRequest: {
+            name: string;
+            /** @description Unix 毫秒；省略或 null 表示永不过期 */
+            expiresAt?: number | null;
+        };
+        APITokenCreateResponse: {
+            /** @description 明文 Token，仅返回这一次 */
+            token: string;
+            item: components["schemas"]["APIToken"];
+        };
         RevokedResponse: {
             revoked: number;
         };
@@ -8363,6 +8444,7 @@ export interface components {
                 ttlDays: number;
                 maxPerUser: number;
                 maxLifetimeDays: number;
+                tokenMaxPerUser: number;
             };
             security: {
                 loginWindowMinutes: number;
@@ -9188,6 +9270,124 @@ export interface operations {
         };
     };
     revokeUserSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤销 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listAPITokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 访问 Token 列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    createAPIToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["APITokenCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 创建成功（含明文 Token） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenCreateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    revokeAllAPITokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤销数量 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    revokeAPITokensBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description 已撤销数量 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    revokeAPIToken: {
         parameters: {
             query?: never;
             header?: never;

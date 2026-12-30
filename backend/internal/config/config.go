@@ -348,6 +348,7 @@ type SessionsConfig struct {
 	TTLDays         int `json:"ttlDays"`
 	MaxPerUser      int `json:"maxPerUser"`
 	MaxLifetimeDays int `json:"maxLifetimeDays"`
+	TokenMaxPerUser int `json:"tokenMaxPerUser"`
 }
 
 // SecurityConfig 是登录失败限流与图片验证码策略；LoginCaptcha* 字段同时用于登录/分享密码失败风控与注册/免密登录强制验证。
@@ -665,7 +666,7 @@ func DefaultFileConfig(env Env) FileConfig {
 			MinFreeDiskBytes:        5 * GB,
 			MaxSessionLifetimeHours: 24,
 		},
-		Sessions: SessionsConfig{TTLDays: 7, MaxPerUser: 100, MaxLifetimeDays: 60},
+		Sessions: SessionsConfig{TTLDays: 7, MaxPerUser: 100, MaxLifetimeDays: 60, TokenMaxPerUser: 50},
 		Security: SecurityConfig{
 			LoginWindowMinutes:          30,
 			LoginMaxAttempts:            30,
@@ -832,6 +833,7 @@ func (c FileConfig) Validate() error {
 		"sessions.ttlDays":                            {c.Sessions.TTLDays, 1, 365},
 		"sessions.maxPerUser":                         {c.Sessions.MaxPerUser, 1, 1000},
 		"sessions.maxLifetimeDays":                    {c.Sessions.MaxLifetimeDays, 1, 365},
+		"sessions.tokenMaxPerUser":                    {c.Sessions.TokenMaxPerUser, 1, 1000},
 		"security.loginWindowMinutes":                 {c.Security.LoginWindowMinutes, 1, 1440},
 		"security.loginMaxAttempts":                   {c.Security.LoginMaxAttempts, 1, 1000},
 		"security.loginCaptchaThreshold":              {c.Security.LoginCaptchaThreshold, 1, 100},

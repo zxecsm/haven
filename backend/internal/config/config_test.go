@@ -125,7 +125,7 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if cfg.Uploads.Avatar != 5*MB || cfg.Uploads.FileManager != 10*GB || cfg.Uploads.MusicVideo != 200*MB {
 		t.Fatalf("unexpected upload defaults: %+v", cfg.Uploads)
 	}
-	if cfg.Sessions.TTLDays != 7 || cfg.Sessions.MaxPerUser != 100 || cfg.Sessions.MaxLifetimeDays != 60 {
+	if cfg.Sessions.TTLDays != 7 || cfg.Sessions.MaxPerUser != 100 || cfg.Sessions.MaxLifetimeDays != 60 || cfg.Sessions.TokenMaxPerUser != 50 {
 		t.Fatalf("unexpected session defaults: %+v", cfg.Sessions)
 	}
 	if cfg.Security.LoginWindowMinutes != 30 || cfg.Security.LoginMaxAttempts != 30 ||

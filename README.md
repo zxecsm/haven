@@ -259,6 +259,80 @@ haven.example.com {
 
 公开 API 需要在管理后台开启并配置 Token 与功能开关，支持 `Authorization: Bearer <token>`、`X-API-Key: <token>`，以及 `?key=<token>` 查询参数（便于 `<img>` 直接引用，但会进入浏览器历史和代理日志，推荐优先使用 Header）。外部收信 Token 可在「设置 → 通知 → 外部收信」开启或轮换。
 
+## AI 访问与 Skill（笔记 / 书签 / 待办）
+
+Haven 提供了独立的**访问 Token** 和配套 Skill，其他 AI Agent 工具（Claude Code、Codex、Cursor、Cline 等）可以借助它查询和新增笔记、书签和待办，而不必共享浏览器登录 Cookie，也不会获得修改、删除或管理接口的权限。
+
+### 1. 创建访问 Token
+
+登录 Haven 后打开「**设置 → 安全 → 访问 Token**」：
+
+- 点击「新建 Token」，填写名称并选择有效期（7 / 30 / 90 / 365 天、自定义天数或永不过期）。
+- 明文 Token 格式为 `hvn_...`，**只在创建时显示一次**，请立即复制保存。
+- 可以在列表中查看每个 Token 的前缀、权限摘要、创建 / 最近使用 / 过期时间，并支持单个撤销、批量撤销和清空。
+- 每个账号默认最多创建 50 个 Token，管理员可在「系统 → 系统设置 → 会话与登录安全」中调整上限；撤销或过期后立即失效。
+- Token 权限固定为「查询 + 新增笔记 / 书签 / 待办」，服务端会拒绝其它接口（403）。
+
+### 2. 配置 Skill 到其他 Agent 工具
+
+Skill 源码位于 [`skills/haven`](skills/haven)，核心是 [`SKILL.md`](skills/haven/SKILL.md) 和 [`scripts/haven.mjs`](skills/haven/scripts/haven.mjs)（Node 24+，无第三方依赖）。完整安装、用法和排错说明见 [`skills/haven/README.md`](skills/haven/README.md)。
+
+安装方式（任选其一）：
+
+```bash
+# Claude Code：安装到用户级 skills 目录（Windows 路径为 %USERPROFILE%\.claude\skills\haven）
+cp -r skills/haven ~/.claude/skills/haven
+
+# 或安装到某个项目
+mkdir -p <你的项目>/.claude/skills && cp -r skills/haven <你的项目>/.claude/skills/haven
+```
+
+其他 Agent 工具如果支持 `SKILL.md` 规范，直接把整个 `skills/haven` 目录放进它的 skills 目录即可；不支持 Skill 规范的工具，把 `skills/haven/SKILL.md` 作为自定义指令/规则引入，并允许它通过终端运行 `node skills/haven/scripts/haven.mjs`。
+
+然后在运行 Agent 的环境中设置环境变量，或直接使用 `.env` 文件（推荐）：
+
+```bash
+cp skills/haven/.env.example skills/haven/.env
+# 编辑 skills/haven/.env 填入 HAVEN_BASE_URL 与 HAVEN_TOKEN
+```
+
+`.env` 查找顺序：`HAVEN_ENV_FILE` 指定的文件 → `skills/haven/.env` → 当前目录 `.env` → `~/.haven.env`；已存在的进程环境变量优先。Skill 说明中已明确要求 Agent 不得读取、打印或泄露 `.env` 与 Token 内容。也可以直接设置：
+
+```bash
+HAVEN_BASE_URL=http://127.0.0.1:5555
+HAVEN_TOKEN=hvn_你的访问Token
+```
+
+### 3. 使用示例
+
+```bash
+node skills/haven/scripts/haven.mjs me
+node skills/haven/scripts/haven.mjs notes search "部署笔记" --limit 10
+node skills/haven/scripts/haven.mjs notes folders create --name "工作"
+node skills/haven/scripts/haven.mjs notes create --title "周会记录" --content "..." --tags "工作" --folder "工作"
+node skills/haven/scripts/haven.mjs bookmarks search "Go 文档"
+node skills/haven/scripts/haven.mjs bookmarks groups create --name "开发"
+node skills/haven/scripts/haven.mjs bookmarks create --url "https://go.dev/doc/" --title "Go 文档" --folder "开发"
+node skills/haven/scripts/haven.mjs todos list --scope pending
+node skills/haven/scripts/haven.mjs todos create --title "交报告" --due "2026-12-31T18:00:00+08:00"
+```
+
+也可以直接用自然语言让 Agent 调用，例如：
+
+- “帮我搜一下笔记里关于 Docker 部署的记录”
+- “把 https://go.dev/doc/ 加到书签里，标题叫 Go 文档”
+- “给我新建一个待办：周五前交报告”
+- “看看我有哪些待办快到期了”
+
+### 4. 接口约定
+
+- 请求头：`Authorization: Bearer hvn_...`（也支持 `X-API-Token: hvn_...`），与浏览器 Cookie 完全独立，不需要 `Origin`。
+- 允许的接口：笔记与笔记文件夹、书签与书签分组、待办的查询与新增，以及 `GET /api/users/me`。
+- 其余接口（修改、删除、回收站、管理后台等）一律返回 `403`。
+- Skill 规则要求 Agent 只能通过 `scripts/haven.mjs` 查询和新增数据，不得直接读取数据库文件或配置绕过接口。
+- 响应错误为 `application/problem+json`，脚本会原样输出可读的错误信息；Token 无效或过期返回 `401`。
+- 详细接口说明见 [`docs/API.md`](docs/API.md)。
+
 ## 浏览器扩展
 
 源码在 [`expand`](expand) 目录（Manifest V3），接口地址与现有后端兼容；若修改公开接口请同步检查扩展保存书签流程。
