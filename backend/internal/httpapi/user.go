@@ -509,6 +509,7 @@ func (s *serverState) handleLimits(c *gin.Context) {
 		SSHTerminalHeartbeatIntervalSeconds: sshCfg.TerminalHeartbeatIntervalSeconds,
 		AvatarMaxBytes:                      cfg.Uploads.Avatar,
 		MusicCoverMaxBytes:                  cfg.Uploads.MusicCover,
+		BookmarkIconMaxBytes:                int64(s.bookmarkSettings().MaxIconKb) * 1024,
 	})
 }
 

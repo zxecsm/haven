@@ -18,6 +18,7 @@ export const DEFAULT_RUNTIME_LIMITS: RuntimeLimits = {
   sshTerminalHeartbeatIntervalSeconds: 25,
   avatarMaxBytes: 5 * 1024 * 1024,
   musicCoverMaxBytes: 5 * 1024 * 1024,
+  bookmarkIconMaxBytes: 512 * 1024,
 };
 
 function positiveInt(value: unknown, fallback: number): number {
@@ -44,6 +45,7 @@ function normalizeRuntimeLimits(input: Partial<RuntimeLimits>): RuntimeLimits {
     ),
     avatarMaxBytes: positiveInt(input.avatarMaxBytes, fallback.avatarMaxBytes),
     musicCoverMaxBytes: positiveInt(input.musicCoverMaxBytes, fallback.musicCoverMaxBytes),
+    bookmarkIconMaxBytes: positiveInt(input.bookmarkIconMaxBytes, fallback.bookmarkIconMaxBytes),
   };
 }
 

@@ -94,6 +94,7 @@ type limitsResponse struct {
 	SSHTerminalHeartbeatIntervalSeconds int   `json:"sshTerminalHeartbeatIntervalSeconds"`
 	AvatarMaxBytes                      int64 `json:"avatarMaxBytes"`
 	MusicCoverMaxBytes                  int64 `json:"musicCoverMaxBytes"`
+	BookmarkIconMaxBytes                int64 `json:"bookmarkIconMaxBytes"`
 }
 
 type sessionItem struct {

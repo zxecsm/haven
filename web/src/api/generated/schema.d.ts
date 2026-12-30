@@ -6181,6 +6181,8 @@ export interface components {
             sshMaxTerminalSessionsPerUser: number;
             sshTerminalHeartbeatIntervalSeconds: number;
             avatarMaxBytes: number;
+            /** @description 书签/搜索图标上传大小上限（字节），来自 Bookmarks.MaxIconKb */
+            bookmarkIconMaxBytes: number;
             musicCoverMaxBytes: number;
         };
         OkResponse: {
@@ -6271,8 +6273,8 @@ export interface components {
             requestId: string;
         };
         PasswordlessPendingResponse: {
-            /** @constant */
-            status: "pending";
+            /** @enum {string} */
+            status: "pending" | "expired" | "denied";
         };
         PasswordlessApprovedResponse: {
             /** @constant */
@@ -6749,7 +6751,12 @@ export interface components {
             playlistId?: string;
         };
         LibraryCleanupThumbnailsRequest: {
-            scope: ("image-host" | "chat" | "music" | "wallpapers" | "avatars" | "files")[];
+            scopes: ("image-host" | "chat" | "music" | "wallpapers" | "avatars" | "files")[];
+            /**
+             * @deprecated
+             * @description 兼容旧客户端的字段别名，等价于 scopes
+             */
+            scope?: ("image-host" | "chat" | "music" | "wallpapers" | "avatars" | "files")[];
         };
         LibraryChallengeVerifyResponse: {
             passed: boolean;
@@ -8792,7 +8799,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 等待批准或已批准（批准时同时下发会话 Cookie） */
+            /** @description 待批准、已拒绝、已过期或已批准（批准时同时下发会话 Cookie） */
             200: {
                 headers: {
                     [name: string]: unknown;

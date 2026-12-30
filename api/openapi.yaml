@@ -9273,6 +9273,7 @@ components:
         - sshTerminalHeartbeatIntervalSeconds
         - avatarMaxBytes
         - musicCoverMaxBytes
+        - bookmarkIconMaxBytes
       properties:
         bulk:
           type: integer
@@ -9292,6 +9293,9 @@ components:
           type: integer
         avatarMaxBytes:
           type: integer
+        bookmarkIconMaxBytes:
+          type: integer
+          description: 书签/搜索图标上传大小上限（字节），来自 Bookmarks.MaxIconKb
         musicCoverMaxBytes:
           type: integer
     OkResponse:

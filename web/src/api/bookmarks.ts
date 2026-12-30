@@ -1,5 +1,6 @@
 import { del, get, patch as httpPatch, post, rawClient } from './http';
 import type { components } from './generated/schema';
+import { useAuthStore } from '@/stores/auth';
 import type {
   Bookmark,
   BookmarkGroup,
@@ -139,7 +140,8 @@ export const bookmarksApi = {
   },
 
   async uploadIcon(file: File): Promise<{ file: string }> {
-    if (file.size > 512 * 1024) throw new Error('图标不能超过 512KB');
+    const limit = useAuthStore().runtimeLimits.bookmarkIconMaxBytes;
+    if (file.size > limit) throw new Error(`图标不能超过 ${Math.floor(limit / 1024)}KB`);
     const data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
