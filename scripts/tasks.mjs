@@ -449,8 +449,13 @@ function e2eSsh() {
 }
 
 function seedDemo() {
+  mkdirSync(join(BACKEND, 'bin'), { recursive: true });
+  run(
+    'go',
+    ['build', '-trimpath', '-ldflags', '-s -w', '-o', join('bin', `haven${EXE}`), './cmd/haven'],
+    { cwd: BACKEND, env: goEnv() },
+  );
   const bin = join(BACKEND, 'bin', `haven${EXE}`);
-  if (!existsSync(bin)) fail('未找到 backend/bin/haven，请先执行 `npm run build` 或 `make build`');
   run(bin, ['seed-demo', ...process.argv.slice(3)], {
     cwd: ROOT,
     env: { HAVEN_DATA_DIR: process.env.HAVEN_DATA_DIR || join(ROOT, 'app_data') },

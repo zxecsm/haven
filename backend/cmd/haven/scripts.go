@@ -428,6 +428,12 @@ func cleanupDemoData(ctx context.Context, database *db.DB, paths config.Paths, s
 	if _, err := database.SQL.ExecContext(ctx, `DELETE FROM search_history WHERE user_id = ? AND (query LIKE ? OR query LIKE 'https://example.com/demo/%')`, adminID, demoTagPrefix); err != nil {
 		return err
 	}
+	if _, err := database.SQL.ExecContext(ctx, `DELETE FROM music_playback WHERE user_id = ? AND track_id IN (SELECT id FROM music_track WHERE user_id = ? AND title LIKE ?)`, adminID, adminID, demoTagPrefix); err != nil {
+		return err
+	}
+	if _, err := database.SQL.ExecContext(ctx, `DELETE FROM clipboard WHERE user_id = ? AND source = 'demo'`, adminID); err != nil {
+		return err
+	}
 
 	// 文件管理器测试目录与回收站
 	trashDir := filepath.Join(paths.TrashFilesDir, adminID)
@@ -1169,6 +1175,7 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 	wallpaperCount := 4
 	wallpaperTrash := 1
 	var desktopWallpaperID, mobileWallpaperID *string
+	activeWallpaperIDs := make([]string, 0, wallpaperCount)
 	for i := 1; i <= wallpaperCount; i++ {
 		buf := demoMakePNG(128, 96, 200, uint8(50*i%255), uint8(120+i*15))
 		stored, err := lib.StoreBuffer(ctx, buf, "image/png")
@@ -1198,6 +1205,7 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 			return err
 		}
 		if deletedAt == nil {
+			activeWallpaperIDs = append(activeWallpaperIDs, wid)
 			idCopy := wid
 			if typ == "desktop" && desktopWallpaperID == nil {
 				desktopWallpaperID = &idCopy
@@ -1213,8 +1221,21 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 	if mobileWallpaperID != nil {
 		_, _ = database.Users.SetWallpaperSlot(ctx, adminID, "mobile", mobileWallpaperID)
 	}
+	if len(activeWallpaperIDs) > 0 {
+		if _, err := database.SQL.ExecContext(ctx, `INSERT OR IGNORE INTO wallpaper_favorite (user_id, wallpaper_id, created_at) VALUES (?, ?, ?)`,
+			adminID, activeWallpaperIDs[0], now); err != nil {
+			return err
+		}
+	}
+	if len(activeWallpaperIDs) > 1 {
+		if _, err := database.SQL.ExecContext(ctx, `INSERT OR IGNORE INTO wallpaper_favorite (user_id, wallpaper_id, created_at) VALUES (?, ?, ?)`,
+			adminID, activeWallpaperIDs[len(activeWallpaperIDs)-1], now-day); err != nil {
+			return err
+		}
+	}
 
 	trackCount := 4
+	trackIDs := make([]string, 0, trackCount)
 	for i := 1; i <= trackCount; i++ {
 		wav := demoMakeWav(330+float64(i)*55, 0.6)
 		stored, err := lib.StoreBuffer(ctx, wav, "audio/wav")
@@ -1238,10 +1259,79 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 		if err := lib.SetRef(ctx, "music", trackID, adminID, stored.Hash); err != nil {
 			return err
 		}
+		trackIDs = append(trackIDs, trackID)
+	}
+	playlistCount := 3
+	playlistIDs := make([]string, 0, playlistCount)
+	if len(trackIDs) > 0 {
+		if err := database.WithTx(ctx, func(tx *sql.Tx) error {
+			for i := 1; i <= playlistCount; i++ {
+				playlistID := id.New()
+				playlistIDs = append(playlistIDs, playlistID)
+				visibility := "private"
+				if i%2 == 0 {
+					visibility = "public"
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO music_playlist
+					(id, user_id, name, visibility, sort_order, created_at, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?)`,
+					playlistID, adminID, fmt.Sprintf("%s歌单 %03d", demoTag, i), visibility, i,
+					now-int64(i)*3_600_000, now-int64(i)*3_600_000); err != nil {
+					return err
+				}
+				for j := 0; j < len(trackIDs); j++ {
+					if i == 1 || (j+i)%2 == 0 {
+						if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO music_playlist_item (playlist_id, track_id, sort_order) VALUES (?, ?, ?)`,
+							playlistID, trackIDs[j], j); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO music_favorite (user_id, track_id, created_at) VALUES (?, ?, ?)`,
+				adminID, trackIDs[0], now); err != nil {
+				return err
+			}
+			if len(trackIDs) > 1 {
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO music_favorite (user_id, track_id, created_at) VALUES (?, ?, ?)`,
+					adminID, trackIDs[1], now-day); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO music_playlist_favorite (user_id, playlist_id, created_at) VALUES (?, ?, ?)`,
+				adminID, playlistIDs[0], now); err != nil {
+				return err
+			}
+			queue, err := json.Marshal(trackIDs)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO music_playback
+				(user_id, track_id, queue, position, playing, repeat, shuffle, device_id, device_name, updated_at)
+				VALUES (?, ?, ?, ?, 0, 'all', 0, 'demo-device', '演示设备', ?)
+				ON CONFLICT(user_id) DO UPDATE SET
+					track_id = excluded.track_id,
+					queue = excluded.queue,
+					position = excluded.position,
+					playing = 0,
+					repeat = excluded.repeat,
+					shuffle = 0,
+					device_id = excluded.device_id,
+					device_name = excluded.device_name,
+					updated_at = excluded.updated_at`,
+				adminID, trackIDs[0], string(queue), 0.25, now); err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 	formatSeedCount("图床图片", imageCount)
 	formatSeedCount("壁纸", wallpaperCount)
 	formatSeedCount("音乐曲目", trackCount)
+	formatSeedCount("音乐歌单", len(playlistIDs))
+	formatSeedCount("音乐收藏", 2)
 
 	// 待办
 	reminderCount := 15
@@ -1270,6 +1360,21 @@ func seedDemoData(ctx context.Context, database *db.DB, paths config.Paths, stor
 		return err
 	}
 	formatSeedCount("待办", reminderCount)
+
+	// 剪贴板与笔记草稿（不覆盖用户已有剪贴板）
+	if _, err := database.SQL.ExecContext(ctx, `INSERT OR IGNORE INTO clipboard (user_id, text, source, updated_at) VALUES (?, ?, 'demo', ?)`,
+		adminID, demoTag+"剪贴板内容：https://example.com/demo/clipboard", now); err != nil {
+		return err
+	}
+	if len(activeNoteIDs) > 0 {
+		if _, err := database.SQL.ExecContext(ctx, `INSERT INTO note_draft (user_id, note_id, title, content, tags_text, base_updated_at, updated_at)
+			VALUES (?, ?, ?, ?, '', NULL, ?)
+			ON CONFLICT(user_id, note_id) DO UPDATE SET
+				title = excluded.title, content = excluded.content, updated_at = excluded.updated_at`,
+			adminID, activeNoteIDs[0], demoTag+"笔记草稿", demoTag+"这是一条未保存的笔记草稿", now); err != nil {
+			return err
+		}
+	}
 
 	// 分享
 	shareCount := 5

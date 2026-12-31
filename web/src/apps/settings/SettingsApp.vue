@@ -132,6 +132,8 @@ const tokenCreateBusy = ref(false);
 const tokenCreateForm = reactive({ name: '', expiry: '30', customDays: 30 });
 const tokenCreatedOpen = ref(false);
 const tokenCreatedValue = ref('');
+const tokenPropsOpen = ref(false);
+const tokenPropsTarget = ref<APIToken | null>(null);
 const rootRef = ref<HTMLElement | null>(null);
 
 const tokenCreateGuard = useDirtyForm(
@@ -1036,7 +1038,14 @@ function onTokenRowClick(item: APIToken, event: MouseEvent): void {
   if (selectedTokenIds.value.size > 0 && isTouchPointer()) {
     event.preventDefault();
     toggleToken(item.id);
+    return;
   }
+  openTokenProps(item);
+}
+
+function openTokenProps(item: APIToken): void {
+  tokenPropsTarget.value = item;
+  tokenPropsOpen.value = true;
 }
 
 function onTokenLongPress(item: APIToken): void {
@@ -1213,7 +1222,7 @@ function formatTokenLastUsed(lastUsedAt: number): string {
   return formatSessionTime(lastUsedAt);
 }
 
-function tokenScopeSummary(scopes: string[]): string {
+function tokenScopesText(scopes: string[]): string {
   const areas = new Set<string>();
   for (const scope of scopes) {
     const [area, action] = scope.split(':');
@@ -2725,8 +2734,8 @@ function showAvatar(url: string | null | undefined): boolean {
             <span class="badge">{{ tokens.length }} / {{ tokensMax }} 个</span>
           </div>
           <p class="block-tip">
-            供 AI 或脚本调用 Haven 接口，独立于浏览器登录状态；Token
-            仅可查询和新增笔记、书签与待办，不能修改或删除数据。明文只在创建时显示一次。
+            供 AI 或脚本调用 Haven 接口，独立于浏览器登录状态；权限范围：笔记查询 / 笔记新增 /
+            书签查询 / 书签新增 / 待办查询 / 待办新增，不能修改或删除数据。明文只在创建时显示一次。
           </p>
 
           <p v-if="tokensLoading" class="block-tip">加载中…</p>
@@ -2762,7 +2771,7 @@ function showAvatar(url: string | null | undefined): boolean {
               >
                 <template #default="{ item }">
                   <div
-                    class="session-row"
+                    class="session-row token-row"
                     :class="{ expired: item.expired, selected: selectedTokenIds.has(item.id) }"
                     v-long-press="() => onTokenLongPress(item)"
                     @click="onTokenRowClick(item, $event)"
@@ -2783,14 +2792,14 @@ function showAvatar(url: string | null | undefined): boolean {
                         <span v-if="item.expired" class="badge">已过期</span>
                       </div>
                       <span class="session-meta">
-                        <code class="token-prefix">{{ item.prefix }}…</code>
-                        · {{ tokenScopeSummary(item.scopes) }}
-                      </span>
-                      <span class="session-meta">
-                        创建：{{ formatTokenExpiry(item.createdAt) }} · 最近使用：{{
+                        <code class="token-prefix">{{ item.prefix }}…</code> · 最近使用：{{
                           formatTokenLastUsed(item.lastUsedAt)
                         }}
-                        · 过期：{{ formatTokenExpiry(item.expiresAt) }}
+                      </span>
+                      <span class="session-meta">
+                        创建：{{ formatTokenExpiry(item.createdAt) }} · 过期：{{
+                          formatTokenExpiry(item.expiresAt)
+                        }}
                       </span>
                     </div>
                     <NButton size="tiny" :loading="tokensBusy" @click="revokeToken(item)">
@@ -4594,6 +4603,47 @@ function showAvatar(url: string | null | undefined): boolean {
       </FormDialog>
 
       <FormDialog
+        :show="tokenPropsOpen"
+        title="Token 属性"
+        width="sm"
+        mask-closable
+        close-on-esc
+        @update:show="(value) => !value && (tokenPropsOpen = false)"
+      >
+        <div v-if="tokenPropsTarget" class="token-props">
+          <div class="token-props-head">
+            <span class="session-icon"><IconKey /></span>
+            <div class="token-props-heading">
+              <span class="token-props-name">{{ tokenPropsTarget.name }}</span>
+              <span class="badge">{{ tokenPropsTarget.expired ? '已过期' : '有效' }}</span>
+            </div>
+          </div>
+          <dl class="token-props-list">
+            <div class="token-props-row">
+              <dt>Token 前缀</dt>
+              <dd><code class="token-prefix">{{ tokenPropsTarget.prefix }}…</code></dd>
+            </div>
+            <div class="token-props-row">
+              <dt>权限范围</dt>
+              <dd>{{ tokenScopesText(tokenPropsTarget.scopes) }}</dd>
+            </div>
+            <div class="token-props-row">
+              <dt>创建时间</dt>
+              <dd>{{ formatTokenExpiry(tokenPropsTarget.createdAt) }}</dd>
+            </div>
+            <div class="token-props-row">
+              <dt>最近使用</dt>
+              <dd>{{ formatTokenLastUsed(tokenPropsTarget.lastUsedAt) }}</dd>
+            </div>
+            <div class="token-props-row">
+              <dt>过期时间</dt>
+              <dd>{{ formatTokenExpiry(tokenPropsTarget.expiresAt) }}</dd>
+            </div>
+          </dl>
+        </div>
+      </FormDialog>
+
+      <FormDialog
         :show="tokenCreatedOpen"
         title="访问 Token 已创建"
         width="sm"
@@ -5146,6 +5196,66 @@ function showAvatar(url: string | null | undefined): boolean {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+
+.token-props {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.token-props-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.token-props-heading {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.token-props-name {
+  overflow: hidden;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--h-text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.token-props-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+}
+
+.token-props-row {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.4375rem 0.625rem;
+  font-size: 0.75rem;
+  border-radius: 0.375rem;
+}
+
+.token-props-row:nth-child(odd) {
+  background: var(--h-surface-2);
+}
+
+.token-props-row dt {
+  color: var(--h-text-dim);
+}
+
+.token-props-row dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--h-text);
+  word-break: break-all;
+}
+
 .token-created-actions {
   display: flex;
   justify-content: flex-end;
@@ -5189,6 +5299,10 @@ function showAvatar(url: string | null | undefined): boolean {
   color: var(--h-text-dim);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.token-row {
+  cursor: pointer;
 }
 
 .twofa-setup {

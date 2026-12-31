@@ -800,6 +800,7 @@ function trackMenuOptions(track: MusicTrack): DropdownOption[] {
     options.push({ label: '取消收藏', key: 'unfavorite' });
   }
   options.push({ label: '添加到歌单', key: 'add-playlist' });
+  options.push({ label: '下载歌曲', key: 'download' });
   options.push({ label: '查看属性', key: 'properties' });
   if (view.value === 'history') {
     options.push({ type: 'divider', key: 'divider-history' });
@@ -826,6 +827,8 @@ function onTrackMenuSelect(track: MusicTrack, key: string): void {
     void toggleFavorite(track);
   } else if (key === 'add-playlist') {
     openAddToPlaylist(track);
+  } else if (key === 'download') {
+    void downloadTrack(track);
   } else if (key === 'properties') {
     openProperties(track);
   } else if (key === 'history-remove') {
@@ -848,6 +851,58 @@ async function savePublicTrack(track: MusicTrack): Promise<void> {
 function openProperties(track: MusicTrack): void {
   propertyTrack.value = track;
   propertyOpen.value = true;
+}
+
+async function downloadTrack(track: MusicTrack): Promise<void> {
+  try {
+    const response = await fetch(track.streamUrl, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('下载失败，请稍后重试');
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = musicDownloadFilename(track, response);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    message.error((error as Error).message || '下载失败');
+  }
+}
+
+function musicDownloadFilename(track: MusicTrack, response: Response): string {
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = /filename\*?=(?:UTF-8'')?([^;]+)/i.exec(disposition);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // 忽略无法解码的文件名，继续走下方兜底
+    }
+  }
+  const mime = ((response.headers.get('Content-Type') || '').split(';')[0] || '')
+    .trim()
+    .toLowerCase();
+  const extMap: Record<string, string> = {
+    'audio/mpeg': '.mp3',
+    'audio/mp3': '.mp3',
+    'audio/flac': '.flac',
+    'audio/x-flac': '.flac',
+    'audio/wav': '.wav',
+    'audio/x-wav': '.wav',
+    'audio/wave': '.wav',
+    'audio/ogg': '.ogg',
+    'audio/aac': '.aac',
+    'audio/mp4': '.m4a',
+    'audio/x-m4a': '.m4a',
+    'audio/webm': '.webm',
+    'audio/opus': '.opus',
+    'audio/ape': '.ape',
+    'audio/x-ape': '.ape',
+  };
+  const base = (track.title || '未命名歌曲').replace(/[\\/:*?"<>|]+/g, '_').trim() || '未命名歌曲';
+  return base + (extMap[mime] || '');
 }
 
 function openCoverPreview(track: MusicTrack | null): void {
@@ -957,6 +1012,14 @@ function onTrackRowClick(track: MusicTrack, event: MouseEvent): void {
     return;
   }
   toggleTrackSelect(track.id);
+}
+
+function onTrackCoverClick(track: MusicTrack, event: MouseEvent): void {
+  if (trackSelecting.value) {
+    onTrackRowClick(track, event);
+    return;
+  }
+  openProperties(track);
 }
 
 /** 触摸端长按歌曲：仅在已进入多选且存在选中项时从锚点做区间选择 */
@@ -5244,7 +5307,16 @@ function onFileChange(event: Event): void {
                     :label="`选择歌曲 ${track.title}`"
                     @pick="onTrackPick(track, $event)"
                   />
-                  <div class="track-cover" :class="{ current: current?.id === track.id }">
+                  <div
+                    class="track-cover"
+                    :class="{ current: current?.id === track.id, clickable: !trackSelecting }"
+                    :title="trackSelecting ? undefined : '查看歌曲属性'"
+                    :role="trackSelecting ? undefined : 'button'"
+                    :tabindex="trackSelecting ? undefined : 0"
+                    @click.stop="onTrackCoverClick(track, $event)"
+                    @keydown.enter.stop.prevent="!trackSelecting && openProperties(track)"
+                    @keydown.space.stop.prevent="!trackSelecting && openProperties(track)"
+                  >
                     <img
                       v-if="track.coverUrl && !imageFailed(track.coverUrl)"
                       :src="musicCoverThumb(track.coverUrl)"
@@ -5400,6 +5472,7 @@ function onFileChange(event: Event): void {
         @favorite="current && toggleFavorite(current)"
         @add-playlist="current && openAddToPlaylist(current)"
         @properties="current && openProperties(current)"
+        @download="current && downloadTrack(current)"
         @open-video="current && openVideoWindow(current)"
         @edit="openEdit"
         @delete="current && deleteTrack(current)"
@@ -6549,6 +6622,20 @@ function onFileChange(event: Event): void {
   background: var(--h-surface-2);
   border: 1px solid var(--h-border);
   border-radius: 0.375rem;
+}
+
+.track-cover.clickable {
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.track-cover.clickable:hover,
+.track-cover.clickable:focus-visible {
+  border-color: var(--h-primary-border);
+  box-shadow: 0 0 0 2px var(--h-primary-soft);
+  outline: none;
 }
 
 .track-cover img {

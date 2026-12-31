@@ -5,6 +5,7 @@ import IconAlignLeft from '~icons/lucide/align-left';
 import IconAlignRight from '~icons/lucide/align-right';
 import IconCast from '~icons/lucide/cast';
 import IconChevronDown from '~icons/lucide/chevron-down';
+import IconDownload from '~icons/lucide/download';
 import IconEllipsis from '~icons/lucide/ellipsis';
 import IconFilm from '~icons/lucide/film';
 import IconHeart from '~icons/lucide/heart';
@@ -76,6 +77,7 @@ const emit = defineEmits<{
   favorite: [];
   addPlaylist: [];
   properties: [];
+  download: [];
   openVideo: [];
   edit: [];
   delete: [];
@@ -220,6 +222,10 @@ function coverStyle(): Record<string, string> {
             <button class="tool" @click="emit('addPlaylist')">
               <IconListPlus />
               <span>歌单</span>
+            </button>
+            <button class="tool" @click="emit('download')">
+              <IconDownload />
+              <span>下载</span>
             </button>
             <button v-if="track.hasVideo" class="tool" @click="emit('openVideo')">
               <IconFilm />
