@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { useElementSize, useEventListener } from '@vueuse/core';
-import IconChevronDown from '~icons/lucide/chevron-down';
 import IconEllipsis from '~icons/lucide/ellipsis';
 import IconFolder from '~icons/lucide/folder';
 import IconPanelLeft from '~icons/lucide/panel-left';
@@ -134,7 +133,6 @@ const compact = computed(() => width.value > 0 && width.value < APP_COMPACT_WIDT
 const treeOpen = ref(false);
 
 const openingPath = ref<string | null>(null);
-const tabMenuOpen = ref(false);
 let openSeq = 0;
 
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null);
@@ -367,15 +365,24 @@ const tabWindow = computed(() => {
 const visibleTabs = computed(() => tabWindow.value.visible);
 const hiddenTabs = computed(() => tabWindow.value.hidden);
 const hiddenTabOptions = computed<DropdownOption[]>(() => {
+  const all = tabs.value;
+  const index = all.findIndex((tab) => tab.id === activeId.value);
+  const hasActive = index >= 0;
   const options: DropdownOption[] = hiddenTabs.value.map((tab) => ({
     key: tab.id,
     label: tab.title,
   }));
+  if (options.length > 0) options.push(dividerOption('divider-tabs'));
   options.push(
+    { key: '__close_left', label: '关闭左侧标签页', disabled: !hasActive || index <= 0 },
+    { key: '__close_right', label: '关闭右侧标签页', disabled: !hasActive || index >= all.length - 1 },
+    {
+      key: '__close_others',
+      label: '关闭其他标签页',
+      disabled: !hasActive || all.length <= 1,
+    },
     dividerOption('divider-close'),
-    { key: '__close_left', label: '关闭左侧所有标签' },
-    { key: '__close_right', label: '关闭右侧所有标签' },
-    dangerOption('关闭所有标签页', '__close_all'),
+    { ...dangerOption('关闭所有标签页', '__close_all'), disabled: all.length === 0 },
   );
   return options;
 });
@@ -388,6 +395,10 @@ function onOverflowSelect(key: string | number): void {
   }
   if (value === '__close_right') {
     closeRight();
+    return;
+  }
+  if (value === '__close_others') {
+    closeOthers();
     return;
   }
   if (value === '__close_all') {
@@ -469,11 +480,9 @@ function tabIcon(tab: Tab) {
 async function activate(id: string): Promise<void> {
   if (activeId.value === id) return;
   if (!(await flushDraft())) {
-    tabMenuOpen.value = false;
     return;
   }
   activeId.value = id;
-  tabMenuOpen.value = false;
 }
 
 function recordHistory(path: string): void {
@@ -784,7 +793,6 @@ function batchClose(predicate: (tab: Tab, index: number) => boolean, label: stri
       const nextIndex = Math.min(activeIndex, tabs.value.length - 1);
       activeId.value = tabs.value[Math.max(0, nextIndex)]?.id ?? null;
     }
-    tabMenuOpen.value = false;
   };
 
   if (targets.some((tab) => tab.kind === 'file' && tab.dirty)) {
@@ -1129,44 +1137,22 @@ onBeforeUnmount(() => {
         </div>
 
         <NDropdown
-          v-if="hiddenTabs.length > 0"
           trigger="click"
           size="small"
+          placement="bottom-end"
           :options="hiddenTabOptions"
           @select="onOverflowSelect"
         >
           <NButton
             quaternary
-            size="small"
-            class="tab-tool h-icon-btn"
-            :title="`更多标签（${hiddenTabs.length}）`"
-            aria-label="更多标签"
+            size="tiny"
+            class="h-icon-btn"
+            title="标签页菜单"
+            aria-label="标签页菜单"
           >
             <template #icon><IconEllipsis /></template>
           </NButton>
         </NDropdown>
-        <span v-else class="tab-overflow-slot" />
-
-        <div class="tab-menu-wrap">
-          <NButton
-            quaternary
-            size="small"
-            class="tab-tool h-icon-btn"
-            title="批量关闭标签"
-            aria-label="批量关闭标签"
-            :disabled="tabs.length === 0"
-            @click.stop="tabMenuOpen = !tabMenuOpen"
-          >
-            <template #icon><IconChevronDown /></template>
-          </NButton>
-          <div v-if="tabMenuOpen" class="menu-mask" @click="tabMenuOpen = false" />
-          <div v-if="tabMenuOpen" class="tab-menu" @click.stop>
-            <button :disabled="tabs.length <= 1" @click="closeOthers">关闭其他</button>
-            <button @click="closeLeft">关闭左侧</button>
-            <button @click="closeRight">关闭右侧</button>
-            <button class="danger" @click="closeAllTabs">全部关闭</button>
-          </div>
-        </div>
       </header>
 
       <div class="tab-body">
@@ -1295,11 +1281,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.tab-overflow-slot {
-  flex: none;
-  width: 1.75rem;
-}
-
 .tab {
   display: flex;
   flex: 0 1 auto;
@@ -1403,57 +1384,6 @@ onBeforeUnmount(() => {
 }
 
 .tab-tool:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
-}
-
-.tab-menu-wrap {
-  position: relative;
-}
-
-.menu-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-}
-
-.tab-menu {
-  position: absolute;
-  top: calc(100% + 0.25rem);
-  right: 0;
-  z-index: 50;
-  display: flex;
-  flex-direction: column;
-  width: 8.5rem;
-  padding: 0.25rem;
-  background: var(--h-surface);
-  border: 1px solid var(--h-border);
-  border-radius: 0.5rem;
-  box-shadow: var(--h-shadow);
-}
-
-.tab-menu button {
-  height: 1.75rem;
-  padding: 0 0.5rem;
-  font-size: 0.6875rem;
-  color: var(--h-text);
-  text-align: left;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-radius: 0.3125rem;
-}
-
-.tab-menu button:hover:not(:disabled) {
-  background: var(--h-hover);
-}
-
-.tab-menu button.danger:hover {
-  color: var(--h-danger);
-  background: color-mix(in oklab, var(--h-danger) 12%, transparent);
-}
-
-.tab-menu button:disabled {
   cursor: not-allowed;
   opacity: 0.35;
 }

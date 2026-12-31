@@ -998,6 +998,11 @@ const overflowMenuOptions = computed<DropdownOption[]>(() => {
       key: 'close-right',
       disabled: !hasRightTabs(activeId.value),
     },
+    {
+      label: '关闭其他标签页',
+      key: 'close-others',
+      disabled: !hasOtherTabs(activeId.value),
+    },
     dividerOption('divider-close'),
     {
       ...dangerOption('关闭所有标签页', 'close-all'),
@@ -1278,6 +1283,10 @@ function onOverflowTabSelect(key: string | number): void {
   }
   if (value === 'close-right') {
     void closeTabsForAction('right', activeId.value);
+    return;
+  }
+  if (value === 'close-others') {
+    void closeTabsForAction('others', activeId.value);
     return;
   }
   if (value === 'close-all') {
