@@ -6,26 +6,55 @@ const props = defineProps<{
   query?: string;
 }>();
 
+const MAX_TOKENS = 5;
+
+/** 与后端搜索一致：按空白、标点、中英文边界拆词并去重。 */
+function splitQueryTokens(query: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let kind = 0;
+  const push = () => {
+    if (current) tokens.push(current);
+    current = '';
+  };
+  for (const ch of query.trim().toLowerCase()) {
+    if (/\s/.test(ch) || /[\p{P}\p{S}]/u.test(ch)) {
+      push();
+      kind = 0;
+      continue;
+    }
+    const nextKind = /\p{Script=Han}/u.test(ch) ? 2 : 1;
+    if (kind !== 0 && kind !== nextKind) push();
+    current += ch;
+    kind = nextKind;
+  }
+  push();
+  return [...new Set(tokens)].slice(0, MAX_TOKENS);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 const parts = computed(() => {
   const text = String(props.text ?? '');
-  const query = (props.query ?? '').trim();
-  if (!text || !query) return [{ text, match: false }];
+  const tokens = splitQueryTokens(props.query ?? '');
+  if (!text || tokens.length === 0) return [{ text, match: false }];
 
-  const lowerText = text.toLocaleLowerCase();
-  const lowerQuery = query.toLocaleLowerCase();
+  tokens.sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(tokens.map(escapeRegExp).join('|'), 'gi');
   const result: Array<{ text: string; match: boolean }> = [];
-  let index = 0;
+  let lastIndex = 0;
 
-  while (index < text.length) {
-    const found = lowerText.indexOf(lowerQuery, index);
-    if (found < 0) {
-      result.push({ text: text.slice(index), match: false });
-      break;
-    }
-    if (found > index) result.push({ text: text.slice(index, found), match: false });
-    result.push({ text: text.slice(found, found + query.length), match: true });
-    index = found + query.length;
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0;
+    const matched = match[0];
+    if (!matched) continue;
+    if (index > lastIndex) result.push({ text: text.slice(lastIndex, index), match: false });
+    result.push({ text: matched, match: true });
+    lastIndex = index + matched.length;
   }
+  if (lastIndex < text.length) result.push({ text: text.slice(lastIndex), match: false });
 
   return result.length > 0 ? result : [{ text, match: false }];
 });
