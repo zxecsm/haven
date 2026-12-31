@@ -37,6 +37,7 @@ const emit = defineEmits<{
   'rename-group': [id: string, name: string];
   'delete-group': [id: string];
   'edit-host': [host: SshHost];
+  'reset-host-key': [host: SshHost];
   'delete-host': [host: SshHost];
   select: [id: string, event: MouseEvent];
   'select-group': [id: string];
@@ -63,6 +64,7 @@ const groupMenuOptions: DropdownOption[] = [
 const hostMenuOptions: DropdownOption[] = [
   { label: '在新标签页打开', key: 'new-tab' },
   { label: '编辑', key: 'edit' },
+  { label: '重置信任指纹', key: 'reset-key' },
   dividerOption('divider-delete'),
   dangerOption('删除主机', 'delete'),
 ];
@@ -112,6 +114,7 @@ function onHostLongPress(host: SshHost): void {
 function handleHostMenu(key: string, host: SshHost): void {
   if (key === 'new-tab') emit('open-host', host, true);
   else if (key === 'edit') emit('edit-host', host);
+  else if (key === 'reset-key') emit('reset-host-key', host);
   else if (key === 'delete') emit('delete-host', host);
 }
 
@@ -255,6 +258,7 @@ function commitRename(): void {
         @rename-group="(id, name) => emit('rename-group', id, name)"
         @delete-group="emit('delete-group', $event)"
         @edit-host="emit('edit-host', $event)"
+        @reset-host-key="emit('reset-host-key', $event)"
         @delete-host="emit('delete-host', $event)"
         @select="(id, event) => emit('select', id, event)"
         @select-group="(id) => emit('select-group', id)"

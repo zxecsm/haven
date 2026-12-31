@@ -2607,6 +2607,7 @@ watch(
           @rename-group="startRenameGroup"
           @delete-group="removeGroup"
           @edit-host="startEditHost"
+          @reset-host-key="resetHostKey"
           @delete-host="removeHost"
           @long-press="onTreeLongPress"
         />
