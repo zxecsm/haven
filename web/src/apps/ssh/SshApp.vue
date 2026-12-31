@@ -758,6 +758,7 @@ async function testHost(): Promise<void> {
 }
 
 const hostMenuOptions: DropdownOption[] = [
+  { label: '在新标签页打开', key: 'new-tab' },
   { label: '编辑', key: 'edit' },
   { label: '重置信任指纹', key: 'reset-key' },
   dividerOption('divider-edit'),
@@ -765,7 +766,8 @@ const hostMenuOptions: DropdownOption[] = [
 ];
 
 function onHostMenuSelect(key: string, host: SshHost): void {
-  if (key === 'edit') void startEditHost(host);
+  if (key === 'new-tab') openHost(host, true);
+  else if (key === 'edit') void startEditHost(host);
   else if (key === 'reset-key') resetHostKey(host);
   else if (key === 'delete') removeHost(host);
 }
@@ -972,9 +974,16 @@ const hiddenTabs = computed(() =>
   tabs.value.filter((tab) => !visibleTabIds.value.includes(tab.id)),
 );
 
+/** 同一主机打开多个标签页时追加序号，方便区分 */
+function tabLabel(tab: TerminalTab): string {
+  const sameHost = tabs.value.filter((item) => item.host.id === tab.host.id);
+  if (sameHost.length <= 1) return tab.title;
+  return `${tab.title} (${sameHost.findIndex((item) => item.id === tab.id) + 1})`;
+}
+
 const overflowMenuOptions = computed<DropdownOption[]>(() => {
   const options: DropdownOption[] = hiddenTabs.value.map((tab) => ({
-    label: tab.title,
+    label: tabLabel(tab),
     key: `tab:${tab.id}`,
   }));
   if (options.length > 0) options.push(dividerOption('divider-tabs'));
@@ -990,7 +999,10 @@ const overflowMenuOptions = computed<DropdownOption[]>(() => {
       disabled: !hasRightTabs(activeId.value),
     },
     dividerOption('divider-close'),
-    dangerOption('关闭所有标签页', 'close-all'),
+    {
+      ...dangerOption('关闭所有标签页', 'close-all'),
+      disabled: tabs.value.length === 0,
+    },
   );
   return options;
 });
@@ -1291,7 +1303,7 @@ function hasOtherTabs(id: string): boolean {
 function openTabMenuAt(x: number, y: number, id: string): void {
   tabMenu.tabId = id;
   tabMenu.x = Math.max(4, Math.min(x, window.innerWidth - 180));
-  tabMenu.y = Math.max(4, Math.min(y, window.innerHeight - 200));
+  tabMenu.y = Math.max(4, Math.min(y, window.innerHeight - 240));
   tabMenu.show = true;
 }
 
@@ -1402,6 +1414,12 @@ function runTabMenuAction(action: TabCloseAction): void {
   const id = tabMenu.tabId;
   closeTabMenu();
   void closeTabsForAction(action, id);
+}
+
+function openTabMenuInNewTab(): void {
+  const tab = tabs.value.find((item) => item.id === tabMenu.tabId);
+  closeTabMenu();
+  if (tab) openHost(tab.host, true);
 }
 
 const root = ref<HTMLElement>();
@@ -1672,14 +1690,16 @@ function attachTerminalKeys(el: HTMLElement, term: Terminal): () => void {
   return () => el.removeEventListener('keydown', handler, true);
 }
 
-function openHost(host: SshHost): void {
+function openHost(host: SshHost, newTab = false): void {
   treeOpen.value = false;
   clearTreeSelection();
 
-  const existing = tabs.value.find((tab) => tab.host.id === host.id);
-  if (existing) {
-    activate(existing.id);
-    return;
+  if (!newTab) {
+    const existing = tabs.value.find((tab) => tab.host.id === host.id);
+    if (existing) {
+      activate(existing.id);
+      return;
+    }
   }
 
   if (tabs.value.length >= maxTerminalTabs.value) {
@@ -2154,7 +2174,7 @@ function closeTab(id: string): void {
   void confirmCloseTabs(
     [id],
     '关闭终端标签页',
-    `确定关闭「${tab.title}」吗？当前终端会话会立即断开。${taskNote}`,
+    `确定关闭「${tabLabel(tab)}」吗？当前终端会话会立即断开。${taskNote}`,
   ).then((ok) => {
     if (ok) closeTabsByIds([id]);
   });
@@ -2676,7 +2696,7 @@ watch(
             @pointercancel="clearTabPressTimer"
           >
             <i class="status-dot" :class="tab.status" />
-            <MarqueeText class="tab-name" mode="hover" :speed="30" :text="tab.title" />
+            <MarqueeText class="tab-name" mode="hover" :speed="30" :text="tabLabel(tab)" />
             <span class="tab-close" title="关闭" @pointerdown.stop @click.stop="closeTab(tab.id)">
               <IconX />
             </span>
@@ -2695,7 +2715,6 @@ watch(
         </div>
 
         <NDropdown
-          v-if="hiddenTabs.length > 0"
           trigger="click"
           size="small"
           placement="bottom-end"
@@ -2706,8 +2725,8 @@ watch(
             class="h-icon-btn"
             quaternary
             size="tiny"
-            title="更多标签页"
-            aria-label="更多标签页"
+            title="标签页菜单"
+            aria-label="标签页菜单"
           >
             <template #icon><IconEllipsis /></template>
           </NButton>
@@ -2996,6 +3015,8 @@ watch(
       @pointerdown.stop
       @contextmenu.prevent
     >
+      <button type="button" @click="openTabMenuInNewTab">在新标签页打开</button>
+      <span class="tab-menu-divider" />
       <button type="button" @click="runTabMenuAction('current')">关闭当前标签页</button>
       <button
         type="button"

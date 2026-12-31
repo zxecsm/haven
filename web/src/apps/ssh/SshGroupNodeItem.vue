@@ -30,7 +30,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  'open-host': [host: SshHost];
+  'open-host': [host: SshHost, newTab?: boolean];
   toggle: [id: string, open: boolean];
   'add-host': [groupId: string | null];
   'add-group': [parentId: string | null];
@@ -61,6 +61,7 @@ const groupMenuOptions: DropdownOption[] = [
 ];
 
 const hostMenuOptions: DropdownOption[] = [
+  { label: '在新标签页打开', key: 'new-tab' },
   { label: '编辑', key: 'edit' },
   dividerOption('divider-delete'),
   dangerOption('删除主机', 'delete'),
@@ -109,7 +110,8 @@ function onHostLongPress(host: SshHost): void {
 }
 
 function handleHostMenu(key: string, host: SshHost): void {
-  if (key === 'edit') emit('edit-host', host);
+  if (key === 'new-tab') emit('open-host', host, true);
+  else if (key === 'edit') emit('edit-host', host);
   else if (key === 'delete') emit('delete-host', host);
 }
 
@@ -246,7 +248,7 @@ function commitRename(): void {
         :drop-target-id="dropTargetId"
         :drop-position="dropPosition"
         :query="query"
-        @open-host="emit('open-host', $event)"
+        @open-host="(host, newTab) => emit('open-host', host, newTab)"
         @toggle="(id, open) => emit('toggle', id, open)"
         @add-host="emit('add-host', $event)"
         @add-group="emit('add-group', $event)"
