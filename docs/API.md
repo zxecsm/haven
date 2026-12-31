@@ -277,7 +277,7 @@ GET /api/notes?q=关键词&notebookId=01J...&tag=标签&cursor=...&limit=20
 ```
 
 - 不带 `q`：按手动顺序 / 更新时间游标分页，返回 `{ items: NoteSummary[], nextCursor }`
-- 带 `q`：FTS5 全文搜索（1-2 字回退 LIKE），返回 `{ items, nextCursor }`（使用偏移游标 `search:<offset>` 分页，`nextCursor` 为 `null` 表示没有更多）
+- 带 `q`：FTS5 全文搜索（bm25，标题权重 5 / 正文 1），1-2 字回退 LIKE 并按相关度排序（标题权重 10 > 正文 4，完全匹配 100 > 前缀 70 > 包含 35），返回 `{ items, nextCursor }`（使用偏移游标 `search:<offset>` 分页，`nextCursor` 为 `null` 表示没有更多）
 
 树查询：
 
@@ -409,7 +409,8 @@ GET /api/notes/stats
 - `POST /unzip`：`{ path, dest? }`
 - `POST /offline`：`{ url, path, name? }`
 - `POST /search/scan`：`{ path?, deep?, force? }`（默认 `path="/"`、`deep=true`、`force=false`）；命中缓存直接返回 `200 { snapshot }`，否则 `202 { task }`，任务完成后用 `snapshot.id` 分页查询
-- `GET /search/page`：`snapshotId`、`q`（必填），`offset?`、`limit?`（1-500，超出按 500 处理）、`sort=name|size|mtime|ctime`、`dir=asc|desc`、`showHidden=0|1`，返回 `{ items, total, offset, limit, hasMore, snapshot }`
+- `GET /search/page`：`snapshotId`、`q`（必填），`offset?`、`limit?`（1-500，超出按 500 处理）、`sort=name|size|mtime|ctime|relevance`、`dir=asc|desc`、`showHidden=0|1`，返回 `{ items, total, offset, limit, hasMore, snapshot }`
+- 文件搜索的 `q` 按名称多关键词 AND 匹配（按空白 / 标点 / 中英文边界拆分）；默认（`sort=name&dir=asc`）按相关度排序，显式指定 `size/mtime/ctime`、`dir=desc` 或 `sort=relevance` 时按指定排序
 - `POST /favorites/batch/delete`：`{ ids }`，返回 `{ removed }`
 - `DELETE /favorites`：清空收藏，返回 `{ removed }`
 - `POST /history/batch/delete`：`{ ids }`，返回 `{ removed }`
@@ -518,7 +519,7 @@ GET /api/notes/stats
 请求要点：
 
 - 列表：`scope=all|ungrouped|group`、`groupId?`、`q?`、`page`、`pageSize`
-- 搜索：`q`（最长 100 字）、`limit`（1–200，默认 50）
+- 搜索：`q`（最长 100 字）、`limit`（1–200，默认 50）；多关键词按空白 / 标点 / 中英文边界拆分并全部命中，按相关度排序（标题 10 > 标签 8 = URL 8 > 描述 4，完全匹配 > 前缀 > 包含），同分按更新时间倒序
 - 创建：`{ url, title?, groupId?, icon?, description?, tags? }`
 - 更新：任意字段 + `baseUpdatedAt?`（乐观锁，冲突错误码 `BOOKMARK_CONFLICT`）
 - 定位：`{ groupId?, beforeId?, afterId? }`
@@ -605,6 +606,7 @@ GET /api/notes/stats
 | POST   | `/upload`                  | 上传音频（multipart）              |
 
 - 列表：`q?`、`scope=mine|all|favorites`、`page`、`pageSize`、`sort=recent|created|title|artist|album`、`hasVideo=1`（只返回带 MV 的歌曲）
+- 有 `q` 且未显式选择其它排序（默认 `sort=recent`）时按相关度排序（标题 15 > 歌手 6 = 专辑 6 > 上传者 2，完全匹配 > 前缀 > 包含，多关键词全部命中），并改用偏移游标分页；显式排序时保持原行为
 - 默认 `sort=recent`（即 `created`）按歌曲创建时间倒序，最新在前
 - 编辑：`{ title?, artist?, album?, lyrics?, cover?, visibility? }`
 - 批量：`{ ids, favorite }` / `{ ids, visibility }` / `{ ids }`
@@ -761,7 +763,7 @@ GET /api/notes/stats
 - 详情：`{ conversation, members, maxMembers }`；成员含 `role: "owner" | "admin" | "member"`、`nickname`、`displayName`
 - 免打扰：`{ muted }`（仅影响自己）
 - 系统消息：邀请、移除、退群、改名、转让会写入 `type: "system"` 消息（成员名使用群昵称优先）
-- 选人列表：`/groups/users`（建群，排除自己）和 `/groups/:id/candidates`（邀请，排除自己和当前成员）都支持 `q?`、`page`、`limit`、`cursor`，返回 `items / total / page / pageSize / nextCursor / maxMembers`，与「添加朋友」搜索同款游标分页
+- 选人列表：`/groups/users`（建群，排除自己）和 `/groups/:id/candidates`（邀请，排除自己和当前成员）都支持 `q?`、`page`、`limit`、`cursor`，返回 `items / total / page / pageSize / nextCursor / maxMembers`，与「添加朋友」搜索同款分页；`q` 非空时多关键词全部命中并按相关度排序（用户名 10 > 昵称 8，完全匹配 > 前缀 > 包含），分页使用偏移游标
 
 ### 11.3 好友
 
@@ -916,7 +918,7 @@ GET /api/notes/stats
 - 图标抓取：`{ url }`，返回 `{ file, preview }`（`preview` 为草稿预览用 data URL）；默认拦截内网 / 回环 / 元数据地址，超级管理员可以抓取内网地址
 - 搜索历史：`{ query, engineId?, kind? }`；`kind` 为 `search`（默认，走搜索引擎）或 `url`（直接打开的网址，不关联引擎，历史里显示「直接访问」）；`search` 关键词最长 200 字
 - 书签历史：`{ bookmarkId }`
-- 历史读取：`GET /history` 默认 50 条，`GET /bookmark-history` 默认 20 条，最大均为配置的 `limits.search.history`
+- 历史读取：`GET /history` 默认 50 条，`GET /bookmark-history` 默认 20 条，最大均为配置的 `limits.search.history`；搜索窗口内的历史过滤由前端按相关度（完全匹配 100 / 前缀 70 / 包含 35，多关键词全部命中）排序，同分保持最近使用顺序
 
 ---
 

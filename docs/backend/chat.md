@@ -139,6 +139,7 @@
 | POST | `/friends/batch-delete` | 批量删除好友（`friendIds`） |
 | POST | `/friends/batch-mute` | 批量设置免打扰（`friendIds` + `muted`） |
 
+- **搜索排序**：`/friends/search`、`/groups/users`、`/groups/:id/candidates` 在 `q` 非空时要求多关键词全部命中用户名 / 昵称，并按相关度排序（用户名 10 > 昵称 8，完全匹配 100 > 前缀 70 > 包含 35），分页使用偏移游标；无关键词时保持原用户名排序与游标分页。
 - **申请**：不能加自己；发起时只检查发送方好友数是否达到上限；已是好友 409；若对方已向自己发出未过期申请则直接转为同意（返回 `accepted:true`）；否则创建 `pending` 申请，向目标写 `friend` 站内通知（`dedupeKey=friend-request:<发送者ID>`，会原地覆盖未读）并推 `chat` `friend-request`。
 - **同意**：仅收件人可处理且申请未过期；双方均检查好友上限；事务内置申请为 `accepted`、建立双向好友、关闭双方其它待处理申请、创建或复用单聊会话；把申请相关未读通知标为已读；向双方推 `friend-accepted` 并提供会话摘要，向申请人写 `friend-accepted` 通知。
 - **拒绝/撤回**：仅收件人/发件人可处理；过期申请会先被置为 `cancelled` 并返回 404；成功后更新状态、写对应 `friend` 通知（`friend-rejected` / `friend-cancelled`），推 `friend-request-rejected` / `friend-request-cancelled`。

@@ -82,10 +82,28 @@ const submitTitle = computed(() => (urlTarget.value ? '打开' : '搜索'));
 
 const hasQuery = computed(() => query.value.trim().length > 0);
 
+function historyMatchScore(text: string, tokens: string[]): number {
+  const lower = text.toLowerCase();
+  let score = 0;
+  for (const token of tokens) {
+    if (lower === token) score += 100;
+    else if (lower.startsWith(token)) score += 70;
+    else if (lower.includes(token)) score += 35;
+    else return -1;
+  }
+  return score;
+}
+
 const historyMatches = computed(() => {
   const needle = query.value.trim().toLowerCase();
   if (!needle) return [];
-  return history.value.filter((item) => item.query.toLowerCase().includes(needle));
+  const tokens = needle.split(/\s+/).filter(Boolean).slice(0, 5);
+  if (tokens.length === 0) return [];
+  return history.value
+    .map((item, index) => ({ item, index, score: historyMatchScore(item.query, tokens) }))
+    .filter((entry) => entry.score >= 0)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((entry) => entry.item);
 });
 
 const recentChips = computed(() => history.value.slice(0, RECENT_CHIPS));

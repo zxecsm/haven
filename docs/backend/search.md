@@ -134,6 +134,8 @@
 5. 裁剪：只保留最近 `History` 条（按搜索时间倒序）。
 6. 推送 `history`（若触发了懒初始化还会推 `engines`），返回 204。
 
+> 搜索窗口会对本地过滤后的历史查询按相关度排序（完全匹配 100 / 前缀 70 / 包含 35，多关键词全部命中），同分保持最近使用顺序。
+
 ### 列表 `GET /api/search/history`
 
 入口：`handleSearchHistoryList` → `searchHistory`

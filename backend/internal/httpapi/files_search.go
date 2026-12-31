@@ -730,6 +730,9 @@ func (s *serverState) fileQuerySearchSnapshot(ctx context.Context, userID, snaps
 	if dir == "" {
 		dir = "asc"
 	}
+	if sortKey == "name" && dir == "asc" {
+		sortKey = "relevance"
+	}
 	filtered, total := s.searchSnapshotRows(snapshot, needle, sortKey, dir, opts.ShowHidden)
 	offset := opts.Offset
 	if offset < 0 {
@@ -788,6 +791,10 @@ func (s *serverState) searchSnapshotRows(snapshot *fileSearchSnapshot, needle, s
 	if cache.key == cacheKey && cache.rows != nil {
 		return cache.rows, cache.total
 	}
+	tokens := searchQueryTokens(needle)
+	if len(tokens) == 0 {
+		tokens = []string{needle}
+	}
 	filtered := make([]fileSearchSnapshotRow, 0)
 	for _, row := range snapshot.Rows {
 		if !showHidden && strings.HasPrefix(row.Name, ".") {
@@ -797,11 +804,29 @@ func (s *serverState) searchSnapshotRows(snapshot *fileSearchSnapshot, needle, s
 		if lower == "" {
 			lower = strings.ToLower(row.Name)
 		}
-		if strings.Contains(lower, needle) {
+		if searchTextMatchesAll(lower, tokens) {
 			filtered = append(filtered, row)
 		}
 	}
-	if !(sortKey == "name" && dir == "asc") {
+	if sortKey == "relevance" {
+		slices.SortStableFunc(filtered, func(a, b fileSearchSnapshotRow) int {
+			scoreA := searchTextScore(a.Name, tokens) * 10
+			scoreB := searchTextScore(b.Name, tokens) * 10
+			if scoreA != scoreB {
+				if scoreA > scoreB {
+					return -1
+				}
+				return 1
+			}
+			if a.Kind != b.Kind {
+				if a.Kind == "dir" {
+					return -1
+				}
+				return 1
+			}
+			return fileCompareSearchKeys(a, b)
+		})
+	} else if !(sortKey == "name" && dir == "asc") {
 		if sortKey != "name" {
 			s.fileFillSearchRowMeta(snapshot, filtered)
 		}

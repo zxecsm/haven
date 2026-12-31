@@ -288,37 +288,55 @@ func musicTrackConditions(viewerID string, options musicTrackQuery) (string, []a
 		params = append(params, options.Album)
 	}
 	if strings.TrimSpace(options.Q) != "" {
-		pattern := musicSearchPattern(options.Q)
-		clauses = append(clauses, `(
-			t.title LIKE ? ESCAPE '\'
-			OR t.artist LIKE ? ESCAPE '\'
-			OR t.album LIKE ? ESCAPE '\'
-			OR COALESCE(NULLIF(u.display_name, ''), u.username) LIKE ? ESCAPE '\'
-		)`)
-		params = append(params, pattern, pattern, pattern, pattern)
+		for _, token := range searchQueryTokens(options.Q) {
+			pattern := "%" + searchEscapeLike(token) + "%"
+			clauses = append(clauses, `(
+				t.title LIKE ? ESCAPE '\'
+				OR t.artist LIKE ? ESCAPE '\'
+				OR t.album LIKE ? ESCAPE '\'
+				OR COALESCE(NULLIF(u.display_name, ''), u.username) LIKE ? ESCAPE '\'
+			)`)
+			params = append(params, pattern, pattern, pattern, pattern)
+		}
 	}
 	return "WHERE " + strings.Join(clauses, " AND "), params
 }
 
-func musicTrackOrder(sort string) string {
-	switch sort {
+// musicTrackRelevance 判断是否使用相关度排序：有搜索词且未显式选择其它排序。
+func musicTrackRelevance(options musicTrackQuery) bool {
+	return strings.TrimSpace(options.Q) != "" && (options.Sort == "" || options.Sort == "recent")
+}
+
+func musicTrackOrder(options musicTrackQuery) (string, []any) {
+	if musicTrackRelevance(options) {
+		score, args := searchSQLScore([]searchSQLField{
+			{Expr: "t.title", Weight: 15},
+			{Expr: "t.artist", Weight: 6},
+			{Expr: "t.album", Weight: 6},
+			{Expr: "COALESCE(NULLIF(u.display_name, ''), u.username)", Weight: 2},
+		}, searchQueryTokens(options.Q))
+		return "ORDER BY " + score + " DESC, t.created_at DESC, t.id DESC", args
+	}
+	switch options.Sort {
 	case "title":
-		return "ORDER BY t.title_sort ASC, t.id ASC"
+		return "ORDER BY t.title_sort ASC, t.id ASC", nil
 	case "artist":
-		return "ORDER BY t.artist_sort ASC, t.title_sort ASC, t.id ASC"
+		return "ORDER BY t.artist_sort ASC, t.title_sort ASC, t.id ASC", nil
 	case "album":
-		return "ORDER BY t.album_sort ASC, t.title_sort ASC, t.id ASC"
+		return "ORDER BY t.album_sort ASC, t.title_sort ASC, t.id ASC", nil
 	default:
-		return "ORDER BY t.created_at DESC, t.id DESC"
+		return "ORDER BY t.created_at DESC, t.id DESC", nil
 	}
 }
 
 func (m *musicDB) musicListTracks(ctx context.Context, viewerID string, options musicTrackQuery) ([]*musicTrackRow, error) {
 	where, params := musicTrackConditions(viewerID, options)
-	query := musicTrackSelectSQL + " " + where + " " + musicTrackOrder(options.Sort)
-	args := make([]any, 0, len(params)+3)
+	orderSQL, orderArgs := musicTrackOrder(options)
+	query := musicTrackSelectSQL + " " + where + " " + orderSQL
+	args := make([]any, 0, len(params)+len(orderArgs)+3)
 	args = append(args, viewerID)
 	args = append(args, params...)
+	args = append(args, orderArgs...)
 	if options.HasLimit {
 		limit := options.Limit
 		if limit < 0 {
@@ -370,11 +388,13 @@ func (m *musicDB) musicListTracksAfter(ctx context.Context, viewerID string, opt
 		cursorParams = []any{cursor.CreatedAt, cursor.ID}
 	}
 	clause := where + " AND " + predicate
-	query := musicTrackSelectSQL + " " + clause + " " + musicTrackOrder(sortName) + " LIMIT ?"
-	args := make([]any, 0, 2+len(params)+len(cursorParams))
+	orderSQL, orderArgs := musicTrackOrder(options)
+	query := musicTrackSelectSQL + " " + clause + " " + orderSQL + " LIMIT ?"
+	args := make([]any, 0, 2+len(params)+len(cursorParams)+len(orderArgs))
 	args = append(args, viewerID)
 	args = append(args, params...)
 	args = append(args, cursorParams...)
+	args = append(args, orderArgs...)
 	args = append(args, limit)
 	rows, err := m.q.QueryContext(ctx, query, args...)
 	if err != nil {

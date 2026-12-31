@@ -308,6 +308,49 @@ func (s *serverState) musicList(ctx context.Context, userID, q, scope string, pa
 	if safePage < 1 {
 		safePage = 1
 	}
+	if musicTrackRelevance(options) {
+		offset := (safePage - 1) * safePageSize
+		if rawCursor != "" {
+			values, err := cursor.Decode(rawCursor, scopeKey)
+			if err != nil {
+				return nil, err
+			}
+			if len(values) != 1 {
+				return nil, apperr.BadRequestCode("分页游标无效", "CURSOR_INVALID")
+			}
+			offsetValue, ok := values[0].(float64)
+			if !ok || offsetValue < 0 {
+				return nil, apperr.BadRequestCode("分页游标无效", "CURSOR_INVALID")
+			}
+			offset = int(offsetValue)
+		}
+		options.HasLimit = true
+		options.Limit = safePageSize
+		options.Offset = offset
+		rows, err := m.musicListTracks(ctx, userID, options)
+		if err != nil {
+			return nil, err
+		}
+		var next *string
+		if int64(offset+safePageSize) < total && len(rows) > 0 {
+			encoded, encErr := cursor.Encode(scopeKey, []cursor.Value{float64(offset + safePageSize)})
+			if encErr != nil {
+				return nil, encErr
+			}
+			next = &encoded
+		}
+		items := make([]musicPublicTrack, 0, len(rows))
+		for _, row := range rows {
+			items = append(items, musicToPublicTrack(row, false))
+		}
+		return &musicTrackPage{
+			Items:      items,
+			Total:      total,
+			Page:       offset/safePageSize + 1,
+			PageSize:   safePageSize,
+			NextCursor: next,
+		}, nil
+	}
 	if rawCursor != "" {
 		cur, err := musicReadTrackCursor(rawCursor, scopeKey)
 		if err != nil {

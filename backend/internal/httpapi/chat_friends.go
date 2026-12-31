@@ -179,6 +179,50 @@ func (s *serverState) chatFriendSearch(ctx context.Context, userID, query string
 		return out, nil
 	}
 
+	if keyword != "" {
+		rankScope := scope + ":rank"
+		offset := 0
+		if rawCursor != "" {
+			decoded, decodeErr := searchDecodeOffsetCursor(rawCursor, rankScope)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			offset = decoded
+		} else {
+			lastPage := int(math.Max(1, math.Ceil(float64(total)/float64(pageSize))))
+			current := page
+			if current < 1 {
+				current = 1
+			}
+			if current > lastPage {
+				current = lastPage
+			}
+			offset = (current - 1) * pageSize
+		}
+		rows, listErr := s.db.Users.ListNonFriends(ctx, userID, keyword, pageSize+1, offset)
+		if listErr != nil {
+			return nil, listErr
+		}
+		pageRows := rows
+		if len(pageRows) > pageSize {
+			pageRows = pageRows[:pageSize]
+		}
+		items, mapErr := mapRows(pageRows)
+		if mapErr != nil {
+			return nil, mapErr
+		}
+		var nextCursor *string
+		if len(rows) > pageSize {
+			nextCursor, mapErr = searchEncodeOffsetCursor(rankScope, offset+pageSize)
+			if mapErr != nil {
+				return nil, mapErr
+			}
+		}
+		return &chatFriendSearchPageResponse{
+			Items: items, Total: total, Page: offset/pageSize + 1, PageSize: pageSize, NextCursor: nextCursor,
+		}, nil
+	}
+
 	if rawCursor != "" {
 		values, err := cursor.Decode(rawCursor, scope)
 		if err != nil {

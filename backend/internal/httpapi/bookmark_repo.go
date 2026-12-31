@@ -811,13 +811,33 @@ func bmkBookmarkExistsIconForUser(ctx context.Context, q bmkSQL, userID, icon st
 	return true, nil
 }
 
-func bmkBookmarkSearch(ctx context.Context, q bmkSQL, userID, pattern string, limit int) ([]*bmkRow, error) {
+func bmkBookmarkSearch(ctx context.Context, q bmkSQL, userID, query string, limit int) ([]*bmkRow, error) {
+	tokens := searchQueryTokens(query)
+	if len(tokens) == 0 {
+		return []*bmkRow{}, nil
+	}
+	clauses := make([]string, 0, len(tokens)+1)
+	clauses = append(clauses, "user_id = ? AND deleted_at IS NULL")
+	args := make([]any, 0, 1+len(tokens)*7)
+	args = append(args, userID)
+	for _, token := range tokens {
+		pattern := "%" + searchEscapeLike(token) + "%"
+		clauses = append(clauses, `(title LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\' OR tags_text LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern, pattern, pattern)
+	}
+	scoreSQL, scoreArgs := searchSQLScore([]searchSQLField{
+		{Expr: "title", Weight: 10},
+		{Expr: "tags_text", Weight: 8},
+		{Expr: "url", Weight: 8},
+		{Expr: "description", Weight: 4},
+	}, tokens)
+	args = append(args, scoreArgs...)
+	args = append(args, limit)
 	rows, err := q.QueryContext(ctx,
 		`SELECT `+bmkBookmarkColumns+` FROM bookmark
-		 WHERE user_id = ? AND deleted_at IS NULL
-		   AND (title LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\' OR tags_text LIKE ? ESCAPE '\')
-		 ORDER BY updated_at DESC, id DESC LIMIT ?`,
-		userID, pattern, pattern, pattern, pattern, limit)
+		 WHERE `+strings.Join(clauses, " AND ")+`
+		 ORDER BY `+scoreSQL+` DESC, updated_at DESC, id DESC LIMIT ?`,
+		args...)
 	return bmkRowsToBookmarks(rows, err)
 }
 

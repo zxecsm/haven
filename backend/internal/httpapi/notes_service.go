@@ -225,11 +225,7 @@ func (s *serverState) noteSearch(ctx context.Context, userID string, query *note
 		return &noteListResponse{Items: items, NextCursor: nextCursor}, nil
 	}
 
-	likes := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		likes = append(likes, "%"+noteEscapeLike(token)+"%")
-	}
-	rows, err := noteSearchLike(ctx, s.db.SQL, filter, likes, limit+1, offset)
+	rows, err := noteSearchLike(ctx, s.db.SQL, filter, tokens, limit+1, offset)
 	if err != nil {
 		return nil, err
 	}

@@ -596,8 +596,7 @@ func (s *serverState) bmkTrashPage(ctx context.Context, userID string, query bmk
 }
 
 func (s *serverState) bmkSearch(ctx context.Context, userID, query string, limit int) ([]bmkPublicBookmark, error) {
-	pattern := "%" + bmkEscapeLike(strings.TrimSpace(query)) + "%"
-	rows, err := bmkBookmarkSearch(ctx, s.db.SQL, userID, pattern, limit)
+	rows, err := bmkBookmarkSearch(ctx, s.db.SQL, userID, query, limit)
 	if err != nil {
 		return nil, err
 	}

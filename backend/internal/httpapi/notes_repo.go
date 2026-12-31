@@ -1282,7 +1282,7 @@ func noteSearchFts(ctx context.Context, q noteQuerier, filter noteFilter, match 
 		 FROM note_fts
 		 JOIN note n ON n.rowid = note_fts.rowid
 		 WHERE note_fts MATCH ? AND `+where+`
-		 ORDER BY rank, n.updated_at DESC
+		 ORDER BY rank, n.updated_at DESC, n.id DESC
 		 LIMIT ? OFFSET ?`, allArgs...)
 	if err != nil {
 		return nil, err
@@ -1313,22 +1313,26 @@ func noteSearchFts(ctx context.Context, q noteQuerier, filter noteFilter, match 
 	return out, rows.Err()
 }
 
-func noteSearchLike(ctx context.Context, q noteQuerier, filter noteFilter, likes []string, limit, offset int64) ([]noteRow, error) {
+func noteSearchLike(ctx context.Context, q noteQuerier, filter noteFilter, tokens []string, limit, offset int64) ([]noteRow, error) {
 	where, args := noteFilterSQL(filter)
-	clauses := make([]string, 0, len(likes))
-	for range likes {
-		clauses = append(clauses, `(n.title LIKE ? ESCAPE '\' OR n.content LIKE ? ESCAPE '\')`)
-	}
+	clauses := make([]string, 0, len(tokens))
 	allArgs := append([]any{}, args...)
-	for _, pattern := range likes {
+	for _, token := range tokens {
+		pattern := "%" + searchEscapeLike(token) + "%"
+		clauses = append(clauses, `(n.title LIKE ? ESCAPE '\' OR n.content LIKE ? ESCAPE '\')`)
 		allArgs = append(allArgs, pattern, pattern)
 	}
+	scoreSQL, scoreArgs := searchSQLScore([]searchSQLField{
+		{Expr: "n.title", Weight: 10},
+		{Expr: "n.content", Weight: 4},
+	}, tokens)
+	allArgs = append(allArgs, scoreArgs...)
 	allArgs = append(allArgs, limit, offset)
 	rows, err := q.QueryContext(ctx,
 		`SELECT `+noteColumnsN+` FROM note n
 		 WHERE `+where+`
 		   AND `+strings.Join(clauses, " AND ")+`
-		 ORDER BY n.updated_at DESC
+		 ORDER BY `+scoreSQL+` DESC, n.updated_at DESC, n.id DESC
 		 LIMIT ? OFFSET ?`, allArgs...)
 	if err != nil {
 		return nil, err

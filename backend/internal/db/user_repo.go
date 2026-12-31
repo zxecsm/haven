@@ -205,8 +205,8 @@ func nonFriendFilter(userID, query string) (string, []any) {
 		AND NOT EXISTS (
 			SELECT 1 FROM friendship f WHERE f.user_id = ? AND f.friend_id = u.id
 		)`
-	if keyword != "" {
-		pattern := "%" + escapeLike(keyword) + "%"
+	for _, token := range userSearchTokens(keyword) {
+		pattern := "%" + userSearchEscapeLike(token) + "%"
 		sqlText += ` AND (u.username LIKE ? ESCAPE '\' OR u.display_name LIKE ? ESCAPE '\')`
 		values = append(values, pattern, pattern)
 	}
@@ -216,11 +216,13 @@ func nonFriendFilter(userID, query string) (string, []any) {
 // ListNonFriends 列出添加好友候选（排除自己与已是好友）。
 func (r *UserRepo) ListNonFriends(ctx context.Context, userID, query string, limit, offset int) ([]*UserRow, error) {
 	filter, values := nonFriendFilter(userID, query)
+	orderSQL, orderArgs := userSearchOrder(query)
+	values = append(values, orderArgs...)
 	values = append(values, limit, offset)
 	rows, err := r.db.SQL.QueryContext(ctx,
 		`SELECT `+qualifiedUserColumns("u")+`
 		 FROM user u WHERE `+filter+`
-		 ORDER BY u.username COLLATE NOCASE, u.id
+		 `+orderSQL+`
 		 LIMIT ? OFFSET ?`, values...)
 	return scanUsers(rows, err)
 }
@@ -264,8 +266,8 @@ func groupCandidateFilter(userID string, conversationID *string, query string) (
 		)`
 		values = append(values, *conversationID)
 	}
-	if keyword != "" {
-		pattern := "%" + escapeLike(keyword) + "%"
+	for _, token := range userSearchTokens(keyword) {
+		pattern := "%" + userSearchEscapeLike(token) + "%"
 		sqlText += ` AND (u.username LIKE ? ESCAPE '\' OR u.display_name LIKE ? ESCAPE '\')`
 		values = append(values, pattern, pattern)
 	}
@@ -275,11 +277,13 @@ func groupCandidateFilter(userID string, conversationID *string, query string) (
 // ListGroupCandidates 列出群聊候选用户。
 func (r *UserRepo) ListGroupCandidates(ctx context.Context, userID string, conversationID *string, query string, limit, offset int) ([]*UserRow, error) {
 	filter, values := groupCandidateFilter(userID, conversationID, query)
+	orderSQL, orderArgs := userSearchOrder(query)
+	values = append(values, orderArgs...)
 	values = append(values, limit, offset)
 	rows, err := r.db.SQL.QueryContext(ctx,
 		`SELECT `+qualifiedUserColumns("u")+`
 		 FROM user u WHERE `+filter+`
-		 ORDER BY u.username COLLATE NOCASE, u.id
+		 `+orderSQL+`
 		 LIMIT ? OFFSET ?`, values...)
 	return scanUsers(rows, err)
 }

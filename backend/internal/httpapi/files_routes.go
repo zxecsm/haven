@@ -624,7 +624,7 @@ func (s *serverState) handleFileSearchPage(c *gin.Context) {
 		abortWithError(c, err)
 		return
 	}
-	sortKey, err := fileQueryEnum(c, "sort", []string{"name", "size", "mtime", "ctime"}, "name")
+	sortKey, err := fileQueryEnum(c, "sort", []string{"name", "size", "mtime", "ctime", "relevance"}, "name")
 	if err != nil {
 		abortWithError(c, err)
 		return
