@@ -296,6 +296,10 @@ const repeat = ref<MusicRepeat>(initialPlayMode === 'one' ? 'one' : 'all');
 const shuffle = ref(initialPlayMode === 'shuffle');
 const uploadVisibility = useStorage<MusicVisibility>('haven:music:uploadVisibility', 'private');
 const lastTrackId = useStorage(clientStorageKey('last'), '', sessionStorage);
+/** 服务端共享播放状态是否已拉到：未拉到前不能用当前歌单的歌曲顶替正在播放 */
+const playbackReady = ref(false);
+let pendingPanelAutoplay = false;
+let pendingPlayAfterReady = false;
 
 const lyricsText = ref('');
 const lyricsLines = ref<Array<{ time: number; text: string; translation: string }>>([]);
@@ -2103,7 +2107,10 @@ async function applyRemoteCommand(command: MusicRemoteCommand, fromName: string)
       await pushPlaybackState(true);
       break;
     case 'play':
+      if (!playbackReady.value) await loadPlayback();
       if (!current.value) {
+        // 播放状态未确认前不能拿当前歌单的歌曲顶替正在播放
+        if (!playbackReady.value) break;
         const first = queue.value[0] ?? visibleTracks.value[0];
         if (first) await playTrack(first);
       } else {
@@ -2114,11 +2121,12 @@ async function applyRemoteCommand(command: MusicRemoteCommand, fromName: string)
       if (current.value) await takeOver(false);
       break;
     case 'toggle': {
+      if (!playbackReady.value) await loadPlayback();
       if (playing.value) {
         await takeOver(false);
       } else if (current.value) {
         await takeOver(true);
-      } else {
+      } else if (playbackReady.value) {
         const first = queue.value[0] ?? visibleTracks.value[0];
         if (first) await playTrack(first);
       }
@@ -2395,10 +2403,25 @@ function syncQueue(next: MusicTrack[]): void {
 async function loadPlayback(): Promise<void> {
   try {
     const state = await musicApi.playback();
+    playbackReady.value = true;
     if (state.deviceId) applyRemotePlayback(state);
+    flushPendingPlaybackActions();
   } catch {
     // 播放状态同步失败时仍可本地播放
   }
+}
+
+/** 播放状态拉取完成后再处理启动期间被点下的播放/打开播放器请求 */
+function flushPendingPlaybackActions(): void {
+  if (!playbackReady.value) return;
+  const wantPanelPlay = pendingPanelAutoplay && panelOpen.value;
+  const wantPlay = pendingPlayAfterReady;
+  pendingPanelAutoplay = false;
+  pendingPlayAfterReady = false;
+  // 服务端已有正在播放的歌曲时，等待的操作已被真实状态满足
+  if (current.value || (!wantPanelPlay && !wantPlay)) return;
+  const first = visibleTracks.value[0];
+  if (first) void playTrack(first);
 }
 
 function applyRemotePlayback(
@@ -2657,8 +2680,10 @@ function onDocumentVisibilityChange(): void {
 
 async function takeOver(play = true, positionOverride?: number): Promise<void> {
   if (isRemoteControlling.value) exitRemoteControl();
+  if (!playbackReady.value) await loadPlayback();
   const wasActive = isActiveDevice.value;
   if (!current.value) {
+    if (!playbackReady.value) return;
     const first = queue.value[0] ?? visibleTracks.value[0];
     if (first) void playTrack(first);
     return;
@@ -2807,6 +2832,10 @@ function togglePlay(): void {
     return;
   }
   if (!current.value) {
+    if (!playbackReady.value) {
+      pendingPlayAfterReady = true;
+      return;
+    }
     const first = visibleTracks.value[0];
     if (first) void playTrack(first);
     return;
@@ -3042,6 +3071,10 @@ function togglePanel(): void {
   panelOpen.value = !panelOpen.value;
   if (panelOpen.value) sidebarOpen.value = false;
   if (panelOpen.value && !current.value) {
+    if (!playbackReady.value) {
+      pendingPanelAutoplay = true;
+      return;
+    }
     const first = visibleTracks.value[0];
     if (first) void playTrack(first);
   }

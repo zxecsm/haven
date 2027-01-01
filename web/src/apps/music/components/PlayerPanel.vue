@@ -94,16 +94,12 @@ const rightTab = useStorage<'lyrics' | 'queue' | 'devices'>(
   'lyrics',
   sessionStorage,
 );
-const showTranslation = useStorage(
-  `haven:music:showTranslation:${props.clientId}`,
-  true,
-  sessionStorage,
-);
-const lyricsAlign = useStorage<LyricAlign>(`haven:music:lyricsAlign:${props.clientId}`, 'center');
+const showTranslation = useStorage('haven:music:showTranslation', true);
+const lyricsAlign = useStorage<LyricAlign>('haven:music:lyricsAlign', 'center');
 const LYRICS_FONT_MIN = 0.7;
 const LYRICS_FONT_MAX = 2;
 const LYRICS_FONT_STEP = 0.1;
-const lyricsFontScale = useStorage<number>(`haven:music:lyricsFontScale:${props.clientId}`, 1);
+const lyricsFontScale = useStorage<number>('haven:music:lyricsFontScale', 1);
 
 /** 全屏歌词：隐藏左侧封面区和底部控制区，只保留歌词面板 */
 const lyricsFullscreen = ref(false);
