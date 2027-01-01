@@ -125,12 +125,34 @@ const closing = ref(false);
 const minimizing = ref(false);
 const restoring = ref(false);
 const hidden = ref(false);
+const switching = ref(false);
 let animationTimer: ReturnType<typeof setTimeout> | null = null;
+let switchTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearAnimationTimer(): void {
   if (animationTimer) clearTimeout(animationTimer);
   animationTimer = null;
 }
+
+function clearSwitchTimer(): void {
+  if (switchTimer) clearTimeout(switchTimer);
+  switchTimer = null;
+  switching.value = false;
+}
+
+/** 窄屏切换窗口时给新激活窗口一个轻量上下滑入动画，明确当前切到了哪个应用 */
+watch(active, (isActive) => {
+  if (!isActive || desktopViewport.value) return;
+  if (switchTimer) clearTimeout(switchTimer);
+  switching.value = false;
+  requestAnimationFrame(() => {
+    switching.value = true;
+    switchTimer = setTimeout(() => {
+      switching.value = false;
+      switchTimer = null;
+    }, 240);
+  });
+});
 
 onMounted(() => {
   animationTimer = setTimeout(() => {
@@ -178,7 +200,10 @@ async function requestClose(): Promise<void> {
   }
 }
 
-onBeforeUnmount(clearAnimationTimer);
+onBeforeUnmount(() => {
+  clearAnimationTimer();
+  clearSwitchTimer();
+});
 
 /* ==========================================================================
    拖拽 / 缩放
@@ -381,6 +406,7 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
       'is-closing': closing,
       'is-minimizing': minimizing,
       'is-restoring': restoring,
+      'is-switching': switching,
       'is-hidden': hidden,
     }"
     :style="frameStyle"
@@ -609,6 +635,18 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
   from {
     opacity: 0;
     transform: translate(var(--min-dx, 0px), var(--min-dy, -3rem)) scale(var(--min-scale, 0.18));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes window-mobile-switch {
+  from {
+    opacity: 0.55;
+    transform: translateY(1.5rem);
   }
 
   to {
@@ -905,6 +943,10 @@ function startResize(event: PointerEvent, dir: ResizeDir): void {
   .titlebar {
     height: 2.75rem;
     cursor: default;
+  }
+
+  .window-frame.is-switching {
+    animation: window-mobile-switch 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 }
 /* 抖一抖 */

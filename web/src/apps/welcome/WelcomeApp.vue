@@ -6,9 +6,12 @@ import IconArrowUp from '~icons/lucide/arrow-up';
 import IconGithub from '~icons/lucide/github';
 import IconHeart from '~icons/lucide/heart';
 import IconKeyboard from '~icons/lucide/keyboard';
+import IconLayers from '~icons/lucide/layers';
 import IconLightbulb from '~icons/lucide/lightbulb';
+import IconMinimize2 from '~icons/lucide/minimize-2';
 import IconMousePointer2 from '~icons/lucide/mouse-pointer-2';
 import IconMusic2 from '~icons/lucide/music-2';
+import IconSmartphone from '~icons/lucide/smartphone';
 import IconSparkles from '~icons/lucide/sparkles';
 import IconWind from '~icons/lucide/wind';
 import { computed } from 'vue';
@@ -216,6 +219,44 @@ const gestures = [
 
       <section class="card">
         <header class="card-head">
+          <span class="card-icon"><IconSmartphone /></span>
+          <div>
+            <h2>移动端窗口切换</h2>
+            <p>
+              窄屏下只要打开了窗口，屏幕边缘就会出现一个可拖动的悬浮小圆点，点一下就能管理最近任务。
+            </p>
+          </div>
+        </header>
+        <ul class="tip-list">
+          <li>
+            <span class="tip-icon"><IconLayers /></span>
+            <span
+              ><strong>点击悬浮圆点</strong>，弹出最近任务卡片，可以切换窗口、单独关闭窗口，或使用卡片底部的「回到桌面」「全部关闭」。</span
+            >
+          </li>
+          <li>
+            <span class="tip-icon"><IconMinimize2 /></span>
+            <span
+              ><strong>长按悬浮圆点</strong>，最小化所有窗口回到桌面，圆点会保留，随时可从最近任务里恢复窗口。</span
+            >
+          </li>
+          <li>
+            <span class="tip-icon"><IconMousePointer2 /></span>
+            <span
+              ><strong>拖动悬浮圆点</strong>，松手后自动吸附到最近的屏幕左 / 右边缘并记住位置；只打开一个窗口时也会显示。</span
+            >
+          </li>
+          <li>
+            <span class="tip-icon"><IconSparkles /></span>
+            <span
+              ><strong>切换窗口</strong>时新窗口会从下方轻滑入；点击最近任务卡片外的遮罩或按 Esc 可关闭卡片。</span
+            >
+          </li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <header class="card-head">
           <span class="card-icon"><IconMusic2 /></span>
           <div>
             <h2>音乐快捷键与手势</h2>
@@ -285,7 +326,7 @@ const gestures = [
             <span class="tip-icon"><IconMousePointer2 /></span>
             <span
               ><strong>点击歌词任意一行</strong
-              >跳转到对应进度；歌词区支持翻译开关、对齐方式和全屏歌词。</span
+              >跳转到对应进度；歌词区支持翻译开关、对齐方式、字体大小和全屏歌词，设置会保存在本地。</span
             >
           </li>
           <li>

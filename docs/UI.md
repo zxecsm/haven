@@ -265,6 +265,33 @@ async function toggle(item: Item): Promise<void> {
 `dialog.warning({ onPositiveClick })` 直接返回 Promise（不要写 `() => { void doSomething() }`），
 Naive UI 会自动给确认按钮加 loading 并阻止重复提交。
 
+## 移动端最近任务与悬浮圆点
+
+窄屏（视口宽度小于 768px）下提供一套专门的窗口切换入口，相关组件为 `desktop/MobileSwitcherDot.vue` 与 `desktop/MobileAppSwitcher.vue`，由 `Desktop.vue` 统一挂载。
+
+### 悬浮圆点
+
+- 只要打开了至少 1 个窗口就显示；没有窗口时自动隐藏。打开最近任务卡片时圆点暂时隐藏，关闭卡片后恢复。
+- 位置以 `{ side: 'left' | 'right', top: number }` 存在 `localStorage` 的 `haven:mobile:switcher-dot`，默认贴右侧、屏幕高度约 62% 处；窗口尺寸变化时会重新限制在任务栏下方与底部安全区之间。
+- 点击圆点打开最近任务卡片；长按约 520ms 回到桌面（最小化所有窗口），圆点保留，便于再从最近任务里恢复窗口。
+- 拖动圆点超过 5px 会取消长按并进入拖动，松手后自动吸附到最近的左 / 右屏幕边缘；拖动结束的这次点击不会误打开卡片。
+- 圆点通过 `@contextmenu.prevent`、`user-select: none` 和 `-webkit-touch-callout: none` 避免移动端长按弹出浏览器右键菜单；`data-no-desktop-gesture` 避免被桌面四向手势接管。
+
+### 最近任务卡片
+
+- 从底部弹出，按「当前激活窗口优先、其余按 z-index 倒序」排列卡片，显示图标、标题和「当前窗口 / 已最小化 / 点击切换」状态。
+- 点击卡片切换并恢复对应窗口；卡片右上角 × 关闭单个窗口；点击卡片外遮罩或按 Esc 关闭卡片。
+- 底部固定操作栏提供「回到桌面」（最小化所有窗口）与「全部关闭」（关闭所有窗口）；执行后自动收起卡片。
+- 窗口全部关闭时自动收起卡片；从桌面端切换到窄屏之外时也会自动收起。
+
+### 切换过渡动画
+
+窄屏下窗口激活变化时由 `WindowFrame.vue` 添加 `.is-switching`，使用 `window-mobile-switch` 关键帧做 0.24s 的上下滑入 + 淡入动画（`translateY(1.5rem)` → `none`），不再使用左右滑动。
+
+### 音乐歌词设置
+
+播放器歌词面板支持翻译显示开关、对齐方式（靠左 / 居中 / 靠右）和字体大小（70%–200%），统一保存在 `localStorage` 的固定键 `haven:music:showTranslation`、`haven:music:lyricsAlign`、`haven:music:lyricsFontScale`，刷新或重开浏览器后仍然生效；不要在这些 key 后拼接每次打开窗口都会变化的 `clientId`。
+
 ## 预览
 
 开发环境登录后访问 `/ui`，可以查看弹窗、表单字段、搜索框、按钮和批量栏的实际效果。

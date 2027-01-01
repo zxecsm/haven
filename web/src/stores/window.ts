@@ -78,6 +78,8 @@ function clampRect(rect: WindowRect): WindowRect {
 
 export const useWindowStore = defineStore('windows', () => {
   const windows = ref<WindowItem[]>([]);
+  /** 移动端最近任务卡片是否打开 */
+  const switcherOpen = ref(false);
   // v1：单位从 px 改成 rem，换 key 避免读到旧数据
   const geometry = useStorage<Record<string, WindowRect>>('haven:window-geometry:v1', {});
 
@@ -235,8 +237,21 @@ export const useWindowStore = defineStore('windows', () => {
     setCurrentWindowId(null);
   }
 
+  function openSwitcher(): void {
+    switcherOpen.value = true;
+  }
+
+  function closeSwitcher(): void {
+    switcherOpen.value = false;
+  }
+
+  function toggleSwitcher(): void {
+    switcherOpen.value = !switcherOpen.value;
+  }
+
   return {
     windows,
+    switcherOpen,
     topId,
     open,
     close,
@@ -250,6 +265,9 @@ export const useWindowStore = defineStore('windows', () => {
     persistRect,
     refit,
     reorder,
+    openSwitcher,
+    closeSwitcher,
+    toggleSwitcher,
   };
 });
 

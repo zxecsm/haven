@@ -50,6 +50,8 @@ import AppLauncher from './AppLauncher.vue';
 import ClipboardDialog from './ClipboardDialog.vue';
 import ClipboardPanel from './ClipboardPanel.vue';
 import DesktopScenery from './DesktopScenery.vue';
+import MobileAppSwitcher from './MobileAppSwitcher.vue';
+import MobileSwitcherDot from './MobileSwitcherDot.vue';
 import NotificationPanel from './NotificationPanel.vue';
 import TaskPanel from './TaskPanel.vue';
 import Taskbar from './Taskbar.vue';
@@ -435,6 +437,8 @@ onBeforeUnmount(() => {
 
     <DesktopScenery />
     <WindowLayer />
+    <MobileSwitcherDot />
+    <MobileAppSwitcher />
     <AppLauncher />
     <Taskbar />
     <TaskPanel />
