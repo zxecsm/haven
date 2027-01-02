@@ -167,6 +167,7 @@ function imagePreviewUrl(entry: FileEntry): string {
 const emit = defineEmits<{
   'open-dir': [path: string];
   'open-file': [entry: FileEntry];
+  'open-in-new-tab': [entry: FileEntry];
   'set-clipboard': [value: { mode: 'copy' | 'cut'; paths: string[] } | null];
   trashed: [paths: string[]];
   'move-to': [request: FileMoveRequest];
@@ -770,6 +771,7 @@ function onSelectionMore(key: string | number): void {
 function entryMenuOptions(entry: FileEntry): DropdownOption[] {
   const options: DropdownOption[] = [
     { key: 'open', label: entry.kind === 'dir' ? '打开' : '打开 / 预览' },
+    { key: 'open-new-tab', label: '在新标签页打开' },
     { key: 'rename', label: '重命名' },
     { key: 'copy', label: '复制' },
     { key: 'cut', label: '剪切' },
@@ -810,6 +812,9 @@ function onEntryMenu(entry: FileEntry, key: string | number): void {
   switch (String(key)) {
     case 'open':
       open(entry);
+      break;
+    case 'open-new-tab':
+      emit('open-in-new-tab', entry);
       break;
     case 'rename':
       openDialog('rename', entry);

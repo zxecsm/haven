@@ -246,6 +246,8 @@ func TestConfigNewDynamicGroupsValidation(t *testing.T) {
 		{"chunk max below min", func(c *FileConfig) { c.Uploads.ChunkMaxSize = c.Uploads.ChunkMinSize - 1 }},
 		{"chunk min too small", func(c *FileConfig) { c.Uploads.ChunkMinSize = 1 }},
 		{"max file too large", func(c *FileConfig) { c.Uploads.MaxFileSize = 101 * GB }},
+		{"music video too large", func(c *FileConfig) { c.Uploads.MusicVideo = 100*GB + 1 }},
+		{"music video not positive", func(c *FileConfig) { c.Uploads.MusicVideo = 0 }},
 		{"max file below chunk max", func(c *FileConfig) { c.Uploads.MaxFileSize = c.Uploads.ChunkMaxSize - 1 }},
 		{"upload sessions zero", func(c *FileConfig) { c.Uploads.MaxSessionsPerUser = 0 }},
 		{"upload user staging too small", func(c *FileConfig) { c.Uploads.MaxStagingBytesPerUser = 1 }},
@@ -269,5 +271,49 @@ func TestConfigNewDynamicGroupsValidation(t *testing.T) {
 		if err := next.Validate(); err == nil {
 			t.Fatalf("%s: expected validation error", tc.name)
 		}
+	}
+}
+
+func TestConfigTightenedQuotaLimitsClampOnLoad(t *testing.T) {
+	root := t.TempDir()
+	paths := NewPaths(root)
+	if err := paths.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"limits":{"notes":{"folders":50000},"bookmarks":{"groups":50000},"ssh":{"hosts":90000,"groups":9000,"quickGroups":9000,"quickCommandsPerGroup":9000,"quickCommandsTotal":90000},"search":{"engines":800,"history":8000},"files":{"favorites":50000,"history":9000},"chat":{"groupMembers":9000},"tasks":{"history":9000},"music":{"playlistTracks":90000}}}`
+	if err := os.WriteFile(paths.ConfigFile, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{LogLevel: "info", CookieSecure: "auto", TrustProxy: "off"}
+	store, err := NewStore(paths, env)
+	if err != nil {
+		t.Fatalf("legacy over-limit config should clamp on load: %v", err)
+	}
+	cfg := store.Get()
+	if cfg.Limits.Notes.Folders != 2000 || cfg.Limits.Bookmarks.Groups != 2000 {
+		t.Fatalf("folders/groups not clamped: %+v", cfg.Limits)
+	}
+	if cfg.Limits.SSH.Hosts != 2000 || cfg.Limits.SSH.Groups != 500 || cfg.Limits.SSH.QuickGroups != 200 ||
+		cfg.Limits.SSH.QuickCommandsPerGroup != 500 || cfg.Limits.SSH.QuickCommandsTotal != 5000 {
+		t.Fatalf("ssh limits not clamped: %+v", cfg.Limits.SSH)
+	}
+	if cfg.Limits.Search.Engines != 200 || cfg.Limits.Search.History != 1000 {
+		t.Fatalf("search limits not clamped: %+v", cfg.Limits.Search)
+	}
+	if cfg.Limits.Files.Favorites != 1000 || cfg.Limits.Files.History != 1000 {
+		t.Fatalf("files limits not clamped: %+v", cfg.Limits.Files)
+	}
+	if cfg.Limits.Chat.GroupMembers != 1000 || cfg.Limits.Tasks.History != 1000 {
+		t.Fatalf("chat/tasks limits not clamped: %+v %+v", cfg.Limits.Chat, cfg.Limits.Tasks)
+	}
+	if cfg.Limits.Music.PlaylistTracks != 5000 {
+		t.Fatalf("music playlist tracks not clamped: %+v", cfg.Limits.Music)
+	}
+	// 新保存的值仍然按新上限校验
+	if _, err := store.Update(func(c *FileConfig) error {
+		c.Limits.Notes.Folders = 2001
+		return nil
+	}); err == nil {
+		t.Fatal("expected validation failure for folders above new cap")
 	}
 }

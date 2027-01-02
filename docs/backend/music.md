@@ -68,7 +68,7 @@ Subsonic 兼容 API 单独见 `subsonic.md`。
 2. 存入 blob 库后调用 `musicCreateTrackFromBlob`：
    1. 解析音频标签/内嵌封面/内嵌歌词与时长（支持 WAV/FLAC/MP3/M4A/MP4/OGG/WebM/AAC；解析失败不阻断，时长记 0）；
    2. 去重（同用户 + 同 blob 哈希）：活跃重复直接返回 `duplicate=true`；命中本人回收站则恢复并更新，`restored=true`；
-   3. 配额：曲目总数不超过 `Limits.Music.Tracks`（默认 10000）；指定歌单时歌单容量不超过 `Limits.Music.PlaylistTracks`（默认 2000）；
+   3. 配额：曲目总数不超过 `Limits.Music.Tracks`（默认 10000）；指定歌单时歌单容量不超过 `Limits.Music.PlaylistTracks`（默认 2000，上限 5000）；
    4. 建立 `music` 引用；内嵌封面 ≤2MB 且合法时存入 blob 并建立 `music_cover` 引用；写曲目行；
    5. 指定歌单时把曲目加入歌单头部。
 3. 推送 `music` 库变更与 `playlists` 事件（批量导入时合并推送），返回曲目信息（含 `duplicate/restored`）。
@@ -216,7 +216,7 @@ multipart：可同时改元数据并上传新封面；封面 ≤ `Uploads.MusicC
   - 保存分享曲目时按内容哈希复用本人已有/回收站曲目，检查配额与目标歌单容量；
   - 复制分享歌单时同样处理已有同路径曲目，避免重复占容量。
 - **MV 上传**：不走 `/api/music` 上传，而走通用分片上传的 `purpose=music-video`（或秒传同 purpose）：
-  校验扩展名 mp4/m4v/webm、MIME 与真实文件头一致、大小不超过 `Uploads.MusicVideo`（默认 200MB），
+  校验扩展名 mp4/m4v/webm、MIME 与真实文件头一致、大小不超过 `Uploads.MusicVideo`（默认 200MB，可配置范围 1MB–100GB），
   曲目必须属于本人，完成后建立 `music_video` 引用。详见 `files.md` 上传与 `library.md` 秒传。
 - **Subsonic**：另见 `subsonic.md`。
 
@@ -225,8 +225,8 @@ multipart：可同时改元数据并上传新封面；封面 ≤ `Uploads.MusicC
 ## 八、配置、缓存与后台
 
 - 配置：
-  - 上传：`Uploads.Music` 50MB、`Uploads.MusicCover` 5MB、`Uploads.MusicVideo` 200MB；
-  - 配额：`Limits.Music.Tracks` 10000、`Playlists` 500、`PlaylistTracks` 2000、`Favorites` 2000、`FavoritePlaylists` 2000；
+  - 上传：`Uploads.Music` 50MB、`Uploads.MusicCover` 5MB、`Uploads.MusicVideo` 200MB（上限 100GB）；
+  - 配额：`Limits.Music.Tracks` 10000、`Playlists` 500、`PlaylistTracks` 2000（上限 5000，歌单详情整表加载且增删排序整批传输）、`Favorites` 2000、`FavoritePlaylists` 2000；
   - 通用：`Limits.Bulk` 5000、`Limits.PageSize` 200；
   - 媒体导入：`Limits.Files.ScanFiles`、`ScanErrors`。
 - 封面缩略图懒生成并落盘（固定 320px），可由文件库清理缩略图（`music` 作用域）清除。
@@ -239,3 +239,4 @@ multipart：可同时改元数据并上传新封面；封面 ≤ `Uploads.MusicC
 | 日期 | 改动 | 对应提交 |
 | --- | --- | --- |
 | 2026-12-29 | 初版：整理曲目、歌单、播放状态、远程控制与分享衔接 | — |
+| 2027-01-02 | 歌单曲目上限收紧为 5000，补充配额范围说明 | — |

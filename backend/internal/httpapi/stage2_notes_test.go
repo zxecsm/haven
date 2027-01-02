@@ -1217,3 +1217,45 @@ func TestStage2NotesAuditRegressions(t *testing.T) {
 		t.Fatalf("notebook batch restore should not double count subtree: %v", folderBatch)
 	}
 }
+
+// 调低数量上限时不删除已有数据，只拦截新增；删除回落到上限内后可继续新增。
+func TestStage2NotesQuotaShrinkKeepsExistingData(t *testing.T) {
+	e := stage2NewNotesEnv(t)
+	admin := e.adminCookie
+
+	ids := make([]string, 0, 3)
+	for _, title := range []string{"收缩配额笔记一", "收缩配额笔记二", "收缩配额笔记三"} {
+		note := e.createNote(admin, map[string]any{"title": title})
+		ids = append(ids, stage2Str(note, "id"))
+	}
+	if _, err := e.store.Update(func(cfg *config.FileConfig) error {
+		cfg.Limits.Notes.Count = 2
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, noteID := range ids {
+		e.expect(e.do(http.MethodGet, "/api/notes/"+noteID, admin, nil), http.StatusOK)
+	}
+
+	denied := e.do(http.MethodPost, "/api/notes", admin, map[string]any{"title": "超出收缩后的上限"})
+	if denied.code != 400 || !strings.Contains(stage2Detail(denied.problemData(t)), "笔记数量已达上限（2 篇）") {
+		t.Fatalf("shrink quota create: %d %s", denied.code, denied.body)
+	}
+
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+ids[0], admin, nil), http.StatusNoContent)
+	// 回收站里的笔记仍占配额，彻底清理后才逐步回到上限内
+	stillDenied := e.do(http.MethodPost, "/api/notes", admin, map[string]any{"title": "回收站仍占配额"})
+	if stillDenied.code != 400 {
+		t.Fatalf("trashed note should still count: %d %s", stillDenied.code, stillDenied.body)
+	}
+	e.expect(e.do(http.MethodPost, "/api/notes/trash/purge", admin, map[string]any{"ids": []string{ids[0]}}), http.StatusOK)
+	atLimit := e.do(http.MethodPost, "/api/notes", admin, map[string]any{"title": "刚好等于上限"})
+	if atLimit.code != 400 {
+		t.Fatalf("count equal to limit should block create: %d %s", atLimit.code, atLimit.body)
+	}
+	e.expect(e.do(http.MethodDelete, "/api/notes/"+ids[1], admin, nil), http.StatusNoContent)
+	e.expect(e.do(http.MethodPost, "/api/notes/trash/purge", admin, map[string]any{"ids": []string{ids[1]}}), http.StatusOK)
+	e.createNote(admin, map[string]any{"title": "清理到上限内后恢复新增"})
+}

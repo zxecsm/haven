@@ -411,12 +411,12 @@
 这些都以“文件路径”为键存数据库（路径树操作会连带处理子路径），相关正文/版本内容存放在内容目录中。
 
 ### 收藏
-- `GET /api/files/favorites`：列出当前用户收藏。
+- `GET /api/files/favorites`：列出当前用户收藏（上限 `Limits.Files.Favorites`，默认 200、上限 1000；侧栏整表加载）。
 - `POST /api/files/favorites`：切换收藏状态。路径须存在；已收藏则取消；未收藏则检查数量上限后插入（名称取文件名，根目录显示“根目录”，类型取文件/目录）。
 - `POST /api/files/favorites/batch/delete`（`ids`）、`DELETE /api/files/favorites`：按 ID 批量删 / 清空，返回删除数。
 
 ### 浏览历史
-- `GET /api/files/history`：按最近打开时间列出，最多配置上限条（默认 100）。
+- `GET /api/files/history`：按最近打开时间列出，最多配置上限条（默认 100、上限 1000；侧栏整表加载）。
 - `POST /api/files/history`：记录一次打开。路径须存在；同路径已有记录则刷新打开时间并排到最前，超出上限时裁剪最旧记录。
 - `POST /api/files/history/batch/delete`、`DELETE /api/files/history`：批量删 / 清空。
 
@@ -466,3 +466,4 @@
 | 日期 | 改动 | 对应提交 |
 | --- | --- | --- |
 | 2026-12-29 | 初版：整理文件管理器后端各操作逻辑 | — |
+| 2027-01-02 | 补充文件收藏/历史配置上限 | — |

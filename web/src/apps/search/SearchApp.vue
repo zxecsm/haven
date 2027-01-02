@@ -31,6 +31,7 @@ import FormDialog from '@/components/ui/FormDialog.vue';
 import FormField from '@/components/ui/FormField.vue';
 import MarqueeText from '@/components/ui/MarqueeText.vue';
 import HighlightText from '@/components/HighlightText.vue';
+import Favicon from '@/apps/bookmarks/Favicon.vue';
 
 type ResultMode = 'split' | 'bookmarks' | 'history';
 
@@ -1343,7 +1344,13 @@ function openManager(): void {
                 class="row"
                 @click="openBookmark(item)"
               >
-                <span class="row-icon"><IconBookmark /></span>
+                <Favicon
+                  size="1.75rem"
+                  :bookmark-id="item.id"
+                  :icon="item.icon"
+                  :title="item.title"
+                  :url="item.url"
+                />
                 <span class="row-main">
                   <MarqueeText class="row-title" mode="hover" :speed="30">
                     <HighlightText :text="item.title" :query="query" />
@@ -1480,13 +1487,13 @@ function openManager(): void {
               class="bookmark"
               @click="openRecentBookmark(item)"
             >
-              <img
-                v-if="item.icon && !imageFailed(`/api/bookmarks/icons/${item.icon}`)"
-                :src="`/api/bookmarks/icons/${item.icon}`"
-                alt=""
-                @error="markImageFailed(`/api/bookmarks/icons/${item.icon}`)"
+              <Favicon
+                size="1.25rem"
+                :bookmark-id="item.bookmarkId"
+                :icon="item.icon"
+                :title="item.title"
+                :url="item.url"
               />
-              <span v-else class="bookmark-letter">{{ (item.title[0] ?? '?').toUpperCase() }}</span>
               <span class="bookmark-text">
                 <MarqueeText class="bookmark-name" mode="hover" :speed="30" :text="item.title" />
                 <MarqueeText
@@ -2137,27 +2144,6 @@ h1 {
 
 .bookmark:hover {
   border-color: var(--h-primary-border);
-}
-
-.bookmark img {
-  flex-shrink: 0;
-  width: 1.25rem;
-  height: 1.25rem;
-  object-fit: contain;
-}
-
-.bookmark-letter {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  font-size: 0.625rem;
-  font-weight: 600;
-  color: var(--h-primary);
-  background: var(--h-primary-soft);
-  border-radius: 0.3125rem;
 }
 
 .bookmark-name {

@@ -71,6 +71,12 @@
 9. 以 warn 级别记录「管理员更新系统配置」，附带 `adminId` 与排序后的修改字段名。
 10. 返回按当前操作者裁剪后的公开配置（同 `GET /config`）。
 
+配置范围与兼容：
+
+- `config.Validate()` 对所有数值配置项做上下限及字段联动校验，前端输入框使用相同范围。整表拉取、没有虚拟列表的配额上限按默认值 2–5 倍收紧：`limits.notes.folders` 2000、`limits.bookmarks.groups` 2000、`limits.search.engines` 200、`limits.search.history` 1000、`limits.files.favorites` 1000、`limits.files.history` 1000、`limits.ssh.hosts` 2000、`limits.ssh.groups` 500、`limits.ssh.quickGroups` 200、`limits.ssh.quickCommandsPerGroup` 500、`limits.ssh.quickCommandsTotal` 5000、`limits.chat.groupMembers` 1000、`limits.tasks.history` 1000、`limits.music.playlistTracks` 5000；其余服务端分页或虚拟列表的配额保持原上限。上传类中 `uploads.musicVideo` 补上上限 100GB（与其它上传大小上限一致）。
+- 加载 `config.json` 时 `clampLegacyLimits` 会把上述收紧字段中超过新上限的旧值压到新上限再校验并写回，避免升级后因旧值超限无法启动；低于下限、类型错误等仍然拒绝启动。通过 `PUT /config` 新保存的值严格按新范围校验。
+- 数量类配额是软上限：调低不删除现有数据，超限时只拦截新增/导入/移动，删除到低于上限后恢复；具体各模块行为见 `notes.md`、`bookmarks.md`、`music.md` 等。
+
 ### 3. 轮换公开 API Key `POST /public-api/rotate`
 
 1. 校验操作者为超级管理员。
@@ -330,3 +336,4 @@
 | 日期 | 改动 | 对应提交 |
 | --- | --- | --- |
 | 2026-12-29 | 初版：权限矩阵与审计、配置与密钥轮换、总览/运行时/指标/资源、VACUUM、重启与关闭钩子、日志查询统计清理、用户与批量管理 | — |
+| 2027-01-02 | 补充动态配置范围说明、整表渲染配额上限收紧、旧配置压限迁移与 `uploads.musicVideo` 上限 | — |

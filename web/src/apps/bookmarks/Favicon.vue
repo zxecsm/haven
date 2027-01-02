@@ -8,6 +8,7 @@ const props = defineProps<{
   title: string;
   url: string;
   bookmarkId?: string;
+  size?: string;
 }>();
 
 const MAX_RETRIES = 3;
@@ -82,7 +83,11 @@ function onError(): void {
 </script>
 
 <template>
-  <span class="favicon" :class="{ 'has-image': loaded && !broken }">
+  <span
+    class="favicon"
+    :class="{ 'has-image': loaded && !broken }"
+    :style="size ? { '--favicon-size': size } : undefined"
+  >
     <span class="fallback" aria-hidden="true">{{ letter }}</span>
     <img
       v-if="src && !broken"
@@ -104,12 +109,12 @@ function onError(): void {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
+  width: var(--favicon-size, 2.25rem);
+  height: var(--favicon-size, 2.25rem);
   overflow: hidden;
   background: color-mix(in oklab, var(--h-surface) 18%, white 82%);
   border: 1px solid color-mix(in oklab, var(--h-border) 70%, white 30%);
-  border-radius: 0.625rem;
+  border-radius: calc(var(--favicon-size, 2.25rem) * 0.2778);
 }
 
 .fallback {
@@ -118,7 +123,7 @@ function onError(): void {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.9375rem;
+  font-size: calc(var(--favicon-size, 2.25rem) * 0.4167);
   font-weight: 600;
   color: var(--h-primary);
   transition: opacity 0.15s ease;

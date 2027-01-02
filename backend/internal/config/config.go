@@ -757,6 +757,30 @@ func inRange64(name string, v, min, max int64) error {
 	return nil
 }
 
+// clampLegacyLimits 兼容旧配置：部分整表拉取的配额上限后来越收越紧，
+// 加载时把超出新上限的旧值压到上限，避免升级后因校验失败无法启动。
+func clampLegacyLimits(c *FileConfig) {
+	clamp := func(v *int, max int) {
+		if *v > max {
+			*v = max
+		}
+	}
+	clamp(&c.Limits.Notes.Folders, 2000)
+	clamp(&c.Limits.Bookmarks.Groups, 2000)
+	clamp(&c.Limits.Search.Engines, 200)
+	clamp(&c.Limits.Search.History, 1000)
+	clamp(&c.Limits.Files.Favorites, 1000)
+	clamp(&c.Limits.Files.History, 1000)
+	clamp(&c.Limits.SSH.Hosts, 2000)
+	clamp(&c.Limits.SSH.Groups, 500)
+	clamp(&c.Limits.SSH.QuickGroups, 200)
+	clamp(&c.Limits.SSH.QuickCommandsPerGroup, 500)
+	clamp(&c.Limits.SSH.QuickCommandsTotal, 5000)
+	clamp(&c.Limits.Chat.GroupMembers, 1000)
+	clamp(&c.Limits.Tasks.History, 1000)
+	clamp(&c.Limits.Music.PlaylistTracks, 5000)
+}
+
 // Validate 校验配置合法性（对齐旧 ConfigFileSchema 的范围约束）。
 func (c FileConfig) Validate() error {
 	for name, v := range map[string]int64{
@@ -778,8 +802,8 @@ func (c FileConfig) Validate() error {
 	if err := inRange64("uploads.musicCover", c.Uploads.MusicCover, 1, 100*MB); err != nil {
 		return err
 	}
-	if c.Uploads.MusicVideo <= 0 {
-		return errors.New("uploads.musicVideo 必须为正整数")
+	if err := inRange64("uploads.musicVideo", c.Uploads.MusicVideo, 1, 100*GB); err != nil {
+		return err
 	}
 	if err := inRange64("uploads.maxFileSize", c.Uploads.MaxFileSize, 1, 100*GB); err != nil {
 		return err
@@ -852,34 +876,34 @@ func (c FileConfig) Validate() error {
 		"limits.pageSize":                             {c.Limits.PageSize, 1, 500},
 		"limits.bulk":                                 {c.Limits.Bulk, 1, 1000000},
 		"limits.notes.count":                          {c.Limits.Notes.Count, 1, 1000000},
-		"limits.notes.folders":                        {c.Limits.Notes.Folders, 1, 100000},
+		"limits.notes.folders":                        {c.Limits.Notes.Folders, 1, 2000},
 		"limits.notes.depth":                          {c.Limits.Notes.Depth, 1, 32},
 		"limits.notes.direct":                         {c.Limits.Notes.Direct, 1, 100000},
 		"limits.bookmarks.count":                      {c.Limits.Bookmarks.Count, 1, 1000000},
-		"limits.bookmarks.groups":                     {c.Limits.Bookmarks.Groups, 1, 100000},
+		"limits.bookmarks.groups":                     {c.Limits.Bookmarks.Groups, 1, 2000},
 		"limits.bookmarks.depth":                      {c.Limits.Bookmarks.Depth, 1, 32},
 		"limits.images.count":                         {c.Limits.Images.Count, 1, 1000000},
 		"limits.wallpapers.count":                     {c.Limits.Wallpapers.Count, 1, 1000000},
 		"limits.music.tracks":                         {c.Limits.Music.Tracks, 1, 1000000},
 		"limits.music.playlists":                      {c.Limits.Music.Playlists, 1, 100000},
-		"limits.music.playlistTracks":                 {c.Limits.Music.PlaylistTracks, 1, 100000},
+		"limits.music.playlistTracks":                 {c.Limits.Music.PlaylistTracks, 1, 5000},
 		"limits.music.favorites":                      {c.Limits.Music.Favorites, 1, 100000},
 		"limits.music.favoritePlaylists":              {c.Limits.Music.FavoritePlaylists, 1, 100000},
 		"limits.reminders.pending":                    {c.Limits.Reminders.Pending, 1, 100000},
 		"limits.reminders.total":                      {c.Limits.Reminders.Total, 1, 1000000},
-		"limits.ssh.hosts":                            {c.Limits.SSH.Hosts, 1, 100000},
-		"limits.ssh.groups":                           {c.Limits.SSH.Groups, 1, 10000},
+		"limits.ssh.hosts":                            {c.Limits.SSH.Hosts, 1, 2000},
+		"limits.ssh.groups":                           {c.Limits.SSH.Groups, 1, 500},
 		"limits.ssh.groupDepth":                       {c.Limits.SSH.GroupDepth, 1, 32},
-		"limits.ssh.quickGroups":                      {c.Limits.SSH.QuickGroups, 1, 10000},
-		"limits.ssh.quickCommandsPerGroup":            {c.Limits.SSH.QuickCommandsPerGroup, 1, 10000},
-		"limits.ssh.quickCommandsTotal":               {c.Limits.SSH.QuickCommandsTotal, 1, 100000},
+		"limits.ssh.quickGroups":                      {c.Limits.SSH.QuickGroups, 1, 200},
+		"limits.ssh.quickCommandsPerGroup":            {c.Limits.SSH.QuickCommandsPerGroup, 1, 500},
+		"limits.ssh.quickCommandsTotal":               {c.Limits.SSH.QuickCommandsTotal, 1, 5000},
 		"limits.friends.max":                          {c.Limits.Friends.Max, 1, 100000},
-		"limits.chat.groupMembers":                    {c.Limits.Chat.GroupMembers, 1, 10000},
+		"limits.chat.groupMembers":                    {c.Limits.Chat.GroupMembers, 1, 1000},
 		"limits.chat.groups":                          {c.Limits.Chat.Groups, 0, 100000},
-		"limits.search.engines":                       {c.Limits.Search.Engines, 1, 1000},
-		"limits.search.history":                       {c.Limits.Search.History, 1, 10000},
-		"limits.files.favorites":                      {c.Limits.Files.Favorites, 1, 100000},
-		"limits.files.history":                        {c.Limits.Files.History, 1, 10000},
+		"limits.search.engines":                       {c.Limits.Search.Engines, 1, 200},
+		"limits.search.history":                       {c.Limits.Search.History, 1, 1000},
+		"limits.files.favorites":                      {c.Limits.Files.Favorites, 1, 1000},
+		"limits.files.history":                        {c.Limits.Files.History, 1, 1000},
 		"limits.files.textFileMb":                     {c.Limits.Files.TextFileMb, 1, 100},
 		"limits.files.offlineDownloadGb":              {c.Limits.Files.OfflineDownloadGb, 1, 10240},
 		"limits.files.scanFiles":                      {c.Limits.Files.ScanFiles, 1, 100000},
@@ -894,7 +918,7 @@ func (c FileConfig) Validate() error {
 		"limits.shares.maxExpireDays":                 {c.Limits.Shares.MaxExpireDays, 1, 3650},
 		"limits.clipboard.maxMb":                      {c.Limits.Clipboard.MaxMb, 1, 100},
 		"limits.notifications.max":                    {c.Limits.Notifications.Max, 1, 100000},
-		"limits.tasks.history":                        {c.Limits.Tasks.History, 1, 10000},
+		"limits.tasks.history":                        {c.Limits.Tasks.History, 1, 1000},
 		"retention.libraryTrashDays":                  {c.Retention.LibraryTrashDays, 1, 3650},
 		"retention.fileTrashOrphanDays":               {c.Retention.FileTrashOrphanDays, 1, 3650},
 		"retention.draftOrphanGraceMinutes":           {c.Retention.DraftOrphanGraceMinutes, 1, 1440},
@@ -1052,6 +1076,7 @@ func loadFileConfig(path string, env Env) (FileConfig, error) {
 	if cfg.SecretKeys.Keys == nil {
 		cfg.SecretKeys.Keys = map[string]string{}
 	}
+	clampLegacyLimits(&cfg)
 	if err := cfg.Validate(); err != nil {
 		return cfg, fmt.Errorf("config.json 校验失败：%w", err)
 	}

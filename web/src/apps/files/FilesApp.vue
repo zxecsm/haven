@@ -587,13 +587,13 @@ function openVideoWindow(entry: FileEntry): void {
   });
 }
 
-async function openFile(entry: FileEntry): Promise<void> {
-  if (isPlayableVideo(entry.name)) {
+async function openFile(entry: FileEntry, options: { newTab?: boolean } = {}): Promise<void> {
+  if (isPlayableVideo(entry.name) && !options.newTab) {
     openVideoWindow(entry);
     return;
   }
   const current = activeTab.value;
-  if (current?.kind === 'file' && current.dirty) {
+  if (!options.newTab && current?.kind === 'file' && current.dirty) {
     dialog.warning({
       title: '有未保存的修改',
       content: `「${current.title}」还有未保存的改动，打开新文件会关闭该标签并保存草稿。`,
@@ -603,10 +603,10 @@ async function openFile(entry: FileEntry): Promise<void> {
     });
     return;
   }
-  await doOpenFile(entry);
+  await doOpenFile(entry, options);
 }
 
-async function doOpenFile(entry: FileEntry): Promise<void> {
+async function doOpenFile(entry: FileEntry, options: { newTab?: boolean } = {}): Promise<void> {
   if (openingPath.value === entry.path) return;
   const seq = ++openSeq;
   openingPath.value = entry.isText ? entry.path : null;
@@ -617,9 +617,15 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
   if (seq !== openSeq) return;
 
   const current = activeTab.value;
-  const id = current?.id ?? nextTabId();
-  const sourceTab =
-    current?.kind === 'dir' ? current : current?.kind === 'file' ? current.returnTab : undefined;
+  const newTab = options.newTab === true;
+  const id = newTab ? nextTabId() : (current?.id ?? nextTabId());
+  const sourceTab = newTab
+    ? undefined
+    : current?.kind === 'dir'
+      ? current
+      : current?.kind === 'file'
+        ? current.returnTab
+        : undefined;
   const returnTab = sourceTab ? { ...sourceTab, history: [...sourceTab.history] } : undefined;
 
   const base: Omit<FileTab, 'content' | 'isText' | 'savedContent' | 'mtime' | 'size'> = {
@@ -674,6 +680,14 @@ async function doOpenFile(entry: FileEntry): Promise<void> {
   } finally {
     if (seq === openSeq) openingPath.value = null;
   }
+}
+
+async function openEntryInNewTab(entry: FileEntry): Promise<void> {
+  if (entry.kind === 'dir') {
+    await openDir(entry.path, { newTab: true });
+    return;
+  }
+  await openFile(entry, { newTab: true });
 }
 
 async function openTreeFile(path: string): Promise<void> {
@@ -1174,6 +1188,7 @@ onBeforeUnmount(() => {
           :favorites-token="favoritesToken"
           @open-dir="openDir"
           @open-file="openFile"
+          @open-in-new-tab="openEntryInNewTab"
           @set-clipboard="clipboard = $event"
           @trashed="onTrashed"
           @move-to="onMoveTo"

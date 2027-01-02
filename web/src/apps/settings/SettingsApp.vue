@@ -3190,7 +3190,10 @@ function showAvatar(url: string | null | undefined): boolean {
               /></label>
               <label class="field"
                 ><span>音乐 MV</span
-                ><NInputNumber v-model:value="configForm.uploads.musicVideo" :min="1"
+                ><NInputNumber
+                  v-model:value="configForm.uploads.musicVideo"
+                  :min="1"
+                  :max="102400"
               /></label>
             </div>
             <h4 class="sub-title">分片与单文件限制</h4>
@@ -3549,7 +3552,7 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.notes.folders"
                     :min="1"
-                    :max="100000"
+                    :max="2000"
                 /></label>
                 <label class="field"
                   ><span>层级深度</span
@@ -3591,7 +3594,7 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.bookmarks.groups"
                     :min="1"
-                    :max="100000"
+                    :max="2000"
                 /></label>
                 <label class="field"
                   ><span>层级深度</span
@@ -3650,7 +3653,7 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.music.playlistTracks"
                     :min="1"
-                    :max="100000"
+                    :max="5000"
                 /></label>
                 <label class="field"
                   ><span>音乐收藏</span
@@ -3716,11 +3719,11 @@ function showAvatar(url: string | null | undefined): boolean {
               <div class="config-grid">
                 <label class="field"
                   ><span>主机数量</span
-                  ><NInputNumber v-model:value="configForm.limits.ssh.hosts" :min="1" :max="100000"
+                  ><NInputNumber v-model:value="configForm.limits.ssh.hosts" :min="1" :max="2000"
                 /></label>
                 <label class="field"
                   ><span>分组数量</span
-                  ><NInputNumber v-model:value="configForm.limits.ssh.groups" :min="1" :max="10000"
+                  ><NInputNumber v-model:value="configForm.limits.ssh.groups" :min="1" :max="500"
                 /></label>
                 <label class="field"
                   ><span>分组层级</span
@@ -3734,21 +3737,21 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.ssh.quickGroups"
                     :min="1"
-                    :max="10000"
+                    :max="200"
                 /></label>
                 <label class="field"
                   ><span>单分组快捷命令</span
                   ><NInputNumber
                     v-model:value="configForm.limits.ssh.quickCommandsPerGroup"
                     :min="1"
-                    :max="10000"
+                    :max="500"
                 /></label>
                 <label class="field"
                   ><span>快捷命令总数</span
                   ><NInputNumber
                     v-model:value="configForm.limits.ssh.quickCommandsTotal"
                     :min="1"
-                    :max="100000"
+                    :max="5000"
                 /></label>
               </div>
             </div>
@@ -3772,7 +3775,7 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.chat.groupMembers"
                     :min="1"
-                    :max="10000"
+                    :max="1000"
                 /></label>
                 <label class="field"
                   ><span>单用户建群数量（0 为不限）</span
@@ -3810,14 +3813,14 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.search.engines"
                     :min="1"
-                    :max="1000"
+                    :max="200"
                 /></label>
                 <label class="field"
                   ><span>搜索历史</span
                   ><NInputNumber
                     v-model:value="configForm.limits.search.history"
                     :min="1"
-                    :max="10000"
+                    :max="1000"
                 /></label>
               </div>
             </div>
@@ -3842,14 +3845,14 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.files.favorites"
                     :min="1"
-                    :max="100000"
+                    :max="1000"
                 /></label>
                 <label class="field"
                   ><span>文件历史</span
                   ><NInputNumber
                     v-model:value="configForm.limits.files.history"
                     :min="1"
-                    :max="10000"
+                    :max="1000"
                 /></label>
               </div>
               <p class="config-group">编辑、扫描与搜索</p>
@@ -3994,7 +3997,7 @@ function showAvatar(url: string | null | undefined): boolean {
                   ><NInputNumber
                     v-model:value="configForm.limits.tasks.history"
                     :min="1"
-                    :max="10000"
+                    :max="1000"
                 /></label>
               </div>
             </div>

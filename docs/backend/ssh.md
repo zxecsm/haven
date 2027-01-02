@@ -13,7 +13,7 @@
 ### 1. 配置项（默认值）
 
 - 数量上限 `Limits.SSH`：`Hosts=1000`、`Groups=200`、`GroupDepth=4`（分组最大嵌套层数）、`QuickGroups=100`、
-  `QuickCommandsPerGroup=200`、`QuickCommandsTotal=2000`。
+  `QuickCommandsPerGroup=200`、`QuickCommandsTotal=2000`。`/ssh/tree` 一次拉取全部数据，上限分别收紧为 2000 / 500 / 500 / 200 / 500 / 5000；旧配置超限时加载阶段压到新上限。
 - 批量操作单次最多 `Limits.Bulk`（默认 5000）项。
 - 连接测试限流 `RateLimits.SSHTestPerMinute`（默认 5 次/分钟/用户），作用于 `/hosts/:id/test` 与 `/test`。
 - 运行参数 `SSH`（管理后台「SSH 连接与会话」动态配置）：`ConnectTimeoutSeconds=9`、`TestTimeoutSeconds=12`、`KeepaliveIntervalSeconds=15`、`KeepaliveTimeoutSeconds=10`、`TerminalHeartbeatIntervalSeconds=25`、`TerminalHeartbeatTimeoutSeconds=100`（须大于心跳间隔）、`SFTPIdleTimeoutMinutes=30`、`MaxTerminalSessionsPerUser=20`、`MaxSftpSessionsPerUser=4`；保存后对新建立的连接/会话生效。其中 `sshTerminalHeartbeatIntervalSeconds`、`sshMaxTerminalSessionsPerUser` 通过 `GET /api/users/limits` 同步给前端，用于终端主动探活间隔与终端标签页上限。
@@ -291,3 +291,4 @@
 | 日期 | 改动 | 提交 |
 | --- | --- | --- |
 | 2026-12-29 | 初版：主机/分组树、凭据加密与 TOFU、导入导出、快捷命令与历史、终端 WebSocket、SFTP 会话与异步文件任务 | — |
+| 2027-01-02 | 补充 SSH 列表整表加载对应的数量上限 | — |
